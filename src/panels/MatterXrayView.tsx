@@ -1243,7 +1243,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     onPresent: () => taskSidebar.openExtension("browser"),
     scope: {
       kind: "matter",
-      ...(matterId ? { taskId: matterId } : {}),
+      ...taskCapabilities.scope,
     },
     snapshot: browserSnapshot,
     onSnapshotChange: onBrowserSnapshotChange,

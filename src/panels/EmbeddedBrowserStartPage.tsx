@@ -198,6 +198,7 @@ export interface EmbeddedBrowserStartPageProps extends PluginSitesProps {
 
 export function EmbeddedBrowserStartPage({
   scope,
+  startTabId,
   onPluginOpened,
   compact,
   busy,
@@ -506,7 +507,7 @@ export function EmbeddedBrowserStartPage({
           )}
         </div>
 
-        <PluginSites scope={scope} onPluginOpened={onPluginOpened} />
+        <PluginSites startTabId={startTabId} scope={scope} onPluginOpened={onPluginOpened} />
 
         {/* Safari-Style Favorites Tile Grid */}
         <section className="eb-start-section" aria-label={t("常用网站", "Favorites")}>

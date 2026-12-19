@@ -69,7 +69,7 @@ export function CapabilityDock({workspace,onOpenTab}:{
     catch (e) { setError(String(e)); dock.current?.setAttribute("open",""); }
     finally { await reload(); setBusy(false); }
   };
-  const first = active[0] ?? rows[0];
+  const first = active[0] ?? selected ?? rows[0];
   const app = snapshot?.plugins.find(p => p.slug === first.slug);
   return <details ref={dock} className="kl-cap kl-cap-dock" onToggle={e => { if (!e.currentTarget.open) setError(""); }}>
     <summary>{app?.name} · {first.result?.title || app?.actions.find(a => a.id === first.actionId)?.title}

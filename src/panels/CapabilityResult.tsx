@@ -37,6 +37,7 @@ export function CapabilityResult({
   const output = formatToolOutput(result?.data);
   const url = safeCapabilityUrl(result?.url);
   const pending = status === "pending";
+  const completedRead = risk === "read" && status === "success";
   const recent = action?.remoteTool && receipt.before && typeof receipt.before==="object" &&
     "recent" in receipt.before && Array.isArray(receipt.before.recent) ? receipt.before.recent : [];
   const preview = action?.remoteTool ? (recent.length ? recent : undefined) : receipt.before;
@@ -49,10 +50,9 @@ export function CapabilityResult({
         <strong data-status={status}>{capabilityStatusLabel(status)}</strong>
       </div>
       <strong>{action?.title ?? receipt.actionId} · {capabilityRiskLabel(risk)}</strong>
-      <p>{identity.title} · {receipt.endpointId}</p>
-      <p>{receipt.source === "cli" ? "CLI" : receipt.source === "agent" ? tr("伙伴发起", "Partner request")
+      <p>{identity.title}{!completedRead && " · " + receipt.endpointId} · {receipt.source === "cli" ? "CLI" : receipt.source === "agent" ? tr("伙伴发起", "Partner request")
         : receipt.source === "automation" ? tr("自动化发起", "Automation") : tr("手动操作", "Manual")}
-        {receipt.agentId && " · " + receipt.agentId}</p>
+        {!completedRead && receipt.agentId && " · " + receipt.agentId}</p>
       {pending ? (
         <>
           {preview !== undefined && (
@@ -90,11 +90,15 @@ export function CapabilityResult({
       ) : (
         <details>
           <summary>{tr("请求参数", "Request details")}</summary>
+          {completedRead && <>
+            <p>{receipt.endpointId}{receipt.agentId && " · " + receipt.agentId}</p>
+            {result?.remoteId && <p>{tr("远端编号", "Remote ID")} · {result.remoteId}</p>}
+          </>}
           <pre>{formatToolOutput(input).text}</pre>
         </details>
       )}
       {result?.title && <strong>{result.title}</strong>}
-      {result?.remoteId && <small>{tr("远端编号", "Remote ID")} · {result.remoteId}</small>}
+      {!completedRead && result?.remoteId && <small>{tr("远端编号", "Remote ID")} · {result.remoteId}</small>}
       {error && <p role="alert">{error}</p>}
       {status === "unknown" && <p>{tr("远端执行结果尚未确认，请核对原单，避免重复提交。", "Check the original request before submitting again.")}</p>}
       {receipt.suspended && <p>{tr("原授权已失效，可用当前身份核对原单。不会重新提交或恢复旧授权。","Check the original order with the current identity. No resubmission or grant renewal.")}</p>}
@@ -108,7 +112,7 @@ export function CapabilityResult({
           onClick={() => onReference(b.id)}>{b.text.slice(0,140)}</button>)}
       </details>}
       {truncated && <small>{tr("仅展示部分正文，请打开原文核对。", "Partial preview. Open the original for the full text.")}</small>}
-      {items.map((item, index) => item.canReference && risk === "read" ? (
+      {items.map((item, index) => item.canReference && risk === "read" && (onReference || onPick) ? (
         <div className="kl-cap-stack" key={item.id}>
           <strong>{item.title}</strong>
           <small>{item.description}</small>

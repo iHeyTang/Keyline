@@ -42,7 +42,8 @@ export const capabilities = {
   auth: (slug: string, account: string, disconnect = false) =>
     call<{ url?: string }>("plugin_capability_auth", { slug, account, disconnect }),
   sites: (scope:ConversationScope) => call<CapabilitySite[]>("plugin_capability_list",{...scope,sitesOnly:true}),
-  openSite: (scope:ConversationScope,siteKey:string) => call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey}),
+  openSite: (scope:ConversationScope,siteKey:string,startTabId?:string) =>
+    call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey,startTabId}),
   open: (scope: ConversationScope, id: string, artifact=false, linkId?:string) =>
     call<{ tabId: string }>("plugin_capability_open", { ...scope, id, artifact, linkId }),
   reference: (scope: ConversationScope, id: string, partId?:string) =>

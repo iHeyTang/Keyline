@@ -10,15 +10,16 @@ import "./plugin-sites.css";
 
 export interface PluginSitesProps {
   scope:BrowserConversationScope;
+  startTabId?:string;
   onPluginOpened:(snapshot:BrowserWorkspaceSnapshot) => void;
 }
 
-export function PluginSites({scope,onPluginOpened}:PluginSitesProps) {
+export function PluginSites({scope,startTabId,onPluginOpened}:PluginSitesProps) {
   const key = JSON.stringify([browserScopeId(scope),scope.agentId]);
-  return <SiteList key={key} storageKey={"keyline.browser.pinned."+key} scope={scope} onPluginOpened={onPluginOpened}/>;
+  return <SiteList startTabId={startTabId} key={key} storageKey={"keyline.browser.pinned."+key} scope={scope} onPluginOpened={onPluginOpened}/>;
 }
 
-function SiteList({scope,onPluginOpened,storageKey}:PluginSitesProps & {storageKey:string}) {
+function SiteList({scope,startTabId,onPluginOpened,storageKey}:PluginSitesProps & {storageKey:string}) {
   const {tr} = useI18n();
   const [sites,setSites] = useState<CapabilitySite[]>([]);
   const [error,setError] = useState("");
@@ -56,7 +57,7 @@ function SiteList({scope,onPluginOpened,storageKey}:PluginSitesProps & {storageK
     setError("");
     setBusy(true);
     try {
-      const snapshot = await capabilities.openSite(scope,site.key);
+      const snapshot = await capabilities.openSite(scope,site.key,startTabId);
       if (mounted.current) onPluginOpened(snapshot);
     } catch (e) {
       setError(String(e));

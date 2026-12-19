@@ -1783,6 +1783,7 @@ export function EmbeddedBrowserView({
             <EmbeddedBrowserStartPage
               compact={!isWideStage}
               scope={scope}
+              startTabId={activeTab?.tabId}
               onPluginOpened={applySnapshot}
               busy={busy}
               allTabs={allTabs}

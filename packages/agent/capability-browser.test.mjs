@@ -102,6 +102,36 @@ test("site shortcuts reuse a human tab per account and conversation and expire a
   assert.equal(pages.size, 3);
 });
 
+test("opening a site replaces only the original empty start tab",async t=>{
+  const {engine,scope,sites,call} = fixture(t);
+  const [site] = await sites();
+  const blank = await engine.handle("browser_tab_create",{...scope});
+  const other = await engine.handle("browser_tab_create",{...scope,channelId:"another-chat"});
+  const open = startTabId => call("open",{siteKey:site.key,startTabId});
+  const result = await open(blank.tabId);
+  assert.ok(!result.tabs.some(t=>t.tabId===blank.tabId));
+  assert.ok((await open(other.tabId)).tabs.some(t=>t.tabId===other.tabId));
+  const article = await engine.handle("browser_tab_create",{...scope,url:detailUrl});
+  assert.ok((await open(article.tabId)).tabs.some(t=>t.tabId===article.tabId));
+});
+
+test("a task website keeps its owner and channel, even when the same partner has a direct chat",async t=>{
+  const {sites,scope,open,external} = fixture(t);
+  const task = {...scope,taskId:"demo-task"};
+  const [site] = await sites(task);
+  const direct = await open(site.key,scope);
+  const result = await open(site.key,task);
+  const tab = result.tabs.find(t=>t.tabId === result.activeTabId);
+  assert.notEqual(result.activeTabId,direct.activeTabId);
+  assert.equal(tab.owner.taskId,task.taskId);
+  assert.equal(tab.owner.agentId,scope.agentId);
+  assert.equal(tab.owner.channelId,scope.channelId);
+  assert.equal((await open(site.key,task)).activeTabId,tab.tabId);
+  external.add(scope.channelId);
+  assert.deepEqual(await sites(task),[]);
+  await assert.rejects(open(site.key,task));
+});
+
 test("a verified result opens in its account profile and remains under manual control until handed back", async t => {
   const { engine, mcp, invoke, call, pages, scope, sites, open, reveals } = fixture(t);
   const home = await open((await sites())[0].key);

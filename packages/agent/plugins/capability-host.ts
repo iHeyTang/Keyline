@@ -603,8 +603,19 @@ export class CapabilityHost {
         if (args.siteKey !== undefined) {
           const site = this.sites(s).find(site => site.key === args.siteKey);
           check(site,"网站或账号已变更，请刷新后重试");
-          await this.openSite(site.homeUrl,"kl-site-"+site.key,s);
-          return this.deps.browser.getSnapshot();
+          const {browser} = this.deps;
+          // Website data stores are fixed at WebView creation. Replace only an unused
+          // start tab in this conversation after the new tab has opened successfully.
+          const opened = await this.openSite(site.homeUrl,"kl-site-"+site.key,s);
+          const current = browser.getSnapshot();
+          const blank = current.tabs.find(t=>t.tabId === args.startTabId);
+          if (blank && current.activeTabId === opened.tabId && blank.tabId !== opened.tabId &&
+              blank.owner.kind === "user" && !blank.profileId && !blank.preview && blank.url === "about:blank" &&
+              !blank.canGoBack && !blank.canGoForward && blank.owner.taskId === s.taskId &&
+              (s.taskId || (blank.owner.channelId === s.channelId && blank.owner.agentId === s.agentId))) {
+            await browser.closeTab({tabId:blank.tabId,context:{actor:"human",...s}});
+          }
+          return browser.getSnapshot();
         }
         if (args.artifact === true) {
           const {result,plugin,action} = this.runtime.scoped(args.id,s);
