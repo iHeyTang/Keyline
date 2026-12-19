@@ -43,6 +43,7 @@ test("partner grants scope bundled skills to the right tools, project and safety
   assert.deepEqual(ids(),["lark-im","lark-shared"]);
   const guidance = (await host.prepareAgent(scope)).join("\n");
   assert.match(guidance,/bot.reply → kl_bot_reply/);
+  assert.match(guidance,/已授权的 Keyline 内置浏览器/);
   assert.doesNotMatch(guidance,/bot.rows/);
   const mounted = host.mounts.mount("run",join(dir,"mounted"),scope,false,host.listSkills(scope));
   const im = mounted.find(s=>s.id==="plugin:builtin-feishu:lark-im");
@@ -72,6 +73,9 @@ test("the MCP skills API reads only authorized plugin files and rechecks every r
   const list = await run({});
   const skill = list.skills.find(s=>s.id===id);
   assert.ok(skill?.boundToSelf);
+  assert.equal(list.skills.some(s=>s.id==="feishu-liaison"),false);
+  await assert.rejects(run({id:"feishu-liaison"}));
+  assert.ok(engine.capabilities.legacyContext(scope).hidden.has("feishu-liaison"));
   assert.equal(skill.source,"plugin");
   assert.equal(skill.instructions,undefined);
   assert.equal(skill.packageDir,undefined);
@@ -82,9 +86,30 @@ test("the MCP skills API reads only authorized plugin files and rechecks every r
   const external = {...context,externalTrustScope:"external"};
   assert.ok(!(await run({},external)).skills.some(s=>s.id===id));
   await assert.rejects(run({id},external));
+  assert.ok((await run({},external)).skills.some(s=>s.id==="feishu-liaison"));
   await toggle("lark-base",false);
+  await toggle("lark-shared",false);
+  await assert.rejects(run({id:"feishu-liaison"}));
   await assert.rejects(run({id}));
   await toggle("lark-base",true);
   await grant("bot.rows",false);
   await assert.rejects(run({id,filePath}));
+  assert.ok((await run({id:"feishu-liaison"})).content);
+});
+
+test("legacy connector guidance is scoped to sessions without the new plugin grants", async t => {
+  const {agent, store, engine, host, scope, grant} = fixture(t);
+  store.connectors.upsertPartnerConnector({
+    agentId: agent.id, platform: "feishu", label: "Test Robot", enabled: true,
+    config: {domain: "https://open.feishu.cn"}, modes: ["owner_dm"],
+  });
+  const prompt = () => engine.buildBoundCapabilitiesPrompt(
+    agent, [], [], undefined, "owner", host.legacyContext(scope),
+  ).join("\n");
+  assert.match(prompt(), /飞书原生联动与文档能力/);
+  await grant("bot.rows");
+  assert.doesNotMatch(prompt(), /飞书原生联动|lark-cli auth/);
+  assert.match(engine.buildBoundCapabilitiesPrompt(agent, [], [], undefined, "external").join("\n"), /当前为外部会话/);
+  await grant("bot.rows", false);
+  assert.match(prompt(), /飞书原生联动与文档能力/);
 });
