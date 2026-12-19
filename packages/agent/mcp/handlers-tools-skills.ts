@@ -1210,7 +1210,9 @@ export async function handleToolsAndSkillsMcpTool(
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
         const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
-        const skills = ctx.store.skills.list().map((s) => ({
+        const hidden = (grant.externalTrustScope ?? "owner") === "owner"
+          ? ctx.callbacks.hiddenBuiltinSkills?.(grant) : undefined;
+        const skills = ctx.store.skills.list().filter(s => !hidden?.has(s.id)).map((s) => ({
           id: s.id,
           name: s.name,
           description: s.description,
@@ -1256,10 +1258,11 @@ export async function handleToolsAndSkillsMcpTool(
       case "skill_read": {
         const id = String(args.id ?? "").trim();
         if (!id) throw new Error("请提供要读取的技能标识（id）。");
-        const skill = id.startsWith("plugin:") && (grant.externalTrustScope ?? "owner") === "owner"
+        const owner = (grant.externalTrustScope ?? "owner") === "owner";
+        const skill = id.startsWith("plugin:") && owner
           ? ctx.callbacks.listPluginSkills?.(grant).find(s=>s.id===id)
           : ctx.store.skills.get(id);
-        if (!skill || !skill.enabled) {
+        if (!skill || !skill.enabled || (owner && skill.source === "builtin" && ctx.callbacks.hiddenBuiltinSkills?.(grant).has(id))) {
           throw new Error(`技能「${id}」不存在或已停用。`);
         }
         const filePath = typeof args.filePath === "string" && args.filePath.trim()
