@@ -224,6 +224,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
   }
   return {
     skills: feishuSkills,
+    paginatedReads: ["bot.thread"],
     panelHtml: feishuPanel,
     validateTarget,
     legacyAction(name,args) {

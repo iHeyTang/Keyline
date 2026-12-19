@@ -19,6 +19,8 @@ export interface CapabilityBinding {
   /** Includes install generation + principal, not transient connection health. */
   principal: (endpointId: string) => string;
   recoveryPrincipal?: (endpointId: string) => string;
+  /** Trusted bundled providers can add an optional pageToken within an existing read grant. */
+  paginatedReads?: readonly string[];
   legacyAction?: (name:string,args:CapabilityInput) => {actionIds:string[]; endpointId?:string;input:CapabilityInput} | undefined;
   validateTarget?: (action: CapabilityAction, input:CapabilityInput) => void;
   preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput, scope:CapabilityScope) => Promise<unknown>;
@@ -143,7 +145,13 @@ export class CapabilityRuntime {
     const action = binding?.plugin.actions.find(a => a.id === t.actionId);
     const account = binding?.plugin.identities.find(i => i.endpointId === t.endpointId && i.account === action?.account);
     check(binding && action && account?.connected, "应用或账号已停用，请先连接并确认身份");
-    const revision = key(binding.plugin.version, binding.principal(t.endpointId), action);
+    let grantAction = action;
+    if (action.risk === "read" && binding.paginatedReads?.includes(action.id) &&
+        action.resourceKey !== "pageToken" && !action.inputSchema.required?.includes("pageToken")) {
+      const { pageToken: _cursor, ...properties } = action.inputSchema.properties;
+      grantAction = {...action, inputSchema:{...action.inputSchema,properties}};
+    }
+    const revision = key(binding.plugin.version, binding.principal(t.endpointId), grantAction);
     return { binding, action, revision };
   }
 

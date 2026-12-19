@@ -544,3 +544,19 @@ test("Lark site entry follows the endpoint region without changing domestic work
   assert.ok(urls.includes("https://feishu.cn/drive/home/"));
   assert.ok(urls.includes("https://www.larksuite.com/drive/home/"));
 });
+
+test("optional paging keeps prior bot.thread read grants only for the original event", async t=>{
+  const state=fixture(t,()=>{throw Error("unexpected network")});
+  const {host,ep,allow,run,connectors}=state;
+  const {eventId,add}=makeOrigin(state);
+  const other=add("om_other","other",1);
+  const {plugin,principal}=feishuBinding(connectors);
+  const legacy=structuredClone(plugin.actions.find(a=>a.id==="bot.thread"));
+  delete legacy.inputSchema.properties.pageToken;
+  const {createHash}=await import("node:crypto");
+  const revision=createHash("sha256").update(JSON.stringify([plugin.version,principal(ep.id),legacy])).digest("hex");
+  await allow("bot.thread",eventId);
+  assert.equal(host.runtime.journal.grants.find(g=>g.actionId==="bot.thread").revision,revision);
+  assert.equal((await run("bot.thread",{eventId},"agent")).status,"success");
+  await assert.rejects(run("bot.thread",{eventId:other.id},"agent"),/获准|授权/);
+});
