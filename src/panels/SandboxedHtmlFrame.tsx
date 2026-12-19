@@ -1,10 +1,12 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState, type CSSProperties, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useI18n } from "../shared/i18n";
 import {
   exceedsHtmlPreviewLimit,
+  htmlPreviewLink,
   htmlPreviewSandbox,
   htmlPreviewUrl,
+  htmlPreviewWithLinks,
   type HtmlPreviewMode,
 } from "./html-preview-frame";
 
@@ -14,7 +16,8 @@ export interface SandboxedHtmlFrameProps {
   mode: HtmlPreviewMode;
   className?: string;
   style?: CSSProperties;
-  iframeRef?: Ref<HTMLIFrameElement>;
+  iframeRef?: RefObject<HTMLIFrameElement | null>;
+  onOpenLink?: (href: string) => void;
 }
 
 type FrameState =
@@ -31,10 +34,26 @@ export function SandboxedHtmlFrame({
   className,
   style,
   iframeRef,
+  onOpenLink,
 }: SandboxedHtmlFrameProps) {
   const { tr } = useI18n();
   const inTauri = isTauri();
   const [frameState, setFrameState] = useState<FrameState>(() => ({ status: "loading" }));
+  const localRef = useRef<HTMLIFrameElement>(null);
+  const frameRef = iframeRef ?? localRef;
+  const enableLinks = mode === "interactive" && !!onOpenLink;
+  const preview = useMemo(() => enableLinks ? htmlPreviewWithLinks(html) : null, [enableLinks, html]);
+  const frameHtml = preview?.html ?? html;
+
+  useEffect(() => {
+    if (!preview || !onOpenLink) return;
+    const receive = (event: MessageEvent) => {
+      const href = htmlPreviewLink(event, frameRef.current?.contentWindow, preview.nonce);
+      if (href) onOpenLink(href);
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, [frameRef, onOpenLink, preview]);
 
   useEffect(() => {
     if (!inTauri) return;
@@ -47,7 +66,7 @@ export function SandboxedHtmlFrame({
     let activeToken: string | null = null;
     setFrameState({ status: "loading" });
 
-    void invoke<string>("agent_html_preview_register", { html, mode })
+    void invoke<string>("agent_html_preview_register", { html: frameHtml, mode })
       .then((token) => {
         if (cancelled) {
           void invoke("agent_html_preview_release", { token }).catch(() => {});
@@ -75,19 +94,19 @@ export function SandboxedHtmlFrame({
         void invoke("agent_html_preview_release", { token }).catch(() => {});
       }
     };
-  }, [html, inTauri, mode]);
+  }, [html, frameHtml, inTauri, mode]);
 
   const sandbox = htmlPreviewSandbox(mode);
 
   if (!inTauri) {
     return (
       <iframe
-        ref={iframeRef}
+        ref={frameRef}
         className={className}
         style={style}
         sandbox={sandbox}
         referrerPolicy="no-referrer"
-        srcDoc={html}
+        srcDoc={frameHtml}
         title={title}
       />
     );
@@ -116,7 +135,7 @@ export function SandboxedHtmlFrame({
   return (
     <iframe
       key={frameState.url}
-      ref={iframeRef}
+      ref={frameRef}
       className={className}
       style={style}
       sandbox={sandbox}

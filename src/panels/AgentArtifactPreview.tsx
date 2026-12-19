@@ -2959,6 +2959,7 @@ function FilePreviewCore({
               className="agent-file-html-frame"
               mode="interactive"
               html={effectivePreview.renderHtml ?? effectivePreview.text}
+              onOpenLink={onOpenLink}
               title={name}
             />
           )

@@ -1369,6 +1369,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
               className="agent-file-html-frame"
               mode={entryPreview.mode}
               html={entryPreview.html}
+              onOpenLink={onOpenLink}
               title={selectedEntry?.name ?? "HTML"}
             />
           ) : entryPreview.kind === "rich-doc" ? (

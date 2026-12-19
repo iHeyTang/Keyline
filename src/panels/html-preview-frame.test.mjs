@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import {
   exceedsHtmlPreviewLimit,
   HTML_PREVIEW_MAX_BYTES,
+  htmlPreviewLink,
   htmlPreviewSandbox,
   htmlPreviewUrl,
+  htmlPreviewWithLinks,
 } from "./html-preview-frame.ts";
 
 const repoRoot = path.resolve(new URL("../..", import.meta.url).pathname);
@@ -42,6 +45,65 @@ test("exceedsHtmlPreviewLimit respects UTF-8 byte lengths including multibyte CJ
   assert.equal(exceedsHtmlPreviewLimit("日报", 6), false);
   assert.equal(exceedsHtmlPreviewLimit("日报", 5), true);
   assert.equal(HTML_PREVIEW_MAX_BYTES, 16 * 1024 * 1024);
+  // The native store reserves 1 KiB beyond the original file limit for the listener.
+  assert.ok(Buffer.byteLength(htmlPreviewWithLinks("").html) <= 1024);
+});
+
+test("file preview forwards a real linked thumbnail click before a restrictive file CSP and preserves local navigation", () => {
+  const start = '<!-- gallery -->\n<!doctype html>\n';
+  const body = '<html lang="zh-CN" data-test="a>b"><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'"></head><body></body>';
+  const { html, nonce } = htmlPreviewWithLinks(start + body);
+  assert.ok(html.startsWith(start + "<script>"));
+  assert.ok(html.endsWith("</script>" + body));
+  const frame = {};
+  let removed = false;
+  let click;
+  const messages = [];
+  const location = { href: "keyline-preview://localhost/id/index.html" };
+  runInNewContext(html.slice(start.length + "<script>".length, html.indexOf("</script>")), {
+    document: { currentScript: { remove() { removed = true; } } },
+    location,
+    parent: { postMessage(data) { messages.push(data); } },
+    window: { addEventListener(name, fn) { assert.equal(name, "click"); click = fn; } },
+  });
+  assert.ok(removed);
+  function tap(href, overrides = {}) {
+    let prevented = false;
+    const link = { getAttribute: () => href, hasAttribute: () => false };
+    click({
+      target: { closest: () => link },
+      button: 0, isTrusted: true, preventDefault() { prevented = true; }, ...overrides,
+    });
+    return prevented;
+  }
+  const url = "https://canvas.example/view?projectId=42&spaceId=5&focusNodeId=frame-8#node";
+  assert.equal(tap("#part-2"), false);
+  location.href = "about:srcdoc";
+  assert.equal(tap("#part-2"), true);
+  assert.equal(location.hash, "#part-2");
+  assert.equal(tap("./other.html"), false);
+  assert.equal(tap(url, { defaultPrevented: true }), false);
+  assert.equal(tap(url, { isTrusted: false }), true);
+  assert.equal(messages.length, 0);
+  assert.equal(tap(url), true);
+  assert.equal(messages.length, 1);
+  assert.equal(htmlPreviewLink({ source: frame, origin: "null", data: messages[0] }, frame, nonce), url);
+});
+
+test("only accepts web URLs from the current sandbox and its private click listener", () => {
+  const frame = {};
+  const { nonce } = htmlPreviewWithLinks("");
+  const data = { type: "keyline-preview-link", nonce, href: "http://example.org/page" };
+  const event = { source: frame, origin: "null", data };
+  assert.equal(htmlPreviewLink(event, frame, nonce), data.href);
+  assert.equal(htmlPreviewLink(event, {}, nonce), undefined);
+  assert.equal(htmlPreviewLink(event, frame, htmlPreviewWithLinks("").nonce), undefined);
+  assert.equal(htmlPreviewLink({ ...event, origin: "https://example.org" }, frame, nonce), undefined);
+  assert.equal(htmlPreviewLink({ ...event, data: null }, frame, nonce), undefined);
+  for (const href of [42, "#part-1", "//example.org", "javascript:alert(1)", "file:///tmp/doc", "data:text/html,x",
+    "keyline://task/new", "https://user@example.org/", "https://example.org/\n", "https://example.org/" + "中".repeat(1000)]) {
+    assert.equal(htmlPreviewLink({ ...event, data: { ...data, href } }, frame, nonce), undefined);
+  }
 });
 
 test("all HTML preview surfaces use SandboxedHtmlFrame with appropriate modes and isolated CSP", () => {
@@ -59,10 +121,10 @@ test("all HTML preview surfaces use SandboxedHtmlFrame with appropriate modes an
   assert.doesNotMatch(pluginHostSrc, /<iframe\b[^>]*\bsrcDoc=/);
 
   // Interactive mode for HTML files, micro-tool HTML views, and plugin webview panels; static mode for legacy docs and emails
-  assert.match(artifactPreviewSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"/);
+  assert.match(artifactPreviewSrc, /<SandboxedHtmlFrame[^>]*mode="interactive"[^>]*onOpenLink=\{onOpenLink\}/);
   assert.match(artifactPreviewSrc, /<SandboxedHtmlFrame[^>]*mode="static"[^>]*html=\{effectivePreview\.html\}/);
   assert.match(viewersSrc, /<SandboxedHtmlFrame[^>]*mode="static"[^>]*html=\{data\.htmlBody\}/);
-  assert.match(viewersSrc, /<SandboxedHtmlFrame[\s\S]*?mode=\{entryPreview\.mode\}/);
+  assert.match(viewersSrc, /<SandboxedHtmlFrame[^>]*mode=\{entryPreview\.mode\}[^>]*onOpenLink=\{onOpenLink\}/);
   assert.match(toolFormSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"[\s\S]*?html=\{result\.viewHtml\}/);
   assert.match(pluginHostSrc, /<SandboxedHtmlFrame[\s\S]*?mode="interactive"[\s\S]*?html=\{html\}/);
 

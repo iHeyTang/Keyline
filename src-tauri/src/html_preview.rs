@@ -9,7 +9,9 @@ use uuid::Uuid;
 
 pub(crate) const PREVIEW_SCHEME: &str = "keyline-preview";
 
-const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;
+// The renderer checks the original file against 16 MiB. The registered
+// document can also contain the file preview's inline link listener.
+const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024 + 1024;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 32;
 const ENTRY_TTL: Duration = Duration::from_secs(30 * 60);
