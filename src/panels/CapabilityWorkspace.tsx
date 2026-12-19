@@ -71,7 +71,10 @@ export function CapabilityDock({workspace,onOpenTab}:{
   };
   const first = active[0] ?? selected ?? rows[0];
   const app = snapshot?.plugins.find(p => p.slug === first.slug);
-  return <details ref={dock} className="kl-cap kl-cap-dock" onToggle={e => { if (!e.currentTarget.open) setError(""); }}>
+  return <details ref={dock} className="kl-cap kl-cap-dock" onToggle={e => {
+    // Once collapsed, the quick action must follow the next result in this conversation.
+    if (!e.currentTarget.open) { setError(""); setFocus(""); }
+  }}>
     <summary>{app?.name} · {first.result?.title || app?.actions.find(a => a.id === first.actionId)?.title}
       {" · "}<strong data-status={first.status}>{capabilityStatusLabel(first.status)}</strong>
       {first.status === "success" && safeCapabilityUrl(first.result?.url) &&
