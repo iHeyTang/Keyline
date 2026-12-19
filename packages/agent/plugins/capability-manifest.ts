@@ -64,6 +64,11 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
       (!r.hosts || (Array.isArray(r.hosts) && r.hosts.every(h => typeof h === "string" && /^[\w.-]+$/.test(h)))), "资源账号或站点无效");
     if (r.view) {
       const v = r.view;
+      if (v.panelEntry !== undefined) {
+        requireCapability(typeof v.panelEntry === "string" && /^[a-zA-Z0-9][\w-]{0,80}\.html$/.test(v.panelEntry) &&
+          !resources.some(other => other.view?.id === v.id && other.view.panelEntry !== v.panelEntry),
+          "同一资源视图需声明相同的包内 HTML 入口");
+      }
       requireCapability(validId(v.id) && [v.title, v.section].every(x => typeof x === "string" && x.trim() && x.length <= 80)
         && Array.isArray(v.actions) && v.actions.length && new Set(v.actions).size === v.actions.length
         && v.actions.every(id => actions.some(a => a.account === r.account && a.id === id && a.expose?.includes("panel"))),
@@ -127,15 +132,17 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
       requireCapability(isRecord(skill) && validId(skill.id) && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(skill.id) &&
         !seen.has(skill.id), "技能需要唯一的小写标识");
       seen.add(skill.id);
-      const { id, path, title, actionIds } = skill;
+      const { id, path, title, summary, actionIds } = skill;
       requireCapability(typeof path === "string" && path === `skills/${id}/SKILL.md`, "技能入口必须为 skills/<id>/SKILL.md");
       requireCapability(title === undefined || (typeof title === "string" && title.trim() && title.length <= 120 &&
         !/[\u0000-\u001f\u007f]/u.test(title)), "技能显示名称无效");
+      requireCapability(summary === undefined || (typeof summary === "string" && summary.trim() && summary.length <= 160 &&
+        !/[\u0000-\u001f\u007f\u2028\u2029]/u.test(summary)), "技能摘要无效");
       requireCapability(actionIds === undefined || (Array.isArray(actionIds) && actionIds.length && actionIds.length <= 128 &&
         new Set(actionIds).size === actionIds.length &&
         actionIds.every(key => actions.some(a => a.id === key && a.expose.includes("agent")))),
         "技能只能关联已开放给伙伴的动作");
-      return { id, path, ...(title ? { title: title.trim() } : {}), ...(actionIds ? { actionIds } : {}) };
+      return { id, path, ...(title ? { title: title.trim() } : {}), ...(summary ? {summary:summary.trim()} : {}), ...(actionIds ? { actionIds } : {}) };
     });
   }
   return parsed;

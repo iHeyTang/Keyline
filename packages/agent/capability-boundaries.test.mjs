@@ -125,3 +125,68 @@ test("selected part is verified under the same grant after restart without persi
   restored.grant({...loc,agentId:scope.agentId,resourceId:"A"},false);
   await assert.rejects(restored.reference(r.id,scope,"section-1"));
 });
+
+test("optional resource panels validate entry, install digest and file confinement; legacy schema still works",async t=>{
+  const dataDir=temp(t),source=join(dataDir,"source");
+  mkdirSync(source);
+  const registry=new KeylinePluginRegistry({dataDir});
+  t.after(()=>registry.stopAll());
+  const contributes={...structuredClone(sample),connectors:[connector]};
+  const view=contributes.resources[0].view;
+  const save=()=>writeFileSync(join(source,"manifest.json"),JSON.stringify({
+    schemaVersion:2,kind:"plugin",name:"Test",slug:target.slug,version:"2.0.0",author:"test",category:"tools",
+    tagline:"test",runtime:{mode:"daemon",transport:"stdio",entry:"index.mjs",permissions:["net:all"]},contributes,
+  }));
+  writeFileSync(join(source,"index.mjs"),"");
+  const src={directoryPath:source,enable:true};
+  save();
+  await registry.importPlugin(src);
+  assert.equal(registry.capabilityPanel(target.slug,"board"),undefined);
+  for (const name of ["../x.html","/bad.html","a.js","a/b.html","https://x.test/x.html",42]) {
+    view.panelEntry=name;
+    assert.throws(()=>parseCapabilities(contributes,["default"]),/包内 HTML/);
+  }
+  view.panelEntry="panel.html"; save();
+  await assert.rejects(registry.importPlugin(src),/512 KiB/);
+  writeFileSync(join(source,view.panelEntry),"x".repeat(512*1024+1));
+  await assert.rejects(registry.importPlugin(src),/512 KiB/);
+  const document="<p>Inbox</p>";
+  writeFileSync(join(source,view.panelEntry),document);
+  await registry.importPlugin(src);
+  assert.equal(registry.capabilityPanel(target.slug,"board"),document);
+  assert.equal(registry.capabilityPanel(target.slug,"other"),undefined);
+  const installed=join(dataDir,"plugins",target.slug,view.panelEntry);
+  writeFileSync(installed,"changed");
+  assert.equal(registry.capabilityPanel(target.slug,"board"),undefined);
+});
+
+test("desktop view binds to the calling conversation, identity, install and action list; approval stays in host",async t=>{
+  const dataDir=temp(t),calls=[];
+  let generation=1;
+  const manifest={slug:target.slug,version:"2",contributes:parseCapabilities(sample,["default"])};
+  const registry={capabilityManifests:()=>[{manifest,generation,platforms:new Map([["default","ext:"+target.slug]])}],
+    capabilityPanel:()=>"<h1>Tickets</h1>"};
+  const connectors={store:{
+    listEndpoints:p=>p==="ext:"+target.slug?["one","two"].map(id=>({id,label:"Service",enabled:true})):[],
+    listChannelLinksByChannelIds:()=>[],
+  },invokeCapability:async (_ep,_p,op)=>{calls.push(op.actionId);return {data:{state:"open"}};}};
+  const store={dataDir,workspace:{getAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
+  const host=new CapabilityHost({registry,connectors,store,mcp:{close(){}},browser:{getStatus:()=>({tabs:[]})}});
+  t.after(()=>host.close());
+  const view={slug:target.slug,id:"board"};
+  assert.equal((await host.handle("plugin_capability_list",scope)).panel,undefined);
+  assert.equal((await host.handle("plugin_capability_list",{panel:view})).panel,undefined);
+  const {panel}=await host.handle("plugin_capability_list",{...scope,panel:view});
+  assert.equal(panel.html,"<h1>Tickets</h1>");
+  const request={...target,...scope,panel:{id:view.id,revision:panel.revisions.one},input:{ticket:"A"},requestId:"submit"};
+  for(const other of [{endpointId:"two"},{channelId:"other"},{actionId:"preview"},{agentId:"other"}]){
+    await assert.rejects(host.handle("plugin_capability_invoke",{...request,...other}),/面板/);
+  }
+  const saved=await host.handle("plugin_capability_invoke",request);
+  assert.equal(saved.status,"pending");
+  assert.deepEqual(calls,["preview"]);
+  generation++;
+  await assert.rejects(host.handle("plugin_capability_invoke",request),/面板/);
+  const old=await host.handle("plugin_capability_invoke",{...target,...scope,actionId:"inspect",input:{ticket:"A"},requestId:"old"});
+  assert.equal(old.status,"success");
+});

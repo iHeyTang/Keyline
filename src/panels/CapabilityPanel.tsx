@@ -6,6 +6,7 @@ import type {
 import { useI18n } from "../shared/i18n";
 import { ConnectorQrCardView } from "./AgentSnippetCard";
 import type { ConnectorQrSnippetCard } from "./agent-snippets";
+import { CapabilityFrame } from "./CapabilityFrame";
 import { CapabilityForm } from "./CapabilityForm";
 import { CapabilityGrants } from "./CapabilityGrants";
 import { CapabilityResult } from "./CapabilityResult";
@@ -33,6 +34,7 @@ type Operation = (callback: () => Promise<void>) => void;
 export function CapabilityPanel(props: PanelProps) {
   const { tr } = useI18n();
   const { taskId, channelId, agentId } = props;
+  const viewSlug = props.view?.slug, viewId = props.view?.id;
   const [snapshot, setSnapshot] = useState<CapabilitySnapshot>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -41,7 +43,8 @@ export function CapabilityPanel(props: PanelProps) {
   const load = useCallback(async () => {
     const current = ++latest.current;
     try {
-      const next = await capabilities.list({ taskId, channelId, agentId, includeLocalChannels:props.grantsOnly });
+      const next = await capabilities.list({ taskId, channelId, agentId, includeLocalChannels:props.grantsOnly,
+        ...(viewSlug && viewId ? {panel:{slug:viewSlug,id:viewId}} : {}) });
       if (current === latest.current) {
         setSnapshot(next);
 
@@ -49,7 +52,7 @@ export function CapabilityPanel(props: PanelProps) {
     } catch (failure) {
       if (current === latest.current) { setSnapshot(undefined); setError(String(failure)); }
     }
-  }, [taskId, channelId, agentId,props.grantsOnly]);
+  }, [taskId, channelId, agentId,props.grantsOnly,viewSlug,viewId]);
 
   useEffect(() => {
     void load();
@@ -91,7 +94,7 @@ export function CapabilityPanel(props: PanelProps) {
   };
 
   return (
-    <div className="kl-cap" aria-busy={busy}>
+    <div className={props.view ? "kl-cap kl-cap-sidebar" : "kl-cap"} aria-busy={busy}>
       <fieldset disabled={busy}>
         {busy && <small role="status">{tr("处理中…", "Working…")}</small>}
         {error && <p role="alert">{error}</p>}
@@ -99,7 +102,7 @@ export function CapabilityPanel(props: PanelProps) {
         {snapshot && !plugins.length && <p>{tr("暂无可用插件。", "No plugins available.")}</p>}
         {snapshot && plugins.map(plugin => {
           const account = <PluginAccounts key={plugin.slug + "@" + plugin.version} {...props}
-            plugin={plugin} snapshot={snapshot} run={run} onDismissError={() => setError("")} />;
+            plugin={plugin} snapshot={snapshot} run={run} reload={load} onDismissError={() => setError("")} />;
           if (props.view) return account;
           return <details key={plugin.slug} className="kl-cap-stack">
             <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
@@ -130,6 +133,7 @@ interface AppProps extends PanelProps {
   plugin: CapabilityPlugin;
   snapshot: CapabilitySnapshot;
   run: Operation;
+  reload: () => Promise<void>;
   onDismissError: () => void;
 }
 
@@ -142,8 +146,10 @@ function PluginAccounts(props: AppProps) {
   const channel = channels.find(c => c.id === localChannel) ?? (channels.length === 1 ? channels[0] : undefined);
   const [disconnect, setDisconnect] = useState(false);
   const [qr, setQr] = useState<ConnectorQrSnippetCard>();
+  const connected = plugin.identities.filter(i => i.connected);
   const identity = plugin.identities.find((i) => i.endpointId === endpointId)
-    ?? (endpointId === undefined && plugin.identities.length === 1 ? plugin.identities[0] : undefined);
+    ?? (endpointId === undefined && plugin.identities.length === 1 ? plugin.identities[0] : undefined)
+    ?? (endpointId === undefined && props.view && connected.length === 1 ? connected[0] : undefined);
   const account = plugin.accounts.find((a) => a.id === identity?.account);
 
   const beginQr = (auth: NonNullable<CapabilityIdentity["authorization"]>, scopes?:string[]) => run(async () => {
@@ -175,6 +181,7 @@ function PluginAccounts(props: AppProps) {
 
   return (
     <>
+      <div className={props.view && identity?.connected ? "kl-cap-account" : "kl-cap-stack"}>
       {!!plugin.identities.length && (
         <select aria-label={tr("选择账号", "Account")} value={identity?.endpointId ?? ""}
           onChange={(event) => { setEndpointId(event.target.value); setDisconnect(false); setQr(undefined); props.onDismissError(); }}>
@@ -183,7 +190,7 @@ function PluginAccounts(props: AppProps) {
             <option key={i.endpointId} value={i.endpointId}>
               {i.title}{props.snapshot.receipts.some((r) => r.slug === plugin.slug && r.endpointId === i.endpointId && r.status === "pending")
                 ? tr(" · 待确认", " · Review") : ""}
-              {plugin.identities.length > 1 ? " · " + i.endpointId : ""}
+              {plugin.identities.some(other => other !== i && other.title === i.title) ? " · " + i.endpointId : ""}
             </option>
           ))}
         </select>
@@ -216,6 +223,7 @@ function PluginAccounts(props: AppProps) {
         {identity?.connected && account?.mcpUrl && (
           <button type="button" onClick={() => setDisconnect(!disconnect)}>{disconnect ? tr("取消", "Cancel") : tr("断开", "Disconnect")}</button>
         )}
+      </div>
       </div>
       {identity?.error && <p role="alert">{identity.error}</p>}
       {qr && qr.endpointId === identity?.authorization?.endpointId && (
@@ -256,7 +264,7 @@ function PluginAccounts(props: AppProps) {
               const checked = e.currentTarget.checked;
               void run(async()=>{await capabilities.skill(plugin.slug,skill.id,props.agentId!,checked);});
             }} />
-            <span>{skill.title}<small style={{display:"block",overflowWrap:"anywhere"}}>{skill.id}</small></span>
+            <span title={skill.description}>{skill.title}{skill.summary && <small style={{display:"block",overflowWrap:"anywhere"}}>{skill.summary}</small>}</span>
           </label>)}
         </details>
       )}
@@ -281,7 +289,8 @@ function PluginAccounts(props: AppProps) {
                 g.actionId === e.actionId && g.agentId === props.agentId && !g.projectId)} />)}
         </details>
       )}
-      {!props.manage && identity && account && <AccountWorkspace key={identity.endpointId + ":" + identity.connected} {...props} identity={identity} />}
+      {!props.manage && identity && account && <AccountWorkspace key={JSON.stringify([props.taskId,props.agentId,props.channelId,identity.endpointId,identity.connected,
+        props.view?.id,props.snapshot.panel?.revisions[identity.endpointId]])} {...props} identity={identity} />}
     </>
   );
 }
@@ -301,6 +310,11 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
     row.slug === slug && row.endpointId === endpointId && (taskId ? row.taskId === taskId : !row.taskId && row.channelId === channelId));
   const [section, setSection] = useState(props.grantsOnly ? "grants"
     : receipts.some((r) => r.status === "pending" || r.status === "running") ? "history" : "use");
+  const [fallback,setFallback] = useState(false);
+  const panel = snapshot.panel?.slug === slug && snapshot.panel.viewId === props.view?.id &&
+    !props.grantsOnly && identity.connected && actions.length ? snapshot.panel : undefined;
+  const revision = panel?.revisions[endpointId];
+  const custom = !!panel && !!revision && !fallback;
   const [selected, setSelected] = useState("");
   const [choices, setChoices] = useState<Map<string, { receiptId: string; item: ResourceChoice }>>(new Map());
   const [focus, setFocus] = useState<string>();
@@ -332,17 +346,17 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
     setNotice("");
   });
 
-  const reference = (id: string, partId?:string) => run(async () => {
+  const cite = async (id: string, partId?:string) => {
     const ref = await capabilities.reference(scope, id, partId);
     if (mounted.current) {
       props.onReference?.(capabilityCitation(plugin.name, ref));
       setNotice(tr("已引用到草稿，请核对后再发送。", "Added to draft. Review before sending."));
     }
-  });
-  const open = (id: string, artifact=false) => run(async () => {
+  };
+  const open = async (id: string, artifact=false) => {
     const { tabId } = await capabilities.open(scope, id, artifact);
     if (mounted.current) props.onOpenTab?.(tabId);
-  });
+  };
   const currentAction = receiptAction ?? action;
   const resourceId = currentAction?.resourceKey
     ? (receipt?.input ?? choice?.input)?.[currentAction.resourceKey] : undefined;
@@ -362,6 +376,24 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
         </div>
       )}
       {notice && <small role="status">{notice}</small>}
+      {(fallback || (!panel && sections.some(view => view.panelEntry) && identity.connected)) && section === "use" && <p role="alert">{tr("面板加载失败，已切换到基础操作。","Panel failed to load. Using basic actions.")}</p>}
+      {custom && (
+        <CapabilityFrame html={panel.html} title={sections[0].title} account={account}
+          active={section === "use" && !receipt} actions={actions.map(a => a.id)} receipts={receipts}
+          onFailure={() => setFallback(true)}
+          onReview={id => { setSection("use"); setFocus(id); setNotice(""); }}
+          run={async (actionId,input) => {
+            setNotice("");
+            const saved = await capabilities.run(scope,target,actionId,input,crypto.randomUUID(),{id:panel.viewId,revision});
+            if (mounted.current) {
+              if (saved.status === "pending" || saved.status === "unknown") await props.reload();
+              else void props.reload();
+            }
+            return saved;
+          }}
+          reference={agentId && props.onReference ? cite : undefined}
+          open={open} />
+      )}
       {section === "grants" && agentId && (
         <CapabilityGrants {...{ identity, plugin, agentId, agentName, projectId, projectName }}
           initialAction={currentAction} initialResource={typeof resourceId === "string" ? resourceId : undefined}
@@ -389,10 +421,10 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
           onBack={() => { setFocus(undefined); setNotice(""); }}
           onDecide={(approve,subject) => showReceipt(() => capabilities.decide(receipt.id, approve,subject))}
           onRefresh={() => showReceipt(() => capabilities.refresh(receipt.id))}
-          onReference={agentId && props.onReference ? (partId) => reference(receipt.id,partId) : undefined}
-          onOpen={(artifact) => open(receipt.id,artifact)}
+          onReference={agentId && props.onReference ? (partId) => run(() => cite(receipt.id,partId)) : undefined}
+          onOpen={(artifact) => run(() => open(receipt.id,artifact))}
           onPage={(input) => showReceipt(() => capabilities.run(scope, target, receipt.actionId, input, crypto.randomUUID()))}
-          onPick={(item) => {
+          onPick={custom ? undefined : (item) => {
             const next = choiceAction(actions, item) ?? action;
             if (!next) return;
             setChoices((old) => new Map(old).set(next.resource ?? next.id, { item, receiptId: receipt.id }));
@@ -410,7 +442,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
             </button>
           ))}
         </div>
-      ) : identity.connected && action ? (
+      ) : custom ? null : identity.connected && action ? (
         <div className="kl-cap-stack">
           {choice && (
             <div className="kl-cap-row">

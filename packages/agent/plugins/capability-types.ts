@@ -17,7 +17,7 @@ export interface CapabilityResource {
   hosts?: string[];
   /** Opt in to UUID normalization, optionally from the final path segment on declared hosts. */
   idFormat?: "uuid";
-  view?: { id:string; title:string; section:string; actions:string[] };
+  view?: { id:string; title:string; section:string; actions:string[]; panelEntry?:string };
 }
 export interface CapabilityField {
   type: "string" | "number" | "boolean" | "object" | "array" | "integer";
@@ -72,6 +72,7 @@ export interface CapabilitySkillDeclaration {
   id:string;
   path:string;
   title?:string;
+  summary?:string;
   actionIds?:string[];
 }
 export interface CapabilityDeclarations {
@@ -95,7 +96,7 @@ export interface CapabilityIdentity {
 export interface CapabilityPlugin extends CapabilityDeclarations {
   replacesLegacyAccess?: boolean;
   pendingActions?: string[];
-  skillChoices?: { id:string; title:string; description:string; enabled:boolean; actionIds?:string[] }[];
+  skillChoices?: { id:string; title:string; description:string; summary?:string; enabled:boolean; actionIds?:string[] }[];
   slug: string;
   name: string;
   version: string;
@@ -145,6 +146,8 @@ export interface CapabilityReceipt {
   error?: string;
 }
 export interface CapabilitySnapshot {
+  /** Sent only on a desktop request for this particular pinned view. */
+  panel?: { slug: string; viewId: string; html: string; revisions: Record<string,string> };
   localChannels?: {id:string;title:string}[];
   plugins: CapabilityPlugin[];
   grants: CapabilityGrant[];

@@ -113,7 +113,10 @@ export function choiceAction<T extends { id: string; risk: string; resourceKey?:
 }
 
 export function capabilityCitation(app: string, reference: { title?: string; url?: string; text: string; resourceId?:string; version?:string; partId?:string }) {
-  const heading = [app, reference.title, reference.resourceId, reference.partId, reference.version].filter(Boolean).join(" · ");
+  // Stable identifiers and versions remain in the host receipt. Include a locator in the
+  // draft only when the source has neither a human-readable name nor a usable URL.
+  const heading = [app, reference.title || (!safeCapabilityUrl(reference.url) && reference.resourceId)]
+    .filter(Boolean).join(" · ");
   return [heading, safeCapabilityUrl(reference.url), reference.text.trim()]
     .filter(Boolean).join("\n").split("\n").map((line) => "> " + line).join("\n");
 }

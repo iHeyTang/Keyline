@@ -67,6 +67,24 @@ export class CapabilityHost {
     void this.rescan().catch(() => {});
   }
 
+  private readonly panelKey = randomUUID();
+
+  private panel(slug: string, viewId: string, s: CapabilityScope) {
+    const binding = this.bindings().find(b => b.plugin.slug === slug);
+    if (!binding || !s.agentId || !(s.channelId || s.taskId)) return;
+    const { plugin } = binding;
+    const resources = plugin.resources.filter(r => r.view?.id === viewId);
+    if (!resources.length) return;
+    const html = binding.panelHtml ?? this.deps.registry.capabilityPanel?.(slug, viewId);
+    if (!html) return;
+    // Remount on account replacement, package change or session switch, even at the same version.
+    const revisions = Object.fromEntries(plugin.identities.filter(i => i.connected &&
+      resources.some(r => r.account === i.account)).map(i => [i.endpointId,
+      createHash("sha256").update(JSON.stringify([this.panelKey, slug, viewId, s, plugin.version,
+        i.endpointId, binding.principal(i.endpointId), resources])).update(html).digest("hex")]));
+    return { slug, viewId, html, revisions };
+  }
+
   private async rescan(agentId?:string) {
     const accounts = this.deps.registry.capabilityManifests().flatMap(({manifest}) =>
       manifest.contributes.accounts!.filter(a => a.mcpUrl).map(a => ({slug:manifest.slug,a})));
@@ -247,10 +265,11 @@ export class CapabilityHost {
     if (!s.agentId || !(s.channelId || s.taskId) || !this.safeScope(s)) return [];
     const tools = this.availableTools(s,draftProjectId).filter(t=>!readOnly || t.tool.riskLevel==="read");
     return [...new Set(tools.map(t=>t.pluginSlug))].flatMap(slug=>{
+      const pluginName = this.bindings().find(b=>b.plugin.slug===slug)?.plugin.name ?? slug;
       const granted = tools.filter(t=>t.pluginSlug===slug);
       return this.sources(slug).filter(skill=>this.runtime.skillEnabled(slug,skill.id,s.agentId!) &&
         (!skill.actionIds || granted.some(t=>skill.actionIds!.includes(t.target.actionId))))
-        .map(skill=>({...skill,slug,qualifiedId:"plugin:"+slug+":"+skill.id}));
+        .map(skill=>({...skill,slug,pluginName,qualifiedId:"plugin:"+slug+":"+skill.id}));
     });
   }
 
@@ -415,6 +434,9 @@ export class CapabilityHost {
       case "plugin_capability_list": {
         await this.rescan();
         const snapshot = this.runtime.list(s);
+        if (isRecord(args.panel)) {
+          snapshot.panel = this.panel(id(args.panel.slug), id(args.panel.id), s);
+        }
         snapshot.plugins = snapshot.plugins.map(plugin => {
           const sources = this.sources(plugin.slug);
           const pendingActions = s.agentId ? this.runtime.pendingActions(plugin.slug,s.agentId) : [];
@@ -422,8 +444,8 @@ export class CapabilityHost {
           if (s.agentId && bundledCapabilityProviders.some(p=>p.slug===plugin.slug && p.legacy)) {
             plugin = {...plugin, replacesLegacyAccess:this.managesProvider(plugin.slug,s.agentId)};
           }
-          return !sources.length ? plugin : {...plugin,skillChoices:sources.map(({id,title,description,actionIds}) =>
-            ({id,title,description,actionIds,enabled:!s.agentId || this.runtime.skillEnabled(plugin.slug,id,s.agentId)}))};
+          return !sources.length ? plugin : {...plugin,skillChoices:sources.map(({id,title,description,summary,actionIds}) =>
+            ({id,title,description,summary,actionIds,enabled:!s.agentId || this.runtime.skillEnabled(plugin.slug,id,s.agentId)}))};
         });
         if (s.agentId && !s.channelId && !s.taskId && args.includeLocalChannels === true) {
           const channels = this.deps.store.workspace.listChannels().filter(c => !c.archived && c.kind === "direct" &&
@@ -463,6 +485,17 @@ export class CapabilityHost {
         return result;
       }
       case "plugin_capability_invoke":
+        if (args.panel !== undefined) {
+          check(isRecord(args.panel), "无效面板请求");
+          const viewId = id(args.panel.id);
+          const panel = this.panel(id(args.slug), viewId, s);
+          const plugin = this.bindings().find(b => b.plugin.slug === args.slug)?.plugin;
+          const identity = plugin?.identities.find(i => i.connected && i.endpointId === args.endpointId);
+          check(identity && panel && typeof args.panel.revision === "string" &&
+            panel.revisions[identity.endpointId] === args.panel.revision &&
+            plugin?.resources.some(r => r.account === identity.account && r.view?.id === viewId &&
+              r.view.actions.includes(id(args.actionId))), "面板、账号或操作已变更，请重新打开");
+        }
         check(isRecord(args.input),"动作参数无效");
         return this.runtime.invoke({slug:id(args.slug),endpointId:id(args.endpointId),actionId:id(args.actionId)},
           args.input,id(args.requestId),s,"panel");

@@ -30,12 +30,12 @@ type FlowStatus = { enabled: boolean; id?: string; filters?:Record<string,string
 export const capabilities = {
   skill: (slug:string,skillId:string,agentId:string,enabled:boolean) =>
     call("plugin_capability_skill",{slug,skillId,agentId,enabled}),
-  list: (scope: ConversationScope & {includeLocalChannels?:boolean}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
+  list: (scope: ConversationScope & {includeLocalChannels?:boolean; panel?:{slug:string;id:string}}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
   dismissReminders: (slug:string, agentId:string) => call("plugin_capability_dismiss_reminders",{slug,agentId}),
   grant: (grant: CapabilityGrant, enabled: boolean) =>
     call("plugin_capability_grant", { ...grant, enabled }),
-  run: (scope: ConversationScope, target: Target, actionId: string, input: CapabilityInput, requestId: string) =>
-    call<CapabilityReceipt>("plugin_capability_invoke", { ...scope, ...target, actionId, input, requestId }),
+  run: (scope: ConversationScope, target: Target, actionId: string, input: CapabilityInput, requestId: string, panel?:{id:string; revision:string}) =>
+    call<CapabilityReceipt>("plugin_capability_invoke", { ...scope, ...target, actionId, input, requestId, ...(panel ? {panel} : {}) }),
   decide: (id: string, approve: boolean, browserSubject?:string) => call<CapabilityReceipt>("plugin_capability_decide", { id, approve, browserSubject }),
   refresh: (id: string) => call<CapabilityReceipt>("plugin_capability_refresh", { id }),
   auth: (slug: string, account: string, disconnect = false) =>

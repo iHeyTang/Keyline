@@ -1189,6 +1189,19 @@ function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipR
   return entries;
 }
 
+function inspectPanels(manifest: KeylinePluginManifest, entries: ZipReadEntry[]) {
+  const panelDigests: Record<string,string> = {};
+  for (const { view } of manifest.contributes.resources ?? []) {
+    if (!view?.panelEntry || panelDigests[view.panelEntry]) continue;
+    const matches = entries.filter(e => e.name === view.panelEntry);
+    const file = matches[0]?.data;
+    if (matches.length !== 1 || !file?.length || file.length > 512 * 1024 ||
+        !file.toString("utf8").trim()) throw new Error("资源面板需为包内单个 HTML 文件，最大 512 KiB");
+    panelDigests[view.panelEntry] = createHash("sha256").update(file).digest("hex");
+  }
+  return panelDigests;
+}
+
 export function packKeylinePluginDir(dirPath: string, options?: { signingKey?: import("node:crypto").KeyObject }): {
   archive: Buffer;
   filename: string;
@@ -1202,6 +1215,7 @@ export function packKeylinePluginDir(dirPath: string, options?: { signingKey?: i
   }
   const manifest = validateKeylinePluginManifest(JSON.parse(manifestEntry.data.toString("utf8")));
   inspectPluginSkills(manifest, entries);
+  inspectPanels(manifest, entries);
   if (!entries.some((e) => e.name === manifest.runtime.entry)) {
     throw new Error(`目录缺少 manifest.runtime.entry 指定的入口文件：${manifest.runtime.entry}`);
   }
@@ -1231,6 +1245,7 @@ interface PersistedPluginEntry {
   publisherFingerprint?: string;
   primaryConnector?: string;
   skillDigest?: string;
+  panelDigests?: Record<string,string>;
   slug: string;
   enabled: boolean;
   installedAt: number;
@@ -1680,6 +1695,7 @@ export class KeylinePluginRegistry {
           if (SLUG_RE.test(slug) && isPlainObject(entry)) {
             this.state.set(slug, {
               slug,
+              ...(entry.panelDigests ? {panelDigests:entry.panelDigests} : {}),
               ...(typeof entry.skillDigest === "string" ? { skillDigest: entry.skillDigest } : {}),
               ...(typeof entry.primaryConnector === "string" && SAFE_ID_RE.test(entry.primaryConnector) ? { primaryConnector: entry.primaryConnector } : {}),
               enabled: entry.enabled !== false,
@@ -1943,6 +1959,25 @@ export class KeylinePluginRegistry {
     });
   }
 
+  /** Resolve only the installed view declaration. A missing or modified file falls back to the schema UI. */
+  capabilityPanel(slug: string, viewId: string): string | undefined {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug);
+    if (!entry?.enabled || !entry.panelDigests || !manifest || manifest.schemaVersion < 2 ||
+        (manifest.os && !manifest.os.includes(currentOsTag()))) return;
+    const name = manifest.contributes.resources?.find(r => r.view?.id === viewId)?.view?.panelEntry;
+    if (!name || !Object.hasOwn(entry.panelDigests, name)) return;
+    const root = this.packageDirFor(slug);
+    const path = join(root, name);
+    try {
+      const stat = lstatSync(path);
+      if (!lstatSync(root).isDirectory() || !stat.isFile() || stat.size > 512 * 1024) return;
+      const data = readFileSync(path);
+      if (createHash("sha256").update(data).digest("hex") === entry.panelDigests[name]) return data.toString("utf8");
+    } catch { /* The plugin may have been removed during a reload. */ }
+    return;
+  }
+
   listCapabilitySkills(slug: string): PluginSkillSource[] {
     const entry = this.state.get(slug);
     const manifest = this.manifests.get(slug);
@@ -2085,6 +2120,7 @@ export class KeylinePluginRegistry {
   private readSourceEntries(source: KeylinePluginImportSource): {
     format: "kplugin-zip-v1" | "directory";
     skillDigest?: string;
+    panelDigests?: Record<string,string>;
     entries: ZipReadEntry[];
     manifest: KeylinePluginManifest;
     hasChecksums: boolean;
@@ -2157,6 +2193,7 @@ export class KeylinePluginRegistry {
     }
     const manifest = validateKeylinePluginManifest(rawManifest);
     const { digest: skillDigest } = inspectPluginSkills(manifest, entries);
+    const panelDigests = inspectPanels(manifest, entries);
 
     if (manifest.os && !manifest.os.includes(currentOsTag())) {
       throw new Error(`此插件仅支持 ${manifest.os.join(" / ")}，当前系统为 ${currentOsTag()}。`);
@@ -2203,6 +2240,7 @@ export class KeylinePluginRegistry {
     return {
       format,
       skillDigest,
+      ...(Object.keys(panelDigests).length ? {panelDigests} : {}),
       entries,
       manifest,
       hasChecksums,
@@ -2360,6 +2398,7 @@ export class KeylinePluginRegistry {
       const enabled = source.enable ?? existing?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
+        ...(parsed.panelDigests ? {panelDigests:parsed.panelDigests} : {}),
         ...(parsed.skillDigest ? { skillDigest: parsed.skillDigest } : {}),
         ...(primaryConnector ? { primaryConnector } : {}),
         enabled,

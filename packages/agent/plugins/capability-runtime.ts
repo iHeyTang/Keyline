@@ -12,6 +12,7 @@ import { isRecord, requireCapability as check, validateInput } from "./capabilit
 
 export interface CapabilityScope { taskId?: string; channelId?: string; agentId?: string; projectId?: string }
 export interface CapabilityBinding {
+  panelHtml?: string;
   plugin: CapabilityPlugin;
   skills?: readonly (Omit<import("./plugin-skills.ts").PluginSkillSource,"directory"> & {directory?:string})[];
   /** Includes install generation + principal, not transient connection health. */

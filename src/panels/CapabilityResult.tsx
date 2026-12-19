@@ -132,7 +132,7 @@ export function CapabilityResult({
         <button type="button" onClick={() => onPage({ ...input, ...page })}>{tr("下一页", "Next page")}</button>
       )}
       {output.kind === "json" && (
-        <details open={!text && (!onPick || !items.length)}>
+        <details open={!text && !items.length && !blocks.length}>
           <summary>{tr("完整结果", "Full result")}</summary>
           <pre>{output.text}</pre>
         </details>
