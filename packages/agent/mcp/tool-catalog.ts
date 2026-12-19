@@ -1263,6 +1263,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             url: { type: "string" },
             tabId: { type: "string" },
             profileId: { type: "string" },
+            receiptId: { type: "string", description: "For plugin results pass the original receipt id, exact URL and reveal:true. Omit profileId and tabId." },
+            linkId: { type: "string", description: "For an item in result.links, pass its id with receiptId." },
             newTab: { type: "boolean" },
             reveal: { type: "boolean" },
           },

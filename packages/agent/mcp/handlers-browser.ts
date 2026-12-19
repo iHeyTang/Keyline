@@ -123,6 +123,14 @@ export async function handleBrowserMcpTool(
         if (!url) throw new Error("请提供要打开的网页地址（url）。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim() : undefined;
+        if (args.receiptId !== undefined || args.linkId !== undefined) {
+          if (!ctx.callbacks.openCapabilityPage || typeof args.receiptId !== "string" ||
+              (args.linkId !== undefined && typeof args.linkId !== "string") ||
+              tabId || profileId || args.reveal !== true) throw new Error("请使用原回执和 reveal:true 展示网页");
+          const opened = await ctx.callbacks.openCapabilityPage(grant,args.receiptId,args.linkId,url);
+          return {...opened,sidebarLink:"keyline://browser/tab/"+opened.tabId};
+        }
+        if (profileId && /^[^a-z0-9-]*kl-site-/i.test(profileId)) throw new Error("请通过插件回执打开此账号网页");
         const opened = await ctx.callbacks.browser.open({
           url,
           ...(tabId ? { tabId } : {}),

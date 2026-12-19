@@ -3,6 +3,7 @@ import { callFeishuOpenApi, getFeishuAppCredentials, parseStoredUserOAuthState }
 import type { BundledConnectorContext, PlatformEndpoint } from "../types.ts";
 import type { CapabilityInput } from "../../plugins/capability-types.ts";
 import { isRecord, requireCapability as check } from "../../plugins/capability-manifest.ts";
+import { threadContent } from "./feishu-im.ts";
 import { parseFeishuRestMessageItem } from "./feishu-plugin.ts";
 
 // These are requested only by the separate, explicit IM consent button.
@@ -124,11 +125,9 @@ export async function readPersonalMessages(
   }
   return { title:"飞书原消息",url:origin.url,remoteId:origin.id,data:{
     messageId:origin.id,threadId:first.externalThreadId,version:first.timestamp,nextPageToken,
-    messages:rows.map(msg => ({
-      sender:msg.senderName,time:msg.timestamp,
+    ...threadContent(rows.map(msg => ({
+      id:msg.externalMessageId,sender:msg.senderName,time:msg.timestamp,body:msg.text,
       text:[msg.text,...(msg.attachments ?? []).map(item => item.name || item.kind)].filter(Boolean).join("  "),
-    })),
-    text:rows.map(msg => [msg.senderName,msg.text,...(msg.attachments ?? []).map(item => item.name || item.kind)]
-      .filter(Boolean).join("  ")).join("\n"),
+    }))),
   }};
 }

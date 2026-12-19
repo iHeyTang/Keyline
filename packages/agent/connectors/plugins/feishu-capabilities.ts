@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { InboundAttachment } from "../types.ts";
 import { downloadFeishuAttachment } from "./feishu-plugin.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { ConnectorManager } from "../connector-manager.ts";
@@ -7,6 +6,7 @@ import { parseFeishuResourceRef, readFeishuRecordById, simplifyBitableFieldValue
 import { personalMessageScopes, readPersonalMessages } from "./feishu-personal-messages.ts";
 import { feishuSkills } from "./feishu-skills.ts";
 import { feishuPanel } from "./feishu-panel.ts";
+import { feishuSites, threadContent } from "./feishu-im.ts";
 import type { CapabilityBinding } from "../../plugins/capability-runtime.ts";
 import type { CapabilityAction, CapabilityField, CapabilityInput } from "../../plugins/capability-types.ts";
 import { isRecord, requireCapability as check } from "../../plugins/capability-manifest.ts";
@@ -18,7 +18,7 @@ const ref = field("文档链接或标识");
 const table = { urlOrToken:field("多维表格链接或标识"),tableId:field("数据表 ID") };
 const auth = ["bot","user"] as const;
 const actions: CapabilityAction[] = [];
-const hosts = ["feishu.cn","larksuite.com","larkoffice.com"];
+const hosts = feishuSites;
 function add(account:string,id:string,title:string,resource:string,properties:Record<string,CapabilityField>,
              required:string[], resourceKey?:string, risk:CapabilityAction["risk"]="read") {
   actions.push({ id:account+"."+id,title,account,handler:id,risk,resource:account+"."+resource,resourceKey,
@@ -95,12 +95,15 @@ function validateTarget(action: CapabilityAction, input: CapabilityInput) {
 }
 
 // No media key, direct download URL or user-provided filename is accepted as a locator.
-function textFiles(messageId:string, attachments?:InboundAttachment[]) {
-  return (attachments ?? []).flatMap(file => {
-    if (file.messageId !== messageId || file.kind !== "file" || !file.externalMediaKey ||
-        !file.name || !/\.(?:txt|md|csv|tsv|json|log)$/i.test(file.name)) return [];
-    const id = createHash("sha256").update(JSON.stringify([messageId,file.externalMediaKey,file.name])).digest("hex");
-    return [{file,id}];
+function textFiles(messageId:string, attachments?:unknown) {
+  if (!Array.isArray(attachments)) return [];
+  return attachments.filter(isRecord).flatMap(raw => {
+    const {name,externalMediaKey} = raw;
+    if (raw.messageId !== messageId || raw.kind !== "file" ||
+        typeof externalMediaKey !== "string" || !externalMediaKey.trim() ||
+        typeof name !== "string" || !/\.(?:txt|md|csv|tsv|json|log)$/i.test(name)) return [];
+    const id = createHash("sha256").update(JSON.stringify([messageId,externalMediaKey,name])).digest("hex");
+    return [{file:{kind:"file" as const,name,externalMediaKey,messageId},id}];
   });
 }
 
@@ -210,6 +213,15 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
     return row;
   }
   const sections = { message:"话题", document:"文档", table:"多维表格" };
+  // The last locally viewed event IDs only. Never infer upstream read status from a bot reply,
+  // an Agent using its own grant, the digester, or a background citation revalidation.
+  const cursor = "feishu.im.panel.opened";
+  function opened(id:string) {
+    try {
+      const value:unknown = JSON.parse(manager.store.getCursor(id,cursor) || "[]");
+      return new Set<string>(Array.isArray(value) ? value.filter(v=>typeof v === "string") : []);
+    } catch { return new Set<string>(); }
+  }
   return {
     skills: feishuSkills,
     panelHtml: feishuPanel,
@@ -245,10 +257,14 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         const id = account + "." + type;
         const sectionActions = actions.filter(a => a.resource === id).map(a => a.id);
         return sectionActions.length ? [{account,id,title,hosts,
-          view:{id:"feishu",title:"飞书",section:title,actions:sectionActions},
+          ...(type === "message" ? {view:{id:"feishu",title:"飞书",section:title,actions:sectionActions}} : {}),
         }] : [];
       })),
-      actions,eventSources:[],webApps:[],
+      actions,eventSources:[],
+      webApps:auth.map(account=>({
+        id:account+".drive",account,title:"飞书云文档",origins:hosts.map(domain=>"https://"+domain),
+        hosts,homeUrl:"https://feishu.cn/drive/home/",
+      })),
     },
     principal(id) {
       const {endpoint:e,kind} = resolve(id);
@@ -268,7 +284,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           fields:Object.fromEntries(Object.keys(t.fields).map(k => [k,row.fields[k] ?? null])) };
       }
     },
-    async run(action,id,input,requestId,beforeDispatch,approvedPreview) {
+    async run(action,id,input,requestId,beforeDispatch,approvedPreview,scope) {
       const t = target(id,input);
       const {endpointId,authMode} = t;
       if (authMode === "user" && (action.handler === "messages" || action.handler === "lookup")) {
@@ -276,12 +292,16 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         return manager.runBundledConnector(endpointId,"feishu",ctx =>
           readPersonalMessages(ctx,input,origin,() => manager.store.getEndpoint(endpointId),beforeDispatch));
       }
+      const panel = scope && "source" in scope && scope.source === "panel";
       switch(action.handler) {
         case "topics": {
           const result = manager.store.searchLinkedMessages(endpointId,String(input.query ?? ""),input.pageToken as string|undefined);
           const links = new Map(manager.store.listChannelLinksForEndpoint(endpointId).map(link => [link.id,link.externalTitle]));
+          const read = panel ? opened(endpointId) : undefined;
           const items = result.items.map(e => ({
-            id:e.id, title:e.senderName || "群消息", chat:e.channelLinkId && links.get(e.channelLinkId), time:e.createdAt,
+            sourceKind:e.sourceKind, mentioned:e.sourceKind === "group" && e.payload.mentionsBotSelf === true,
+            ...(read ? {unread:!read.has(e.id)} : {}),
+            id:e.id, title:e.senderName || "飞书用户", chat:e.channelLinkId && links.get(e.channelLinkId), time:e.createdAt,
             description:summarize(undefined,e.text.slice(0,180),e.payload.attachments), input:{eventId:e.id},
           }));
           return {title:"本机已接收的消息",data:{items,nextPageToken:result.nextPageToken}};
@@ -311,8 +331,8 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const rows = thread.some(row => row.externalMessageId === target.id) ? thread : [origin,...thread];
           return {title:"飞书原消息",url:target.url || local?.sourceUrl,remoteId:target.id,data:{
             messageId:target.id,threadId:origin.externalThreadId,version:origin.timestamp,
-            messages:rows.map(row => ({sender:row.senderName,time:row.timestamp,text:summarize(undefined,row.text,row.attachments)})),
-            text:rows.map(row => summarize(row.senderName,row.text,row.attachments)).join("\n"),
+            ...threadContent(rows.map(row=>({id:row.externalMessageId,sender:row.senderName,time:row.timestamp,
+              text:summarize(undefined,row.text,row.attachments),body:row.text}))),
             items:[
               ...(local?.channelLinkId && local.payload.externalChatId === origin.externalChatId
                 ? [{id:local.id,title:"定位本机话题",input:{eventId:local.id}}] : []),
@@ -324,15 +344,27 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         }
         case "thread": {
           const {e,link,messageId,threadId} = message(endpointId,input);
-          const rows = manager.store.listEventsForThread(link.id,{threadId,rootMessageId:String(e.payload.rootMessageId ?? messageId)});
+          const rows = manager.store.listEventsForThread(link.id,{
+            threadId,rootMessageId:String(e.payload.rootMessageId ?? messageId),
+          });
+          const visible = rows.some(row=>row.id===e.id) ? rows : [e,...rows];
+          const content = threadContent(visible.map(row=>({
+            id:row.id,sender:row.senderName,time:row.createdAt,body:row.text,
+            text:summarize(undefined,row.text,row.payload.attachments),
+          })));
+          if (panel) {
+            const read = opened(endpointId);
+            for (const row of visible) { read.delete(row.id); read.add(row.id); }
+            manager.store.setCursor(endpointId,cursor,JSON.stringify([...read].slice(-2000)));
+          }
           return {title:link.externalTitle,url:e.sourceUrl,remoteId:messageId,data:{
-            messages:(rows.length ? rows : [e]).map(row => ({
-              sender:row.senderName,time:row.createdAt,text:summarize(undefined,row.text,row.payload.attachments),
-            })),
-            text:(rows.length ? rows : [e]).map(row => summarize(row.senderName,row.text,row.payload.attachments)).join("\n"),
+            ...content,sourceKind:e.sourceKind,
             messageId,threadId,version:rows.at(-1)?.createdAt ?? e.createdAt,
             items:[{id:e.id,title:"原消息",description:e.text,input:{eventId:e.id}},
-              {id:messageId,title:"从飞书重新读取",input:{messageId}}],
+              {id:messageId,title:"从飞书重新读取",input:{messageId}},
+              ...textFiles(messageId,e.payload.attachments).map(({id,file}) => ({
+                id,title:"读取文本附件 · " + file.name,input:{messageId,attachmentId:id},
+              }))],
           }};
         }
         case "reply": {

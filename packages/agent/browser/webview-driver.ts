@@ -7,6 +7,7 @@ import {
   buildReadDiagnosticsScript,
   buildReferenceSnapshotScript,
   buildScrollScript,
+  buildSelectionScript,
   buildSnapshotScript,
   buildStartElementPickerScript,
   buildStopElementPickerScript,
@@ -70,6 +71,12 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
 
   async readLocation(tabId: string): Promise<BrowserPageLocation> {
     return this.evalJson<BrowserPageLocation>(tabId, buildPageMetaScript(), { url: "", title: "" });
+  }
+
+  async readSelection(tabId: string) {
+    return this.evalJson<{ url: string; selection: string | null }>(
+      tabId, buildSelectionScript(), { url: "", selection: null },
+    );
   }
 
   async createTab(

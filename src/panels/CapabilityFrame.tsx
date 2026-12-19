@@ -14,7 +14,7 @@ interface Props {
   run: (actionId:string, input:Record<string,unknown>) => Promise<CapabilityReceipt>;
   onReview: (id:string) => void;
   reference?: (id:string, partId?:string) => Promise<void>;
-  open: (id:string) => Promise<void>;
+  open: (id:string,linkId?:string) => Promise<void>;
   onFailure: () => void;
 }
 
@@ -81,7 +81,7 @@ export function CapabilityFrame(props: Props) {
             if (receipt.status === "pending" || receipt.status === "unknown") ctx.onReview(receipt.id);
           } else if (req.op === "reference") {
             await ctx.reference?.(req.id,req.partId);
-          } else await ctx.open(req.id);
+          } else await ctx.open(req.id,req.linkId);
           if (!closed) channel.postMessage({seq,value});
         } catch (error) {
           if (!closed) channel.postMessage({seq,error:error instanceof Error ? error.message : String(error)});

@@ -1,3 +1,4 @@
+import { resultNavigation } from "./capability-web.ts";
 import type { PluginPreferences } from "./capability-preferences.ts";
 import { resourceId as canonicalId } from "./resource-id.ts";
 import { McpPreflightError } from "./capability-mcp-plan.ts";
@@ -74,15 +75,7 @@ export function checkedResult(raw: unknown, plugin: CapabilityPlugin, action: Ca
   if (typeof raw.remoteId === "string") result.remoteId = raw.remoteId;
   if (raw.status) result.status = raw.status as CapabilityResult["status"];
   if (isRecord(raw.nextInput)) result.nextInput = raw.nextInput;
-  if (typeof raw.url === "string" && URL.canParse(raw.url)) {
-    const url = new URL(raw.url);
-    const origins = plugin.webApps.filter(a => a.account === action.account).flatMap(a => a.origins);
-    const hosts = plugin.resources.find(r => r.id === action.resource)?.hosts ?? [];
-    if (url.protocol === "https:" && !url.username && !url.password &&
-       (origins.includes(url.origin) || (!url.port && hosts.some(h => url.hostname === h || url.hostname.endsWith("." + h))))) {
-      result.url = url.href;
-    }
-  }
+  Object.assign(result, resultNavigation(plugin,action,raw));
   return result;
 }
 

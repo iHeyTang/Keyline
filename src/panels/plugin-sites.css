@@ -1,0 +1,54 @@
+.eb-website-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 144px), 1fr));
+  gap: 8px;
+}
+.eb-website {
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  background: color-mix(in srgb, currentColor 2%, transparent);
+  color: var(--pp-ink);
+  min-width: 0;
+}
+.eb-website:hover, .eb-website:focus-within {
+  border-color: color-mix(in srgb, var(--keyline-accent) 40%, transparent);
+}
+.eb-website button {
+  font: inherit;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  border-radius: 10px;
+}
+.eb-website button:first-child {
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  padding: 11px 0 11px 13px;
+}
+.eb-website strong, .eb-website small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 550;
+}
+.eb-website small {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--pp-ink-faint);
+}
+.eb-website button:last-child {
+  display: grid;
+  place-items: center;
+  color: var(--pp-ink-faint);
+  padding: 10px;
+}
+.eb-website button:last-child:hover, .eb-website[data-pinned="true"] button:last-child {
+  color: var(--keyline-accent);
+}

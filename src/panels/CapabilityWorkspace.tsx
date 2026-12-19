@@ -1,3 +1,4 @@
+import { matchesWebApp } from "../../packages/agent/plugins/capability-web.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { CapabilitySnapshot } from "../../packages/agent/plugins/capability-types.ts";
@@ -49,10 +50,11 @@ export function CapabilityDock({workspace,onOpenTab}:{
   const {scope,snapshot,reload} = workspace;
   const [focus,setFocus] = useState("");
   const [error,setError] = useState("");
+  const dock = useRef<HTMLDetailsElement>(null);
   const [busy,setBusy] = useState(false);
   const rows = snapshot?.receipts.filter(r => r.risk !== "read" ||
     (r.source === "automation" && r.showChange && r.status === "success" && r.result?.change) ||
-    (r.source === "agent" && r.status === "success" && safeCapabilityUrl(r.result?.url))) ?? [];
+    ((r.source === "agent" || r.source === "cli") && r.status === "success" && (safeCapabilityUrl(r.result?.url) || r.result?.links?.length))) ?? [];
   const active = rows.filter(r => ["pending","running","unknown"].includes(r.status));
   const selected = rows.find(r => r.id === focus);
   const plugin = snapshot?.plugins.find(p => p.slug === selected?.slug);
@@ -64,14 +66,19 @@ export function CapabilityDock({workspace,onOpenTab}:{
     setBusy(true);
     setError("");
     try { await operation(); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(String(e)); dock.current?.setAttribute("open",""); }
     finally { await reload(); setBusy(false); }
   };
   const first = active[0] ?? rows[0];
   const app = snapshot?.plugins.find(p => p.slug === first.slug);
-  return <details className="kl-cap kl-cap-dock">
-    <summary>{app?.name} · {app?.actions.find(a => a.id === first.actionId)?.title}
+  return <details ref={dock} className="kl-cap kl-cap-dock" onToggle={e => { if (!e.currentTarget.open) setError(""); }}>
+    <summary>{app?.name} · {first.result?.title || app?.actions.find(a => a.id === first.actionId)?.title}
       {" · "}<strong data-status={first.status}>{capabilityStatusLabel(first.status)}</strong>
+      {first.status === "success" && safeCapabilityUrl(first.result?.url) &&
+        <button type="button" disabled={busy} onClick={e => {
+          e.preventDefault();
+          void run(async () => onOpenTab((await capabilities.open(scope,first.id)).tabId));
+        }}>{tr("打开网页 ↗","Open page ↗")}</button>}
       {active.length > 1 && " · " + tr("{n} 项待处理","{n} active",{n:active.length})}
     </summary>
     <fieldset disabled={busy}>
@@ -79,13 +86,12 @@ export function CapabilityDock({workspace,onOpenTab}:{
       {selected?.showChange && selected.result?.change && <p>{selected.result.change.summary}</p>}
       {selected && action && identity ?
         <CapabilityResult key={selected.id} receipt={selected} action={action} identity={identity}
-          webApp={plugin?.webApps.find(a => a.account === action.account && selected.result?.url &&
-            a.origins.includes(new URL(selected.result.url).origin))}
+          webApp={plugin?.webApps.find(a => a.account === action.account && matchesWebApp(a,selected.result?.url))}
           onBack={() => {setFocus("");setError("");}}
           onDecide={(approve,browserSubject) => void run(() => capabilities.decide(selected.id,approve,browserSubject))}
           onRefresh={() => void run(() => capabilities.refresh(selected.id))}
-          onOpen={artifact => void run(async () => {
-            const opened = await capabilities.open(scope,selected.id,artifact);
+          onOpen={(artifact,linkId) => void run(async () => {
+            const opened = await capabilities.open(scope,selected.id,artifact,linkId);
             onOpenTab(opened.tabId);
           })} />
         : [...active,...rows.filter(r => !active.includes(r))].map(r => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Script } from "node:vm";
+import { feishuDocumentLinks } from "./connectors/plugins/feishu-im.ts";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
@@ -37,7 +38,7 @@ function fixture(t, handler) {
     hostSecretGet: async () => JSON.stringify(credentials),
   });
   const host = new CapabilityHost({ store, connectors, registry: { capabilityManifests: () => [] },
-    browser: { getStatus: () => ({ tabs: [] }) }, mcp: { close() {} },
+    browser: { getStatus: () => ({ tabs: [] }), open:async opts=>opts }, mcp: { close() {} },
   });
   t.after(() => {
     host.close();
@@ -58,11 +59,11 @@ function makeOrigin({store,ep,agentId}) {
     channelId:channel.id,agentId,platform:"feishu",endpointId:ep.id,
     externalChatId:"group",externalThreadId:"omt_thread",sourceKind:"group",trustScope:"external",externalTitle:"需求群",
   });
-  const add = (id, text, offset) => store.connectors.recordEventIdempotent({
+  const add = (id, text, offset, extra={}) => store.connectors.recordEventIdempotent({
     endpointId:ep.id,externalEventId:"event-" + id,sourceKind:"group",channelLinkId:link.id,text,
     triageLevel:"P1",createdAt:Date.now()+offset,
     payload:{externalChatId:"group",externalMessageId:id,externalThreadId:"omt_thread",
-      attachments:[{kind:"file",name:"需求.md",externalMediaKey:"not-shared",aesKey:"never-share"}]},
+      attachments:[{kind:"file",name:"需求.md",externalMediaKey:"not-shared",aesKey:"never-share"}],...extra},
   }).record;
   return {eventId:add("om_request","原始需求",0).id, add};
 }
@@ -71,7 +72,7 @@ function message(message_id, patch = {}) {
   return { message_id, chat_id:"group", thread_id:"omt_thread", body:{content:JSON.stringify({text:"已更新"})}, ...patch };
 }
 
-test("the plugin ships a self-contained panel and follows the scoped link without reading on load", async () => {
+test("the IM panel routes search and message links without reading on load", async () => {
   const { panelHtml } = feishuBinding({store:{listEndpoints:() => []}});
   assert.doesNotMatch(panelHtml, /\b(?:innerHTML|fetch|XMLHttpRequest|postMessage|__TAURI_INTERNALS__)\b/);
   const source = panelHtml.match(/<script>([\s\S]+)<\/script>/)[1];
@@ -93,12 +94,65 @@ test("the plugin ships a self-contained panel and follows the scoped link withou
   };
   new Script(source).runInNewContext(env);
   assert.deepEqual(calls,[]);
-  await env.openTable("https://team.feishu.cn/base/app_test");
-  await env.openTable(ref);
+  await env.fetchInbox("迭代");
+  const link = "https://applink.feishu.cn/client/message/link?message_id=om_request";
+  await env.fetchInbox(link);
   assert.deepEqual(calls,[
-    ["user.schema",{urlOrToken:"https://team.feishu.cn/base/app_test"}],
-    ["user.rows",{urlOrToken:ref,tableId,viewId}],
+    ["user.messages",{query:"迭代"}],["user.lookup",{messageId:link}],
   ]);
+  assert.doesNotMatch(panelHtml,/openTable|\.schema|\.wiki|\.rows|编辑选中行/);
+});
+
+test("only approved document targets in message bodies produce browser links", () => {
+  const doc = "https://team.feishu.cn/docx/abc";
+  const sheet = "https://org.larksuite.com/base/test?table=tbl_A&view=vew_A";
+  const wiki = "https://org.larkoffice.com/wiki/abc?table=tbl_B";
+  const links = feishuDocumentLinks("设计稿 ("+doc+") "+sheet+"。另见 "+wiki+"，"+doc);
+  assert.deepEqual(links.map(l=>l.title),["云文档","多维表格","多维表格"]);
+  assert.deepEqual(links.map(l=>l.url),[doc,sheet,wiki]);
+  assert.equal(links[0].id,feishuDocumentLinks(doc)[0].id);
+  for (const url of ["http://x.feishu.cn/docx/a","https://feishu.cn.evil.com/docx/a",
+    "https://me@feishu.cn/docs/a","https://x.feishu.cn:9000/docx/a",
+    "https://x.feishu.cn/redirect?x="+doc,"https://x.feishu.cn/redirect/docx/a",
+    "http://external.example/redirect?to="+doc,
+    "https://x.feishu.cn/docx/%2e%2e/path","https://x.feishu.cn/drive/foo"]) {
+    assert.deepEqual(feishuDocumentLinks(url),[],url);
+  }
+});
+
+test("IM unread flags track only local human reads, and citations retain the exact selected message",async t=>{
+  const f = fixture(t,()=>{throw Error("local only");});
+  const {run,host,scope,allow} = f;
+  const {eventId,add}=makeOrigin(f);
+  const url="https://team.feishu.cn/docx/prototype";
+  const extra = add("om_doc","查看原型 "+url,1,{mentionsBotSelf:true});
+  const list=async()=>(await run("bot.topics",{query:""})).result.data.items;
+  const initial = await list();
+  assert.equal(initial[0].sourceKind,"group");
+  assert.equal(initial[0].unread,true);
+  assert.equal(initial[0].mentioned,true);
+  assert.equal(initial[1].mentioned,false);
+  await allow("bot.thread",eventId);
+  await run("bot.thread",{eventId},"agent");
+  assert.equal((await list())[0].unread,true,"agent must not mark local messages read");
+  const receipt=await run("bot.thread",{eventId});
+  assert.equal(receipt.status,"success",receipt.error);
+  assert.equal((await list())[0].unread,false);
+  const {links,messages}=receipt.result.data;
+  assert.equal(links.length,1);
+  assert.equal(links[0].url,url);
+  assert.deepEqual(messages.find(m=>m.id===extra.id).linkIds,[links[0].id]);
+  const open = linkId=>host.handle("plugin_capability_open",{...scope,id:receipt.id,linkId});
+  const tab = await open(links[0].id);
+  assert.equal(tab.url,url);
+  assert.equal(tab.context.actor,"human");
+  assert.equal(tab.context.channelId,scope.channelId);
+  await assert.rejects(open("invented"));
+  await assert.rejects(open(url));
+  const cite=partId=>host.handle("plugin_capability_reference",{...scope,id:receipt.id,partId});
+  assert.match((await cite(extra.id)).text,/查看原型/);
+  assert.doesNotMatch((await cite(extra.id)).text,/原始需求/);
+  await assert.rejects(cite("invented"),/不可用/);
 });
 
 test("bundled provider declares its own UI, searches past 200 messages and limits attachment metadata", async t => {
@@ -111,7 +165,13 @@ test("bundled provider declares its own UI, searches past 200 messages and limit
   const {eventId,add} = makeOrigin(fixtureData);
   for (let i=0;i<205;i++) add("om_later"+i,"新消息",i+1);
   const plugin = host.runtime.list(scope).plugins.find(p => p.slug === feishuSlug);
-  assert.deepEqual(plugin.resources.filter(r => r.account === "bot").map(r => r.view.section),["话题","文档","多维表格"]);
+  for (const account of ["bot","user"]) {
+    assert.deepEqual(plugin.resources.filter(r=>r.account===account && r.view).map(r=>r.view.section),["话题"]);
+    assert.ok(plugin.actions.some(a=>a.id===account+".rows" && a.expose.includes("agent")));
+    const app = plugin.webApps.find(app=>app.account===account);
+    assert.equal(app.homeUrl,"https://feishu.cn/drive/home/");
+    assert.ok(app.hosts.every(host=>app.origins.includes("https://"+host)));
+  }
   assert.equal(plugin.identities.find(identity => identity.account === "user").authorization.kind,"qr");
   const hits = await run("bot.topics",{query:"原始需求"});
   assert.equal(hits.result.data.items[0].input.eventId,eventId);
@@ -295,7 +355,9 @@ test("personal IM requires extra consent, validates the selected application and
   const {host,ep,store,calls,scope,credentials} = fixture(t,({path}) => {
     if (path.endsWith("/user_info")) return {tenant_key:"t1",open_id:actor};
     if (path.endsWith("/messages/search")) return {items:["om_request"],has_more:true,page_token:"next"};
-    if (path.endsWith("/messages/mget")) return {items:[message("om_request",{chat_id:chat})]};
+    if (path.endsWith("/messages/mget")) return {items:[message("om_request",{chat_id:chat,
+      body:{content:JSON.stringify({text:"原型 https://team.feishu.cn/docx/design"})},
+    })]};
     if (path.endsWith("/messages")) return {items:[message("om_reply",{chat_id:chat})]};
     throw Error(path);
   });
@@ -326,6 +388,11 @@ test("personal IM requires extra consent, validates the selected application and
   const thread = await invoke("user.lookup",receipt.result.data.items[0].input);
   assert.equal(thread.result.remoteId,"om_request");
   assert.match(thread.result.data.text,/已更新/);
+  const link = thread.result.links[0];
+  assert.equal(link.url,"https://team.feishu.cn/docx/design");
+  const tab = await host.handle("plugin_capability_open",{...scope,id:thread.id,linkId:link.id});
+  assert.equal(tab.url,link.url);
+  await assert.rejects(invoke("bot.thread",{eventId:"not-issued"}));
   assert.ok(calls.every(c=>c.bearer==="Bearer test-user-token"));
   assert.doesNotMatch(JSON.stringify(receipt),/test-user-token|ou_demo/);
   chat = "oc_other";
@@ -404,7 +471,7 @@ test("a direct record link keeps view membership and structured values on citati
 test("text attachments need a separate grant and a fresh exact match in the original bot message", async t => {
   let key = "media-token-not-for-panel";
   let bytes = "原始需求正文";
-  const {run,allow,calls} = fixture(t, ({path}) => {
+  const f = fixture(t, ({path}) => {
     if (path.endsWith("/om_file")) return {items:[message("om_file",{
       msg_type:"file",body:{content:JSON.stringify({file_key:key,file_name:"需求.md"})},
     })]};
@@ -412,10 +479,18 @@ test("text attachments need a separate grant and a fresh exact match in the orig
     if (path.endsWith("/resources/" + key)) return new Response(bytes);
     throw Error(path);
   });
+  const {run,allow,calls} = f;
   const id = "om_file";
+  const event = makeOrigin(f).add(id,"附件",1,{
+    attachments:[{messageId:id,kind:"file",name:"需求.md",externalMediaKey:key}],
+  });
+  const local = await run("bot.thread",{eventId:event.id});
+  assert.doesNotMatch(JSON.stringify(local),/media-token-not-for-panel/);
   await allow("bot.lookup",id);
   const origin = await run("bot.lookup",{messageId:id},"agent");
-  const chosen = origin.result.data.items[0].input;
+  const choice = receipt=>receipt.result.data.items.find(item=>item.input.attachmentId).input;
+  const chosen = choice(origin);
+  assert.deepEqual(choice(local),chosen);
   assert.doesNotMatch(JSON.stringify(origin),/media-token-not-for-panel/);
   await assert.rejects(run("bot.attachment",chosen,"agent"));
   await allow("bot.attachment",id);

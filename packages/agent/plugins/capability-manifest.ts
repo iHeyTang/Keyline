@@ -79,6 +79,21 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
   for (const app of webApps) {
     requireCapability(accounts.some(a => a.id === app.account) && Array.isArray(app.origins) && app.origins.length, "网页应用缺少账号或站点");
     for (const origin of app.origins) https(origin,true);
+    if (app.homeUrl !== undefined) {
+      requireCapability(typeof app.homeUrl === "string" && app.homeUrl.length <= 2048 &&
+        URL.canParse(app.homeUrl) && app.origins.includes(new URL(app.homeUrl).origin), "网页入口需位于声明的站点");
+      https(app.homeUrl);
+    }
+    if (app.hosts !== undefined) {
+      requireCapability(Array.isArray(app.hosts) && app.hosts.length <= 20 && app.hosts.every(h =>
+        typeof h === "string" && h.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(h) &&
+        app.origins.some(origin => new URL(origin).hostname === h || new URL(origin).hostname.endsWith("." + h))),
+        "租户域名需匹配已声明的网页站点");
+    }
+    if (app.urlKeys !== undefined) {
+      requireCapability(Array.isArray(app.urlKeys) && app.urlKeys.length <= 20 &&
+        app.urlKeys.every(key => validId(key) && !key.includes(".")), "网页结果字段无效");
+    }
   }
   for (const event of eventSources) {
     requireCapability(resources.some(r => r.id === event.resource) && Array.isArray(event.delivery) &&

@@ -85,6 +85,36 @@ describe("embedded browser human-AI bridge (context quote, diagnostics, watch pa
     assert.match(ctx.markdownSnippet, /Total Revenue/);
   });
 
+  it("probes the webview only for toolbar quotes and preserves legacy page and selection requests", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-quote-page-"));
+    const store = new AgentStore(dir);
+    const url = "https://studio.example/work";
+    const probes = [];
+    const engine = new AgentEngine(store, async (method, args) => {
+      if (method === "browser_tab_eval") {
+        probes.push(args.tabId);
+        return { result: JSON.stringify({ url, selection: "正文选段" }) };
+      }
+      return { url, title: "工作区" };
+    }, () => {});
+    try {
+      const { tabId } = await engine.handle("browser_tab_create", { url, channelId: "chat" });
+      const args = { tabId, url, scopeId: "channel:chat" };
+      assert.equal((await engine.handle("browser_reference_create", args)).source, "page");
+      const legacy = await engine.handle("browser_reference_create", { ...args, selection: "右键选文" });
+      assert.equal(legacy.label, "右键选文");
+      assert.deepEqual(probes, []);
+      const ref = await engine.handle("browser_reference_create", { ...args, preferSelection: true });
+      assert.equal(ref.source, "selection");
+      assert.equal(ref.label, "正文选段");
+      assert.deepEqual(probes, [tabId]);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("creates an onlyNotifyOnChange TaskSchedule via browser_watch_page RPC", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-watch-page-"));
     const store = new AgentStore(dir);

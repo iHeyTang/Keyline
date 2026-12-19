@@ -1067,10 +1067,6 @@
   color: #ffffff;
 }
 
-.eb-site-icon[data-brand="feishu"] {
-  background: linear-gradient(180deg, #f5faff 0%, #ebf5ff 100%);
-}
-
 .eb-site-icon[data-brand="google"] {
   background: #ffffff;
 }
@@ -1510,10 +1506,6 @@
     background: #2e323c;
   }
 
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-site-icon[data-brand="feishu"] {
-    background: color-mix(in srgb, #3370ff 16%, #26272c);
-  }
-
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-site-icon[data-brand="google"] {
     background: #2b2c32;
   }
@@ -1550,10 +1542,6 @@
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-site-icon[data-brand="github"] {
   background: #2e323c;
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-site-icon[data-brand="feishu"] {
-  background: color-mix(in srgb, #3370ff 16%, #26272c);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-site-icon[data-brand="google"] {

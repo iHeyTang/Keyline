@@ -1238,6 +1238,7 @@ export class AgentEngine {
       hostCall: host,
       onToolActivity: (runId) => this.touchRunTimeout(runId),
       browser: this.browser,
+      openCapabilityPage: (grant, receiptId, linkId, url) => this.capabilities.openForAgent(grant, receiptId, linkId, url),
       getRunAbortSignal: (runId) => this.activeByRunId(runId)?.externalAbort?.signal,
       onTaskCreated: (_taskId, channelId) => {
         this.publish(this.snapshot(undefined, channelId));
@@ -7846,7 +7847,7 @@ export class AgentEngine {
       case "browser_status":
         return this.browser.getStatus();
       case "browser_reference_create":
-        return this.browser.createReference(args);
+        return args.preferSelection === true ? this.browser.quoteCurrentSelection(args) : this.browser.createReference(args);
       case "browser_tab_keep":
         return this.browser.keepTab(validation(args.tabId, "页签标识", 120));
       case "browser_tab_create": {

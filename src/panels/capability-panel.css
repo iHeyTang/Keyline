@@ -132,7 +132,15 @@
   margin: 6px 10px;
   padding: 8px 12px;
 }
-.kl-cap-dock > summary { overflow-wrap: anywhere; }
+.kl-cap-dock > summary { overflow-wrap: anywhere; line-height: 26px; }
+.kl-cap-dock > summary > button {
+  display: inline-block;
+  margin-inline-start: 10px;
+  padding: 2px 8px;
+  min-height: 24px;
+  line-height: 18px;
+  color: var(--keyline-accent);
+}
 .kl-cap .kl-cap-row button[aria-pressed="true"] {
   border-color: var(--keyline-accent);
   color: var(--keyline-accent);

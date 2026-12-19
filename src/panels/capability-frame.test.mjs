@@ -29,3 +29,13 @@ test("bootstrap applies CSP before plugin code and keeps configuration in script
   assert.equal(capabilityCitation("App",{title:"Project",resourceId:"123",partId:"4",version:"99",text:"Intro"}),
     "> App · Project\n> Intro");
 });
+
+test("views can request a named link on their own receipt, without choosing a URL or profile",()=>{
+  const request = {op:"open",id:"row",linkId:"doc"};
+  assert.deepEqual(parsePanelRequest({...request,url:"https://untrusted.example",profileId:"work"},config,issued),request);
+  assert.deepEqual(parsePanelRequest({op:"open",id:"row"},config,issued),{op:"open",id:"row"});
+  for (const linkId of ["",false,null,123,"x".repeat(513)]) {
+    assert.equal(parsePanelRequest({...request,linkId},config,issued),undefined);
+  }
+  assert.equal(parsePanelRequest({...request,id:"other"},config,issued),undefined);
+});

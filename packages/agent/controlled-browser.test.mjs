@@ -356,6 +356,72 @@ test("User interaction auto-pauses only the touched agent tab while other agents
   assert.equal(manager.getSnapshot().tabs.find((t) => t.tabId === tab2.tabId)?.controlState, "agent");
 });
 
+test("stopping or closing a manual takeover cancels queued actions; a changed page requires a fresh snapshot", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver });
+  const context = { actor: "agent", agentId: "a", channelId: "chat" };
+  const { tabId } = await manager.open({ url: "https://studio.example/work", context });
+  manager.beginManualTakeover(tabId);
+  const click = assert.rejects(manager.click({ tabId, context, ref: "e1" }), /已停止/);
+  await assert.rejects(manager.closeTab({ tabId, context }), /接管/);
+  await manager.cancelTakeover(tabId);
+  await click;
+
+  manager.beginManualTakeover(tabId);
+  const type = assert.rejects(manager.type({ tabId, context, ref: "e2", text: "draft" }), /browser_snapshot/);
+  // A login redirect can finish before native navigation notifications arrive.
+  driver.pages.get(tabId).url = "https://studio.example/other";
+  await manager.resumeFromHuman(tabId);
+  await type;
+  assert.equal((await manager.snapshot({ tabId, context })).url, "https://studio.example/other");
+
+  manager.beginManualTakeover(tabId);
+  const closed = assert.rejects(manager.click({ tabId, context, ref: "e3" }), /关闭/);
+  await manager.closeTab({ tabId, context: { actor: "human" } });
+  await closed;
+  assert.equal(driver.calls.some(([name]) => name === "click" || name === "type"), false);
+});
+
+test("login approval shares a manual pause, blocks concurrent commands, and releases only on approval", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({
+    driver,
+    requestTakeoverApproval: async () => ({ status: "approved", chosenOptionId: "resume" }),
+  });
+  const context = { actor: "agent", agentId: "a", channelId: "chat", runId: "run" };
+  const { tabId } = await manager.open({ url: "https://studio.example/", context });
+  const params = { ...context, tabId, reason: "login", summary: "请登录" };
+  manager.beginManualTakeover(tabId);
+  const reading = manager.snapshot({ tabId, context });
+  const takeover = manager.requestHumanTakeover(params);
+  await assert.rejects(manager.requestHumanTakeover(params), /等待人工接管/);
+  assert.equal((await takeover).resumed, true);
+  assert.equal((await reading).tabId, tabId);
+  assert.equal(manager.getSnapshot().tabs[0].controlState, "agent");
+
+  let decide;
+  const rejected = new ControlledBrowserManager({
+    driver,
+    requestTakeoverApproval: (_, __, created) => new Promise(resolve => {
+      decide = resolve;
+      created({ id: "approval" });
+    }),
+    resolveApproval: (id, status, note, chosenOptionId) => {
+      assert.equal(id, "approval");
+      decide({ status, note, chosenOptionId });
+    },
+  });
+  const fresh = await rejected.open({ url: "https://studio.example/login", context });
+  const login = rejected.requestHumanTakeover({ ...params, tabId: fresh.tabId });
+  const click = assert.rejects(rejected.click({ context, ref: "e1" }), /已停止/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(driver.calls.some(([name]) => name === "click"), false);
+  await rejected.cancelTakeover(fresh.tabId);
+  assert.equal((await login).cancelled, true);
+  await click;
+  assert.equal(rejected.getSnapshot().tabs[0].controlState, "idle");
+});
+
 test("Native meta updates and target=_blank new_tab inherit parent tab ownership", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({
@@ -744,6 +810,12 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
   assert.equal(resolved.textExcerpt, "提交");
   assert.equal(resolved.tabId, ref.id);
   await assert.rejects(callMcp(grant2, "tools/call", snapshotRequest), /引用已失效/);
+  driver.readSelection = async () => ({ url, selection: "只读取这一段" });
+  const quote = await manager.quoteCurrentSelection({ scopeId: args.scopeId, tabId: user.tabId, url });
+  const selectionRequest = { name: "browser_snapshot", arguments: { tabId: quote.id } };
+  const selection = await callMcp(grant1, "tools/call", selectionRequest);
+  assert.equal(JSON.parse(selection.content[0].text).textExcerpt, "只读取这一段");
+  await assert.rejects(callMcp(grant2, "tools/call", selectionRequest), /引用已失效/);
   await assert.rejects(callMcp(grant1, "tools/call", {
     name: "browser_click", arguments: { tabId: ref.id, selector: "#send" },
   }), /不存在|无权/);
@@ -789,6 +861,47 @@ test("reference snapshots read only the requested node and never set data attrib
   assert.doesNotMatch(read(selector), /secret|查看详情/);
   document.querySelectorAll = () => [node, node];
   assert.equal(read(selector), null);
+});
+
+test("toolbar captures only selected text and permits a page mention only for an explicitly empty selection", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver });
+  const url = "https://studio.example/work?token=secret";
+  const context = { actor: "agent", agentId: "a", channelId: "chat" };
+  const { tabId } = await manager.openPreview(url, context);
+  const args = { scopeId: "channel:chat", url, tabId };
+  await assert.rejects(manager.quoteCurrentSelection(args), /无法读取/);
+  let activeElement;
+  let selected = { isCollapsed: false, toString: () => "  选中的段落  " };
+  const webview = new EmbeddedWebViewDriver(async (method, params) => {
+    assert.equal(method, "browser_tab_eval");
+    assert.equal(params.tabId, tabId);
+    return { result: vm.runInNewContext(params.script, {
+      document: { activeElement }, window: { location: { href: url }, getSelection: () => selected },
+    }) };
+  });
+  driver.readSelection = id => webview.readSelection(id);
+  const ref = await manager.quoteCurrentSelection(args);
+  assert.equal(ref.source, "selection");
+  assert.doesNotMatch(JSON.stringify(ref), /token|secret/);
+  assert.equal((await manager.snapshot({ tabId: ref.id, context })).textExcerpt, "选中的段落");
+  await assert.rejects(manager.screenshot({ tabId: ref.id, context }), /选文或元素/);
+  assert.equal(driver.calls.some(([method]) => method === "readReference"), false);
+  selected = { isCollapsed: true };
+  assert.equal((await manager.quoteCurrentSelection(args)).source, "page");
+  activeElement = { closest: selector => selector.includes("input") };
+  await assert.rejects(manager.quoteCurrentSelection(args), /无法读取/);
+  activeElement = null;
+  selected = { isCollapsed: false, toString: () => "   " };
+  await assert.rejects(manager.quoteCurrentSelection(args), /无法读取/);
+  selected = { isCollapsed: false, toString: () => "文".repeat(2401) };
+  await assert.rejects(manager.quoteCurrentSelection(args), /超过/);
+  driver.readSelection = async () => {
+    await manager.handleNativeEvent({ type: "meta", tabId, url: "https://studio.example/next" });
+    await manager.handleNativeEvent({ type: "meta", tabId, url });
+    return { url, selection: "" };
+  };
+  await assert.rejects(manager.quoteCurrentSelection(args), /网页已变更/);
 });
 
 test("web mentions resolve on demand without switching focus, opening a tab or consuming takeovers", async () => {

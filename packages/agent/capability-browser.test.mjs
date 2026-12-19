@@ -1,0 +1,239 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AgentEngine } from "./engine.ts";
+import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
+import { parseCapabilities } from "./plugins/capability-manifest.ts";
+import { AgentStore } from "./store.ts";
+
+const origin = "https://board.example";
+const homeUrl = origin + "/workspace";
+const url = origin + "/project/1";
+const detailUrl = "https://team.board.example/page/123?view=table";
+const site = { id: "workspace", title: "Board", account: "work", origins: [origin], hosts: ["board.example"], homeUrl };
+
+// Only the connector, plugin catalog and native WebView are fixtures. Exercise the
+// desktop RPCs, live account checks, receipt journal and MCP callbacks together.
+function fixture(t, webApps = [site]) {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-browser-handoff-"));
+  const store = new AgentStore(dir);
+  const pages = new Map();
+  const reveals = [];
+  const engine = new AgentEngine(store, async (method, args) => {
+    if (method === "browser_tab_create") {
+      pages.set(args.tabId, args);
+      return { url: args.url, title: "Board" };
+    }
+    if (method === "browser_reveal_tab") reveals.push(args);
+    if (method === "browser_tab_eval") {
+      return { result: JSON.stringify({ url: pages.get(args.tabId).url, title: "Board", textExcerpt: "Summary", elements: [] }) };
+    }
+    return {};
+  }, () => {});
+  t.after(async () => {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const endpoints = ["Personal", "Team"].map(label => ({ id: randomUUID(), label, enabled: true, createdAt: 1 }));
+  const manifest = {
+    slug: "test-board", name: "Board", author: "Fixture", version: "1.0.0",
+    contributes: parseCapabilities({
+      accounts: [{ id: "work", title: "Work", connectorId: "account" }],
+      resources: [{ id: "project", title: "Project", account: "work", hosts: ["board.example"] }],
+      actions: [{ id: "list", title: "List", account: "work", handler: "connector.list", resource: "project",
+        risk: "read", expose: ["panel", "agent"], inputSchema: { type: "object", properties: {} } }],
+      webApps,
+    }, ["account"]),
+  };
+  t.mock.method(engine.plugins, "capabilityManifests", () => [
+    { manifest, generation: "1", platforms: new Map([["account", "board"]]) },
+  ]);
+  t.mock.method(store.connectors, "listEndpoints", platform => platform === "board" ? endpoints : []);
+  const external = new Set();
+  t.mock.method(store.connectors, "listChannelLinksByChannelIds", ids =>
+    ids.some(id => external.has(id)) ? [{ trustScope: "external" }] : []);
+  t.mock.method(engine.connectors, "invokeCapability", async () => ({
+    url, data: { items: [
+      { id: "page", title: "Page", url: detailUrl },
+      { id: "wrong-host", url: "https://board.example.invalid/project" },
+      { id: "duplicate", url: origin + "/one" }, { id: "duplicate", url: origin + "/two" },
+    ] },
+  }));
+  const scope = { channelId: store.workspace.listChannels()[0].id, agentId: store.workspace.listAgents()[0].id };
+  const target = (account = 0) => ({ slug: manifest.slug, endpointId: endpoints[account].id, actionId: "list" });
+  const call = (name, args = {}, s = scope) => engine.handle("plugin_capability_" + name, { ...s, ...args });
+  const sites = async s => (await call("list", { sitesOnly: true }, s)).filter(item => item.homeUrl === homeUrl);
+  const open = (siteKey, s) => call("open", { siteKey }, s);
+  const invoke = async (s = scope, account = 0) => {
+    await call("grant", { ...target(account), enabled: true }, s);
+    const tool = engine.capabilities.listTools(s).find(item => item.target.endpointId === endpoints[account].id);
+    return engine.capabilities.callTool(manifest.slug, tool.tool.name, {}, s);
+  };
+  const mcp = (args, s = scope, name = "browser_open") => handleBrowserMcpTool(
+    engine.mcp.createToolContext(), { ...s, runId: "run", externalTrustScope: "owner" }, name, args);
+  return { scope, engine, store, endpoints, pages, reveals, external, target, call, sites, open, invoke, mcp };
+}
+
+test("site shortcuts reuse a human tab per account and conversation and expire after an account switch", async t => {
+  const { sites, scope, endpoints, open, external, pages } = fixture(t);
+  const [first, second] = await sites();
+  assert.deepEqual([first.accountLabel, second.accountLabel], ["Personal", "Team"]);
+  assert.notEqual(first.key, second.key);
+  const a = await open(first.key);
+  const b = await open(second.key);
+  const c = await open(first.key, { ...scope, channelId: "other" });
+  assert.equal(new Set([a.activeTabId, b.activeTabId, c.activeTabId]).size, 3);
+  assert.equal((await open(first.key)).activeTabId, a.activeTabId);
+  assert.equal(pages.size, 3);
+  assert.equal(a.tabs[0].owner.kind, "user");
+  assert.equal(pages.get(a.activeTabId).url, homeUrl);
+  assert.notEqual(pages.get(a.activeTabId).profileId, pages.get(b.activeTabId).profileId);
+  external.add(scope.channelId);
+  assert.deepEqual(await sites(), []);
+  await assert.rejects(open(first.key));
+  external.clear();
+  endpoints[0].externalActorId = "replacement";
+  await assert.rejects(open(first.key));
+  assert.notEqual((await sites())[0].key, first.key);
+  assert.equal(pages.size, 3);
+});
+
+test("a verified result opens in its account profile and remains under manual control until handed back", async t => {
+  const { engine, mcp, invoke, call, pages, scope, sites, open, reveals } = fixture(t);
+  const home = await open((await sites())[0].key);
+  const receipt = await invoke();
+  assert.deepEqual(receipt.result.links.map(x => x.id), ["page"]);
+  const fromMessage = await call("open", { id: receipt.id, linkId: "page" });
+  assert.equal((await call("open", { id: receipt.id, linkId: "page" })).tabId, fromMessage.tabId);
+  assert.equal(pages.get(fromMessage.tabId).profileId, pages.get(home.activeTabId).profileId);
+  const request = { receiptId: receipt.id, linkId: "page", url: detailUrl, reveal: true };
+  const first = await mcp(request);
+  assert.notEqual(first.tabId, fromMessage.tabId);
+  assert.equal(first.sidebarLink, "keyline://browser/tab/" + first.tabId);
+  assert.equal(first.url, detailUrl);
+  assert.equal(pages.get(first.tabId).profileId, pages.get(home.activeTabId).profileId);
+  assert.equal((await mcp(request)).tabId, first.tabId);
+  assert.equal(reveals.at(-1).tabId, first.tabId);
+  const state = await engine.handle("browser_status", {});
+  assert.equal(state.tabs.find(tab => tab.tabId === fromMessage.tabId).owner.kind, "user");
+  assert.equal(state.tabs.find(tab => tab.tabId === first.tabId).controlState, "human");
+  const read = mcp({ tabId: first.tabId }, scope, "browser_snapshot");
+  await engine.handle("browser_takeover_resume", { tabId: first.tabId });
+  assert.equal((await read).textExcerpt, "Summary");
+  const main = await mcp({ receiptId: receipt.id, url, reveal: true });
+  assert.equal((await call("open", { id: receipt.id })).tabId, main.tabId);
+  const other = await invoke(scope, 1);
+  const team = await mcp({ ...request, receiptId: other.id });
+  assert.notEqual(pages.get(team.tabId).profileId, pages.get(first.tabId).profileId);
+  const separate = { ...scope, channelId: "separate" };
+  const another = await invoke(separate);
+  assert.notEqual((await mcp({ ...request, receiptId: another.id }, separate)).tabId, first.tabId);
+});
+
+test("receipt navigation rejects untrusted contexts, altered targets, retired grants and unsupported combinations", async t => {
+  const { call, invoke, target, mcp, scope, pages, external } = fixture(t);
+  const panel = await call("invoke", { ...target(), requestId: randomUUID(), input: {} });
+  const receipt = await invoke();
+  const request = { receiptId: receipt.id, reveal: true, url };
+  for (const invalid of [
+    { receiptId: "missing" }, { receiptId: panel.id }, { url: detailUrl }, { linkId: "page" },
+    { linkId: "wrong-host", url: "https://board.example.invalid/project" }, { linkId: "duplicate", url: origin + "/one" },
+    { url: url + "?changed" }, { reveal: false }, { profileId: "private" }, { tabId: "other" },
+  ]) await assert.rejects(mcp({ ...request, ...invalid }));
+  await assert.rejects(mcp({ url, linkId: "page", reveal: true }));
+  await assert.rejects(mcp({ url, profileId: "kl-site-forged" }));
+  await assert.rejects(mcp(request, { ...scope, channelId: "other" }));
+  await assert.rejects(mcp(request, { ...scope, agentId: "other" }));
+  external.add(scope.channelId);
+  await assert.rejects(mcp(request));
+  external.clear();
+  await call("grant", { ...target(), enabled: false });
+  await assert.rejects(mcp(request));
+  assert.equal(pages.size, 0);
+});
+
+test("a child task can hand back a receipt page and read it in its root matter's browser", async t => {
+  const { invoke, scope, engine, mcp, reveals } = fixture(t);
+  const task = { ...scope, taskId: "child", rootTaskId: "root" };
+  const receipt = await invoke(task);
+  const request = { receiptId: receipt.id, url, reveal: true };
+  await assert.rejects(mcp(request, { ...task, taskId: "other" }));
+  const { tabId } = await mcp(request, task);
+  assert.equal(reveals.at(-1).rootTaskId, task.rootTaskId);
+  const sibling = { ...task, taskId: "other" };
+  const second = await invoke(sibling);
+  const other = await mcp({ ...request, receiptId: second.id }, sibling);
+  assert.notEqual(other.tabId, tabId);
+  assert.equal((await mcp(request, task)).tabId, tabId);
+  await engine.handle("browser_takeover_resume", { tabId });
+  assert.equal((await mcp({ tabId }, task, "browser_snapshot")).url, url);
+});
+
+test("legacy plugins without a site entry retain resource previews and ordinary browser_open", async t => {
+  const { sites, invoke, call, mcp, pages } = fixture(t, []);
+  assert.deepEqual(await sites(), []);
+  const receipt = await invoke();
+  assert.equal(receipt.result.url, url);
+  assert.equal(receipt.result.links, undefined);
+  const preview = await call("open", { id: receipt.id });
+  assert.equal(pages.get(preview.tabId).preview, true);
+  assert.equal(pages.get(preview.tabId).profileId, undefined);
+  await assert.rejects(mcp({ receiptId: receipt.id, url, reveal: true }));
+  assert.equal((await mcp({ url, profileId: "default" })).url, url);
+});
+
+test("a web app without homeUrl still opens its original result without adding a shortcut or changing profiles", async t => {
+  const { sites, invoke, call, pages } = fixture(t, [{ ...site, homeUrl: undefined }]);
+  assert.deepEqual(await sites(), []);
+  const receipt = await invoke();
+  const opened = await call("open", { id: receipt.id });
+  assert.equal(opened.url, url);
+  assert.equal(pages.get(opened.tabId).profileId, undefined);
+  assert.equal(pages.get(opened.tabId).preview, undefined);
+});
+
+test("the live MCP catalog exposes receipt navigation and routes a granted plugin result to the browser", async t => {
+  const { scope, engine, target, call, store, pages } = fixture(t);
+  await call("grant", { ...target(), enabled: true });
+  const grant = await engine.mcp.issueToken({
+    ...scope, runId: randomUUID(), role: "leader", agent: store.workspace.getAgent(scope.agentId),
+    cwd: store.dataDir, taskDir: store.dataDir, externalTrustScope: "owner", unlockedToolsets: ["browser"],
+  });
+  async function rpc(method, params = {}) {
+    const response = await fetch(grant.url, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + grant.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    const body = await response.json();
+    assert.equal(body.error, undefined, body.error?.message);
+    return body.result;
+  }
+  const { tools } = await rpc("tools/list");
+  const fields = tools.find(tool => tool.name === "browser_open").inputSchema.properties;
+  assert.equal(fields.receiptId.type, "string");
+  assert.equal(fields.linkId.type, "string");
+  const run = async (name, args) => JSON.parse((await rpc("tools/call", { name, arguments: args })).content[0].text);
+  const receipt = await run(tools.find(tool => tool.name.startsWith("kl_list_")).name, {});
+  const link = receipt.result.links[0];
+  const opened = await run("browser_open", { receiptId: receipt.id, linkId: link.id, url: link.url, reveal: true });
+  assert.equal(pages.get(opened.tabId).url, detailUrl);
+  assert.equal(opened.sidebarLink, "keyline://browser/tab/" + opened.tabId);
+});
+
+test("website declarations reject credentialed, unrelated and non-HTTPS entry URLs or malformed field names", () => {
+  const parse = patch => parseCapabilities({
+    accounts:[{id:"work", title:"Work", mcpUrl:origin+"/mcp", mcpDiscovery:true}],
+    webApps:[{...site,...patch}],
+  },[]);
+  assert.equal(parse({urlKeys:["link"]}).webApps[0].homeUrl,homeUrl);
+  for (const patch of [
+    {homeUrl:"http://board.example"}, {homeUrl:"https://me@board.example"},
+    {homeUrl:"https://board.example.invalid"}, {homeUrl:homeUrl+"?access_token=test"},
+    {hosts:["example"]}, {hosts:["other.example"]}, {hosts:["*.board.example"]},
+    {urlKeys:["arbitrary.field"]}, {urlKeys:["__proto__"]}, {urlKeys:"url"}
+  ]) assert.throws(()=>parse(patch));
+});

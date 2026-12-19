@@ -163,6 +163,8 @@ export interface EmbeddedBrowserDriver {
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
   screenshot(tabId: string): Promise<BrowserScreenshotResult>;
   readLocation?(tabId: string): Promise<BrowserPageLocation>;
+  /** Only an explicit empty selection permits a page reference. Null means blocked. */
+  readSelection?(tabId: string): Promise<{ url: string; selection: string | null }>;
   readReference?(tabId: string, selector?: string, maxElements?: number): Promise<BrowserPageSnapshot>;
   hasPreviewInteraction?(tabId: string): Promise<boolean>;
   installDiagnosticsHook?(tabId: string): Promise<void>;
