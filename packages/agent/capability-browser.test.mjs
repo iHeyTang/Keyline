@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
-import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 import { parseCapabilities } from "./plugins/capability-manifest.ts";
 import { AgentStore } from "./store.ts";
 
@@ -73,8 +72,19 @@ function fixture(t, webApps = [site]) {
     const tool = engine.capabilities.listTools(s).find(item => item.target.endpointId === endpoints[account].id);
     return engine.capabilities.callTool(manifest.slug, tool.tool.name, {}, s);
   };
-  const mcp = (args, s = scope, name = "browser_open") => handleBrowserMcpTool(
-    engine.mcp.createToolContext(), { ...s, runId: "run", externalTrustScope: "owner" }, name, args);
+  const mcp = async (args, s = scope, name = "browser_open") => {
+    const grant = await engine.mcp.issueToken({
+      ...s, runId: "run", role: "leader", agent: store.workspace.getAgent(scope.agentId),
+      cwd: dir, taskDir: dir, externalTrustScope: "owner", unlockedToolsets: ["browser"],
+    });
+    const response = await fetch(grant.url, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + grant.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const body = await response.json();
+    if (body.error) throw new Error(body.error.message);
+    return JSON.parse(body.result.content[0].text);
+  };
   return { scope, engine, store, endpoints, pages, reveals, external, target, call, sites, open, invoke, mcp };
 }
 
