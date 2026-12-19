@@ -155,7 +155,7 @@ export interface EmbeddedBrowserDriver {
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
   screenshot(tabId: string): Promise<BrowserScreenshotResult>;
-  hasPreviewEdit?(tabId: string): Promise<boolean>;
+  hasPreviewInteraction?(tabId: string): Promise<boolean>;
   installDiagnosticsHook?(tabId: string): Promise<void>;
   readDiagnostics?(tabId: string, opts?: { includeWarnings?: boolean; limit?: number }): Promise<BrowserDiagnosticsResult>;
   extractPageContext?(tabId: string, opts?: { maxTextChars?: number }): Promise<BrowserPageContextResult>;

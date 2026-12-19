@@ -499,12 +499,12 @@ test("previews cannot replace a manual tab, a partner's page or a different conv
   assert.equal(manager.getStatus().tabs.filter((tab) => tab.preview).length, 3);
 });
 
-test("keeping a preview and editing it protect the page, while a plain click preserves reuse", async () => {
+test("activating a tab preserves reuse, while keeping it or interacting with the page protects it", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
   const open = (name) => manager.openPreview("https://example.com/" + name, { channelId: "c" });
   const a = await open("a");
-  await manager.handleNativeEvent({ type: "user_interact", tabId: a.tabId });
+  manager.activateTab(a.tabId);
   assert.equal((await open("b")).tabId, a.tabId);
   assert.ok(!manager.keepTab(a.tabId).tabs[0].preview);
   const c = await open("c");
@@ -513,24 +513,41 @@ test("keeping a preview and editing it protect the page, while a plain click pre
   assert.ok(!manager.getStatus().tabs.some((tab) => tab.preview));
   const d = await open("d");
   assert.notEqual(d.tabId, c.tabId);
+  await manager.handleNativeEvent({ type: "user_interact", tabId: d.tabId });
+  assert.ok(!manager.getStatus().tabs.some((tab) => tab.preview));
+  assert.notEqual((await open("e")).tabId, d.tabId);
+  assert.equal(driver.pages.get(d.tabId).url, d.url);
   assert.equal(driver.pages.get(c.tabId).url, c.url);
   assert.equal(driver.pages.get(a.tabId).url, "https://example.com/b");
 });
 
-test("a deferred edit check keeps the page on edits, failure, or manual keep while checking", async () => {
+test("manual toolbar navigation keeps the tab, background load events do not", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  for (const action of ["back", "forward", "url", "reload", "stop"]) {
+    const { tabId, url } = await manager.openPreview("https://example.com/" + action, { taskId: "t" });
+    await manager.handleNativeEvent({ type: "meta", tabId, url, title: "Ready", isLoading: false });
+    assert.equal(manager.getStatus().tabs.find((t) => t.tabId === tabId).preview, true);
+    await manager.navigate({ action, tabId, url: "https://example.com/typed", context: { actor: "human" } });
+    assert.ok(!manager.getStatus().tabs.some((tab) => tab.preview));
+  }
+  assert.equal(driver.pages.size, 5);
+});
+
+test("deferred interaction checks keep the page on interaction, failure, or manual keep while checking", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
   const open = (name) => manager.openPreview("https://example.com/" + name, { taskId: "t" });
-  driver.hasPreviewEdit = async () => false;
+  driver.hasPreviewInteraction = async () => false;
   const a = await open("a");
   assert.equal((await open("b")).tabId, a.tabId);
-  driver.hasPreviewEdit = async () => true;
+  driver.hasPreviewInteraction = async () => true;
   const c = await open("c");
   assert.notEqual(c.tabId, a.tabId);
-  driver.hasPreviewEdit = async () => { throw new Error("unavailable"); };
+  driver.hasPreviewInteraction = async () => { throw new Error("unavailable"); };
   const d = await open("d");
   assert.notEqual(d.tabId, c.tabId);
-  driver.hasPreviewEdit = async (id) => { manager.keepTab(id); return false; };
+  driver.hasPreviewInteraction = async (id) => { manager.keepTab(id); return false; };
   assert.notEqual((await open("e")).tabId, d.tabId);
   assert.equal(driver.pages.size, 4);
 });

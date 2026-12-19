@@ -98,7 +98,8 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 @class KeylineBrowserHost;
 
 @interface KeylineTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
-@property (nonatomic, assign) BOOL previewKept;
+@property (nonatomic, assign) BOOL preview;
+- (void)keepPreview;
 @property (nonatomic, copy) NSString *tabId;
 @property (nonatomic, weak) WKWebView *webView;
 @property (nonatomic, weak) KeylineBrowserHost *host;
@@ -146,11 +147,15 @@ static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
 
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (_previewKept || ![message.name isEqualToString:@"keepPreview"] || message.webView != _webView) {
-        return;
+    if ([message.name isEqualToString:@"keepPreview"] && message.webView == _webView) {
+        [self keepPreview];
     }
-    _previewKept = YES;
-    keyline_emit_browser_event(@{@"type": @"user_edit", @"tabId": _tabId});
+}
+
+- (void)keepPreview {
+    if (!_preview) return;
+    _preview = NO;
+    keyline_emit_browser_event(@{@"type": @"user_interact", @"tabId": _tabId});
 }
 
 - (instancetype)initWithTabId:(NSString *)tabId webView:(WKWebView *)webView host:(KeylineBrowserHost *)host {
@@ -463,7 +468,8 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
         return;
     }
     __weak KeylineBrowserHost *weakSelf = self;
-    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown;
+    NSEventMask mask = NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown
+        | NSEventMaskOtherMouseDown | NSEventMaskScrollWheel | NSEventMaskMagnify;
     _localEventMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent * _Nullable(NSEvent *event) {
         KeylineBrowserHost *strongSelf = weakSelf;
         if (strongSelf == nil || !strongSelf.viewportVisible || strongSelf.activeTabId == nil) {
@@ -477,11 +483,23 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
         if (activeWv == nil || activeWv.hidden || activeWv.superview == strongSelf.backstageView) {
             return event;
         }
+        KeylineTabDelegate *delegate = strongSelf.delegates[strongSelf.activeTabId];
         BOOL targetsWebView = NO;
-        if (event.type == NSEventTypeLeftMouseDown || event.type == NSEventTypeRightMouseDown) {
+        if (event.type != NSEventTypeKeyDown) {
             NSPoint ptInWv = [activeWv convertPoint:event.locationInWindow fromView:nil];
             targetsWebView = NSPointInRect(ptInWv, activeWv.bounds);
-        } else if (event.type == NSEventTypeKeyDown) {
+            // These gestures keep a conversation tab without changing how agent
+            // pages pause. Ignore inertial scrolling from a previous gesture.
+            if (event.type == NSEventTypeScrollWheel || event.type == NSEventTypeMagnify
+                || event.type == NSEventTypeOtherMouseDown) {
+                if (targetsWebView && (event.type != NSEventTypeScrollWheel ||
+                    (event.momentumPhase == NSEventPhaseNone &&
+                    (event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0)))) {
+                    [delegate keepPreview];
+                }
+                return event;
+            }
+        } else {
             NSResponder *fr = hostWin.firstResponder;
             if (fr == activeWv || ([fr isKindOfClass:[NSView class]] && [(NSView *)fr isDescendantOf:activeWv])) {
                 NSEventModifierFlags mods = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
@@ -499,15 +517,16 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
                         || [chars isEqualToString:@"3"]
                         || [chars isEqualToString:@"4"]) {
                         if ([chars isEqualToString:@"r"]) {
+                            [delegate keepPreview];
                             [activeWv reload];
                             return nil;
                         }
                         if ([chars isEqualToString:@"["]) {
-                            if (activeWv.canGoBack) [activeWv goBack];
+                            if (activeWv.canGoBack) { [delegate keepPreview]; [activeWv goBack]; }
                             return nil;
                         }
                         if ([chars isEqualToString:@"]"]) {
-                            if (activeWv.canGoForward) [activeWv goForward];
+                            if (activeWv.canGoForward) { [delegate keepPreview]; [activeWv goForward]; }
                             return nil;
                         }
                         if (strongSelf.hostWebView != nil && ([chars isEqualToString:@"l"] || [chars isEqualToString:@"k"])) {
@@ -524,7 +543,11 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
                 targetsWebView = YES;
             }
         }
-        if (targetsWebView) {
+        if (targetsWebView && delegate.preview) {
+            // Never drop the first interaction just because another tab was
+            // touched inside the shared 250 ms throttle window.
+            [delegate keepPreview];
+        } else if (targetsWebView) {
             NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
             if (now - strongSelf.lastUserInteractTime >= 0.25) {
                 strongSelf.lastUserInteractTime = now;
@@ -657,6 +680,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
 
     KeylineTabDelegate *delegate = [[KeylineTabDelegate alloc] initWithTabId:tabId webView:wv host:self];
     if (preview) {
+        delegate.preview = YES;
         // Observe only trusted edits, in an isolated world. No form values,
         // element metadata or keystrokes leave the page.
         WKContentWorld *world = WKContentWorld.defaultClientWorld;
