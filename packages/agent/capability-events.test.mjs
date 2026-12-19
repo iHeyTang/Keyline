@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -112,7 +112,7 @@ const available = existsSync(join(official, "bridge.mjs")) && existsSync(cloud) 
   existsSync(join(root, "Keyline-Cloud/node_modules/@electric-sql/pglite"));
 
 test("local Cloud + real Notion bridge: opt-in, signed notification, durable readback, overlapping poll, revocation",
-  { skip: !available && "Requires built sibling Cloud with dependencies and Notion v2" }, async (t) => {
+  { skip: !available && "Requires built sibling Cloud with dependencies and the Notion bridge" }, async (t) => {
     const dir = fixture(t);
     const { createCloudApp } = await import(pathToFileURL(cloud).href);
     const { app, close } = await createCloudApp({ config: {
@@ -200,6 +200,11 @@ test("local Cloud + real Notion bridge: opt-in, signed notification, durable rea
     assert.equal(polls, 2);
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].externalMessageId, page.id);
+    assert.equal(deliveries[0].externalChatId, page.id);
+    const priorEventId = "notion:" + page.id + ":" + page.last_edited_time;
+    assert.equal(deliveries[0].externalEventId, "feed:" + createHash("sha256")
+      .update(JSON.stringify(["page.changed",priorEventId])).digest("hex"));
+    assert.equal(deliveries[0].resourceId, page.id.replaceAll("-", ""));
     assert.equal(store.connectors.getCursor(ep.id, "poll_cursor"), page.last_edited_time);
     assert.equal((await subscription("disable")).enabled, false);
     assert.equal((await deliver()).statusCode, 404);

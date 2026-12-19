@@ -97,6 +97,8 @@ export interface AsyncWakeupEvent {
 
 export interface ConnectorEventObservation {
   sourceId?: string;
+  /** Provider-normalized resource key. Keep external chat/message IDs unchanged for links. */
+  resourceId?: string;
   filters?: Record<string, string | string[]>;
   /** Local receipt only. Does not cross the connector RPC boundary. */
   flowDelivery?: { completed(id: string): boolean; complete(id: string): void };
