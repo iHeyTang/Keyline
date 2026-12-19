@@ -10,6 +10,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use tauri::Manager;
 use windows_sys::Win32::{
     Foundation::HWND,
     UI::{
