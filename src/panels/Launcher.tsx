@@ -86,6 +86,7 @@ import {
 } from "../shared/system-permissions";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { useI18n } from "../shared/i18n";
+import { shouldHandleLauncherKey } from "./launcher-keys";
 import "./launcher.css";
 
 type DispatchMode = "task" | "peek" | "chat";
@@ -440,6 +441,7 @@ export function Launcher() {
   const selectedLocalIdRef = useRef<string | null>(null);
   const launcherIme = useImeCompositionGuard();
   const mac = navigator.platform.startsWith("Mac");
+  const windows = document.documentElement.dataset.desktopPlatform === "windows";
 
   const abortQuickPeekStream = useCallback(() => {
     const sid = activeStreamIdRef.current;
@@ -2034,7 +2036,7 @@ export function Launcher() {
 
   const handlePlaybookVarsSubmit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!pendingPlaybookVars) return;
+    if (!pendingPlaybookVars || (windows && launcherIme.isComposing())) return;
     const { playbook, values, trailingBody } = pendingPlaybookVars;
     const rendered = applyPlaybookVariables(playbook.promptTemplate ?? "", values, trailingBody);
     if (!rendered.trim()) return;
@@ -2121,7 +2123,7 @@ export function Launcher() {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (launcherIme.shouldIgnoreKeyDown(event)) return;
+    if (!shouldHandleLauncherKey(event, launcherIme, windows, event.target === inputRef.current)) return;
     const mod = mac ? event.metaKey : event.ctrlKey;
 
     if (event.key === "Escape") {
@@ -2831,7 +2833,7 @@ export function Launcher() {
                   onCompositionEnd={launcherIme.onCompositionEnd}
                   onBlur={launcherIme.onBlur}
                   onKeyDown={(e) => {
-                    if (e.key === "Escape") {
+                    if (!windows && e.key === "Escape") {
                       e.preventDefault();
                       setPendingPlaybookVars(null);
                       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
