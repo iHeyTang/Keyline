@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Agent, type AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, ImageContent, Model, UserMessage } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
+import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import { classifyTaskComplexity } from "./budget-router.ts";
 import { accumulateUsage } from "./execution-trace.ts";
 import { KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
@@ -46,6 +47,7 @@ function saveTurn(id: string, scope: string, history: Turn[], question: string, 
   // reasoning, or raw tool output. Drop complete old exchanges without a summarizer call.
   const text = boundText(answer.content.map(block => block.type === "text" ? block.text : "").join(""), 8_000);
   const userText = boundText(question, 4_000);
+  if (CREDENTIAL_IN_MEMORY.test(question) || CREDENTIAL_IN_MEMORY.test(text)) return;
   const user: UserMessage = { role: "user", content: userText, timestamp: Date.now() };
   const assistant: AssistantMessage = {
     role: "assistant", content: [{ type: "text", text }], api: MODEL.api, provider: MODEL.provider,

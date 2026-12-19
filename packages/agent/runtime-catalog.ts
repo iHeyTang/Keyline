@@ -70,7 +70,30 @@ export interface RuntimeCatalogEntry {
   modelHint: string;
 }
 
+export const KEYLINE_RUNTIME_ID = "rt:keyline";
+export const KEYLINE_AI_MODEL = "deepseek-flash";
+export const KEYLINE_RUNTIME = {
+  id: KEYLINE_RUNTIME_ID,
+  preset: "keyline",
+  name: "Keyline AI",
+  shortName: "Keyline AI",
+  vendor: "Keyline",
+  region: "china",
+  // Reuse the existing local adapter storage kind. The built-in adapter never spawns a command.
+  kind: "acp_local",
+  command: "builtin:keyline",
+  description: "内置 Pi 引擎，通过 Keyline 云端调用 DeepSeek Flash。对话、相关上下文和工具结果会发送给模型。",
+  installHint: "已内置，登录 Keyline 账号即可使用已开通的服务。",
+  multiSlotSpec: { supported: false, unsupportedReason: "使用当前 Keyline 账号的额度。" },
+  supportsResume: true,
+  supportsMcp: true,
+  modelPlaceholder: "DeepSeek Flash",
+  modelSuggestions: [KEYLINE_AI_MODEL],
+  modelHint: "由 Keyline 云端提供 DeepSeek Flash。",
+} as const satisfies RuntimeCatalogEntry;
+
 export const ALL_RUNTIME_PRESETS: readonly RuntimePreset[] = [
+  "keyline",
   "codex",
   "claude",
   "gemini",
@@ -102,6 +125,7 @@ export const ALL_RUNTIME_PRESETS: readonly RuntimePreset[] = [
 ];
 
 export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
+  KEYLINE_RUNTIME,
   // ---- International Mainstream ----
   {
     id: "rt:codex",
@@ -1045,7 +1069,7 @@ export function findRuntimeCatalogEntry(provider?: {
   if (nameLower) {
     return RUNTIME_ENGINE_CATALOG.find(
       (entry) =>
-        nameLower.includes(entry.preset)
+        (entry.preset !== "keyline" && nameLower.includes(entry.preset))
         || nameLower.includes(entry.shortName.toLowerCase())
         || (entry.preset === "dsh" && nameLower.includes("deepseek"))
         || (entry.preset === "agy" && nameLower.includes("antigravity"))
