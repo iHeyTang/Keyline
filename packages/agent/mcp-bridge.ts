@@ -35,6 +35,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
+import { browserToolAccess } from "./mcp/browser-policy.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
@@ -81,6 +82,11 @@ export class LocalMcpBridge {
     return {
       store: this.store,
       callbacks: this.callbacks,
+      assertActiveGrant: (grant) => {
+        if (this.grants.get(grant.token) !== grant || this.callbacks.getRunAbortSignal?.(grant.runId)?.aborted) {
+          throw new Error("本次运行已停止或 MCP 授权已撤销。");
+        }
+      },
       skillTemplateVars: () => this.skillTemplateVars(),
       syncPartnerSkills: (partner) => this.syncPartnerSkills(partner),
       refreshRunGrantAgent: (runId, agent) => this.refreshRunGrantAgent(runId, agent),
@@ -130,6 +136,7 @@ export class LocalMcpBridge {
   /** Restores a previously issued run grant token after a broker-backed engine restart. */
   async restoreRunGrant(grant: McpRunGrant): Promise<string> {
     const upstreamUrl = await this.ensureStarted();
+    this.revokeToken(grant.token);
     this.grants.set(grant.token, {
       ...grant,
       unlockedToolsets: new Set<McpToolsetId>(grant.unlockedToolsets ?? []),
@@ -138,13 +145,17 @@ export class LocalMcpBridge {
   }
 
   revokeToken(token: string) {
+    const grant = this.grants.get(token);
+    if (!grant) return;
     this.grants.delete(token);
+    this.callbacks.browser?.cancelRun?.(grant.runId);
   }
 
   revokeRun(runId: string) {
     for (const [token, grant] of this.grants) {
       if (grant.runId === runId) this.grants.delete(token);
     }
+    this.callbacks.browser?.cancelRun?.(runId);
   }
 
   refreshRunGrantAgent(runId: string, agent: AgentProfile) {
@@ -178,7 +189,9 @@ export class LocalMcpBridge {
   }
 
   async close() {
+    const runs = new Set([...this.grants.values()].map(grant => grant.runId));
     this.grants.clear();
+    for (const runId of runs) this.callbacks.browser?.cancelRun?.(runId);
     const server = this.server;
     this.server = undefined;
     this.port = undefined;
@@ -219,6 +232,14 @@ export class LocalMcpBridge {
     } catch {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "Invalid request stream" }));
+      return;
+    }
+
+    // Receiving the body can outlive the grant, including a broker restart
+    // that restores the same token with a different grant object.
+    if (this.grants.get(grant.token) !== grant) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "Unauthorized" }));
       return;
     }
 
@@ -291,6 +312,9 @@ export class LocalMcpBridge {
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
       if (!toolName || seen.has(toolName) || counts.get(toolName) !== 1) continue;
+      // A read-only catalog must not free up a hidden browser tool name
+      // for a plugin to serve as a different operation.
+      if (this.callbacks.browser && browserToolAccess(toolName)) continue;
       const riskLevel = item.tool.riskLevel === "write" ? "write" : "read";
       if (readonlyMode && riskLevel === "write") continue;
       seen.add(toolName);
@@ -516,7 +540,7 @@ export class LocalMcpBridge {
           const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs);
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
         } finally {
-          this.callbacks.onToolActivity?.(grant.runId);
+          if (this.grants.get(grant.token) === grant) this.callbacks.onToolActivity?.(grant.runId);
         }
       }
       default:

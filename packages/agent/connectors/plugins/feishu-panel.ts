@@ -357,9 +357,9 @@ function renderMessage(page) {
   }
   const messages = data.messages || [{text:data.text}];
   const list = el("div","conversation");
-  if (messages.length > 1) {
+  if (messages.length > 1 || data.partial) {
     const source = action === "thread" ? "本机话题" : "飞书原话题";
-    list.append(el("small","list-title",source+" · "+messages.length+" 条消息"));
+    list.append(el("small","list-title",source+" · "+(data.partial?"本页 ":"")+messages.length+" 条消息"));
   }
   for (const msg of messages) {
     const who = msg.sender || "飞书用户";
@@ -370,7 +370,7 @@ function renderMessage(page) {
         quotable && cite(receipt,"引用这条消息",msg.id)),
       renderBody(msg,data.links,receipt))));
   }
-  const actions = el("div","actions",cite(receipt,"引用话题"));
+  const actions = el("div","actions",cite(receipt,data.partial || data.nextPageToken || args.pageToken ? "引用本页" : "引用话题"));
   for (const item of data.items || []) {
     const key = item.input;
     if (key.attachmentId) actions.append(button(item.title,()=>showMessage("attachment",key),"soft","file"));
@@ -379,7 +379,7 @@ function renderMessage(page) {
   }
   main.append(list,actions);
   if (data.nextPageToken && data.nextPageToken !== args.pageToken) {
-    main.append(button("下一页",()=>showMessage(action,{...args,pageToken:data.nextPageToken}),"soft","arrow"));
+    main.append(button(action==="thread" ? "查看更早消息" : "下一页",()=>showMessage(action,{...args,pageToken:data.nextPageToken}),"soft","arrow"));
   }
   if (args.eventId && api.actions.includes("bot.reply")) {
     const field = input("回复原话题",drafts.get(args.eventId) || "","textarea");
@@ -387,7 +387,8 @@ function renderMessage(page) {
     field.oninput = ()=>drafts.set(args.eventId,field.value);
     const send = button("核对回复",()=>sendReply(args.eventId,field),"primary","arrow");
     field.readOnly = send.disabled = [...pending.values()].includes(args.eventId);
-    const hint = send.disabled ? "等待确认" : "确认后发回原话题";
+    const hint = send.disabled ? "等待确认" : data.partial && !messages.some(msg=>msg.id===args.eventId)
+      ? "回复原选消息（不在本页）" : "确认后发回原话题";
     main.append(el("div","reply",field,el("div","line",el("small","grow",hint),send)));
   }
 }

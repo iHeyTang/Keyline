@@ -108,6 +108,60 @@ import {
   type McpRunGrant,
   type McpToolContext,
 } from "./types.ts";
+import { browserToolAccess } from "./browser-policy.ts";
+
+// Reuse only the labels of the last indexed page. Taking a fresh snapshot for
+// the approval card would reassign the very references we are about to use.
+const lastPage = new WeakMap<McpRunGrant, { tabId: string; revision: number; labels: Map<string, string> }>();
+
+function checkBrowserGrant(ctx: McpToolContext, grant: McpRunGrant, name: string, args: Record<string, unknown>) {
+  ctx.assertActiveGrant(grant);
+  if (grant.agent.executionSafetyMode === "readonly" && browserToolAccess(name, args) !== "read") {
+    throw new Error("当前伙伴处于只读安全模式（readonly），不能执行此浏览器操作。");
+  }
+}
+
+// Enforce one approval at the host, even for engines that pre-approve MCP calls
+// or never send a permission callback. Do not persist typed text in the card.
+async function approveBrowserInput(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  name: "browser_click" | "browser_type",
+  args: Record<string, unknown>,
+  tabId?: string,
+) {
+  const mode = grant.agent.executionSafetyMode;
+  if (mode === "full_auto") return { tabId };
+  const browser = ctx.callbacks.browser;
+  if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");
+  const context = {
+    runId: grant.runId, agentId: grant.agentId, taskId: grant.taskId,
+    rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
+  };
+  const tabs = browser.listTabs(context);
+  const target = tabs.find(tab => tabId ? tab.tabId === tabId : tab.isActive);
+  if (!target) throw new Error("页签不存在或无权操作，请通过 browser_tabs 确认当前任务可操作的页签。");
+  if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
+  const expectedRevision = browser.actionRevision(target.tabId);
+  const host = URL.canParse(target.url) ? new URL(target.url).host : "";
+  const ref = typeof args.ref === "string" && /^e\d+$/.test(args.ref) ? args.ref : undefined;
+  const page = lastPage.get(grant);
+  const label = ref && page?.tabId === target.tabId && page.revision === expectedRevision
+    ? page.labels.get(ref) : undefined;
+  const labelText = label && !(typeof args.text === "string" && args.text && label.includes(args.text))
+    ? `「${label}」` : "";
+  const action = name === "browser_click" ? `点击${labelText || "网页元素"}`
+    : `向${labelText || "网页输入框"}输入内容${args.submit === true ? "并提交" : ""}`;
+  const decision = await ctx.callbacks.requestApproval({
+    channelId: grant.channelId, taskId: grant.taskId, runId: grant.runId, agentId: grant.agentId,
+    actionKind: "external_send",
+    title: `允许伙伴在 ${host || "当前网页"} ${action}？`,
+    summary: `此次操作${ref ? `将作用于元素 ${ref}，` : ""}可能向网站发送数据或更改网页内容。`,
+    detail: { toolName: name, tabId: target.tabId, networkHost: host, ref, submit: args.submit === true },
+  });
+  if (decision !== "approved") throw new Error("用户拒绝了此次浏览器操作。");
+  return { tabId: target.tabId, expectedUrl: target.url, expectedRevision };
+}
 
 export async function handleBrowserMcpTool(
   ctx: McpToolContext,
@@ -115,7 +169,8 @@ export async function handleBrowserMcpTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const ws = ctx.store.workspace;
+  if (!browserToolAccess(name, args)) return UNHANDLED_MCP_TOOL;
+  checkBrowserGrant(ctx, grant, name, args);
   switch (name) {
       case "browser_open": {
         if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
@@ -123,11 +178,12 @@ export async function handleBrowserMcpTool(
         if (!url) throw new Error("请提供要打开的网页地址（url）。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim() : undefined;
-        if (args.receiptId !== undefined || args.linkId !== undefined) {
+        if (args.previewOnly !== undefined && typeof args.previewOnly !== "boolean") throw new Error("previewOnly 必须是布尔值。");
+        if (args.receiptId !== undefined || args.linkId !== undefined || args.previewOnly === true) {
           if (!ctx.callbacks.openCapabilityPage || typeof args.receiptId !== "string" ||
               (args.linkId !== undefined && typeof args.linkId !== "string") ||
               tabId || profileId || args.reveal !== true) throw new Error("请使用原回执和 reveal:true 展示网页");
-          const opened = await ctx.callbacks.openCapabilityPage(grant,args.receiptId,args.linkId,url);
+          const opened = await ctx.callbacks.openCapabilityPage(grant, args.receiptId, args.linkId, url, args.previewOnly === true);
           return {...opened,sidebarLink:"keyline://browser/tab/"+opened.tabId};
         }
         if (profileId && /^[^a-z0-9-]*kl-site-/i.test(profileId)) throw new Error("请通过插件回执打开此账号网页");
@@ -186,7 +242,7 @@ export async function handleBrowserMcpTool(
         if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const maxElements = typeof args.maxElements === "number" ? args.maxElements : undefined;
-        return ctx.callbacks.browser.snapshot({
+        const snapshot = await ctx.callbacks.browser.snapshot({
           ...(tabId ? { tabId } : {}),
           ...(maxElements !== undefined ? { maxElements } : {}),
           context: {
@@ -198,6 +254,19 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
+        checkBrowserGrant(ctx, grant, name, args);
+        if (!snapshot.tabId.startsWith("bref_")) {
+          const labels = new Map<string, string>();
+          for (const el of snapshot.elements) {
+            if (!el.label || el.label === el.value || /[?#]|:\/\//.test(el.label)) continue;
+            if (!["button", "a", "input", "select"].includes(el.tag)) continue;
+            labels.set(el.ref, boundText(el.label.replace(/[\s\p{Cf}]+/gu, " ").trim(), 50));
+          }
+          lastPage.set(grant, {
+            tabId: snapshot.tabId, revision: ctx.callbacks.browser.actionRevision(snapshot.tabId), labels,
+          });
+        }
+        return snapshot;
       }
 
       case "browser_click": {
@@ -206,8 +275,10 @@ export async function handleBrowserMcpTool(
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供要点击元素的 ref（如 'e12'）或 selector。");
+        const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
+        checkBrowserGrant(ctx, grant, name, args);
         return ctx.callbacks.browser.click({
-          ...(tabId ? { tabId } : {}),
+          ...approved,
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
           context: {
@@ -228,8 +299,10 @@ export async function handleBrowserMcpTool(
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供目标输入框的 ref 或 selector。");
         const text = typeof args.text === "string" ? args.text : "";
+        const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
+        checkBrowserGrant(ctx, grant, name, args);
         return ctx.callbacks.browser.type({
-          ...(tabId ? { tabId } : {}),
+          ...approved,
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
           text,
@@ -320,7 +393,8 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
-        const saveAsArtifact = args.saveAsArtifact !== false;
+        checkBrowserGrant(ctx, grant, name, args);
+        const saveAsArtifact = grant.agent.executionSafetyMode !== "readonly" && args.saveAsArtifact !== false;
         if (saveAsArtifact) {
           const rawName = typeof args.name === "string" && args.name.trim()
             ? args.name.trim()

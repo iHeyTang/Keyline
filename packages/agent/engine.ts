@@ -1154,7 +1154,8 @@ export class AgentEngine {
     this.plugins = new KeylinePluginRegistry({
       dataDir: store.dataDir,
       connectorManager: this.connectors,
-      onCapabilityRetired: (manifest, uninstall, purge) => this.capabilities.retire(manifest,uninstall,purge),
+      onCapabilityRetired: (manifest, uninstall, purge, upgrade) => this.capabilities.retire(manifest,uninstall,purge,upgrade),
+      capabilityUpgradeImpact: slug => this.capabilities?.runtime.upgradeImpact(slug),
       onEvent: (ev) => {
         this.emitCustomEvent?.("plugin-event", ev);
       },
@@ -1238,7 +1239,7 @@ export class AgentEngine {
       hostCall: host,
       onToolActivity: (runId) => this.touchRunTimeout(runId),
       browser: this.browser,
-      openCapabilityPage: (grant, receiptId, linkId, url) => this.capabilities.openForAgent(grant, receiptId, linkId, url),
+      openCapabilityPage: (grant, receiptId, linkId, url, previewOnly) => this.capabilities.openForAgent(grant, receiptId, linkId, url, previewOnly),
       getRunAbortSignal: (runId) => this.activeByRunId(runId)?.externalAbort?.signal,
       onTaskCreated: (_taskId, channelId) => {
         this.publish(this.snapshot(undefined, channelId));
@@ -2920,8 +2921,14 @@ export class AgentEngine {
       case "plugin_capability_auth":
       case "plugin_capability_subscription":
       case "plugin_capability_flow_status":
-      case "plugin_capability_flow_upsert":
         return this.capabilities.handle(method,args);
+      case "plugin_capability_flow_upsert": {
+        return this.capabilities.handle(method,args).then(saved => {
+          this.signalFlows.sync();
+          this.publish(this.snapshot());
+          return saved;
+        });
+      }
       case "plugins_list": {
         return this.plugins.listPlugins();
       }
@@ -4167,7 +4174,9 @@ export class AgentEngine {
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
           githubWatchers: this.store.background.listGitHubWatchers(orgScope),
-          signalFlows: this.store.signalFlows.listFlows({ orgId: orgScope }),
+          signalFlows: this.store.signalFlows.listFlows({
+            orgId: orgScope, pluginOrgId: this.store.workspace.getActiveOrganizationId(),
+          }),
           connectors: this.store.connectors.listPartnerConnectors(),
           connectorPlatforms: this.connectors.listPlatformCatalog({ includeSidecarProbe: false }),
           endpoints: this.store.connectors.listEndpoints(),
@@ -5981,6 +5990,7 @@ export class AgentEngine {
           ? args.orgId.trim()
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
         return this.store.signalFlows.listFlows({
+          pluginOrgId: this.store.workspace.getActiveOrganizationId(),
           ...(orgId ? { orgId } : {}),
           ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
         });
@@ -6018,6 +6028,7 @@ export class AgentEngine {
       }
       case "signal_flow_set_enabled": {
         const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
         if (typeof args.enabled !== "boolean") throw new Error("启停状态无效。");
         const updated = this.store.signalFlows.setFlowEnabled(id, args.enabled);
         this.signalFlows.sync();
@@ -6026,6 +6037,7 @@ export class AgentEngine {
       }
       case "signal_flow_delete": {
         const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
         this.store.signalFlows.deleteFlow(id);
         this.signalFlows.sync();
         this.publish(this.snapshot());
@@ -6033,6 +6045,7 @@ export class AgentEngine {
       }
       case "signal_flow_poll_now": {
         const id = validation(args.flowId ?? args.id, "连线流标识", 120);
+        this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
         return this.signalFlows.pollFlowNow(id).then((res) => {
           this.publish(this.snapshot());
           if (res.dispatched > 0 || res.updatedLinked > 0) this.tickBackground();
@@ -6047,6 +6060,7 @@ export class AgentEngine {
           return this.signalFlows.dryRunFlow(rawFlow, limit);
         }
         if (flowId) {
+          this.store.signalFlows.assertPluginFlowScope(flowId, this.store.workspace.getActiveOrganizationId());
           const existing = this.store.signalFlows.getFlow(flowId);
           if (!existing) throw new Error(`未找到连线流规则：${flowId}`);
           return this.signalFlows.dryRunFlow(existing, limit);
@@ -6056,10 +6070,12 @@ export class AgentEngine {
       case "signal_flow_runs_list": {
         const flowId = validation(args.flowId ?? args.id, "连线流标识", 120);
         const limit = typeof args.limit === "number" ? args.limit : 40;
+        this.store.signalFlows.assertPluginFlowScope(flowId, this.store.workspace.getActiveOrganizationId());
         return this.store.signalFlows.listFlowRuns(flowId, limit);
       }
       case "signal_flow_entities_list": {
         return this.store.signalFlows.listEntityStates({
+          pluginOrgId: this.store.workspace.getActiveOrganizationId(),
           ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
           ...(typeof args.sourceId === "string" && args.sourceId.trim() ? { sourceId: args.sourceId.trim() } : {}),
           ...(typeof args.status === "string" && args.status.trim() ? { status: args.status.trim() as SignalEntityStatus } : {}),
@@ -6073,6 +6089,7 @@ export class AgentEngine {
         if (!["active", "queued", "completed", "ignored", "suppressed"].includes(rawStatus)) {
           throw new Error(`无效的实体状态：${rawStatus}`);
         }
+        this.store.signalFlows.assertPluginEntityScope(sourceId, entityKey, this.store.workspace.getActiveOrganizationId());
         const updated = this.store.signalFlows.setEntityStatus(sourceId, entityKey, rawStatus as SignalEntityStatus);
         this.publish(this.snapshot());
         return { ok: Boolean(updated), entity: updated ?? null };
@@ -6080,6 +6097,7 @@ export class AgentEngine {
       case "signal_flow_entity_reset": {
         const sourceId = validation(args.sourceId, "数据源标识", 120);
         const entityKey = validation(args.entityKey, "实体键", 512);
+        this.store.signalFlows.assertPluginEntityScope(sourceId, entityKey, this.store.workspace.getActiveOrganizationId());
         const deleted = this.store.signalFlows.resetEntityState(sourceId, entityKey);
         this.publish(this.snapshot());
         return { reset: deleted };

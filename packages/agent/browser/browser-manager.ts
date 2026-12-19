@@ -80,6 +80,8 @@ export interface ControlledBrowserManagerOptions {
   ) => unknown;
   onStateChange?: (snapshot: BrowserWorkspaceSnapshot) => void;
   driver?: EmbeddedBrowserDriver;
+  presentationTimeoutMs?: number;
+  manualWaitTimeoutMs?: number;
 }
 
 export interface BrowserTakeoverRequestParams {
@@ -116,6 +118,12 @@ interface BrowserOpenParams {
 interface InternalBrowserTab {
   tabId: string;
   pageRevision?: number;
+  needsSnapshot?: boolean;
+  detached?: boolean;
+  returned?: boolean;
+  checkAccess?: () => void;
+  stoppedRuns?: Set<string>;
+  awaitingPresentation?: boolean;
   previewScope?: string;
   profileId?: string;
   url: string;
@@ -130,7 +138,7 @@ interface InternalBrowserTab {
   takeoverReason?: BrowserTakeoverReason;
   takeoverSummary?: string;
   pendingApprovalId?: string;
-  manualGate: { promise: Promise<boolean>; resolve: (resume: boolean) => void; revision?: number } | null;
+  manualGate: { promise: Promise<boolean>; resolve: (resume: boolean) => void } | null;
   actions: BrowserActionLogEntry[];
   createdAt: number;
   updatedAt: number;
@@ -164,7 +172,8 @@ function buildScopeKey(ctx?: BrowserActionContext): string | undefined {
 }
 
 function buildAgentBindingKey(ctx?: BrowserActionContext): string | undefined {
-  const scopeKey = buildScopeKey(ctx);
+  // Group sibling tabs in the sidebar, but do not grant sibling tasks control.
+  const scopeKey = ctx?.taskId ? JSON.stringify(["task", ctx.rootTaskId ?? ctx.taskId, ctx.taskId]) : buildScopeKey(ctx);
   const agentId = ctx?.agentId;
   if (!scopeKey && !agentId) return undefined;
   return `${scopeKey ?? "global"}::${agentId ?? "unknown"}`;
@@ -193,6 +202,7 @@ export class ControlledBrowserManager {
   private readonly options: ControlledBrowserManagerOptions;
   private readonly driver: EmbeddedBrowserDriver;
   private readonly tabs = new Map<string, InternalBrowserTab>();
+  private readonly activeRuns = new Map<string, AbortController>();
   private readonly references = new LiveBrowserReferences();
 
   private tabOrder: string[] = [];
@@ -244,6 +254,8 @@ export class ControlledBrowserManager {
 
   setVisibleTab(tabId: string | null) {
     this.visibleTabId = tabId && this.tabs.has(tabId) ? tabId : null;
+    const tab = tabId && this.tabs.get(tabId);
+    if (tab) tab.awaitingPresentation = false;
   }
 
   visibleContext(ctx: BrowserActionContext): string | undefined {
@@ -257,13 +269,19 @@ export class ControlledBrowserManager {
     });
   }
 
+  async presentPreview(tabId: string) {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.owner.kind !== "user") throw new Error("当前预览已关闭。");
+    await this.requestPresentation(tab);
+  }
+
   private async requestPresentation(tab: InternalBrowserTab) {
     // Presentation never starts a takeover, changes global activation or wakes the workspace.
     await this.driver.revealTab({
       tabId: tab.tabId, reason: "present", scopeKey: tab.owner.scopeKey,
       taskId: tab.owner.taskId, rootTaskId: tab.owner.rootTaskId,
       channelId: tab.owner.channelId, agentId: tab.owner.agentId,
-    }).catch(() => {});
+    });
   }
 
   private readonly bindingActiveTab = new Map<string, string>();
@@ -580,25 +598,78 @@ export class ControlledBrowserManager {
     return bound;
   }
 
-  private async waitIfHumanControlling(tab: InternalBrowserTab, actor: "agent" | "human", needsSamePage = false): Promise<void> {
-    if (actor === "human") return;
+  runSignal(runId?: string) {
+    if (!runId) return;
+    let controller = this.activeRuns.get(runId);
+    if (!controller) {
+      controller = new AbortController();
+      this.activeRuns.set(runId, controller);
+    }
+    return controller.signal;
+  }
+
+  private assertNotStopped(tab: InternalBrowserTab, ctx?: BrowserActionContext) {
+    if (ctx?.runId && tab.stoppedRuns?.has(ctx.runId)) {
+      throw new Error("用户已停止本轮网页操作，请等待新的任务。");
+    }
+  }
+
+  private async waitForHandback(tab: InternalBrowserTab, signal?: AbortSignal) {
     while (tab.manualGate) {
       const gate = tab.manualGate;
-      const resume = await gate.promise;
-      if (!this.tabs.has(tab.tabId)) throw new Error("当前浏览器页签已被用户关闭。");
-      if (!resume) throw new Error("用户已停止当前网页操作。");
-      if (needsSamePage && tab.pageRevision !== gate.revision) {
-        throw new Error("接管期间网页已变更，请先用 browser_snapshot 重新读取网页。");
+      signal?.throwIfAborted();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let abort: (() => void) | undefined;
+      // Never unlock a tab on timeout. The model gets a recoverable result even
+      // if the desktop suppressed the presentation or the window was closed.
+      const interrupted = new Promise<never>((_, reject) => {
+        abort = () => reject(signal?.reason);
+        signal?.addEventListener("abort", abort, { once: true });
+        const stalled = () => reject(new Error("网页仍由用户接管，请等待用户交还后重新读取。"));
+        const timeout = this.options.manualWaitTimeoutMs ?? 300_000;
+        if (tab.awaitingPresentation) {
+          timer = setTimeout(() => {
+            if (tab.awaitingPresentation) reject(new Error("尚未显示网页，请提示用户打开内置浏览器查看并交还，或申请人工接管。"));
+            else timer = setTimeout(stalled, timeout);
+          }, this.options.presentationTimeoutMs ?? 4000);
+        } else timer = setTimeout(stalled, timeout);
+      });
+      try {
+        const resume = await Promise.race([gate.promise, interrupted]);
+        if (!this.tabs.has(tab.tabId)) throw new Error("当前浏览器页签已被用户关闭。");
+        if (!resume) throw new Error("用户已停止当前网页操作。");
+      } finally {
+        if (abort) signal?.removeEventListener("abort", abort);
+        clearTimeout(timer);
       }
     }
-    if (!this.tabs.has(tab.tabId)) {
-      throw new Error("当前浏览器页签已被用户关闭。");
-    }
+  }
+
+  // Check the lease immediately before the driver call, including when a
+  // cancellation and a handback arrive during the same event loop turn.
+  private prepareAction(tab: InternalBrowserTab, ctx?: BrowserActionContext, mutates = false) {
+    if (ctx?.actor === "human") return { wait: undefined, begin() {} };
+    this.assertNotStopped(tab, ctx);
+    tab.checkAccess?.();
+    const signal = this.runSignal(ctx?.runId);
+    const queued = !!tab.manualGate;
+    const wait = queued ? this.waitForHandback(tab, signal) : undefined;
+    return { wait, begin: () => {
+      signal?.throwIfAborted();
+      this.assertNotStopped(tab, ctx);
+      if (queued) tab.checkAccess?.();
+      if (this.tabs.get(tab.tabId) !== tab) throw new Error("当前浏览器页签已被用户关闭。");
+      if (tab.manualGate) throw new Error("用户已重新接管当前页签。");
+      if (mutates && (queued || tab.needsSnapshot)) {
+        throw new Error("接管后原操作已失效，请先用 browser_snapshot 重新读取网页，再决定下一步。");
+      }
+      this.markAgentOperating(tab, ctx);
+    }};
   }
 
   private markAgentOperating(tab: InternalBrowserTab, ctx?: BrowserActionContext) {
     if (ctx?.actor === "human") return;
-    if (ctx?.runId) tab.owner.runId = ctx.runId;
+    if (ctx?.runId) { tab.owner.runId = ctx.runId; tab.detached = false; }
     const labels = this.options.resolveOwnerLabels?.({
       taskId: tab.owner.taskId ?? ctx?.taskId,
       rootTaskId: tab.owner.rootTaskId ?? ctx?.rootTaskId,
@@ -659,6 +730,7 @@ export class ControlledBrowserManager {
 
   private async openInTab(params: BrowserOpenParams, previewScope?: string) {
     const actor = params.context?.actor ?? "agent";
+    const signal = this.runSignal(actor === "agent" ? params.context?.runId : undefined);
     const rawUrl = (params.url ?? "").trim();
     const safeUrl = actor === "human"
       ? (rawUrl ? normalizeUserAddressInput(rawUrl) : "about:blank")
@@ -693,8 +765,9 @@ export class ControlledBrowserManager {
       if (reveal && targetTab.url === safeUrl) {
         return { ...await this.switchTab({ tabId: targetTab.tabId, context: params.context, reveal }), isNewTab: false };
       }
-      if (actor === "agent") await this.waitIfHumanControlling(targetTab, actor, true);
-      this.markAgentOperating(targetTab, params.context);
+      const action = this.prepareAction(targetTab, params.context, true);
+      if (action.wait) await action.wait;
+      action.begin();
       this.updateTabUrl(targetTab, safeUrl);
       targetTab.isLoading = safeUrl !== "about:blank";
       targetTab.progress = safeUrl === "about:blank" ? 1 : 0.1;
@@ -787,10 +860,13 @@ export class ControlledBrowserManager {
       } else {
         this.emitState();
       }
+      signal?.throwIfAborted();
       if (reveal) await this.requestPresentation(tab);
+      signal?.throwIfAborted();
       return { tabId, url: tab.url, title: tab.title, isNewTab };
     } catch (err) {
       this.removeTabState(tabId);
+      await this.driver.closeTab(tabId).catch(() => {});
       this.emitState();
       throw err;
     }
@@ -846,10 +922,16 @@ export class ControlledBrowserManager {
     if (actor === "human") {
       this.activeTabId = tab.tabId;
     } else if (tab.bindingKey) {
+      tab.checkAccess?.();
       this.bindingActiveTab.set(tab.bindingKey, tab.tabId);
     }
     this.emitState();
-    if (actor === "agent" && params.reveal) await this.requestPresentation(tab);
+    if (actor === "agent" && params.reveal) {
+      this.assertNotStopped(tab, params.context);
+      const signal = this.runSignal(params.context?.runId);
+      await this.requestPresentation(tab);
+      signal?.throwIfAborted();
+    }
     return { tabId: tab.tabId, url: tab.url, title: tab.title };
   }
 
@@ -885,8 +967,9 @@ export class ControlledBrowserManager {
     // Toolbar and address-bar navigation is deliberate. Conversation clicks
     // use openPreview instead and can continue reusing an untouched tab.
     if (actor === "human" && tab.previewScope) this.keepTab(tab.tabId);
-    await this.waitIfHumanControlling(tab, actor, true);
-    this.markAgentOperating(tab, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    action.begin();
 
     const normalizedUrl = params.action === "url"
       ? (actor === "human" ? normalizeUserAddressInput(params.url ?? "") : assertSafeHttpUrl(params.url ?? "", true))
@@ -943,13 +1026,17 @@ export class ControlledBrowserManager {
     }
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
-    await this.waitIfHumanControlling(tab, actor);
-    this.markAgentOperating(tab, params?.context);
+    const action = this.prepareAction(tab, params?.context);
+    if (action.wait) await action.wait;
+    action.begin();
 
+    // A new snapshot reindexes data-kl-ref even if location never changes.
+    const revision = tab.pageRevision = (tab.pageRevision ?? 0) + 1;
     const snap = await this.driver.snapshot(tab.tabId, {
       maxElements: params?.maxElements,
       maxTextChars: params?.maxTextChars,
     });
+    if (actor === "agent" && revision === tab.pageRevision && !tab.manualGate) tab.needsSnapshot = false;
     this.updateTabUrl(tab, snap.url);
     if (snap.title) tab.title = snap.title;
     this.logAction(tab, {
@@ -973,8 +1060,9 @@ export class ControlledBrowserManager {
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
     if (actor === "agent") {
-      await this.waitIfHumanControlling(tab, actor);
-      this.markAgentOperating(tab, params?.context);
+      const action = this.prepareAction(tab, params?.context);
+      if (action.wait) await action.wait;
+      action.begin();
     }
     const diag = this.driver.readDiagnostics
       ? await this.driver.readDiagnostics(tab.tabId, {
@@ -1000,7 +1088,9 @@ export class ControlledBrowserManager {
     if (this.driver.extractPageContext) {
       extracted = await this.driver.extractPageContext(tab.tabId, { maxTextChars: params?.maxTextChars });
     } else {
-      const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: params?.maxTextChars ?? 3_200 });
+      // A new snapshot reindexes data-kl-ref even if location never changes.
+    const revision = tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+    const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: params?.maxTextChars ?? 3_200 });
       extracted = {
         url: snap.url || tab.url,
         title: snap.title || tab.title,
@@ -1064,14 +1154,36 @@ export class ControlledBrowserManager {
     return { ok: Boolean(res?.ok), tabId: tab.tabId };
   }
 
+  isReturned(tabId: string) {
+    const tab = this.tabs.get(tabId);
+    return !!tab?.returned && !tab.manualGate;
+  }
+
+  actionRevision(tabId: string) {
+    const tab = this.tabs.get(tabId);
+    if (!tab) throw new Error("当前浏览器页签已被用户关闭。");
+    return tab.pageRevision ?? 0;
+  }
+
+  private verifyApprovedTarget(tab: InternalBrowserTab, expected: { expectedUrl?: string; expectedRevision?: number }) {
+    if ((expected.expectedUrl !== undefined && tab.url !== expected.expectedUrl)
+      || (expected.expectedRevision !== undefined && this.actionRevision(tab.tabId) !== expected.expectedRevision)) {
+      throw new Error("审批期间网页已变化，请先用 browser_snapshot 重新读取并核对目标。");
+    }
+  }
+
   async click(params: BrowserClickTarget & {
     tabId?: string;
+    expectedUrl?: string;
+    expectedRevision?: number;
     context?: BrowserActionContext;
   }): Promise<BrowserClickResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor, true);
-    this.markAgentOperating(tab, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    this.verifyApprovedTarget(tab, params);
+    action.begin();
 
     const res = await this.driver.click(tab.tabId, { ref: params.ref, selector: params.selector });
     this.updateTabUrl(tab, res.url);
@@ -1096,12 +1208,16 @@ export class ControlledBrowserManager {
 
   async type(params: BrowserTypeTarget & {
     tabId?: string;
+    expectedUrl?: string;
+    expectedRevision?: number;
     context?: BrowserActionContext;
   }): Promise<BrowserTypeResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor, true);
-    this.markAgentOperating(tab, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    this.verifyApprovedTarget(tab, params);
+    action.begin();
 
     const res = await this.driver.type(tab.tabId, {
       ref: params.ref,
@@ -1136,8 +1252,9 @@ export class ControlledBrowserManager {
   }): Promise<BrowserScrollResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor, true);
-    this.markAgentOperating(tab, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    action.begin();
 
     const res = await this.driver.scroll(tab.tabId, params.direction, params.amountPx);
     const dirLabel: Record<BrowserScrollDirection, string> = {
@@ -1167,8 +1284,9 @@ export class ControlledBrowserManager {
     }
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
-    await this.waitIfHumanControlling(tab, actor);
-    this.markAgentOperating(tab, params?.context);
+    const action = this.prepareAction(tab, params?.context);
+    if (action.wait) await action.wait;
+    action.begin();
 
     const shot = await this.driver.screenshot(tab.tabId);
     this.logAction(tab, {
@@ -1187,14 +1305,20 @@ export class ControlledBrowserManager {
     if (tab.manualGate) return;
     let release!: (resume: boolean) => void;
     const promise = new Promise<boolean>((resolve) => { release = resolve; });
-    tab.manualGate = { promise, resolve: release, revision: tab.pageRevision };
+    tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+    tab.needsSnapshot = true;
+    tab.returned = false;
+    tab.manualGate = { promise, resolve: release };
   }
 
   private releaseHumanControl(tab: InternalBrowserTab, resume: boolean, detached = false) {
+    if (!resume && tab.owner.runId) (tab.stoppedRuns ??= new Set()).add(tab.owner.runId);
+    tab.awaitingPresentation = false;
     tab.pendingApprovalId = undefined;
     tab.takeoverReason = undefined;
     tab.takeoverSummary = undefined;
-    tab.controlState = resume && !detached && tab.owner.kind === "agent" ? "agent" : "idle";
+    tab.returned = resume;
+    tab.controlState = resume && !detached && !tab.detached && tab.owner.kind === "agent" ? "agent" : "idle";
     tab.manualGate?.resolve(resume);
     tab.manualGate = null;
   }
@@ -1214,6 +1338,20 @@ export class ControlledBrowserManager {
       actor: "human",
     });
     return this.getSnapshot();
+  }
+
+  beginReceiptReview(tabId: string, runId?: string, checkAccess?: () => void) {
+    const tab = this.resolveTargetTab(tabId, { actor: "human" });
+    if (checkAccess) {
+      tab.checkAccess = checkAccess;
+      checkAccess();
+    }
+    if (runId) {
+      this.assertNotStopped(tab, { runId });
+      if (!tab.manualGate) { tab.owner.runId = runId; tab.detached = false; }
+      tab.awaitingPresentation = this.visibleTabId !== tabId;
+    }
+    this.pauseTabForHuman(tab, false);
   }
 
   beginManualTakeover(tabId?: string): BrowserWorkspaceSnapshot {
@@ -1255,7 +1393,7 @@ export class ControlledBrowserManager {
       this.releaseHumanControl(tab, true);
       this.logAction(tab, {
         kind: "takeover_resumed",
-        summary: note?.trim() ? `已交还伙伴继续（${note.trim()}）` : "已交还当前页签，伙伴继续执行",
+        summary: tab.detached ? "任务已结束，网页已保留" : note?.trim() ? `已交还伙伴继续（${note.trim()}）` : "已交还当前页签，伙伴继续执行",
         url: tab.url,
         ok: true,
         actor: "human",
@@ -1300,10 +1438,13 @@ export class ControlledBrowserManager {
       actor: "agent",
     };
     const tab = this.resolveTargetTab(params.tabId, ctx);
+    this.assertNotStopped(tab, ctx);
+    tab.checkAccess?.();
     if (tab.controlState === "awaiting_human") throw new Error("当前页签已在等待人工接管。");
     this.markAgentOperating(tab, ctx);
 
     this.holdForHuman(tab);
+    tab.awaitingPresentation = false;
     tab.controlState = "awaiting_human";
     tab.takeoverReason = reason;
     tab.takeoverSummary = cleanSummary;
@@ -1452,18 +1593,25 @@ export class ControlledBrowserManager {
     return true;
   }
 
+  cancelRun(runId: string) {
+    this.activeRuns.get(runId)?.abort(new Error("当前运行已结束或授权已撤销，网页操作已取消。"));
+    this.activeRuns.delete(runId);
+  }
+
   markRunCompleted(runId: string) {
+    this.cancelRun(runId);
     let changed = false;
     for (const tab of this.tabs.values()) {
-      if (tab.owner.kind === "agent" && tab.owner.runId === runId && tab.controlState === "agent") {
-        tab.controlState = "idle";
-        tab.updatedAt = Date.now();
-        changed = true;
-      }
+      tab.stoppedRuns?.delete(runId);
+      if (tab.owner.kind !== "agent" || tab.owner.runId !== runId) continue;
+      // Keep formal approvals for detached continuations. A manual handback
+      // after a run exits must not advertise an active agent.
+      tab.detached = true;
+      delete tab.owner.runId;
+      if (tab.controlState === "agent") tab.controlState = "idle";
+      changed = true;
     }
-    if (changed) {
-      this.emitState();
-    }
+    if (changed) this.emitState();
   }
 
   private removeTabState(tabId: string) {
@@ -1509,6 +1657,7 @@ export class ControlledBrowserManager {
     }
 
     const tabId = tab.tabId;
+    if (actor === "agent") this.assertNotStopped(tab, params?.context);
     if (actor === "agent" && tab.manualGate) throw new Error("用户正在接管当前页签，无法关闭。");
     const pendingApprovalId = tab.pendingApprovalId;
     this.removeTabState(tabId);
@@ -1617,8 +1766,11 @@ export class ControlledBrowserManager {
       const parent = this.tabs.get(event.parentTabId);
       const tabId = `tab_${randomUUID().slice(0, 8)}`;
       const now = Date.now();
+      // A popup opened during manual control belongs to the human. It keeps
+      // the profile and conversation but cannot become an agent default.
+      const userOwned = !!parent?.manualGate || !!parent?.stoppedRuns?.size;
       const owner: BrowserTabOwner = parent
-        ? { ...parent.owner }
+        ? userOwned ? this.buildOwner({ ...parent.owner, actor: "human" }).owner : { ...parent.owner }
         : { kind: "user" };
       const tab: InternalBrowserTab = {
         tabId,
@@ -1630,7 +1782,8 @@ export class ControlledBrowserManager {
         canGoBack: false,
         canGoForward: false,
         owner,
-        bindingKey: parent?.bindingKey,
+        bindingKey: userOwned ? undefined : parent?.bindingKey,
+        checkAccess: userOwned ? undefined : parent?.checkAccess,
         controlState: parent?.controlState === "agent" ? "agent" : "idle",
         manualGate: null,
         actions: [],

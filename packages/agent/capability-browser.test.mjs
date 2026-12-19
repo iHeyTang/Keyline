@@ -277,3 +277,43 @@ test("website declarations reject credentialed, unrelated and non-HTTPS entry UR
     {urlKeys:["arbitrary.field"]}, {urlKeys:["__proto__"]}, {urlKeys:"url"}
   ]) assert.throws(()=>parse(patch));
 });
+
+test("a historical result without an active agent opens a user-owned tab and never queues a handback", async t=>{
+  const {engine,call,invoke}=fixture(t);
+  const receipt=await invoke();
+  const opened=await call("open",{id:receipt.id});
+  const tab=engine.browser.getStatus().tabs.find(t=>t.tabId===opened.tabId);
+  assert.equal(tab.owner.kind,"user");
+  assert.equal(tab.controlState,"idle");
+  assert.equal((await call("open",{id:receipt.id})).tabId,opened.tabId);
+});
+
+test("explicit receipt previews stay read-only to the agent even when the UI is hidden", async t=>{
+  const {engine,mcp,invoke,call,reveals}=fixture(t);
+  const receipt=await invoke();
+  const args={receiptId:receipt.id,url,reveal:true,previewOnly:true};
+  const view=await mcp(args);
+  assert.equal(view.previewOnly,true);
+  assert.equal(reveals.at(-1).tabId,view.tabId);
+  assert.equal((await call("open",{id:receipt.id})).tabId,view.tabId);
+  const tab=engine.browser.getStatus().tabs.find(t=>t.tabId===view.tabId);
+  assert.equal(tab.owner.kind,"user");
+  assert.equal(tab.controlState,"idle");
+  await assert.rejects(mcp({tabId:view.tabId},undefined,"browser_snapshot"),/无权/);
+  await assert.rejects(mcp({...args,url:detailUrl}));
+  const collaboration=await mcp({...args,previewOnly:false});
+  assert.notEqual(collaboration.tabId,view.tabId);
+  assert.equal(engine.browser.getStatus().tabs.find(t=>t.tabId===collaboration.tabId).controlState,"human");
+});
+
+test("handback rechecks the originating capability grant before a queued browser read", async t=>{
+  const {engine,call,invoke,mcp,target,scope}=fixture(t);
+  const receipt=await invoke();
+  const {tabId}=await mcp({receiptId:receipt.id,url,reveal:true});
+  const context={...scope,runId:"run"};
+  const read=assert.rejects(engine.browser.snapshot({tabId,context}),/获准|授权|变更|无可引用结果/);
+  await call("grant",{...target(),enabled:false});
+  await engine.handle("browser_takeover_resume",{tabId});
+  await read;
+  await assert.rejects(mcp({tabId},scope,"browser_snapshot"),/获准|授权|变更|无可引用结果/);
+});

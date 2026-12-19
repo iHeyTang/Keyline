@@ -1736,9 +1736,11 @@ export function EmbeddedBrowserView({
             ) : (
               <>
                 <strong>{tr("你正在手动操作", "Manual control active")}</strong>
-                {tr("（{agent}已暂停，完成后点击交还即可继续）", " ({agent} is paused; click Hand Back when done to resume)", {
-                  agent: activeTab.owner.agentName || tr("伙伴", "Partner"),
-                })}
+                {activeTab.owner.runId
+                  ? tr("（{agent}已暂停，交还后将重新读取网页）", " ({agent} is paused and will reread the page after handback)", {
+                      agent: activeTab.owner.agentName || tr("伙伴", "Partner"),
+                    })
+                  : tr("（当前没有正在等待的任务）", " (No active task is waiting)") }
               </>
             )}
           </span>
@@ -1750,7 +1752,7 @@ export function EmbeddedBrowserView({
               disabled={busy || (activeTab.controlState === "awaiting_human" && !activeTab.pendingApprovalId)}
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId }); }}
             >
-              {activeTab.controlState === "awaiting_human" ? tr("已完成，交还继续", "Done, Hand Back") : tr("交还继续", "Hand Back")}
+              {activeTab.controlState === "awaiting_human" ? tr("已完成，交还继续", "Done, Hand Back") : activeTab.owner.runId ? tr("交还继续", "Hand Back") : tr("完成查看", "Done")}
             </button>
             <button
               type="button"

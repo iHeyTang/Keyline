@@ -2,6 +2,7 @@ import {
   CONNECTOR_PLATFORMS, CONNECTOR_SECRETS_SCHEMA, connectorConfigProperties, qrDescription, qrProperties,
 } from "../connectors/plugins/bundled-onboarding.ts";
 import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
+import { browserToolAccess } from "./browser-policy.ts";
 import {
   MOFLI_VALID_EYES,
   MOFLI_VALID_HANDS,
@@ -158,6 +159,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     opts: { expose: boolean; toolset?: McpToolsetId },
   ) => {
     if (isReadonlyMode && READONLY_HIDDEN_TOOLS.has(raw.name)) return;
+    if (isReadonlyMode && opts.toolset === "browser" && browserToolAccess(raw.name) !== "read") return;
     const tool = annotateKeylineMcpTool(raw);
     if (!authorizedTools.has(tool.name)) {
       authorizedTools.set(tool.name, tool);
@@ -1264,6 +1266,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             tabId: { type: "string" },
             profileId: { type: "string" },
             receiptId: { type: "string", description: "For plugin results pass the original receipt id, exact URL and reveal:true. Omit profileId and tabId." },
+            previewOnly: { type: "boolean", description: "For plugin receipts only. Set true to present a user-owned preview, with no agent control or automatic handback. Leave unset to collaborate after handback." },
             linkId: { type: "string", description: "For an item in result.links, pass its id with receiptId." },
             newTab: { type: "boolean" },
             reveal: { type: "boolean" },
@@ -1278,10 +1281,17 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_tabs",
-        description: "Manage your task/agent's browser tabs: `list`, `switch` (requires `tabId`, set reveal:true to show the user without reloading), or `close` (optional `tabId`).",
+        description: isReadonlyMode
+          ? "List your task/agent's browser tabs."
+          : "Manage your task/agent's browser tabs: `list`, `switch` (requires `tabId`, set reveal:true to show the user without reloading), or `close` (optional `tabId`).",
+        ...(isReadonlyMode ? {
+          annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        } : {}),
         inputSchema: {
           type: "object",
-          properties: {
+          properties: isReadonlyMode ? {
+            action: { type: "string", enum: ["list"] },
+          } : {
             action: { type: "string", enum: ["list", "switch", "close"] },
             reveal: { type: "boolean" },
             tabId: { type: "string" },
@@ -1386,13 +1396,15 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_screenshot",
-        description: "Capture a PNG screenshot of the tab and optionally publish it as an artifact (default true). A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
+        description: isReadonlyMode
+          ? "Capture a PNG screenshot of a tab or page mention (bref_ tabId) without publishing an artifact."
+          : "Capture a PNG screenshot of the tab and optionally publish it as an artifact (default true). A page mention (bref_ tabId) also supports a screenshot. Element and selection mentions only support browser_snapshot.",
         inputSchema: {
           type: "object",
           properties: {
             tabId: { type: "string" },
-            saveAsArtifact: { type: "boolean" },
-            name: { type: "string" },
+            saveAsArtifact: isReadonlyMode ? { type: "boolean", enum: [false] } : { type: "boolean" },
+            ...(isReadonlyMode ? {} : { name: { type: "string" } }),
           },
           additionalProperties: false,
         },

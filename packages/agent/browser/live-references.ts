@@ -67,7 +67,9 @@ export class LiveBrowserReferences {
   async snapshot(driver: EmbeddedBrowserDriver, id: string, ctx?: BrowserActionContext, maxElements?: number) {
     const entry = this.resolve(id, ctx);
     const { tab, url, selection, selector } = entry;
-    if (selection) return { tabId: id, url, title: tab.title, textExcerpt: selection, elements: [] };
+    // A selection grants access to the quoted text, not the private page
+    // title, document path or query parameters of the surrounding tab.
+    if (selection) return { tabId: id, url: new URL(url).origin, title: entry.ref.host, textExcerpt: selection, elements: [] };
     if (!driver.readReference) expired();
     const result: BrowserPageSnapshot = await driver.readReference(tab.tabId, selector, maxElements);
     if (this.resolve(id, ctx) !== entry || result.url !== url || (selector && !result.target)) expired();

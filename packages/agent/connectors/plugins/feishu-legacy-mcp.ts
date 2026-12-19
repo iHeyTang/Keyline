@@ -39,7 +39,7 @@ function registerLegacyTools(ctx: McpToolContext, grant: McpRunGrant, unlocked: 
     register(
       {
         name: "feishu_doc_read",
-        description: "Read a Feishu/Lark doc, Wiki, Sheet, or Bitable via OpenAPI (prefers owner User OAuth, then Bot). ALWAYS try this FIRST for feishu.cn/larksuite.com links before `browser_open`. Honors URL `?table=&view=` & auto-paginates Bitables; returns structured permission/OAuth guidance on 99991672/99991679/1770032.",
+        description: "Read a Feishu/Lark doc, Wiki, Sheet, or Bitable via OpenAPI (prefers owner User OAuth, then Bot). Use this for data retrieval. For viewing or opening the original link, use browser_open. Honors URL `?table=&view=` & auto-paginates Bitables; returns structured permission/OAuth guidance on 99991672/99991679/1770032.",
         inputSchema: {
           type: "object",
           properties: {

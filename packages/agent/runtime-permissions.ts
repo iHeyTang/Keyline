@@ -1,3 +1,4 @@
+import { browserToolAccess } from "./mcp/browser-policy.ts";
 import {
   boundText,
   type ApprovalActionKind,
@@ -599,7 +600,7 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities|browser_tabs|browser_snapshot|browser_screenshot|browser_diagnostics)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|connector_test|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
@@ -630,6 +631,36 @@ function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefi
   return clean || undefined;
 }
 
+function mcpArguments(value: unknown): Record<string, unknown> {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { return {}; }
+  }
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+// Use only a known Keyline tool identity, never a tool name found in a URL,
+// user text or an unrelated tool's arguments. The host performs any click/type
+// approval itself, including for engines with no permission callback.
+function classifyBrowserPermission(
+  name: string, rawInput: unknown, mode: ExecutionSafetyMode,
+): { decision: "allow" | "reject"; actionKind: ApprovalActionKind } | undefined {
+  const envelope = mcpArguments(rawInput);
+  const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+  const args = server ? mcpArguments(envelope.Arguments ?? envelope.arguments ?? envelope) : envelope;
+  const gateway = name === "keyline_toolset_exec" || name === "keyline_toolset_read";
+  const access = gateway
+    ? browserToolAccess(String(args.tool ?? "").trim(), mcpArguments(args.input))
+    : browserToolAccess(name, args);
+  if (!access) return;
+  const forbidden = (typeof server === "string" && server.trim().toLowerCase() !== "keyline")
+    || (name === "keyline_toolset_read" && access !== "read")
+    || (mode === "readonly" && (access !== "read" || name === "keyline_toolset_exec"));
+  return {
+    decision: forbidden ? "reject" : "allow",
+    actionKind: access === "takeover" ? "browser_takeover" : access === "input" ? "external_send" : "extension_write",
+  };
+}
+
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools
  * (used across Claude Stream, Codex, and ACP adapters).
@@ -641,8 +672,16 @@ export function classifyKeylineNativeMcpPermission(
   titleLower: string,
   safetyMode: ExecutionSafetyMode = "workspace_write",
   rawInput?: unknown,
+  isMcpEnvelope = true,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } | undefined {
   const inputTool = extractKeylineMcpToolNameFromInput(rawInput);
+  const qualified = /^(?:run\s+)?(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)(?:\s|$)/.exec(titleLower.trim())?.[1];
+  const envelopeTool = isMcpEnvelope || /^mcp tool\s/.test(titleLower) ? inputTool : undefined;
+  const named = qualified ?? envelopeTool ?? (isMcpEnvelope ? titleLower.trim() : "");
+  if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
+    const browser = classifyBrowserPermission(named, rawInput, safetyMode);
+    if (browser) return browser;
+  }
   const targetLower = inputTool ? `${titleLower} ${inputTool}` : titleLower;
   // Selecting reply delivery mode for the current external turn has no immediate external side effect
   // (actual outbound delivery is still governed by ConnectorManager outboundPolicy).
@@ -658,10 +697,6 @@ export function classifyKeylineNativeMcpPermission(
   // do not double-prompt at the runtime layer.
   if (targetLower.includes("boss_request_capability")) {
     return { decision: "allow", actionKind: "capability_grant" };
-  }
-  // Browser takeover pops its own native takeover approval card inside Keyline.
-  if (targetLower.includes("browser_request_takeover")) {
-    return { decision: "allow", actionKind: "browser_takeover" };
   }
   if (KEYLINE_MCP_READ_TOOLS_RE.test(targetLower)) {
     return { decision: "allow", actionKind: "extension_write" };
@@ -718,7 +753,7 @@ export function classifyRuntimePermissionAction(
   kindRaw = "",
   rawInput?: unknown,
   safetyMode: ExecutionSafetyMode = "workspace_write",
-  opts?: { editActionKind?: ApprovalActionKind; cwd?: string },
+  opts?: { editActionKind?: ApprovalActionKind; cwd?: string; foreignMcp?: boolean },
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
@@ -727,7 +762,8 @@ export function classifyRuntimePermissionAction(
     : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
   const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
 
-  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput);
+  const nativeMcpDecision = opts?.foreignMcp
+    ? undefined : classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput, kind === "mcp");
   if (nativeMcpDecision) return nativeMcpDecision;
 
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
@@ -1222,7 +1258,7 @@ export function shouldDeferAutoApproveToAiReviewer(
 ): boolean {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
-  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput)) {
+  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
     return false;
   }
   const inputText = typeof rawInput === "string"

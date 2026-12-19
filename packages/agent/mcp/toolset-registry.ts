@@ -1,5 +1,9 @@
 import type { PartnerCapabilityKey } from "../protocol.ts";
 import {
+  bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool,
+} from "../connectors/plugins/bundled-legacy-toolsets.ts";
+import { browserToolAccess } from "./browser-policy.ts";
+import {
   MCP_READ_ONLY_TOOLS,
   type McpHotContextHints,
   type McpRunGrant,
@@ -20,11 +24,7 @@ export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>
     summary: "embedded web browser (open, snapshot, click, type, screenshot, takeover)",
     skillHint: "keyline-browser",
   },
-  feishu: {
-    id: "feishu",
-    summary: "Feishu/Lark docs, wiki, drive, user OAuth & lark-cli/MCP sync",
-    skillHint: "feishu-liaison",
-  },
+  ...bundledLegacyToolsets,
   github: {
     id: "github",
     summary: "GitHub repos, issues, PR diffs, comments & watchers",
@@ -72,7 +72,7 @@ export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>
 
 export const MCP_TOOLSET_ORDER: readonly McpToolsetId[] = [
   "browser",
-  "feishu",
+  ...Object.values(bundledLegacyToolsets).map(toolset => toolset.id),
   "github",
   "automation",
   "micro_tool_dev",
@@ -103,8 +103,7 @@ export const LEGACY_TO_CANONICAL_TOOL: Readonly<Record<string, string>> = {
   browser_list_tabs: "browser_tabs",
   browser_switch_tab: "browser_tabs",
   browser_close: "browser_tabs",
-  feishu_oauth_begin: "feishu_oauth",
-  feishu_oauth_poll: "feishu_oauth",
+  ...bundledLegacyAliases,
   connector_qr_begin: "connector_qr",
   connector_qr_poll: "connector_qr",
   connector_update_binding: "connector_upsert",
@@ -235,18 +234,6 @@ export function normalizeCanonicalToolInvocation(
       throw new Error(`browser_tabs 的 action 必须为 "list"、"switch" 或 "close"（收到：${action || "(空)"}）。`);
     }
 
-    case "feishu_oauth": {
-      const hasSession = typeof args.sessionId === "string" && args.sessionId.trim().length > 0;
-      const action = String(args.action ?? (hasSession ? "poll" : "begin")).trim().toLowerCase();
-      if (action === "poll") {
-        return { handlerToolName: "feishu_oauth_poll", handlerArgs: { sessionId: args.sessionId } };
-      }
-      if (action === "begin") {
-        return { handlerToolName: "feishu_oauth_begin", handlerArgs: args };
-      }
-      throw new Error(`feishu_oauth 的 action 必须为 "begin" 或 "poll"（收到：${action || "(空)"}）。`);
-    }
-
     case "connector_qr": {
       const hasSession = typeof args.sessionId === "string" && args.sessionId.trim().length > 0;
       const action = String(args.action ?? (hasSession ? "poll" : "begin")).trim().toLowerCase();
@@ -283,7 +270,7 @@ export function normalizeCanonicalToolInvocation(
       return { handlerToolName: "github_issue_list", handlerArgs: args };
 
     default:
-      return { handlerToolName: toolName, handlerArgs: args };
+      return normalizeLegacyConnectorTool(toolName, args) ?? { handlerToolName: toolName, handlerArgs: args };
   }
 }
 
@@ -292,10 +279,8 @@ export function isReadOnlyToolInvocation(
   args: Record<string, unknown>,
   handlerToolName?: string,
 ): boolean {
-  if (toolName === "browser_tabs") {
-    const action = String(args.action ?? "list").trim().toLowerCase();
-    return action === "list";
-  }
+  const browserAccess = browserToolAccess(toolName, args);
+  if (browserAccess) return browserAccess === "read";
   if (MCP_READ_ONLY_TOOLS.has(toolName)) return true;
   if (handlerToolName && MCP_READ_ONLY_TOOLS.has(handlerToolName)) return true;
   return false;
@@ -438,8 +423,6 @@ export function capabilityToUnlockedToolsets(capability: PartnerCapabilityKey): 
   }
 }
 
-const FEISHU_URL_OR_INTENT_RE =
-  /(?:feishu\.cn|larksuite\.com|larkoffice\.com|飞书文档|飞书知识库|飞书多维表格|飞书表格|飞书云盘|飞书\s*(?:wiki|doc|sheet|bitable|oauth|mcp)|lark-cli|feishu_)/i;
 const GITHUB_URL_OR_INTENT_RE =
   /(?:github\.com\/[^\s]+|\bgithub\s+(?:issue|issues|pr|prs|pull\s+request|repo|repos|仓库|评论|工单)\b|github_(?:repo|issue|pr|connections|watcher))/i;
 const GENERIC_HTTP_URL_RE = /https?:\/\/[^\s<>"'`)]+/gi;
@@ -466,26 +449,17 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   const skillSet = new Set(input.explicitSkillIds ?? []);
   const projectUrls = (input.projectContextUrls ?? []).join(" ");
 
-  const feishu = input.externalPlatform === "feishu"
-    || skillSet.has("feishu-liaison")
-    || FEISHU_URL_OR_INTENT_RE.test(prompt);
-
   const github = input.externalPlatform === "github"
     || GITHUB_URL_OR_INTENT_RE.test(prompt)
     || /github\.com/i.test(projectUrls);
 
   const urls = prompt.match(GENERIC_HTTP_URL_RE) ?? [];
-  const hasNonPlatformUrl = urls.some((raw) => {
-    const lower = raw.toLowerCase();
-    return !lower.includes("feishu.cn")
-      && !lower.includes("larksuite.com")
-      && !lower.includes("larkoffice.com")
-      && !lower.includes("github.com");
-  });
+  // Legacy document tools and the browser can both be useful for a URL.
+  const hasBrowserUrl = urls.some((raw) => !/^https?:\/\/(?:[\w-]+\.)*github\.com(?=[/:?#]|$)/i.test(raw));
 
   const browser = Boolean(input.hasActiveBrowserTabs)
     || skillSet.has("keyline-browser")
-    || hasNonPlatformUrl
+    || hasBrowserUrl
     || BROWSER_INTENT_RE.test(prompt);
 
   const unlocked = new Set<McpToolsetId>(input.extraUnlockedToolsets ?? []);
@@ -493,11 +467,15 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   if (skillSet.has("keyline-partner-admin")) unlocked.add("partner_admin");
   if (skillSet.has("keyline-connectors")) unlocked.add("connectors");
   if (skillSet.has("keyline-browser")) unlocked.add("browser");
-  if (skillSet.has("feishu-liaison")) unlocked.add("feishu");
+  const legacyHints: McpHotContextHints = {};
+  for (const { id, skillHint, matches } of Object.values(bundledLegacyToolsets)) {
+    if (skillSet.has(skillHint)) unlocked.add(id);
+    if (input.externalPlatform === id || skillSet.has(skillHint) || matches(prompt)) legacyHints[id] = true;
+  }
 
   return {
     ...(browser ? { browser: true } : {}),
-    ...(feishu ? { feishu: true } : {}),
+    ...legacyHints,
     ...(github ? { github: true } : {}),
     ...(input.hasProject ? { project: true } : {}),
     ...(unlocked.size > 0 ? { unlockedToolsets: [...unlocked] } : {}),

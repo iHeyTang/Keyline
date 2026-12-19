@@ -344,11 +344,13 @@ test("User interaction auto-pauses only the touched agent tab while other agents
   assert.equal(agent2Res.ok, true);
   assert.equal(agent1Resolved, false);
 
-  // User hands tab1 back -> Agent 1 resumes and completes
+  // Handback invalidates the old intent even when the URL did not change.
   await manager.resumeFromHuman(tab1.tabId);
-  const agent1Res = await agent1Pending;
-  assert.equal(agent1Res.ok, true);
-  assert.equal(agent1Resolved, true);
+  await assert.rejects(agent1Pending, /browser_snapshot/);
+  assert.equal(agent1Resolved, false);
+  await assert.rejects(manager.click({ ref: "e1", context: ctx1 }), /browser_snapshot/);
+  await manager.snapshot({ context: ctx1 });
+  assert.equal((await manager.click({ ref: "e1", context: ctx1 })).ok, true);
 
   // Completing run-1 transitions tab1 to idle without closing it
   manager.markRunCompleted("run-1");
@@ -884,7 +886,10 @@ test("toolbar captures only selected text and permits a page mention only for an
   const ref = await manager.quoteCurrentSelection(args);
   assert.equal(ref.source, "selection");
   assert.doesNotMatch(JSON.stringify(ref), /token|secret/);
-  assert.equal((await manager.snapshot({ tabId: ref.id, context })).textExcerpt, "选中的段落");
+  const quoted = await manager.snapshot({ tabId: ref.id, context });
+  assert.equal(quoted.textExcerpt, "选中的段落");
+  assert.equal(quoted.url,"https://studio.example");
+  assert.doesNotMatch(JSON.stringify(quoted),/token|secret|work/);
   await assert.rejects(manager.screenshot({ tabId: ref.id, context }), /选文或元素/);
   assert.equal(driver.calls.some(([method]) => method === "readReference"), false);
   selected = { isCollapsed: true };
@@ -1262,4 +1267,64 @@ test("live browser_takeover resumes in-turn without creating a duplicate continu
   const xray = store.getMatterXray(matter.id);
   assert.equal(xray.matter.matterPhase, "running");
   assert.equal(xray.matter.bossSummary, "已完成网页接管，伙伴正在继续执行");
+});
+
+test("run end and revocation cancel waiters immediately, even if the user hands back later", async () => {
+  for (const finish of ["cancelRun","markRunCompleted"]) {
+    const driver = createFakeEmbeddedDriver();
+    const manager = new ControlledBrowserManager({ driver });
+    const context = { agentId:"a", channelId:"chat", runId:"run" };
+    const { tabId } = await manager.open({url:"https://studio.example/work",context});
+    manager.beginManualTakeover(tabId);
+    const pending = assert.rejects(manager.click({context, ref:"e1"}),/已结束|已撤销/);
+    const reading = assert.rejects(manager.snapshot({context}),/已结束|已撤销/);
+    manager[finish]("run");
+    await Promise.all([pending,reading]);
+    await manager.resumeFromHuman(tabId);
+    if (finish === "markRunCompleted") assert.equal(manager.getStatus().tabs[0].controlState,"idle");
+    assert.equal(driver.calls.some(([name])=>name==="click"),false);
+    const renewed = {...context,runId:finish==="cancelRun"?"run":"next"};
+    await manager.snapshot({context:renewed});
+    assert.ok((await manager.click({context:renewed,ref:"e1"})).ok);
+  }
+});
+
+test("stopped runs cannot reacquire the page and manual popups never become an agent target", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver });
+  const context = {agentId:"a",taskId:"one",rootTaskId:"root",runId:"run"};
+  const {tabId} = await manager.open({url:"https://studio.example/work",context});
+  const sibling = {...context,taskId:"two"};
+  assert.deepEqual(manager.listTabs(sibling),[]);
+  await assert.rejects(manager.snapshot({context:sibling,tabId}),/无权/);
+  manager.beginManualTakeover(tabId);
+  await manager.handleNativeEvent({type:"new_tab",parentTabId:tabId,url:"https://studio.example/login"});
+  const child = manager.getStatus().tabs.find(t=>t.tabId!==tabId);
+  assert.equal(child.owner.kind,"user");
+  assert.equal(manager.listTabs(context).length,1);
+  await assert.rejects(manager.click({tabId:child.tabId,context,ref:"e1"}),/无权/);
+  const pending = assert.rejects(manager.click({context,ref:"e1"}),/停止/);
+  await manager.cancelTakeover(tabId);
+  await pending;
+  await assert.rejects(manager.snapshot({context}),/停止/);
+  await assert.rejects(manager.type({context,ref:"e1",text:"draft"}),/停止/);
+  assert.equal(driver.calls.some(([name])=>name==="click" || name==="type"),false);
+});
+
+test("suppressed review times out without unlocking; stale approval cannot survive a same-URL handback", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({driver,presentationTimeoutMs:10});
+  const context={agentId:"a",channelId:"c",runId:"run"};
+  const {tabId,url} = await manager.open({url:"https://studio.example/work",context,reveal:true});
+  const expectedRevision=manager.actionRevision(tabId);
+  manager.beginReceiptReview(tabId,context.runId);
+  await assert.rejects(manager.snapshot({tabId,context}),/尚未显示/);
+  assert.equal(manager.getStatus().tabs[0].controlState,"human");
+  manager.setVisibleTab(tabId);
+  const read=manager.snapshot({tabId,context});
+  await manager.resumeFromHuman(tabId);
+  await read;
+  await assert.rejects(manager.click({tabId,context,ref:"e1",expectedUrl:url,expectedRevision}),/审批期间/);
+  await assert.rejects(manager.type({tabId,context,ref:"e1",text:"test",expectedUrl:url+"/other"}),/审批期间/);
+  assert.equal(driver.calls.some(([name])=>name==="click"||name==="type"),false);
 });
