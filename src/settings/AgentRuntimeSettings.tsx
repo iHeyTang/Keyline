@@ -19,6 +19,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import {
+  KEYLINE_RUNTIME_ID,
   RUNTIME_CATALOG_BY_PRESET,
   RUNTIME_ENGINE_CATALOG,
   getRuntimeMultiSlotSpec,
@@ -27,6 +28,7 @@ import {
 import {
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
+  isKeylineRuntime,
   providerDisplayLabel,
   readProviderAuthMode,
   readProviderSlotLabel,
@@ -34,6 +36,7 @@ import {
   runtimeProviderReadinessRank,
   sortRuntimeProvidersByReadiness,
 } from "../panels/runtime-provider-picker";
+import { KeylineAiAccess } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
@@ -367,6 +370,11 @@ export default function AgentRuntimeSettings({
         const nextAuth: Record<string, RuntimeAuthStateInfo> = {};
         for (const item of auths) nextAuth[item.providerId] = item;
         setAuthById(nextAuth);
+        const builtin = nextAuth[KEYLINE_RUNTIME_ID];
+        if (builtin) {
+          const available = builtin.status === "authenticated";
+          setProviders((list) => list.map((p) => isKeylineRuntime(p) && p.available !== available ? { ...p, available } : p));
+        }
         return auths;
       })
       .catch(() => [] as RuntimeAuthStateInfo[]);
@@ -446,7 +454,7 @@ export default function AgentRuntimeSettings({
   );
 
   useEffect(() => {
-    if (!selectedAuxProvider || !selectedAuxProvider.available) {
+    if (!selectedAuxProvider || !selectedAuxProvider.available || isKeylineRuntime(selectedAuxProvider)) {
       setSystemAuxCatalog(null);
       setSystemAuxCatalogLoading(false);
       return;
@@ -563,7 +571,8 @@ export default function AgentRuntimeSettings({
         const bestRank = Math.min(...group.slots.map((s) => runtimeProviderReadinessRank(s, authById)));
         return { group, index, bestRank };
       })
-      .sort((a, b) => (a.bestRank - b.bestRank) || (a.index - b.index))
+      .sort((a, b) => Number(isKeylineRuntime(b.group.primary)) - Number(isKeylineRuntime(a.group.primary))
+        || (a.bestRank - b.bestRank) || (a.index - b.index))
       .map((item) => item.group);
   }, [providers, authById]);
 
@@ -573,6 +582,7 @@ export default function AgentRuntimeSettings({
     .map((group) => ({
       key: group.key,
       name: findCatalogForProvider(group.primary)?.shortName ?? providerDisplayLabel(group.primary),
+      isKeylineAI: isKeylineRuntime(group.primary),
     }));
 
   const outdatedEntries = useMemo(() => {
@@ -600,6 +610,7 @@ export default function AgentRuntimeSettings({
   // Section 2 strictly shows engines NOT yet installed & available in Section 1
   const availableToAddCatalog = useMemo(() => (
     RUNTIME_ENGINE_CATALOG.filter((entry) => {
+      if (isKeylineRuntime(entry)) return false;
       const installed = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
       return !installed?.available;
     })
@@ -1099,7 +1110,7 @@ export default function AgentRuntimeSettings({
   const auxResolvedSummary = useMemo(() => {
     const resolved = systemAssistant?.resolved;
     if (!resolved || resolved.source === "none" || !resolved.providerName) {
-      return tr("当前暂无可用引擎，请先在下方接入至少一个本地引擎。", "No runtime available yet. Add at least one local runtime below.");
+      return tr("暂未启用辅助引擎。使用 Keyline AI 需手动选择。", "No assistant runtime is active. Choose Keyline AI explicitly to use it.");
     }
     const modelPart = resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
     const sourceTag = resolved.source === "configured"
@@ -1150,7 +1161,9 @@ export default function AgentRuntimeSettings({
               <option value="">{tr("自动选择（优先轻量档）", "Auto (prefer lightweight tier)")}</option>
               {availableAuxiliaryProviders.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {providerDisplayLabel(p)}
+                  {isKeylineRuntime(p)
+                    ? tr("Keyline AI（使用云端额度）", "Keyline AI (uses cloud allowance)")
+                    : providerDisplayLabel(p)}
                 </option>
               ))}
               {selectedAuxProviderId && !availableAuxiliaryProviders.some((p) => p.id === selectedAuxProviderId) && (
@@ -1163,7 +1176,18 @@ export default function AgentRuntimeSettings({
             </SettingsSelect>
           </SettingsRow>
 
-          {selectedAuxProvider && selectedAuxProvider.available && (
+          {selectedAuxProvider?.available && isKeylineRuntime(selectedAuxProvider) && (
+            <SettingsRow
+              label="DeepSeek Flash"
+              description={tr(
+                "已开启的辅助任务会经 Keyline Cloud 将相关任务内容发送给 DeepSeek，并使用账号额度。",
+                "Enabled assistant tasks send relevant task content to DeepSeek via Keyline Cloud and use your account allowance.",
+              )}
+            >
+              <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
+            </SettingsRow>
+          )}
+          {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
             <SettingsRow
               label={tr("指定轻量模型", "Lightweight Model")}
               description={
@@ -1563,7 +1587,7 @@ export default function AgentRuntimeSettings({
                           </div>
                         )}
 
-                        {quota.note && !hasWindows && (
+                        {quota.note && (!hasWindows || isKeylineRuntime(slot)) && (
                           <div className="rt-quota-note">{quota.note}</div>
                         )}
                       </>
@@ -1589,6 +1613,39 @@ export default function AgentRuntimeSettings({
               </>
             );
           };
+
+          if (isKeylineRuntime(provider)) {
+            const quota = quotaById[provider.id];
+            const auth = authById[provider.id];
+            return (
+              <Card key={group.key} className="settings-group rt-engine-card">
+                <div className="rt-installed-row">
+                  <div className="rt-installed-main">
+                    <div className="rt-installed-icon">
+                      <RuntimeEngineIcon provider={provider} size={21} />
+                    </div>
+                    <div className="rt-installed-copy">
+                      <div className="rt-installed-title-line">
+                        <span className="rt-installed-name">{displayTitle}</span>
+                        <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
+                        {quota?.limitReached && (
+                          <span className="rt-badge" data-tone="warn">{tr("额度受限", "Limit reached")}</span>
+                        )}
+                      </div>
+                      <div className="rt-installed-meta">
+                        {provider.available
+                          ? tr("已就绪 · 在伙伴设置中选择此引擎", "Ready · Select this runtime in Partner settings")
+                          : tr("使用 Keyline 账号，无需安装或配置密钥", "Use your Keyline account. No setup or API key needed.")}
+                      </div>
+                    </div>
+                  </div>
+                  <KeylineAiAccess provider={provider} auth={auth} refreshing={scanning} onRefresh={scanAndCheck} />
+                  {renderQuotaAndNote(provider, displayTitle)}
+                </div>
+                {failoverRow}
+              </Card>
+            );
+          }
 
           // ---- Single-slot engine card (clean original layout + optional multi-slot trigger) ----
           if (!group.hasMultiSlots) {

@@ -9,6 +9,7 @@ import type {
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useI18n, tr as trLocale } from "../shared/i18n";
+import { KeylineAiAccess } from "./KeylineAiAccess";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   describePartnerAppearance,
@@ -17,6 +18,7 @@ import {
 } from "./mofli-partner";
 import {
   isExternalRuntimeProvider,
+  isKeylineRuntime,
   sortRuntimeProvidersByReadiness,
 } from "./runtime-provider-picker";
 import type { PartnerSavePayload } from "./PartnerSettingsView";
@@ -35,6 +37,7 @@ function errorMessageText(err: unknown): string {
 
 function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   if (!provider || !isExternalRuntimeProvider(provider)) return trLocale("未绑定引擎", "No runtime bound");
+  if (isKeylineRuntime(provider)) return provider.name;
   const base = provider.name.replace(/\s*CLI$/i, "").trim();
   const ver = provider.detectedVersion?.match(/\d+\.\d+(?:\.\d+)?/)?.[0];
   return ver ? `${base} ${ver}` : base;
@@ -67,6 +70,7 @@ export function QuickCreatePartnerModal({
   onOpenDetailedConfig,
   onSaveAgent,
   onCreated,
+  onDiscoverRuntimes,
 }: {
   open: boolean;
   providers: RuntimeProviderRecord[];
@@ -75,6 +79,7 @@ export function QuickCreatePartnerModal({
   onOpenDetailedConfig: (draft?: PartnerArchitectDraft, providerId?: string) => void;
   onSaveAgent: (payload: PartnerSavePayload) => Promise<AgentProfile | undefined>;
   onCreated: (saved: AgentProfile) => void;
+  onDiscoverRuntimes: () => Promise<void>;
 }) {
   const { tr, locale } = useI18n();
   const externalProviders = useMemo(
@@ -97,8 +102,14 @@ export function QuickCreatePartnerModal({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const ime = useImeCompositionGuard();
 
+  const opened = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      opened.current = false;
+      return;
+    }
+    if (opened.current) return;
+    opened.current = true;
     setBrief("");
     setGenerating(false);
     setSaving(false);
@@ -115,6 +126,7 @@ export function QuickCreatePartnerModal({
     [externalProviders, providerId],
   );
 
+  const builtinUnavailable = isKeylineRuntime(selectedProvider) && !selectedProvider?.available;
   const previewIdentity = useMemo(() => ({
     name: customName.trim() || generated?.name || tr("新伙伴", "New Partner"),
     roleTitle: generated?.roleTitle,
@@ -156,7 +168,7 @@ export function QuickCreatePartnerModal({
 
   const handleConfirmCreate = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!generated || saving) return;
+    if (!generated || saving || builtinUnavailable) return;
     const finalName = customName.trim() || generated.name;
     const effectiveProviderId = providerId || defaultProviderId;
     if (!finalName || !effectiveProviderId) {
@@ -248,7 +260,7 @@ export function QuickCreatePartnerModal({
                 </Button>
                 <Button
                   variant="filled"
-                  disabled={saving || !customName.trim() || !selectedProvider}
+                  disabled={saving || !customName.trim() || !selectedProvider || builtinUnavailable}
                   onClick={() => { void handleConfirmCreate(); }}
                 >
                   {saving ? tr("创建中…", "Creating…") : tr("确认创建", "Create Partner")}
@@ -392,6 +404,9 @@ export function QuickCreatePartnerModal({
             </CapsuleSelect>
           </div>
 
+          {selectedProvider && isKeylineRuntime(selectedProvider) && (
+            <KeylineAiAccess provider={selectedProvider} onRefresh={onDiscoverRuntimes} />
+          )}
           <p className="pp-quick-partner-summary">{generated.summaryNote}</p>
           {error && <p className="pp-field-error" role="alert">{error}</p>}
         </form>

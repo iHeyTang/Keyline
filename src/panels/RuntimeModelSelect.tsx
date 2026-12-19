@@ -6,11 +6,13 @@ import type {
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
   isExternalRuntimeProvider,
+  isKeylineRuntime,
   isRuntimeProviderReady,
   providerDisplayLabel,
   readProviderSlotLabel,
@@ -366,7 +368,8 @@ function useRuntimeModelCatalog(
   const requestSeq = useRef(0);
 
   const fetchCatalog = useCallback((refresh = false) => {
-    if (!provider || !isExternalRuntimeProvider(provider)) {
+    const seq = ++requestSeq.current;
+    if (!provider || !isExternalRuntimeProvider(provider) || isKeylineRuntime(provider)) {
       setCatalog(null);
       setLoading(false);
       setLoadFailed(false);
@@ -383,7 +386,6 @@ function useRuntimeModelCatalog(
       }
       setCatalog(null);
     }
-    const seq = ++requestSeq.current;
     setLoading(true);
     void invoke<RuntimeModelCatalog>("agent_workspace_rpc", {
       method: "runtime_models",
@@ -438,6 +440,8 @@ export function RuntimeModelSelect({
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(provider);
 
   if (!provider || !isExternalRuntimeProvider(provider)) return null;
+
+  if (isKeylineRuntime(provider)) return null;
 
   const selectedId = value.trim();
   const matched = selectedId ? catalog?.models.find((m) => m.id === selectedId) : undefined;
@@ -540,8 +544,16 @@ function RuntimeEngineModelModal({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const searchIme = useImeCompositionGuard();
 
+  const initialized = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initialized.current = false;
+      return;
+    }
+    // A sign-in or scan refreshes the provider list while this picker is open.
+    // Keep the user's pending choice and search input in that case.
+    if (initialized.current && externalProviders.some((p) => p.id === pendingProviderId)) return;
+    initialized.current = true;
     const initialId = externalProviders.some((p) => p.id === providerId)
       ? providerId
       : (externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? "");
@@ -550,14 +562,15 @@ function RuntimeEngineModelModal({
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
     setQuery("");
     requestAnimationFrame(() => searchRef.current?.focus());
-  }, [open, providerId, modelId, pinProviderSlot, externalProviders]);
+  }, [open, providerId, modelId, pinProviderSlot, externalProviders, pendingProviderId]);
 
   const engineGroups = useMemo(() => {
     const groups = groupRuntimeProvidersByEngine(externalProviders);
     return [...groups].sort((a, b) => {
       const aReady = a.slots.some(isRuntimeProviderReady);
       const bReady = b.slots.some(isRuntimeProviderReady);
-      return Number(bReady) - Number(aReady);
+      return Number(isKeylineRuntime(b.primary)) - Number(isKeylineRuntime(a.primary))
+        || Number(bReady) - Number(aReady);
     });
   }, [externalProviders]);
 
@@ -598,7 +611,8 @@ function RuntimeEngineModelModal({
   const selectedId = pendingModel.trim();
   const defaultHint = resolveDefaultHint(catalog);
   const matchedModel = selectedId ? models.find((m) => m.id === selectedId) : undefined;
-  const previewModelText = selectedId
+  const builtin = isKeylineRuntime(pendingProvider);
+  const previewModelText = builtin ? "DeepSeek Flash" : selectedId
     ? (matchedModel?.displayName || selectedId)
     : (defaultHint
       ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
@@ -610,13 +624,13 @@ function RuntimeEngineModelModal({
   };
 
   const commitSelection = (overrideModel?: string) => {
-    if (!pendingProvider) return;
+    if (!pendingProvider || (builtin && !pendingProvider.available)) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
     const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
     const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
     const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
     const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
-    onApply(targetId, overrideModel ?? pendingModel, nextPinned);
+    onApply(targetId, builtin ? "" : overrideModel ?? pendingModel, nextPinned);
     onClose();
   };
 
@@ -652,7 +666,7 @@ function RuntimeEngineModelModal({
           </div>
           <div className="pp-em-footer-actions">
             <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
-            <Button variant="filled" className="agent-modal-primary" onClick={() => commitSelection()}>
+            <Button variant="filled" className="agent-modal-primary" disabled={builtin && !pendingProvider.available} onClick={() => commitSelection()}>
               {tr("确定", "Confirm")}
             </Button>
           </div>
@@ -669,7 +683,7 @@ function RuntimeEngineModelModal({
                 type="button"
                 className="pp-onboard-link-btn pp-runtime-refresh-btn"
                 disabled={probingCli}
-                title={tr("重新探测本机 CLI 引擎", "Re-detect local CLI runtimes")}
+                title={tr("检查内置 AI 和本机引擎", "Check built-in AI and local runtimes")}
                 onClick={() => {
                   void Promise.resolve(onDiscoverCli()).finally(() => fetchCatalog(true));
                 }}
@@ -702,7 +716,9 @@ function RuntimeEngineModelModal({
 
               if (!group.hasMultiSlots) {
                 const selected = p.id === pendingProvider.id;
-                const subText = ready ? (ver || tr("已就绪", "Ready")) : tr("未检测到", "Not detected");
+                const subText = isKeylineRuntime(p)
+                  ? (ready ? tr("内置 · 已就绪", "Built-in · Ready") : tr("内置 · 查看状态", "Built-in · Check access"))
+                  : ready ? (ver || tr("已就绪", "Ready")) : tr("未检测到", "Not detected");
                 return (
                   <button
                     key={p.id}
@@ -809,6 +825,10 @@ function RuntimeEngineModelModal({
 
         {/* Right Column: Models for Selected Engine */}
         <div className="pp-em-models">
+          {builtin ? (
+            <KeylineAiAccess provider={pendingProvider} onRefresh={() => onDiscoverCli?.()} refreshing={probingCli} />
+          ) : (
+          <>
           <div className="pp-model-picker-toolbar">
             <div className="pp-engine-search-wrap">
               <svg
@@ -1006,6 +1026,8 @@ function RuntimeEngineModelModal({
               </div>
             )}
           </div>
+          </>
+          )}
         </div>
       </div>
     </Modal>
@@ -1083,9 +1105,10 @@ export function RuntimeEngineModelField({
   const matched = trimmedModel ? catalog?.models.find((m) => m.id === trimmedModel) : undefined;
   const defaultHint = resolveDefaultHint(catalog);
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
-  const ver = selectedProvider ? compactEngineVersion(selectedProvider.detectedVersion) : "";
-  const modelText = !selectedProvider
-    ? tr("点击右侧选择一个本地 CLI 引擎与模型", "Click on the right to choose a local CLI runtime and model")
+  const builtin = isKeylineRuntime(selectedProvider);
+  const ver = selectedProvider && !builtin ? compactEngineVersion(selectedProvider.detectedVersion) : "";
+  const modelText = builtin ? "DeepSeek Flash" : !selectedProvider
+    ? tr("选择执行引擎与模型", "Choose a runtime and model")
     : trimmedModel
       ? (matched?.displayName || trimmedModel)
       : (defaultHint
@@ -1145,11 +1168,12 @@ export function RuntimeEngineModelField({
               {ver && <span className="pp-set-engine-ver pp-mono">{ver}</span>}
               {!ready && (
                 <span className="pp-set-engine-warn">
-                  {selectedProvider ? tr("未检测到", "Not detected") : tr("请选择引擎", "Select runtime")}
+                  {builtin ? tr("暂不可用", "Unavailable") : selectedProvider ? tr("未检测到", "Not detected") : tr("请选择引擎", "Select runtime")}
                 </span>
               )}
             </div>
             <span className="pp-set-desc">{modelText}</span>
+            {builtin && <span className="pp-set-hint">{keylineAiDisclosure()}</span>}
           </div>
         </div>
         <div className="pp-set-control">
