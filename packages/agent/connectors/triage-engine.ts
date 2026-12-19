@@ -76,7 +76,7 @@ export function triageInboundEvent(params: {
 
 export function buildCrossPlatformDigest(params: {
   agentName: string;
-  events: Array<ExternalEventRecord & { platform: ConnectorPlatform; channelTitle?: string }>;
+  events: Array<ExternalEventRecord & { platform?: ConnectorPlatform; channelTitle?: string }>;
 }): { title: string; markdown: string; eventIds: string[] } {
   const sorted = [...params.events].sort((a, b) => {
     const rank = { P0: 0, P1: 1, P2: 2, P3: 3 };
@@ -91,7 +91,7 @@ export function buildCrossPlatformDigest(params: {
     };
   }
 
-  const byPlatform = new Map<ConnectorPlatform, typeof sorted>();
+  const byPlatform = new Map<ConnectorPlatform | undefined, typeof sorted>();
   for (const ev of sorted) {
     const list = byPlatform.get(ev.platform) ?? [];
     list.push(ev);
@@ -106,7 +106,7 @@ export function buildCrossPlatformDigest(params: {
   ];
 
   for (const [platform, list] of byPlatform) {
-    lines.push(`### ${platformDisplayName(platform)}（${list.length} 条）`);
+    lines.push(`### ${platform ? platformDisplayName(platform) : "未关联平台"}（${list.length} 条）`);
     for (const item of list.slice(0, 25)) {
       const badge = item.triageLevel === "P0" ? "[紧急 P0]" : item.triageLevel === "P1" ? "[待办 P1]" : "[知情 P2]";
       const where = item.channelTitle ? `「${item.channelTitle}」` : "";
