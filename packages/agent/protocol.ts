@@ -2598,6 +2598,8 @@ export type SignalAutonomyLevel = "L1_readonly" | "L2_isolated_work" | "L3_draft
 
 /** Static authority selected by a local user. Only paramsTemplate is interpolated. */
 export interface SignalPluginBinding {
+  sourceId?: string;
+  filters?: Record<string, string>;
   slug: string;
   endpointId: string;
   actionId: string;

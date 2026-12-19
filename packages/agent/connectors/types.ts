@@ -509,6 +509,11 @@ export interface ReferencedExternalContextMessage {
 }
 
 export interface NormalizedInboundEvent {
+  /** Optional for existing IM and feed adapters. Version is monotonic per source/object. */
+  sourceId?: string;
+  resourceId?: string;
+  resourceVersion?: number;
+  filters?: Record<string, string | string[]>;
   externalEventId: string;
   externalMessageId?: string;
   platform: ConnectorPlatform;
@@ -610,6 +615,8 @@ export interface OutboundTarget {
    * - `new_topic`: send a standalone top-level message / new topic directly to `externalChatId` without quoting
    */
   replyMode?: ConnectorReplyMode;
+  /** Opt in to a verified single-target reply. Never downgrade it to a chat post. */
+  strictReply?: { requestId: string; platform: ConnectorPlatform; beforeDispatch?: () => void };
   sourceKind?: ConnectorSourceKind;
   replyContext?: Record<string, unknown>;
 }
@@ -834,6 +841,15 @@ export interface DiscoveredExternalChat {
   title?: string;
   sourceKind: "group" | "peer_dm" | "owner_dm";
   metadata?: Record<string, unknown>;
+}
+
+/** Internal, first-party connector adapter only. Never serialize it or register it as an RPC method. */
+export interface BundledConnectorContext {
+  endpoint: PlatformEndpoint;
+  secrets: ConnectorSecretPayload;
+  saveSecrets: (patch: ConnectorSecretPayload) => Promise<void>;
+  patchEndpointConfig: (patch: Partial<PlatformEndpoint["config"]>) => void;
+  fetchImpl?: typeof fetch;
 }
 
 export interface ConnectorPluginContext {

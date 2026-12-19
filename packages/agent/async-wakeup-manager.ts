@@ -96,6 +96,10 @@ export interface AsyncWakeupEvent {
 }
 
 export interface ConnectorEventObservation {
+  sourceId?: string;
+  filters?: Record<string, string | string[]>;
+  /** Local receipt only. Does not cross the connector RPC boundary. */
+  flowDelivery?: { completed(id: string): boolean; complete(id: string): void };
   externalEventId: string;
   platform: string;
   endpointId: string;

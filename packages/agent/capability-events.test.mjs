@@ -204,3 +204,56 @@ test("local Cloud + real Notion bridge: opt-in, signed notification, durable rea
     assert.equal((await subscription("disable")).enabled, false);
     assert.equal((await deliver()).statusCode, 404);
   });
+
+test("version watermarks and completed rules survive restarts, equal IDs in other sources remain independent", t => {
+  const dir = fixture(t);
+  const store = new AgentStore(dir);
+  const ep = store.connectors.upsertEndpoint({platform:"ext:test",label:"test"});
+  const first = {...inbound(ep),sourceId:"alpha",resourceId:"ref",resourceVersion:2};
+  const second = {...first,sourceId:"beta"};
+  const inbox = store.connectors.inbox;
+  inbox.accept(ep,[first,second,{...first,externalEventId:"older",resourceVersion:1}]);
+  const jobs = inbox.pending(ep.id);
+  assert.equal(jobs.length,2);
+  assert.notEqual(jobs[0].event_id,jobs[1].event_id);
+  inbox.flowDelivery(ep.id,jobs[0].event_id).complete("rule-a");
+  store.close();
+  const next = new AgentStore(dir);
+  t.after(() => next.close());
+  const resumed = next.connectors.inbox;
+  assert.equal(resumed.flowDelivery(ep.id,jobs[0].event_id).completed("rule-a"),true);
+  assert.equal(resumed.flowDelivery(ep.id,jobs[1].event_id).completed("rule-a"),false);
+  resumed.accept(ep,[{...first,externalEventId:"older",resourceVersion:1}]);
+  assert.equal(resumed.pending(ep.id).length,2);
+  resumed.accept(ep,[{...first,externalEventId:"newer",resourceVersion:3}]);
+  assert.equal(resumed.isCurrent(first),false);
+  assert.equal(resumed.isCurrent(second),true);
+});
+
+test("plugin removal revokes all cloud subscriptions after offline restart without relying on a poll worker", async t => {
+  const { CapabilityWebhooks } = await import("./plugins/capability-events.ts");
+  const dir = fixture(t);
+  const store = new AgentStore(dir);
+  const ep = store.connectors.upsertEndpoint({platform:"ext:generic",label:"test"});
+  const sub = {workspace:"space",actor:"account",cloud_origin:"https://example.org", cloud_user:"owner"};
+  for(const source of ["issue.changed","file.created"]) store.connectors.inbox.subscribe(ep.id,{...sub,source,subscription_id:source});
+  const manager = new ConnectorManager({store:store.connectors,plugins:[]});
+  await manager.unregisterPlugin(ep.platform);
+  assert.equal(store.connectors.inbox.pendingRemovals().length,2);
+  manager.close();
+  store.close();
+  const restored = new AgentStore(dir);
+  t.after(() => restored.close());
+  const deleted = [];
+  let owner = "other";
+  const hooks = new CapabilityWebhooks(restored.connectors.inbox,()=>({
+    assertCapability:()=>{},getStatusSnapshot:()=>({serverUrl:sub.cloud_origin,user:{id:owner}}),
+    authenticatedJson:async (url,{method})=>{assert.equal(method,"DELETE");deleted.push(url);}
+  }));
+  await hooks.retryRemovals();
+  assert.deepEqual(deleted,[]);
+  owner = "owner";
+  await hooks.retryRemovals();
+  assert.equal(deleted.length,2);
+  assert.equal(restored.connectors.inbox.pendingRemovals().length,0);
+});

@@ -43,7 +43,6 @@ import {
   type FeishuPermissionGuidance,
   type FeishuResourceKind,
   type FeishuWikiListResponse,
-  type FeishuWorkspaceContext,
   type LarkCliStatus,
   type LarkCliSyncCheckResult,
   type LarkCliSyncResult,
@@ -118,6 +117,7 @@ import {
   type ConnectorPluginContext,
   type ConnectorReplyMode,
   type ConnectorSecretPayload,
+  type BundledConnectorContext,
   type ConnectorSidecarStatus,
   type ConnectorSourceKind,
   type ConnectorTrustScope,
@@ -290,6 +290,7 @@ export interface ConnectorManagerDeps {
     urgency?: string;
   }) => void;
   /** Real-time hook fired for every non-self-echo inbound connector event (used by durable AsyncWakeup subscriptions). */
+  onCapabilityResourceUnavailable?: (endpointId:string, resourceId:string) => void;
   onInboundEventObserved?: (obs: ConnectorEventObservation) => void | Promise<void>;
   getCapabilityCloud?: () => CapabilityCloud;
   plugins?: ConnectorPlugin[];
@@ -392,6 +393,7 @@ export class ConnectorManager {
   private readonly plugins = new Map<ConnectorPlatform, ConnectorPlugin>();
   private readonly platformMeta = new Map<ConnectorPlatform, ConnectorPlatformMeta>();
   private readonly webhooks: CapabilityWebhooks;
+  private readonly removalTimer: NodeJS.Timeout;
   private readonly polling = new Map<string, { result: Promise<number>; signal?: AbortSignal }>();
   private readonly running = new Map<string, RunningEndpoint>();
   private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
@@ -412,6 +414,12 @@ export class ConnectorManager {
     this.store = deps.store;
     this.webhooks = new CapabilityWebhooks(deps.store.inbox, () => deps.getCapabilityCloud?.());
     this.deps = deps;
+    // Uninstalled/disabled plugins have no poll loop. Offline removals still
+    // need to finish when the original Cloud account becomes available again.
+    this.removalTimer = setInterval(() => {
+      if (!this.closed) void this.webhooks.retryRemovals().catch(() => {});
+    }, 60_000);
+    this.removalTimer.unref();
     this.feishuOAuth = new FeishuUserOAuthService(deps.fetchImpl);
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
     for (const builtinMeta of BUILTIN_CONNECTOR_PLATFORM_CATALOG) {
@@ -440,7 +448,7 @@ export class ConnectorManager {
     }
   }
 
-  async unregisterPlugin(platform: ConnectorPlatform): Promise<void> {
+  async unregisterPlugin(platform: ConnectorPlatform, options?: { preserveSubscriptions?: boolean }): Promise<void> {
     const endpoints = this.store.listEndpoints(platform);
     for (const ep of endpoints) {
       this.stopEndpoint(ep.id);
@@ -450,6 +458,9 @@ export class ConnectorManager {
     }
     const existing = this.plugins.get(platform);
     this.plugins.delete(platform);
+    if (!options?.preserveSubscriptions) {
+      await Promise.allSettled(endpoints.map(ep => this.webhooks.revoke(ep.id)));
+    }
     this.platformMeta.delete(platform);
     if (isExternalConnectorPlatform(platform)) {
       unregisterDynamicPlatformMetadata(platform);
@@ -619,10 +630,10 @@ export class ConnectorManager {
     if (!(plugin instanceof ExternalConnectorPluginAdapter) || !plugin.supportsWebhook(slug, sourceId)) {
       throw new Error("此账号不支持所选事件源。");
     }
-    if (op === "status") return this.webhooks.status(endpointId);
+    if (op === "status") return this.webhooks.status(endpointId, sourceId);
     if (op === "disable") {
-      await this.webhooks.revoke(endpointId);
-      return this.webhooks.status(endpointId);
+      await this.webhooks.revoke(endpointId, sourceId);
+      return this.webhooks.status(endpointId, sourceId);
     }
     if (!endpoint.enabled) throw new Error("请启用此账号。");
     switch (op) {
@@ -631,12 +642,17 @@ export class ConnectorManager {
         if (!verified.ok || !verified.externalAppId || !verified.externalActorId || !this.store.getEndpoint(endpointId)?.enabled) {
           throw new Error("请先校验当前账号的工作区身份。");
         }
+        this.checkCapabilityIdentity(endpoint, verified);
         this.store.updateEndpointIdentity(endpointId, verified);
         await this.webhooks.subscribe({ ...endpoint, externalAppId: verified.externalAppId, externalActorId: verified.externalActorId }, slug, sourceId);
+        if (this.closed || !this.store.getEndpoint(endpointId)?.enabled || this.plugins.get(endpoint.platform) !== plugin) {
+          await this.webhooks.revoke(endpointId, sourceId);
+          throw new Error("账号或插件已停用。");
+        }
         break;
       }
       case "verify":
-        return this.webhooks.verify(endpointId);
+        return this.webhooks.verify(endpointId, sourceId);
       case "sync":
         this.store.inbox.retryNow(endpointId);
         await this.pollEndpointOnce(endpointId);
@@ -644,7 +660,7 @@ export class ConnectorManager {
       default:
         throw new Error("未知订阅操作。");
     }
-    return this.webhooks.status(endpointId);
+    return this.webhooks.status(endpointId, sourceId);
   }
 
   private setEndpointStatus(endpointId: string, status: ConnectorEndpointStatus, error?: string) {
@@ -703,7 +719,31 @@ export class ConnectorManager {
     }));
   }
 
+  private checkCapabilityIdentity(endpoint: PlatformEndpoint, verified: ConnectorVerifyResult) {
+    if ((endpoint.externalAppId && endpoint.externalAppId !== verified.externalAppId) ||
+        (endpoint.externalActorId && endpoint.externalActorId !== verified.externalActorId)) {
+      throw new Error("账号身份发生变化，请添加独立连接，原有会话与授权不能转移。");
+    }
+  }
+
   async upsertEndpoint(input: PlatformEndpointUpsertInput): Promise<PlatformEndpoint> {
+    const previous = input.endpointId && this.store.getEndpoint(input.endpointId);
+    if (previous && (previous.externalActorId || previous.externalAppId)) {
+      const adapter = this.plugins.get(previous.platform);
+      if (adapter instanceof ExternalConnectorPluginAdapter && adapter.usesCapabilityAccounts) {
+        if (previous.platform !== input.platform || (input.externalAppId && input.externalAppId !== previous.externalAppId)) {
+          throw new Error("更换平台或账号时请添加独立连接。");
+        }
+        if (input.secrets || input.config) {
+          // Never persist candidate credentials before proving they belong to
+          // the account holding the existing grants, inbox and cursor.
+          const candidate = { ...previous, config: { ...previous.config, ...input.config } };
+          const verified = await adapter.verify(await this.buildPluginContext(candidate, input.secrets));
+          if (!verified.ok) throw new Error("无法确认新凭据的账号身份，保留原连接。");
+          this.checkCapabilityIdentity(previous, verified);
+        }
+      }
+    }
     const saved = this.store.upsertEndpoint(input);
     if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
       await this.saveSecrets(saved.credentialKey, input.secrets);
@@ -732,6 +772,7 @@ export class ConnectorManager {
       }
     } else {
       this.stopEndpoint(refreshed.id);
+      await this.webhooks.revoke(refreshed.id).catch(() => {});
       this.setEndpointStatus(refreshed.id, "disabled");
     }
     refreshed = this.store.getEndpoint(saved.id) ?? refreshed;
@@ -755,6 +796,7 @@ export class ConnectorManager {
       }
     } else {
       this.stopEndpoint(updated.id);
+      await this.webhooks.revoke(updated.id).catch(() => {});
       this.setEndpointStatus(updated.id, "disabled");
     }
     const refreshed = this.store.getEndpoint(endpointId) ?? updated;
@@ -918,6 +960,13 @@ export class ConnectorManager {
     const ctx = await this.buildPluginContext(ephemeralEndpoint, params.secrets);
     const result = await plugin.verify(ctx);
     if (result.ok && endpoint) {
+      if (plugin instanceof ExternalConnectorPluginAdapter && plugin.usesCapabilityAccounts) {
+        try { this.checkCapabilityIdentity(endpoint, result); }
+        catch (err) {
+          if (!params.secrets && !params.config && !params.externalAppId) await this.toggleEndpoint(endpoint.id, false);
+          return { ok: false, message: (err as Error).message };
+        }
+      }
       this.store.updateEndpointIdentity(endpoint.id, {
         ...(result.externalAppId ? { externalAppId: result.externalAppId } : {}),
         ...(result.externalActorId ? { externalActorId: result.externalActorId } : {}),
@@ -1126,6 +1175,7 @@ export class ConnectorManager {
 
   close() {
     this.closed = true;
+    clearInterval(this.removalTimer);
     for (const timer of this.pendingApprovalTimers.values()) {
       clearTimeout(timer);
     }
@@ -1176,11 +1226,20 @@ export class ConnectorManager {
     this.running.set(endpointId, state);
 
     // Ensure bot identity is resolved once (crucial for self-echo & peer-bot LoopGuard!)
-    if (!endpoint.externalActorId) {
+    const capabilityAdapter = plugin instanceof ExternalConnectorPluginAdapter && plugin.usesCapabilityAccounts;
+    if (!endpoint.externalActorId || capabilityAdapter) {
       try {
         const ctx = await this.buildPluginContext(endpoint);
         const verified = await plugin.verify(ctx);
+        if (this.closed || state.abort.signal.aborted || this.running.get(endpointId) !== state) return;
         if (verified.ok) {
+          if (capabilityAdapter) {
+            try { this.checkCapabilityIdentity(endpoint, verified); }
+            catch {
+              await this.toggleEndpoint(endpoint.id, false);
+              return;
+            }
+          }
           this.store.updateEndpointIdentity(endpoint.id, {
             ...(verified.externalAppId ? { externalAppId: verified.externalAppId } : {}),
             ...(verified.externalActorId ? { externalActorId: verified.externalActorId } : {}),
@@ -1390,8 +1449,13 @@ export class ConnectorManager {
           if (event.endpointId !== endpointId || event.platform !== endpoint.platform) {
             throw new Error("收件箱账号已变更。");
           }
+          if (!inbox.isCurrent(event)) {
+            inbox.complete(endpointId, row.event_id);
+            continue;
+          }
           const processed = await this.handleInboundEvent(event, {
             alreadyObserved: Boolean(row.observed),
+            flowDelivery: inbox.flowDelivery(endpointId, row.event_id),
             observed: () => inbox.observe(endpointId, row.event_id),
           });
           if (processed) ingested++;
@@ -1408,9 +1472,11 @@ export class ConnectorManager {
     const ctx = await this.buildPluginContext(endpoint);
     if (!active()) return ingested;
     if (plugin instanceof ExternalConnectorPluginAdapter && inbox.webhook(endpointId)) {
-      lease = await this.webhooks.receive(endpoint, active, (source, id) => {
+      lease = await this.webhooks.receive(endpoint, active, async (source, id) => {
         if (!plugin.supportsWebhook(plugin.platform.split(":")[1], source)) throw new Error("插件已停用事件源。");
-        return plugin.readWebhookEvent(ctx, source, id);
+        return plugin.readWebhookEvent(ctx, source, id, () => {
+          if (active()) this.deps.onCapabilityResourceUnavailable?.(endpointId, id);
+        });
       });
     }
     // Recover committed events even if the next platform poll will fail.
@@ -1638,7 +1704,7 @@ export class ConnectorManager {
    */
   async handleInboundEvent(
     rawEvent: NormalizedInboundEvent,
-    receipt?: { alreadyObserved: boolean; observed(): void },
+    receipt?: { alreadyObserved: boolean; observed(): void; flowDelivery?: ConnectorEventObservation["flowDelivery"] },
   ): Promise<boolean> {
     let endpoint = this.store.getEndpoint(rawEvent.endpointId);
     if (!endpoint) return false;
@@ -1715,6 +1781,8 @@ export class ConnectorManager {
             .find((l) => Boolean(l.externalTitle?.trim()))
             ?.externalTitle?.trim();
         await this.deps.onInboundEventObserved({
+          ...(event.sourceId ? { sourceId: event.sourceId, filters: event.filters } : {}),
+          ...(receipt?.flowDelivery ? { flowDelivery: receipt.flowDelivery } : {}),
           externalEventId: event.externalEventId,
           platform: event.platform,
           endpointId: endpoint.id,
@@ -3915,6 +3983,27 @@ export class ConnectorManager {
     return nextText === message.text ? message : { ...message, text: nextText };
   }
 
+  /** Read one authorized origin and, optionally, its own thread without exposing credentials. */
+  async readMessageViaEndpoint(endpointId: string, platform: ConnectorPlatform, messageId: string, includeThread = false) {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (this.closed || !endpoint?.enabled || endpoint.platform !== platform) throw new Error("账号与平台不匹配或已停用。");
+    const plugin = this.getPlugin(platform);
+    if (!plugin.fetchMessage) throw new Error("该连接器不支持读取平台消息。");
+    const ctx = await this.buildPluginContext(endpoint);
+    const message = await plugin.fetchMessage(ctx, messageId);
+    if (!message || message.externalMessageId !== messageId || !message.externalChatId) {
+      throw new Error("无法核对原消息，请检查授权或消息是否已撤回。");
+    }
+    const thread = includeThread && message.externalThreadId && plugin.fetchThreadMessages
+      ? await plugin.fetchThreadMessages(ctx, message.externalThreadId, { externalChatId: message.externalChatId, limit: 30 })
+      : [];
+    return {
+      message,
+      thread: thread.filter(item => item.externalChatId === message.externalChatId &&
+        item.externalThreadId === message.externalThreadId),
+    };
+  }
+
   async sendViaEndpoint(
     endpointId: string,
     target: OutboundTarget,
@@ -3922,10 +4011,14 @@ export class ConnectorManager {
   ): Promise<{ externalMessageId: string; chunksSent: number }> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) throw new Error(`未找到平台端点：${endpointId}`);
+    if (target.strictReply && (!endpoint.enabled || this.closed || target.strictReply.platform !== endpoint.platform)) {
+      throw new Error("账号与平台不匹配或已停用，已保留回复草稿。");
+    }
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.send) throw new Error(`${plugin.label} 当前不支持发送消息。`);
     const ctx = await this.buildPluginContext(endpoint);
-    return plugin.send(ctx, target, this.prepareOutboundMessage(message));
+    // The strict path must submit the exact body the owner inspected.
+    return plugin.send(ctx, target, target.strictReply ? message : this.prepareOutboundMessage(message));
   }
 
   async updateMessageViaEndpoint(
@@ -4201,7 +4294,17 @@ export class ConnectorManager {
     };
   }
 
-  private async buildFeishuWorkspaceContext(endpoint: PlatformEndpoint): Promise<FeishuWorkspaceContext> {
+  /** In-process providers only. Neither worker RPCs nor UI receive this context. */
+  async runBundledConnector<T>(endpointId:string, platform:ConnectorPlatform, run:(ctx:BundledConnectorContext) => Promise<T>) {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (this.closed || !endpoint?.enabled || endpoint.platform !== platform ||
+        !DEFAULT_CONNECTOR_PLUGINS.includes(this.getPlugin(platform))) {
+      throw new Error("当前连接与已授权的内置账号不匹配。");
+    }
+    return run(await this.buildWorkspaceContext(endpoint));
+  }
+
+  private async buildWorkspaceContext(endpoint: PlatformEndpoint): Promise<BundledConnectorContext> {
     const secrets = await this.loadSecrets(endpoint.credentialKey);
     return {
       endpoint,
@@ -4327,7 +4430,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     // Strict security boundary: non-owner chats MUST NEVER use the owner's user_access_token
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return readFeishuDocument(ctx, {
@@ -4352,7 +4455,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     return searchFeishuDocs(ctx, {
       query: params.query,
       docsTypes: params.docsTypes,
@@ -4377,7 +4480,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     return listFeishuWiki(ctx, {
       spaceId: params.spaceId,
       parentNodeToken: params.parentNodeToken,
@@ -4401,7 +4504,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     return listFeishuDrive(ctx, {
       folderToken: params.folderToken,
       pageSize: params.pageSize,
@@ -4423,7 +4526,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return inspectFeishuBitableSchema(ctx, { ...params, authMode: effectiveAuthMode });
   }
@@ -4442,7 +4545,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return listFeishuBitableRecords(ctx, { ...params, authMode: effectiveAuthMode });
   }
@@ -4450,7 +4553,7 @@ export class ConnectorManager {
   async readFeishuRecordById(params: FeishuBitableUpdateRecordOptions & { endpointId: string }) {
     const endpoint = this.store.getEndpoint(params.endpointId);
     if (!endpoint?.enabled || endpoint.platform !== "feishu") throw new Error("飞书连接不可用。");
-    return readFeishuRecordById(await this.buildFeishuWorkspaceContext(endpoint), params);
+    return readFeishuRecordById(await this.buildWorkspaceContext(endpoint), params);
   }
 
   async updateFeishuBitableRecord(params: FeishuBitableUpdateRecordOptions & {
@@ -4467,7 +4570,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return updateFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
   }
@@ -4486,7 +4589,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return createFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
   }
@@ -4505,7 +4608,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
     return createFeishuDocComment(ctx, { ...params, authMode: effectiveAuthMode });
   }
@@ -4524,7 +4627,7 @@ export class ConnectorManager {
     if (!resolved) {
       return { ok: false, guidance: this.notConnectedFeishuGuidance() };
     }
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const { appId, appSecret, apiDomain, accountsBase } = getFeishuAppCredentials(ctx);
     const result = await this.feishuOAuth.begin({
       endpointId: resolved.endpoint.id,
@@ -4581,7 +4684,7 @@ export class ConnectorManager {
       allowFallbackToAny: true,
     });
     if (!resolved) return null;
-    const ctx = await this.buildFeishuWorkspaceContext(resolved.endpoint);
+    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
     const { appId, appSecret, apiDomain } = getFeishuAppCredentials(ctx);
     return {
       endpointId: resolved.endpoint.id,

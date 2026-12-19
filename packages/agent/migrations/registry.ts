@@ -1,4 +1,4 @@
-import { CONNECTOR_INBOX_SQL } from "../connectors/connector-inbox.ts";
+import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
@@ -195,7 +195,24 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     name: "0014_connector_inbox_and_webhooks",
     mode: "transactional",
     up({ db }) {
-      db.exec(CONNECTOR_INBOX_SQL);
+      db.exec(CONNECTOR_INBOX_V14);
+    },
+  },
+  {
+    version: 15,
+    name: "0015_source_subscriptions_and_delivery_checkpoints",
+    mode: "transactional",
+    up({ db }) {
+      const source = db.prepare("PRAGMA table_info(connector_webhooks)").all().find(c => c.name === "source");
+      if (source && !source.pk) {
+        db.exec("ALTER TABLE connector_webhooks RENAME TO connector_webhooks_v14");
+        db.exec(SUBSCRIPTIONS_SQL);
+        db.exec(`INSERT INTO connector_webhooks
+          (endpoint_id,subscription_id,cloud_origin,cloud_user,workspace,actor,source,last_sync_at,verified,disabling)
+          SELECT endpoint_id,subscription_id,cloud_origin,cloud_user,workspace,actor,source,last_sync_at,verified,disabling
+          FROM connector_webhooks_v14;
+          DROP TABLE connector_webhooks_v14;`);
+      } else db.exec(SUBSCRIPTIONS_SQL);
     },
   },
 ];

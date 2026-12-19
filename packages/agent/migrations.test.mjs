@@ -227,3 +227,34 @@ test("v13 to v14 keeps published connector identities, bindings, records and cur
     store.close();
   }
 });
+
+test("v14 webhook, cursor, pending event and verified identity survive v15 source migration", async t => {
+  const { CONNECTOR_INBOX_V14 } = await import("./connectors/connector-inbox.ts");
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const ep = old.connectors.upsertEndpoint({platform:"ext:example",label:"Account"});
+  old.connectors.updateEndpointIdentity(ep.id,{externalAppId:"tenant",externalActorId:"actor"});
+  old.connectors.setCursor(ep.id,"poll_cursor","2026-01-01");
+  old.db.exec(`DROP TABLE connector_webhooks;
+    DROP TABLE connector_delivered_flows;
+    DROP TABLE connector_resource_heads;
+    DELETE FROM schema_migrations WHERE version>14;
+    UPDATE schema_meta SET value='14' WHERE key='schema_version';
+    PRAGMA user_version=14;`);
+  old.db.exec(CONNECTOR_INBOX_V14);
+  const sub = {subscription_id:"hook-one", cloud_origin:"https://example.org",cloud_user:"owner",source:"alpha",actor:"actor",workspace:"tenant"};
+  old.connectors.inbox.subscribe(ep.id,sub);
+  old.connectors.inbox.synced(ep.id,"hook-one",true);
+  old.db.prepare("INSERT INTO connector_inbox(endpoint_id,event_id,payload,received_at) VALUES (?,?,?,1)").run(ep.id,"first","{}");
+  old.close();
+  const store = new AgentStore(dir);
+  t.after(() => store.close());
+  assert.ok(store.migrationReport.appliedVersions.includes(15));
+  assert.equal(store.connectors.inbox.webhook(ep.id,"alpha").verified,1);
+  assert.equal(store.connectors.getEndpoint(ep.id).externalActorId,"actor");
+  assert.equal(store.connectors.getCursor(ep.id,"poll_cursor"),"2026-01-01");
+  store.connectors.inbox.subscribe(ep.id,{...sub,source:"beta",subscription_id:"hook-two"});
+  assert.equal(store.connectors.inbox.subscriptions(ep.id).length,2);
+  assert.equal(store.connectors.inbox.pending(ep.id)[0].event_id,"first");
+  assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
