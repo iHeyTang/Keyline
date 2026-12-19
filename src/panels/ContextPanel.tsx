@@ -47,6 +47,7 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage, type SystemPermissionKind } from "../shared/system-permissions";
 import { tr, useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { browserActions, type BrowserAction } from "../shared/browser-dispatch";
 import type { ContextHandoffTarget, ContextSnapshot } from "./context-handoff";
 import "./context.css";
 
@@ -242,7 +243,18 @@ function BackgroundTaskMenuGlyph() {
   );
 }
 
+const browserIcons: Record<BrowserAction, string> = {
+  annotate: "M3 2.5 13 7.2 8.6 8.8 7 13.2 3 2.5Z M9.5 9.5 13 13",
+  capture: "M2 6V3h4m4 0h4v3m0 4v3h-4m-4 0H2v-3 M5 6h6v4H5z",
+  quote: "M2 3h12v8H8l-3 2.5V11H2z M5 6h6 M5 8.5h3",
+  image: "M2 2.5h12v11H2z M2 11l4-4 4 4 2-2 2 2 M11 5.5h.1",
+  watch: "M1 8s3-5 7-5 7 5 7 5-3 5-7 5-7-5-7-5Z M10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
+  bookmark: "M8 1.5 10 6l4.5.5-3.3 3 .9 4.5L8 11.8 3.9 14l.9-4.5-3.3-3L6 6Z",
+  disable: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0 M4 4l8 8",
+};
+
 type UnifiedContextMenuItem =
+  | { id: string; kind: "browser"; action: BrowserAction; title: string; dividerBefore?: boolean }
   | {
       id: string;
       kind: "shortcut";
@@ -448,6 +460,9 @@ export function ContextPanel() {
         const next = await invoke<ContextSnapshot | null>("context_snapshot");
         if (!isCurrent() || !next) return;
         setSnapshot(next);
+        // An unselected page needs only the browser actions. Selected text
+        // also retains the usual selection tools and partner handoff below.
+        if (next.browser && !next.selectedText) return;
         const [agentList, quickActionList, routingSnap, orgList, toolList, projectList] = await Promise.all([
           invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
@@ -623,6 +638,11 @@ export function ContextPanel() {
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
     const items: UnifiedContextMenuItem[] = [];
+    const browserItems: UnifiedContextMenuItem[] = snapshot?.browser
+      ? browserActions(snapshot.browser, Boolean(snapshot.selectedText), tr)
+        .map((item) => ({ ...item, kind: "browser", id: "browser:" + item.action }))
+      : [];
+    if (browserItems.length && !snapshot?.selectedText) return browserItems;
     const matchedProj = matchedDesktopProject?.project;
 
     // 1) Unified quick shortcuts (matched project shortcuts first, then built-in + global custom)
@@ -718,8 +738,10 @@ export function ContextPanel() {
       });
     }
 
-    return items;
+    if (browserItems.length && items.length) items[0].dividerBefore = true;
+    return browserItems.concat(items);
   }, [
+    snapshot,
     shortcutActions,
     agentsById,
     defaultAgent,
@@ -909,6 +931,19 @@ export function ContextPanel() {
   function executeMenuItem(item: UnifiedContextMenuItem, draftOnly = false) {
     if (busy || pending.current) return;
     switch (item.kind) {
+      case "browser": {
+        if (!snapshot?.browser) return;
+        const request = generation.current;
+        pending.current = true;
+        void invoke("context_browser_action", { contextId: snapshot.contextId, action: item.action })
+          .catch((failure) => {
+            if (generation.current === request) {
+              pending.current = false;
+              setError(errorMessage(failure));
+            }
+          });
+        break;
+      }
       case "shortcut":
         void runInlineAction(item.action);
         break;
@@ -1414,7 +1449,7 @@ export function ContextPanel() {
     if (inTextInput && key !== "Escape") return;
     if (!inDetailView && !event.metaKey && !event.ctrlKey && !event.altKey && !busy && /^[1-4]$/.test(key)) {
       const quickIdx = Number(key) - 1;
-      const quickAct = shortcutActions[quickIdx];
+      const quickAct = snapshot?.browser && !snapshot.selectedText ? undefined : shortcutActions[quickIdx];
       if (quickAct) {
         event.preventDefault();
         void runInlineAction(quickAct);
@@ -1717,9 +1752,9 @@ export function ContextPanel() {
         <>
           <header ref={panelHeader} className="context-panel-head">
             <span className="context-panel-heading">
-              {detected.summary ? tr("闪派 · {summary}", "Quick Dispatch · {summary}", { summary: detected.summary }) : tr("闪派", "Quick Dispatch")}
+              {snapshot?.browser ? tr("闪派 · 内置浏览器", "Quick Dispatch · Built-in Browser") : detected.summary ? tr("闪派 · {summary}", "Quick Dispatch · {summary}", { summary: detected.summary }) : tr("闪派", "Quick Dispatch")}
               {matchedDesktopProject ? ` · ${matchedDesktopProject.project.name}` : ""}
-              {orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
+              {!snapshot?.browser && orgCount > 1 && activeOrgLabel ? ` · ${activeOrgLabel}` : ""}
             </span>
           </header>
 
@@ -1729,7 +1764,10 @@ export function ContextPanel() {
                 const isActive = active === index;
                 const isDefaultPartnerWithOthers = item.kind === "partner" && item.isDefault && otherAgents.length > 0;
 
-                const iconNode = item.kind === "shortcut" ? (
+                const iconNode = item.kind === "browser" ? (
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
+                    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={browserIcons[item.action]} /></svg>
+                ) : item.kind === "shortcut" ? (
                   <ShortcutMenuGlyph action={item.action} />
                 ) : item.kind === "instant_copy" ? (
                   item.swatch ? (

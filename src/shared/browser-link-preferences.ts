@@ -2,6 +2,7 @@ export type LinkBrowser = "builtin" | "system";
 export interface LinkPreferences {
   defaultBrowser: LinkBrowser;
   sites: Record<string, LinkBrowser>;
+  dispatchDisabled?: string[];
 }
 
 // This device's link choices are independent of the history/bookmark cache and
@@ -29,6 +30,9 @@ export function getLinkPreferences(): LinkPreferences {
   try {
     const data = JSON.parse(window.localStorage.getItem(storageKey) ?? "{}");
     if (data?.defaultBrowser === "system") result.defaultBrowser = "system";
+    if (Array.isArray(data?.dispatchDisabled)) {
+      result.dispatchDisabled = data.dispatchDisabled.filter((s: unknown) => typeof s === "string" && linkHostname(s) === s);
+    }
     for (const [host, target] of Object.entries(data?.sites ?? {})) {
       if ((target === "builtin" || target === "system") && host === linkHostname(host)) result.sites[host] = target;
     }
@@ -60,6 +64,16 @@ export function setSiteLinkBrowser(site: string, target: LinkBrowser | null): bo
   if (target === null) delete prefs.sites[host];
   else prefs.sites[host] = target;
   return save(prefs);
+}
+
+export function setSiteDispatchEnabled(site: string, enabled: boolean): boolean {
+  const host = linkHostname(site);
+  if (!host) return false;
+  const prefs = getLinkPreferences();
+  const disabled = new Set(prefs.dispatchDisabled);
+  if (enabled) disabled.delete(host);
+  else disabled.add(host);
+  return save({ ...prefs, dispatchDisabled: Array.from(disabled) });
 }
 
 export function subscribeLinkPreferences(update: () => void) {

@@ -157,11 +157,10 @@ impl MouseHook {
 }
 
 fn cancel_pending(state: &mut MouseHook) -> bool {
-    if !matches!(state.gesture, Gesture::Pending { .. }) {
+    if state.gesture.forward_pending().is_none() {
         return false;
     }
     state.stop_timer();
-    state.gesture = Gesture::Forwarded;
     true
 }
 
@@ -197,11 +196,20 @@ unsafe extern "system" fn mouse_event(code: i32, message: WPARAM, value: LPARAM)
                     && CONFIGURED.load(Ordering::Relaxed)
                     && (state.elevated || can_replay(event.pt)) =>
             {
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    GetAsyncKeyState, VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
+                };
+                let browser = crate::platform::webview_browser::dispatch_press_hit(event.pt);
+                if browser && (crate::browser::dispatch::disabled() ||
+                    [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].iter()
+                        .any(|key| GetAsyncKeyState(i32::from(*key)) < 0)) {
+                    return MouseAction::Pass;
+                }
                 // The system marks timers as low priority. Periodic ticks also give the capture
                 // worker time to finish its previous gesture without delaying the mouse hook.
                 state.timer = SetTimer(ptr::null_mut(), 0, 16, None);
                 if state.timer != 0 {
-                    state.gesture.press(point, ());
+                    state.gesture.press(point, (), browser);
                     return MouseAction::Suppress;
                 }
             }

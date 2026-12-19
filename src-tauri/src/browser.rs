@@ -1,3 +1,5 @@
+pub(crate) mod dispatch;
+
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Condvar, Mutex, OnceLock},
@@ -343,6 +345,10 @@ pub(crate) fn is_url_safe(raw: &str) -> Result<Url, String> {
 }
 
 pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Value, String> {
+    tab_eval_with_timeout(app, tab_id, script, Duration::from_secs(10))
+}
+
+fn tab_eval_with_timeout(app: &AppHandle, tab_id: &str, script: &str, timeout: Duration) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
         return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
     }
@@ -366,7 +372,7 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
             keyline_browser_eval_tab(c_tab_id.as_ptr(), c_script.as_ptr(), ctx, eval_trampoline);
         }
         let result = rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(timeout)
             .map_err(|err| match err {
                 RecvTimeoutError::Timeout => crate::i18n::tr(
                     "内置浏览器脚本执行超时（10 秒）。",
@@ -384,7 +390,7 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
 
     #[cfg(target_os = "windows")]
     {
-        crate::platform::webview_browser::tab_eval(app, tab_id, script)
+        crate::platform::webview_browser::tab_eval(app, tab_id, script, timeout)
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -759,7 +765,10 @@ pub(crate) fn browser_viewport_sync(
     width: f64,
     height: f64,
     active_tab_id: Option<String>,
+    dispatch_disabled: Option<bool>,
+    bookmarked: Option<bool>,
 ) -> Result<(), String> {
+    dispatch::sync(visible && active_tab_id.is_some(), dispatch_disabled.unwrap_or(false), bookmarked.unwrap_or(false));
     #[cfg(target_os = "macos")]
     {
         let Some(workspace) = app.get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)

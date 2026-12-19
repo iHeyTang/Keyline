@@ -28,6 +28,15 @@ struct WinTabRecord {
     window_label: String,
 }
 
+use std::sync::atomic::{AtomicIsize, Ordering};
+static VISIBLE_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub(crate) fn dispatch_press_hit(point: POINT) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let hwnd = VISIBLE_HWND.load(Ordering::Relaxed);
+    hwnd != 0 && unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) as isize } == hwnd
+}
+
 static WIN_TABS: OnceLock<Mutex<HashMap<String, WinTabRecord>>> = OnceLock::new();
 
 fn tabs_map() -> &'static Mutex<HashMap<String, WinTabRecord>> {
@@ -290,7 +299,7 @@ pub(crate) fn tab_close_all(app: &AppHandle) {
     }
 }
 
-pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Value, String> {
+pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str, timeout: Duration) -> Result<Value, String> {
     let win = find_tab_window(app, tab_id)?;
     // Wrap script in an IIFE so uncaught errors and non-string primitives serialize deterministically.
     let wrapped = format!(
@@ -328,7 +337,7 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
     })?;
 
     let result = rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(timeout)
         .map_err(|err| match err {
             RecvTimeoutError::Timeout => crate::i18n::tr(
                 "Windows 内置浏览器脚本执行超时（10 秒）。",
@@ -342,6 +351,22 @@ pub(crate) fn tab_eval(app: &AppHandle, tab_id: &str, script: &str) -> Result<Va
             .to_owned(),
         })??;
     Ok(json!({ "result": result }))
+}
+
+pub(crate) fn dispatch_hit(app: &AppHandle, x: f64, y: f64) -> Option<(String, f64, f64)> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+    let root = unsafe { GetAncestor(WindowFromPoint(POINT { x: x as i32, y: y as i32 }), GA_ROOT) };
+    if root.is_null() { return None; }
+    let tabs: Vec<_> = tabs_map().lock().ok()?.values().cloned().collect();
+    tabs.into_iter().find_map(|tab| {
+        let win = app.get_webview_window(&tab.window_label)?;
+        if win.hwnd().ok()?.0 != root || !win.is_visible().ok()? { return None; }
+        let origin = win.inner_position().ok()?;
+        let size = win.inner_size().ok()?;
+        let u = (x - f64::from(origin.x)) / f64::from(size.width);
+        let v = (y - f64::from(origin.y)) / f64::from(size.height);
+        ((0.0..1.0).contains(&u) && (0.0..1.0).contains(&v)).then_some((tab.tab_id, u, v))
+    })
 }
 
 pub(crate) fn tab_screenshot(app: &AppHandle, tab_id: &str) -> Result<Value, String> {
@@ -396,6 +421,7 @@ pub(crate) fn sync_viewport(
     let phys_w = (width * scale).round().max(1.0) as i32;
     let phys_h = (height * scale).round().max(1.0) as i32;
     let active_clean = active_tab_id.map(str::trim).filter(|s| !s.is_empty());
+    VISIBLE_HWND.store(0, Ordering::Relaxed);
 
     let records: Vec<WinTabRecord> = tabs_map()
         .lock()
@@ -411,6 +437,7 @@ pub(crate) fn sync_viewport(
         if is_target {
             attach_owner_to_workspace(app, &tab_win);
             if let Ok(child_hwnd) = tab_win.hwnd() {
+                VISIBLE_HWND.store(child_hwnd.0 as isize, Ordering::Relaxed);
                 unsafe {
                     SetWindowPos(
                         child_hwnd.0,

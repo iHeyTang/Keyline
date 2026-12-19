@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
 import {
   getLinkPreferences, linkHostname, setDefaultLinkBrowser, setSiteLinkBrowser,
-  subscribeLinkPreferences, type LinkBrowser,
+  subscribeLinkPreferences, setSiteDispatchEnabled, type LinkBrowser,
 } from "../shared/browser-link-preferences";
 import { useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect } from "./controls";
@@ -73,6 +73,14 @@ export function BrowserLinkSettings() {
             title={tr("恢复默认打开方式", "Use default browser")}
             aria-label={tr("移除 {host} 的偏好", "Remove preference for {host}", { host })}
             onClick={() => saved(setSiteLinkBrowser(host, null))}>×</button>
+        </SettingsRow>
+      ))}
+      {prefs.dispatchDisabled?.map((host) => (
+        <SettingsRow key={"dispatch:" + host} label={host}
+          description={tr("右键长按已交给网站处理", "This site handles right-click holds")}>
+          <Button variant="capsule" size="small" onClick={() => saved(setSiteDispatchEnabled(host, true))}>
+            {tr("恢复右键闪派", "Enable Quick Dispatch")}
+          </Button>
         </SettingsRow>
       ))}
     </SettingsGroup>
