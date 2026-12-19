@@ -833,8 +833,12 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   // Place executable binary inside isolated <dataDir>/sidecar-tools/node_modules/.bin/
   const managedBin = sidecarManagedBinDir(imported.dataDir);
   mkdirSync(managedBin, { recursive: true });
-  const fakeBin = join(managedBin, "keyline_fake_sidecar_cli");
-  writeFileSync(fakeBin, "#!/bin/sh\necho ok\n", "utf8");
+  for (const name of ["powershell.exe", "cmd.exe", "pwsh.cmd", "bash.bat"]) {
+    assert.throws(() => resolveSidecarExecutable(imported.packageDir, imported.dataDir, name, process.execPath), /拒绝/);
+  }
+  const windows = process.platform === "win32";
+  const fakeBin = join(managedBin, "keyline_fake_sidecar_cli" + (windows ? ".cmd" : ""));
+  writeFileSync(fakeBin, windows ? "@echo ok\r\n" : "#!/bin/sh\necho ok\n", "utf8");
   chmodSync(fakeBin, 0o755);
 
   const probe = resolveSidecarExecutable(imported.packageDir, imported.dataDir, "keyline_fake_sidecar_cli", process.execPath);

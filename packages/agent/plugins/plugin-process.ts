@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime } from "../runtime-command.ts";
+import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import * as net from "node:net";
@@ -374,7 +375,7 @@ export class PluginProcessHost {
 
     if (this.stopping) throw new Error("Plugin stopped while starting its sidecar.");
     const isDetached = Boolean(spec.detached);
-    const child = spawn(probe.resolvedPath, args, {
+    const child = spawnRuntime(probe.command, [...probe.argsPrefix, ...args], {
       cwd: this.dataDir,
       env,
       detached: isDetached,
@@ -481,7 +482,7 @@ export class PluginProcessHost {
       },
     );
 
-    const child = spawn(wrapped.command, wrapped.args, {
+    const child = spawnRuntime(wrapped.command, wrapped.args, {
       cwd: this.dataDir,
       env,
       stdio: ["pipe", "pipe", "pipe"],
