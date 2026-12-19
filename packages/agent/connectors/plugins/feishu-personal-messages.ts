@@ -99,7 +99,7 @@ export async function readPersonalMessages(
     return { title:"飞书消息搜索", data:{
       nextPageToken:search && next(search),
       items:rows.map(msg => ({
-        id:msg.externalMessageId,title:msg.senderName || msg.externalChatId,
+        id:msg.externalMessageId,title:msg.senderName || "消息",time:msg.timestamp,
         description:msg.text.slice(0,180),input:{messageId:msg.externalMessageId},
       })),
     }};
@@ -124,6 +124,10 @@ export async function readPersonalMessages(
   }
   return { title:"飞书原消息",url:origin.url,remoteId:origin.id,data:{
     messageId:origin.id,threadId:first.externalThreadId,version:first.timestamp,nextPageToken,
+    messages:rows.map(msg => ({
+      sender:msg.senderName,time:msg.timestamp,
+      text:[msg.text,...(msg.attachments ?? []).map(item => item.name || item.kind)].filter(Boolean).join("  "),
+    })),
     text:rows.map(msg => [msg.senderName,msg.text,...(msg.attachments ?? []).map(item => item.name || item.kind)]
       .filter(Boolean).join("  ")).join("\n"),
   }};

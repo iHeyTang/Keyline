@@ -6,6 +6,7 @@ import type { ConnectorManager } from "../connector-manager.ts";
 import { parseFeishuResourceRef, readFeishuRecordById, simplifyBitableFieldValue } from "./feishu-workspace.ts";
 import { personalMessageScopes, readPersonalMessages } from "./feishu-personal-messages.ts";
 import { feishuSkills } from "./feishu-skills.ts";
+import { feishuPanel } from "./feishu-panel.ts";
 import type { CapabilityBinding } from "../../plugins/capability-runtime.ts";
 import type { CapabilityAction, CapabilityField, CapabilityInput } from "../../plugins/capability-types.ts";
 import { isRecord, requireCapability as check } from "../../plugins/capability-manifest.ts";
@@ -114,6 +115,25 @@ function summarize(sender: string | undefined, text: string, attachments: unknow
   return [sender, text, attachmentNames(attachments)].filter(Boolean).join("  ");
 }
 
+// Keep locators and typed values separate from text pasted into a conversation.
+function cellText(value: unknown, depth = 0): string {
+  if (depth >= 4) return "…";
+  if (Array.isArray(value)) return value.map(v => cellText(v, depth + 1)).join("、");
+  if (isRecord(value)) return Object.entries(value).map(([key,v]) => key+"："+cellText(v, depth + 1)).join("，");
+  if (typeof value === "boolean") return value ? "是" : "否";
+  return String(value ?? "—");
+}
+
+function describeRow(fields: Record<string, unknown>, tableName?: string) {
+  const cells = Object.entries(fields).map(([name,v]) => [name,cellText(v)] as const);
+  const label = cells.find(([name]) => /^(标题|名称|需求|任务|title|name)$/i.test(name)) ?? cells[0];
+  return {
+    title: [tableName, label?.[1].slice(0,80) || "空记录"].filter(Boolean).join(" · "),
+    description: cells.map(([name,v]) => name+"："+v).join("  ·  ") || "空记录",
+    canReference: true,
+  };
+}
+
 // Responses can enrich a selected user with a display name or an attachment
 // with a download URL. Compare the submitted keys, including stable IDs.
 function fieldMatches(expected: unknown, actual: unknown): boolean {
@@ -192,6 +212,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
   const sections = { message:"话题", document:"文档", table:"多维表格" };
   return {
     skills: feishuSkills,
+    panelHtml: feishuPanel,
     validateTarget,
     legacyAction(name,args) {
       if (name !== "feishu_bitable_update_record") return;
@@ -211,7 +232,8 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
       accounts:auth.map(id => ({id,title:id === "bot" ? "机器人" : "个人",connectorId:"feishu"})),
       identities:bindings.map(({id,endpoint,kind}) => ({
         account:kind,endpointId:id,parentEndpointId:endpoint.id,
-        title:[endpoint.label,kind === "bot" ? endpoint.externalActorName || "机器人" : "个人",endpoint.externalAppId].filter(Boolean).join(" · "),
+        title:[endpoint.label,kind === "bot" ? endpoint.externalActorName || "机器人" : "个人",
+          endpoints.some(other => other.id !== endpoint.id && other.label === endpoint.label) && endpoint.externalAppId].filter(Boolean).join(" · "),
         connected:endpoint.enabled && Boolean(endpoint.externalAppId || endpoint.externalActorId) &&
           (kind === "bot" || Boolean(endpoint.config.userOAuthAuthorizedAt)),
         ...(kind === "user" && endpoint.enabled ? {authorization:{
@@ -257,8 +279,9 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
       switch(action.handler) {
         case "topics": {
           const result = manager.store.searchLinkedMessages(endpointId,String(input.query ?? ""),input.pageToken as string|undefined);
+          const links = new Map(manager.store.listChannelLinksForEndpoint(endpointId).map(link => [link.id,link.externalTitle]));
           const items = result.items.map(e => ({
-            id:e.id, title:e.senderName || String(e.payload.externalChatId),
+            id:e.id, title:e.senderName || "群消息", chat:e.channelLinkId && links.get(e.channelLinkId), time:e.createdAt,
             description:summarize(undefined,e.text.slice(0,180),e.payload.attachments), input:{eventId:e.id},
           }));
           return {title:"本机已接收的消息",data:{items,nextPageToken:result.nextPageToken}};
@@ -288,6 +311,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const rows = thread.some(row => row.externalMessageId === target.id) ? thread : [origin,...thread];
           return {title:"飞书原消息",url:target.url || local?.sourceUrl,remoteId:target.id,data:{
             messageId:target.id,threadId:origin.externalThreadId,version:origin.timestamp,
+            messages:rows.map(row => ({sender:row.senderName,time:row.timestamp,text:summarize(undefined,row.text,row.attachments)})),
             text:rows.map(row => summarize(row.senderName,row.text,row.attachments)).join("\n"),
             items:[
               ...(local?.channelLinkId && local.payload.externalChatId === origin.externalChatId
@@ -302,6 +326,9 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const {e,link,messageId,threadId} = message(endpointId,input);
           const rows = manager.store.listEventsForThread(link.id,{threadId,rootMessageId:String(e.payload.rootMessageId ?? messageId)});
           return {title:link.externalTitle,url:e.sourceUrl,remoteId:messageId,data:{
+            messages:(rows.length ? rows : [e]).map(row => ({
+              sender:row.senderName,time:row.createdAt,text:summarize(undefined,row.text,row.payload.attachments),
+            })),
             text:(rows.length ? rows : [e]).map(row => summarize(row.senderName,row.text,row.payload.attachments)).join("\n"),
             messageId,threadId,version:rows.at(-1)?.createdAt ?? e.createdAt,
             items:[{id:e.id,title:"原消息",description:e.text,input:{eventId:e.id}},
@@ -336,7 +363,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
         case "drive": {
           const r = await manager.listFeishuDrive({endpointId,authMode,folderToken:input.folderToken as string|undefined});
           assertOk(r);
-          return {data:{items:r.items.map(i => ({id:i.token,title:i.name,url:i.url,
+          return {data:{items:r.items.map(i => ({id:i.token,title:i.name,url:i.url,type:i.type,
             input:i.type === "folder" ? {folderToken:i.token} : {urlOrToken:i.url || i.token}}))}};
         }
         case "schema": {
@@ -357,8 +384,10 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const scope = linkedTarget(t.urlOrToken);
           if (scope.recordId) {
             const row = await readSelectedRecord({...t,recordId:scope.recordId});
-            return {title:row.recordId,url:row.recordUrl,remoteId:row.recordId,data:{
-              text:JSON.stringify(row.fields),items:[{id:row.recordId,title:row.recordId,values:row.fields,
+            const summary = describeRow(row.fields);
+            const url = tableLink(t.urlOrToken,row.tableId,scope.viewId,row.recordId);
+            return {title:summary.title,url,remoteId:row.recordId,data:{
+              text:summary.description,items:[{id:row.recordId,...summary,url,values:row.fields,
                 input:{urlOrToken:t.urlOrToken,tableId:row.tableId,recordId:row.recordId}}],
             }};
           }
@@ -369,7 +398,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
           const url = tableLink(t.urlOrToken,r.tableId,r.viewId);
           return {title:r.tableName || r.title,url,remoteId:r.viewId || r.tableId,
             data:{nextPageToken:r.nextPageToken,items:r.records.map(i => ({
-            id:i.recordId,title:i.recordId,description:JSON.stringify(i.fields),values:i.fields,version:i.lastModifiedTime,canReference:true,
+            id:i.recordId,...describeRow(i.fields,r.tableName || r.title),values:i.fields,version:i.lastModifiedTime,
             url:tableLink(url,r.tableId,r.viewId,i.recordId),
             input:{urlOrToken:url,tableId:r.tableId,recordId:i.recordId},
           }))}};

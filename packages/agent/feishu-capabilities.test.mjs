@@ -4,10 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { Script } from "node:vm";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
-import { feishuSlug } from "./connectors/plugins/feishu-capabilities.ts";
+import { feishuBinding, feishuSlug } from "./connectors/plugins/feishu-capabilities.ts";
 
 function fixture(t, handler) {
   const dataDir = mkdtempSync(join(tmpdir(), "keyline-feishu-"));
@@ -70,6 +71,36 @@ function message(message_id, patch = {}) {
   return { message_id, chat_id:"group", thread_id:"omt_thread", body:{content:JSON.stringify({text:"已更新"})}, ...patch };
 }
 
+test("the plugin ships a self-contained panel and follows the scoped link without reading on load", async () => {
+  const { panelHtml } = feishuBinding({store:{listEndpoints:() => []}});
+  assert.doesNotMatch(panelHtml, /\b(?:innerHTML|fetch|XMLHttpRequest|postMessage|__TAURI_INTERNALS__)\b/);
+  const source = panelHtml.match(/<script>([\s\S]+)<\/script>/)[1];
+  const calls = [];
+  // Minimal document for the empty tab. The fake runtime stops before rendering a remote reply.
+  const element = () => ({
+    append() {}, replaceChildren() {}, setAttribute() {}, scrollIntoView() {},
+  });
+  const env = {
+    window:{
+      keyline:{account:"user",run(action,input) {
+        calls.push([action,structuredClone(input)]);
+        throw new Error("test");
+      }},
+      addEventListener() {}, scrollTo() {},
+    },
+    document:{querySelector:element,getElementById:element,createElement:element,createElementNS:element},
+    URL,
+  };
+  new Script(source).runInNewContext(env);
+  assert.deepEqual(calls,[]);
+  await env.openTable("https://team.feishu.cn/base/app_test");
+  await env.openTable(ref);
+  assert.deepEqual(calls,[
+    ["user.schema",{urlOrToken:"https://team.feishu.cn/base/app_test"}],
+    ["user.rows",{urlOrToken:ref,tableId,viewId}],
+  ]);
+});
+
 test("bundled provider declares its own UI, searches past 200 messages and limits attachment metadata", async t => {
   const fixtureData = fixture(t, ({path}) => {
     if (path.endsWith("/om_request")) return {items:[message("om_request")]};
@@ -84,7 +115,9 @@ test("bundled provider declares its own UI, searches past 200 messages and limit
   assert.equal(plugin.identities.find(identity => identity.account === "user").authorization.kind,"qr");
   const hits = await run("bot.topics",{query:"原始需求"});
   assert.equal(hits.result.data.items[0].input.eventId,eventId);
+  assert.equal(hits.result.data.items[0].chat,"需求群");
   const local = await run("bot.thread",{eventId});
+  assert.ok(local.result.data.messages.every(msg => typeof msg.text === "string" && msg.time > 0));
   assert.match(local.result.data.text,/需求.md/);
   assert.doesNotMatch(JSON.stringify(local),/not-shared|never-share/);
   const remote = await run("bot.lookup",{messageId:"https://applink.feishu.cn/client/message/link?message_id=om_request&chat_id=group"});
@@ -339,10 +372,33 @@ test("a row reference rechecks its authorized view and never includes adjacent r
   assert.equal(result.resourceId,recordId);
   assert.equal(new URL(result.url).searchParams.get("record"),recordId);
   assert.match(result.text,/private value/);
+  assert.match(result.text,/State：private value/);
+  assert.doesNotMatch(result.text,/[{}]/);
+  assert.notEqual(result.title,recordId);
   assert.doesNotMatch(JSON.stringify(result),/unselected-canary/);
   await assert.rejects(cite("forged"),/不可用/);
   options.emptyView = true;
   await assert.rejects(cite(recordId),/不可用/);
+});
+
+test("a direct record link keeps view membership and structured values on citation", async t => {
+  const second = {record_id:"rec_B",fields:{任务:"准备演示",成员:[{name:"林晓"},{name:"周宁"}],完成:false,天数:0}};
+  const {run,host,scope,allow} = tableFixture(t,{second});
+  const urlOrToken = ref + "&record=rec_B";
+  const r = await run("bot.rows",{urlOrToken,tableId,viewId});
+  const [item] = r.result.data.items;
+  assert.equal(item.id,second.record_id);
+  assert.equal(item.title,second.fields.任务);
+  assert.deepEqual(item.values.成员,["林晓","周宁"]);
+  assert.equal(item.input.urlOrToken,urlOrToken);
+  assert.equal(item.url,urlOrToken);
+  const cite = () => host.handle("plugin_capability_reference",{...scope,id:r.id,partId:item.id});
+  await assert.rejects(cite(),/尚未获准/);
+  await allow("bot.rows",urlOrToken);
+  const cited = await cite();
+  assert.equal(cited.url,urlOrToken);
+  assert.match(cited.text,/成员：林晓、周宁.*完成：否.*天数：0/);
+  assert.doesNotMatch(cited.text,/private value/);
 });
 
 test("text attachments need a separate grant and a fresh exact match in the original bot message", async t => {
