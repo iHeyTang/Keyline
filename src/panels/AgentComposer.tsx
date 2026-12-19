@@ -15,6 +15,8 @@ import {
   type RefObject,
   type SetStateAction,
 } from "react";
+import { createBrowserReference } from "../shared/browser-reference";
+import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
@@ -43,14 +45,14 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { PartnerAvatar } from "./PartnerAvatar";
 import type { PartnerIdentityLike } from "./mofli-partner";
-import { addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
+import { addBrowserReference, addAgentDraftInput, emptyAgentDraft, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, isAgentDraftEmpty } from "./draft-cache";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
-import { tokenizeComposerSyntax } from "../shared/composer-syntax";
+import { browserReferenceName, tokenizeComposerSyntax } from "../shared/composer-syntax";
 import { tr, useI18n } from "../shared/i18n";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
@@ -386,6 +388,8 @@ export const AgentComposer = memo(function AgentComposer({
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
   onPreviewOpenChangeRef.current = onPreviewOpenChange;
+  const activeBrowserScope = useRef(browserScopeId);
+  activeBrowserScope.current = browserScopeId;
   const draftTextRef = useRef(draft.text);
   draftTextRef.current = draft.text;
 
@@ -439,7 +443,8 @@ export const AgentComposer = memo(function AgentComposer({
 
   const hasCommandsEnabled = slashCommands.length > 0 || availableSkills.length > 0;
   const hasMentionsEnabled =
-    mentionAgents.length > 0
+    Boolean(browserScopeId)
+    || mentionAgents.length > 0
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
@@ -566,21 +571,27 @@ export const AgentComposer = memo(function AgentComposer({
   useEffect(() => {
     const onQuoteBrowserContext = (ev: Event) => {
       const detail = (ev as CustomEvent<BrowserQuote>).detail;
-      const snippet = detail?.snippet?.trim();
       const el = composer.current;
       if (ev.defaultPrevented || !browserScopeId || detail?.scopeId !== browserScopeId
-        || !snippet || !el || el.offsetParent === null || pending || picking) return;
-      const file = detail.image;
-      if (file && draft.attachments.length >= MAX_ATTACHMENTS) {
-        setError(tr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
-        return;
+        || !el || el.offsetParent === null || pending || picking) return;
+      if (detail.reference) {
+        const ref = detail.reference;
+        if (!isBrowserReference(ref)) return;
+        onDraftChange((current) => addBrowserReference(current, ref));
+      } else {
+        const file = detail.image;
+        if (!file || !detail.snippet) return;
+        if (draft.attachments.length >= MAX_ATTACHMENTS) {
+          setError(tr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
+          return;
+        }
+        const attachment = {
+          id: crypto.randomUUID(), name: file.name, type: file.type, size: file.size, file, browserSource: detail.snippet,
+        };
+        onDraftChange((current) => addAgentDraftInput(current, "", [attachment]));
       }
       ev.preventDefault();
       setError("");
-      const attachments = file ? [{
-        id: crypto.randomUUID(), name: file.name, type: file.type, size: file.size, file, browserSource: snippet,
-      }] : [];
-      onDraftChange((current) => addAgentDraftInput(current, file ? "" : snippet + "\n", attachments));
       requestAnimationFrame(() => el.focus({ preventScroll: true }));
     };
     window.addEventListener("keyline:quote-browser-context", onQuoteBrowserContext);
@@ -1123,41 +1134,26 @@ export const AgentComposer = memo(function AgentComposer({
     }
 
     if (item.kind === "browser_tab") {
-      const fallbackText = `[${tr("网页引用：{title}", "Web reference: {title}", { title: item.tab.title || item.tab.url })}](${item.tab.url})`;
       const { nextText, nextCaret } = applyTextInsertion("");
       setCaret(nextCaret);
       onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
-      void invoke<{ markdownSnippet?: string }>("agent_workspace_rpc", {
-        method: "browser_extract_context",
-        args: { tabId: item.tab.tabId },
-      })
-        .then((ctx) => {
-          const snippet = ctx?.markdownSnippet?.trim() || fallbackText;
-          onDraftChange((current) => {
-            const prefix = current.text.trimEnd();
-            return {
-              ...current,
-              text: prefix ? `${prefix}\n\n${snippet}\n` : `${snippet}\n`,
-              requestId: crypto.randomUUID(),
-            };
-          });
+      setPicking(true);
+      setError("");
+      const input = composer.current;
+      void createBrowserReference(item.tab, browserScopeId ?? "new")
+        .then((ref) => {
+          if (input && composer.current === input && browserScopeId === activeBrowserScope.current) {
+            onDraftChange((current) => addBrowserReference(current, ref));
+          }
         })
-        .catch(() => {
-          onDraftChange((current) => {
-            const prefix = current.text.trimEnd();
-            return {
-              ...current,
-              text: prefix ? `${prefix}\n\n${fallbackText}\n` : `${fallbackText}\n`,
-              requestId: crypto.randomUUID(),
-            };
-          });
-        });
+        .catch((err) => setError(displayError(err)))
+        .finally(() => setPicking(false));
       focusCaret(nextCaret);
     }
   };
 
   const contextPaths = useMemo(
-    () => (draft.contextRefs ?? []).flatMap((ref) => (ref.path ? [ref.path] : [])),
+    () => (draft.contextRefs ?? []).flatMap((ref) => (ref.kind !== "browser" && ref.path ? [ref.path] : [])),
     [draft.contextRefs],
   );
 
@@ -1907,16 +1903,16 @@ export const AgentComposer = memo(function AgentComposer({
                 key={`chip-ref-${ref.id}`}
                 className="agent-composer-chip"
                 data-kind={ref.kind}
-                title={ref.path || ref.label}
+                title={ref.kind === "browser" ? ref.host + " · " + browserReferenceName(ref) : ref.path || ref.label}
               >
                 <span className="agent-composer-chip-icon" aria-hidden="true">
-                  {ref.kind === "doc" ? (
+                  {ref.kind === "browser" ? "@" : ref.kind === "doc" ? (
                     <DocGlyph isPlan={ref.docKind === "plan"} />
                   ) : (
                     <FileGlyph isDir={ref.kind === "dir"} />
                   )}
                 </span>
-                <span className="agent-composer-chip-label">{ref.label}</span>
+                <span className="agent-composer-chip-label">{ref.kind === "browser" ? browserReferenceName(ref) : ref.label}</span>
                 <Tooltip content={tr("移除引用", "Remove reference")} placement="up" renderAnchor={(props) => (
                   <button
                     {...props}

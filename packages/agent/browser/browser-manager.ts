@@ -1,3 +1,4 @@
+import { LiveBrowserReferences } from "./live-references.ts";
 import { randomUUID } from "node:crypto";
 import type {
   ApprovalDecisionResult,
@@ -190,10 +191,30 @@ export class ControlledBrowserManager {
   private readonly options: ControlledBrowserManagerOptions;
   private readonly driver: EmbeddedBrowserDriver;
   private readonly tabs = new Map<string, InternalBrowserTab>();
+  private readonly references = new LiveBrowserReferences();
+
   private tabOrder: string[] = [];
   private activeTabId: string | null = null;
   // A selected tab can be hidden. Only report an actually visible, agent-owned tab.
   private visibleTabId: string | null = null;
+
+  createReference(args: Record<string, unknown>) {
+    const tabId = String(args.tabId ?? "");
+    const reference = this.references.create(this.tabs.get(tabId), args);
+    this.keepTab(tabId);
+    return reference;
+  }
+
+  bindNewTaskReferences(text: string, taskId: string) {
+    this.references.bindNewTask(text, taskId);
+  }
+
+  private updateTabUrl(tab: InternalBrowserTab, url: string) {
+    if (!url || url === tab.url) return;
+    // Going back to the same URL must not revive a previous document's references.
+    this.references.forget(tab.tabId);
+    tab.url = url;
+  }
 
   setVisibleTab(tabId: string | null) {
     this.visibleTabId = tabId && this.tabs.has(tabId) ? tabId : null;
@@ -642,7 +663,7 @@ export class ControlledBrowserManager {
       }
       if (actor === "agent") await this.waitIfHumanControlling(targetTab, actor);
       this.markAgentOperating(targetTab, params.context);
-      targetTab.url = safeUrl;
+      this.updateTabUrl(targetTab, safeUrl);
       targetTab.isLoading = safeUrl !== "about:blank";
       targetTab.progress = safeUrl === "about:blank" ? 1 : 0.1;
       if (actor === "human" || params.activate === true) {
@@ -653,7 +674,7 @@ export class ControlledBrowserManager {
       const loc = await this.driver.navigate(targetTab.tabId, "url", safeUrl, {
         waitForSettle: actor === "agent",
       });
-      if (loc.url) targetTab.url = loc.url;
+      this.updateTabUrl(targetTab, loc.url);
       if (loc.title) targetTab.title = loc.title;
       if (actor === "agent") {
         targetTab.isLoading = false;
@@ -715,7 +736,7 @@ export class ControlledBrowserManager {
         ...(previewScope ? { preview: true } : {}),
         ...(profileId ? { profileId } : {}),
       });
-      if (loc.url) tab.url = loc.url;
+      this.updateTabUrl(tab, loc.url);
       if (loc.title) tab.title = loc.title;
       if (actor === "agent" || safeUrl === "about:blank") {
         tab.isLoading = false;
@@ -840,7 +861,7 @@ export class ControlledBrowserManager {
       : undefined;
 
     if (params.action === "url" && normalizedUrl) {
-      tab.url = normalizedUrl;
+      this.updateTabUrl(tab, normalizedUrl);
       tab.isLoading = normalizedUrl !== "about:blank";
       tab.progress = normalizedUrl === "about:blank" ? 1 : 0.1;
       this.emitState();
@@ -853,7 +874,7 @@ export class ControlledBrowserManager {
     const loc = await this.driver.navigate(tab.tabId, params.action, normalizedUrl, {
       waitForSettle: actor === "agent",
     });
-    if (loc.url) tab.url = loc.url;
+    this.updateTabUrl(tab, loc.url);
     if (loc.title) tab.title = loc.title;
     if (actor === "agent") {
       tab.isLoading = false;
@@ -885,6 +906,9 @@ export class ControlledBrowserManager {
     maxTextChars?: number;
     context?: BrowserActionContext;
   }): Promise<BrowserPageSnapshot & { tabId: string }> {
+    if (params?.tabId?.startsWith("bref_")) {
+      return this.references.snapshot(this.driver, params.tabId, params.context, params.maxElements);
+    }
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
     await this.waitIfHumanControlling(tab, actor);
@@ -894,7 +918,7 @@ export class ControlledBrowserManager {
       maxElements: params?.maxElements,
       maxTextChars: params?.maxTextChars,
     });
-    if (snap.url) tab.url = snap.url;
+    this.updateTabUrl(tab, snap.url);
     if (snap.title) tab.title = snap.title;
     this.logAction(tab, {
       kind: "snapshot",
@@ -1018,7 +1042,7 @@ export class ControlledBrowserManager {
     this.markAgentOperating(tab, params.context);
 
     const res = await this.driver.click(tab.tabId, { ref: params.ref, selector: params.selector });
-    if (res.url) tab.url = res.url;
+    this.updateTabUrl(tab, res.url);
     if (res.title) tab.title = res.title;
     const targetDesc = res.clickedLabel
       ? `「${res.clickedLabel}」`
@@ -1054,7 +1078,7 @@ export class ControlledBrowserManager {
       clear: params.clear,
       submit: params.submit,
     });
-    if (res.url) tab.url = res.url;
+    this.updateTabUrl(tab, res.url);
     if (res.title) tab.title = res.title;
     const targetDesc = params.ref ? `[${params.ref}]` : (params.selector ?? "输入框");
     this.logAction(tab, {
@@ -1106,6 +1130,9 @@ export class ControlledBrowserManager {
     tabId?: string;
     context?: BrowserActionContext;
   }): Promise<BrowserScreenshotResult & { tabId: string }> {
+    if (params?.tabId?.startsWith("bref_")) {
+      return this.references.screenshot(this.driver, params.tabId, params.context);
+    }
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
     await this.waitIfHumanControlling(tab, actor);
@@ -1315,7 +1342,7 @@ export class ControlledBrowserManager {
       if (approved) {
         try {
           const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: 120 });
-          if (snap.url) tab.url = snap.url;
+          this.updateTabUrl(tab, snap.url);
           if (snap.title) tab.title = snap.title;
         } catch { /* best-effort refresh */ }
       }
@@ -1361,7 +1388,7 @@ export class ControlledBrowserManager {
     if (approved) {
       try {
         const snap = await this.driver.snapshot(matched.tabId, { maxElements: 1, maxTextChars: 120 });
-        if (snap.url) matched.url = snap.url;
+        this.updateTabUrl(matched, snap.url);
         if (snap.title) matched.title = snap.title;
       } catch { /* best-effort refresh */ }
     }
@@ -1399,6 +1426,7 @@ export class ControlledBrowserManager {
     gate?.resolve();
 
     const idx = this.tabOrder.indexOf(tabId);
+    this.references.forget(tabId);
     this.tabs.delete(tabId);
     if (idx >= 0) {
       this.tabOrder.splice(idx, 1);
@@ -1488,7 +1516,7 @@ export class ControlledBrowserManager {
       if (!tab) return;
       let changed = false;
       if (typeof event.url === "string" && event.url && event.url !== tab.url) {
-        tab.url = event.url;
+        this.updateTabUrl(tab, event.url);
         changed = true;
       }
       if (typeof event.title === "string" && event.title !== tab.title) {

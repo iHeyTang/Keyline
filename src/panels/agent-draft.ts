@@ -1,5 +1,6 @@
 import type { MessageReference } from "../../packages/agent/protocol.ts";
-import type { SlashCommandId } from "../../packages/agent/composer-commands.ts";
+import type { BrowserReference } from "../../packages/agent/browser/references.ts";
+import type { ComposerContextRefInput, SlashCommandId } from "../../packages/agent/composer-commands.ts";
 
 export interface AgentDraftAttachment {
   id: string;
@@ -26,13 +27,12 @@ export interface AgentDraftSkillRef {
   description?: string;
 }
 
-export interface AgentDraftContextRef {
-  id: string;
-  kind: "file" | "dir" | "doc";
-  label: string;
-  path?: string;
-  docId?: string;
-  docKind?: string;
+export type AgentDraftContextRef = ComposerContextRefInput;
+
+export function addBrowserReference(draft: AgentDraft, ref: BrowserReference): AgentDraft {
+  const refs = draft.contextRefs ?? [];
+  if (refs.some((existing) => existing.id === ref.id)) return draft;
+  return { ...draft, requestId: crypto.randomUUID(), contextRefs: [...refs, ref] };
 }
 
 export interface AgentDraft {
