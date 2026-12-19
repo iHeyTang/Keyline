@@ -2241,6 +2241,10 @@ export class AgentEngine {
     setImmediate(() => {
       if (!this.closed) {
         const reattach = this.asyncCommands.reattachPersistedJobs();
+        for (const id of reattach.unknownJobIds ?? []) {
+          const job = this.asyncCommands.getStatus(id, { tailChars: 0 });
+          if (job) this.recordUnverifiedCommand(job);
+        }
         this.connectors.startAllEnabled();
         this.folderWatchers.start();
         this.githubWatchers.start();
@@ -4899,7 +4903,7 @@ export class AgentEngine {
           : "用户手动取消";
         const result = this.asyncCommands.cancel(jobId, { reason, suppressWakeup: true });
         const job = result.job;
-        if (job) {
+        if (job && result.ok) {
           const rootId = job.rootTaskId ?? job.taskId;
           if (rootId) {
             const matter = this.store.background.findTask(rootId);
@@ -18337,10 +18341,35 @@ export class AgentEngine {
     }
   }
 
+  private recordUnverifiedCommand(job: AsyncCommandJobSnapshot): void {
+    const rootTaskId = job.rootTaskId ?? job.taskId;
+    try {
+      const matter = rootTaskId ? this.store.background.findTask(rootTaskId) : undefined;
+      if (rootTaskId && (!matter || matter.channelId !== job.channelId)) return;
+      const label = buildAsyncCommandTriggerLabel(job);
+      this.store.workspace.sendMail({
+        channelId: job.channelId,
+        ...(rootTaskId ? { rootTaskId, taskId: rootTaskId } : {}),
+        kind: "status",
+        subject: label,
+        body: `${job.error}（${job.jobId}）`,
+        metadata: { systemNotice: "async_command_unknown", asyncCommandJobId: job.jobId, asyncCommandLabel: job.label },
+      });
+      if (matter?.taskKind === "matter" && !matter.closedAt && matter.matterPhase !== "cancelled"
+        && !this.store.hasActiveMatterWork(matter.id)) {
+        this.store.reconcileIdleMatter(matter.id);
+        this.store.updateMatterMeta(matter.id, { bossSummary: label, disposition: "needs_action" });
+      }
+    } catch {
+      // The original channel or task may have been removed during shutdown.
+    }
+  }
+
   private handleAsyncCommandFinished(job: AsyncCommandJobSnapshot) {
     if (
       this.closed
       || !job.wakeOnComplete
+      || job.status === "unknown"
       || job.status === "cancelled"
       || this.asyncCommands.isWakeAcknowledged(job.jobId)
     ) {
@@ -18628,7 +18657,7 @@ export class AgentEngine {
         id: job.jobId,
         title: `后台命令：${boundText(job.label, 64)}`,
         ...(job.startedAt ? { startedAt: job.startedAt } : {}),
-        brokerProtected: true,
+        brokerProtected: process.platform !== "win32",
       });
     }
 
@@ -19635,6 +19664,8 @@ export class AgentEngine {
           for (const tid of taskIds) {
             const current = this.store.background.findTask(tid);
             if (!current || current.status !== "interrupted" || current.mode) continue;
+            // Do not replay the originating step while its side effects are unknown.
+            if (this.asyncCommands.hasUnknownResult(current.runId ? [current.runId] : [], tid)) continue;
             if (current.taskKind === "recovery" && this.isSupersededInterruptedRecovery(tid, taskIds)) {
               this.store.supersedeInterruptedTask(tid, "stopped");
               continue;
@@ -19705,6 +19736,7 @@ export class AgentEngine {
             failedItems.push(item);
           }
         } else if (item.kind === "direct_chat") {
+          if (this.asyncCommands.hasUnknownResult(item.runIds)) continue;
           if (this.foregroundRuns.has(item.channelId)) {
             failedItems.push(item);
             continue;

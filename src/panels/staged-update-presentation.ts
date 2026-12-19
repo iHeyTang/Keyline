@@ -217,8 +217,16 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
     };
   });
   const totalAiRuns = work.activeForegroundRuns + work.activeBackgroundRuns;
+  const hasUnprotectedCommand = work.activeItems.some(
+    (item) => item.kind === "async_command" && item.brokerProtected === false,
+  );
+  const restartWarning = hasUnprotectedCommand ? tr(
+    "建议选择「空闲时更新」。立即重启后，Keyline 无法继续跟踪后台命令。进程可能仍在运行，请先核实执行结果，避免重复执行。",
+    "Choose Update When Idle. Restarting now stops tracking background commands. They may keep running, so check their results before running them again.",
+  ) : undefined;
   const allBusyProtectedByBroker = Boolean(
     work.busy
+    && !hasUnprotectedCommand
     && !staged.uiOnly
     && !work.uiCoupledBusy
     && work.activeZeroTokenTasks === 0
@@ -332,9 +340,9 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       applyLabel: staged.uiOnly
         ? tr("立即重启", "Restart Now")
         : (allBusyProtectedByBroker ? tr("无感更新重启", "Zero-Loss Restart") : tr("中断并更新", "Interrupt & Update")),
-      applyTooltip: allBusyProtectedByBroker
+      applyTooltip: restartWarning ?? (allBusyProtectedByBroker
         ? tr("由常驻执行托管层保活当前进程与待审批操作，重启引擎后自动无感接管", "Active processes and pending approvals stay alive in the Runtime Broker and reattach seamlessly")
-        : tr("中止当前进行中的推理/命令，重启后按断点摘要自动续跑（已写盘改动保留）", "Interrupts active turns/commands and resumes with a checkpoint brief after restart (disk edits preserved)"),
+        : tr("中止当前进行中的推理/命令，重启后按断点摘要自动续跑（已写盘改动保留）", "Interrupts active turns/commands and resumes with a checkpoint brief after restart (disk edits preserved)")),
       drainLabel: tr("取消等待", "Cancel Wait"),
       showDrainButton: false,
       draining: true,
@@ -422,7 +430,7 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       detail: activeCount > 0
         ? tr("{count} 项进行中 · 暂不打断", "{count} active · Not interrupting", { count: activeCount })
         : tr("任务进行中 · 暂不打断", "Tasks active · Not interrupting"),
-      explanation: tr(
+      explanation: restartWarning ?? tr(
         "检测到进行中的工作，暂不自动打断。推荐选择「空闲时更新」（0 中断）；立即更新会中止当前推理/命令并失效待审批项，重启后按断点摘要自动续跑（已写盘改动与 worktree 保留）。",
         "Active work detected. Prefer \"Update When Idle\" for zero interruption; interrupting now stops in-flight turns/commands and expires pending approvals, then auto-resumes from a checkpoint brief (disk edits & worktree preserved).",
       ),
@@ -430,7 +438,7 @@ export function describeStagedUpdateBanner(updateState: UpdateStateSnapshot): St
       activeItems,
       tooltip,
       applyLabel: tr("中断并更新", "Interrupt & Update"),
-      applyTooltip: tr("中止当前未托管的运行回合与待审批项，重启后保留工作区并按断点摘要自动续跑", "Interrupts unprotected active turns and pending approvals, then resumes with a checkpoint brief after restart"),
+      applyTooltip: restartWarning ?? tr("中止当前未托管的运行回合与待审批项，重启后保留工作区并按断点摘要自动续跑", "Interrupts unprotected active turns and pending approvals, then resumes with a checkpoint brief after restart"),
       drainLabel: tr("空闲时更新", "Update When Idle"),
       showDrainButton: true,
       draining: false,
