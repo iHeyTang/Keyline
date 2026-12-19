@@ -4,6 +4,7 @@ import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { SpaceMembersSection } from "./SpaceCollaborationModal";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { KeylineAiAccess } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -12,6 +13,8 @@ import {
   MAX_INLINE_RUNTIME_SLOTS,
   filterRuntimeProviders,
   isExternalRuntimeProvider,
+  isKeylineRuntime,
+  onboardingRuntimeId,
   isRuntimeProviderReady,
   providerDisplayLabel,
   providerSupportsMcp,
@@ -196,11 +199,13 @@ function formatPartnerCount(count: number, trFn: typeof tr): string {
 }
 
 function runtimeTileSubtext(provider: RuntimeProviderRecord, trFn: typeof tr = tr): string {
+  if (isKeylineRuntime(provider)) return provider.available ? trFn("内置 · 已就绪", "Built-in · Ready") : trFn("内置 · 查看状态", "Built-in · Check access");
   if (!provider.available) return trFn("未安装", "Not installed");
   return compactVersion(provider.detectedVersion) || trFn("已就绪", "Ready");
 }
 
 function runtimePickerSubtext(provider: RuntimeProviderRecord, trFn: typeof tr = tr): string {
+  if (isKeylineRuntime(provider)) return runtimeTileSubtext(provider, trFn);
   const version = compactVersion(provider.detectedVersion);
   if (provider.available) {
     return version
@@ -581,7 +586,7 @@ function RuntimeEnginePickerModal({
               type="button"
               className="pp-onboard-link-btn pp-runtime-refresh-btn"
               disabled={discoveringRuntimes}
-              title={tr("重新扫描本机已安装的执行引擎", "Rescan runtimes installed on this machine")}
+              title={tr("检查内置 AI 和本机引擎", "Check built-in AI and local runtimes")}
               onClick={() => { void onDiscoverRuntimes(); }}
             >
               <svg
@@ -618,7 +623,7 @@ function RuntimeEnginePickerModal({
                   className="pp-runtime-tile pp-engine-picker-tile"
                   data-selected={selected || undefined}
                   data-unavailable={!ready || undefined}
-                  title={p.command ? `${p.name} · ${p.command}` : p.name}
+                  title={isKeylineRuntime(p) ? "Keyline AI · DeepSeek Flash" : p.command ? `${p.name} · ${p.command}` : p.name}
                   onClick={() => {
                     onSelect(p.id);
                     onClose();
@@ -703,7 +708,7 @@ export function FirstAgentOnboardingStage({
   const [systemPrompt, setSystemPrompt] = useState<string>(() => initialPreset.systemPrompt);
   const [color, setColor] = useState<string>(initialPreset.color);
   const [providerId, setProviderId] = useState<string>(() => (
-    externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? ""
+    onboardingRuntimeId(externalProviders)
   ));
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
@@ -819,7 +824,7 @@ export function FirstAgentOnboardingStage({
 
   useEffect(() => {
     if (providerId && externalProviders.some((p) => p.id === providerId)) return;
-    const preferred = externalProviders.find((p) => p.available)?.id ?? externalProviders[0]?.id ?? "";
+    const preferred = onboardingRuntimeId(externalProviders);
     if (preferred) setProviderId(preferred);
   }, [externalProviders, providerId]);
 
@@ -1132,7 +1137,7 @@ export function FirstAgentOnboardingStage({
                   type="button"
                   className="pp-onboard-link-btn pp-runtime-refresh-btn"
                   disabled={discoveringRuntimes}
-                  title={tr("实时重新扫描本机已安装的 CLI 与执行引擎", "Rescan locally installed CLI tools and runtimes")}
+                  title={tr("检查内置 AI 和本机引擎", "Check built-in AI and local runtimes")}
                   onClick={() => { void onDiscoverRuntimes(); }}
                 >
                   <svg
@@ -1153,51 +1158,7 @@ export function FirstAgentOnboardingStage({
                   <span>{discoveringRuntimes ? tr("检测中…", "Scanning…") : tr("重新检测", "Rescan")}</span>
                 </button>
               </div>
-              {visibleProviders.length === 0 ? (
-                <div className="pp-runtime-caption-text" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <span>
-                    {tr(
-                      "尚未检测到本地 CLI / ACP 引擎。可直接点下方一键安装推荐引擎，装好后自动亮灯可用：",
-                      "No local CLI / ACP runtime detected yet. Click below to one-click install a recommended runtime—it will activate automatically once ready:",
-                    )}
-                  </span>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
-                    {recommendedStarters.map((entry) => {
-                      const installingThis = installJob?.status === "running" && installJob.preset === entry.preset;
-                      return (
-                        <div
-                          key={entry.id}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 8,
-                            padding: "8px 10px",
-                            borderRadius: 10,
-                            border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
-                          }}
-                        >
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{entry.shortName}</div>
-                            <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                              {entry.vendor} · {entry.supportsMcp ? tr("支持 MCP", "MCP supported") : tr("基础模式", "Basic mode")}
-                            </div>
-                          </div>
-                          <Button
-                            variant="glass"
-                            size="small"
-                            type="button"
-                            disabled={installJob?.status === "running"}
-                            onClick={() => { void startQuickInstall(entry.preset); }}
-                          >
-                            {installingThis ? tr("安装中…", "Installing…") : tr("一键安装", "Install")}
-                          </Button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
+              {visibleProviders.length > 0 && (
                 <div
                   className="pp-runtime-grid"
                   data-cols={externalProviders.length <= 2 ? String(Math.max(1, externalProviders.length)) : "3"}
@@ -1216,7 +1177,7 @@ export function FirstAgentOnboardingStage({
                         className="pp-runtime-tile"
                         data-selected={selected || undefined}
                         data-unavailable={!p.available || undefined}
-                        title={p.command ? `${p.name} · ${p.command}` : p.name}
+                        title={isKeylineRuntime(p) ? "Keyline AI · DeepSeek Flash" : p.command ? `${p.name} · ${p.command}` : p.name}
                         onClick={() => setProviderId(p.id)}
                       >
                         <span className="pp-runtime-tile-icon" aria-hidden="true">
@@ -1260,7 +1221,14 @@ export function FirstAgentOnboardingStage({
                   )}
                 </div>
               )}
-              {selectedProvider && (
+              {selectedProvider && isKeylineRuntime(selectedProvider) && (
+                <KeylineAiAccess
+                  provider={selectedProvider}
+                  refreshing={discoveringRuntimes}
+                  onRefresh={onDiscoverRuntimes}
+                />
+              )}
+              {selectedProvider && !isKeylineRuntime(selectedProvider) && (
                 <>
                   <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 }}>
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -1328,6 +1296,46 @@ export function FirstAgentOnboardingStage({
                   />
                 </>
               )}
+              {externalProviders.every(isKeylineRuntime) && (
+                <details className="kl-ai-other-engines" open={externalProviders.length === 0}>
+                  <summary>{tr("安装其他引擎", "Install other runtimes")}</summary>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
+                    {recommendedStarters.map((entry) => {
+                      const installingThis = installJob?.status === "running" && installJob.preset === entry.preset;
+                      return (
+                        <div
+                          key={entry.id}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            padding: "8px 10px",
+                            borderRadius: 10,
+                            border: "1px solid var(--border-subtle, rgba(127,127,127,0.18))",
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{entry.shortName}</div>
+                            <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                              {entry.vendor} · {entry.supportsMcp ? tr("支持 MCP", "MCP supported") : tr("基础模式", "Basic mode")}
+                            </div>
+                          </div>
+                          <Button
+                            variant="glass"
+                            size="small"
+                            type="button"
+                            disabled={installJob?.status === "running"}
+                            onClick={() => { void startQuickInstall(entry.preset); }}
+                          >
+                            {installingThis ? tr("安装中…", "Installing…") : tr("一键安装", "Install")}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              )}
               {installJob && (
                 <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 10, fontSize: 12, background: "var(--surface-soft, rgba(127,127,127,0.08))" }}>
                   <strong>{installJob.name}</strong>{tr("：", ": ")}
@@ -1377,7 +1385,7 @@ export function FirstAgentOnboardingStage({
                 {submitting
                   ? tr("正在创建…", "Creating…")
                   : !selectedReady
-                    ? tr("请先安装并选择可用引擎", "Install and select an available runtime first")
+                    ? tr("请先选择可用引擎", "Select an available runtime first")
                     : tr("创建并开始对话 →", "Create & start chatting →")}
               </button>
             </div>

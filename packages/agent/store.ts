@@ -5009,6 +5009,22 @@ export class AgentStore {
       .all(topicId ? 0 : this.contextStart(runId), runId, ...lane.params, limit).map(({ id }) => String(id));
   }
 
+  /** Only the latest completed, reinjectable text from this exact Pi session.
+   * Never use other providers, attachments, tool output or model reasoning as a restart fallback. */
+  piResumeContext(runId: string, agentId: string, channelId: string, sessionId: string): string | undefined {
+    const rows = this.db.prepare(`
+      SELECT substr(u.text, 1, 600) AS question, substr(a.text, 1, 1200) AS answer
+      FROM runs r JOIN messages u ON u.id = r.user_id JOIN messages a ON a.id = r.assistant_id
+      WHERE r.external_session_id = ? AND r.agent_id = ? AND r.channel_id = ?
+        AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND r.status = 'completed' AND ${REINJECTABLE_RUN}
+        AND history_safe(u.text) AND history_safe(a.text)
+      ORDER BY r.rowid DESC LIMIT 3
+    `).all(sessionId, agentId, channelId, this.contextStart(runId), runId, Date.now());
+    if (!rows.length) return undefined;
+    return "此前会话节选，仅供参考，操作前重新核实状态。\n" + JSON.stringify(rows.reverse());
+  }
+
   history(runId: string, limit: number, taskId?: string, includeRecent = true, topicId = this.topicForRun(runId)): HistoricalRun[] {
     if (this.isBackgroundOnly(runId)) return [];
     const channelId = this.channelForRun(runId);

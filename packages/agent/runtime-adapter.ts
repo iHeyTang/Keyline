@@ -15,7 +15,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME, KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
@@ -86,6 +86,8 @@ export type RuntimeSteerHandler = (input: {
 export type RuntimeBrokerDetachHook = () => BrokerAdapterAttachState | null;
 
 export interface RuntimeLaunchRequest {
+  externalTrustScope?: string;
+  sessionTaskScope?: string;
   runId: string;
   channelId: string;
   taskId?: string;
@@ -392,6 +394,10 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
   command: string;
   config: CliProcessConfig | AcpLocalConfig;
 }> = {
+  keyline: {
+    name: KEYLINE_RUNTIME.name, kind: KEYLINE_RUNTIME.kind, command: KEYLINE_RUNTIME.command,
+    config: { model: KEYLINE_AI_MODEL },
+  },
   codex: {
     name: "Codex CLI",
     kind: "cli_process",
@@ -682,7 +688,7 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   fallbackCommands?: readonly string[];
   name: string;
   extraPaths?: readonly string[];
-}[] = RUNTIME_ENGINE_CATALOG.map((entry) => ({
+}[] = RUNTIME_ENGINE_CATALOG.filter((entry) => entry.id !== KEYLINE_RUNTIME_ID).map((entry) => ({
   id: entry.id,
   preset: entry.preset,
   command: entry.command,
@@ -1123,6 +1129,12 @@ export async function discoverRuntimeModels(
   provider: RuntimeProviderRecord,
   fallbackGeminiModels: RuntimeModelOption[] = [],
 ): Promise<RuntimeModelCatalog> {
+  if (provider.id === KEYLINE_RUNTIME_ID) {
+    return {
+      providerId: provider.id, source: "builtin_catalog", configuredDefault: KEYLINE_AI_MODEL,
+      models: [{ id: KEYLINE_AI_MODEL, displayName: "DeepSeek Flash", isDefault: true }],
+    };
+  }
   const preset = provider.preset?.toLowerCase();
   const idLower = provider.id.toLowerCase();
   const nameLower = provider.name.toLowerCase();

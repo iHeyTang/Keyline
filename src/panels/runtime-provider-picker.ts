@@ -1,8 +1,20 @@
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
-import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
+import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
 
 export const MAX_INLINE_RUNTIME_SLOTS = 6;
+
+export function isKeylineRuntime(provider?: { id: string } | null): boolean {
+  return provider?.id === KEYLINE_RUNTIME_ID;
+}
+
+/** Keep an already usable local setup. Offer the built-in engine before CLI installation. */
+export function onboardingRuntimeId(providers: readonly RuntimeProviderRecord[]): string {
+  return providers.find((p) => p.available && !isKeylineRuntime(p))?.id
+    ?? providers.find(isKeylineRuntime)?.id
+    ?? providers[0]?.id
+    ?? "";
+}
 
 export type RuntimePickerFilterMode = "all" | "ready";
 
@@ -60,6 +72,13 @@ export function runtimeCapabilityBadges(
 ): RuntimeCapabilityBadge[] {
   if (!provider) return [];
   const entry = findRuntimeCatalogEntry(provider);
+  if (isKeylineRuntime(provider)) {
+    return [
+      { id: "protocol", label: tr("内置", "Built-in"), supported: true, tooltip: tr("使用 Keyline 账号，无需安装或配置密钥", "Use your Keyline account without installing tools or entering API keys") },
+      { id: "mcp", label: tr("本机工具", "Local tools"), supported: true, tooltip: tr("按伙伴权限调用 Keyline 工具", "Uses Keyline tools with this partner’s permissions") },
+      { id: "resume", label: tr("多轮续接", "Multi-turn"), supported: true, tooltip: tr("在本机延续当前对话", "Keeps the current conversation context on this device") },
+    ];
+  }
   const supportsMcp = providerSupportsMcp(provider);
   const supportsResume = provider.kind === "acp_local" || entry?.supportsResume === true;
   return [
@@ -136,6 +155,9 @@ export function selectVisibleRuntimeProviders<
   maxSlots: number = MAX_INLINE_RUNTIME_SLOTS,
 ): { visible: T[]; overflowCount: number } {
   const external = sortRuntimeProvidersByReadiness(providers.filter(isExternalRuntimeProvider));
+  // Pin the built-in option even when logged out, without hiding a selected CLI.
+  const builtinIndex = external.findIndex(isKeylineRuntime);
+  if (builtinIndex > 0) external.unshift(...external.splice(builtinIndex, 1));
   if (external.length <= maxSlots) {
     return { visible: external, overflowCount: 0 };
   }
@@ -176,6 +198,7 @@ export function filterRuntimeProviders<
       provider.preset ?? "",
       provider.command ?? "",
       provider.detectedVersion ?? "",
+      isKeylineRuntime(provider) ? "内置 DeepSeek Flash" : "",
     ].join(" ").toLowerCase();
     return haystack.includes(normalizedQuery);
   });

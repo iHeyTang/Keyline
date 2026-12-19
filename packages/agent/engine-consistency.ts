@@ -40,7 +40,7 @@ export interface PartnerEngineConsistencyReport {
 function inferPresetFromProviderId(providerId: string): RuntimePreset | undefined {
   const lower = providerId.trim().toLowerCase();
   const known: RuntimePreset[] = [
-    "codex", "claude", "gemini", "agy", "dsh", "cursor", "copilot", "opencode",
+    "keyline", "codex", "claude", "agy", "dsh", "cursor", "copilot", "opencode",
     "hermes", "openclaw", "kiro", "goose", "cline", "auggie", "droid", "amp",
     "pi", "crush", "aider", "qwen", "kimi", "codebuddy", "doubao", "trae", "qoder", "iflow",
   ];
@@ -55,6 +55,7 @@ function inferPresetFromProviderId(providerId: string): RuntimePreset | undefine
 function friendlyEngineLabel(providerId: string, provider?: RuntimeProviderRecord, preset?: RuntimePreset): string {
   if (provider?.name?.trim()) return provider.name.trim();
   const p = preset ?? inferPresetFromProviderId(providerId);
+  if (p === "keyline") return "Keyline AI";
   if (p === "claude") return "Claude Code";
   if (p === "codex") return "Codex CLI";
   if (p === "gemini") return "Gemini CLI";
@@ -151,10 +152,10 @@ export function evaluatePartnerEngineConsistency(params: {
       primaryProviderName: primaryName,
       ...(preset ? { primaryPreset: preset } : {}),
       silentDowngradeBlocked: true,
-      canInstallLocally: Boolean(preset),
+      canInstallLocally: Boolean(preset && preset !== "keyline"),
       matchingRemoteDevices,
       localAlternatives,
-      message: `本机未安装「${primaryName}」，为保证伙伴水准不静默降级；可一键切到在线工位「${first.deviceName}」原装执行，或在本机补装/单次改用本机引擎。`,
+      message: preset === "keyline" ? `请登录 Keyline 并检查云端服务，也可在在线工位「${first.deviceName}」执行。` : `本机未安装「${primaryName}」，为保证伙伴水准不静默降级；可一键切到在线工位「${first.deviceName}」原装执行，或在本机补装/单次改用本机引擎。`,
     };
   }
 
@@ -166,9 +167,9 @@ export function evaluatePartnerEngineConsistency(params: {
     primaryProviderName: primaryName,
     ...(preset ? { primaryPreset: preset } : {}),
     silentDowngradeBlocked: true,
-    canInstallLocally: Boolean(preset),
+    canInstallLocally: Boolean(preset && preset !== "keyline"),
     matchingRemoteDevices: [],
     localAlternatives,
-    message: `本机未检测到「${primaryName}」（且暂无拥有该引擎的在线工位），已阻止静默降级；请先在本机安装/登录，或手动确认仅本次改用其他本机引擎。`,
+    message: preset === "keyline" ? "Keyline AI 暂不可用，请登录 Keyline 并检查云端服务。" : `本机未检测到「${primaryName}」（且暂无拥有该引擎的在线工位），已阻止静默降级；请先在本机安装/登录，或手动确认仅本次改用其他本机引擎。`,
   };
 }

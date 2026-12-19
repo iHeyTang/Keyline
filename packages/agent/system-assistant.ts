@@ -1,3 +1,4 @@
+import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import type { BudgetRoutingPolicy } from "./budget-router.ts";
 import {
   DEFAULT_AGENT_ID,
@@ -124,7 +125,9 @@ export function resolveSystemAssistantRuntime(params: {
   budgetPolicy?: BudgetRoutingPolicy;
   preferredAgentId?: string;
 }): ResolvedSystemAssistantRuntimeResult {
-  const availableProviders = params.providers.filter((p) => p.available);
+  // Background titles, summaries and reviews must never silently opt in to cloud usage.
+  const availableProviders = params.providers.filter((p) => p.available &&
+    (p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id));
   if (availableProviders.length === 0) {
     return {
       provider: null,

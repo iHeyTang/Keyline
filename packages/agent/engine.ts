@@ -192,6 +192,7 @@ import {
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
   KNOWN_LOCAL_PROVIDER_IDS,
+  type AgentRuntimeAdapter,
   type RuntimeBrokerDetachHook,
   type RuntimeInlineImage,
   type RuntimeSteerHandler,
@@ -203,10 +204,13 @@ import {
   probeLocalProvider,
   resolveExecutable,
 } from "./runtime-adapter.ts";
+import { piAutonomy, piCapabilities } from "./pi-context.ts";
+import { KeylineAiAdapter, keylineProvider } from "./keyline-ai.ts";
 import { RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import { DEFAULT_TASK_IDLE_TIMEOUT_MS } from "./workspace-store-mappers.ts";
 import {
   GEMINI_CLI_FALLBACK_MODELS,
+  KEYLINE_RUNTIME_ID,
   RUNTIME_CATALOG_BY_PRESET,
   findRuntimeCatalogEntry,
   runtimeEngineKey,
@@ -419,6 +423,7 @@ import {
 } from "./plugins/index.ts";
 import {
   KeylineCloudService,
+  normalizeCloudServerUrl,
   type CloudInboundExecutionJob,
   type CloudInboundRpcRequest,
   type CloudInboundWorkstationDispatch,
@@ -595,6 +600,7 @@ export class AgentEngine {
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
+  private readonly keylineAI: KeylineAiAdapter;
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
@@ -829,6 +835,7 @@ export class AgentEngine {
       },
     });
     this.runtimeQuota = new RuntimeQuotaService({
+      getKeylineQuota: () => this.keylineAI.quota(),
       getLocalUsageByProvider: (now) => store.workspace.listUsageSummaryByProvider(now),
       getAuthState: (provider) => this.runtimeLifecycle.checkAuthStatus(provider, false),
       loadPersistedState: () => store.workspace.getWorkspaceSettingJson<PersistedRuntimeQuotaState>(RUNTIME_QUOTA_CACHE_SETTING_KEY),
@@ -2116,6 +2123,7 @@ export class AgentEngine {
       callbacks: {
         onStateChanged: (status) => {
           this.emitCustomEvent?.("cloud-state-update", status);
+          this.syncAiAccount();
         },
         onSyncPoke: () => {
           if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
@@ -2201,6 +2209,10 @@ export class AgentEngine {
         },
       },
     });
+    this.keylineAI = new KeylineAiAdapter(this.cloudService);
+    // The provider is addressable even on an empty workstation, but never inherits
+    // another account's availability from a previous process or restored database.
+    this.saveAiAvailability(false);
     this.spaceClient = new SpaceCloudClient(this.cloudService);
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
     this.localCliServer = new LocalCliServer({
@@ -2238,7 +2250,7 @@ export class AgentEngine {
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
         }
-        void this.cloudService.init().catch(() => {});
+        void this.cloudService.init().then(() => this.syncAiAccount()).catch(() => {});
         this.initAutoWorkspaceSync();
         this.updateEngineReserveQuotaRefresh();
         const restoring = this.bootstrapRuntimeBrokerAndPlannedResume(
@@ -3407,6 +3419,7 @@ export class AgentEngine {
       case "runtime_providers_list":
         return this.listExternalProviders();
       case "runtime_provider_upsert": {
+        if (args.id === KEYLINE_RUNTIME_ID || args.preset === "keyline") throw new Error("内置引擎由 Keyline 账号管理。");
         const saved = this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
         this.quickRuntimeHealth.clear();
         this.runtimeLifecycle.invalidateAuthCache(saved.id);
@@ -3416,6 +3429,7 @@ export class AgentEngine {
       }
       case "runtime_provider_delete": {
         const id = validation(args.id, "执行器标识", 64);
+        if (id === KEYLINE_RUNTIME_ID) throw new Error("内置引擎不能删除。");
         const existing = this.store.workspace.findProvider(id);
         const res = this.store.workspace.deleteProvider(id);
         if (existing) {
@@ -4075,11 +4089,16 @@ export class AgentEngine {
           force: Boolean(args.force),
           providerId: typeof args.providerId === "string" ? args.providerId : undefined,
         });
-      case "runtime_auth_status":
-        return this.runtimeLifecycle.checkAuthStatuses(
-          this.listExternalProviders(),
-          Boolean(args.force),
-        );
+      case "runtime_auth_status": {
+        const targets = this.listExternalProviders().filter(p => !args.providerId || args.providerId === p.id);
+        return Promise.all([
+          this.runtimeLifecycle.checkAuthStatuses(targets.filter(p => p.id !== KEYLINE_RUNTIME_ID), Boolean(args.force)),
+          targets.some(p => p.id === KEYLINE_RUNTIME_ID) ? this.keylineAI.auth(Boolean(args.force)) : undefined,
+        ]).then(([external, builtin]) => {
+          if (builtin && !this.closed) this.saveAiAvailability(builtin.status === "authenticated");
+          return builtin ? [builtin, ...external] : external;
+        });
+      }
       case "runtime_quota_status":
         return this.runtimeQuota.getQuotaStatuses(this.listExternalProviders(), {
           force: Boolean(args.force),
@@ -6588,6 +6607,11 @@ export class AgentEngine {
       case "cloud_server_url_set": {
         const serverUrl = validation(args.serverUrl, "服务器地址", 256);
         return (async () => {
+          if (normalizeCloudServerUrl(serverUrl) !== this.cloudService.getServerUrl()) {
+            this.keylineAI.reset();
+            this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
+            this.saveAiAvailability(false);
+          }
           const status = await this.cloudService.setServerUrl(serverUrl);
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
           return status;
@@ -6654,6 +6678,9 @@ export class AgentEngine {
         })();
       }
       case "cloud_auth_logout": {
+        this.keylineAI.reset();
+        this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
+        this.saveAiAvailability(false);
         return this.cloudService.logout();
       }
       case "cloud_devices_refresh": {
@@ -8565,6 +8592,32 @@ export class AgentEngine {
     }
   }
 
+  private adapterFor(provider: RuntimeProviderRecord): AgentRuntimeAdapter {
+    if (provider.id === KEYLINE_RUNTIME_ID) return this.keylineAI;
+    return provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+  }
+
+  private saveAiAvailability(available: boolean) {
+    const previous = this.store.workspace.findProvider(KEYLINE_RUNTIME_ID);
+    if (previous?.preset === "keyline" && previous.available === available) return;
+    this.store.workspace.upsertProvider({ ...keylineProvider(available), lastCheckedAt: Date.now() });
+    this.runtimeQuota.invalidate(KEYLINE_RUNTIME_ID);
+    this.quickRuntimeHealth.clear();
+  }
+
+  private syncAiAccount() {
+    if (this.closed || !this.keylineAI.accountChanged()) return;
+    this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
+    this.saveAiAvailability(false);
+    if (this.cloudService.isSignedIn()) {
+      void this.keylineAI.auth(true).then(status => {
+        if (this.closed) return;
+        this.saveAiAvailability(status.status === "authenticated");
+        this.publish(this.snapshot());
+      }).catch(() => {});
+    }
+  }
+
   private listExternalProviders(): RuntimeProviderRecord[] {
     return this.store.workspace.listProviders();
   }
@@ -8587,7 +8640,7 @@ export class AgentEngine {
       // These adapters support a passive numeric quota probe. Other adapters can supply stream quota.
       const providers = this.listExternalProviders().filter((provider) => {
         const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
-        return (preset === "codex" || preset === "agy")
+        return (preset === "codex" || preset === "agy" || preset === "keyline")
           && policies[runtimeEngineKey(provider)]?.reservePercent > 0
           && provider.available
           && getProviderSlotMeta(provider).poolRole !== "disabled";
@@ -8773,6 +8826,7 @@ export class AgentEngine {
 
   private async updateRuntimeSlot(args: Record<string, unknown>): Promise<RuntimeProviderRecord> {
     const providerId = validation(args.providerId ?? args.id, "执行器标识", 64);
+    if (providerId === KEYLINE_RUNTIME_ID) throw new Error("内置引擎由 Keyline 账号管理。");
     const existing = this.store.workspace.getProvider(providerId);
     const meta = getProviderSlotMeta(existing);
     const entry = findRuntimeCatalogEntry(existing);
@@ -8897,6 +8951,7 @@ export class AgentEngine {
   }
 
   private deleteRuntimeSlot(providerId: string): { id: string; migratedAgentCount: number } {
+    if (providerId === KEYLINE_RUNTIME_ID) throw new Error("内置引擎不能删除。");
     const existing = this.store.workspace.getProvider(providerId);
     if (isPrimaryCatalogProvider(existing) && existing.available) {
       throw new Error("默认主槽位不能直接删除，你可以将其设为「停用」或「仅兜底」。");
@@ -9013,6 +9068,9 @@ export class AgentEngine {
     });
     if (resolved.chain.length === 0) {
       const bound = allProviders.find((provider) => provider.id === agent.runtimeProviderId);
+      if (bound?.id === KEYLINE_RUNTIME_ID && !bound.available) {
+        throw new Error(this.cloudService.isSignedIn() ? "Keyline AI 暂不可用，请在执行引擎设置中刷新。" : "请先登录 Keyline 账号。");
+      }
       if (bound && poolSettings.failoverByEngine?.[runtimeEngineKey(bound)]?.preferredEngineKey) {
         throw new Error(`伙伴「${agent.name}」的备用引擎已移除或停用，请在「设置 → 执行引擎」更新备用配置或恢复自动切换。`);
       }
@@ -9134,7 +9192,7 @@ export class AgentEngine {
     };
     const fallbackProviders = this.store.workspace
       .listProviders()
-      .filter((p) => p.available && p.id !== primary.provider.id)
+      .filter((p) => p.available && p.id !== primary.provider.id && p.id !== KEYLINE_RUNTIME_ID && primary.provider.id !== KEYLINE_RUNTIME_ID)
       .sort((a, b) => (fallbackOrder[a.preset ?? ""] ?? 99) - (fallbackOrder[b.preset ?? ""] ?? 99));
     for (const provider of fallbackProviders) {
       const defaultModel = typeof (provider.config as Record<string, unknown> | undefined)?.model === "string"
@@ -9220,7 +9278,7 @@ export class AgentEngine {
       const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
       mkdirSync(tempDir, { recursive: true, mode: 0o700 });
       try {
-        const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        const adapter = this.adapterFor(provider);
         let output = "";
         let finalText = "";
         let completed = false;
@@ -9518,7 +9576,7 @@ export class AgentEngine {
     const startedAt = Date.now();
 
     try {
-      const adapter = reviewerProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const adapter = this.adapterFor(reviewerProvider);
       let streamed = "";
       let finalText = "";
       let runtimeError: string | undefined;
@@ -11035,7 +11093,7 @@ export class AgentEngine {
     const now = Date.now();
     const results = [];
     for (const provider of targets) {
-      const probe = await probeLocalProvider(provider);
+      const probe = provider.id === KEYLINE_RUNTIME_ID ? await this.keylineAI.probe() : await probeLocalProvider(provider);
       const updated = this.store.workspace.upsertProvider({
         id: provider.id,
         name: provider.name,
@@ -11054,7 +11112,10 @@ export class AgentEngine {
 
   private async discoverRuntimes() {
     this.runtimeModelCache.clear();
-    const discovered = await discoverKnownLocalProviders();
+    const [discovered, builtin] = await Promise.all([
+      discoverKnownLocalProviders(), this.keylineAI.auth(true),
+    ]);
+    this.saveAiAvailability(builtin.status === "authenticated");
     const now = Date.now();
     const existingById = new Map(this.store.workspace.listProviders().map((p) => [p.id, p]));
     const discoveredIds = new Set<string>();
@@ -11076,7 +11137,7 @@ export class AgentEngine {
     // CLIs never linger with stale "available" flags or outdated versions.
     const existingProviders = this.store.workspace.listProviders();
     for (const provider of existingProviders) {
-      if (discoveredIds.has(provider.id)) continue;
+      if (provider.id === KEYLINE_RUNTIME_ID || discoveredIds.has(provider.id)) continue;
       if (KNOWN_LOCAL_PROVIDER_IDS.has(provider.id)) {
         if (!this.store.workspace.isProviderReferenced(provider.id)) {
           try {
@@ -14965,7 +15026,7 @@ export class AgentEngine {
         }
       };
 
-      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const adapter = this.adapterFor(provider);
       if (active.externalAbort?.signal.aborted) {
         if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {
           status = "interrupted";
@@ -15196,7 +15257,7 @@ export class AgentEngine {
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentProvider = orderedChain[attemptIdx]!;
         activeProvider = currentProvider;
-        const attemptAdapter = currentProvider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+        const attemptAdapter = this.adapterFor(currentProvider);
         const currentProviderPreset = (
           currentProvider.preset ?? findRuntimeCatalogEntry(currentProvider)?.preset
         )?.toLowerCase();
@@ -15265,6 +15326,7 @@ export class AgentEngine {
         }
         // Unknown custom CLIs retain the existing KEYLINE_MCP_* contract.
         const supportsMcp = providerSupportsKeylineMcp(currentProvider) || !findRuntimeCatalogEntry(currentProvider);
+        const builtin = currentProvider.id === KEYLINE_RUNTIME_ID;
         const owner = effectiveTrustScope === "owner";
         const readOnly = effectiveSafetyMode === "readonly";
         const allMemories = this.store.listMemory();
@@ -15275,6 +15337,7 @@ export class AgentEngine {
           trustScope: effectiveTrustScope,
           memories: allMemories,
           memoryUpdatesPath,
+          compact: builtin,
           stableOrder: true,
         });
         const turnRelevantMemoryHint = buildTurnRelevantMemoryHint({
@@ -15282,9 +15345,11 @@ export class AgentEngine {
           channelId: channel.id,
           trustScope: effectiveTrustScope,
           memories: allMemories,
+          compact: builtin,
+          maxExtra: builtin ? 3 : undefined,
           query: request.text,
         });
-        const autonomyGuidance = supportsMcp ? buildAutonomyProtocolLines({
+        const autonomyGuidance = builtin ? piAutonomy(autonomyMode, effectiveTrustScope, Boolean(externalLink)) : supportsMcp ? buildAutonomyProtocolLines({
           mode: autonomyMode,
           trustScope: effectiveTrustScope,
           canEscalateMatter: Boolean(rootTaskId),
@@ -15317,7 +15382,7 @@ export class AgentEngine {
           writeFileSync(join(executionWorkspace.taskDir, "brief.md"), briefLines.join("\n"), { encoding: "utf8", mode: 0o600 });
         } catch { /* non-fatal brief refresh */ }
 
-        const extraMcpServers = supportsMcp ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
+        const extraMcpServers = !builtin && supportsMcp ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
         const pluginGuidance = owner && supportsMcp
           ? await this.capabilities.prepareAgent(pluginScope, readOnly) : [];
         const skills = owner ? this.capabilities.listSkills(pluginScope, readOnly) : [];
@@ -15336,7 +15401,10 @@ export class AgentEngine {
             readOnly, skills, this.onRunPluginSkillsChanged(active, executionWorkspace.taskDir, supportsMcp),
           ));
         }
-        const capabilityGuidance = this.buildBoundCapabilitiesPrompt(
+        const capabilityGuidance = builtin ? [
+          ...piCapabilities(syncedSkills, effectiveTrustScope),
+          ...legacy.guides.flatMap(guide => guide.prompt(this.store.connectors, currentAgent, effectiveTrustScope)),
+        ] : this.buildBoundCapabilitiesPrompt(
           currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp,
         );
         capabilityGuidance.push(...pluginGuidance);
@@ -15384,7 +15452,7 @@ export class AgentEngine {
           configFilePath: executionWorkspace.mcpConfigPath,
           toolTimeoutSeconds: this.capabilities.toolTimeoutSeconds(pluginScope),
         } : undefined;
-        if (mcpEndpoint) writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, extraMcpServers);
+        if (mcpEndpoint && !builtin) writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, extraMcpServers);
 
         const runtimeExtraWritableDirs = [
           ...(owner && supportsMcp && !readOnly
@@ -15396,7 +15464,7 @@ export class AgentEngine {
           ...(executionWorkspace.env ?? {}),
         };
         if (
-          executionWorkspace.backendId
+          !builtin && executionWorkspace.backendId
           && executionWorkspace.backendId !== LOCAL_EXECUTION_BACKEND_ID
           && executionWorkspace.backendHandleId
           && mcpEndpoint?.url
@@ -15419,7 +15487,14 @@ export class AgentEngine {
 
         this.runtimePool.acquire(currentProvider.id);
         try {
+        const resumeFallbackContext = interruptedResumeFallbackCue ?? (
+          builtin && currentResumeSessionId && !isFreshContextTask && owner
+            ? this.store.piResumeContext(runId, currentAgent.id, channel.id, currentResumeSessionId)
+            : undefined
+        );
         await attemptAdapter.run({
+          externalTrustScope: effectiveTrustScope,
+          sessionTaskScope,
           runId,
           channelId: channel.id,
           taskId: backgroundTaskId,
@@ -15441,7 +15516,7 @@ export class AgentEngine {
               : []),
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
-          ...(interruptedResumeFallbackCue ? { resumeFallbackContext: interruptedResumeFallbackCue } : {}),
+          ...(resumeFallbackContext ? { resumeFallbackContext } : {}),
           attachments: submission.artifacts,
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           resumeSessionId: currentResumeSessionId,
@@ -16883,7 +16958,7 @@ export class AgentEngine {
         promptParts.push(`请基于上面的结果按以下要求继续调整并直接输出最新结果（不要多余解释）：\n${followUp.instruction.trim().slice(0, 2_000)}`);
       }
 
-      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const adapter = this.adapterFor(provider);
       const cwd = agent.defaultCwd && existsSync(agent.defaultCwd)
         ? agent.defaultCwd
         : (agentDirs?.workspaceDir && existsSync(agentDirs.workspaceDir)
@@ -17567,7 +17642,7 @@ export class AgentEngine {
     timer.unref?.();
 
     try {
-      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const adapter = this.adapterFor(provider);
       let streamed = "";
       let finalText = "";
       let runtimeFailure: string | undefined;
@@ -19137,7 +19212,7 @@ export class AgentEngine {
     };
 
     try {
-      const adapter = provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
+      const adapter = this.adapterFor(provider);
       const mcpProxyUrl = this.brokerClient?.getMcpProxyUrl() ?? this.mcp.getUpstreamUrl() ?? "";
       const mcpEndpoint = mcpToken && mcpProxyUrl
         ? {
@@ -19965,6 +20040,7 @@ export class AgentEngine {
       this.cloudProjectionTimer = undefined;
     }
     this.closeLocalSyncFolderWatcher();
+    this.keylineAI.reset();
     this.cloudService.close();
     void this.localCliServer.stop();
     this.a2uiSessions.closeAll();

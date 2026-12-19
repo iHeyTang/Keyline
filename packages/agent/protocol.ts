@@ -20,6 +20,7 @@ export type ExecutionSafetyMode =
   | "auto_approve"
   | "full_auto";
 export type RuntimePreset =
+  | "keyline"
   | "codex"
   | "claude"
   | "gemini"

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "../../packages/ui/index.js";
 import type { CloudStatusSnapshotView } from "./cloud-presentation";
@@ -21,6 +21,8 @@ interface SendEmailCodeRpcResult {
 }
 
 export interface OpenAccountAuthOptions {
+  /** A sign-in opened from a native <dialog> must join the browser's top layer too. */
+  nativeDialog?: boolean;
   contextHint?: string;
   onSuccess?: (status: CloudStatusSnapshotView) => void;
 }
@@ -49,15 +51,14 @@ export function subscribeKeylineAccountAuthModal(
   return () => window.removeEventListener(OPEN_AUTH_EVENT, listener);
 }
 
-export interface AccountAuthModalProps {
+export interface AccountAuthModalProps extends OpenAccountAuthOptions {
   open: boolean;
-  contextHint?: string;
   onClose: () => void;
-  onSuccess?: (status: CloudStatusSnapshotView) => void;
 }
 
 export function AccountAuthModal({
   open,
+  nativeDialog,
   contextHint,
   onClose,
   onSuccess,
@@ -80,6 +81,14 @@ export function AccountAuthModal({
   const [infoHint, setInfoHint] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+
+  const layerRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const layer = layerRef.current;
+    if (!open || !layer) return;
+    layer.showModal();
+    return () => layer.close();
+  }, [open, nativeDialog]);
 
   const emailInputRef = useRef<HTMLInputElement | null>(null);
   const inviteInputRef = useRef<HTMLInputElement | null>(null);
@@ -120,6 +129,7 @@ export function AccountAuthModal({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
+        e.preventDefault();
         onClose();
       }
     };
@@ -385,8 +395,8 @@ export function AccountAuthModal({
     >
       <div
         className="kl-auth-dialog"
-        role="dialog"
-        aria-modal="true"
+        role={nativeDialog ? undefined : "dialog"}
+        aria-modal={nativeDialog ? undefined : "true"}
         aria-labelledby="kl-auth-title"
       >
         <button
@@ -581,5 +591,18 @@ export function AccountAuthModal({
     </div>
   );
 
-  return typeof document !== "undefined" ? createPortal(modalNode, document.body) : modalNode;
+  const content = nativeDialog ? (
+    <dialog
+      ref={layerRef}
+      className="kl-auth-top-layer"
+      aria-labelledby="kl-auth-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        if (!busy) onClose();
+      }}
+    >
+      {modalNode}
+    </dialog>
+  ) : modalNode;
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }

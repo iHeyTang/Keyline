@@ -16,6 +16,7 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
 - **桌面伙伴（Mofli Desktop Pet）**：常驻桌面的轻量伙伴形象，支持通知气泡、任务进度提醒、拖放文件派活与快捷审批。
 
 ### 2. 多引擎 Agent 工作台与向上管理
+- **Keyline AI** 随应用内置 Pi Agent Core。在执行引擎设置中登录 Keyline 并检查服务状态，然后为伙伴选择 Keyline AI。已开通的 Keyline Cloud 通过 Bifrost 调用 DeepSeek Flash。对话、相关上下文、所选附件与工具结果会传给模型，授权工具在本机执行。已有 CLI 配置保持不变。详见[运行与验证说明](packages/agent/keyline-ai.md)。
 - **26+ 外部 CLI / ACP 引擎目录**：统一管理 Codex CLI、Claude Code、Gemini CLI、Antigravity、Cursor Agent、Copilot CLI、OpenCode、Hermes、OpenClaw、Kiro、Goose、Cline、DeepSeek Harness、Qwen Code、Kimi CLI、CodeBuddy / WorkBuddy、Doubao、Trae、iFlow 等引擎的安装、鉴权、实时额度检测与自动限流接力（Preflight / Mid-run Failover）。
 - **事项（Matter）与多伙伴编排**：支持牵头伙伴拆解子任务 DAG、Git Worktree 隔离、实时工作区 Diff 面板、审查流转（Review）与结构化交接简报（Handoff Brief）。
 - **向上管理协议与安全护栏**：
