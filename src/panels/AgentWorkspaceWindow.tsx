@@ -301,7 +301,25 @@ function stabilizeGroupedMap<T>(
 
 type ScopedSkillSummary = Pick<AgentSkill, "id" | "name" | "description" | "enabled"> & {
   source?: "builtin" | "custom" | "plugin";
+  pluginName?: string;
+  summary?: string;
 };
+
+function composerSkills(catalog: ScopedSkillSummary[], boundIds?: string[]): ComposerSkillItem[] {
+  const bound = new Set(boundIds);
+  return catalog
+    .filter(skill => skill.enabled || bound.has(skill.id))
+    .map(skill => ({
+      id: skill.id,
+      name: skill.name || skill.id,
+      description: skill.description || "",
+      summary: skill.summary,
+      pluginName: skill.pluginName,
+      enabled: skill.enabled,
+      bound: bound.has(skill.id) || skill.source === "builtin" || skill.source === "plugin",
+    }))
+    .sort((a, b) => Number(b.bound) - Number(a.bound) || a.name.localeCompare(b.name, getIntlLocale()));
+}
 
 function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, channelId: string,
   executionSafetyMode?: ExecutionSafetyMode | null, draftProjectId?: string) {
@@ -2200,19 +2218,8 @@ export function AgentWorkspaceWindow({
     [],
   );
 
-  const availableComposerSkills = useMemo<ComposerSkillItem[]>(() => {
-    const boundSet = new Set(primaryAgent?.skillIds ?? []);
-    return catalogSkills
-      .filter((s) => s.enabled || boundSet.has(s.id))
-      .map((s) => ({
-        id: s.id,
-        name: s.name || s.id,
-        description: s.description || "",
-        enabled: s.enabled,
-        bound: boundSet.has(s.id) || s.source === "builtin" || s.source === "plugin",
-      }))
-      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
-  }, [catalogSkills, primaryAgent?.skillIds, locale]);
+  const availableComposerSkills = useMemo(() => composerSkills(catalogSkills, primaryAgent?.skillIds),
+    [catalogSkills, primaryAgent?.skillIds, locale]);
 
   const searchAgentWorkspaceFiles = useCallback(
     async (agentId: string | undefined, query: string): Promise<WorkspaceFileEntry[]> => {
@@ -2252,19 +2259,8 @@ export function AgentWorkspaceWindow({
   const taskCatalog = useComposerSkillCatalog(modal === "task", taskTargetAgent?.id,
     currentChannel?.id ?? DEFAULT_CHANNEL, newTaskSafetyOverride,
     taskProjectId && taskProjectId !== "auto" ? taskProjectId : undefined);
-  const taskComposerSkills = useMemo<ComposerSkillItem[]>(() => {
-    const boundSet = new Set(taskTargetAgent?.skillIds ?? []);
-    return taskCatalog
-      .filter((s) => s.enabled || boundSet.has(s.id))
-      .map((s) => ({
-        id: s.id,
-        name: s.name || s.id,
-        description: s.description || "",
-        enabled: s.enabled,
-        bound: boundSet.has(s.id) || s.source === "builtin" || s.source === "plugin",
-      }))
-      .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
-  }, [taskCatalog, taskTargetAgent?.skillIds, locale]);
+  const taskComposerSkills = useMemo(() => composerSkills(taskCatalog, taskTargetAgent?.skillIds),
+    [taskCatalog, taskTargetAgent?.skillIds, locale]);
 
   const handleSearchTaskWorkspaceFiles = useCallback(
     (query: string) => searchAgentWorkspaceFiles(taskTargetAgent?.id, query),

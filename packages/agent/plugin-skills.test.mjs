@@ -55,11 +55,23 @@ test("v2 skill declaration validates the action scope and a standalone MCP disco
   const scoped = {...skill,actionIds:[action.id]};
   assert.deepEqual(validate({...staticAccount,skills:[scoped]}).contributes.skills,[scoped]);
   for (const patch of [{id:"Upper"},{path:"../SKILL.md"},{path:"skills/another/SKILL.md"},
-    {title:"\n"},{actionIds:[]},{actionIds:["inspect","inspect"]},{actionIds:["other"]}]) {
+    {title:"\n"},{summary:12},{summary:"a\nb"},{summary:"".padEnd(161,"x")},{summary:" "},
+    {actionIds:[]},{actionIds:["inspect","inspect"]},{actionIds:["other"]}]) {
     assert.throws(()=>validate({...staticAccount,skills:[{...skill,...patch}]}),/技能/);
   }
   assert.throws(()=>validate({...staticAccount,skills:[skill,skill]}),/技能/);
   assert.throws(()=>validate({...staticAccount,actions:[{...action,expose:["panel"]}],skills:[scoped]}),/技能/);
+});
+
+test("optional plugin display summaries do not replace skill metadata or instructions", async t => {
+  const {registry,source,write} = fixture(t);
+  const summary = "提取状态和负责人";
+  write("manifest.json",JSON.stringify({...manifest,contributes:{...manifest.contributes,skills:[{...skill,summary}]}}));
+  await registry.importPlugin({archiveBuffer:packKeylinePluginDir(source).archive});
+  const [record] = registry.listCapabilitySkills(slug);
+  assert.equal(record.summary,summary);
+  assert.equal(record.description,"Read a ticket.");
+  assert.equal(record.instructions,"Review the record.");
 });
 
 test("package metadata, documents and assets follow install, restart, toggle, upgrade and removal", async t => {

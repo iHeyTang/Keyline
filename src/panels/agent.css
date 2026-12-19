@@ -998,6 +998,16 @@
   color: var(--keyline-accent, #2563eb);
 }
 
+.agent-cmd-glyph[data-kind="skill"] ~ .agent-cmd-tag {
+  max-width: 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-cmd-glyph[data-kind="skill"] + .agent-cmd-copy .agent-cmd-sub {
+  color: var(--keyline-text-secondary, var(--glass-secondary));
+}
+
 .agent-cmd-empty {
   padding: 16px 12px;
   text-align: center;

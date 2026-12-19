@@ -1,9 +1,14 @@
+export function pluginSkillParts(id: string) {
+  const match = /^plugin:([^:]+):([^:]+)$/.exec(id);
+  return match ? { slug: match[1], key: match[2] } : undefined;
+}
+
 /** Derive aliases from the visible set, never from installed-but-ungranted plugins. */
 export function skillAliases(skills: readonly { id: string }[]) {
   const ids = new Set(skills.map(s => s.id.toLowerCase()));
   const byAlias = new Map<string, string | null>();
   for (const { id } of skills) {
-    const alias = /^plugin:[^:]+:([^:]+)$/.exec(id)?.[1]?.toLowerCase();
+    const alias = pluginSkillParts(id)?.key.toLowerCase();
     if (alias && !ids.has(alias)) byAlias.set(alias, byAlias.has(alias) ? null : id);
   }
   const aliases = new Map<string, string>();

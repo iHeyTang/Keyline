@@ -6,10 +6,12 @@ import { join } from "node:path";
 import {
   BUILTIN_SLASH_COMMANDS,
   composeComposerPrompt,
+  composerSkillDisplay,
   findActiveComposerTrigger,
   matchSkillQuery,
   matchSlashCommand,
   parseLeadingSlashInput,
+  searchComposerSkills,
 } from "./composer-commands.ts";
 import { searchWorkspaceFiles } from "./workspace-files.ts";
 import { AgentEngine } from "./engine.ts";
@@ -69,6 +71,33 @@ test("matchSlashCommand and matchSkillQuery support aliases, keywords, and Chine
   assert.ok(matchSkillQuery(chartSkill, "sjtb") <= 3); // 数据图表 initials
   assert.ok(matchSkillQuery(chartSkill, "shuju") <= 3); // 数据 pinyin prefix
   assert.equal(matchSkillQuery(chartSkill, "nonexistent-xyz"), Infinity);
+});
+
+test("plugin skills display short labels but select and submit their exact qualified IDs", () => {
+  const guide = {id:"plugin:studio-media:cut",name:"分镜剪辑",pluginName:"Studio",description:"Edit clips.",summary:"剪辑视频和音轨"};
+  const second = {...guide,id:"plugin:studio-media:render",name:"Studio 渲染",summary:"导出成片"};
+  const unrelated = {id:"plugin:builtin-project:drive",pluginName:"项目",name:"资料库",description:"Read project files."};
+  const skills = [guide, second, unrelated, {...unrelated,id:"plugin:docs:cut",description:"Studio example"}];
+  // A subsequence crossing the "plugin" prefix, slug and key is not a match.
+  assert.equal(matchSkillQuery(unrelated,"libjv"), Infinity);
+  assert.deepEqual(searchComposerSkills(skills, "$STUDIO"), [second, guide]);
+  assert.deepEqual(searchComposerSkills(skills, "studio 音轨"), [guide]);
+  assert.deepEqual(searchComposerSkills(skills, "/fjjj"), [guide]);
+  assert.deepEqual(searchComposerSkills(skills, "$cut"), [guide, skills[3]]);
+  const personal = { id: "cut", name: "剪切", description: "自定义" };
+  assert.equal(searchComposerSkills([...skills, personal], "$cut")[0], personal);
+  assert.deepEqual(searchComposerSkills(skills, "$" + guide.id), [guide]);
+  assert.equal(findActiveComposerTrigger("$" + guide.id)?.query, guide.id);
+  assert.equal(parseLeadingSlashInput("/cut", skills), null);
+  assert.equal(parseLeadingSlashInput("/" + guide.id, skills)?.skill.id,guide.id);
+  assert.deepEqual(composerSkillDisplay(guide), {source:"Studio",name:"分镜剪辑",detail:"剪辑视频和音轨",chip:"Studio · 分镜剪辑"});
+  assert.equal(composerSkillDisplay(second).chip,"Studio 渲染");
+  const prompt = composeComposerPrompt({text:"执行",skills:[guide]});
+  assert.ok(prompt.includes("skillId: " + guide.id));
+  assert.ok(!prompt.includes(guide.summary));
+  const legacy = composerSkillDisplay({id:guide.id, name:guide.id, description:"studio-media · Edit clips."});
+  assert.equal(legacy.name,"cut");
+  assert.equal(legacy.detail,"Edit clips.");
 });
 
 test("parseLeadingSlashInput and composeComposerPrompt handle builtin commands, skills, and context refs", () => {

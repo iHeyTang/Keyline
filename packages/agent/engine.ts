@@ -2604,7 +2604,7 @@ export class AgentEngine {
           ...all.filter(s=>!hidden.has(s.id)).map(({id, name, description, enabled, source}) =>
             ({id, name, description, enabled, source})),
           ...plugins.map(s=>({id:s.qualifiedId, name:s.title, source:"plugin", enabled:true,
-            description:s.slug+" · "+s.description})),
+            pluginName:s.pluginName, summary:s.summary, description:s.description})),
         ];
       }
       case "skills_reload": {

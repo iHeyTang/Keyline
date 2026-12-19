@@ -32,11 +32,12 @@ import {
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
 import {
+  composerSkillDisplay,
   extractPlaybookVariables,
   findActiveComposerTrigger,
   matchDocumentQuery,
   matchPlaybookQuery,
-  matchSkillQuery,
+  searchComposerSkills,
   matchSlashCommand,
   playbookSlashLabel,
   type ComposerDocumentItem,
@@ -291,6 +292,27 @@ function SkillSparkleGlyph() {
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M8 2.2 9.4 6.2 13.4 7.6 9.4 9 8 13 6.6 9 2.6 7.6 6.6 6.2 8 2.2Z" />
     </svg>
+  );
+}
+
+function SkillMenuItem({ skill, prefix }: { skill: ComposerSkillItem; prefix: "$" | "/" }) {
+  const { source, name, detail, chip } = composerSkillDisplay(skill);
+  return (
+    <>
+      <span className="agent-cmd-glyph" data-kind="skill" aria-hidden="true"><SkillSparkleGlyph /></span>
+      <span className="agent-cmd-copy" title={detail ? chip + " — " + detail : chip}>
+        <span className="agent-cmd-title-row">
+          {!source && <span className="agent-cmd-token">{prefix}{skill.id}</span>}
+          <span className="agent-cmd-name">{name}</span>
+        </span>
+        <span className="agent-cmd-sub">
+          {detail || tr("调用此技能指导当前任务", "Invoke this skill to guide the current task")}
+        </span>
+      </span>
+      <span className="agent-cmd-tag" data-tone={skill.bound ? "bound" : "skill"} title={source}>
+        {source || (skill.bound ? tr("已挂载", "Bound") : tr("技能", "Skill"))}
+      </span>
+    </>
   );
 }
 
@@ -631,6 +653,14 @@ export const AgentComposer = memo(function AgentComposer({
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (!paletteMode) return [];
     const q = activeQuery;
+    const skillItems = (limit: number) => searchComposerSkills(availableSkills, q)
+      .slice(0, limit)
+      .map<PaletteItem>(skill => ({
+        kind: "skill",
+        key: `skill:${skill.id}`,
+        group: tr("技能 · Skills", "Skills"),
+        skill,
+      }));
 
     if (paletteMode === "/") {
       const cmdMatches = slashCommands
@@ -679,33 +709,11 @@ export const AgentComposer = memo(function AgentComposer({
           };
         });
 
-      const skillMatches = availableSkills
-        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
-        .filter((item) => item.rank < Infinity)
-        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
-        .slice(0, 8)
-        .map<PaletteItem>((item) => ({
-          kind: "skill",
-          key: `skill:${item.skill.id}`,
-          group: tr("技能 · Skills", "Skills"),
-          skill: item.skill,
-        }));
-
-      return [...cmdMatches, ...playbookMatches, ...skillMatches];
+      return [...cmdMatches, ...playbookMatches, ...skillItems(8)];
     }
 
     if (paletteMode === "$") {
-      return availableSkills
-        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
-        .filter((item) => item.rank < Infinity)
-        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
-        .slice(0, 10)
-        .map<PaletteItem>((item) => ({
-          kind: "skill",
-          key: `skill:${item.skill.id}`,
-          group: tr("技能 · Skills", "Skills"),
-          skill: item.skill,
-        }));
+      return skillItems(10);
     }
 
     // Both `@` and `+` list concrete resources directly (with `+` also exposing local upload & commands)
@@ -815,19 +823,7 @@ export const AgentComposer = memo(function AgentComposer({
     }
 
     if ((isAll || activeTab === "skill") && availableSkills.length > 0) {
-      const skills = availableSkills
-        .map((skill) => ({ skill, rank: matchSkillQuery(skill, q) }))
-        .filter((item) => item.rank < Infinity)
-        .sort((a, b) => a.rank - b.rank || (b.skill.bound ? 1 : 0) - (a.skill.bound ? 1 : 0))
-        .slice(0, isAll ? (isPlus ? 4 : 3) : 10);
-      for (const item of skills) {
-        out.push({
-          kind: "skill",
-          key: `skill:${item.skill.id}`,
-          group: tr("技能 · Skills", "Skills"),
-          skill: item.skill,
-        });
-      }
+      out.push(...skillItems(isAll ? (isPlus ? 4 : 3) : 10));
     }
 
     if (isPlus && (isAll || activeTab === "command") && (slashCommands.length > 0 || playbooks.length > 0)) {
@@ -1486,7 +1482,7 @@ export const AgentComposer = memo(function AgentComposer({
                       : paletteMode === "/"
                         ? tr("输入关键词筛选", "Type to filter")
                         : paletteMode === "$"
-                          ? "Skills"
+                          ? tr("搜索技能或插件名称", "Search skills or plugins")
                           : tr("输入名称或路径", "Type name or path")}
               </span>
             </div>
@@ -1595,25 +1591,7 @@ export const AgentComposer = memo(function AgentComposer({
                         })()}
 
                         {item.kind === "skill" && (
-                          <>
-                            <span className="agent-cmd-glyph" data-kind="skill" aria-hidden="true">
-                              <SkillSparkleGlyph />
-                            </span>
-                            <span className="agent-cmd-copy">
-                              <span className="agent-cmd-title-row">
-                                <span className="agent-cmd-token">
-                                  {paletteMode === "$" ? `$${item.skill.id}` : `/${item.skill.id}`}
-                                </span>
-                                <span className="agent-cmd-name">{item.skill.name}</span>
-                              </span>
-                              <span className="agent-cmd-sub">
-                                {item.skill.description || tr("调用此技能指导当前任务", "Invoke this skill to guide the current task")}
-                              </span>
-                            </span>
-                            <span className="agent-cmd-tag" data-tone={item.skill.bound ? "bound" : "skill"}>
-                              {item.skill.bound ? tr("已挂载", "Bound") : tr("技能", "Skill")}
-                            </span>
-                          </>
+                          <SkillMenuItem skill={item.skill} prefix={paletteMode === "$" ? "$" : "/"} />
                         )}
 
                         {item.kind === "agent" && (
@@ -1867,37 +1845,40 @@ export const AgentComposer = memo(function AgentComposer({
                 )} />
               </span>
             )}
-            {(draft.skills ?? []).map((skill) => (
-              <span
-                key={`chip-skill-${skill.id}`}
-                className="agent-composer-chip"
-                data-kind="skill"
-                title={skill.description ? `${skill.name} — ${skill.description}` : skill.name}
-              >
-                <span className="agent-composer-chip-icon" aria-hidden="true">
-                  <SkillSparkleGlyph />
+            {(draft.skills ?? []).map((skill) => {
+              const { chip, detail } = composerSkillDisplay(availableSkills.find(s => s.id === skill.id) ?? skill);
+              return (
+                <span
+                  key={`chip-skill-${skill.id}`}
+                  className="agent-composer-chip"
+                  data-kind="skill"
+                  title={detail ? chip + " — " + detail : chip}
+                >
+                  <span className="agent-composer-chip-icon" aria-hidden="true">
+                    <SkillSparkleGlyph />
+                  </span>
+                  <span className="agent-composer-chip-label">{chip}</span>
+                  <Tooltip content={tr("移除技能", "Remove skill")} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="agent-composer-chip-remove"
+                      disabled={pending}
+                      aria-label={tr("移除技能 {name}", "Remove skill {name}", { name: chip })}
+                      onClick={() =>
+                        onDraftChange((current) => ({
+                          ...current,
+                          skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
+                          requestId: crypto.randomUUID(),
+                        }))
+                      }
+                    >
+                      ×
+                    </button>
+                  )} />
                 </span>
-                <span className="agent-composer-chip-label">{skill.name}</span>
-                <Tooltip content={tr("移除技能", "Remove skill")} placement="up" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="agent-composer-chip-remove"
-                    disabled={pending}
-                    aria-label={tr("移除技能 {name}", "Remove skill {name}", { name: skill.name })}
-                    onClick={() =>
-                      onDraftChange((current) => ({
-                        ...current,
-                        skills: (current.skills ?? []).filter((s) => s.id !== skill.id),
-                        requestId: crypto.randomUUID(),
-                      }))
-                    }
-                  >
-                    ×
-                  </button>
-                )} />
-              </span>
-            ))}
+              );
+            })}
             {(draft.contextRefs ?? []).map((ref) => (
               <span
                 key={`chip-ref-${ref.id}`}

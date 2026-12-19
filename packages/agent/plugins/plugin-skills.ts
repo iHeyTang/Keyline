@@ -7,6 +7,8 @@ import type { KeylinePluginManifest } from "./types.ts";
 export interface PluginSkillSource {
   id: string;
   title: string;
+  /** Short display copy, never substituted for the upstream skill instructions. */
+  summary?: string;
   description: string;
   instructions: string;
   actionIds?: string[];
@@ -67,13 +69,14 @@ export function inspectPluginSkills(
       text(data, name);
     }
   }
-  const skills = declarations.map(({id, path, title, actionIds}) => {
+  const skills = declarations.map(({id, path, title, summary, actionIds}) => {
     const doc = documents.get(id);
     if (!doc) throw new Error(`插件包缺少技能入口：${path}`);
     const parsed = parseSkill(text(doc, path), "custom");
     if (parsed.id !== id) throw new Error(`技能 name 必须与声明标识一致：${id}`);
     return {
       id, title: title ?? parsed.name,
+      ...(summary ? { summary } : {}),
       description: parsed.description, instructions: parsed.instructions,
       ...(actionIds ? { actionIds: [...actionIds] } : {}),
       directory: join(packageDir, "skills", id),
