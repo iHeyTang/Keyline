@@ -199,7 +199,7 @@ export function defaultDynamicIslandLayout(): DynamicIslandLayoutConfig {
 
 export function defaultDynamicIslandSettings(): DynamicIslandSettingsRecord {
   return {
-    showOnStartup: true,
+    showOnStartup: typeof navigator === "undefined" || !/^Win/i.test(navigator.platform),
     hoverToExpand: true,
     hoverDelayMs: DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS,
     alertsEnabled: true,

@@ -32,7 +32,11 @@ fn resolve_owner_hwnd() -> Option<windows_sys::Win32::Foundation::HWND> {
     win.hwnd().ok().map(|h| h.0)
 }
 
-fn dispatch_shell_notification(title: &str, subtitle: Option<&str>, body: &str) -> Result<(), String> {
+fn dispatch_shell_notification(
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+) -> Result<(), String> {
     let Some(hwnd) = resolve_owner_hwnd() else {
         return Err(crate::i18n::tr(
             "Keyline 主窗口尚未初始化，无法投递 Windows 系统通知。",
@@ -94,35 +98,134 @@ fn dispatch_shell_notification(title: &str, subtitle: Option<&str>, body: &str) 
     }
 }
 
-pub(crate) fn deliver_native_notification(
-    _id: &str,
+// Windows keeps a notification in Action Center after its banner disappears.
+// Keep a bounded set of event sources alive while this instance is running.
+static RECENT_TOASTS: std::sync::Mutex<
+    std::collections::VecDeque<(String, windows::UI::Notifications::ToastNotification)>,
+> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn dispatch_toast(
+    app: &tauri::AppHandle,
+    id: &str,
     title: &str,
     subtitle: Option<&str>,
     body: &str,
-    _target_json: Option<&str>,
+    target_json: Option<&str>,
+) -> windows::core::Result<NativeNotificationDeliveryStatus> {
+    use sha2::{Digest, Sha256};
+    use windows::{
+        core::{IInspectable, HSTRING},
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
+    };
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize() }
+        }
+    }
+    // Tauri's UI thread is already STA. Only balance successful initializations.
+    let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => Some(Apartment),
+        Err(err) if err.code() == windows::Win32::Foundation::RPC_E_CHANGED_MODE => None,
+        Err(err) => return Err(err),
+    };
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(
+        &app.config().identifier,
+    ))?;
+    if notifier.Setting()? != NotificationSetting::Enabled {
+        return Ok(NativeNotificationDeliveryStatus::Denied);
+    }
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(windows::core::h!(
+        "<toast><visual><binding template=\"ToastGeneric\"></binding></visual></toast>"
+    ))?;
+    let binding = doc
+        .GetElementsByTagName(windows::core::h!("binding"))?
+        .Item(0)?;
+    for text in [Some(title), subtitle, Some(body)]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let node = doc.CreateElement(windows::core::h!("text"))?;
+        node.AppendChild(&doc.CreateTextNode(&HSTRING::from(text))?)?;
+        binding.AppendChild(&node)?;
+    }
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    let tag = format!("{:x}", Sha256::digest(id.as_bytes()))[..16].to_owned();
+    toast.SetTag(&HSTRING::from(&tag))?;
+    let target = target_json.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+    let handle = app.clone();
+    toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+        move |_, _| {
+            let handle = handle.clone();
+            let target = target.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(error) =
+                    crate::launcher::open_workspace_from_notification(&handle, target)
+                {
+                    eprintln!("Could not open notification target: {error}");
+                }
+            });
+            Ok(())
+        },
+    ))?;
+    notifier.Show(&toast)?;
+    if let Ok(mut queue) = RECENT_TOASTS.lock() {
+        queue.retain(|(key, _)| key != &tag);
+        if queue.len() >= 32 {
+            queue.pop_front();
+        }
+        queue.push_back((tag, toast));
+    }
+    Ok(NativeNotificationDeliveryStatus::Submitted)
+}
+
+pub(crate) fn deliver_native_notification(
+    id: &str,
+    title: &str,
+    subtitle: Option<&str>,
+    body: &str,
+    target_json: Option<&str>,
 ) {
-    let _ = dispatch_shell_notification(title, subtitle, body);
+    let _ = deliver_native_notification_verified(id, title, subtitle, body, target_json);
 }
 
 pub(crate) fn deliver_native_notification_verified(
-    _id: &str,
+    id: &str,
     title: &str,
     subtitle: Option<&str>,
     body: &str,
-    _target_json: Option<&str>,
+    target_json: Option<&str>,
 ) -> NativeNotificationDeliveryReport {
-    match dispatch_shell_notification(title, subtitle, body) {
-        Ok(()) => NativeNotificationDeliveryReport {
-            status: NativeNotificationDeliveryStatus::Delivered,
-            alert_style: "windows_toast",
-            display_mirrored: false,
-            detail: None,
+    let status = NOTIFICATION_APP
+        .get()
+        .and_then(|app| dispatch_toast(app, id, title, subtitle, body, target_json).ok());
+    let (status, detail) = match status {
+        Some(status) => (status, None),
+        // Portable/development copies may not have a registered Start Menu ID.
+        None => match dispatch_shell_notification(title, subtitle, body) {
+            Ok(()) => (
+                NativeNotificationDeliveryStatus::Submitted,
+                Some(
+                    crate::i18n::tr(
+                        "已回退到托盘提醒，请在工作台查看任务。",
+                        "Sent a tray alert. Open the workspace to view pending tasks.",
+                    )
+                    .to_owned(),
+                ),
+            ),
+            Err(err) => (NativeNotificationDeliveryStatus::Failed, Some(err)),
         },
-        Err(err) => NativeNotificationDeliveryReport {
-            status: NativeNotificationDeliveryStatus::Failed,
-            alert_style: "windows_toast",
-            display_mirrored: false,
-            detail: Some(err),
-        },
+    };
+    NativeNotificationDeliveryReport {
+        status,
+        alert_style: "banner",
+        display_mirrored: false,
+        detail,
     }
 }

@@ -8,7 +8,8 @@ use crate::{platform, records};
 const DEFAULT_WIDTH: f64 = 640.0;
 const DEFAULT_HEIGHT: f64 = 110.0;
 const MIN_WIDTH: f64 = 520.0;
-const MIN_HEIGHT: f64 = 84.0;
+// Windows allows native edge resizing. Keep the input (64) and dispatch bar (46) visible.
+const MIN_HEIGHT: f64 = if cfg!(windows) { DEFAULT_HEIGHT } else { 84.0 };
 const SAVE_INTERVAL: Duration = Duration::from_millis(250);
 const GEOMETRY_LIMIT: u64 = 8_192;
 
@@ -298,6 +299,13 @@ pub(super) fn observe(window: &WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn minimum_launcher_size_keeps_the_windows_dispatch_bar_visible() {
+        let placement = fit(LogicalSize::new(960.0, 540.0), LogicalSize::new(500.0, 84.0), None);
+        assert_eq!(placement.width, 520.0);
+        assert_eq!(placement.height, if cfg!(windows) { 110.0 } else { 84.0 });
+    }
 
     #[test]
     fn remembered_geometry_fits_smaller_displays_and_work_areas() {

@@ -2058,16 +2058,27 @@ export function AgentWorkspaceWindow({
       }
     };
 
-    void invoke<DeepLinkCmd | null>("take_pending_deep_link")
-      .then((pending) => {
-        if (mounted && pending) void handleDeepLink(pending);
-      })
-      .catch(() => {});
-
-    const sub = listen<DeepLinkCmd>("keyline-deep-link", (event) => {
-      if (mounted && event.payload) void handleDeepLink(event.payload);
-    });
-    void sub.catch(() => {});
+    let draining = false;
+    let notified = false;
+    const drainDeepLinks = async () => {
+      notified = true;
+      if (draining || !mounted) return;
+      draining = true;
+      try {
+        while (mounted) {
+          notified = false;
+          const next = await invoke<DeepLinkCmd | null>("take_pending_deep_link");
+          if (next) await handleDeepLink(next);
+          else if (!notified) break;
+        }
+      } finally {
+        draining = false;
+      }
+    };
+    const wake = () => { void drainDeepLinks().catch(() => {}); };
+    const sub = listen("keyline-deep-link", wake);
+    // Subscribe first to close the gap between cold start and an activation.
+    void sub.then(wake, wake);
     return () => {
       mounted = false;
       void sub.then((fn) => fn()).catch(() => {});

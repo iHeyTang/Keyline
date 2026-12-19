@@ -279,11 +279,8 @@ pub fn cursor_screen_rect() -> Option<ScreenRect> {
         let phys_w = (info.rcMonitor.right - info.rcMonitor.left).max(1) as f64;
         let phys_h = (info.rcMonitor.bottom - info.rcMonitor.top).max(1) as f64;
         Some(ScreenRect {
-            display_id: hmon as usize as u32,
             quartz_x: info.rcMonitor.left as f64,
             quartz_y: info.rcMonitor.top as f64,
-            cocoa_x: info.rcMonitor.left as f64,
-            cocoa_y: info.rcMonitor.top as f64,
             width: phys_w,
             height: phys_h,
             scale: 1.0,
