@@ -15426,6 +15426,7 @@ export class AgentEngine {
           projectContextUrls: activeTaskProject?.contextUrls,
           explicitSkillIds,
         });
+        const piAttachmentIds = builtin && owner ? submission.artifacts.map(a => a.id) : undefined;
         const issued = supportsMcp ? await this.mcp.issueToken({
           runId,
           channelId: channel.id,
@@ -15448,6 +15449,7 @@ export class AgentEngine {
           sameGroupPeers: extMeta?.sameGroupPeers,
           rootHumanMessageId: extMeta?.rootHumanMessageId,
           hotContext,
+          ...(piAttachmentIds ? { piAttachmentIds } : {}),
           unlockedToolsets: unlockedNativeToolsets,
         }) : undefined;
         mcpToken = active.mcpToken = issued?.token;
@@ -15522,6 +15524,7 @@ export class AgentEngine {
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
           ...(resumeFallbackContext ? { resumeFallbackContext } : {}),
           attachments: submission.artifacts,
+          ...(piAttachmentIds ? { includePiDeliveries: (ids: readonly string[]) => { piAttachmentIds.push(...ids); } } : {}),
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           resumeSessionId: currentResumeSessionId,
           mcpEndpoint,

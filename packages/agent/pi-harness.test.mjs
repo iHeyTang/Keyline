@@ -329,3 +329,159 @@ test("Keyline AI checks browser arguments for direct and discovered tools before
   assert.equal(listed.last.type,"completed");
   assert.equal(calls.length,1);
 });
+
+test("Pi passes a real browser screenshot into the next visual turn, then drops old pixels", async t => {
+  const { AgentStore } = await import("./store.ts");
+  const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+  const { seedTestTeam } = await import("./test-team-fixture.mjs");
+  const { PNG } = await import("pngjs");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-pi-mcp-"));
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const channelId = "channel:secretary", agent = store.workspace.getAgent("agent:coder");
+  const { id: runId } = store.begin({ requestId: "web", channelId, agentId: agent.id, text: "截图", attachments: [] }, "截图");
+  const png = new PNG({width: 10, height: 12});
+  png.data.fill(238);
+  const bytes = PNG.sync.write(png);
+  const bridge = new LocalMcpBridge(store, {
+    browser: { screenshot: async () => ({ tabId: "t", mimeType: "image/png", base64: bytes.toString("base64") }) },
+  });
+  t.after(async () => { await bridge.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const grant = await bridge.issueToken({runId, agentId: agent.id, channelId, agent, cwd: dir, taskDir: dir, role: "leader",
+    externalTrustScope: "owner", hotContext: {browser:true}, piAttachmentIds: []});
+  const r = await run({runId,agent,channelId,cwd:dir,taskDir:dir,mcpEndpoint:grant,prompt:"浏览器截图，生成图文报告 Word"},
+    n => {
+      if (n === 1) return useTools([["browser_screenshot"]]);
+      if (n === 2) return useTools([["create_document",{format:"docx",title:"页面审查",sections:[
+        {heading:"截图",text:"已取得画面",imageArtifactId:store.runArtifacts(runId)[0].id}]}]]);
+      return answer("已生成 Word。");
+    });
+  assert.equal(r.last.type, "completed", JSON.stringify(r.events));
+  assert.equal(r.requests.length, 3);
+  const b64 = bytes.toString("base64");
+  assert.ok(JSON.stringify(r.requests[1]).includes("data:image/png;base64," + b64));
+  assert.ok(!JSON.stringify(r.requests[1].messages.filter(m=>m.role==="tool")).includes(b64));
+  assert.ok(!JSON.stringify(r.requests[2]).includes(b64));
+  assert.match(r.requests[2].messages.at(-1).content, /"savedAndChecked":true/);
+  assert.match(r.requests[2].messages.at(-1).content, /"images":1/);
+  const files = store.runArtifacts(runId);
+  assert.equal(files[1].name, "页面审查.docx");
+  assert.ok(!JSON.stringify(r.events).includes(b64));
+  assert.ok(!JSON.stringify(r.requests).includes(grant.token));
+});
+
+test("Pi follows a missing delivery receipt once and only carries verified IDs across the same scope", async t => {
+  const annotations = {readOnlyHint:false};
+  const calls = mcp(t, [descriptor("create_document", {annotations}), descriptor("read_document",{annotations:{readOnlyHint:true}})],
+    {savedAndChecked:true,artifact:{id:"check-1234",name:"报表.xlsx"}});
+  const opts = {prompt:"生成 Excel 表格",mcpEndpoint:endpoint};
+  const a = await run(opts,n=>n===2?useTools([["create_document"]]):answer("已生成 Excel 表格"));
+  assert.equal(a.last.type,"completed");
+  assert.equal(a.requests.length,3);
+  assert.equal(calls.length,1);
+  const ids = [];
+  const next = { ...opts, prompt:"修改刚才的文件",resumeSessionId:a.id,includePiDeliveries:items=>ids.push(...items) };
+  const other = await run(next,undefined,"account-B");
+  assert.doesNotMatch(JSON.stringify(other.requests),/check-1234/);
+  assert.equal(ids.length,0);
+  const b = await run(next);
+  assert.deepEqual(ids,["check-1234"]);
+  assert.match(JSON.stringify(b.requests),/check-1234/);
+  const c = await run(opts,()=>answer("已生成 Excel 表格"));
+  assert.equal(c.last.type,"failed");
+  assert.equal(c.requests.length,2);
+  assert.match(c.last.error,/校验回执/);
+  assert.equal(calls.length,1);
+});
+
+test("Pi can revisit a page after each change, without lifting duplicate write or polling limits", async t => {
+  const tools = [descriptor("browser_snapshot",{annotations:{readOnlyHint:true}}), descriptor("browser_navigate",{
+    annotations:{readOnlyHint:false},inputSchema:{type:"object",properties:{url:{type:"string"}}},
+  })];
+  const executed = mcp(t,tools,{ok:true});
+  const opts = {prompt:"网页逐一对比并生成报告",mcpEndpoint:endpoint};
+  const r=await run(opts,n=>n>11?answer():n%2?useTools([["browser_snapshot"]])
+    :useTools([["browser_navigate",{url:"https://example.test/"+n}]]));
+  assert.equal(r.last.type,"completed");
+  assert.equal(r.requests.length,12);
+  assert.equal(executed.length,11);
+  assert.equal(r.requests[0].thinking.type,"enabled");
+  assert.equal(r.requests[0].max_tokens,8192);
+  const loop=await run(opts,()=>useTools([["browser_snapshot"]]));
+  assert.equal(loop.last.type,"failed");
+  assert.equal(executed.length,13);
+});
+
+test("Pi trims large schemas on tabular tasks while keeping explicit tool discovery", async t => {
+  const { workspaceTools } = await import("./pi-workspace.ts");
+  const tools = [...workspaceTools, ...["keyline_toolset_help","keyline_toolset_exec","keyline_toolset_read"].map(n=>descriptor(n))];
+  mcp(t,tools.map(tool=>({...tool,annotations:{readOnlyHint:false}})));
+  const r = await run({mcpEndpoint:endpoint, prompt:"筛选并汇总为订单.xlsx",attachments:[{id:"orders",name:"订单.csv"}]});
+  const names=r.requests[0].tools.map(tool=>tool.function.name);
+  assert.deepEqual(names,["analyze_data","keyline_find_tools"]);
+  assert.ok(Buffer.byteLength(JSON.stringify(r.requests[0].tools)) < Buffer.byteLength(JSON.stringify(tools)) * 0.65);
+});
+
+test("Pi allows bounded scrolling, records rejected browser actions and deduplicates direct versus gateway writes", async t => {
+  const actions = ["browser_scroll","browser_click","keyline_toolset_exec"];
+  const executed = mcp(t,actions.map(name=>descriptor(name,{
+    annotations:{readOnlyHint:false},inputSchema:{type:"object",properties:{
+      direction:{type:"string"},tool:{type:"string"},input:{type:"object"},ref:{type:"string"},
+    }},
+  })),{ok:false,error:"ref expired"});
+  const opts={mcpEndpoint:endpoint,prompt:"网页下翻"};
+  const r=await run(opts,n=>n<4?useTools([["browser_scroll",{direction:"down"}]]):answer());
+  assert.equal(r.last.type,"completed");
+  assert.equal(executed.length,3);
+  assert.equal(r.events.find(e=>e.type==="tool_end").status,"failed");
+  const duplicate=await run(opts,()=>useTools([["browser_click",{ref:"e3"}],
+    ["keyline_toolset_exec",{tool:"browser_click",input:{ref:"e3"}}]]));
+  assert.equal(duplicate.last.type,"failed");
+  assert.equal(executed.length,4);
+});
+
+test("Pi scopes file reads to granted IDs, blocks exports in readonly and checks grants after asynchronous work", async () => {
+  const {handlePiWorkspace, workspaceAccess} = await import("./pi-workspace.ts");
+  const binary=Buffer.from("region,n\n北,2\n");
+  const grant={runId:"run",piAttachmentIds:["current"],agent:{mcpPolicy:{artifacts:true},executionSafetyMode:"readonly"}};
+  let reads=0, checks=0;
+  const ctx={assertActiveGrant(){checks++;},store:{
+    artifact:()=>({name:"a.csv",size:binary.length,mimeType:"text/csv"}),runArtifacts:()=>[],
+    readArtifactBytes(){reads++;return binary;},
+  }};
+  assert.equal(workspaceAccess(grant,"create_document"),false);
+  assert.equal(workspaceAccess({...grant,externalTrustScope:"trusted_external"},"read_document"),false);
+  await assert.rejects(handlePiWorkspace(ctx,grant,"analyze_data",{id:"current",export:"xlsx"}),/未授权/);
+  await assert.rejects(handlePiWorkspace(ctx,grant,"read_document",{id:"another"}),/仅可/);
+  assert.equal(reads,0);
+  const result=await handlePiWorkspace(ctx,grant,"analyze_data",{id:"current"});
+  assert.equal(result.total,1);
+  assert.equal(reads,1);
+  assert.ok(checks>=3);
+  grant.agent.executionSafetyMode="workspace_write";
+  let active=true;
+  const pending=handlePiWorkspace({...ctx,assertActiveGrant(){if(!active)throw Error("revoked")}},grant,
+    "create_document",{format:"xlsx",title:"测试",sections:[{rows:[["测试"],[100]]}]});
+  active=false;
+  await assert.rejects(pending,/revoked/);
+});
+
+test("Pi supports cropped vision without returning base64 as text", async () => {
+  const { PNG } = await import("pngjs");
+  const { preview } = await import("./pi-vision.ts");
+  const { unpackToolResult } = await import("./pi-tool-result.ts");
+  const png = new PNG({width:300,height:220});
+  png.data.fill(255);
+  const bytes=PNG.sync.write(png);
+  assert.throws(()=>preview(bytes,{x:298,y:10,width:100,height:20}),/裁剪/);
+  const out=preview(bytes,{x:150,y:20,width:100,height:60});
+  assert.equal(out.mimeType,"image/jpeg");
+  assert.deepEqual(out.original,{width:300,height:220});
+  const payload=await unpackToolResult("view_image",{content:[{type:"text",text:JSON.stringify(out)}]});
+  assert.doesNotMatch(payload.text,/base64/);
+  assert.equal(payload.images.length,1);
+  assert.equal(payload.images[0].data,out.base64);
+});

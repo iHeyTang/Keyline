@@ -25,6 +25,7 @@ import {
   type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
+  type BrowserSnapshotOptions,
   type BrowserScreenshotResult,
   type BrowserScrollDirection,
   type BrowserScrollResult,
@@ -1015,14 +1016,12 @@ export class ControlledBrowserManager {
     return { tabId: tab.tabId, url: tab.url, title: tab.title };
   }
 
-  async snapshot(params?: {
+  async snapshot(params?: BrowserSnapshotOptions & {
     tabId?: string;
-    maxElements?: number;
-    maxTextChars?: number;
     context?: BrowserActionContext;
   }): Promise<BrowserPageSnapshot & { tabId: string }> {
     if (params?.tabId?.startsWith("bref_")) {
-      return this.references.snapshot(this.driver, params.tabId, params.context, params.maxElements);
+      return this.references.snapshot(this.driver, params.tabId, params.context, params);
     }
     const actor = params?.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params?.tabId, params?.context);
@@ -1030,12 +1029,11 @@ export class ControlledBrowserManager {
     if (action.wait) await action.wait;
     action.begin();
 
-    // A new snapshot reindexes data-kl-ref even if location never changes.
+    // Reindexing interactive elements invalidates pending approvals even on the same URL.
     const revision = tab.pageRevision = (tab.pageRevision ?? 0) + 1;
-    const snap = await this.driver.snapshot(tab.tabId, {
-      maxElements: params?.maxElements,
-      maxTextChars: params?.maxTextChars,
-    });
+    const { mode, selector, offset, maxElements, maxTextChars } = params ?? {};
+    const snap = await this.driver.snapshot(tab.tabId, { mode, selector, offset, maxElements, maxTextChars });
+    if (snap.error) throw new Error(snap.error);
     if (actor === "agent" && revision === tab.pageRevision && !tab.manualGate) tab.needsSnapshot = false;
     this.updateTabUrl(tab, snap.url);
     if (snap.title) tab.title = snap.title;
@@ -1088,9 +1086,8 @@ export class ControlledBrowserManager {
     if (this.driver.extractPageContext) {
       extracted = await this.driver.extractPageContext(tab.tabId, { maxTextChars: params?.maxTextChars });
     } else {
-      // A new snapshot reindexes data-kl-ref even if location never changes.
-    const revision = tab.pageRevision = (tab.pageRevision ?? 0) + 1;
-    const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: params?.maxTextChars ?? 3_200 });
+      tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+      const snap = await this.driver.snapshot(tab.tabId, { mode: "text", maxElements: 1, maxTextChars: params?.maxTextChars ?? 3_200 });
       extracted = {
         url: snap.url || tab.url,
         title: snap.title || tab.title,
@@ -1172,6 +1169,27 @@ export class ControlledBrowserManager {
     }
   }
 
+  // Observe only. A missing receipt must never trigger a second click or submit.
+  private async verifyText(tab: InternalBrowserTab, text: string, ctx?: BrowserActionContext) {
+    if (!this.driver.verifyText) return { textFound: null };
+    const signal = ctx?.runId ? this.activeRuns.get(ctx.runId)?.signal : undefined;
+    if (ctx?.runId && !signal) return { textFound: null };
+    const active = () => this.tabs.get(tab.tabId) === tab && !tab.manualGate
+      && !signal?.aborted && !(ctx?.runId && tab.stoppedRuns?.has(ctx.runId));
+    let textFound: boolean | null = null;
+    for (const wait of [0, 180, 400, 720]) {
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait));
+      if (!active()) return { textFound: null };
+      try {
+        tab.checkAccess?.();
+        textFound = await this.driver.verifyText(tab.tabId, text);
+      } catch { return { textFound: null }; }
+      if (!active()) return { textFound: null };
+      if (textFound) break;
+    }
+    return { textFound };
+  }
+
   async click(params: BrowserClickTarget & {
     tabId?: string;
     expectedUrl?: string;
@@ -1203,6 +1221,9 @@ export class ControlledBrowserManager {
       ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
       ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
+    if (res.ok && params.verifyText) {
+      return { ...res, tabId: tab.tabId, verification: await this.verifyText(tab, params.verifyText, params.context) };
+    }
     return { ...res, tabId: tab.tabId };
   }
 
@@ -1241,6 +1262,9 @@ export class ControlledBrowserManager {
       ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
       ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
+    if (res.ok && params.verifyText) {
+      return { ...res, tabId: tab.tabId, verification: await this.verifyText(tab, params.verifyText, params.context) };
+    }
     return { ...res, tabId: tab.tabId };
   }
 

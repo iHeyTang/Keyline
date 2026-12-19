@@ -9,6 +9,7 @@ import {
   buildScrollScript,
   buildSelectionScript,
   buildSnapshotScript,
+  buildVerifyTextScript,
   buildStartElementPickerScript,
   buildStopElementPickerScript,
   buildTypeScript,
@@ -23,6 +24,7 @@ import {
   type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
+  type BrowserSnapshotOptions,
   type BrowserScreenshotResult,
   type BrowserScrollDirection,
   type BrowserScrollResult,
@@ -59,6 +61,9 @@ function delay(ms: number): Promise<void> {
 
 export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
   private readonly hostCall: BrowserHostCall;
+  // Allocate distinct ref ranges across navigations and tabs. A new document
+  // has a fresh window object, but a previous turn may still contain "e1".
+  private nextRef = 0;
 
   constructor(hostCall: BrowserHostCall) {
     this.hostCall = hostCall;
@@ -126,18 +131,29 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
 
   async snapshot(
     tabId: string,
-    opts?: { maxElements?: number; maxTextChars?: number },
+    opts?: BrowserSnapshotOptions,
   ): Promise<BrowserPageSnapshot> {
+    const refBase = this.nextRef;
+    this.nextRef += 200;
     return this.evalJson<BrowserPageSnapshot>(
       tabId,
-      buildSnapshotScript(opts),
-      { url: "", title: "", textExcerpt: "", elements: [] },
+      buildSnapshotScript(opts, false, refBase),
+      { url: "", title: "", textExcerpt: "", elements: [], error: "页面尚未就绪，请稍后重试。" },
     );
   }
 
-  async readReference(tabId: string, selector?: string, maxElements?: number) {
+  async verifyText(tabId: string, text: string) {
+    const result = await this.evalJson<{ found?: boolean }>(tabId, buildVerifyTextScript(text), {});
+    return typeof result.found === "boolean" ? result.found : null;
+  }
+
+  async readReference(tabId: string, selector?: string, maxElements?: number, opts: BrowserSnapshotOptions = {}) {
+    const focused = !selector || opts.mode || opts.selector || opts.offset || opts.maxTextChars;
+    const script = focused
+      ? buildSnapshotScript({ ...opts, selector: selector || opts.selector }, true)
+      : buildReferenceSnapshotScript(selector, maxElements);
     return this.evalJson<BrowserPageSnapshot>(
-      tabId, buildReferenceSnapshotScript(selector, maxElements),
+      tabId, script,
       { url: "", title: "", textExcerpt: "", elements: [] },
     );
   }

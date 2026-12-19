@@ -72,7 +72,7 @@ import {
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "../protocol.ts";
 import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
-import type { BrowserNavigateAction, BrowserScrollDirection } from "../browser/types.ts";
+import { SNAPSHOT_MODES, type BrowserSnapshotOptions, type BrowserNavigateAction, type BrowserScrollDirection } from "../browser/types.ts";
 import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
 import { platformDisplayName } from "../connectors/outbound-renderer.ts";
 import type {
@@ -163,6 +163,38 @@ async function approveBrowserInput(
   return { tabId: target.tabId, expectedUrl: target.url, expectedRevision };
 }
 
+function snapshotArgs(args: Record<string, unknown>): BrowserSnapshotOptions {
+  const opts: BrowserSnapshotOptions = {};
+  if (args.mode !== undefined) {
+    const match = SNAPSHOT_MODES.find(mode => mode === args.mode);
+    if (!match) throw new Error("未知的页面读取模式，请使用 " + SNAPSHOT_MODES.join("、"));
+    opts.mode = match;
+  }
+  if (args.selector !== undefined) {
+    if (typeof args.selector !== "string" || !args.selector.trim() || args.selector.length > 512) {
+      throw new Error("请选择唯一可见的页面区域（CSS selector 不超过 512 字符）。");
+    }
+    opts.selector = args.selector.trim();
+  }
+  for (const name of ["offset", "maxElements", "maxTextChars"] as const) {
+    const value = args[name];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < (name === "offset" ? 0 : 1)) {
+      throw new Error("无效的页面读取参数 " + name);
+    }
+    opts[name] = value;
+  }
+  return opts;
+}
+
+function verificationArgs(args: Record<string, unknown>) {
+  if (args.verifyText === undefined) return {};
+  if (typeof args.verifyText !== "string" || !args.verifyText.trim() || args.verifyText.length > 160) {
+    throw new Error("请提供操作后预期出现的可见文本（verifyText 不超过 160 字符）。");
+  }
+  return { verifyText: args.verifyText.trim() };
+}
+
 export async function handleBrowserMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -241,10 +273,9 @@ export async function handleBrowserMcpTool(
       case "browser_snapshot": {
         if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
-        const maxElements = typeof args.maxElements === "number" ? args.maxElements : undefined;
         const snapshot = await ctx.callbacks.browser.snapshot({
           ...(tabId ? { tabId } : {}),
-          ...(maxElements !== undefined ? { maxElements } : {}),
+          ...snapshotArgs(args),
           context: {
             runId: grant.runId,
             agentId: grant.agentId,
@@ -275,10 +306,12 @@ export async function handleBrowserMcpTool(
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供要点击元素的 ref（如 'e12'）或 selector。");
+        const verify = verificationArgs(args);
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);
         return ctx.callbacks.browser.click({
           ...approved,
+          ...verify,
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
           context: {
@@ -299,10 +332,12 @@ export async function handleBrowserMcpTool(
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供目标输入框的 ref 或 selector。");
         const text = typeof args.text === "string" ? args.text : "";
+        const verify = verificationArgs(args);
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);
         return ctx.callbacks.browser.type({
           ...approved,
+          ...verify,
           ...(ref ? { ref } : {}),
           ...(selector ? { selector } : {}),
           text,

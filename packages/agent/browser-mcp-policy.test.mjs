@@ -43,7 +43,7 @@ function fixture(t, decide = () => "approved") {
     channelId: "chat", runId: "run", agent: { ...agent, executionSafetyMode: mode },
     agentId: agent.id, role: "worker", taskDir: dir, cwd: dir, hotContext: { browser: true },
   });
-  return { bridge, browser, calls, approvals, grant };
+  return { bridge, browser, driver, calls, approvals, grant };
 }
 
 async function rpc(endpoint, method, params) {
@@ -97,6 +97,33 @@ test("readonly MCP grants keep page reads and deny mutations through direct name
   }
   assert.deepEqual(calls, ["open", "snapshot", "screenshot", "snapshot", "screenshot"]);
   assert.equal(approvals.length, 0);
+});
+
+test("focused snapshots pass bounded options through both MCP paths, and verification stays under approval", async t => {
+  const { driver, approvals, grant } = fixture(t);
+  const ep = await grant("workspace_write");
+  const { tabId } = await call(ep, "browser_open", { url });
+  const schema = (await rpc(ep, "tools/list")).tools.find(tool => tool.name === "browser_snapshot").inputSchema.properties;
+  assert.deepEqual(schema.mode.enum, ["overview", "text", "controls", "links", "table"]);
+  const focus = { mode: "table", offset: 3, selector: "#orders", maxElements: 2, maxTextChars: 400 };
+  driver.snapshot = async (id, opts) => {
+    assert.equal(id, tabId);
+    assert.deepEqual(opts, focus);
+    return { url, title: "报价", rows: [["甲", "二"]], textExcerpt: "", elements: [], nextOffset: 4 };
+  };
+  driver.verifyText = async (id, text) => id === tabId && text === "private-receipt";
+  for (const gateway of [false, true]) {
+    const snap = await call(ep, "browser_snapshot", { ...focus, tabId }, gateway ? "read" : undefined);
+    assert.equal(snap.nextOffset, 4);
+    assert.deepEqual(snap.rows, [["甲", "二"]]);
+    const result = await call(ep, "browser_click", { tabId, selector: "#submit", verifyText: "private-receipt" },
+      gateway ? "exec" : undefined);
+    assert.equal(result.verification.textFound, true);
+  }
+  await assert.rejects(call(ep, "browser_snapshot", { tabId, offset: -1 }));
+  await assert.rejects(call(ep, "browser_type", { tabId, ref: "e1", text: "x", verifyText: " " }));
+  assert.equal(approvals.length, 2);
+  assert.doesNotMatch(JSON.stringify(approvals), /private-receipt/);
 });
 
 test("the host approves each click or type once with no query or form text in the approval", async t => {

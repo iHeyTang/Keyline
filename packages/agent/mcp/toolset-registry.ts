@@ -281,6 +281,7 @@ export function isReadOnlyToolInvocation(
 ): boolean {
   const browserAccess = browserToolAccess(toolName, args);
   if (browserAccess) return browserAccess === "read";
+  if (toolName === "analyze_data") return args.export === undefined;
   if (MCP_READ_ONLY_TOOLS.has(toolName)) return true;
   if (handlerToolName && MCP_READ_ONLY_TOOLS.has(handlerToolName)) return true;
   return false;
