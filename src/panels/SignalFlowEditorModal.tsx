@@ -1,3 +1,5 @@
+import { automationSource, automationSources } from "../plugins/automation.ts";
+import { automationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -69,8 +71,8 @@ export interface SignalFlowEditorModalProps {
 function getAiInspirationPills(t: typeof i18nTr): string[] {
   return [
     t(
-      "盯住飞书表格里状态为待排查的缺陷，自动排查修复并把 PR 和状态更新存草稿等我确认",
-      "Watch our Feishu table for bugs marked Pending Investigation, auto-investigate and fix them, and stage the PR and status update as drafts for my review",
+      "盯住表格里状态为待排查的缺陷，自动排查修复并把 PR 和状态更新存草稿等我确认",
+      "Watch our table for bugs marked Pending Investigation, auto-investigate and fix them, and stage the PR and status update as drafts for my review",
     ),
     t(
       "工作日早上 9:00 汇总昨日重要进展",
@@ -85,7 +87,7 @@ function getAiInspirationPills(t: typeof i18nTr): string[] {
 
 function getSourceOptions(t: typeof i18nTr): Array<{ value: SignalSourceKind; label: string }> {
   return [
-    { value: "feishu_bitable", label: t("飞书多维表格", "Feishu Bitable") },
+    ...automationSources.map(source => ({ value: source.kind, label: source.label() })),
     { value: "connector_event", label: t("外部渠道消息（实时）", "External Channel Messages (Real-time)") },
     { value: "github_repo", label: t("GitHub 仓库动态", "GitHub Repository Activity") },
     { value: "web_url", label: t("网页内容变更", "Webpage Content Changes") },
@@ -140,7 +142,7 @@ function buildPartnerSetupPrompt(userIntent: string): string {
       "",
       "【配置步骤与原则】",
       "1. 按「触发器（何时触发）+ 任务（触发后做什么）」的灵活方式设计，任务说明保持自然清晰，不要套用僵硬流程。",
-      "2. 如涉及飞书多维表格、外部群聊或三方数据，先调用 `feishu_bitable_inspect` / `feishu_bitable_list_records` 等工具探查真实表头与样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 小工具。",
+      "2. 如涉及外部数据，请先使用已授权的插件工具核对字段和样例；若需要自定义三方接口采集，可用 `keyline_save_micro_tool` 沉淀一个 0-Token 小工具。",
       "3. 用 `signal_flow_dry_run` 试跑真实样本，核对筛选条件是否准确、会不会误触历史记录；如果有不明确的链接、字段或权限，直接在对话里向主人确认。",
       "4. 确认无误后调用 `signal_flow_upsert`（或 `schedule_upsert` / `watcher_upsert`）落盘启用；对外写操作默认开启「先存草稿等主人收尾（stage_for_review）」，并在回复中简明汇报触发条件、任务说明与试跑结果。",
     ].join("\n"),
@@ -152,7 +154,7 @@ function buildPartnerSetupPrompt(userIntent: string): string {
       "",
       "[Setup Steps & Guidelines]",
       "1. Design it flexibly as Trigger (when to fire) + Task (what to do), keeping the task instructions natural and clear without rigid boilerplate.",
-      "2. If Feishu Bitable, external group chats, or third-party data are involved, call `feishu_bitable_inspect` / `feishu_bitable_list_records` first to inspect real column headers and sample records; if custom third-party polling is needed, use `keyline_save_micro_tool` to save a 0-Token Micro-Tool.",
+      "2. For external data, use authorized plugin tools to inspect fields and sample records; if custom third-party polling is needed, use `keyline_save_micro_tool` to save a 0-Token Micro-Tool.",
       "3. Run `signal_flow_dry_run` against real samples to verify filter accuracy and avoid triggering historical records; if any links, fields, or permissions are unclear, ask the user directly in the chat.",
       "4. Once verified, call `signal_flow_upsert` (or `schedule_upsert` / `watcher_upsert`) to save and enable it; default external write operations to draft staging for review (`stage_for_review`), and briefly summarize the trigger, task instructions, and dry-run results in your reply.",
     ].join("\n"),
@@ -218,16 +220,12 @@ export function SignalFlowEditorModal({
   // ---- Manual Trigger + Task state ----
   const [title, setTitle] = useState("");
   const [projectId, setProjectId] = useState(defaultProjectId ?? "");
-  const [sourceKind, setSourceKind] = useState<SignalSourceKind>("feishu_bitable");
+  const [sourceKind, setSourceKind] = useState<SignalSourceKind>("web_url");
 
   // Source-specific fields
-  const [feishuUrl, setFeishuUrl] = useState("");
-  const [feishuEndpointId, setFeishuEndpointId] = useState("");
-  const [feishuTableId, setFeishuTableId] = useState("");
-  const [feishuViewId, setFeishuViewId] = useState("");
-  const [inspectedFields, setInspectedFields] = useState<Array<{ fieldName: string; type?: number }>>([]);
-  const [inspectedTitle, setInspectedTitle] = useState("");
-  const [inspecting, setInspecting] = useState(false);
+  const [pluginSource, setPluginSource] = useState<SignalSourceConfig>();
+  const sourceEditor = automationSource(sourceKind);
+  const SourceFields = automationFields[sourceKind];
 
   const [connectorEndpointId, setConnectorEndpointId] = useState("");
   const [connectorChatId, setConnectorChatId] = useState("");
@@ -277,10 +275,6 @@ export function SignalFlowEditorModal({
   const [dryRunResult, setDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
   const [manualError, setManualError] = useState<string | null>(null);
 
-  const feishuEndpoints = useMemo(
-    () => endpoints.filter((ep) => ep.platform === "feishu" && ep.enabled),
-    [endpoints],
-  );
   const githubEndpoints = useMemo(
     () => endpoints.filter((ep) => ep.platform === "github" && ep.enabled),
     [endpoints],
@@ -296,19 +290,14 @@ export function SignalFlowEditorModal({
     setTitle(flow.title || "");
     setProjectId(flow.projectId ?? defaultProjectId ?? "");
     setSourceKind(flow.source.kind);
-    setInspectedFields([]);
-    setInspectedTitle("");
+    setPluginSource(automationSource(flow.source.kind) ? flow.source : undefined);
     setDryRunResult(null);
     setManualError(null);
 
     const src = flow.source;
-    if (src.kind === "feishu_bitable") {
-      setFeishuUrl(src.urlOrToken || "");
-      setFeishuEndpointId(src.endpointId || "");
-      setFeishuTableId(src.tableId || "");
-      setFeishuViewId(src.viewId || "");
-      setPollIntervalSec(src.pollIntervalSec ?? 180);
-      setSeedExisting(src.seedExisting !== false);
+    if (automationSource(src.kind)) {
+      setPollIntervalSec(("pollIntervalSec" in src && src.pollIntervalSec) || 180);
+      setSeedExisting(!("seedExisting" in src) || src.seedExisting !== false);
     } else if (src.kind === "connector_event") {
       setConnectorEndpointId(src.endpointId || "");
       setConnectorChatId(src.externalChatId || "");
@@ -395,13 +384,8 @@ export function SignalFlowEditorModal({
     setMode(initialMode);
     setTitle("");
     setProjectId(defaultProjectId ?? "");
-    setSourceKind("feishu_bitable");
-    setFeishuUrl("");
-    setFeishuEndpointId("");
-    setFeishuTableId("");
-    setFeishuViewId("");
-    setInspectedFields([]);
-    setInspectedTitle("");
+    setSourceKind("web_url");
+    setPluginSource(undefined);
     setConnectorEndpointId("");
     setConnectorChatId("");
     setIncludeNonMention(true);
@@ -438,16 +422,8 @@ export function SignalFlowEditorModal({
 
   const buildManualInput = (): SignalFlowRuleInput => {
     let source: SignalSourceConfig;
-    if (sourceKind === "feishu_bitable") {
-      source = {
-        kind: "feishu_bitable",
-        ...(feishuEndpointId ? { endpointId: feishuEndpointId } : {}),
-        urlOrToken: feishuUrl.trim(),
-        ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
-        ...(feishuViewId.trim() ? { viewId: feishuViewId.trim() } : {}),
-        pollIntervalSec: Math.max(30, pollIntervalSec),
-        seedExisting,
-      };
+    if (sourceEditor) {
+      source = sourceEditor.build(pluginSource, pollIntervalSec, seedExisting);
     } else if (sourceKind === "connector_event") {
       const ep = endpoints.find((e) => e.id === connectorEndpointId);
       source = {
@@ -529,7 +505,7 @@ export function SignalFlowEditorModal({
       title,
       sourceKind,
       promptTemplate,
-      inspectedTitle || (sourceKind === "github_repo" ? githubRepo : ""),
+      sourceKind === "github_repo" ? githubRepo : "",
     );
 
     return {
@@ -669,44 +645,6 @@ export function SignalFlowEditorModal({
   };
 
   // ---- Manual handlers ----
-  const handleInspectFeishu = async () => {
-    if (!feishuUrl.trim()) {
-      setManualError(tr("请先粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL first."));
-      return;
-    }
-    setInspecting(true);
-    setManualError(null);
-    try {
-      const res = await workspaceRpc<{
-        ok: boolean;
-        title?: string;
-        tableId?: string;
-        viewId?: string;
-        fields?: Array<{ fieldName: string; type?: number }>;
-        guidance?: { message?: string };
-      }>("feishu_bitable_inspect", {
-        ...(feishuEndpointId ? { endpointId: feishuEndpointId } : {}),
-        urlOrToken: feishuUrl.trim(),
-        ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
-      });
-      if (!res.ok) {
-        setManualError(res.guidance?.message || tr("无法读取表格结构，请确认飞书已授权多维表格只读权限。", "Unable to read table schema. Please make sure Feishu has read-only permission for Bitable."));
-        return;
-      }
-      if (res.tableId && !feishuTableId) setFeishuTableId(res.tableId);
-      if (res.viewId && !feishuViewId) setFeishuViewId(res.viewId);
-      if (res.title) {
-        setInspectedTitle(res.title);
-        if (!title.trim()) setTitle(tr("{title} · 自动处理", "{title} · Auto-handle", { title: res.title }));
-      }
-      setInspectedFields(res.fields ?? []);
-    } catch (err) {
-      setManualError(errorMessageText(err));
-    } finally {
-      setInspecting(false);
-    }
-  };
-
   const handleManualDryRun = async () => {
     setDryRunning(true);
     setManualError(null);
@@ -727,8 +665,9 @@ export function SignalFlowEditorModal({
   };
 
   const handleManualSave = async () => {
-    if (sourceKind === "feishu_bitable" && !feishuUrl.trim()) {
-      setManualError(tr("请粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL."));
+    const pluginError = sourceEditor?.validate(pluginSource);
+    if (pluginError) {
+      setManualError(pluginError);
       return;
     }
     if (sourceKind === "github_repo" && !githubRepo.trim()) {
@@ -755,7 +694,7 @@ export function SignalFlowEditorModal({
     setManualError(null);
     try {
       const input = buildManualInput();
-      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { input });
+      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { flow: input, orgId });
       await Promise.resolve(onSaved(saved));
       onClose();
     } catch (err) {
@@ -771,13 +710,18 @@ export function SignalFlowEditorModal({
     && nlDraft.signalFlow
     && nlDraft.signalFlow.source.kind !== "connector_event"
     && nlDraft.signalFlow.source.kind !== "webhook"
-    && (nlDraft.signalFlow.source.kind !== "feishu_bitable" || Boolean(nlDraft.signalFlow.source.urlOrToken?.trim())),
+    && !automationSource(nlDraft.signalFlow.source.kind)?.validate(nlDraft.signalFlow.source),
   );
 
-  const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? tr("飞书多维表格", "Feishu Bitable");
+  const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? sourceKind;
   const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
   const selectedProject = activeProjects.find((p) => p.id === projectId);
-  const selectedFeishuEndpoint = feishuEndpoints.find((ep) => ep.id === feishuEndpointId);
+  const fieldProps: AutomationFieldsProps = {
+    source: pluginSource, setSource: setPluginSource, endpoints, setManualError,
+    suggestTitle: hint => setTitle(prev => prev.trim() ? prev :
+      tr("{title} · 自动处理", "{title} · Auto-handle", { title: hint })),
+    addFilter: field => setFieldPredicates(prev => [...prev, { field, op: "eq", value: "" }]),
+  };
   const selectedConnectorEndpoint = endpoints.find((ep) => ep.id === connectorEndpointId);
   const selectedGithubEndpoint = githubEndpoints.find((ep) => ep.id === githubEndpointId);
   const selectedSourceTool = enabledMicroTools.find((t) => t.id === sourceToolId);
@@ -794,7 +738,7 @@ export function SignalFlowEditorModal({
     !seedExisting,
     aiTriageEnabled,
     targetKind !== "wake_or_create_matter",
-    Boolean(feishuTableId.trim() || feishuViewId.trim()),
+    sourceEditor?.hasAdvanced(pluginSource),
   ].filter(Boolean).length;
 
   const nlTaskPreview = useMemo(() => {
@@ -972,8 +916,8 @@ export function SignalFlowEditorModal({
               disabled={nlDrafting || nlApplying || nlDelegating}
               value={nlPrompt}
               placeholder={tr(
-                "直接写触发时机和想做的事，可粘贴飞书表格链接、定时时间、仓库或群名…\n例如：盯住飞书表格 https://xxx.feishu.cn/base/... 里状态为「待排查」的记录，自动排查并修复，提 PR 和回写表格先存草稿等我确认",
-                "Describe when to trigger and what to do—paste a Feishu table URL, schedule, repo, or group name…\nExample: Watch Feishu table https://xxx.feishu.cn/base/... for records marked \"Pending Investigation\", fix them automatically, and stage the PR and table update as drafts for my review",
+                "直接写触发时机和想做的事，可粘贴表格链接、定时时间、仓库或群名…\n例如：盯住表格 里状态为「待排查」的记录，自动排查并修复，提 PR 和回写表格先存草稿等我确认",
+                "Describe when to trigger and what to do—paste a table URL, schedule, repo, or group name…\nExample: Watch table for records marked \"Pending Investigation\", fix them automatically, and stage the PR and table update as drafts for my review",
               )}
               onChange={(e) => {
                 setNlPrompt(e.target.value);
@@ -1145,7 +1089,7 @@ export function SignalFlowEditorModal({
               type="text"
               className="pp-onboard-input"
               value={title}
-              placeholder={tr("例如：飞书缺陷自动排查", "e.g. Auto-investigate Feishu bugs")}
+              placeholder={tr("例如：缺陷自动排查", "e.g. Auto-investigate bugs")}
               onChange={(e) => setTitle(e.target.value)}
             />
           </div>
@@ -1188,65 +1132,7 @@ export function SignalFlowEditorModal({
               ))}
             </CapsuleSelect>
 
-            {sourceKind === "feishu_bitable" && (
-              <>
-                <div className="pp-auto-trigger-input-row">
-                  <input
-                    type="text"
-                    className="pp-onboard-input"
-                    value={feishuUrl}
-                    placeholder={tr(
-                      "粘贴飞书多维表格或知识库表格链接（https://xxx.feishu.cn/base/...）",
-                      "Paste a Feishu Bitable or Wiki table URL (https://xxx.feishu.cn/base/...)",
-                    )}
-                    onChange={(e) => setFeishuUrl(e.target.value)}
-                  />
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="small"
-                    disabled={inspecting || !feishuUrl.trim()}
-                    onClick={() => { void handleInspectFeishu(); }}
-                  >
-                    {inspecting ? tr("探测中…", "Inspecting…") : tr("探测表头", "Inspect Fields")}
-                  </Button>
-                </div>
-
-                {feishuEndpoints.length > 1 && (
-                  <CapsuleSelect
-                    aria-label={tr("飞书连接", "Feishu connection")}
-                    className="pp-onboard-select"
-                    variant="compact"
-                    selectedLabel={selectedFeishuEndpoint
-                      ? tr("飞书 · {label}", "Feishu · {label}", { label: selectedFeishuEndpoint.label })
-                      : tr("自动选择飞书连接", "Auto-select Feishu connection")}
-                    value={feishuEndpointId}
-                    onChange={(e) => setFeishuEndpointId(e.target.value)}
-                  >
-                    <option value="">{tr("自动选择飞书连接", "Auto-select Feishu connection")}</option>
-                    {feishuEndpoints.map((ep) => (
-                      <option key={ep.id} value={ep.id}>{tr("飞书 · {label}", "Feishu · {label}", { label: ep.label })}</option>
-                    ))}
-                  </CapsuleSelect>
-                )}
-
-                {inspectedFields.length > 0 && (
-                  <div className="pp-auto-field-chips">
-                    <span className="pp-auto-field-chips-label">{tr("点击字段添加筛选：", "Click a field to add filter:")}</span>
-                    {inspectedFields.slice(0, 10).map((f) => (
-                      <button
-                        key={f.fieldName}
-                        type="button"
-                        className="pp-auto-field-chip"
-                        onClick={() => setFieldPredicates((prev) => [...prev, { field: f.fieldName, op: "eq", value: "" }])}
-                      >
-                        + {f.fieldName}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
+            {SourceFields && <SourceFields {...fieldProps} />}
 
             {sourceKind === "connector_event" && (
               <div className="pp-auto-modal-grid">
@@ -1438,8 +1324,8 @@ export function SignalFlowEditorModal({
                 className="pp-onboard-textarea"
                 value={promptTemplate}
                 placeholder={tr(
-                  "像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新飞书表格状态暂存到草稿箱等我确认。",
-                  "Describe the work naturally, e.g. Investigate the root cause, fix it in an isolated workspace, and verify tests; then summarize the fix and stage the PR and Feishu table update as drafts for my approval.",
+                  "像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新表格状态暂存到草稿箱等我确认。",
+                  "Describe the work naturally, e.g. Investigate the root cause, fix it in an isolated workspace, and verify tests; then summarize the fix and stage the PR and table update as drafts for my approval.",
                 )}
                 onChange={(e) => setPromptTemplate(e.target.value)}
               />
@@ -1452,8 +1338,8 @@ export function SignalFlowEditorModal({
               <span className="pp-auto-flat-switch-title">{tr("对外写操作先存草稿，等我确认收尾", "Stage external writes as drafts for review")}</span>
               <span className="pp-auto-flat-switch-sub">
                 {tr(
-                  "提 PR、改飞书表格、发群回复等会打包到收尾清单里，不中途打断也不盲目外发",
-                  "PRs, Feishu table edits, and group replies are bundled into a review checklist—no mid-run interruptions or unintended sends",
+                  "提 PR、改表格、发群回复等会打包到收尾清单里，不中途打断也不盲目外发",
+                  "PRs, table edits, and group replies are bundled into a review checklist—no mid-run interruptions or unintended sends",
                 )}
               </span>
             </div>
@@ -1686,38 +1572,7 @@ export function SignalFlowEditorModal({
                   </div>
                 )}
 
-                {sourceKind === "feishu_bitable" && (
-                  <div className="pp-auto-modal-grid">
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-table-id">
-                        {tr("指定数据表 ID", "Table ID")}
-                        <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
-                      </label>
-                      <input
-                        id="auto-adv-table-id"
-                        type="text"
-                        className="pp-onboard-input"
-                        value={feishuTableId}
-                        placeholder={tr("留空自动识别", "Auto-detect if empty")}
-                        onChange={(e) => setFeishuTableId(e.target.value)}
-                      />
-                    </div>
-                    <div className="pp-onboard-field">
-                      <label className="pp-onboard-label" htmlFor="auto-adv-view-id">
-                        {tr("指定视图 ID", "View ID")}
-                        <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
-                      </label>
-                      <input
-                        id="auto-adv-view-id"
-                        type="text"
-                        className="pp-onboard-input"
-                        value={feishuViewId}
-                        placeholder={tr("留空拉取全表", "Fetch entire table if empty")}
-                        onChange={(e) => setFeishuViewId(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                )}
+                {SourceFields && <SourceFields {...fieldProps} advanced />}
 
                 {sourceKind === "webhook" && (
                   <div className="pp-auto-modal-grid">

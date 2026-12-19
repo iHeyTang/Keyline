@@ -19,6 +19,7 @@ import { capabilities, type ConversationScope } from "./capability-rpc";
 import "./capability-panel.css";
 
 interface PanelProps extends ConversationScope {
+  flowBinding?: import("../../packages/agent/protocol.ts").SignalPluginBinding;
   agentName: string;
   projectId?: string;
   projectName?: string;
@@ -65,7 +66,7 @@ export function CapabilityPanel(props: PanelProps) {
     };
   }, [load]);
 
-  const plugins = snapshot?.plugins.filter(p => props.manage || props.grantsOnly ||
+  const plugins = snapshot?.plugins.filter(p => props.flowBinding ? p.slug === props.flowBinding.slug : props.manage || props.grantsOnly ||
     (p.slug === props.view?.slug && p.resources.some(r => r.view?.id === props.view?.id))) ?? [];
   const authenticating = plugins.some(p => p.identities.some(i => i.pending));
   const working = snapshot?.receipts.some((r) => r.status === "running" || r.status === "pending");
@@ -104,7 +105,7 @@ export function CapabilityPanel(props: PanelProps) {
         {snapshot && plugins.map(plugin => {
           const account = <PluginAccounts key={plugin.slug + "@" + plugin.version} {...props}
             plugin={plugin} snapshot={snapshot} run={run} reload={load} onDismissError={() => setError("")} />;
-          if (props.view) return account;
+          if (props.view || props.flowBinding) return account;
           return <details key={plugin.slug} className="kl-cap-stack">
             <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
             {props.manage && declaredViews(plugin).map(view => <ViewPreference key={view.id} view={view} />)}
@@ -141,9 +142,10 @@ interface AppProps extends PanelProps {
 function PluginAccounts(props: AppProps) {
   const { plugin, run, onOpenSettings } = props;
   const { tr } = useI18n();
-  const [endpointId, setEndpointId] = useState<string>();
+  const [endpointId, setEndpointId] = useState<string | undefined>(props.flowBinding?.endpointId);
   const [localChannel,setLocalChannel] = useState("");
-  const channels = props.snapshot.localChannels ?? [];
+  const channels = (props.snapshot.localChannels ?? []).filter(c =>
+    !props.flowBinding || c.id === props.flowBinding.channelId);
   const channel = channels.find(c => c.id === localChannel) ?? (channels.length === 1 ? channels[0] : undefined);
   const [disconnect, setDisconnect] = useState(false);
   const [qr, setQr] = useState<ConnectorQrSnippetCard>();
@@ -184,7 +186,7 @@ function PluginAccounts(props: AppProps) {
     <>
       <div className={props.view && identity?.connected ? "kl-cap-account" : "kl-cap-stack"}>
       {!!plugin.identities.length && (
-        <select aria-label={tr("选择账号", "Account")} value={identity?.endpointId ?? ""}
+        <select disabled={Boolean(props.flowBinding)} aria-label={tr("选择账号", "Account")} value={identity?.endpointId ?? ""}
           onChange={(event) => { setEndpointId(event.target.value); setDisconnect(false); setQr(undefined); props.onDismissError(); }}>
           {!identity && <option value="" disabled>{tr("请选择账号", "Choose an account")}</option>}
           {plugin.identities.map((i) => (
@@ -242,7 +244,7 @@ function PluginAccounts(props: AppProps) {
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
       {props.grantsOnly && props.agentId && !!plugin.pendingActions?.length && (
-        <small>{tr("备份中的操作需要在本机核对账号并重新授权。", "Verify the account and grant restored actions again on this device.")} {plugin.pendingActions.map(id => plugin.actions.find(a=>a.id===id)?.title ?? id).join(" · ")}
+        <small>{tr("升级或恢复插件后，请核对账号和范围，再逐项授权。", "After upgrading or restoring a plugin, verify the account and scope before granting each action again.")} {plugin.pendingActions.map(id => plugin.actions.find(a=>a.id===id)?.title ?? id).join(" · ")}
           <button type="button" onClick={()=>run(async()=>{await capabilities.dismissReminders(plugin.slug,props.agentId!);})}>
             {tr("清除此插件的提醒","Dismiss reminders for this plugin")}
           </button>
@@ -274,7 +276,7 @@ function PluginAccounts(props: AppProps) {
         <CapabilitySubscription key={e.id+identity.endpointId} slug={plugin.slug} sourceId={e.id}
           title={e.title} endpointId={identity.endpointId} />)}
       {props.grantsOnly && identity?.connected && plugin.eventSources.some(e => e.actionId) && (
-        <details>
+        <details open={props.flowBinding ? true : undefined}>
           <summary>{tr("变更自动化","Change automation")}</summary>
           {channels.length === 0 && <p>{tr("请先打开伙伴的本地对话。","Open a local conversation with this partner first.")}</p>}
           {channels.length > 1 && <select value={channel?.id ?? ""} onChange={e => setLocalChannel(e.target.value)}>
@@ -282,6 +284,8 @@ function PluginAccounts(props: AppProps) {
             {channels.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
           </select>}
           {channel && props.agentId && plugin.eventSources.filter(e => e.actionId &&
+            (!props.flowBinding || (e.actionId === props.flowBinding.actionId &&
+              (!props.flowBinding.sourceId || e.id === props.flowBinding.sourceId))) &&
             plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
             <CapabilityEventFlow key={JSON.stringify([channel.id,e.id,identity.endpointId])}
               target={{slug:plugin.slug,endpointId:identity.endpointId,agentId:props.agentId!,channelId:channel.id,

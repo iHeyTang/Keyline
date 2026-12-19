@@ -15,7 +15,8 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
-import { Button, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
+import { CapabilityPanel } from "./CapabilityPanel";
+import { Button, Modal, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
 import { AutomationCenterView } from "./AutomationCenterView";
@@ -197,8 +198,11 @@ export function AutomationsWorkspaceView({
 }: AutomationsWorkspaceViewProps) {
   const { tr } = useI18n();
   const totalRuleCount = schedules.length + watchers.length + githubWatchers.length + signalFlows.length;
+  const [flowFailure, setFlowFailure] = useState("");
   const [flowEditorOpen, setFlowEditorOpen] = useState(false);
   const [editingFlow, setEditingFlow] = useState<SignalFlowRule | SignalFlowRuleInput | null>(null);
+  const pluginBinding = editingFlow?.target.kind === "execute_action" &&
+    editingFlow.target.actionType === "plugin_action" ? editingFlow.target.plugin : undefined;
   const [viewMode, setViewMode] = useState<AutomationStageViewMode>(() => (
     launchRequest?.viewMode
     ?? (launchRequest?.ruleKey ? "tasks" : resolveInitialAutomationStageView(totalRuleCount))
@@ -492,13 +496,23 @@ export function AutomationsWorkspaceView({
   }, [onSignalFlowsChanged]);
 
   const toggleSignalFlowInWorkspace = useCallback((flowId: string, enabled: boolean) => {
+    setFlowFailure("");
+    const flow = signalFlows.find(f => f.id === flowId);
+    if (enabled && flow?.target.kind === "execute_action" && flow.target.actionType === "plugin_action") {
+      // Re-enabling requires a fresh authorization check and a review of the
+      // original event filters. Only the plugin management RPC may do this.
+      setEditingFlow(flow);
+      setFlowEditorOpen(true);
+      return;
+    }
     void invoke("agent_workspace_rpc", { method: "signal_flow_set_enabled", args: { flowId, enabled } })
-      .then(() => onSignalFlowsChanged?.());
-  }, [onSignalFlowsChanged]);
+      .then(() => onSignalFlowsChanged?.()).catch(e => setFlowFailure(String(e)));
+  }, [onSignalFlowsChanged, signalFlows]);
 
   const deleteSignalFlowInWorkspace = useCallback((flowId: string) => {
+    setFlowFailure("");
     void invoke("agent_workspace_rpc", { method: "signal_flow_delete", args: { flowId } })
-      .then(() => onSignalFlowsChanged?.());
+      .then(() => onSignalFlowsChanged?.()).catch(e => setFlowFailure(String(e)));
   }, [onSignalFlowsChanged]);
 
   const handleFineTuneDraftInWorkspace = useCallback((draft: AutomationDraft) => {
@@ -1018,7 +1032,21 @@ export function AutomationsWorkspaceView({
           )}
         </section>
       </div>
-      <SignalFlowEditorModal
+      {flowFailure && <Modal open title={tr("自动化操作失败", "Automation failed")}
+        onCancel={() => setFlowFailure("")}><p role="alert">{flowFailure}</p></Modal>}
+      {pluginBinding ? (
+        <Modal open={flowEditorOpen} className="pp-org-modal pp-auto-form-modal"
+          title={editingFlow?.title || tr("管理插件订阅", "Manage plugin subscription")}
+          onCancel={() => {
+            setFlowEditorOpen(false);
+            setEditingFlow(null);
+            void Promise.resolve(onSignalFlowsChanged?.()).catch(e => setFlowFailure(String(e)));
+          }}>
+          <CapabilityPanel grantsOnly agentId={pluginBinding.agentId}
+            agentName={agentNamesById.get(pluginBinding.agentId) ?? pluginBinding.agentId}
+            flowBinding={pluginBinding} />
+        </Modal>
+      ) : <SignalFlowEditorModal
         open={flowEditorOpen}
         initialMode={editingFlow ? "manual" : "ai"}
         initialFlow={editingFlow}
@@ -1046,7 +1074,7 @@ export function AutomationsWorkspaceView({
         }}
         onSwitchToSchedule={() => onCreateSchedule(undefined)}
         onOpenMatter={(matterId) => onOpenMatterXray(matterId)}
-      />
+      />}
     </div>
   );
 }

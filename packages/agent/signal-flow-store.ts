@@ -231,6 +231,16 @@ export class SignalFlowStore {
         updated_at INTEGER NOT NULL
       );
     `);
+    // Earlier plugin rules were global. Recover ownership from the original
+    // channel only, without changing rule IDs, history, or legacy global rules.
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channels'").get()) {
+      this.db.exec(`
+        UPDATE signal_flow_rules AS f SET org_id = c.org_id
+        FROM channels AS c
+        WHERE f.org_id IS NULL AND f.id LIKE 'flow:plugin:%' AND c.org_id IS NOT NULL
+          AND c.id = json_extract(CASE WHEN json_valid(f.target_json) THEN f.target_json END, '$.plugin.channelId')
+      `);
+    }
   }
 
   private mapFlow(row: FlowRow): SignalFlowRule {
@@ -289,7 +299,7 @@ export class SignalFlowStore {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter.orgId) {
-      clauses.push("(org_id = ? OR org_id IS NULL)");
+      clauses.push("(org_id = ? OR (org_id IS NULL AND id NOT LIKE 'flow:plugin:%'))");
       params.push(filter.orgId);
     }
     if (filter.enabledOnly) {
@@ -305,6 +315,12 @@ export class SignalFlowStore {
   getFlow(id: string): SignalFlowRule | undefined {
     const row = this.db.prepare(`SELECT * FROM signal_flow_rules WHERE id = ?`).get(id) as FlowRow | undefined;
     return row ? this.mapFlow(row) : undefined;
+  }
+
+  assertPluginFlowScope(id: string, activeOrgId: string | null): void {
+    if (!id.startsWith("flow:plugin:")) return;
+    const flow = this.getFlow(id);
+    if (!flow?.orgId || flow.orgId !== activeOrgId) throw new Error("订阅不属于当前组织。");
   }
 
   findWebhookFlow(idOrSlug: string): SignalFlowRule | undefined {
