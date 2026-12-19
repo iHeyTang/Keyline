@@ -19,6 +19,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import {
+  canAutoInstallRuntime,
   KEYLINE_RUNTIME_ID,
   RUNTIME_CATALOG_BY_PRESET,
   RUNTIME_ENGINE_CATALOG,
@@ -39,6 +40,7 @@ import {
 import { KeylineAiAccess } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { tr, useI18n } from "../shared/i18n";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
 import { BudgetRoutingGuardrailSection } from "./UsageBackupSettings";
@@ -99,14 +101,6 @@ function findCatalogForProvider(provider: RuntimeProviderRecord): RuntimeCatalog
   return RUNTIME_ENGINE_CATALOG.find(
     (entry) => entry.id === provider.id || (provider.preset && entry.preset === provider.preset),
   );
-}
-
-function isAutoInstallable(entry: RuntimeCatalogEntry): boolean {
-  const manager = entry.packageSpec?.manager;
-  return manager === "npm"
-    || manager === "pypi"
-    || manager === "homebrew"
-    || (manager === "script" && Boolean(entry.packageSpec?.scriptUrl));
 }
 
 function formatQuotaPercent(value: number): string {
@@ -272,6 +266,7 @@ export default function AgentRuntimeSettings({
   onConsumePendingLogin,
 }: AgentRuntimeSettingsProps = {}) {
   const { tr } = useI18n();
+  const windows = usePlatformCapabilities().platform === "windows";
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [failoverTargetKey, setFailoverTargetKey] = useState<string | null>(null);
   const [poolState, setPoolState] = useState<RuntimePoolStateResponse | null>(null);
@@ -2479,7 +2474,7 @@ export default function AgentRuntimeSettings({
             <div className="rt-catalog-grid">
               {visibleCatalog.map((entry) => {
                 const existing = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
-                const autoInstall = isAutoInstallable(entry);
+                const autoInstall = canAutoInstallRuntime(entry, windows);
                 const isInstallingThis = isPresetRunning(installState, entry.preset);
                 const isQueuedThis = isPresetQueued(installState, entry.preset);
                 const failedResultThis = findFailedResultForPreset(installState, entry.preset);
@@ -2549,46 +2544,48 @@ export default function AgentRuntimeSettings({
                             {tr("指定路径", "Set Path")}
                           </button>
                         )}
-                        <div className="rt-menu-anchor" data-rt-menu-root>
-                          <Tooltip content={tr("更多选项", "More options")} placement="down" renderAnchor={(props) => (
-                            <button
-                              {...props}
-                              type="button"
-                              className="rt-icon-btn"
-                              aria-label={tr("{name} 更多选项", "{name} more options", { name: entry.shortName })}
-                              aria-haspopup="menu"
-                              aria-expanded={menuOpen}
-                              onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
-                            >
-                              <MoreDotsIcon />
-                            </button>
-                          )} />
-                          {menuOpen && (
-                            <div className="rt-menu-popover" role="menu">
-                              {autoInstall && (
+                        {(!windows || autoInstall) && (
+                          <div className="rt-menu-anchor" data-rt-menu-root>
+                            <Tooltip content={tr("更多选项", "More options")} placement="down" renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="rt-icon-btn"
+                                aria-label={tr("{name} 更多选项", "{name} more options", { name: entry.shortName })}
+                                aria-haspopup="menu"
+                                aria-expanded={menuOpen}
+                                onClick={() => setOpenMenuKey(menuOpen ? null : menuKey)}
+                              >
+                                <MoreDotsIcon />
+                              </button>
+                            )} />
+                            {menuOpen && (
+                              <div className="rt-menu-popover" role="menu">
+                                {autoInstall && (
+                                  <button
+                                    type="button"
+                                    className="rt-menu-item"
+                                    role="menuitem"
+                                    onClick={() => openCatalogPathModal(entry, existing)}
+                                  >
+                                    {tr("指定已有路径…", "Set Existing Path…")}
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   className="rt-menu-item"
                                   role="menuitem"
-                                  onClick={() => openCatalogPathModal(entry, existing)}
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    copyText(`install:${entry.id}`, entry.installHint, tr("已复制 {name} 安装命令。", "Copied install command for {name}.", { name: entry.shortName }));
+                                  }}
                                 >
-                                  {tr("指定已有路径…", "Set Existing Path…")}
+                                  {tr("复制安装命令", "Copy Install Command")}
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                className="rt-menu-item"
-                                role="menuitem"
-                                onClick={() => {
-                                  setOpenMenuKey(null);
-                                  copyText(`install:${entry.id}`, entry.installHint, tr("已复制 {name} 安装命令。", "Copied install command for {name}.", { name: entry.shortName }));
-                                }}
-                              >
-                                {tr("复制安装命令", "Copy Install Command")}
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                     <p className="rt-catalog-item-desc" title={entry.description}>
@@ -2685,9 +2682,9 @@ export default function AgentRuntimeSettings({
                 type="text"
                 className="rt-path-modal-input"
                 value={pathInput}
-                placeholder={tr("例如：/opt/homebrew/bin/{cmd}", "e.g. /opt/homebrew/bin/{cmd}", {
-                  cmd: pathTarget.defaultCommand || "cli",
-                })}
+                placeholder={windows
+                  ? tr("例如 C:\\Tools\\{cmd}.exe", "e.g. C:\\Tools\\{cmd}.exe", { cmd: pathTarget.defaultCommand || "cli" })
+                  : tr("例如：/opt/homebrew/bin/{cmd}", "e.g. /opt/homebrew/bin/{cmd}", { cmd: pathTarget.defaultCommand || "cli" })}
                 autoFocus
                 disabled={pathSaving || pathPicking}
                 onChange={(e) => {
@@ -2705,7 +2702,10 @@ export default function AgentRuntimeSettings({
               </Button>
             </div>
             <p className="rt-path-modal-hint">
-              {tr(
+              {windows ? tr(
+                "请先安装该引擎的 Windows 版本，再选择 .exe、.cmd 或 Node.js 入口文件。",
+                "Install the Windows version of this runtime, then select its .exe, .cmd, or Node.js entry.",
+              ) : tr(
                 "适用于安装在 nvm、conda、uv 等自定义环境目录中、自动扫描未命中的本机程序。",
                 "Use this for binaries installed in custom environments like nvm, conda, or uv that auto-discovery missed.",
               )}
@@ -2752,12 +2752,12 @@ export default function AgentRuntimeSettings({
           if (isTui) {
             return (
               <>
-                <Button
-                  variant="text"
-                  onClick={() => copyText("login-cmd", tuiCmdDisplay)}
-                >
-                  {copiedKey === "login-cmd" ? tr("已复制命令", "Command Copied") : tr("复制命令", "Copy Command")}
-                </Button>
+                {(!windows || (loginTerminalCmd && !loginTerminalCmd.env)) && (
+                  <Button variant="text" onClick={() => copyText("login-cmd", tuiCmdDisplay)}>
+                    {copiedKey === "login-cmd" ? tr("已复制命令", "Command Copied")
+                      : windows ? tr("复制 PowerShell 命令", "Copy PowerShell Command") : tr("复制命令", "Copy Command")}
+                  </Button>
+                )}
                 <div className="rt-path-modal-spacer" />
                 <Button variant="text" disabled={loginBusy} onClick={() => { void verifyLoginStatusAfterManual(); }}>
                   {loginBusy ? tr("检测中…", "Checking…") : tr("已完成，刷新状态", "Done, Refresh Status")}
@@ -2798,7 +2798,9 @@ export default function AgentRuntimeSettings({
             {loginTarget.entry.authSpec?.mode === "tui_fallback" ? (
               <div className="rt-login-tui-box">
                 <span className="rt-login-tui-label">{tr("交互式站点 / 账号选择命令", "Interactive Region / Account Selection Command")}</span>
-                <code className="rt-login-tui-cmd">{loginTerminalCmd?.display || loginTarget.entry.authSpec.terminalCommand}</code>
+                {windows && loginTerminalCmd?.env
+                  ? <p>{tr("此账号使用独立环境，请通过下方按钮登录。", "Use the button below to sign in with this account’s environment.")}</p>
+                  : <code className="rt-login-tui-cmd">{loginTerminalCmd?.display || loginTarget.entry.authSpec.terminalCommand}</code>}
                 <p className="rt-path-modal-hint">
                   {tr(
                     "该引擎首次登录需要在交互菜单中选择账号类型或站点，点击下方「打开终端登录」会自动使用精确可执行文件路径与隔离环境变量启动，无需手动配置 PATH。",

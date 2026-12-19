@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime } from "./runtime-command.ts";
+import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import {
@@ -770,7 +771,7 @@ export async function runCodexViaAppServer(
       quickMode: request.quickMode,
       appendCodexMcpServerFlags,
     });
-    child = spawn(executable, spawnArgs, {
+    child = spawnRuntime(executable, spawnArgs, {
       cwd: request.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],

@@ -1,4 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime } from "./runtime-command.ts";
+import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
   boundText,
@@ -215,7 +216,7 @@ export async function runClaudeStreamControl(
 
   if (!brokerHandle) {
     const args = buildClaudeControlArgs(baseArgs);
-    child = spawn(executable, args, {
+    child = spawnRuntime(executable, args, {
       cwd: request.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],

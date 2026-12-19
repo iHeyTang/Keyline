@@ -18219,7 +18219,7 @@ export class AgentEngine {
       const envObj = args.env && typeof args.env === "object" && !Array.isArray(args.env)
         ? Object.fromEntries(Object.entries(args.env as Record<string, unknown>).map(([k, v]) => [k, String(v ?? "")]))
         : {};
-      const { spawn } = await import("node:child_process");
+      const { spawnRuntime } = await import("./runtime-command.ts");
       const { createInterface } = await import("node:readline");
       return await new Promise((resolvePromise) => {
         let settled = false;
@@ -18231,7 +18231,7 @@ export class AgentEngine {
           try { child.kill("SIGTERM"); } catch { /* ignore */ }
           resolvePromise({ ...result, latencyMs: Date.now() - started });
         };
-        const child = spawn(executable, cmdArgs, {
+        const child = spawnRuntime(executable, cmdArgs, {
           env: extendedEnv(envObj),
           stdio: ["pipe", "pipe", "pipe"],
         });

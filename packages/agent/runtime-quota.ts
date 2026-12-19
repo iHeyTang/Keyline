@@ -1,4 +1,5 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawnRuntime, execRuntimeFile } from "./runtime-command.ts";
+import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -1003,7 +1004,7 @@ function runExecFileQuiet(
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execFile(
+    execRuntimeFile(
       executable,
       [...args],
       { timeout: timeoutMs, env, maxBuffer: 2 * 1024 * 1024 },
@@ -1037,7 +1038,7 @@ function probeCodexAppServer(
     let settled = false;
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(executable, ["app-server"], {
+      child = spawnRuntime(executable, ["app-server"], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
       });

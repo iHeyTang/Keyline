@@ -379,7 +379,7 @@ test("dsh preset injects headless patch, extra writable dirs, session resume, an
 
 test("probeAgyModels and discoverRuntimeModels parse tab-separated live models from agy CLI", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-agy-mock-"));
-  const mockAgy = join(dir, "agy");
+  const mockAgy = join(dir, process.platform === "win32" ? "agy.mjs" : "agy");
   writeFileSync(mockAgy, `#!/usr/bin/env node
 if (process.argv[2] === "models") {
   process.stderr.write("Fetching available models...\\n");
@@ -557,7 +557,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   // detectCliInteractiveProtocol must detect `acp` even when `--help` writes to stderr with exit code 0 (Go flag package / agy)
   const agyHelpDir = mkdtempSync(join(tmpdir(), "keyline-agy-help-"));
   try {
-    const mockAgyStderrHelp = join(agyHelpDir, "agy");
+    const mockAgyStderrHelp = join(agyHelpDir, process.platform === "win32" ? "agy.mjs" : "agy");
     writeFileSync(
       mockAgyStderrHelp,
       `#!/usr/bin/env node\nprocess.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");\nprocess.exit(0);\n`,
@@ -1255,7 +1255,7 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
 test("Codex App Server passes developerInstructions on thread/start & thread/resume without duplicating systemContext in turn/start", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-codex-devinst-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const mockCodex = join(dir, "codex");
+  const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1457,7 +1457,7 @@ rl.on("line", (line) => {
 test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-claude-syssep-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const mockClaude = join(dir, "claude");
+  const mockClaude = join(dir, process.platform === "win32" ? "claude.mjs" : "claude");
   writeFileSync(mockClaude, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -1947,7 +1947,7 @@ console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-ack", type
 test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-codex-stable-roots-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const mockCodex = join(dir, "codex");
+  const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
