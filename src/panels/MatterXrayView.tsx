@@ -1831,7 +1831,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
-  const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun) : undefined;
+  const rootDurationLabel = rootRun ? formatRunElapsedDuration(rootRun, tr) : undefined;
   const hasRunningFollowup = (xray?.timeline ?? []).some(
     (ev) => ev.kind === "followup" && (ev.subKind === "followup_running" || ev.metadata?.status === "running"),
   );
@@ -3122,7 +3122,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(followupRunSummary, entry.runSegment)
                 : undefined;
               const followupLogs = followupRunSummary ? logsByRun[followupRunSummary.runId] : undefined;
-              const followupDurationLabel = followupRun ? formatRunElapsedDuration(followupRun) : undefined;
+              const followupDurationLabel = followupRun ? formatRunElapsedDuration(followupRun, tr) : undefined;
               const followupDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
               const followupError = typeof ev.metadata?.error === "string" ? ev.metadata.error : followupRunSummary?.error;
               const followupBody = ev.body.trim();
@@ -3363,7 +3363,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
             const linkedApprovals = entryApprovalsById.get(entry.id);
-            const linkedDurationLabel = linkedRun ? formatRunElapsedDuration(linkedRun) : undefined;
+            const linkedDurationLabel = linkedRun ? formatRunElapsedDuration(linkedRun, tr) : undefined;
             const rawTurnBody = (ev.body ?? "").trim();
             const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || ev.title);
             const turnError = typeof ev.metadata?.error === "string" ? ev.metadata.error : linkedRunSummary?.error;

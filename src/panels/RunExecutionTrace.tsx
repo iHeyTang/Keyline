@@ -633,7 +633,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   onPreviewToolImage,
   approvals,
 }: RunExecutionTraceProps) {
-  const { tr, locale } = useI18n();
+  const { tr } = useI18n();
   const running = run.status === "running";
   const hasReply = hasVisibleReply ?? Boolean(finalReplyText?.trim());
   const [now, setNow] = useState(Date.now);
@@ -673,8 +673,8 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   }, [running]);
 
   const trace = useMemo(
-    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback, approvals }),
-    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals, locale],
+    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback, approvals, translate: tr }),
+    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr],
   );
 
   const hasActiveStep = useMemo(
@@ -687,7 +687,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
     ? Math.max(0, Math.floor((now - run.createdAt) / 1000))
     : undefined;
   const liveElapsedLabel = liveElapsedSeconds !== undefined && liveElapsedSeconds >= 1
-    ? formatElapsedDuration(liveElapsedSeconds)
+    ? formatElapsedDuration(liveElapsedSeconds, tr)
     : undefined;
 
   const isExternalRuntime = Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api");
@@ -753,7 +753,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   // runs display their own ticking elapsed clock beside the disclosure button.
   const includeHeaderDuration = !headerLeading || showLiveWorking;
   const summaryText = showTraceTrigger
-    ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration })
+    ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr })
     : "";
   const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];

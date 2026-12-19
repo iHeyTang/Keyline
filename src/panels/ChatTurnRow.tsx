@@ -175,7 +175,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
     [runAgentName],
   );
 
-  const runDurationLabel = formatRunElapsedDuration(run);
+  const runDurationLabel = formatRunElapsedDuration(run, tr);
   const hasAssistantTurn = run.status === "running"
     || visibleReplies.length > 0
     || (run.thinking?.length ?? 0) > 0
