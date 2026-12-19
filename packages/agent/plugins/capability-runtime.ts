@@ -334,6 +334,7 @@ export class CapabilityRuntime {
   }
 
   tools(scope: CapabilityScope) {
+    if (!scope.agentId || !this.journal.grants.some(g => g.agentId === scope.agentId)) return [];
     const projectId = this.options.resolveProject(scope.taskId);
     const tools = new Map<string,{pluginSlug:string;pluginName:string;target:Target;tool:{
       name:string;description:string;inputSchema:Record<string,unknown>;riskLevel:"read"|"write"
