@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
+// WebView2 reports client coordinates in CSS pixels, already adjusted for monitor DPI.
+export function windowsWorkspaceLayout(width: number) {
+  return width < 760 ? "single" : width < 1050 ? "compact" : "wide";
+}
+
 /**
  * Tightest conversation stream width that keeps headers, traces, handoff cards,
  * and the 5-control running composer toolbar single-line without wrapping.

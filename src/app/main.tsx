@@ -141,6 +141,7 @@ if (label === "launcher" || pinned || pinnedShot || label === "agent-workspace")
   document.addEventListener("drop", preventFileNavigation);
 }
 if (isTauri()) {
+  if (/^win/i.test(navigator.platform)) document.documentElement.dataset.desktopPlatform = "windows";
   if (label === "launcher" || label === "context") {
     watchPanelMotion(root, label);
   }
