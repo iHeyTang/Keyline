@@ -45,8 +45,8 @@ export class CapabilityHost {
       dataDir:deps.store.dataDir, bindings:() => this.bindings(),
       resolveProject:taskId => {
         if (!taskId) return undefined;
-        const task = deps.store.background.task(taskId);
-        return task?.projectId ?? (task?.rootTaskId ? deps.store.background.task(task.rootTaskId)?.projectId : undefined);
+        const task = deps.store.background.findTask(taskId);
+        return task?.projectId ?? (task?.rootTaskId ? deps.store.background.findTask(task.rootTaskId)?.projectId : undefined);
       },
       checkWrite:r => this.checkWrite(r), onChange:deps.onChange,
     });

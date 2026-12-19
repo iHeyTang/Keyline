@@ -187,6 +187,11 @@ function formatContributionCounts(summary) {
   if (!summary || typeof summary !== "object") return "无";
   const labels = [
     ["connectors", "连接器"],
+    ["accounts", "账号"],
+    ["actions", "动作"],
+    ["resources", "资源"],
+    ["eventSources", "事件源"],
+    ["webApps", "网页应用"],
     ["workspaceHooks", "工作区钩子"],
     ["workspaceDiff", "Diff提供者"],
     ["workspacePanels", "面板"],
