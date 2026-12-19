@@ -414,6 +414,7 @@ export interface McpBridgeCallbacks {
     sampleCount?: number;
     authMode?: "auto" | "user" | "bot";
   }) => Promise<unknown>;
+  onLegacyPluginAction?: (name:string,args:Record<string,unknown>,scope:Record<string,unknown>) => Promise<unknown> | undefined;
   onFeishuBitableUpdateRecord?: (params: {
     agentId?: string;
     endpointId?: string;

@@ -103,7 +103,8 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
   );
 }
 
-export function PageChangeFlow({ target, authorized, name }: {
+export function CapabilityEventFlow({ target, authorized, name, event }: {
+  event: import("../../packages/agent/plugins/capability-types.ts").CapabilityEventSource;
   target: FlowTarget;
   authorized: boolean;
   name: string;
@@ -112,21 +113,23 @@ export function PageChangeFlow({ target, authorized, name }: {
   const [active, setActive] = useState<boolean>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
-  const { slug, endpointId, agentId, channelId, actionId } = target;
+  const [filters,setFilters] = useState<Record<string,string>>({});
+  const { slug, endpointId, agentId, channelId, actionId, sourceId } = target;
   useEffect(() => {
     let live = true;
-    capabilities.flowStatus({ slug, endpointId, agentId, channelId, actionId })
-      .then((r) => { if (live) setActive(r.enabled); })
+    capabilities.flowStatus({ slug, endpointId, agentId, channelId, actionId, sourceId })
+      .then((r) => { if (live) { setActive(r.enabled); setFilters(r.filters ?? {}); } })
       .catch((e) => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, [slug, endpointId, agentId, channelId, actionId]);
-  const title = tr("页面变更时读取更新", "Read changed pages");
+  }, [slug, endpointId, agentId, channelId, actionId, sourceId]);
+  const title = event.title;
 
   async function toggle() {
     setError("");
     setPending(true);
     try {
-      const result = await capabilities.setPageFlow(target, !active, title);
+      const result = await capabilities.setFlow(target, !active, title,
+        Object.fromEntries(Object.entries(filters).filter(([,v]) => v.trim())));
       setActive(result.enabled);
     } catch (failure) {
       setError(String(failure));
@@ -138,9 +141,14 @@ export function PageChangeFlow({ target, authorized, name }: {
   return (
     <section className="kl-cap-block">
       <strong>{title}</strong>
-      <p>{tr("允许「{name}」在此对话中读取已授权页面的更新。关闭云端回调后，本地轮询仍会触发此规则。",
-        "Allow {name} to read updates to authorized pages here. Local polling can still trigger this rule when the webhook is off.", { name })}</p>
-      {!authorized && <p>{tr("请先在「授权」中允许该伙伴读取页面。", "Grant page reading to this partner under Access first.")}</p>}
+      <p>{tr("允许「{name}」自动读取符合条件的变更。留空表示不限。", "Allow {name} to read matching changes. Leave filters empty for all.", {name})}</p>
+      {event.filters?.map(field => (
+        <label key={field.key} className="kl-cap-field">{field.title}
+          <input disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}
+            onChange={e => setFilters({...filters,[field.key]:e.target.value})} />
+        </label>
+      ))}
+      {!authorized && <p>{tr("请先为伙伴授权对应读取操作。", "Grant read access to this partner first.")}</p>}
       {error && <p role="alert">{error}</p>}
       <button type="button" disabled={pending || active === undefined || (!authorized && !active)} onClick={() => void toggle()}>
         {active ? tr("停用自动读取", "Disable automatic reading") : tr("启用自动读取", "Enable automatic reading")}

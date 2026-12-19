@@ -1,5 +1,7 @@
 import type { CapabilityAction, CapabilityDeclarations, CapabilityInput } from "./capability-types.ts";
 
+import { validateMcpPlan, validatePaidMcp } from "./capability-mcp-plan.ts";
+
 const identifier = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 const names = ["accounts", "actions", "resources", "eventSources", "webApps"] as const;
 
@@ -42,20 +44,21 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     if (a.connectorId) requireCapability(connectorIds.includes(a.connectorId), "账号关联的连接器不存在");
     if (a.mcpUrl) https(a.mcpUrl);
     if (a.mcpPlan) {
-      const p = a.mcpPlan;
-      requireCapability(a.mcpUrl && [p.doctor,p.target,p.projectKey,p.requestKey,p.taskKey].every(validId)
-        && (!p.scopes || (Array.isArray(p.scopes) && p.scopes.every(s => typeof s === "string" && /^[\w:.-]{1,100}$/.test(s)))),
-        "MCP 授权计划无效");
-      if (p.projectUrl) {
-        const url = new URL(p.projectUrl);
-        requireCapability(p.projectUrl.includes("{id}") && url.protocol === "https:" && !url.username && !url.password &&
-          webApps.some(w => w.account === a.id && w.origins.includes(url.origin)), "项目链接必须指向已声明的网页应用");
-      }
+      requireCapability(a.mcpUrl && isRecord(a.mcpPlan), "MCP 计划缺少账号");
+      validateMcpPlan(a.mcpPlan, webApps.filter(w => w.account === a.id).flatMap(w => w.origins));
     }
   }
   for (const r of resources) {
     requireCapability(accounts.some(a => a.id === r.account) &&
       (!r.hosts || (Array.isArray(r.hosts) && r.hosts.every(h => typeof h === "string" && /^[\w.-]+$/.test(h)))), "资源账号或站点无效");
+    if (r.view) {
+      const v = r.view;
+      requireCapability(validId(v.id) && [v.title, v.section].every(x => typeof x === "string" && x.trim() && x.length <= 80)
+        && Array.isArray(v.actions) && v.actions.length && new Set(v.actions).size === v.actions.length
+        && v.actions.every(id => actions.some(a => a.account === r.account && a.id === id && a.expose?.includes("panel"))),
+        "资源视图必须指向同一账号下开放给面板的动作");
+      requireCapability(!resources.some(other => other.view?.id === v.id && other.view.title !== v.title), "同一面板的标题必须一致");
+    }
   }
   for (const app of webApps) {
     requireCapability(accounts.some(a => a.id === app.account) && Array.isArray(app.origins) && app.origins.length, "网页应用缺少账号或站点");
@@ -64,6 +67,16 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
   for (const event of eventSources) {
     requireCapability(resources.some(r => r.id === event.resource) && Array.isArray(event.delivery) &&
       event.delivery.length && event.delivery.every(d => ["poll","stream","webhook"].includes(d)), "事件源无效");
+    if (event.actionId || event.paramsTemplate || event.filters) {
+      const read = actions.find(a => a.id === event.actionId && a.resource === event.resource &&
+        a.expose?.includes("automation") && a.risk === "read");
+      requireCapability(read && isRecord(event.paramsTemplate) &&
+        Object.entries(event.paramsTemplate).every(([k,v]) => Object.hasOwn(read.inputSchema.properties,k) &&
+          typeof v === "string" && v.length <= 1024) &&
+        (!event.filters || (Array.isArray(event.filters) && event.filters.length <= 20 &&
+          event.filters.every(f => validId(f.key) && typeof f.title === "string" && f.title.trim() && f.title.length <= 80))),
+        "事件模板必须对应同一资源的只读动作");
+    }
   }
   for (const action of actions) {
     const a = accounts.find(account => account.id === action.account);
@@ -71,13 +84,21 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
       action.handler.startsWith(a.mcpUrl ? "mcp." : "connector.") && validId(action.handler.slice(action.handler.indexOf(".")+1)),
       "动作执行方式与账号不匹配：" + action.id);
     requireCapability(["read","write","send","delete","paid"].includes(action.risk) &&
-      Array.isArray(action.expose) && action.expose.length && action.expose.every(k => ["panel","agent","automation"].includes(k)), "未声明动作风险或入口");
+      Array.isArray(action.expose) && (action.expose.length || (action.risk === "read" && actions.some(a => a.previewAction === action.id))) && action.expose.every(k => ["panel","agent","automation"].includes(k)), "未声明动作风险或入口");
     requireCapability(!action.resource || resources.some(r => r.id === action.resource && r.account === action.account), "动作资源与账号不匹配");
     requireCapability(!action.followUp || actions.some(f => f.id === action.followUp && f.risk === "read" &&
       f.account === action.account && f.id !== action.id), "查单动作必须是同账号的只读动作");
     requireCapability(!action.previewAction || actions.some(f => f.id === action.previewAction && f.risk === "read" &&
       f.account === action.account && f.resource === action.resource && f.resourceKey === action.resourceKey && f.id !== action.id),
       "预览动作必须只读且对应相同账号与资源");
+    if (action.risk === "paid") {
+      requireCapability(action.followUp && action.previewAction && action.resourceKey, "付费动作必须声明预览、目标与原单查询");
+      const query = actions.find(f => f.id === action.followUp);
+      requireCapability(query && query.resourceKey === action.resourceKey && query.resource === action.resource,
+        "付费和查单目标必须一致");
+      requireCapability(a.mcpUrl, "付费动作需要可执行预算和原单查询的 MCP 接口");
+      validatePaidMcp(a.mcpPlan,action,query);
+    }
     const s = action.inputSchema;
     requireCapability(s?.type === "object" && isRecord(s.properties) && Object.keys(s.properties).length <= 64 &&
       (!s.required || (Array.isArray(s.required) && s.required.every(k => Object.hasOwn(s.properties,k)))) &&

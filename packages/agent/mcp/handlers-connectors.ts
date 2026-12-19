@@ -664,6 +664,10 @@ export async function handleConnectorsMcpTool(
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("仅主人会话可更新飞书多维表格记录。");
         }
+        const managed = ctx.callbacks.onLegacyPluginAction?.("feishu_bitable_update_record",args,{
+          runId:grant.runId,agentId:grant.agentId,channelId:grant.channelId,taskId:grant.taskId,
+        });
+        if (managed) return managed;
         const urlOrToken = String(args.urlOrToken ?? "").trim();
         const recordId = String(args.recordId ?? "").trim();
         const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)

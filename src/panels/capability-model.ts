@@ -108,8 +108,8 @@ export function choiceAction<T extends { id: string; risk: string; inputSchema?:
   return best;
 }
 
-export function capabilityCitation(app: string, reference: { title?: string; url?: string; text: string }) {
-  const heading = [app, reference.title].filter(Boolean).join(" · ");
+export function capabilityCitation(app: string, reference: { title?: string; url?: string; text: string; resourceId?:string; version?:string; partId?:string }) {
+  const heading = [app, reference.title, reference.resourceId, reference.partId, reference.version].filter(Boolean).join(" · ");
   return [heading, safeCapabilityUrl(reference.url), reference.text.trim()]
     .filter(Boolean).join("\n").split("\n").map((line) => "> " + line).join("\n");
 }
@@ -123,4 +123,18 @@ export function singleFieldUpdate(name: string, original: unknown, value: string
     // An incomplete value must fail the form's JSON validation.
     return "{";
   }
+}
+
+/** A callable action, web origin or connected account never creates a sidebar.
+ * Only explicitly contributed resource views can be pinned by the user. */
+export function declaredViews(plugin: import("../../packages/agent/plugins/capability-types.ts").CapabilityPlugin) {
+  const entries = new Map<string,{id:string;title:string;slug:string}>();
+  for (const {view} of plugin.resources) {
+    if (view && !entries.has(view.id)) entries.set(view.id,{slug:plugin.slug,id:view.id,title:view.title});
+  }
+  return [...entries.values()];
+}
+
+export function viewKey(view:{slug:string;id:string}) {
+  return "keyline.resource-view." + JSON.stringify([view.slug,view.id]);
 }

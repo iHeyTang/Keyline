@@ -38,7 +38,7 @@ export function CapabilityForm({ action, choice, onRun }: Props) {
         const { name, kind, label, required, description } = field;
         const value = values[name];
         const fieldSchema = action.inputSchema.properties[name];
-        const editFields = kind === "json" && name === "fields" && !!column && !!options?.length;
+        const editFields = kind === "json" && fieldSchema.editor === "fields" && !!column && !!options?.length;
         const input = {
           id: prefix + name,
           value: String(value ?? ""),

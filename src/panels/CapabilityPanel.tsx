@@ -9,9 +9,9 @@ import type { ConnectorQrSnippetCard } from "./agent-snippets";
 import { CapabilityForm } from "./CapabilityForm";
 import { CapabilityGrants } from "./CapabilityGrants";
 import { CapabilityResult } from "./CapabilityResult";
-import { CapabilitySubscription, PageChangeFlow } from "./CapabilitySubscription";
+import { CapabilitySubscription, CapabilityEventFlow } from "./CapabilitySubscription";
 import {
-  capabilityCitation, capabilityStatusLabel, choiceAction, safeCapabilityUrl, type ResourceChoice,
+  capabilityCitation, capabilityStatusLabel, choiceAction, declaredViews, viewKey, safeCapabilityUrl, type ResourceChoice,
 } from "./capability-model";
 import { capabilities, type ConversationScope } from "./capability-rpc";
 import "./capability-panel.css";
@@ -21,6 +21,8 @@ interface PanelProps extends ConversationScope {
   projectId?: string;
   projectName?: string;
   grantsOnly?: boolean;
+  manage?: boolean;
+  view?: {slug:string;id:string};
   onOpenSettings?: (page: "connections" | "plugins") => void;
   onReference?: (text: string) => void;
   onOpenTab?: (id: string) => void;
@@ -32,7 +34,6 @@ export function CapabilityPanel(props: PanelProps) {
   const { tr } = useI18n();
   const { taskId, channelId, agentId } = props;
   const [snapshot, setSnapshot] = useState<CapabilitySnapshot>();
-  const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const latest = useRef(0);
@@ -40,16 +41,15 @@ export function CapabilityPanel(props: PanelProps) {
   const load = useCallback(async () => {
     const current = ++latest.current;
     try {
-      const next = await capabilities.list({ taskId, channelId, agentId });
+      const next = await capabilities.list({ taskId, channelId, agentId, includeLocalChannels:props.grantsOnly });
       if (current === latest.current) {
         setSnapshot(next);
-        setSelected((previous) => previous || next.receipts.find((r) => r.status === "pending")?.slug
-          || next.receipts[0]?.slug || next.plugins[0]?.slug || "");
+
       }
     } catch (failure) {
       if (current === latest.current) { setSnapshot(undefined); setError(String(failure)); }
     }
-  }, [taskId, channelId, agentId]);
+  }, [taskId, channelId, agentId,props.grantsOnly]);
 
   useEffect(() => {
     void load();
@@ -61,16 +61,17 @@ export function CapabilityPanel(props: PanelProps) {
     };
   }, [load]);
 
-  const plugin = snapshot?.plugins.find((p) => p.slug === selected) ?? snapshot?.plugins[0];
-  const authenticating = plugin?.identities.some((i) => i.pending);
+  const plugins = snapshot?.plugins.filter(p => props.manage || props.grantsOnly ||
+    (p.slug === props.view?.slug && p.resources.some(r => r.view?.id === props.view?.id))) ?? [];
+  const authenticating = plugins.some(p => p.identities.some(i => i.pending));
   const working = snapshot?.receipts.some((r) => r.status === "running" || r.status === "pending");
   useEffect(() => {
-    if (props.grantsOnly && !authenticating) return;
+    if ((props.manage || props.grantsOnly) && !authenticating) return;
     const timer = window.setInterval(() => {
       if (!document.hidden && !lock.current) void load();
     }, authenticating ? 2000 : working ? 5000 : 20000);
     return () => window.clearInterval(timer);
-  }, [load, authenticating, working, props.grantsOnly]);
+  }, [load, authenticating, working, props.grantsOnly, props.manage]);
 
   const run: Operation = async (callback) => {
     if (lock.current) return;
@@ -92,36 +93,37 @@ export function CapabilityPanel(props: PanelProps) {
   return (
     <div className="kl-cap" aria-busy={busy}>
       <fieldset disabled={busy}>
-        <div className="kl-cap-row">
-          {plugin && (
-            <select className="kl-cap-grow" aria-label={tr("选择应用", "Application")} value={plugin.slug}
-              onChange={(event) => { setSelected(event.target.value); setError(""); }}>
-              {snapshot?.plugins.map((app) => (
-                <option key={app.slug} value={app.slug}>
-                  {app.name}{snapshot.receipts.some((r) => r.slug === app.slug && r.status === "pending")
-                    ? tr(" · 待确认", " · Review") : ""}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="button" onClick={() => { setError(""); void load(); }}>{tr("刷新", "Refresh")}</button>
-        </div>
         {busy && <small role="status">{tr("处理中…", "Working…")}</small>}
         {error && <p role="alert">{error}</p>}
-        {!snapshot && !error && <p>{tr("正在读取应用…", "Loading apps…")}</p>}
-        {snapshot && !plugin && (
-          <>
-            <p>{tr("启用提供账号操作的能力插件后，即可在这里使用。", "Enable a plugin that provides account actions to get started.")}</p>
-            {props.onOpenSettings && <button type="button" onClick={() => props.onOpenSettings?.("plugins")}>{tr("管理能力插件", "Manage plugins")}</button>}
-          </>
-        )}
-        {snapshot && plugin && (
-          <PluginAccounts key={plugin.slug + "@" + plugin.version} {...props}
-            plugin={plugin} snapshot={snapshot} run={run} onDismissError={() => setError("")} />
-        )}
+        {!snapshot && !error && <p>{tr("正在读取插件…", "Loading plugins…")}</p>}
+        {snapshot && !plugins.length && <p>{tr("暂无可用插件。", "No plugins available.")}</p>}
+        {snapshot && plugins.map(plugin => {
+          const account = <PluginAccounts key={plugin.slug + "@" + plugin.version} {...props}
+            plugin={plugin} snapshot={snapshot} run={run} onDismissError={() => setError("")} />;
+          if (props.view) return account;
+          return <details key={plugin.slug} className="kl-cap-stack">
+            <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
+            {props.manage && declaredViews(plugin).map(view => <ViewPreference key={view.id} view={view} />)}
+            {account}
+          </details>;
+        })}
       </fieldset>
     </div>
   );
+}
+
+function ViewPreference({view}:{view:ReturnType<typeof declaredViews>[number]}) {
+  const { tr } = useI18n();
+  const key = viewKey(view);
+  const [enabled,setEnabled] = useState(() => localStorage.getItem(key) === "1");
+  return <label className="kl-cap-check">
+    <input type="checkbox" checked={enabled} onChange={e => {
+      localStorage.setItem(key,e.target.checked ? "1" : "0");
+      setEnabled(e.target.checked);
+      window.dispatchEvent(new Event("keyline-views-changed"));
+    }} />
+    {tr("在会话和事项侧栏显示「{title}」","Show {title} in conversation and task sidebars",{title:view.title})}
+  </label>;
 }
 
 interface AppProps extends PanelProps {
@@ -135,22 +137,26 @@ function PluginAccounts(props: AppProps) {
   const { plugin, run, onOpenSettings } = props;
   const { tr } = useI18n();
   const [endpointId, setEndpointId] = useState<string>();
+  const [localChannel,setLocalChannel] = useState("");
+  const channels = props.snapshot.localChannels ?? [];
+  const channel = channels.find(c => c.id === localChannel) ?? (channels.length === 1 ? channels[0] : undefined);
   const [disconnect, setDisconnect] = useState(false);
   const [qr, setQr] = useState<ConnectorQrSnippetCard>();
   const identity = plugin.identities.find((i) => i.endpointId === endpointId)
     ?? (endpointId === undefined && plugin.identities.length === 1 ? plugin.identities[0] : undefined);
   const account = plugin.accounts.find((a) => a.id === identity?.account);
 
-  const beginQr = (id: string) => run(async () => {
+  const beginQr = (auth: NonNullable<CapabilityIdentity["authorization"]>, scopes?:string[]) => run(async () => {
+    const id = auth.endpointId;
     const response = await invoke<{
       sessionId?: string; verificationUri?: string; userCode?: string; guidance?: { message?: string };
-    }>("agent_workspace_rpc", { method: "feishu_oauth_begin", args: { endpointId: id, agentId: props.agentId } });
+    }>("agent_workspace_rpc", { method: auth.method, args: { endpointId: id, agentId: props.agentId, scopes } });
     const verificationUri = safeCapabilityUrl(response.verificationUri);
     if (!response.sessionId || !verificationUri) {
       throw new Error(response.guidance?.message || tr("未获得扫码地址。", "No verification URL returned."));
     }
     setQr({
-      type: "connector_qr", platform: "feishu", flow: "feishu_user_oauth",
+      type: "connector_qr", scopes, platform: auth.platform as ConnectorQrSnippetCard["platform"], flow: auth.flow as ConnectorQrSnippetCard["flow"],
       endpointId: id, verificationUri, sessionId: response.sessionId, userCode: response.userCode,
       title: tr("授权个人身份", "Authorize personal account"),
     });
@@ -192,12 +198,18 @@ function PluginAccounts(props: AppProps) {
         {onOpenSettings && plugin.accounts.some((a) => a.connectorId) && (
           <button type="button" onClick={() => onOpenSettings("connections")}>{tr("外部连接", "Connections")}</button>
         )}
-        {identity?.feishuOAuthEndpointId && (
-          <button type="button" onClick={() => qr ? setQr(undefined) : beginQr(identity.feishuOAuthEndpointId!)}>
+        {identity?.authorization?.kind === "qr" && (
+          <button type="button" onClick={() => qr ? setQr(undefined) : beginQr(identity.authorization!)}>
             {qr ? tr("取消扫码", "Cancel scan") : identity.connected
               ? tr("重新授权", "Reauthorize") : tr("扫码授权", "Authorize via QR")}
           </button>
         )}
+        {!qr && identity?.authorization?.additionalScopes?.length ? (
+          <button type="button" title={identity.authorization.additionalScopes.join(", ")}
+            onClick={() => beginQr(identity.authorization!,identity.authorization!.additionalScopes)}>
+            {identity.authorization.additionalLabel ?? tr("申请额外权限","Request additional access")}
+          </button>
+        ) : null}
         {plugin.accounts.filter((a) => a.mcpUrl && !plugin.identities.some((i) => i.account === a.id && i.connected)).map((a) => (
           <button type="button" key={a.id} onClick={() => auth(a)}>{tr("授权", "Connect")} · {a.title}</button>
         ))}
@@ -206,7 +218,7 @@ function PluginAccounts(props: AppProps) {
         )}
       </div>
       {identity?.error && <p role="alert">{identity.error}</p>}
-      {qr && qr.endpointId === identity?.feishuOAuthEndpointId && (
+      {qr && qr.endpointId === identity?.authorization?.endpointId && (
         <ConnectorQrCardView card={qr}
           onAuthorized={() => run(async () => setQr(undefined))}
           onOpenLink={(link) => {
@@ -220,7 +232,28 @@ function PluginAccounts(props: AppProps) {
         </button>
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
-      {identity && account && <AccountWorkspace key={identity.endpointId + ":" + identity.connected} {...props} identity={identity} />}
+      {props.manage && identity && plugin.eventSources.filter(e => e.delivery.includes("webhook") &&
+        plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
+        <CapabilitySubscription key={e.id+identity.endpointId} slug={plugin.slug} sourceId={e.id}
+          title={e.title} endpointId={identity.endpointId} />)}
+      {props.grantsOnly && identity?.connected && plugin.eventSources.some(e => e.actionId) && (
+        <details>
+          <summary>{tr("变更自动化","Change automation")}</summary>
+          {channels.length === 0 && <p>{tr("请先打开伙伴的本地对话。","Open a local conversation with this partner first.")}</p>}
+          {channels.length > 1 && <select value={channel?.id ?? ""} onChange={e => setLocalChannel(e.target.value)}>
+            <option value="" disabled>{tr("选择本地对话","Choose a local conversation")}</option>
+            {channels.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>}
+          {channel && props.agentId && plugin.eventSources.filter(e => e.actionId &&
+            plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
+            <CapabilityEventFlow key={JSON.stringify([channel.id,e.id,identity.endpointId])}
+              target={{slug:plugin.slug,endpointId:identity.endpointId,agentId:props.agentId!,channelId:channel.id,
+                sourceId:e.id,actionId:e.actionId!}} name={props.agentName} event={e}
+              authorized={props.snapshot.grants.some(g => g.slug === plugin.slug && g.endpointId === identity.endpointId &&
+                g.actionId === e.actionId && g.agentId === props.agentId && !g.projectId)} />)}
+        </details>
+      )}
+      {!props.manage && identity && account && <AccountWorkspace key={identity.endpointId + ":" + identity.connected} {...props} identity={identity} />}
     </>
   );
 }
@@ -232,12 +265,10 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
   const { endpointId, account } = identity;
   const scope = { taskId, channelId, agentId };
   const target = { slug, endpointId };
-  const actions = plugin.actions.filter((a) => a.account === account && a.expose.includes("panel"));
-  const events = plugin.eventSources.filter((s) =>
-    s.delivery.includes("webhook") && plugin.resources.some((r) => r.id === s.resource && r.account === account));
-  const pageReader = events.some((s) => s.id === "page.changed")
-    ? actions.find((a) => a.id === "page.read" && a.resourceKey === "pageId" && a.risk === "read" && a.expose.includes("automation"))
-    : undefined;
+  const sections = plugin.resources.flatMap(r => r.account === account && r.view && r.view.id === props.view?.id ? [r.view] : []);
+  const actions = sections.flatMap(view => view.actions.flatMap(id =>
+    plugin.actions.filter(a => a.id === id && a.account === account && a.expose.includes("panel"))));
+  const events = plugin.eventSources.filter(e => plugin.resources.some(r => r.id === e.resource && r.account === account));
   const receipts = snapshot.receipts.filter((row) =>
     row.slug === slug && row.endpointId === endpointId && (taskId ? row.taskId === taskId : !row.taskId && row.channelId === channelId));
   const [section, setSection] = useState(props.grantsOnly ? "grants"
@@ -251,7 +282,9 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const action = actions.find((a) => a.id === selected) ?? actions.find((a) => a.risk === "read") ?? actions[0];
+  const currentSection = sections.find(s => s.actions.includes(selected)) ?? sections[0];
+  const available = actions.filter(a => currentSection?.actions.includes(a.id));
+  const action = available.find(a => a.id === selected) ?? available.find(a => a.risk === "read") ?? available[0];
   const resourceKey = action?.resource ?? action?.id;
   const previous = choices.get(resourceKey);
   const choice = previous && receipts.some((r) => r.id === previous.receiptId && r.result) ? previous.item : undefined;
@@ -259,7 +292,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
   const receiptAction = plugin.actions.find((a) => a.id === receipt?.actionId);
   const pending = receipts.filter((r) => r.status === "pending").length;
   const tabs = [
-    ["use", tr("操作", "Actions")],
+    ["use", tr("浏览", "Browse")],
     ["history", tr("活动", "Activity") + (pending ? " " + pending : "")],
     ...(agentId ? [["grants", tr("授权", "Access")]] : []),
     ...(events.length ? [["events", tr("订阅", "Events")]] : []),
@@ -271,15 +304,15 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
     setNotice("");
   });
 
-  const reference = (id: string) => run(async () => {
-    const ref = await capabilities.reference(scope, id);
+  const reference = (id: string, partId?:string) => run(async () => {
+    const ref = await capabilities.reference(scope, id, partId);
     if (mounted.current) {
       props.onReference?.(capabilityCitation(plugin.name, ref));
       setNotice(tr("已引用到草稿，请核对后再发送。", "Added to draft. Review before sending."));
     }
   });
-  const open = (id: string) => run(async () => {
-    const { tabId } = await capabilities.open(scope, id);
+  const open = (id: string, artifact=false) => run(async () => {
+    const { tabId } = await capabilities.open(scope, id, artifact);
     if (mounted.current) props.onOpenTab?.(tabId);
   });
   const currentAction = receiptAction ?? action;
@@ -310,23 +343,26 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
             setNotice(enabled ? tr("已授权", "Access granted") : tr("已撤销", "Access revoked"));
           })} />
       )}
-      {section === "events" && events.map((event) => (
-        <CapabilitySubscription key={event.id} {...target} sourceId={event.id} title={event.title} />
+      {section === "events" && events.map(event => (
+        <div key={event.id}>
+          {event.delivery.includes("webhook") && <CapabilitySubscription {...target} sourceId={event.id} title={event.title} />}
+          {event.actionId && (agentId && channelId && !taskId ? (
+            <CapabilityEventFlow target={{...target,agentId,channelId,sourceId:event.id,actionId:event.actionId}}
+              name={agentName} event={event}
+              authorized={snapshot.grants.some(g => g.slug === slug && g.endpointId === endpointId &&
+                g.actionId === event.actionId && g.agentId === agentId && !g.projectId)} />
+          ) : <small>{tr("在伙伴本地对话中设置自动读取。","Configure automatic reads in a local conversation.")}</small>)}
+        </div>
       ))}
-      {section === "events" && pageReader && (agentId && channelId && !taskId ? (
-        <PageChangeFlow target={{ ...target, agentId, channelId, actionId: pageReader.id }} name={agentName}
-          authorized={snapshot.grants.some((grant) => grant.slug === slug && grant.endpointId === endpointId &&
-            grant.actionId === pageReader.id && grant.agentId === agentId && !grant.projectId)} />
-      ) : <small>{tr("在伙伴的本地对话中，可设置页面更新后自动读取。", "Open a local partner conversation to enable automatic reading of updates.")}</small>)}
       {(section === "history" || section === "use") && (receipt ? (
         <CapabilityResult key={receipt.id} receipt={receipt} action={receiptAction} identity={identity}
           webApp={plugin.webApps.find((app) => app.account === account && safeCapabilityUrl(receipt.result?.url)
             && app.origins.includes(new URL(receipt.result!.url!).origin))}
           onBack={() => { setFocus(undefined); setNotice(""); }}
-          onDecide={(approve) => showReceipt(() => capabilities.decide(receipt.id, approve))}
+          onDecide={(approve,subject) => showReceipt(() => capabilities.decide(receipt.id, approve,subject))}
           onRefresh={() => showReceipt(() => capabilities.refresh(receipt.id))}
-          onReference={agentId && props.onReference ? () => reference(receipt.id) : undefined}
-          onOpen={() => open(receipt.id)}
+          onReference={agentId && props.onReference ? (partId) => reference(receipt.id,partId) : undefined}
+          onOpen={(artifact) => open(receipt.id,artifact)}
           onPage={(input) => showReceipt(() => capabilities.run(scope, target, receipt.actionId, input, crypto.randomUUID()))}
           onPick={(item) => {
             const next = choiceAction(actions, item) ?? action;
@@ -358,9 +394,11 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
               })}>{tr("清除选择", "Clear selection")}</button>
             </div>
           )}
-          <select aria-label={tr("选择操作", "Choose action")} value={action.id} onChange={(e) => setSelected(e.target.value)}>
-            {actions.map((a) => <option key={a.id} value={a.id}>{a.title}</option>)}
-          </select>
+          {sections.length > 1 && <div className="kl-cap-tabs">{sections.map(s => <button key={s.section}
+            type="button" aria-pressed={currentSection === s} onClick={() => setSelected(s.actions[0])}>
+            {s.section}</button>)}</div>}
+          <div className="kl-cap-row">{available.map(a => <button key={a.id} type="button"
+            aria-pressed={a.id === action.id} onClick={() => setSelected(a.id)}>{a.title}</button>)}</div>
           <CapabilityForm key={JSON.stringify([action.id, choice?.id])} action={action} choice={choice}
             onRun={(input) => showReceipt(() => capabilities.run(scope, target, action.id, input, crypto.randomUUID()))} />
         </div>

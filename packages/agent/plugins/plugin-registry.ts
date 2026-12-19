@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -735,7 +735,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     contributes.connectors = parseConnectorContributions(rawC.connectors);
   }
   if (raw.schemaVersion === 2) {
-    if (slug === "builtin-feishu") throw new Error("不能覆盖内置账号提供方。");
+    if (slug.startsWith("builtin-")) throw new Error("不能覆盖内置账号提供方。");
     const ids = (contributes.connectors ?? []).map(c => c.id ?? "default");
     if (new Set(ids).size !== ids.length) throw new Error("连接器标识重复。");
     if (!permissions.includes("net:all")) throw new Error("外部能力需要 net:all 权限。");
@@ -1254,6 +1254,7 @@ export interface KeylinePluginImportSource {
   archivePath?: string;
   directoryPath?: string;
   enable?: boolean;
+  approvedChange?: string;
 }
 
 function resolveLocalPluginPath(rawPath: string): string {
@@ -1266,7 +1267,7 @@ function resolveLocalPluginPath(rawPath: string): string {
 }
 
 export interface KeylinePluginRegistryOptions {
-  onCapabilityRetired?: (manifest: KeylinePluginManifest, uninstall: boolean) => Promise<void>;
+  onCapabilityRetired?: (manifest: KeylinePluginManifest, uninstall: boolean, purge?: boolean) => Promise<void>;
   dataDir: string;
   connectorManager?: ConnectorManager;
   nodePath?: string;
@@ -1999,13 +2000,13 @@ export class KeylinePluginRegistry {
     this.connectorAdapters.set(slug, adapters);
   }
 
-  private async unregisterPluginConnectors(slug: string): Promise<void> {
+  private async unregisterPluginConnectors(slug: string, preserveSubscriptions = false): Promise<void> {
     const adapters = this.connectorAdapters.get(slug);
     if (!adapters || adapters.length === 0) return;
     this.connectorAdapters.delete(slug);
     if (this.connectorManager) {
       for (const adapter of adapters) {
-        await this.connectorManager.unregisterPlugin(adapter.platform);
+        await this.connectorManager.unregisterPlugin(adapter.platform, {preserveSubscriptions});
       }
     } else {
       await Promise.allSettled(adapters.map((a) => a.dispose()));
@@ -2177,6 +2178,16 @@ export class KeylinePluginRegistry {
     };
   }
 
+  private upgradeReview(previous: KeylinePluginManifest | undefined, next: KeylinePluginManifest) {
+    if (!previous || (previous.schemaVersion !== 2 && next.schemaVersion !== 2)) return {};
+    const addedPermissions = next.runtime.permissions.filter(p => !previous.runtime.permissions.includes(p));
+    if (!addedPermissions.length) return {};
+    return {
+      addedPermissions,
+      changeKey: createHash("sha256").update(JSON.stringify([previous.slug,previous.version,next])).digest("hex"),
+    };
+  }
+
   inspectImport(source: KeylinePluginImportSource): KeylinePluginImportPreview {
     const parsed = this.readSourceEntries(source);
     const manifest = localizePluginManifest(parsed.manifest, this.currentLocale);
@@ -2185,6 +2196,7 @@ export class KeylinePluginRegistry {
     const c = manifest.contributes;
     return {
       format: parsed.format,
+      ...this.upgradeReview(existing ?? undefined,parsed.manifest),
       slug: manifest.slug,
       name: manifest.name,
       shortName: manifest.shortName?.trim() || manifest.name,
@@ -2238,16 +2250,31 @@ export class KeylinePluginRegistry {
     const parsed = this.readSourceEntries(source);
     const { manifest } = parsed;
     const previous = this.manifests.get(manifest.slug);
+    const review = this.upgradeReview(previous,manifest);
+    if (review.changeKey && review.changeKey !== source.approvedChange) {
+      throw new Error("此次升级增加了权限。请在插件设置中检查变更并确认安装，已保留原插件。");
+    }
     const oldConnectors = previous?.contributes.connectors ?? [];
     const nextConnectors = manifest.contributes.connectors ?? [];
     let primaryConnector = this.state.get(manifest.slug)?.primaryConnector;
     if (oldConnectors.length === 1 && nextConnectors.length > 1) {
       const priorId = oldConnectors[0].id;
       const original = nextConnectors.find(c => !c.id) ?? nextConnectors.find(c => c.id === "default");
-      primaryConnector = priorId ?? (original ? original.id : nextConnectors[0].id);
+      if (!priorId && !original) {
+        throw new Error("无法确定原连接器。保留无标识的连接器，或将它明确标为 default。");
+      }
+      primaryConnector = priorId ?? original?.id;
       if (priorId && !nextConnectors.some(c => c.id === priorId)) {
         throw new Error("升级时须保留原连接器的标识，避免已有账号绑定到其他平台。");
       }
+    }
+    if (oldConnectors.length > 1 && nextConnectors.length) {
+      const oldPrimary = oldConnectors.find(c => !c.id || c.id === primaryConnector);
+      const matching = nextConnectors.find(c => (c.id ?? "default") === (oldPrimary?.id ?? "default"));
+      if ((oldPrimary && !matching) || (!oldPrimary && (nextConnectors.length === 1 || nextConnectors.some(c => !c.id)))) {
+        throw new Error("升级或降级不能把原平台指派给其他连接器。");
+      }
+      if (oldPrimary) primaryConnector = matching?.id;
     }
     if (nextConnectors.length > 1 &&
         new Set(nextConnectors.map(c => !c.id || c.id === primaryConnector ? "" : c.id)).size !== nextConnectors.length) {
@@ -2280,7 +2307,12 @@ export class KeylinePluginRegistry {
         await prevHost.stop({ preserveDetachedSidecar: false });
         this.hosts.delete(manifest.slug);
       }
-      await this.unregisterPluginConnectors(manifest.slug);
+      const hotSwap = previous?.schemaVersion === 2 && manifest.schemaVersion === 2 &&
+        (source.enable ?? existing?.enabled) === true &&
+        previous.contributes.eventSources?.every(event => manifest.contributes.eventSources?.some(next =>
+          next.id === event.id && next.resource === event.resource && next.delivery.includes("webhook"))) &&
+        oldConnectors.every(c => nextConnectors.some(n => n.id === c.id));
+      await this.unregisterPluginConnectors(manifest.slug, Boolean(hotSwap));
       detached = true;
       if (existsSync(pkgDir)) renameSync(pkgDir, backupDir);
       renameSync(stageDir, pkgDir);
@@ -2321,7 +2353,7 @@ export class KeylinePluginRegistry {
     } catch (err) {
       rmSync(stageDir,{recursive:true,force:true});
       if (detached) {
-        await this.unregisterPluginConnectors(manifest.slug);
+        await this.unregisterPluginConnectors(manifest.slug,true);
         await this.hosts.get(manifest.slug)?.stop({preserveDetachedSidecar:false});
         this.hosts.delete(manifest.slug);
         if (swapped) rmSync(pkgDir,{recursive:true,force:true});
@@ -2382,7 +2414,7 @@ export class KeylinePluginRegistry {
 
   async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
     const manifest = this.manifests.get(slug);
-    if (manifest?.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,true);
+    if (manifest?.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
     this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {

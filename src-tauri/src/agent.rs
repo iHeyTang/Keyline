@@ -1612,6 +1612,7 @@ impl Client {
             Some("agent-update-resumed") => Some("agent-update-resumed"),
             Some("cloud-state-update") => Some("cloud-state-update"),
             Some("plugin-event") => Some("plugin-event"),
+            Some("plugin-capabilities-changed") => Some("plugin-capabilities-changed"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {

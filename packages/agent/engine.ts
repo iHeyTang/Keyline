@@ -965,6 +965,7 @@ export class AgentEngine {
     this.connectors = new ConnectorManager({
       store: store.connectors,
       getCapabilityCloud: () => this.cloudService,
+      onCapabilityResourceUnavailable: endpointId => this.capabilities?.runtime.clearPreviews(endpointId),
       getAgentName: (id) => {
         try { return store.workspace.getAgent(id).name; } catch { return id; }
       },
@@ -1151,7 +1152,7 @@ export class AgentEngine {
     this.plugins = new KeylinePluginRegistry({
       dataDir: store.dataDir,
       connectorManager: this.connectors,
-      onCapabilityRetired: (manifest, uninstall) => this.capabilities.retire(manifest,uninstall),
+      onCapabilityRetired: (manifest, uninstall, purge) => this.capabilities.retire(manifest,uninstall,purge),
       onEvent: (ev) => {
         this.emitCustomEvent?.("plugin-event", ev);
       },
@@ -1363,19 +1364,19 @@ export class AgentEngine {
       onInspectPlugin: (source) => this.plugins.inspectImport(source),
       onInstallPlugin: async (source) => {
         const saved = await this.plugins.importPlugin(source);
-        this.plugins.invalidateWorkspaceContextCache();
+        this.pluginCatalogChanged();
         this.publish(this.snapshot());
         return saved;
       },
       onTogglePlugin: async (slug, enabled) => {
         const updated = await this.plugins.togglePlugin(slug, enabled);
-        this.plugins.invalidateWorkspaceContextCache();
+        this.pluginCatalogChanged();
         this.publish(this.snapshot());
         return updated;
       },
       onUninstallPlugin: async (slug, opts) => {
         const res = await this.plugins.uninstallPlugin(slug, opts);
-        this.plugins.invalidateWorkspaceContextCache();
+        this.pluginCatalogChanged();
         this.publish(this.snapshot());
         return res;
       },
@@ -1445,7 +1446,7 @@ export class AgentEngine {
           this.a2uiSessions.closeSessionsForTool(t.id);
         }
         if (installed.created.plugins.length > 0) {
-          this.plugins.invalidateWorkspaceContextCache();
+          this.pluginCatalogChanged();
         }
         if (source === "cloud" && sourceSlug) {
           void this.marketplaceClient.recordCloudInstall(sourceSlug);
@@ -1593,6 +1594,7 @@ export class AgentEngine {
       onFeishuWikiList: async (params) => this.connectors.listFeishuWiki(params),
       onFeishuDriveList: async (params) => this.connectors.listFeishuDrive(params),
       onFeishuBitableInspect: async (params) => this.connectors.inspectFeishuBitableSchema(params),
+      onLegacyPluginAction: (name,args,scope) => this.capabilities.legacyAction(name,args,scope),
       onFeishuBitableUpdateRecord: async (params) => this.connectors.updateFeishuBitableRecord(params),
       onFeishuBitableCreateRecord: async (params) => this.connectors.createFeishuBitableRecord(params),
       onFeishuDocComment: async (params) => this.connectors.createFeishuDocComment(params),
@@ -2331,6 +2333,11 @@ export class AgentEngine {
     });
   }
 
+  private pluginCatalogChanged() {
+    this.plugins.invalidateWorkspaceContextCache();
+    this.emitCustomEvent?.("plugin-capabilities-changed", {});
+  }
+
   private skillTemplateVars(): Record<string, string> {
     return {
       micro_tool_sources_dir: ensureToolSourcesRoot(this.store.dataDir),
@@ -2986,6 +2993,7 @@ export class AgentEngine {
       }
       case "plugin_import": {
         return this.plugins.importPlugin({
+          ...(typeof args.approvedChange === "string" ? { approvedChange:args.approvedChange } : {}),
           ...(typeof args.archiveBase64 === "string" && args.archiveBase64.trim()
             ? { archiveBase64: args.archiveBase64.trim() }
             : {}),
@@ -2997,7 +3005,7 @@ export class AgentEngine {
             : {}),
           ...(typeof args.enable === "boolean" ? { enable: args.enable } : {}),
         }).then((saved) => {
-          this.plugins.invalidateWorkspaceContextCache();
+          this.pluginCatalogChanged();
           this.publish(this.snapshot());
           return saved;
         });
@@ -3005,7 +3013,7 @@ export class AgentEngine {
       case "plugin_toggle": {
         const slug = validation(args.slug, "插件标识", 80);
         return this.plugins.togglePlugin(slug, Boolean(args.enabled)).then((updated) => {
-          this.plugins.invalidateWorkspaceContextCache();
+          this.pluginCatalogChanged();
           this.publish(this.snapshot());
           return updated;
         });
@@ -3013,7 +3021,7 @@ export class AgentEngine {
       case "plugin_uninstall": {
         const slug = validation(args.slug, "插件标识", 80);
         return this.plugins.uninstallPlugin(slug, { purgeData: args.purgeData === true }).then((res) => {
-          this.plugins.invalidateWorkspaceContextCache();
+          this.pluginCatalogChanged();
           this.publish(this.snapshot());
           return res;
         });
@@ -3424,6 +3432,8 @@ export class AgentEngine {
         });
       }
       case "feishu_bitable_update_record": {
+        const managed = this.capabilities.legacyAction(method,args,args);
+        if (managed) return managed;
         const urlOrToken = validation(args.urlOrToken, "多维表格链接或 Token", 2_048);
         const recordId = validation(args.recordId, "记录标识", 128);
         const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
@@ -7506,7 +7516,7 @@ export class AgentEngine {
             this.a2uiSessions.closeSessionsForTool(t.id);
           }
           if (installed.created.plugins.length > 0) {
-            this.plugins.invalidateWorkspaceContextCache();
+            this.pluginCatalogChanged();
           }
           if (source === "cloud" && sourceSlug) {
             void this.marketplaceClient.recordCloudInstall(sourceSlug, { spaceId });

@@ -89,6 +89,7 @@ import {
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { CapabilityPanel } from "./CapabilityPanel";
+import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { PluginWebviewHost } from "./PluginWebviewHost";
@@ -809,6 +810,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   const workingLedger = matter?.workingLedger;
   const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger, locale]);
   const matterProjectId = matter?.task.projectId ?? null;
+  const taskCapabilities = useCapabilityWorkspace(isTauri() && !!matter, {
+    agentId:matter?.ownerAgentId, taskId:matter?.task.id,channelId:matter?.task.channelId,
+  });
   const matterProject = useMemo(
     () => (matterProjectId ? projects.find((p) => p.id === matterProjectId) ?? null : null),
     [matterProjectId, projects],
@@ -3617,6 +3621,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onRefresh(matter.task.id);
           }}
         />
+        <CapabilityDock key={matter.task.id} workspace={taskCapabilities} onOpenTab={() => taskSidebar.openExtension("browser")} />
         {interactionState === "awaiting_approval" && (
           <ComposerApprovalDock
             className="pp-matter-approval-dock"
@@ -4472,11 +4477,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskOverviewExtension,
     taskFilesExtension,
     taskBrowserExt.extension,
-    ...(isTauri() ? [{
-      id: "capabilities",
-      label: tr("应用", "Apps"),
-      renderContent: ({ open }) => open && (
-        <CapabilityPanel
+    ...taskCapabilities.views.map(view => ({
+      id: "resource:" + view.slug + ":" + view.id,
+      label: view.title,
+      renderContent: ({ open, active }) => open && active && (
+        <CapabilityPanel view={view}
           key={JSON.stringify([matter.task.id, matter.ownerAgentId, matterProjectId])}
           taskId={matter.task.id}
           channelId={matter.task.channelId}
@@ -4494,7 +4499,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           }}
         />
       ),
-    } satisfies ConversationSidebarExtension] : []),
+    } satisfies ConversationSidebarExtension)),
     ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
     ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
       id: `plugin:${panel.pluginSlug}:${panel.panelId}`,

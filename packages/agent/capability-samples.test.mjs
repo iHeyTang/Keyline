@@ -294,6 +294,9 @@ test("LibTV order is resumable only by the original owner after disable or reins
   const input = {projectId:"a",maxCost:5,request:{model:"test",prompt:"private draft"}};
   const {id} = await host.callTool(libtv,job.tool.name,input,{...scope,runId:"once"});
   assert.equal((await rpc("decide",{id,approve:true})).status,"running");
+  await rpc("grant",{...target,actionId:"task.status",enabled:false});
+  assert.equal((await rpc("list",scope)).receipts.find(r=>r.id===id)?.suspended,true);
+  await assert.rejects(host.runtime.refresh(id),/手动/);
   await registry.togglePlugin(libtv,false);
   assert.equal(await list(libtv),undefined);
   await registry.togglePlugin(libtv,true);

@@ -1,0 +1,98 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import type { CapabilitySnapshot } from "../../packages/agent/plugins/capability-types.ts";
+import { useI18n } from "../shared/i18n";
+import { capabilities, type ConversationScope } from "./capability-rpc";
+import { capabilityStatusLabel, declaredViews, safeCapabilityUrl, viewKey } from "./capability-model";
+import { CapabilityResult } from "./CapabilityResult";
+import "./capability-panel.css";
+
+// Scope keys prevent rendering the previous conversation while a new query is in flight.
+export function useCapabilityWorkspace(enabled:boolean, {agentId,channelId,taskId}:ConversationScope) {
+  const scope = useMemo(() => ({agentId,channelId,taskId}),[agentId,channelId,taskId]);
+  const [state,setState] = useState<{scope:ConversationScope; snapshot:CapabilitySnapshot}>();
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    if (!enabled || !scope.agentId || !(scope.channelId || scope.taskId)) return;
+    const id = ++seq.current;
+    try {
+      const snapshot = await capabilities.list(scope);
+      if (id === seq.current) setState({scope,snapshot});
+    } catch {
+      if (id === seq.current) setState(undefined);
+    }
+  },[enabled,scope]);
+  useEffect(() => {
+    if (!enabled) return;
+    void reload();
+    const onFocus = () => void reload();
+    const unlisten = listen("plugin-capabilities-changed",onFocus);
+    for (const event of ["focus","storage","keyline-views-changed"]) window.addEventListener(event,onFocus);
+    return () => {
+      ++seq.current;
+      void unlisten.then(off => off());
+      for (const event of ["focus","storage","keyline-views-changed"]) window.removeEventListener(event,onFocus);
+    };
+  },[enabled,reload]);
+  const snapshot = enabled && state?.scope === scope ? state.snapshot : undefined;
+  const views = useMemo(() => snapshot?.plugins.flatMap(declaredViews)
+    .filter(v => localStorage.getItem(viewKey(v)) === "1") ?? [],[snapshot]);
+  return {views,snapshot,scope,reload};
+}
+
+// The original task owns the review and result even when the plugin has no UI.
+export function CapabilityDock({workspace,onOpenTab}:{
+  workspace:ReturnType<typeof useCapabilityWorkspace>;
+  onOpenTab:(id:string)=>void;
+}) {
+  const { tr } = useI18n();
+  const {scope,snapshot,reload} = workspace;
+  const [focus,setFocus] = useState("");
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const rows = snapshot?.receipts.filter(r => r.risk !== "read" ||
+    (r.source === "agent" && r.status === "success" && safeCapabilityUrl(r.result?.url))) ?? [];
+  const active = rows.filter(r => ["pending","running","unknown"].includes(r.status));
+  const selected = rows.find(r => r.id === focus);
+  const plugin = snapshot?.plugins.find(p => p.slug === selected?.slug);
+  const action = plugin?.actions.find(a => a.id === selected?.actionId);
+  const identity = plugin?.identities.find(i => i.endpointId === selected?.endpointId);
+  if (!rows.length) return null;
+  const run = async (operation:()=>Promise<unknown>) => {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try { await operation(); }
+    catch (e) { setError(String(e)); }
+    finally { await reload(); setBusy(false); }
+  };
+  const first = active[0] ?? rows[0];
+  const app = snapshot?.plugins.find(p => p.slug === first.slug);
+  return <details className="kl-cap kl-cap-dock">
+    <summary>{app?.name} · {app?.actions.find(a => a.id === first.actionId)?.title}
+      {" · "}<strong data-status={first.status}>{capabilityStatusLabel(first.status)}</strong>
+      {active.length > 1 && " · " + tr("{n} 项待处理","{n} active",{n:active.length})}
+    </summary>
+    <fieldset disabled={busy}>
+      {error && <p role="alert">{error}</p>}
+      {selected && action && identity ?
+        <CapabilityResult key={selected.id} receipt={selected} action={action} identity={identity}
+          webApp={plugin?.webApps.find(a => a.account === action.account && selected.result?.url &&
+            a.origins.includes(new URL(selected.result.url).origin))}
+          onBack={() => {setFocus("");setError("");}}
+          onDecide={(approve,browserSubject) => void run(() => capabilities.decide(selected.id,approve,browserSubject))}
+          onRefresh={() => void run(() => capabilities.refresh(selected.id))}
+          onOpen={artifact => void run(async () => {
+            const opened = await capabilities.open(scope,selected.id,artifact);
+            onOpenTab(opened.tabId);
+          })} />
+        : [...active,...rows.filter(r => !active.includes(r))].map(r => {
+          const p = snapshot?.plugins.find(item => item.slug === r.slug);
+          return <button key={r.id} type="button" className="kl-cap-item" onClick={() => setFocus(r.id)}>
+            <strong>{p?.name} · {r.result?.title ?? p?.actions.find(a => a.id === r.actionId)?.title}</strong>
+            <small>{capabilityStatusLabel(r.status)} · {new Date(r.updatedAt).toLocaleString()}</small>
+          </button>;
+        })}
+    </fieldset>
+  </details>;
+}

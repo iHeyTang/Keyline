@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { CapabilityPanel } from "../panels/CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import { tr, useI18n } from "../shared/i18n";
@@ -1000,6 +1001,10 @@ export function ConnectionsSettings({
       {error && <p className="settings-error keyline-error-text" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
 
       <div className="pp-conn-stack">
+        {isTauri() && <details className="pp-set-card kl-cap-settings">
+          <summary>{t("插件账号、面板与订阅","Plugin accounts, panels and subscriptions")}</summary>
+          <CapabilityPanel manage agentName="" />
+        </details>}
         {/* Software-level connected endpoints */}
         <div className="pp-set-section">
           <div className="pp-set-section-head pp-set-section-head-bar">
