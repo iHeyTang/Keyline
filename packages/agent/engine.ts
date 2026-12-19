@@ -7944,6 +7944,8 @@ export class AgentEngine {
       }
       case "browser_status":
         return this.browser.getStatus();
+      case "browser_tab_keep":
+        return this.browser.keepTab(validation(args.tabId, "页签标识", 120));
       case "browser_tab_create": {
         const url = typeof args.url === "string" ? args.url.trim() : "";
         if (url.length > 8_192) throw new Error("网页链接过长。");
@@ -7953,6 +7955,10 @@ export class AgentEngine {
         const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
         const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+        if (args.preview === true) {
+          return this.browser.openPreview(url, { taskId, rootTaskId, channelId, agentId })
+            .then((opened) => ({ ...opened, snapshot: this.browser.getStatus() }));
+        }
         return this.browser.open({
           url,
           ...(tabId ? { tabId } : {}),

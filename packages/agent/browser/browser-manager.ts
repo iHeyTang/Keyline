@@ -101,8 +101,19 @@ export interface BrowserTakeoverOutcome {
   note?: string;
 }
 
+interface BrowserOpenParams {
+  url?: string;
+  tabId?: string;
+  profileId?: string;
+  newTab?: boolean;
+  reveal?: boolean;
+  activate?: boolean;
+  context?: BrowserActionContext;
+}
+
 interface InternalBrowserTab {
   tabId: string;
+  previewScope?: string;
   profileId?: string;
   url: string;
   title: string;
@@ -209,6 +220,7 @@ export class ControlledBrowserManager {
   }
 
   private readonly bindingActiveTab = new Map<string, string>();
+  private readonly previewOpens = new Map<string, Promise<unknown>>();
   private recording: BrowserRecordingSession | null = null;
   private updatedAt = Date.now();
 
@@ -220,6 +232,7 @@ export class ControlledBrowserManager {
   private snapshotTab(tab: InternalBrowserTab): BrowserTabSnapshot {
     return {
       tabId: tab.tabId,
+      ...(tab.previewScope ? { preview: true } : {}),
       ...(tab.profileId ? { profileId: tab.profileId } : {}),
       url: tab.url,
       title: tab.title,
@@ -547,15 +560,51 @@ export class ControlledBrowserManager {
     tab.lastAgentActivityAt = Date.now();
   }
 
-  async open(params: {
-    url?: string;
-    tabId?: string;
-    profileId?: string;
-    newTab?: boolean;
-    reveal?: boolean;
-    activate?: boolean;
-    context?: BrowserActionContext;
-  }): Promise<{ tabId: string; url: string; title: string; isNewTab: boolean; profileId?: string }> {
+  // Only links clicked by the user in a conversation opt into preview reuse.
+  // Serializing per conversation keeps quick clicks in order, including during
+  // initial native tab creation. Other tabs and conversations stay independent.
+  async openPreview(url: string, scope: Pick<BrowserActionContext, "taskId" | "rootTaskId" | "channelId" | "agentId">) {
+    const context: BrowserActionContext = { ...scope, actor: "human" };
+    const taskId = scope.rootTaskId || scope.taskId;
+    const key = taskId ? "task:" + taskId : scope.channelId ? "channel:" + scope.channelId : undefined;
+    if (!key) throw new Error("请在对应对话中打开网页预览。");
+    const safeUrl = assertSafeHttpUrl(url, false);
+    const previous = this.previewOpens.get(key);
+    const open = async () => {
+      const tab = Array.from(this.tabs.values()).find((item) => item.previewScope === key);
+      if (tab?.url === safeUrl) {
+        this.activateTab(tab.tabId);
+        return { tabId: tab.tabId, url: tab.url, title: tab.title, isNewTab: false };
+      }
+      if (tab && this.driver.hasPreviewEdit && await this.driver.hasPreviewEdit(tab.tabId).catch(() => true)) {
+        this.keepTab(tab.tabId);
+      }
+      const tabId = tab?.previewScope === key && this.tabs.has(tab.tabId) ? tab.tabId : undefined;
+      return this.openInTab({ url: safeUrl, context, tabId }, key);
+    };
+    const pending = previous ? previous.then(open, open) : open();
+    this.previewOpens.set(key, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.previewOpens.get(key) === pending) this.previewOpens.delete(key);
+    }
+  }
+
+  keepTab(tabId: string) {
+    const tab = this.tabs.get(tabId);
+    if (tab?.previewScope) {
+      delete tab.previewScope;
+      this.emitState();
+    }
+    return this.getSnapshot();
+  }
+
+  async open(params: BrowserOpenParams) {
+    return this.openInTab(params);
+  }
+
+  private async openInTab(params: BrowserOpenParams, previewScope?: string) {
     const actor = params.context?.actor ?? "agent";
     const rawUrl = (params.url ?? "").trim();
     const safeUrl = actor === "human"
@@ -591,7 +640,7 @@ export class ControlledBrowserManager {
       if (reveal && targetTab.url === safeUrl) {
         return { ...await this.switchTab({ tabId: targetTab.tabId, context: params.context, reveal }), isNewTab: false };
       }
-      await this.waitIfHumanControlling(targetTab, actor);
+      if (actor === "agent") await this.waitIfHumanControlling(targetTab, actor);
       this.markAgentOperating(targetTab, params.context);
       targetTab.url = safeUrl;
       targetTab.isLoading = safeUrl !== "about:blank";
@@ -630,6 +679,7 @@ export class ControlledBrowserManager {
     const { owner, bindingKey: ownerBindingKey } = this.buildOwner(params.context);
     const tab: InternalBrowserTab = {
       tabId,
+      ...(previewScope ? { previewScope } : {}),
       ...(profileId ? { profileId } : {}),
       url: safeUrl,
       title: "",
@@ -662,6 +712,7 @@ export class ControlledBrowserManager {
     try {
       const loc = await this.driver.createTab(tabId, safeUrl, {
         waitForSettle: actor === "agent",
+        ...(previewScope ? { preview: true } : {}),
         ...(profileId ? { profileId } : {}),
       });
       if (loc.url) tab.url = loc.url;
@@ -1081,6 +1132,7 @@ export class ControlledBrowserManager {
       });
       tab.manualGate = { promise, resolve: release };
     }
+    delete tab.previewScope;
     tab.controlState = "human";
     this.logAction(tab, {
       kind: autoPaused ? "auto_paused" : "manual_takeover",
@@ -1463,6 +1515,11 @@ export class ControlledBrowserManager {
       if (event.isLoading === false && /^https?:\/\//i.test(tab.url)) {
         void this.driver.installDiagnosticsHook?.(tab.tabId).catch(() => {});
       }
+      return;
+    }
+
+    if (event.type === "user_edit") {
+      this.keepTab(event.tabId);
       return;
     }
 

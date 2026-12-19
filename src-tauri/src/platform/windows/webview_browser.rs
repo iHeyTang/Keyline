@@ -61,6 +61,7 @@ pub(crate) fn tab_create(
     tab_id: &str,
     url: Url,
     profile_id: Option<&str>,
+    preview: bool,
 ) -> Result<(), String> {
     let label = browser_tab_window_label(tab_id);
     if let Some(existing) = app.get_webview_window(&label) {
@@ -110,6 +111,18 @@ pub(crate) fn tab_create(
                 crate::browser::emit_native_event(ev.to_string());
             });
 
+        if preview {
+            // WebView2 checks this marker just before a conversation preview is reused.
+            builder = builder.initialization_script(r#"
+                (() => {
+                    let edited = false;
+                    Object.defineProperty(window, "__keylinePreviewEdited", { get: () => edited });
+                    for (const type of ["beforeinput", "input", "change", "compositionstart", "drop"]) {
+                        window.addEventListener(type, e => { if (e.isTrusted) edited = true; }, true);
+                    }
+                })();
+            "#);
+        }
         if is_ephemeral {
             builder = builder.incognito(true);
         } else if let Some(dir) = data_dir {

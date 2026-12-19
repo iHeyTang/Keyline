@@ -178,8 +178,8 @@ import {
 } from "../shared/cloud-presentation";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
-import { resolveConversationPage } from "./browser-links";
-import { preferredLinkBrowser, type LinkBrowser } from "../shared/browser-link-preferences";
+import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } from "./browser-links";
+import { preferredLinkBrowser } from "../shared/browser-link-preferences";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
 import {
@@ -3014,26 +3014,29 @@ export function AgentWorkspaceWindow({
   const resolveLinkPage = (href: string) => linkScope
     ? resolveConversationPage(href, linkScope, browserSnapshot?.tabs ?? [])
     : undefined;
-  const openExternalLinkImplRef = useRef<(url: string, once?: LinkBrowser) => void>(() => {});
-  openExternalLinkImplRef.current = (url: string, once?: LinkBrowser) => {
+  const openExternalLinkImplRef = useRef<(url: string, once?: LinkOpenAction) => void>(() => {});
+  openExternalLinkImplRef.current = (url: string, once?: LinkOpenAction) => {
     const internal = agentInternalLink(url);
     if (!internal || internal.kind === "browser") {
       const page = resolveLinkPage(url);
       if (page && linkScope) {
-        if ((once ?? preferredLinkBrowser(page.url)) === "system") {
+        const action = conversationLinkAction(page, once ?? preferredLinkBrowser(page.url));
+        if (action.kind === "system") {
           void invoke("agent_open_link", { url: page.url.href }).catch((failure) => setError(errorText(failure)));
           return;
         }
+        const tabId = action.kind === "activate" ? action.tabId : undefined;
         if (linkScope.kind === "matter") {
-          setMatterBrowserReveal({ matterId: linkScope.taskId, tabId: page.tabId, nonce: Date.now() });
+          setMatterBrowserReveal({ matterId: linkScope.taskId, tabId, nonce: Date.now() });
         } else {
           setWorkspaceSidebarTab("browser");
           setDocSidebarVisible(true);
         }
-        const open = page.tabId
-          ? workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: page.tabId })
+        const open = action.kind === "activate"
+          ? workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: action.tabId })
           : workspaceRpc<{ snapshot: BrowserWorkspaceSnapshot }>("browser_tab_create", {
-              url: page.url.href, ...(linkScope.kind === "matter" ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
+              url: page.url.href, preview: action.preview,
+              ...(linkScope.kind === "matter" ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
                 : { channelId: linkScope.channelId, agentId: linkScope.agentId }),
             }).then((result) => result.snapshot);
         void open.then(setBrowserSnapshot).catch((failure) => setError(errorText(failure)));

@@ -1,7 +1,20 @@
+import type { LinkBrowser } from "../shared/browser-link-preferences.ts";
 import type { BrowserTabSnapshot } from "../../packages/agent/protocol.ts";
 import { isConversationTab } from "../shared/browser-collaboration.ts";
 import type { BrowserConversationScope } from "../shared/browser-library.ts";
 import { agentExternalUrl, agentInternalLink } from "./agent-links.ts";
+
+export type LinkOpenAction = LinkBrowser | "new-tab";
+
+export function opensSeparateTab(event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey">) {
+  return event.button === 1 || (event.button === 0 && (event.metaKey || event.ctrlKey));
+}
+
+export function conversationLinkAction(page: ConversationPage, action: LinkOpenAction) {
+  if (action === "system") return { kind: "system" as const };
+  if (action !== "new-tab" && page.tabId) return { kind: "activate" as const, tabId: page.tabId };
+  return { kind: "create" as const, preview: action !== "new-tab" };
+}
 
 export interface ConversationPage {
   url: URL;
