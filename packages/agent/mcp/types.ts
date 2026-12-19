@@ -271,7 +271,7 @@ export interface McpBridgeCallbacks {
   toolSecretStore?: MicroToolSecretStore;
   microToolHostBridge?: MicroToolHostApiBridge;
   microToolTestHostBridge?: MicroToolHostApiBridge;
-  listPluginAgentTools?: () => Array<{
+  listPluginAgentTools?: (scope: Pick<McpRunGrant, "agentId" | "channelId" | "taskId">) => Array<{
     pluginSlug: string;
     pluginName: string;
     tool: {

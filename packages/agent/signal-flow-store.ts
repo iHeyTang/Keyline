@@ -1,3 +1,4 @@
+import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -316,6 +317,18 @@ export class SignalFlowStore {
   }
 
   upsertFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
+    if (isPluginTarget(input.target) || input.id?.trim().startsWith("flow:plugin:")) {
+      throw new Error("请使用本地插件设置管理自动化规则。");
+    }
+    return this.saveFlow(input, now);
+  }
+
+  upsertPluginActionFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
+    validatePluginFlow(input);
+    return this.saveFlow(input, now);
+  }
+
+  private saveFlow(input: SignalFlowRuleInput, now: number): SignalFlowRule {
     const existing = input.id ? this.getFlow(input.id) : undefined;
     const id = existing?.id ?? input.id?.trim() ?? `flow:${randomUUID()}`;
     const title = input.title.trim() || "未命名连线流";
@@ -382,6 +395,7 @@ export class SignalFlowStore {
   setFlowEnabled(id: string, enabled: boolean, now = Date.now()): SignalFlowRule {
     const existing = this.getFlow(id);
     if (!existing) throw new Error(`未找到连线流规则：${id}`);
+    if (enabled && isPluginTarget(existing.target)) throw new Error("请使用本地插件设置重新授权自动化规则。");
     this.db.prepare(`
       UPDATE signal_flow_rules
       SET enabled = ?, consecutive_errors = CASE WHEN ? = 1 THEN 0 ELSE consecutive_errors END, updated_at = ?

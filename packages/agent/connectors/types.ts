@@ -21,7 +21,7 @@ export const BUILTIN_CONNECTOR_PLATFORMS: readonly BuiltinConnectorPlatform[] = 
 ] as const;
 
 const BUILTIN_PLATFORM_SET = new Set<string>(BUILTIN_CONNECTOR_PLATFORMS);
-export const EXTERNAL_CONNECTOR_PLATFORM_RE = /^ext:[a-z0-9][a-z0-9._-]{1,47}$/;
+export const EXTERNAL_CONNECTOR_PLATFORM_RE = /^ext:[a-z0-9][a-z0-9._-]{1,47}(?::[a-zA-Z0-9][a-zA-Z0-9._-]{0,63})?$/;
 
 export function isBuiltinConnectorPlatform(value: string): value is BuiltinConnectorPlatform {
   return BUILTIN_PLATFORM_SET.has(value);
@@ -280,6 +280,8 @@ export interface PlatformEndpointConfig {
   ownerDmTitle?: string;
   ownerDmReplyContext?: Record<string, unknown>;
   userOAuthAuthorizedAt?: number;
+  /** Changes on interactive authorization, never on an access-token refresh. */
+  userOAuthGrantId?: string;
   userOAuthScopes?: string[];
   robotCode?: string;
   // GitHub

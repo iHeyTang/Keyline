@@ -1,0 +1,150 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useI18n } from "../shared/i18n";
+import { capabilities, type FlowTarget, type SubscriptionState } from "./capability-rpc";
+import { safeCapabilityUrl } from "./capability-model";
+
+interface Props {
+  slug: string;
+  endpointId: string;
+  sourceId: string;
+  title: string;
+}
+
+export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Props) {
+  const { tr, formatDateTime } = useI18n();
+  const [status, setStatus] = useState<SubscriptionState>();
+  const [confirm, setConfirm] = useState<"enable" | "disable">();
+  const [waiting, setWaiting] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const latest = useRef(0);
+
+  const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2]) => {
+    const request = ++latest.current;
+    setWaiting(true);
+    setConfirm(undefined);
+    setError("");
+    setNotice("");
+    try {
+      const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op);
+      if (request !== latest.current) return;
+      setStatus(next);
+      if (op === "verify") {
+        if (verificationToken) {
+          // The one-time secret must not enter React state, DOM, logs or persistent storage.
+          await copyTextToClipboard(verificationToken);
+          setNotice(tr("验证码已复制，请粘贴到服务商的订阅设置。", "Paste the copied code in the provider’s subscription settings."));
+        } else setNotice(tr("暂未收到验证码。", "No verification code yet."));
+      }
+    } catch (failure) {
+      if (request === latest.current) setError(String(failure));
+    } finally {
+      if (request === latest.current) setWaiting(false);
+    }
+  }, [slug, endpointId, sourceId, tr]);
+
+  useEffect(() => {
+    void update("status");
+    return () => { latest.current++; };
+  }, [update]);
+
+  return (
+    <section className="kl-cap-block">
+      <strong>{title}</strong>
+      {status && (
+        <>
+          <p>{status.pendingRemoval
+            ? tr("已暂停接收，等待联网删除云端订阅。", "Paused. Cloud removal will finish when online.")
+            : status.enabled
+            ? status.verified ? tr("已收到签名事件", "Signed event received") : tr("等待首条签名事件", "Awaiting the first signed event")
+            : tr("云端回调未开启，仍可使用本地轮询。", "Cloud webhook off. Local polling is still available.")}</p>
+          {status.enabled && safeCapabilityUrl(status.url) && (
+            <label className="kl-cap-field">
+              {tr("将地址添加到服务商的 Webhook 设置", "Add this URL to the provider’s webhook settings")}
+              <input readOnly value={status.url} onFocus={(e) => e.currentTarget.select()} />
+            </label>
+          )}
+          {status.enabled && !status.verified && (
+            <button type="button" disabled={waiting} onClick={() => void update("verify")}>
+              {tr("获取并复制验证码", "Get and copy verification code")}
+            </button>
+          )}
+          <p>{tr("待处理 {pending} · 失败 {failed}", "Pending {pending} · Failed {failed}", { pending: status.pending, failed: status.failed })}
+            {status.lastSyncAt ? " · " + formatDateTime(status.lastSyncAt) : ""}
+          </p>
+        </>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {notice && <p role="status">{notice}</p>}
+      {confirm ? (
+        <>
+          <p>{confirm === "enable"
+            ? tr("启用后，第三方的变更通知将经过 Keyline 云端接收。需先登录云端。", "Requires sign-in. Keyline Cloud will receive change notifications from this service.")
+            : tr("确定删除这个账号的云端订阅和回调地址？", "Delete this account’s cloud subscription and webhook URL?")}</p>
+          <div className="kl-cap-row">
+            <button type="button" disabled={waiting} onClick={() => setConfirm(undefined)}>{tr("取消", "Cancel")}</button>
+            <button type="button" disabled={waiting} onClick={() => void update(confirm)}>{tr("确认", "Confirm")}</button>
+          </div>
+        </>
+      ) : (
+        <div className="kl-cap-row">
+          {status && !status.pendingRemoval && (
+            <button type="button" disabled={waiting} onClick={() => setConfirm(status.enabled ? "disable" : "enable")}>
+              {status.enabled ? tr("停用云端回调", "Disable webhook") : tr("启用云端回调", "Enable webhook")}
+            </button>
+          )}
+          <button type="button" disabled={waiting} onClick={() => void update(status ? "sync" : "status")}>
+            {waiting ? tr("检查中…", "Checking…") : status ? tr("同步并重试", "Sync and retry") : tr("刷新", "Refresh")}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function PageChangeFlow({ target, authorized, name }: {
+  target: FlowTarget;
+  authorized: boolean;
+  name: string;
+}) {
+  const { tr } = useI18n();
+  const [active, setActive] = useState<boolean>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const { slug, endpointId, agentId, channelId, actionId } = target;
+  useEffect(() => {
+    let live = true;
+    capabilities.flowStatus({ slug, endpointId, agentId, channelId, actionId })
+      .then((r) => { if (live) setActive(r.enabled); })
+      .catch((e) => { if (live) setError(String(e)); });
+    return () => { live = false; };
+  }, [slug, endpointId, agentId, channelId, actionId]);
+  const title = tr("页面变更时读取更新", "Read changed pages");
+
+  async function toggle() {
+    setError("");
+    setPending(true);
+    try {
+      const result = await capabilities.setPageFlow(target, !active, title);
+      setActive(result.enabled);
+    } catch (failure) {
+      setError(String(failure));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="kl-cap-block">
+      <strong>{title}</strong>
+      <p>{tr("允许「{name}」在此对话中读取已授权页面的更新。关闭云端回调后，本地轮询仍会触发此规则。",
+        "Allow {name} to read updates to authorized pages here. Local polling can still trigger this rule when the webhook is off.", { name })}</p>
+      {!authorized && <p>{tr("请先在「授权」中允许该伙伴读取页面。", "Grant page reading to this partner under Access first.")}</p>}
+      {error && <p role="alert">{error}</p>}
+      <button type="button" disabled={pending || active === undefined || (!authorized && !active)} onClick={() => void toggle()}>
+        {active ? tr("停用自动读取", "Disable automatic reading") : tr("启用自动读取", "Enable automatic reading")}
+      </button>
+    </section>
+  );
+}

@@ -9,9 +9,11 @@ import type {
 } from "../connectors/types.ts";
 import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../workspace-diff.ts";
 import type { A2UISurfaceState } from "../a2ui.ts";
+import type { CapabilityDeclarations } from "./capability-types.ts";
 import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
+export const KEYLINE_CAPABILITY_SCHEMA_VERSION = 2 as const;
 export const KEYLINE_PLUGIN_MANIFEST_FILE = "manifest.json";
 export const KEYLINE_PLUGIN_REGISTRY_FILE = "registry.json";
 export const KEYLINE_PLUGIN_BINDINGS_FILE = "project-bindings.json";
@@ -215,6 +217,8 @@ export interface PluginMicroToolContribution {
   description: string;
   entry: string;
   ui?: "a2ui" | "schema" | "webview";
+  /** Retained when reading legacy manifests. Tool launch remains independent of projects. */
+  scopeMode?: "global" | "project_bound";
   keywords?: string[];
   triggers?: MicroToolTriggerIntent[];
   permissions?: string[];
@@ -407,7 +411,7 @@ export interface PluginIslandSnapshotResponse {
   updatedAt: number;
 }
 
-export interface KeylinePluginContributes {
+export interface KeylinePluginContributes extends Partial<CapabilityDeclarations> {
   connectors?: readonly PluginConnectorContribution[];
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
   workspaceDiff?: readonly PluginWorkspaceDiffContribution[];
@@ -422,7 +426,7 @@ export interface KeylinePluginContributes {
 }
 
 export interface KeylinePluginManifest {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   kind: "plugin";
   slug: string;
   name: string;
@@ -457,6 +461,11 @@ export interface KeylinePluginImportPreview {
   riskLevel: "standard" | "elevated";
   riskNotice?: string;
   contributionSummary: {
+    accounts?: number;
+    actions?: number;
+    resources?: number;
+    eventSources?: number;
+    webApps?: number;
     connectors: number;
     workspaceHooks: number;
     workspaceDiff?: number;

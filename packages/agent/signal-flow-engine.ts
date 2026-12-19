@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
+import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
+import type { CapabilityReceipt } from "./plugins/capability-types.ts";
 import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
 import type { FeishuBitableListRecordsResponse } from "./connectors/feishu-workspace.ts";
 import type { GitHubCommentSummary, GitHubIssueSummary } from "./connectors/github-workspace.ts";
@@ -16,6 +18,7 @@ import {
   type SignalFlowRule,
   type SignalFlowRuleInput,
   type SignalProjectRouteRule,
+  type SignalPluginBinding,
   type StagedActionInput,
   type StagedActionRecord,
   type StagedActionType,
@@ -501,6 +504,13 @@ export interface SignalFlowEngineDeps {
     flow: SignalFlowRule;
     signal: ExternalSignal;
   }) => Promise<{ targetId?: string; summary: string }>;
+  invokePluginAction?: (call: {
+    target: SignalPluginBinding;
+    input: Record<string, unknown>;
+    requestId: string;
+    sourceEndpointId: string;
+    sourcePlatform: string;
+  }) => Promise<CapabilityReceipt>;
   stageAction: (input: StagedActionInput) => StagedActionRecord;
   executeActionImmediately: (input: StagedActionInput) => Promise<{ ok: boolean; actionId: string; error?: string }>;
   aiTriageSignal?: (params: {
@@ -641,6 +651,8 @@ export class SignalFlowEngine {
     for (const flow of flows) {
       if (flow.source.kind !== "connector_event") continue;
       const src = flow.source;
+      const pluginFlow = isPluginTarget(flow.target);
+      if (pluginFlow && (obs.sourceKind !== "feed" || !obs.externalEventId || obs.isLocalManagedBot)) continue;
       if (src.platform && src.platform !== obs.platform) continue;
       if (src.endpointId && src.endpointId !== obs.endpointId) continue;
       if (src.externalChatId && src.externalChatId !== obs.externalChatId) continue;
@@ -656,6 +668,7 @@ export class SignalFlowEngine {
         endpointId: obs.endpointId,
         externalChatId: obs.externalChatId,
         externalMessageId: obs.externalMessageId ?? obs.externalEventId,
+        ...(pluginFlow ? { externalEventId: obs.externalEventId } : {}),
         chatTitle: obs.chatTitle ?? "",
         senderName: obs.senderName ?? "",
         senderOpenId: obs.senderOpenId ?? "",
@@ -686,8 +699,27 @@ export class SignalFlowEngine {
         occurredAt: obs.timestamp || Date.now(),
       };
 
-      const res = await this.processSignals(flow, [signal], { seedOnly: false });
-      dispatchedTotal += res.dispatched + res.updatedLinked;
+      if (pluginFlow) {
+        try {
+          validatePluginFlow(flow);
+          const res = await this.processSignals(flow, [signal], { seedOnly: false });
+          dispatchedTotal += res.dispatched;
+          this.deps.store.recordPollState(flow.id, {
+            polledAt: Date.now(), incrementTrigger: res.dispatched, lastTriggeredAt: res.lastTriggeredAt,
+            lastEventTitle: res.lastEventTitle,
+          });
+        } catch {
+          // Do not block a user's other flows or persist sensitive parameters on a denied action.
+          this.deps.store.recordFlowRun({
+            flowId: flow.id, signalEntityKey: signal.entityKey, outcome: "error", targetKind: "execute_action",
+            summary: "插件动作未完成，请核对来源、账号授权、参数及操作回执。",
+          });
+        }
+        this.deps.onStateChanged?.();
+      } else {
+        const res = await this.processSignals(flow, [signal], { seedOnly: false });
+        dispatchedTotal += res.dispatched + res.updatedLinked;
+      }
     }
     return dispatchedTotal;
   }
@@ -1718,6 +1750,46 @@ export class SignalFlowEngine {
         summary: `0-Token 小工具已执行：${boundText(ran.outputText || "完成", 160)}`,
       });
       return { kind: "dispatched", targetKind: "tool", targetId: target.toolId };
+    }
+
+    // Capability actions are always bound to the local host approval journal.
+    // They never pass through legacy staging, the direct executor or action_stage.
+    if (isPluginTarget(target)) {
+      const { binding, sourcePlatform } = validatePluginFlow(flow);
+      const externalId = signal.payload.externalEventId;
+      const current = this.deps.store.getFlow(flow.id);
+      if (!this.deps.invokePluginAction || !current?.enabled || current.updatedAt !== flow.updatedAt ||
+          signal.sourceKind !== "connector_event" || signal.payload.sourceKind !== "feed" ||
+          signal.payload.endpointId !== binding.endpointId || signal.payload.platform !== sourcePlatform ||
+          typeof externalId !== "string" || !externalId) {
+        throw new Error("未授权的插件事件。");
+      }
+      const input = interpolateSignalParams(target.paramsTemplate, ctx);
+      const requestId = createHash("sha256").update(JSON.stringify([flow.id, binding, externalId])).digest("hex");
+      const receipt = await this.deps.invokePluginAction({
+        target: binding, sourceEndpointId: binding.endpointId, sourcePlatform, input, requestId,
+      });
+      if (!receipt.id || receipt.source !== "automation" || receipt.slug !== binding.slug ||
+          receipt.endpointId !== binding.endpointId || receipt.actionId !== binding.actionId ||
+          receipt.agentId !== binding.agentId || receipt.channelId !== binding.channelId ||
+          (receipt.risk !== "read" && receipt.status !== "pending" && !receipt.approvedAt) ||
+          !["pending", "running", "success"].includes(receipt.status)) {
+        throw new Error("插件调用未获批准或回执不匹配。");
+      }
+      this.deps.store.upsertEntityState({
+        sourceId: flow.id, entityKey: signal.entityKey, flowId: flow.id, sourceKind: signal.sourceKind,
+        title: signal.title, sourceUrl: signal.url, fingerprint: signal.fingerprint,
+        status: receipt.status === "success" ? "completed" : "active",
+        linkedTargetKind: "action", linkedTargetId: receipt.id,
+        incrementTrigger: true, originRef: signal.originRef, at: now,
+      });
+      this.deps.store.recordFlowRun({
+        flowId: flow.id, signalEntityKey: signal.entityKey, signalTitle: signal.title, outcome: "dispatched",
+        targetKind: target.kind, targetId: receipt.id,
+        summary: receipt.status === "pending" ? "插件动作等待本机审批" :
+          receipt.status === "running" ? "插件动作执行中" : "插件动作已完成",
+      });
+      return { kind: "dispatched", targetKind: "action", targetId: receipt.id };
     }
 
     // 3. Direct or Staged Action Target (no Matter needed!)

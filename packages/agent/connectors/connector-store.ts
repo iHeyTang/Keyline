@@ -1,3 +1,4 @@
+import { ConnectorInbox, CONNECTOR_INBOX_SQL } from "./connector-inbox.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -37,7 +38,10 @@ function parseJson<T>(raw: unknown, fallback: T): T {
 export class ConnectorStore {
   private readonly db: DatabaseSync;
 
+  readonly inbox: ConnectorInbox;
+
   constructor(db: DatabaseSync) {
+    this.inbox = new ConnectorInbox(db);
     this.db = db;
   }
 
@@ -127,6 +131,7 @@ export class ConnectorStore {
         UNIQUE(endpoint_id, external_event_id)
       ) STRICT;
 
+      ${CONNECTOR_INBOX_SQL}
       CREATE TABLE IF NOT EXISTS connector_cursors (
         endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
         cursor_key TEXT NOT NULL,

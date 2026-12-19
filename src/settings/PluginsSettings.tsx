@@ -23,6 +23,7 @@ import { Button, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
 import { resolvePluginVersionState } from "../panels/plugin-version-state";
+import { capabilityRiskLabel } from "../panels/capability-model";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
   CalloutAlertIcon,
@@ -104,6 +105,11 @@ function countPluginCapabilities(manifest: KeylinePluginRecord["manifest"]): num
   const c = manifest.contributes;
   return (
     (c.connectors?.length ?? 0)
+    + (c.accounts?.length ?? 0)
+    + (c.actions?.length ?? 0)
+    + (c.resources?.length ?? 0)
+    + (c.eventSources?.length ?? 0)
+    + (c.webApps?.length ?? 0)
     + (c.workspacePanels?.length ?? 0)
     + (c.workspaceHooks?.length ?? 0)
     + (c.workspaceDiff?.length ?? 0)
@@ -147,6 +153,10 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: T
   const c = manifest.contributes;
   const tags: string[] = [];
   if (c.connectors?.length) tags.push(tr("外部连接器 ×{count}", "Connectors ×{count}", { count: c.connectors.length }));
+  for (const { key, title } of applicationGroups(tr)) {
+    const count = c[key]?.length;
+    if (count) tags.push(title + " ×" + count);
+  }
   if (c.workspacePanels?.length) tags.push(tr("工作区面板 ×{count}", "Workspace Panels ×{count}", { count: c.workspacePanels.length }));
   if (c.workspaceHooks?.length) tags.push(tr("工作区钩子 ×{count}", "Workspace Hooks ×{count}", { count: c.workspaceHooks.length }));
   if (c.workspaceDiff?.length) tags.push(tr("变更审查 ×{count}", "Diff Providers ×{count}", { count: c.workspaceDiff.length }));
@@ -160,12 +170,26 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: T
   return tags;
 }
 
+function applicationGroups(tr: TrFn) {
+  return [
+    { key: "accounts", title: tr("账号类型", "Account types") },
+    { key: "actions", title: tr("应用操作", "App actions") },
+    { key: "resources", title: tr("资源", "Resources") },
+    { key: "eventSources", title: tr("事件源", "Event sources") },
+    { key: "webApps", title: tr("网页应用", "Web apps") },
+  ] as const;
+}
+
 function summarizePreviewContributions(
   summary: KeylinePluginImportPreview["contributionSummary"],
   tr: TrFn,
 ): string[] {
   const tags: string[] = [];
   if (summary.connectors > 0) tags.push(tr("外部连接器 ×{count}", "Connectors ×{count}", { count: summary.connectors }));
+  for (const { key, title } of applicationGroups(tr)) {
+    const count = summary[key];
+    if (count) tags.push(title + " ×" + count);
+  }
   if (summary.workspacePanels > 0) tags.push(tr("工作区面板 ×{count}", "Workspace Panels ×{count}", { count: summary.workspacePanels }));
   if (summary.workspaceHooks > 0) tags.push(tr("工作区钩子 ×{count}", "Workspace Hooks ×{count}", { count: summary.workspaceHooks }));
   if ((summary.workspaceDiff ?? 0) > 0) tags.push(tr("变更审查 ×{count}", "Diff Providers ×{count}", { count: summary.workspaceDiff ?? 0 }));
@@ -1500,6 +1524,25 @@ export function PluginsSettings({
 
                   {detailTab === "capabilities" && (
                     <div className="kplugin-detail-caps">
+                      {!!c.accounts?.length && (
+                        <p>{tr("在事项或伙伴对话的侧栏打开「应用」，选择账号并单独授权。", "Open Apps in a task or partner sidebar to choose an account and grant access.")}</p>
+                      )}
+                      {applicationGroups(tr).map(({ key, title }) => c[key]?.length ? (
+                        <div key={key} className="kplugin-cap-group">
+                          <h4 className="kl-pd-block-heading">{title}</h4>
+                          {c[key].map((entry) => (
+                            <div key={entry.id} className="kplugin-cap-row">
+                              <div className="kplugin-cap-row-head">
+                                <span className="kplugin-cap-row-title">{entry.title}</span>
+                                {"risk" in entry && <span className="kplugin-chip">{capabilityRiskLabel(entry.risk)}</span>}
+                              </div>
+                              {"origins" in entry && <div className="kplugin-cap-row-sub">{entry.origins.join(" · ")}</div>}
+                              {"mcpUrl" in entry && entry.mcpUrl && <div className="kplugin-cap-row-sub">{entry.mcpUrl}</div>}
+                              {"delivery" in entry && <div className="kplugin-cap-row-sub">{entry.delivery.join(" · ")}</div>}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null)}
                       {c.workspacePanels?.length ? (
                         <div className="kplugin-cap-group">
                           <h4 className="kl-pd-block-heading">{tr("工作区面板", "Workspace Panels")}</h4>

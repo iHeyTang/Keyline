@@ -1,3 +1,4 @@
+import { CONNECTOR_INBOX_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
@@ -187,6 +188,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     mode: "transactional",
     up({ db }) {
       db.exec("UPDATE agents SET fallback_runtime_provider_ids_json = '[]' WHERE fallback_runtime_provider_ids_json != '[]'");
+    },
+  },
+  {
+    version: 14,
+    name: "0014_connector_inbox_and_webhooks",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(CONNECTOR_INBOX_SQL);
     },
   },
 ];

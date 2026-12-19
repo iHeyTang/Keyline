@@ -450,6 +450,8 @@ import {
   resolveWorkspaceTargetInfo, searchWorkspaceFiles,
 } from "./workspace-files.ts";
 import { AgentStore, decodeUpload, makeCheckpoint } from "./store.ts";
+import { CapabilityHost } from "./plugins/capability-host.ts";
+import { CapabilityMcp } from "./plugins/capability-mcp.ts";
 import {
   generateMatterTitleWithCompleter,
   hasSufficientContextForCreationTitle,
@@ -610,6 +612,7 @@ export class AgentEngine {
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
   readonly plugins: KeylinePluginRegistry;
+  readonly capabilities: CapabilityHost;
   private readonly workspaceSessions = new Map<string, {
     runId: string;
     taskId?: string;
@@ -961,6 +964,7 @@ export class AgentEngine {
     });
     this.connectors = new ConnectorManager({
       store: store.connectors,
+      getCapabilityCloud: () => this.cloudService,
       getAgentName: (id) => {
         try { return store.workspace.getAgent(id).name; } catch { return id; }
       },
@@ -1001,7 +1005,7 @@ export class AgentEngine {
       onTriggerPartnerTurn: (payload) => this.runConnectorTrigger(payload),
       onInboundEventObserved: (obs) => {
         this.asyncWakeups.handleConnectorEvent(obs);
-        void this.signalFlows.ingestConnectorEvent(obs).catch(() => {});
+        return this.signalFlows.ingestConnectorEvent(obs).then(() => {});
       },
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.getAgent(request.agentId);
@@ -1147,6 +1151,7 @@ export class AgentEngine {
     this.plugins = new KeylinePluginRegistry({
       dataDir: store.dataDir,
       connectorManager: this.connectors,
+      onCapabilityRetired: (manifest, uninstall) => this.capabilities.retire(manifest,uninstall),
       onEvent: (ev) => {
         this.emitCustomEvent?.("plugin-event", ev);
       },
@@ -1213,6 +1218,18 @@ export class AgentEngine {
       onStateChange: (snapshot) => {
         this.emitCustomEvent?.("browser-state", snapshot);
       },
+    });
+    this.capabilities = new CapabilityHost({
+      store, registry:this.plugins, connectors:this.connectors, browser:this.browser,
+      mcp:new CapabilityMcp({
+        hostSecretGet:async key => {
+          const res = await host("connector.secret_get",{key}) as {value?:string|null}|string|null;
+          return typeof res === "string" ? res : res?.value;
+        },
+        hostSecretSet:async (key,value) => { await host("connector.secret_set",{key,value}); },
+        hostSecretDelete:async key => { await host("connector.secret_delete",{key}); },
+      }),
+      onChange:() => this.emitCustomEvent?.("plugin-capabilities-changed",{}),
     });
     this.mcp = new LocalMcpBridge(store, {
       hostCall: host,
@@ -1338,9 +1355,10 @@ export class AgentEngine {
       toolSecretStore: this.toolSecretStore,
       microToolHostBridge: this.microToolHostBridge,
       microToolTestHostBridge: this.microToolTestHostBridge,
-      listPluginAgentTools: () => this.plugins.listPluginAgentTools(),
+      listPluginAgentTools: scope => [...this.plugins.listPluginAgentTools(), ...this.capabilities.listTools(scope)],
       callPluginAgentTool: (pluginSlug, toolName, args, context) =>
-        this.plugins.callPluginAgentTool(pluginSlug, toolName, args, context),
+        this.capabilities.callTool(pluginSlug,toolName,args,context ?? {}) ??
+          this.plugins.callPluginAgentTool(pluginSlug, toolName, args, context),
       onListPlugins: () => this.plugins.listPlugins(),
       onInspectPlugin: (source) => this.plugins.inspectImport(source),
       onInstallPlugin: async (source) => {
@@ -1950,6 +1968,8 @@ export class AgentEngine {
     });
     this.signalFlows = new SignalFlowEngine({
       store: store.signalFlows,
+      invokePluginAction: ({target,input,requestId,sourceEndpointId,sourcePlatform}) =>
+        this.capabilities.automate(target,input,requestId,sourceEndpointId,sourcePlatform),
       listFeishuBitableRecords: (params) => this.connectors.listFeishuBitableRecords(params),
       runMicroTool: async ({ toolId, input }) => {
         const ran = await this.executeRegisteredTool({
@@ -2269,7 +2289,11 @@ export class AgentEngine {
     this.localCliServer = new LocalCliServer({
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
-      handleRpc: (method, args) => this.handle(method, args),
+      handleRpc: (method, args) => {
+        if (method === "plugin_capability_invoke") return this.capabilities.invokeCli(args);
+        if (method.startsWith("plugin_capability_")) throw new Error("请在本机工作台管理应用授权。");
+        return this.handle(method, args);
+      },
       onWakeSignal: (token, payload, meta) => this.asyncWakeups.handleWebhookSignal(token, payload, meta),
       onStatusSummary: () => ({
         organizations: this.store.workspace.listOrganizations().length,
@@ -2932,6 +2956,18 @@ export class AgentEngine {
       case "connector_platforms_list": {
         return this.connectors.listPlatformCatalog();
       }
+      case "plugin_capability_list":
+      case "plugin_capability_grant":
+      case "plugin_capability_invoke":
+      case "plugin_capability_decide":
+      case "plugin_capability_refresh":
+      case "plugin_capability_open":
+      case "plugin_capability_reference":
+      case "plugin_capability_auth":
+      case "plugin_capability_subscription":
+      case "plugin_capability_flow_status":
+      case "plugin_capability_flow_upsert":
+        return this.capabilities.handle(method,args);
       case "plugins_list": {
         return this.plugins.listPlugins();
       }
@@ -3163,6 +3199,7 @@ export class AgentEngine {
           throw new Error("请指定外部连接平台类型。");
         }
         return this.connectors.upsertEndpoint(input).then((saved) => {
+          if (input.endpointId) this.capabilities.invalidateEndpoint(input.endpointId);
           this.githubWatchers.sync();
           this.publish(this.snapshot());
           return saved;
@@ -3171,6 +3208,7 @@ export class AgentEngine {
       case "endpoint_toggle": {
         const endpointId = validation(args.endpointId, "连接标识", 120);
         return this.connectors.toggleEndpoint(endpointId, Boolean(args.enabled)).then((updated) => {
+          if (!args.enabled) this.capabilities.invalidateEndpoint(endpointId);
           this.githubWatchers.sync();
           this.publish(this.snapshot());
           return updated;
@@ -3185,6 +3223,7 @@ export class AgentEngine {
           }
         }
         return this.connectors.deleteEndpoint(endpointId).then((result) => {
+          this.capabilities.invalidateEndpoint(endpointId);
           recordSyncTombstone(this.store, "connector_endpoint", endpointId);
           this.markWorkspaceSyncDirty();
           this.githubWatchers.sync();
@@ -12901,7 +12940,7 @@ export class AgentEngine {
       throw new Error("桌面端 Agent 引擎已关闭。");
     }
     const method = req.method.trim();
-    if (!method || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
+    if (!method || method.startsWith("plugin_capability_") || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
       throw new Error(`操作「${method || "unknown"}」仅限在本机桌面端执行，不支持远程网页调用。`);
     }
 
@@ -20108,6 +20147,7 @@ export class AgentEngine {
       for (const wake of waiters) wake();
     }
     this.foregroundRunWaiters.clear();
+    this.capabilities.close();
     void this.mcp.close();
   }
 

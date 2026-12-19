@@ -677,6 +677,11 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "runtime_quota_status"
         | "runtime_discover"
         | "browser_tab_create"
+        | "plugin_capability_invoke"
+        | "plugin_capability_decide"
+        | "plugin_capability_open"
+        | "plugin_capability_refresh"
+        | "plugin_capability_reference"
         | "browser_tab_navigate"
         | "context_quick_run"
         | "partner_sandbox_test"
@@ -711,6 +716,10 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "connector_channel_history_search"
         | "plugin_inspect"
         | "plugin_import"
+        | "plugin_capability_auth"
+        | "plugin_capability_subscription"
+        | "feishu_oauth_poll"
+        | "feishu_oauth_begin"
         | "plugin_toggle"
         | "plugin_uninstall"
         | "plugin_sidecar_install"
@@ -2184,6 +2193,19 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "endpoint_sync_now",
     "connector_platforms_list",
     "plugins_list",
+    "plugin_capability_list",
+    "plugin_capability_grant",
+    "plugin_capability_invoke",
+    "plugin_capability_decide",
+    "plugin_capability_refresh",
+    "plugin_capability_open",
+    "plugin_capability_reference",
+    "plugin_capability_auth",
+    "plugin_capability_subscription",
+    "plugin_capability_flow_status",
+    "plugin_capability_flow_upsert",
+    "feishu_oauth_begin",
+    "feishu_oauth_poll",
     "plugin_inspect",
     "plugin_import",
     "plugin_toggle",

@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
+import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
+import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
 import { ConnectorStore } from "./connector-store.ts";
 import {
   FEISHU_DEFAULT_DOCS_READ_SCOPES,
@@ -17,6 +19,7 @@ import {
   normalizeFeishuApiDomain,
   parseStoredUserOAuthState,
   readFeishuDocument,
+  readFeishuRecordById,
   inspectFeishuConnectorLarkCliSync,
   searchFeishuDocs,
   syncFeishuConnectorToLarkCli,
@@ -287,7 +290,8 @@ export interface ConnectorManagerDeps {
     urgency?: string;
   }) => void;
   /** Real-time hook fired for every non-self-echo inbound connector event (used by durable AsyncWakeup subscriptions). */
-  onInboundEventObserved?: (obs: ConnectorEventObservation) => void;
+  onInboundEventObserved?: (obs: ConnectorEventObservation) => void | Promise<void>;
+  getCapabilityCloud?: () => CapabilityCloud;
   plugins?: ConnectorPlugin[];
   fetchImpl?: typeof fetch;
 }
@@ -387,6 +391,8 @@ export class ConnectorManager {
   private readonly deps: ConnectorManagerDeps;
   private readonly plugins = new Map<ConnectorPlatform, ConnectorPlugin>();
   private readonly platformMeta = new Map<ConnectorPlatform, ConnectorPlatformMeta>();
+  private readonly webhooks: CapabilityWebhooks;
+  private readonly polling = new Map<string, { result: Promise<number>; signal?: AbortSignal }>();
   private readonly running = new Map<string, RunningEndpoint>();
   private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
   private readonly lastRelayAtByChat = new Map<string, number>();
@@ -404,6 +410,7 @@ export class ConnectorManager {
 
   constructor(deps: ConnectorManagerDeps) {
     this.store = deps.store;
+    this.webhooks = new CapabilityWebhooks(deps.store.inbox, () => deps.getCapabilityCloud?.());
     this.deps = deps;
     this.feishuOAuth = new FeishuUserOAuthService(deps.fetchImpl);
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
@@ -586,6 +593,60 @@ export class ConnectorManager {
     };
   }
 
+  /** Host only. Do not expose raw endpoint operations through plugin_rpc. */
+  async invokeCapability(endpointId: string, platform: string, params: Record<string, unknown>): Promise<unknown> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (this.closed || !endpoint?.enabled || endpoint.platform !== platform) throw new Error("账号与平台不匹配或已停用。");
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!(plugin instanceof ExternalConnectorPluginAdapter)) throw new Error("该连接未提供能力调用。");
+    const ctx = await this.buildPluginContext(endpoint);
+    const latest = this.store.getEndpoint(endpoint.id);
+    if (this.closed || !latest?.enabled || latest.platform !== platform || latest.externalActorId !== endpoint.externalActorId ||
+        latest.externalAppId !== endpoint.externalAppId || this.plugins.get(endpoint.platform) !== plugin) {
+      throw new Error("调用前连接已失效。");
+    }
+    return plugin.invokeCapability(ctx, params);
+  }
+
+  async capabilitySubscription(args: Record<string, unknown>) {
+    const { slug, sourceId, endpointId, op } = args;
+    if (typeof slug !== "string" || typeof sourceId !== "string" || typeof endpointId !== "string") {
+      throw new Error("请指定插件、事件源与账号。");
+    }
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (this.closed || !endpoint) throw new Error("账号已失效。");
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!(plugin instanceof ExternalConnectorPluginAdapter) || !plugin.supportsWebhook(slug, sourceId)) {
+      throw new Error("此账号不支持所选事件源。");
+    }
+    if (op === "status") return this.webhooks.status(endpointId);
+    if (op === "disable") {
+      await this.webhooks.revoke(endpointId);
+      return this.webhooks.status(endpointId);
+    }
+    if (!endpoint.enabled) throw new Error("请启用此账号。");
+    switch (op) {
+      case "enable": {
+        const verified = await plugin.verify(await this.buildPluginContext(endpoint));
+        if (!verified.ok || !verified.externalAppId || !verified.externalActorId || !this.store.getEndpoint(endpointId)?.enabled) {
+          throw new Error("请先校验当前账号的工作区身份。");
+        }
+        this.store.updateEndpointIdentity(endpointId, verified);
+        await this.webhooks.subscribe({ ...endpoint, externalAppId: verified.externalAppId, externalActorId: verified.externalActorId }, slug, sourceId);
+        break;
+      }
+      case "verify":
+        return this.webhooks.verify(endpointId);
+      case "sync":
+        this.store.inbox.retryNow(endpointId);
+        await this.pollEndpointOnce(endpointId);
+        break;
+      default:
+        throw new Error("未知订阅操作。");
+    }
+    return this.webhooks.status(endpointId);
+  }
+
   private setEndpointStatus(endpointId: string, status: ConnectorEndpointStatus, error?: string) {
     this.store.updateEndpointStatus(endpointId, status, error);
     const ep = this.store.getEndpoint(endpointId);
@@ -706,6 +767,7 @@ export class ConnectorManager {
   async deleteEndpoint(endpointId: string): Promise<{ ok: boolean }> {
     const existing = this.store.getEndpoint(endpointId);
     if (!existing) return { ok: true };
+    await this.webhooks.revoke(existing.id);
     this.stopEndpoint(existing.id);
     const { deletedEndpointId, credentialKey } = this.store.deleteEndpoint(existing.id);
     if (deletedEndpointId && credentialKey) {
@@ -1293,17 +1355,80 @@ export class ConnectorManager {
   }
 
   async pollEndpointOnce(endpointId: string, signal?: AbortSignal): Promise<number> {
+    // Manual refresh and scheduled polls must never race to overwrite the same cursor.
+    const busy = this.polling.get(endpointId);
+    if (busy && !busy.signal?.aborted) return busy.result;
+    const result = this.receiveEndpointBatch(endpointId, signal);
+    this.polling.set(endpointId, { result, signal });
+    try {
+      return await result;
+    } finally {
+      if (this.polling.get(endpointId)?.result === result) this.polling.delete(endpointId);
+    }
+  }
+
+  private async receiveEndpointBatch(endpointId: string, signal?: AbortSignal): Promise<number> {
     const endpoint = this.store.getEndpoint(endpointId);
-    if (!endpoint) return 0;
+    if (this.closed || !endpoint?.enabled || signal?.aborted) return 0;
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.poll) return 0;
-    const ctx = await this.buildPluginContext(endpoint);
-    const events = await plugin.poll(ctx, signal ?? new AbortController().signal);
+    let lease: { valid(): boolean; failed: boolean } | undefined;
+    const active = () => {
+      if (this.closed || signal?.aborted || this.plugins.get(endpoint.platform) !== plugin) return false;
+      const latest = this.store.getEndpoint(endpointId);
+      return Boolean(latest?.enabled && latest.platform === endpoint.platform &&
+        latest.externalAppId === endpoint.externalAppId && latest.externalActorId === endpoint.externalActorId);
+    };
+    const inbox = this.store.inbox;
     let ingested = 0;
-    for (const event of events) {
-      const processed = await this.handleInboundEvent(event);
-      if (processed) ingested += 1;
+    let failed = false;
+    const drain = async () => {
+      for (const row of inbox.pending(endpointId)) {
+        if (!active() || (lease && !lease.valid())) break;
+        try {
+          const event: NormalizedInboundEvent = JSON.parse(row.payload);
+          if (event.endpointId !== endpointId || event.platform !== endpoint.platform) {
+            throw new Error("收件箱账号已变更。");
+          }
+          const processed = await this.handleInboundEvent(event, {
+            alreadyObserved: Boolean(row.observed),
+            observed: () => inbox.observe(endpointId, row.event_id),
+          });
+          if (processed) ingested++;
+          inbox.complete(endpointId, row.event_id);
+        } catch {
+          if (!active()) break;
+          failed = true;
+          inbox.retry(endpointId, row.event_id, row.attempts);
+        }
+      }
+    };
+    // A second device must not bypass a cloud lease conflict via a local
+    // fallback poll. Unsubscribed connectors make no cloud requests.
+    const ctx = await this.buildPluginContext(endpoint);
+    if (!active()) return ingested;
+    if (plugin instanceof ExternalConnectorPluginAdapter && inbox.webhook(endpointId)) {
+      lease = await this.webhooks.receive(endpoint, active, (source, id) => {
+        if (!plugin.supportsWebhook(plugin.platform.split(":")[1], source)) throw new Error("插件已停用事件源。");
+        return plugin.readWebhookEvent(ctx, source, id);
+      });
     }
+    // Recover committed events even if the next platform poll will fail.
+    await drain();
+    if (!active() || (lease && !lease.valid())) return ingested;
+    const cursors = new Map<string, string>();
+    const events = await plugin.poll({
+      ...ctx,
+      getCursor: (key) => cursors.get(key) ?? ctx.getCursor(key),
+      setCursor: (key, value) => { cursors.set(key, value); },
+    }, signal ?? new AbortController().signal);
+    if (!active() || (lease && !lease.valid())) return ingested;
+    inbox.accept(endpoint, events, () => {
+      for (const [key, value] of cursors) ctx.setCursor(key, value);
+    });
+    await drain();
+    if (lease?.failed) throw new Error("部分订阅事件未能回读，稍后将重试。");
+    if (failed) throw new Error("部分动态处理失败，已保存并安排重试。");
     return ingested;
   }
 
@@ -1511,7 +1636,10 @@ export class ConnectorManager {
    * Core inbound pipeline: LoopGuard -> Actor Alias Alignment -> Scope & Triage ->
    * Independent Channel Provisioning -> Trigger Partner Turn -> Outbound/Approval.
    */
-  async handleInboundEvent(rawEvent: NormalizedInboundEvent): Promise<boolean> {
+  async handleInboundEvent(
+    rawEvent: NormalizedInboundEvent,
+    receipt?: { alreadyObserved: boolean; observed(): void },
+  ): Promise<boolean> {
     let endpoint = this.store.getEndpoint(rawEvent.endpointId);
     if (!endpoint) return false;
 
@@ -1567,9 +1695,13 @@ export class ConnectorManager {
       return false;
     }
 
-    // 1.25 Real-time observation hook for durable AsyncWakeup `connector_event` subscriptions.
-    // Runs before binding/mention_only gates so active watches can observe replies and external bot cards immediately.
-    if (this.deps.onInboundEventObserved) {
+    // Mention policy governs replies, not observation. Never route excluded groups to
+    // automation. An explicitly subscribed feed need not have a chat binding.
+    const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
+    const observable = event.sourceKind !== "group" || bindings.some(({ scope }) =>
+      scope.groupPolicy !== "disabled" &&
+      (scope.groupPolicy !== "allowlist" || scope.allowChatIds?.includes(event.externalChatId)));
+    if (observable && !receipt?.alreadyObserved && this.deps.onInboundEventObserved) {
       try {
         const knownPeer = this.store.findManagedAgentByActor({
           platform: event.platform,
@@ -1582,7 +1714,7 @@ export class ConnectorManager {
           || this.store.listChannelLinksInExternalChat(event.platform, event.externalChatId)
             .find((l) => Boolean(l.externalTitle?.trim()))
             ?.externalTitle?.trim();
-        this.deps.onInboundEventObserved({
+        await this.deps.onInboundEventObserved({
           externalEventId: event.externalEventId,
           platform: event.platform,
           endpointId: endpoint.id,
@@ -1600,12 +1732,12 @@ export class ConnectorManager {
           ...(event.replyContext ? { replyContext: event.replyContext as Record<string, unknown> } : {}),
           timestamp: event.timestamp,
         });
-      } catch {
-        // Non-fatal: never block connector inbound handling
+        receipt?.observed();
+      } catch (err) {
+        // Poll receipts can retry. Interactive streams still deliver even if a watch fails.
+        if (receipt) throw err;
       }
     }
-
-    const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
 
     // 1.5 Software-level Owner DM registration & standalone system command/approval handling
     // Runs even when 0 partners are bound to this endpoint so standalone notification bots work seamlessly.
@@ -4315,6 +4447,12 @@ export class ConnectorManager {
     return listFeishuBitableRecords(ctx, { ...params, authMode: effectiveAuthMode });
   }
 
+  async readFeishuRecordById(params: FeishuBitableUpdateRecordOptions & { endpointId: string }) {
+    const endpoint = this.store.getEndpoint(params.endpointId);
+    if (!endpoint?.enabled || endpoint.platform !== "feishu") throw new Error("飞书连接不可用。");
+    return readFeishuRecordById(await this.buildFeishuWorkspaceContext(endpoint), params);
+  }
+
   async updateFeishuBitableRecord(params: FeishuBitableUpdateRecordOptions & {
     agentId?: string;
     endpointId?: string;
@@ -4420,6 +4558,7 @@ export class ConnectorManager {
       });
       this.store.patchEndpointConfig(endpoint.id, {
         userOAuthAuthorizedAt: Date.now(),
+        userOAuthGrantId: randomUUID(),
         ...(tokens.scopes.length ? { userOAuthScopes: tokens.scopes } : {}),
       });
     });

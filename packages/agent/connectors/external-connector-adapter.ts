@@ -1148,6 +1148,28 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     }
   }
 
+  // Only reachable through a host-approved action. Unlike the generic plugin
+  // process, this worker already holds the endpoint's credentials.
+  async invokeCapability(ctx: ConnectorPluginContext, params: Record<string, unknown>): Promise<unknown> {
+    return this.callOnEndpoint(ctx, "capability.invoke", { ...params, ...this.serializeContext(ctx) }, 30_000);
+  }
+
+  supportsWebhook(slug: string, sourceId: string): boolean {
+    return this.manifest.slug === slug &&
+      Boolean(this.manifest.contributes.eventSources?.some((source) =>
+        source.id === sourceId && source.delivery.includes("webhook")));
+  }
+
+  async readWebhookEvent(ctx: ConnectorPluginContext, sourceId: string, resourceId: string) {
+    const response = await this.callOnEndpoint<{ event?: unknown }>(ctx, "event.read", {
+      sourceId, resourceId, pageId: resourceId,
+    }, 30_000);
+    if (response?.event === null) return null; // confirmed inaccessible object
+    const event = sanitizeInboundEvent(response?.event, this.platform, ctx.endpoint.id);
+    if (!event || event.sourceKind !== "feed") throw new Error("业务事件必须返回受限的资料更新。");
+    return event;
+  }
+
   async verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult> {
     const raw = await this.callOnEndpoint<Record<string, unknown>>(ctx, "verify", {}, 20_000);
     return {
@@ -1297,6 +1319,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       cursors?: Record<string, string>;
     }>(ctx, "poll", {
       cursor: ctx.getCursor("poll_cursor"),
+      ...(this.manifest.schemaVersion === 2 ? { pageCursor: ctx.getCursor("poll_page") } : {}),
     }, 30_000);
     if (res?.cursors && typeof res.cursors === "object") {
       for (const [k, v] of Object.entries(res.cursors)) {
@@ -1308,6 +1331,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     for (const raw of rawEvents) {
       const sanitized = sanitizeInboundEvent(raw, this.platform, ctx.endpoint.id);
       if (sanitized) events.push(sanitized);
+      else if (this.manifest.schemaVersion === 2) throw new Error("连接器返回无效的轮询事件，未推进游标。");
     }
     return events;
   }
