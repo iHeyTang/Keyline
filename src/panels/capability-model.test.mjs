@@ -55,6 +55,14 @@ test("LibTV carries the scoped project identifier, never a selected row's genera
   assert.deepEqual(choiceValues(actionFields(schema), selected), { projectId: "p2", request: "", budget: "" });
 });
 
+test("a plugin-declared target needs no platform-specific suffix and cannot prefill the outgoing text", () => {
+  const action = { id:"inspect", risk:"read", resourceKey:"ticket",
+    inputSchema:{ properties:{ticket:{type:"string"},text:{type:"string"}} } };
+  const selected = pick({ticket:"alpha",text:"must be typed by the user"});
+  assert.equal(choiceAction([action],selected),action);
+  assert.deepEqual(choiceValues(actionFields(action.inputSchema),selected,action.resourceKey),{ticket:"alpha",text:""});
+});
+
 test("Citations preserve line boundaries and refuse links with credentials or unsupported protocols", () => {
   for (const url of ["file:///tmp/x", "https://me:pw@host/secret", "javascript:alert(1)", "http://a.test/", "https://test/\n"]) {
     assert.equal(safeCapabilityUrl(url), undefined);

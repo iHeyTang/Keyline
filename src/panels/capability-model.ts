@@ -73,15 +73,17 @@ export function actionFields(schema: Values | undefined) {
 
 // A selection can fill declared scalar identifiers only. Never submit the
 // resource's raw payload, a destination body, approval or account metadata.
-function hasResourceKey(choice: ResourceChoice, key: string) {
-  return /(?:Id|Token|_id|^id|^version|^cursor)$/.test(key) && Object.hasOwn(choice.input, key);
+function hasResourceKey(choice: ResourceChoice, key: string, resourceKey?: string) {
+  // Accept explicitly declared locators even when their name has no conventional suffix.
+  return (key === resourceKey || /(?:Id|Token|_id|^id|^version|^cursor)$/.test(key)) &&
+    Object.hasOwn(choice.input, key);
 }
 
-export function choiceValues(fields: SchemaField[], choice?: ResourceChoice) {
+export function choiceValues(fields: SchemaField[], choice?: ResourceChoice, resourceKey?: string) {
   const values = defaultFormValues(fields);
   if (!choice) return values;
   for (const field of fields) {
-    if (!hasResourceKey(choice, field.name)) continue;
+    if (!hasResourceKey(choice, field.name, resourceKey)) continue;
     const value = choice.input[field.name];
     if (field.kind === "string" && typeof value === "string") values[field.name] = value;
     if (field.kind === "select" && typeof value === "string" && field.enumValues?.includes(value)) {
@@ -92,7 +94,7 @@ export function choiceValues(fields: SchemaField[], choice?: ResourceChoice) {
   return values;
 }
 
-export function choiceAction<T extends { id: string; risk: string; inputSchema?: Values }>(
+export function choiceAction<T extends { id: string; risk: string; resourceKey?: string; inputSchema?: Values }>(
   actions: readonly T[], choice: ResourceChoice,
 ) {
   // Prefer the most specific target (row > table > document), then read access.
@@ -100,7 +102,7 @@ export function choiceAction<T extends { id: string; risk: string; inputSchema?:
   let best: T | undefined;
   let score = 0;
   for (const action of actions) {
-    const matched = actionFields(action.inputSchema).filter((field) => field.name !== "version" && hasResourceKey(choice, field.name));
+    const matched = actionFields(action.inputSchema).filter((field) => field.name !== "version" && hasResourceKey(choice, field.name, action.resourceKey));
     if (!matched.length) continue;
     const rank = 1000 * matched.length + 100 * Number(action.risk === "read") + matched.filter((f) => f.required).length;
     if (rank > score) { best = action; score = rank; }

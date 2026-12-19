@@ -16,7 +16,7 @@ export function CapabilityForm({ action, choice, onRun }: Props) {
   const { tr } = useI18n();
   const prefix = useId();
   const fields = actionFields(action.inputSchema);
-  const [values, setValues] = useState(() => choiceValues(fields, choice));
+  const [values, setValues] = useState(() => choiceValues(fields, choice, action.resourceKey));
   const [errors, setErrors] = useState<Record<string, string>>({});
   const options = choice?.values && Object.keys(choice.values);
   const [column, setColumn] = useState(options?.[0]);
