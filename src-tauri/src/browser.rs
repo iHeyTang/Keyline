@@ -1,4 +1,6 @@
 pub(crate) mod dispatch;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod viewport;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -7,9 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossbeam_channel::{bounded, unbounded, RecvTimeoutError, Sender};
+#[cfg(target_os = "macos")]
+use crossbeam_channel::RecvTimeoutError;
+use crossbeam_channel::{bounded, unbounded, Sender};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, Url};
+#[cfg(target_os = "macos")]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter, Url};
 
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -269,6 +275,13 @@ pub(crate) fn initialize(app: &AppHandle) {
                 let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
                 match kind {
                     "shortcut" => {
+                        #[cfg(target_os = "windows")]
+                        if event.get("key").and_then(Value::as_str) == Some("l") {
+                            use tauri::Manager;
+                            if let Some(win) = handle.get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) {
+                                let _ = win.set_focus();
+                            }
+                        }
                         let _ = handle.emit_to(
                             crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
                             "browser-shortcut",
@@ -834,7 +847,7 @@ pub(crate) async fn browser_popup_bookmark_menu(
     app: AppHandle,
     x: f64,
     y: f64,
-    mut folder: Value,
+    folder: Value,
 ) -> Result<Option<BookmarkMenuSelection>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -848,6 +861,7 @@ pub(crate) async fn browser_popup_bookmark_menu(
                     )
                     .to_owned()
                 })?;
+            let mut folder = folder;
             crate::browser_favicons::attach_menu_icon_paths(&app, &mut folder);
             let serialized = serde_json::to_string(&folder).map_err(|e| {
                 if crate::i18n::is_en() {
@@ -922,7 +936,8 @@ pub(crate) async fn browser_popup_bookmark_menu(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, x, y, folder);
-        Ok(None)
+        // A cancelled native menu returns None. Unsupported platforms must open the drawer.
+        Err(crate::i18n::tr("请使用书签侧栏。", "Use the bookmarks drawer.").into())
     }
 }
 

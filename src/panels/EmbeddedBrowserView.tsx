@@ -247,6 +247,8 @@ export function EmbeddedBrowserView({
 }: EmbeddedBrowserViewProps) {
   const { tr, locale } = useI18n();
   const omniboxIme = useImeCompositionGuard();
+  const mac = navigator.platform.startsWith("Mac");
+  const shortcut = mac ? "⌘" : "Ctrl+";
   const ownerTokenRef = useRef<symbol>(Symbol("embedded-browser-viewport"));
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -270,6 +272,8 @@ export function EmbeddedBrowserView({
   const [bookmarkQuery, setBookmarkQuery] = useState("");
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [activeBarFolderId, setActiveBarFolderId] = useState<string | null>(null);
+  const [pendingFolder, setPendingFolder] = useState<string | null>(null);
+  const folderButtonRef = useRef<HTMLButtonElement | null>(null);
   const [historyQuery, setHistoryQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -677,7 +681,7 @@ export function EmbeddedBrowserView({
     }
   };
 
-  // Native WKWebView viewport geometry sync
+  // Native viewport geometry and visibility sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
   const shouldShowNativeWebView = Boolean(
     activeTab
@@ -707,7 +711,7 @@ export function EmbeddedBrowserView({
 
     const pushBounds = (force = false) => {
       const el = viewportRef.current;
-      if (!shouldShowNativeWebView || !el || !activeTab) {
+      if (document.hidden || !shouldShowNativeWebView || !el || !activeTab) {
         syncBrowserViewport(owner, {
           visible: false,
           x: 0,
@@ -751,11 +755,14 @@ export function EmbeddedBrowserView({
     if (viewportRef.current) {
       ro.observe(viewportRef.current);
     }
+    const onVisibility = () => pushBounds(true);
+    document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("resize", scheduleBounds, { passive: true });
 
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       ro.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("resize", scheduleBounds);
     };
   }, [shouldShowNativeWebView, activeTab?.tabId, activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
@@ -948,6 +955,17 @@ export function EmbeddedBrowserView({
     folder: BookmarkTreeNode,
     anchorEl: HTMLElement,
   ) => {
+    const revealFolder = () => {
+      setBookmarkQuery("");
+      setExpandedFolders((prev) => ({
+        ...prev,
+        [folder.bucket + "::" + folder.path[0]]: true,
+        [folder.id]: true,
+      }));
+      setPendingFolder(folder.id);
+      openDrawerTab("bookmarks");
+    };
+    if (!mac) return revealFolder();
     const rect = anchorEl.getBoundingClientRect();
     setActiveBarFolderId(folder.id);
     try {
@@ -963,11 +981,22 @@ export function EmbeddedBrowserView({
         handleOpenSavedUrl(selection.url, Boolean(selection.openInNewTab));
       }
     } catch {
-      openDrawerTab("bookmarks");
+      revealFolder();
     } finally {
       setActiveBarFolderId((prev) => (prev === folder.id ? null : prev));
     }
-  }, [handleOpenSavedUrl, openDrawerTab]);
+  }, [handleOpenSavedUrl, mac, openDrawerTab]);
+
+  useEffect(() => {
+    if (!pendingFolder || drawerTab !== "bookmarks" || renderedDrawerTab !== "bookmarks") return;
+    const frame = requestAnimationFrame(() => {
+      const button = folderButtonRef.current;
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: "nearest" });
+      setPendingFolder(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pendingFolder, drawerTab, renderedDrawerTab]);
 
   const isTreeFolderExpanded = useCallback((node: BookmarkTreeNode, depth: number): boolean => {
     if (bookmarkQuery.trim()) return true;
@@ -988,6 +1017,8 @@ export function EmbeddedBrowserView({
       <div key={node.id} className="eb-tree-node" data-depth={String(depth)}>
         <button
           type="button"
+          ref={node.id === pendingFolder ? folderButtonRef : undefined}
+          aria-expanded={expanded}
           className="eb-folder-header"
           onClick={() => toggleTreeFolder(node, depth)}
         >
@@ -1030,7 +1061,7 @@ export function EmbeddedBrowserView({
               <div
                 key={bm.id}
                 className="eb-group-row eb-lib-row eb-tree-bookmark"
-                title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: bm.title, url: bm.url })}
+                title={tr("{title}\n{url}\n点击打开 · {key} 点击新页签", "{title}\n{url}\nClick to open · {key}-Click for new tab", { key: mac ? "⌘" : "Ctrl", title: bm.title, url: bm.url })}
                 onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
               >
                 <BrowserFavicon
@@ -1162,12 +1193,12 @@ export function EmbeddedBrowserView({
     return () => { live = false; void subscription.then((stop) => stop?.()); };
   }, []);
 
-  // Handle native browser keyboard shortcuts forwarded from WKWebView (⌘T, ⌘W, ⌘L)
+  // Forwarded by WKWebView or the WebView2 accelerator handler.
   useEffect(() => {
     let mounted = true;
     let unlisten: UnlistenFn | undefined;
     void listen<NativeShortcutEvent>("browser-shortcut", ({ payload }) => {
-      if (!mounted || !payload?.key) return;
+      if (!mounted || !payload?.key || (payload.tabId && payload.tabId !== activeTab?.tabId)) return;
       if (payload.key === "t") {
         void handleNewTab("");
       } else if (payload.key === "w" && activeTab) {
@@ -1187,10 +1218,10 @@ export function EmbeddedBrowserView({
     };
   }, [activeTab, handleNewTab, handleCloseTab]);
 
-  // Also handle ⌘T / ⌘L / ⌘W when focus is inside the embedded browser chrome or when sidebar is fullscreen
+  // Handle the same shortcuts when the browser toolbar has focus or the sidebar is fullscreen.
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       if (occluded || domModalOpen) return;
       const activeEl = document.activeElement;
       const focusInsideBrowser = Boolean(activeEl && shellRef.current?.contains(activeEl));
@@ -1210,7 +1241,7 @@ export function EmbeddedBrowserView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
@@ -1334,7 +1365,7 @@ export function EmbeddedBrowserView({
       <button
         type="button"
         className="eb-icon-btn"
-        title={tr("新建页签 (⌘T)", "New tab (⌘T)")}
+        title={tr("新建页签 ({key}T)", "New tab ({key}T)", { key: shortcut })}
         aria-label={tr("新建页签", "New tab")}
         onClick={() => { void handleNewTab(""); }}
       >
@@ -1416,7 +1447,7 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title={tr("后退 (⌘[)", "Back (⌘[)")}
+            title={mac ? tr("后退 (⌘[)", "Back (⌘[)") : tr("后退 (Alt+←)", "Back (Alt+←)")}
             aria-label={tr("后退", "Back")}
             disabled={!activeTab?.canGoBack}
             onClick={() => { void handleNavigate("back"); }}
@@ -1428,7 +1459,7 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title={tr("前进 (⌘])", "Forward (⌘])")}
+            title={mac ? tr("前进 (⌘])", "Forward (⌘])") : tr("前进 (Alt+→)", "Forward (Alt+→)")}
             aria-label={tr("前进", "Forward")}
             disabled={!activeTab?.canGoForward}
             onClick={() => { void handleNavigate("forward"); }}
@@ -1440,7 +1471,7 @@ export function EmbeddedBrowserView({
           <button
             type="button"
             className="eb-icon-btn"
-            title={activeTab?.isLoading ? tr("停止加载", "Stop loading") : tr("刷新 (⌘R)", "Reload (⌘R)")}
+            title={activeTab?.isLoading ? tr("停止加载", "Stop loading") : tr("刷新 ({key}R)", "Reload ({key}R)", { key: shortcut })}
             aria-label={activeTab?.isLoading ? tr("停止加载", "Stop loading") : tr("刷新", "Reload")}
             disabled={!activeTabHasLivePage}
             onClick={() => { void handleNavigate(activeTab?.isLoading ? "stop" : "reload"); }}
@@ -1620,7 +1651,7 @@ export function EmbeddedBrowserView({
                     type="button"
                     className="eb-bm-bar-item eb-bm-bar-folder"
                     data-active={isFolderOpen ? "true" : undefined}
-                    title={tr("{name}（{count} 项）\n点击展开多级菜单 · ⌘ 点击菜单项新页签打开", "{name} ({count} items)\nClick to open menu · ⌘-Click an item to open in new tab", { name: entry.name, count: entry.node.totalCount })}
+                    title={mac ? tr("{name}（{count} 项）\n点击展开多级菜单 · ⌘ 点击菜单项新页签打开", "{name} ({count} items)\nClick to open menu · ⌘-Click an item to open in new tab", { name: entry.name, count: entry.node.totalCount }) : tr("在书签侧栏展开 {name}（{count} 项）", "Show {name} in bookmarks ({count} items)", { name: entry.name, count: entry.node.totalCount })}
                     onClick={(e) => {
                       void handleOpenBookmarkBarFolderMenu(entry.node, e.currentTarget);
                     }}
@@ -1640,7 +1671,7 @@ export function EmbeddedBrowserView({
                   key={bm.id}
                   type="button"
                   className="eb-bm-bar-item"
-                  title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新建页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: bm.title, url: bm.url })}
+                  title={tr("{title}\n{url}\n点击打开 · {key} 点击新建页签", "{title}\n{url}\nClick to open · {key}-Click for new tab", { key: mac ? "⌘" : "Ctrl", title: bm.title, url: bm.url })}
                   onClick={(e) => handleOpenSavedUrl(bm.url, e.metaKey || e.ctrlKey)}
                 >
                   <BrowserFavicon
@@ -1809,7 +1840,7 @@ export function EmbeddedBrowserView({
           data-overlay={drawerUsesOverlay ? "true" : undefined}
           aria-hidden={!drawerTab}
           onTransitionEnd={(e) => {
-            if (e.propertyName === "width" && viewportRef.current && shouldShowNativeWebView && activeTab) {
+            if (!document.hidden && e.propertyName === "width" && viewportRef.current && shouldShowNativeWebView && activeTab) {
               const rect = viewportRef.current.getBoundingClientRect();
               const visible = rect.width >= 8 && rect.height >= 8;
               syncBrowserViewport(ownerTokenRef.current, {
@@ -2074,7 +2105,7 @@ export function EmbeddedBrowserView({
                         <div
                           key={entry.url}
                           className="eb-group-row eb-lib-row"
-                          title={tr("{title}\n{url}\n点击打开 · ⌘ 点击新页签", "{title}\n{url}\nClick to open · ⌘-Click for new tab", { title: entry.title, url: entry.url })}
+                          title={tr("{title}\n{url}\n点击打开 · {key} 点击新页签", "{title}\n{url}\nClick to open · {key}-Click for new tab", { key: mac ? "⌘" : "Ctrl", title: entry.title, url: entry.url })}
                           onClick={(e) => handleOpenSavedUrl(entry.url, e.metaKey || e.ctrlKey)}
                         >
                           <BrowserFavicon

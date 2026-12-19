@@ -421,13 +421,13 @@ export function ScreenshotOverlay() {
     const key = `${session.id}:${selection.x.toFixed(1)},${selection.y.toFixed(1)},${selection.w.toFixed(1)},${selection.h.toFixed(1)}`;
     if (cachedCropRef.current?.key === key) {
       if (copyToClipboard) {
-        void invoke("screenshot_overlay_copy_region", {
+        await invoke("screenshot_overlay_copy_region", {
           sessionId: session.id,
           x: selection.x,
           y: selection.y,
           width: selection.w,
           height: selection.h,
-        }).catch(() => {});
+        });
       }
       return { base64: cachedCropRef.current.base64, name: cachedCropRef.current.name };
     }
@@ -442,7 +442,8 @@ export function ScreenshotOverlay() {
       });
       cachedCropRef.current = { key, base64: result.base64, name: result.name };
       return result;
-    } catch {
+    } catch (failure) {
+      if (copyToClipboard) throw failure;
       return null;
     }
   }, [selection, session]);
@@ -541,9 +542,10 @@ export function ScreenshotOverlay() {
     }
   }, []);
 
-  const copySelectionAndClose = useCallback(async () => {
+  const copySelection = useCallback(async (close: boolean) => {
     if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
     setBusy(true);
+    setStatusMsg(null);
     try {
       if (annotations.length === 0) {
         await invoke("screenshot_overlay_copy_region", {
@@ -553,40 +555,26 @@ export function ScreenshotOverlay() {
           width: selection.w,
           height: selection.h,
         });
-      } else {
-        const baked = await getFinalSelectionPng(true);
-        if (!baked) throw new Error(tr("复制标注截图失败。", "Failed to copy annotated screenshot."));
+      } else if (!await getFinalSelectionPng(true)) {
+        throw new Error(tr("复制标注截图失败。", "Failed to copy annotated screenshot."));
       }
-      dismissOverlay(true);
+      if (close) {
+        dismissOverlay(true);
+      } else {
+        setBusy(false);
+        setQuickPeek((prev) => prev ? { ...prev, copiedImage: true } : null);
+      }
     } catch (failure) {
       setBusy(false);
+      setQuickPeek((prev) => prev ? { ...prev, copiedImage: false } : null);
       setStatusMsg({
         tone: "error",
-        text: typeof failure === "string" ? failure : tr("复制截图失败。", "Failed to copy screenshot."),
+        text: typeof failure === "string" ? failure : tr("复制截图失败，请重试。", "Could not copy the screenshot. Try again."),
       });
     }
   }, [annotations.length, busy, dismissOverlay, getFinalSelectionPng, selection, session, tr]);
 
-  const copySelectionSilently = useCallback(async () => {
-    if (!session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return false;
-    try {
-      if (annotations.length === 0) {
-        await invoke("screenshot_overlay_copy_region", {
-          sessionId: session.id,
-          x: selection.x,
-          y: selection.y,
-          width: selection.w,
-          height: selection.h,
-        });
-      } else {
-        const baked = await getFinalSelectionPng(true);
-        if (!baked) return false;
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  }, [annotations.length, getFinalSelectionPng, selection, session]);
+  const copySelectionAndClose = useCallback(() => copySelection(true), [copySelection]);
 
   const pinSelectionToScreen = useCallback(async () => {
     if (busy || !session || !selection || selection.w < MIN_SELECTION || selection.h < MIN_SELECTION) return;
@@ -650,8 +638,16 @@ export function ScreenshotOverlay() {
     prompt: string;
     isFollowUp?: boolean;
   }) => {
-    const cropped = await getFinalSelectionPng(true);
-    if (!cropped) return;
+    // A busy clipboard must not prevent asking about the captured image.
+    let copyError = "";
+    const cropped = await getFinalSelectionPng(true).catch(() => {
+      copyError = tr("未能复制截图，可在回答下方重试。", "Could not copy the image. Retry below the answer.");
+      return getFinalSelectionPng(false).catch(() => null);
+    });
+    if (!cropped) {
+      setStatusMsg({ tone: "error", text: tr("获取截图失败，请重试。", "Could not capture the image. Try again.") });
+      return;
+    }
     abortQuickPeekStream();
 
     const streamId = crypto.randomUUID();
@@ -661,7 +657,7 @@ export function ScreenshotOverlay() {
       : [];
 
     activeStreamIdRef.current = streamId;
-    setStatusMsg(null);
+    setStatusMsg(copyError ? { tone: "error", text: copyError } : null);
     setQuickPeek({
       streamId,
       title: opts.title,
@@ -1398,23 +1394,25 @@ export function ScreenshotOverlay() {
               onKeyDown={handleInputKeyDown}
             />
 
-            <Tooltip content={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="shot-mic-btn"
-                data-active={voice.listening || undefined}
-                aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => voice.toggle()}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                  <line x1="12" x2="12" y1="19" y2="22" />
-                </svg>
-              </button>
-            )} />
+            {voice.supported && (
+              <Tooltip content={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")} placement="up" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="shot-mic-btn"
+                  data-active={voice.listening || undefined}
+                  aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("语音输入", "Voice input")}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => voice.toggle()}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" x2="12" y1="19" y2="22" />
+                  </svg>
+                </button>
+              )} />
+            )}
 
             <Tooltip content={tr("发送提问 (↵)", "Send question (↵)")} placement="up" renderAnchor={(props) => (
               <button
@@ -1723,15 +1721,10 @@ export function ScreenshotOverlay() {
                 <button
                   type="button"
                   className="shot-footer-btn"
+                  disabled={busy}
                   data-done={quickPeek.copiedImage || undefined}
                   onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => {
-                    void copySelectionSilently().then((ok) => {
-                      if (ok) {
-                        setQuickPeek((prev) => (prev ? { ...prev, copiedImage: true } : null));
-                      }
-                    });
-                  }}
+                  onClick={() => { void copySelection(false); }}
                 >
                   {quickPeek.copiedImage ? tr("已复制截图", "Copied Image") : tr("复制截图", "Copy Image")}
                 </button>
