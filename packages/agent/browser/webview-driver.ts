@@ -5,6 +5,7 @@ import {
   buildPageMetaScript,
   buildPollElementPickerScript,
   buildReadDiagnosticsScript,
+  buildReferenceSnapshotScript,
   buildScrollScript,
   buildSnapshotScript,
   buildStartElementPickerScript,
@@ -67,7 +68,7 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
     return unwrapEvalJson<T>(raw, fallback);
   }
 
-  private async readLocation(tabId: string): Promise<BrowserPageLocation> {
+  async readLocation(tabId: string): Promise<BrowserPageLocation> {
     return this.evalJson<BrowserPageLocation>(tabId, buildPageMetaScript(), { url: "", title: "" });
   }
 
@@ -123,6 +124,13 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
     return this.evalJson<BrowserPageSnapshot>(
       tabId,
       buildSnapshotScript(opts),
+      { url: "", title: "", textExcerpt: "", elements: [] },
+    );
+  }
+
+  async readReference(tabId: string, selector?: string, maxElements?: number) {
+    return this.evalJson<BrowserPageSnapshot>(
+      tabId, buildReferenceSnapshotScript(selector, maxElements),
       { url: "", title: "", textExcerpt: "", elements: [] },
     );
   }

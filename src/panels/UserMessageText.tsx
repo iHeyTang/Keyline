@@ -284,7 +284,7 @@ export const UserMessageText = memo(function UserMessageText({
               {dir.kind === "skill" && (
                 <span className="pp-user-directive-glyph" aria-hidden="true">✦</span>
               )}
-              {(dir.kind === "file" || dir.kind === "dir" || dir.kind === "doc") && (
+              {(dir.kind === "file" || dir.kind === "dir" || dir.kind === "doc" || dir.kind === "browser") && (
                 <span className="pp-user-directive-glyph" aria-hidden="true">@</span>
               )}
               <span className="pp-user-directive-label">{dir.label}</span>

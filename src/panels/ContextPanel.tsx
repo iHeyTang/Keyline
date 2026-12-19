@@ -244,11 +244,10 @@ function BackgroundTaskMenuGlyph() {
 }
 
 const browserIcons: Record<BrowserAction, string> = {
-  annotate: "M3 2.5 13 7.2 8.6 8.8 7 13.2 3 2.5Z M9.5 9.5 13 13",
+  element: "M3 2.5 13 7.2 8.6 8.8 7 13.2 3 2.5Z M9.5 9.5 13 13",
   capture: "M2 6V3h4m4 0h4v3m0 4v3h-4m-4 0H2v-3 M5 6h6v4H5z",
   quote: "M2 3h12v8H8l-3 2.5V11H2z M5 6h6 M5 8.5h3",
   image: "M2 2.5h12v11H2z M2 11l4-4 4 4 2-2 2 2 M11 5.5h.1",
-  watch: "M1 8s3-5 7-5 7 5 7 5-3 5-7 5-7-5-7-5Z M10 8a2 2 0 1 1-4 0 2 2 0 1 1 4 0",
   bookmark: "M8 1.5 10 6l4.5.5-3.3 3 .9 4.5L8 11.8 3.9 14l.9-4.5-3.3-3L6 6Z",
   disable: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0 M4 4l8 8",
 };

@@ -37,12 +37,12 @@ test("the gesture point targets the element before the cursor moves to the menu"
 });
 
 test("the menu prioritizes selection or visible images and lets canvases use capture without picking a DOM node", () => {
-  const actions = (page) => browserActions({ ...page, canAnnotate: !!page.element }, !!page.selection)
+  const actions = (page) => browserActions({ ...page, canReferenceElement: !!page.element }, !!page.selection)
     .map((row) => row.action);
-  assert.deepEqual(actions(hit("canvas")), ["capture", "quote", "watch", "bookmark", "disable"]);
+  assert.deepEqual(actions(hit("canvas")), ["capture", "quote", "bookmark", "disable"]);
   assert.deepEqual(actions(hit("iframe")), actions(hit("canvas")));
-  assert.equal(actions(hit("p"))[0], "annotate");
-  assert.equal(actions(hit("img"))[0], "image");
+  assert.equal(actions(hit("p"))[0], "element");
+  assert.deepEqual(actions(hit("img")), ["image", "element", "capture", "quote", "bookmark", "disable"]);
   assert.equal(actions(hit("img", "text"))[0], "quote");
   assert.deepEqual(dispatchImageArea(hit("img").image), { start: { x: 0, y: 0.25 }, end: { x: 0.4, y: 1 } });
   assert.equal(dispatchImageArea({ top: 1, bottom: 0, left: 0, right: 1 }), undefined);

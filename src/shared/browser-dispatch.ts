@@ -2,10 +2,10 @@ import type { BrowserPickedElement } from "../../packages/agent/browser/types.ts
 import type { BrowserTabSnapshot } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
 
-export type BrowserAction = "annotate" | "capture" | "quote" | "image" | "watch" | "bookmark" | "disable";
+export type BrowserAction = "element" | "capture" | "quote" | "image" | "bookmark" | "disable";
 export interface BrowserDispatchTarget {
   kind: "page" | "image" | "canvas" | "surface";
-  canAnnotate: boolean;
+  canReferenceElement: boolean;
   bookmarked: boolean;
 }
 export interface BrowserDispatchEvent {
@@ -22,11 +22,10 @@ export function browserActions(target: BrowserDispatchTarget, selected: boolean,
   const add = (action: BrowserAction, title: string, dividerBefore = false) => rows.push({ action, title, dividerBefore });
   if (selected) add("quote", t("引用选中文字", "Quote selected text"));
   if (target.kind === "image") add("image", t("引用这张图片", "Quote visible image"));
-  if (target.canAnnotate) add("annotate", t("批注这个元素", "Annotate this element"));
+  if (target.canReferenceElement) add("element", t("引用这个元素", "Reference this element"));
   add("capture", t("框选截图", "Capture region"));
   if (!selected) add("quote", t("引用当前网页", "Quote this page"));
-  add("watch", t("每日监控此页", "Monitor daily"), true);
-  add("bookmark", target.bookmarked ? t("取消收藏此页", "Remove bookmark") : t("收藏此页", "Bookmark this page"));
+  add("bookmark", target.bookmarked ? t("取消收藏此页", "Remove bookmark") : t("收藏此页", "Bookmark this page"), true);
   add("disable", t("此网站停用右键闪派", "Disable Quick Dispatch on this site"), true);
   return rows;
 }

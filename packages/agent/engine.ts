@@ -5202,6 +5202,7 @@ export class AgentEngine {
             ...(reviewerAgentId ? { reviewerAgentId } : {}),
             ...(requestedSafetyMode ? { executionSafetyMode: requestedSafetyMode } : {}),
           });
+          this.browser.bindNewTaskReferences(text, task.id);
           this.store.workspace.sendMail({
             channelId,
             taskId: task.id,
@@ -7983,6 +7984,8 @@ export class AgentEngine {
       }
       case "browser_status":
         return this.browser.getStatus();
+      case "browser_reference_create":
+        return this.browser.createReference(args);
       case "browser_tab_keep":
         return this.browser.keepTab(validation(args.tabId, "页签标识", 120));
       case "browser_tab_create": {

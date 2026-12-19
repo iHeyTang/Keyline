@@ -1,3 +1,4 @@
+import { parseBrowserReference, type BrowserReference } from "../../packages/agent/browser/references.ts";
 import { agentNamePinyinKeys, type MentionableAgent } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -34,7 +35,7 @@ export interface ComposerSyntaxContext {
 }
 
 export interface UserBubbleDirective {
-  kind: "command" | "skill" | "doc" | "file" | "dir";
+  kind: "command" | "skill" | "doc" | "file" | "dir" | "browser";
   token?: string;
   label: string;
   raw: string;
@@ -445,9 +446,38 @@ function resolveCommandDisplayTitle(
   return cmd.title;
 }
 
+export function browserReferenceName(ref: BrowserReference) {
+  const name = ref.source === "element" ? tr("元素", "Element")
+    : ref.source === "selection" ? tr("选文", "Selection") : tr("网页", "Page");
+  return name + " · " + ref.label;
+}
+
+export function splitBrowserReferences(text: string) {
+  const refs: BrowserReference[] = [];
+  if (!text.includes("bref_")) return { body: text, refs };
+  const body = text.split("\n").filter((line) => {
+    const ref = parseBrowserReference(line.trim());
+    if (ref) refs.push(ref);
+    return !ref;
+  }).join("\n").trimEnd();
+  return { body, refs };
+}
+
+export function copyableBrowserText(text: string) {
+  const { body, refs } = splitBrowserReferences(text);
+  if (!refs.length) return text;
+  return [body, ...refs.map((ref) => "@" + browserReferenceName(ref) + " (" + ref.host + ")")].filter(Boolean).join("\n");
+}
+
 function parseDirectiveLine(line: string): UserBubbleDirective[] | null {
   const trimmed = line.trim();
   if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) return null;
+
+  const browser = parseBrowserReference(trimmed);
+  if (browser) {
+    const label = browserReferenceName(browser);
+    return [{ kind: "browser", label, raw: browser.host + " · " + label }];
+  }
 
   const cmdMatch = trimmed.match(DIRECTIVE_CMD_RE);
   if (cmdMatch) {

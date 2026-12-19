@@ -1,3 +1,4 @@
+import type { BrowserReference } from "../../packages/agent/browser/references.ts";
 import type { BrowserTabSnapshot } from "../../packages/agent/protocol.ts";
 import type { BrowserTabRevealPayload } from "../../packages/agent/browser/types.ts";
 import { browserTabMatchesScope, type BrowserConversationScope } from "./browser-library.ts";
@@ -26,11 +27,10 @@ export function canPresentBrowser(
       && (!scope.agentId || request.agentId === scope.agentId));
 }
 
-export interface BrowserQuote {
-  scopeId: string;
-  snippet: string;
-  image?: File;
-}
+export type BrowserQuote = { scopeId: string } & (
+  | { reference: BrowserReference; snippet?: never; image?: never }
+  | { snippet: string; image: File; reference?: never }
+);
 
 // Only the composer for this conversation may consume a quote. The native view can
 // outlive its conversation while a capture is in flight.

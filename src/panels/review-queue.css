@@ -351,7 +351,7 @@
   gap: 6px;
 }
 
-/* Embedded Browser Design Mode Bar & Captured Element Card */
+/* Embedded browser element picker */
 .kl-browser-picker-bar {
   display: flex;
   align-items: center;
@@ -362,44 +362,6 @@
   background: color-mix(in srgb, var(--keyline-accent, #2563eb) 8%, var(--keyline-surface-canvas));
   font-size: 12px;
   color: var(--keyline-text-primary);
-}
-
-.kl-browser-picked-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-top: 1px solid color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, var(--keyline-surface-border));
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 5%, var(--keyline-surface-canvas));
-}
-
-.kl-browser-picked-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  min-width: 0;
-}
-
-.kl-browser-picked-selector {
-  font-family: var(--keyline-font-mono, monospace);
-  font-weight: 600;
-  color: var(--keyline-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kl-browser-picked-meta {
-  color: var(--keyline-text-secondary);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.kl-browser-picked-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 /* Inline Edit & Resend User Bubble */
