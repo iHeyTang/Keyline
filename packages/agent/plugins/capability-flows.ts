@@ -14,7 +14,20 @@ function staticBinding(value: Record<string, unknown>): SignalPluginBinding {
   const {slug, endpointId, actionId, agentId, channelId} = value;
   check(fixed(slug) && fixed(endpointId) && fixed(actionId) && fixed(agentId) && fixed(channelId),
     "插件、账号、动作、伙伴和本地会话必须明确选定，不能由事件指定。");
-  return { slug, endpointId, actionId, agentId, channelId };
+  const { sourceId, filters } = value;
+  check(sourceId === undefined || fixed(sourceId), "事件源无效。");
+  check(filters === undefined || isRecord(filters), "过滤条件无效。");
+  const entries = Object.entries(filters ?? {});
+  check(entries.length <= 32, "过滤条件过多。");
+  const selected: Record<string,string> = {};
+  for (const [key, item] of entries) {
+    check(fixed(key) && !["prototype", "constructor"].includes(key) && typeof item === "string" && item.length <= 512, "过滤条件无效。");
+    if (item.trim()) selected[key] = item.trim();
+  }
+  return { slug, endpointId, actionId, agentId, channelId,
+    ...(sourceId ? { sourceId } : {}),
+    ...(Object.keys(selected).length ? { filters: selected } : {}),
+  };
 }
 
 function validateTemplate(value: unknown, depth = 0): void {
@@ -59,10 +72,17 @@ export function handleCapabilityFlow(
   authorize: (target: SignalPluginBinding, sourcePlatform: string) => void,
 ) {
   const plugin = staticBinding(args);
-  const id = "flow:plugin:" + createHash("sha256").update(JSON.stringify(plugin)).digest("hex");
+  const { sourceId, filters: _filters, ...base } = plugin;
+  const key = (value: object) => "flow:plugin:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
+  // Preserve legacy no-source flow IDs while making different sources independent.
+  const previous = store.getFlow(key(base));
+  const reuse = previous && isPluginTarget(previous.target) &&
+    (!previous.target.plugin.sourceId || previous.target.plugin.sourceId === sourceId);
+  const id = reuse || !sourceId ? key(base) : key({ ...base, sourceId });
   const existing = store.getFlow(id);
   check(!existing || isPluginTarget(existing.target), "规则标识已占用。");
-  if (method === "plugin_capability_flow_status") return { enabled: existing?.enabled ?? false, id: existing?.id };
+  if (method === "plugin_capability_flow_status") return { enabled: existing?.enabled ?? false, id: existing?.id,
+    filters: existing && isPluginTarget(existing.target) ? existing.target.plugin.filters : undefined };
   check(method === "plugin_capability_flow_upsert" && typeof args.enabled === "boolean", "无效的订阅操作。");
   if (!args.enabled) {
     if (existing) store.setFlowEnabled(id, false);

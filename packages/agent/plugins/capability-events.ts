@@ -38,8 +38,8 @@ export class CapabilityWebhooks {
     return { client, origin, user: status.user.id };
   }
 
-  status(endpointId: string) {
-    const sub = this.inbox.webhook(endpointId);
+  status(endpointId: string, source?: string) {
+    const sub = this.inbox.webhook(endpointId, source);
     return {
       ...this.inbox.stats(endpointId), enabled: Boolean(sub && !sub.disabling),
       ...(sub ? {
@@ -50,7 +50,7 @@ export class CapabilityWebhooks {
   }
 
   async subscribe(endpoint: PlatformEndpoint, slug: string, source: string) {
-    const prior = this.inbox.webhook(endpoint.id);
+    const prior = this.inbox.webhook(endpoint.id, source);
     const { client, origin, user } = this.current(prior);
     const workspace = endpoint.externalAppId;
     const actor = endpoint.externalActorId;
@@ -68,17 +68,21 @@ export class CapabilityWebhooks {
     this.inbox.subscribe(endpoint.id, { subscription_id: id, cloud_user: user, cloud_origin: origin, source, workspace, actor });
   }
 
-  async verify(endpointId: string) {
-    const sub = this.inbox.webhook(endpointId);
+  async verify(endpointId: string, source?: string) {
+    const sub = this.inbox.webhook(endpointId, source);
     if (!sub || sub.disabling) throw new Error("请先启用云端订阅。");
     const { client } = this.current(sub);
     const { verificationToken } = await client.authenticatedJson<{verificationToken:string}>(
       `${api}/${sub.subscription_id}/verification`, { method: "POST" });
-    return { ...this.status(endpointId), verificationToken };
+    return { ...this.status(endpointId, source), verificationToken };
   }
 
-  async revoke(endpointId: string) {
-    const sub = this.inbox.webhook(endpointId);
+  async revoke(endpointId: string, source?: string): Promise<void> {
+    if (!source) {
+      await Promise.all(this.inbox.subscriptions(endpointId).map(sub => this.revoke(endpointId, sub.source)));
+      return;
+    }
+    const sub = this.inbox.webhook(endpointId, source);
     if (!sub) return;
     // Stop local consumption even if the server is offline. Next poll retries deletion.
     this.inbox.unsubscribe(endpointId, sub.subscription_id);
@@ -87,15 +91,35 @@ export class CapabilityWebhooks {
     this.inbox.unsubscribe(endpointId, sub.subscription_id, true);
   }
 
+  async retryRemovals() {
+    for (const row of this.inbox.pendingRemovals()) {
+      try { await this.revoke(row.endpoint_id, row.source); } catch { /* Keep local tombstone until confirmed. */ }
+    }
+  }
+
   async receive(
     endpoint: PlatformEndpoint,
     current: () => boolean,
     read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
   ) {
-    const sub = this.inbox.webhook(endpoint.id);
+    const leases: {valid:()=>boolean; failed:boolean}[] = [];
+    for (const sub of this.inbox.subscriptions(endpoint.id)) {
+      const lease = await this.receiveSource(endpoint, current, read, sub.source);
+      if (lease) leases.push(lease);
+    }
+    return { valid: () => leases.every(lease => lease.valid()), failed: leases.some(lease => lease.failed) };
+  }
+
+  private async receiveSource(
+    endpoint: PlatformEndpoint,
+    current: () => boolean,
+    read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
+    source: string,
+  ) {
+    const sub = this.inbox.webhook(endpoint.id, source);
     if (!sub) return;
     if (sub.disabling) {
-      await this.revoke(endpoint.id);
+      await this.revoke(endpoint.id, source);
       return;
     }
     if (sub.workspace !== endpoint.externalAppId || sub.actor !== endpoint.externalActorId) throw new Error("工作区变更，已暂停原订阅。");
@@ -103,7 +127,7 @@ export class CapabilityWebhooks {
     const path = `${api}/${sub.subscription_id}`;
     const batch = await client.authenticatedJson<Batch>(path + "/pull", { method: "POST" });
     const valid = () => {
-      const active = this.inbox.webhook(endpoint.id);
+      const active = this.inbox.webhook(endpoint.id, source);
       return current() && active?.subscription_id === sub.subscription_id && !active.disabling &&
         this.current(sub).client === client && Date.now() < batch.expiresAt - 1000;
     };

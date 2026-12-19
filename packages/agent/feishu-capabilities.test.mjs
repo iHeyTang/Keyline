@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { AgentStore } from "./store.ts";
+import { ConnectorManager } from "./connectors/connector-manager.ts";
+import { CapabilityHost } from "./plugins/capability-host.ts";
+import { feishuSlug } from "./connectors/plugins/feishu-capabilities.ts";
+
+function fixture(t, handler) {
+  const dataDir = mkdtempSync(join(tmpdir(), "keyline-feishu-"));
+  const store = new AgentStore(dataDir);
+  const appId = randomUUID();
+  const ep = store.connectors.upsertEndpoint({ platform: "feishu", label: "试验", externalAppId: appId });
+  const agentId = store.workspace.listAgents()[0].id;
+  const channelId = store.workspace.listChannels()[0].id;
+  const selection = { slug: feishuSlug, endpointId: ep.id };
+  const scope = { agentId, channelId };
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    const target = new URL(url);
+    if (target.pathname.endsWith("/internal")) return Response.json({ code:0, tenant_access_token:"temporary", expire:3600 });
+    const call = { path: target.pathname, query:target.searchParams, method: init.method ?? "GET",
+      bearer: init.headers?.authorization,
+      body: init.body ? JSON.parse(init.body) : undefined };
+    calls.push(call);
+    const response = await handler(call);
+    return Response.json(response.code !== undefined ? response : { code:0, data: response });
+  };
+  t.mock.method(globalThis, "fetch", fetchImpl);
+  const credentials = {appId,appSecret:"fake"};
+  const connectors = new ConnectorManager({ store: store.connectors, fetchImpl,
+    hostSecretGet: async () => JSON.stringify(credentials),
+  });
+  const host = new CapabilityHost({ store, connectors, registry: { capabilityManifests: () => [] },
+    browser: { getStatus: () => ({ tabs: [] }) }, mcp: { close() {} },
+  });
+  t.after(() => {
+    host.close();
+    connectors.close();
+    store.close();
+    rmSync(dataDir, { recursive:true, force:true });
+  });
+  const run = (actionId,input,source = "panel",requestId = randomUUID()) =>
+    host.runtime.invoke({ ...selection, actionId },input,requestId,scope,source);
+  const approve = receipt => host.runtime.decide(receipt.id,true);
+  const allow = (actionId,resourceId) => host.runtime.grant({ ...selection, actionId, agentId, resourceId },true);
+  return { calls, ep, store, host, connectors, agentId, scope, run, approve, allow, credentials };
+}
+
+function makeOrigin({store,ep,agentId}) {
+  const channel = store.workspace.createChannel({kind:"team",title:"群话题"});
+  const link = store.connectors.upsertChannelLink({
+    channelId:channel.id,agentId,platform:"feishu",endpointId:ep.id,
+    externalChatId:"group",externalThreadId:"omt_thread",sourceKind:"group",trustScope:"external",externalTitle:"需求群",
+  });
+  const add = (id, text, offset) => store.connectors.recordEventIdempotent({
+    endpointId:ep.id,externalEventId:"event-" + id,sourceKind:"group",channelLinkId:link.id,text,
+    triageLevel:"P1",createdAt:Date.now()+offset,
+    payload:{externalChatId:"group",externalMessageId:id,externalThreadId:"omt_thread",
+      attachments:[{kind:"file",name:"需求.md",externalMediaKey:"not-shared",aesKey:"never-share"}]},
+  }).record;
+  return {eventId:add("om_request","原始需求",0).id, add};
+}
+
+function message(message_id, patch = {}) {
+  return { message_id, chat_id:"group", thread_id:"omt_thread", body:{content:JSON.stringify({text:"已更新"})}, ...patch };
+}
+
+test("bundled provider declares its own UI, searches past 200 messages and limits attachment metadata", async t => {
+  const fixtureData = fixture(t, ({path}) => {
+    if (path.endsWith("/om_request")) return {items:[message("om_request")]};
+    if (path.endsWith("/messages")) return {items:[message("om_ok"),message("om_unrelated",{chat_id:"other",body:{content:'{"text":"secret"}'}})]};
+    throw Error(path);
+  });
+  const {host,scope,run} = fixtureData;
+  const {eventId,add} = makeOrigin(fixtureData);
+  for (let i=0;i<205;i++) add("om_later"+i,"新消息",i+1);
+  const plugin = host.runtime.list(scope).plugins.find(p => p.slug === feishuSlug);
+  assert.deepEqual(plugin.resources.filter(r => r.account === "bot").map(r => r.view.section),["话题","文档","多维表格"]);
+  assert.equal(plugin.identities.find(identity => identity.account === "user").authorization.kind,"qr");
+  const hits = await run("bot.topics",{query:"原始需求"});
+  assert.equal(hits.result.data.items[0].input.eventId,eventId);
+  const local = await run("bot.thread",{eventId});
+  assert.match(local.result.data.text,/需求.md/);
+  assert.doesNotMatch(JSON.stringify(local),/not-shared|never-share/);
+  const remote = await run("bot.lookup",{messageId:"https://applink.feishu.cn/client/message/link?message_id=om_request&chat_id=group"});
+  assert.equal(remote.result.remoteId,"om_request");
+  assert.equal(remote.result.data.items[0].input.eventId,eventId);
+  assert.doesNotMatch(remote.result.data.text,/secret/);
+  await assert.rejects(run("bot.lookup",{messageId:"https://fauxfeishu.cn/x?message_id=om_request"}), /链接/);
+  await assert.rejects(run("bot.lookup",{messageId:"https://applink.feishu.cn/x?message_id=om_one&message_id=om_two"}), /唯一/);
+});
+
+for (const outcome of ["origin missing","reply rejected","wrong thread","wrong text","success"]) {
+  test("reviewed reply never broadens its target and reads back the actual ID: " + outcome, async t => {
+    const fixtureData = fixture(t, ({path,method}) => {
+      if (path.endsWith("/om_request")) return {items:outcome === "origin missing" ? [] : [message("om_request")]};
+      if (method === "POST") return outcome === "reply rejected" ? {code:230001,msg:"unavailable"} : {message_id:"om_sent"};
+      if (path.endsWith("/om_sent")) return {items:[message("om_sent",{
+        parent_id:"om_request",thread_id:outcome === "wrong thread" ? "omt_other" : "omt_thread",
+        ...(outcome === "wrong text" ? {body:{content:'{"text":"其他消息"}'}} : {}),
+      })]};
+      throw Error(path);
+    });
+    const {eventId} = makeOrigin(fixtureData);
+    const {run,approve,calls} = fixtureData;
+    const receipt = await run("bot.reply",{eventId,text:"已更新"});
+    assert.equal(receipt.status,"pending");
+    assert.equal(calls.length,0);
+    const result = await approve(receipt);
+    assert.equal(result.status,outcome === "success" ? "success" : "unknown");
+    if (result.status === "success") assert.equal(result.result.remoteId,"om_sent");
+    else assert.equal(result.input.text,"已更新");
+    await approve(receipt);
+    const posts = calls.filter(call => call.method === "POST");
+    assert.equal(posts.length, outcome === "origin missing" ? 0 : 1);
+    for (const post of posts) {
+      assert.equal(post.path,"/open-apis/im/v1/messages/om_request/reply");
+      assert.equal(post.body.reply_in_thread,true);
+      assert.equal(post.body.uuid,receipt.id);
+    }
+  });
+}
+
+test("the pre-existing connector can still fall back for non-strict delivery",async t => {
+  const {connectors,ep,calls} = fixture(t, ({path}) => path.endsWith("/reply") ?
+    {code:230001,msg:"unavailable"} : {message_id:"om_chat"});
+  const sent = await connectors.sendViaEndpoint(ep.id,{
+    externalChatId:"group",replyToMessageId:"om_original",replyMode:"reply_in_thread",
+  },{text:"legacy",format:"text"});
+  assert.equal(sent.externalMessageId,"om_chat");
+  assert.deepEqual(calls.map(call => call.body.reply_in_thread),[true,undefined,undefined]);
+});
+
+const tableId = "tbl_A", viewId = "vew_A", recordId = "rec_A";
+const ref = "https://team.feishu.cn/base/app_test?table=" + tableId + "&view=" + viewId;
+function tableFixture(t, options={}) {
+  let state = "private value";
+  return fixture(t, ({path,method,body}) => {
+    if (path.endsWith("/apps/app_test")) return {app:{name:"Base"}};
+    if (path.endsWith("/tables")) return {items:[{table_id:tableId,name:"A"},{table_id:"tbl_B",name:"B"}]};
+    if (path.endsWith("/views")) return {items:[{view_id:viewId,view_name:"A"},{view_id:"vew_B",view_name:"B"}]};
+    if (path.endsWith("/fields")) return {items:[{field_id:"fld_A",field_name:"State"}]};
+    const row = {record_id:recordId, fields:{State:state,other:"not requested"}};
+    if (path.endsWith("/records/search")) {
+      return {items:options.emptyView ? [] : [row]};
+    }
+    if (path.endsWith("/records/" + recordId)) {
+      if (method === "PUT" && !options.ignoreWrite) state = options.replaceState ?? body.fields.State;
+      return {record:row};
+    }
+    throw Error(path);
+  });
+}
+
+test("scoped grant refuses conflicting table/view/record before any lookup and pins selections", async t => {
+  const {allow,run,calls} = tableFixture(t);
+  await allow("bot.rows",ref);
+  await assert.rejects(run("bot.rows",{urlOrToken:ref,tableId:"tbl_B",viewId},"agent"),/冲突/);
+  await assert.rejects(run("bot.rows",{urlOrToken:ref,tableId,viewId:"vew_B"},"agent"),/冲突/);
+  await assert.rejects(run("bot.update",{urlOrToken:ref+"&record=rec_B",tableId,recordId,fields:{State:"done"}}),/冲突/);
+  await assert.rejects(run("bot.schema",{urlOrToken:ref+"&view=vew_B",tableId}),/标识/);
+  assert.equal(calls.length,0);
+  const schema = await run("bot.schema",{urlOrToken:ref});
+  assert.deepEqual(schema.result.data.items.map(i=>i.id),[tableId,viewId]);
+  const rows = await run("bot.rows",{urlOrToken:ref,tableId},"agent");
+  assert.equal(calls.at(-1).body.view_id,viewId);
+  assert.equal(rows.result.data.items[0].input.urlOrToken,ref);
+});
+
+test("write-only approval hides prior values from caller, rechecks view and compares persisted fields",async t => {
+  const {run,allow,approve,host,scope,calls} = tableFixture(t);
+  const update = {urlOrToken:ref,tableId,recordId,fields:{State:"done"}};
+  await allow("bot.update",ref);
+  const receipt = await run("bot.update",update,"agent","one");
+  assert.equal(receipt.before,undefined);
+  assert.equal(host.runtime.list(scope).receipts[0].before.fields.State,"private value");
+  const confirmed = await approve(receipt);
+  assert.equal(confirmed.status,"success");
+  assert.deepEqual(confirmed.result.data.fields,{State:"done"});
+  const duplicate = await run("bot.update",update,"agent","one");
+  assert.equal(duplicate.before,undefined);
+  assert.equal(duplicate.result.data,null);
+  assert.equal(calls.filter(c=>c.method==="PUT").length,1);
+});
+
+test("record outside authorized view cannot be previewed or written",async t => {
+  const {run,calls} = tableFixture(t,{emptyView:true});
+  await assert.rejects(run("bot.update",{urlOrToken:ref,tableId,recordId,fields:{State:"done"}}),/视图内/);
+  assert.equal(calls.filter(c=>c.method==="PUT").length,0);
+});
+
+test("success response without actual field change requires reconciliation",async t => {
+  const {run,approve,calls} = tableFixture(t,{ignoreWrite:true});
+  const receipt = await run("bot.update",{urlOrToken:ref,tableId,recordId,fields:{State:"done"}});
+  const result = await approve(receipt);
+  assert.equal(result.status,"unknown");
+  assert.match(result.error,/回读/);
+  await approve(receipt);
+  assert.equal(calls.filter(c=>c.method==="PUT").length,1);
+});
+
+test("people with the same display name cannot satisfy readback for a different user",async t => {
+  const {run,approve} = tableFixture(t,{replaceState:[{id:"ou_other",name:"Alex"}]});
+  const receipt = await run("bot.update",{urlOrToken:ref,tableId,recordId,fields:{State:[{id:"ou_A",name:"Alex"}]}});
+  assert.equal((await approve(receipt)).status,"unknown");
+});
+
+test("personal IM requires extra consent, validates the selected application and pins the same remote subject",async t => {
+  let actor = "ou_demo";
+  let chat = "oc_local";
+  const {host,ep,store,calls,scope,credentials} = fixture(t,({path}) => {
+    if (path.endsWith("/user_info")) return {tenant_key:"t1",open_id:actor};
+    if (path.endsWith("/messages/search")) return {items:["om_request"],has_more:true,page_token:"next"};
+    if (path.endsWith("/messages/mget")) return {items:[message("om_request",{chat_id:chat})]};
+    if (path.endsWith("/messages")) return {items:[message("om_reply",{chat_id:chat})]};
+    throw Error(path);
+  });
+  const identity = host.runtime.list(scope).plugins.find(p=>p.slug===feishuSlug).identities.find(i=>i.account==="user");
+  assert.equal(identity.parentEndpointId,ep.id);
+  const im = identity.authorization.additionalScopes;
+  assert.ok(im.includes("search:message"));
+  const invoke = (actionId,input) => host.runtime.invoke({
+    slug:feishuSlug,endpointId:identity.endpointId,actionId,
+  },input,randomUUID(),scope,"panel");
+  const search = () => invoke("user.messages",{query:"测试",chatId:"oc_local"});
+  credentials.userAccessToken = "test-user-token";
+  credentials.userOAuthScopes = "docx:document:readonly";
+  store.connectors.patchEndpointConfig(ep.id,{userOAuthAuthorizedAt:Date.now(),userOAuthGrantId:"g1"});
+  await host.handle("plugin_capability_list",scope);
+  assert.match((await search()).error,/单独授权/);
+  assert.equal(calls.length,0);
+  credentials.userOAuthScopes = im.join(" ");
+  credentials.appId = "other";
+  assert.match((await search()).error,/应用与账号/);
+  assert.equal(calls.length,0);
+  credentials.appId = ep.externalAppId;
+  const receipt = await search();
+  assert.equal(receipt.status,"success",receipt.error);
+  assert.equal(receipt.result.data.nextPageToken,"next");
+  assert.deepEqual(calls[1].body.filter,{chat_ids:["oc_local"]});
+  assert.equal(calls[2].query.get("message_ids"),"om_request");
+  const thread = await invoke("user.lookup",receipt.result.data.items[0].input);
+  assert.equal(thread.result.remoteId,"om_request");
+  assert.match(thread.result.data.text,/已更新/);
+  assert.ok(calls.every(c=>c.bearer==="Bearer test-user-token"));
+  assert.doesNotMatch(JSON.stringify(receipt),/test-user-token|ou_demo/);
+  chat = "oc_other";
+  assert.match((await search()).error,/不属于/);
+  const count = calls.length;
+  actor = "ou_changed";
+  assert.match((await search()).error,/工作区或用户不符/);
+  assert.equal(calls.length,count + 1,"account mismatch blocks before search");
+});
+
+test("legacy table write keeps the old contract until managed, then requires one approved identity even after revocation",async t => {
+  const {calls,ep,scope,allow,host,approve} = tableFixture(t);
+  const args = {urlOrToken:ref,recordId,fields:{State:"新值"},endpointId:ep.id};
+  const legacy = (input={}) => host.legacyAction("feishu_bitable_update_record",{...args,...input},{...scope,runId:"run"});
+  assert.equal(legacy(),undefined);
+  await allow("bot.update",ref);
+  assert.throws(()=>legacy({authMode:"user"}),/账号/);
+  assert.throws(()=>legacy({endpointId:"another"}),/账号/);
+  const pending = await legacy();
+  assert.equal(pending.actionId,"bot.update");
+  assert.equal(pending.input.tableId,tableId);
+  assert.equal(pending.status,"pending");
+  assert.equal(pending.before,undefined);
+  assert.equal(calls.filter(c=>c.method==="PUT").length,0);
+  assert.equal((await approve(pending)).status,"success");
+  assert.equal((await legacy()).id,pending.id);
+  assert.equal(calls.filter(c=>c.method==="PUT").length,1);
+  host.runtime.grant({slug:feishuSlug,agentId:scope.agentId,endpointId:ep.id,actionId:"bot.update",resourceId:ref},false);
+  assert.throws(()=>legacy(),/账号/);
+});

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,6 +30,7 @@ async function launch(t, mcp, dataDir) {
   const connectors = new ConnectorManager({ store:store.connectors, plugins:[] });
   const registry = new KeylinePluginRegistry({
     dataDir, connectorManager:connectors, nodePath:process.execPath, disableSandbox:true,
+    onCapabilityRetired:(...args)=>host.retire(...args),
   });
   const browser = new ControlledBrowserManager({
     hostCall:async () => ({}),
@@ -146,6 +147,7 @@ test("Notion official bridge: account selection, owner grant and task reference 
 test("LibTV official plan: task-bound browser handoff, identity switch and single-order restart", options, async t => {
   let identity;
   const calls = [];
+  let revision = 1;
   const mcp = {
     status:async () => ({connected:!!identity,identity}),
     authorize:async a => {
@@ -161,19 +163,19 @@ test("LibTV official plan: task-bound browser handoff, identity switch and singl
       calls.push(op);
       const projectId = op.input.projectId;
       if (op.handler === "mcp.read_project") return {
-        data:{projectId},url:a.mcpPlan.projectUrl.replace("{id}",projectId),
+        subject:"mock-verified-user",data:{projectId,revision},url:a.mcpPlan.context.url.replace("{id}",projectId),
       };
       if (op.handler === "mcp.generation_submit") return {
         status:"running",remoteId:"order",data:{},nextInput:{projectId,task_id:"order"},
       };
       if (op.handler === "mcp.task_status") return {
-        status:"success",remoteId:op.input.task_id,data:{media:"result.mp4"},
+        status:"success",remoteId:op.input.task_id,data:{artifact:{id:"asset",type:"video/mp4",url:"https://www.liblib.tv/result.mp4"}},
       };
       throw new Error("Unexpected handler "+op.handler);
     },
   };
   const first = await launch(t,mcp);
-  const {rpc,run,list,browser,scope,store} = first;
+  const {rpc,list,browser,scope,store,host} = first;
   const task = store.background.createTask({
     requestId:randomUUID(),title:"Canvas",text:"Prepare canvas",channelId:scope.channelId,assigneeAgentId:scope.agentId,
   },Date.now());
@@ -185,16 +187,32 @@ test("LibTV official plan: task-bound browser handoff, identity switch and singl
   const target = {slug:libtv,endpointId};
   const projectId = "chosen";
   const read = {...target,actionId:"project.read"};
-  const project = await run(read,{projectId});
+  const grant = (actionId) => rpc("grant",{...target,agentId:scope.agentId,actionId,enabled:true});
+  await grant("project.read");
+  const run = (actionId,input,runId=randomUUID()) => {
+    const op = host.listTools(scope).find(t=>t.target.slug===libtv && t.target.actionId===actionId);
+    assert.ok(op,"Missing tool "+actionId);
+    return host.callTool(libtv,op.tool.name,input,{...scope,runId});
+  };
+  assert.equal((await list(libtv)).actions.some(a => a.expose.includes("panel")),false);
+  await assert.rejects(first.run(read,{projectId}),/入口/);
+  const project = await run("project.read",{projectId});
   assert.equal(project.status,"success",project.error);
   const opened = await rpc("open",{...scope,id:project.id});
   const tab = () => browser.getStatus().tabs.find(x=>x.tabId===opened.tabId);
   assert.equal(tab().url,"https://www.liblib.tv/canvas?projectId=chosen");
   assert.equal(tab().owner.taskId,task.id);
   assert.equal(tab().controlState,"human");
-  const submit = {...target,actionId:"generation.submit"};
-  const pending = await run(submit,{projectId,request:{model:"test",prompt:"test"}});
-  const approve = () => rpc("decide",{id:pending.id,approve:true});
+  const submit = "generation.submit";
+  const input = {projectId,request:{model:"test",prompt:"test"},maxCost:10};
+  await grant(submit);
+  const beforeGrant = calls.length;
+  await assert.rejects(run(submit,input),/授权/);
+  assert.equal(calls.length,beforeGrant);
+  await grant("task.status");
+  const pending = await run(submit,input,"first");
+  assert.equal(pending.before,undefined);
+  const approve = (browserSubject="mock-verified-user") => rpc("decide",{id:pending.id,approve:true,browserSubject});
   assert.equal(pending.status,"pending");
   await assert.rejects(approve(),/交还/);
   assert.equal(calls.filter(op=>op.risk==="paid").length,0);
@@ -205,10 +223,18 @@ test("LibTV official plan: task-bound browser handoff, identity switch and singl
   await assert.rejects(approve(),/项目|切换/);
   assert.equal(calls.filter(op=>op.risk==="paid").length,0);
   await browser.handleNativeEvent({type:"meta",tabId:opened.tabId,url:original});
-  const wrong = await run(submit,{projectId:"other",request:{model:"example"}});
+  await assert.rejects(approve("other"),/身份|账号/);
+  await assert.rejects(rpc("decide",{id:pending.id,approve:true}),/身份|账号/);
+  revision++;
+  await assert.rejects(approve(),/变更/);
+  assert.equal(calls.some(op=>op.risk==="paid"),false);
+  await rpc("decide",{id:pending.id,approve:false});
+  const changed = await run(submit,input,"after-edit");
+  const continueJob = () => rpc("decide",{id:changed.id,approve:true,browserSubject:"mock-verified-user"});
+  const wrong = await run(submit,{...input,projectId:"other"});
   await assert.rejects(rpc("decide",{id:wrong.id,approve:true}),/项目/);
-  assert.equal((await approve()).status,"running");
-  assert.equal((await approve()).status,"running");
+  assert.equal((await continueJob()).status,"running");
+  assert.equal((await continueJob()).status,"running");
   assert.equal(calls.filter(op=>op.risk==="paid").length,1);
   await first.close();
 
@@ -216,17 +242,20 @@ test("LibTV official plan: task-bound browser handoff, identity switch and singl
   t.after(() => rmSync(first.dataDir,{recursive:true,force:true}));
   Object.assign(next.scope,scope);
   const saved = await next.rpc("list",scope);
-  const order = saved.receipts.find(r=>r.id===pending.id);
+  const order = saved.receipts.find(r=>r.id===changed.id);
   assert.equal(order?.result.remoteId,"order");
-  const done = await next.rpc("refresh",{id:pending.id});
+  const done = await next.rpc("refresh",{id:changed.id});
   assert.equal(done.status,"success",done.error);
   assert.equal(done.result.remoteId,"order");
-  assert.equal(done.result.data.media,"result.mp4");
+  assert.equal(done.result.data.artifact.id,"asset");
+  const preview = await next.rpc("open",{...scope,id:done.id,artifact:true});
+  assert.equal(preview.url,"https://www.liblib.tv/result.mp4");
+  assert.equal(next.browser.getStatus().tabs.find(t=>t.tabId===preview.tabId).owner.kind,"user");
   assert.equal(calls.at(-1).handler,"mcp.task_status");
   assert.equal(calls.at(-1).input.task_id,"order");
   assert.equal(calls.filter(op=>op.risk==="paid").length,1);
   await next.rpc("grant",{...read,agentId:scope.agentId,enabled:true});
-  assert.equal(next.host.listTools(scope).filter(x=>x.pluginSlug===libtv).length,1);
+  assert.equal(next.host.listTools(scope).filter(x=>x.pluginSlug===libtv).length,3);
   await next.rpc("auth",{...account,disconnect:true});
   await next.rpc("auth",account);
   const other = (await next.list(libtv)).identities[0];
@@ -235,4 +264,64 @@ test("LibTV official plan: task-bound browser handoff, identity switch and singl
   await assert.rejects(next.run(read,{projectId}));
   await assert.rejects(next.rpc("decide",{id:wrong.id,approve:true}));
   assert.equal(calls.filter(op=>op.risk==="paid").length,1);
+});
+
+test("LibTV order is resumable only by the original owner after disable or reinstall, purge removes body", options, async t => {
+  const calls = [];
+  let identity = "account-A";
+  const mcp = {
+    status:async () => ({connected:true,identity}),
+    suspend(){},disconnect:async()=>{},close(){},
+    async invoke(_account,op) {
+      calls.push(op.handler);
+      if (op.handler==="mcp.read_project") return {subject:"owner",data:{revision:1,projectId:op.input.projectId}};
+      if (op.handler==="mcp.generation_submit") return {
+        status:"running",remoteId:"order-1",nextInput:{projectId:op.input.projectId,task_id:"order-1"},data:{},
+      };
+      assert.equal(op.handler,"mcp.task_status");
+      assert.equal(op.input.task_id,"order-1");
+      return {status:"success",remoteId:"order-1",data:{done:true}};
+    },
+  };
+  const {host,rpc,list,scope,dataDir,registry,close} = await launch(t,mcp);
+  t.after(async()=>{await close();rmSync(dataDir,{recursive:true,force:true});});
+  const endpointId = (await list(libtv)).identities[0].endpointId;
+  const target = {slug:libtv,endpointId,agentId:scope.agentId};
+  for (const actionId of ["project.read","task.status","generation.submit"]) {
+    await rpc("grant",{...target,actionId,enabled:true});
+  }
+  const job = host.listTools(scope).find(t=>t.target.actionId==="generation.submit");
+  const input = {projectId:"a",maxCost:5,request:{model:"test",prompt:"private draft"}};
+  const {id} = await host.callTool(libtv,job.tool.name,input,{...scope,runId:"once"});
+  assert.equal((await rpc("decide",{id,approve:true})).status,"running");
+  await rpc("grant",{...target,actionId:"task.status",enabled:false});
+  assert.equal((await rpc("list",scope)).receipts.find(r=>r.id===id)?.suspended,true);
+  await assert.rejects(host.runtime.refresh(id),/手动/);
+  await registry.togglePlugin(libtv,false);
+  assert.equal(await list(libtv),undefined);
+  await registry.togglePlugin(libtv,true);
+  const receipts = async () => (await rpc("list",scope)).receipts.filter(r=>r.id===id);
+  const suspended = (await receipts())[0];
+  assert.equal(suspended.suspended,true);
+  assert.equal(suspended.result.remoteId,"order-1");
+  assert.deepEqual(suspended.input,{});
+  assert.equal(host.listTools(scope).length,0);
+  await assert.rejects(host.runtime.refresh(id),/手动/);
+  const {archive}=packKeylinePluginDir(join(official,"capabilities","libtv"));
+  await registry.importPlugin({archiveBuffer:archive});
+  identity="account-B";
+  assert.equal((await receipts()).length,0);
+  await assert.rejects(rpc("refresh",{id}));
+  assert.equal(calls.includes("mcp.task_status"),false);
+  identity="account-A";
+  assert.equal((await receipts())[0].suspended,true);
+  const done = await rpc("refresh",{id});
+  assert.equal(done.status,"success",done.error);
+  assert.equal(done.result.remoteId,"order-1");
+  assert.equal(host.listTools(scope).length,0);
+  assert.equal(calls.filter(handler=>handler==="mcp.generation_submit").length,1);
+  assert.equal(calls.filter(handler=>handler==="mcp.task_status").length,1);
+  await registry.uninstallPlugin(libtv,{purgeData:true});
+  const json = readFileSync(join(dataDir,"capability-journal.json"),"utf8");
+  assert.doesNotMatch(json,/order-1|private draft|keyline-libtv/);
 });

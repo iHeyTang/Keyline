@@ -155,6 +155,7 @@ import {
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { CapabilityPanel } from "./CapabilityPanel";
+import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { resolveToolInternalLinkDestination } from "./conversation-tool-routing";
 import { usePartnerTasksExtension } from "./PartnerTasksExtension";
@@ -5557,16 +5558,19 @@ export function AgentWorkspaceWindow({
     }
   }, [partnerToolsExt.extension, workspaceSidebarTab]);
 
+  const partnerCapabilities = useCapabilityWorkspace(
+    Boolean(isTauri() && currentChannel && primaryAgent && !isExternalChannel(currentChannel)),
+    {channelId:currentChannel?.id,agentId:primaryAgent?.id});
   const partnerSidebarExtensions = useMemo<ConversationSidebarExtension[]>(() => [
     partnerFilesExtension,
     partnerTasksExtension,
     ...(partnerMemoryExtension ? [partnerMemoryExtension] : []),
     partnerBrowserExt.extension,
-    ...(isTauri() && currentChannel && primaryAgent && !isExternalChannel(currentChannel) ? [{
-      id: "capabilities",
-      label: tr("应用", "Apps"),
-      renderContent: ({ open }) => open && (
-        <CapabilityPanel
+    ...(currentChannel && primaryAgent ? partnerCapabilities.views.map(view => ({
+      id: "resource:" + view.slug + ":" + view.id,
+      label: view.title,
+      renderContent: ({ open, active }) => open && active && (
+        <CapabilityPanel view={view}
           key={JSON.stringify([currentChannel.id, primaryAgent.id])}
           channelId={currentChannel.id}
           agentId={primaryAgent.id}
@@ -5581,10 +5585,10 @@ export function AgentWorkspaceWindow({
           }}
         />
       ),
-    } satisfies ConversationSidebarExtension] : []),
+    } satisfies ConversationSidebarExtension)) : []),
     ...(partnerToolsExt.extension ? [partnerToolsExt.extension] : []),
   ], [
-    currentChannel, primaryAgent, tr, openCapabilitySettings, chatDraftStore, updateDraft,
+    currentChannel, primaryAgent, partnerCapabilities.views, openCapabilitySettings, chatDraftStore, updateDraft,
     partnerFilesExtension,
     partnerTasksExtension,
     partnerMemoryExtension,
@@ -7929,6 +7933,8 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
+              {currentChannel && primaryAgent && <CapabilityDock key={currentChannel.id} workspace={partnerCapabilities}
+                onOpenTab={tabId => openEmbeddedBrowserRef.current({tabId,channelId:currentChannel.id,agentId:primaryAgent.id})} />}
               {currentChannelApprovals.length > 0 && (
                 <div className="pp-chat-approval-dock-wrap">
                   <ComposerApprovalDock

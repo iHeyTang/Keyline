@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { ConnectorSecretPayload, PlatformEndpoint } from "./types.ts";
+import type { BundledConnectorContext, ConnectorSecretPayload, PlatformEndpoint } from "./types.ts";
 
 export const DEFAULT_FEISHU_API_DOMAIN = "https://open.feishu.cn";
 export const DEFAULT_LARK_API_DOMAIN = "https://open.larksuite.com";
@@ -90,13 +90,7 @@ export interface FeishuPermissionGuidance {
 
 export type FeishuAuthMode = "auto" | "user" | "bot";
 
-export interface FeishuWorkspaceContext {
-  endpoint: PlatformEndpoint;
-  secrets: ConnectorSecretPayload;
-  saveSecrets: (patch: ConnectorSecretPayload) => Promise<void>;
-  patchEndpointConfig: (patch: Partial<PlatformEndpoint["config"]>) => void;
-  fetchImpl?: typeof fetch;
-}
+export type FeishuWorkspaceContext = BundledConnectorContext;
 
 export interface FeishuOAuthBeginInput {
   endpointId: string;
@@ -335,6 +329,10 @@ export interface FeishuBitableUpdateRecordOptions {
   recordId: string;
   fields: Record<string, unknown>;
   authMode?: FeishuAuthMode;
+  /** Used only by the reviewed action path, after resource resolution and token refresh. */
+  beforeDispatch?: (appToken:string, tableId:string, recordId:string) => void;
+  /** Verify identifiers before converting people or attachments into display labels. */
+  verifyReadback?: (fields:Record<string,unknown>) => void;
 }
 
 export type FeishuBitableWriteRecordResponse =
@@ -1014,7 +1012,7 @@ async function resolveFeishuCallToken(
   return { ok: true, token: botToken, identity: "bot", hasUserOAuth: oauthState.authorized };
 }
 
-async function callFeishuOpenApi(
+export async function callFeishuOpenApi(
   ctx: FeishuWorkspaceContext,
   options: {
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -1023,6 +1021,7 @@ async function callFeishuOpenApi(
     authMode: FeishuAuthMode;
     requiredScopes: readonly string[];
     actionLabel: string;
+    beforeDispatch?: () => void;
   },
 ): Promise<
   | { ok: true; data: Record<string, unknown>; identity: "user" | "bot" }
@@ -1034,14 +1033,17 @@ async function callFeishuOpenApi(
   const tokenRes = await resolveFeishuCallToken(ctx, options.authMode, options.requiredScopes);
   if (!tokenRes.ok) return tokenRes;
 
-  const execute = async (token: string) => fetchJsonWithTimeout(fetchImpl, `${apiDomain}${options.path}`, {
-    method: options.method ?? "GET",
-    headers: {
-      authorization: `Bearer ${token}`,
-      ...(options.body ? { "content-type": "application/json; charset=utf-8" } : {}),
-    },
-    ...(options.body ? { body: JSON.stringify(options.body) } : {}),
-  });
+  const execute = async (token: string) => {
+    options.beforeDispatch?.();
+    return fetchJsonWithTimeout(fetchImpl, `${apiDomain}${options.path}`, {
+      method: options.method ?? "GET",
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(options.body ? { "content-type": "application/json; charset=utf-8" } : {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+    });
+  };
 
   let res = await execute(tokenRes.token);
   let identity = tokenRes.identity;
@@ -1101,7 +1103,7 @@ function formatSheetValuesAsMarkdown(values: unknown[][], maxRows = 200): string
   return [header, sep, ...body].join("\n");
 }
 
-function simplifyBitableFieldValue(value: unknown): unknown {
+export function simplifyBitableFieldValue(value: unknown): unknown {
   if (value === null || value === undefined || value === "") return undefined;
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return value;
@@ -2243,7 +2245,7 @@ export async function inspectFeishuBitableSchema(
       requiredScopes: ["bitable:app:readonly"],
       actionLabel: "读取多维表格字段定义",
     }),
-    listFeishuBitableRecords(ctx, {
+    input.sampleCount === 0 ? undefined : listFeishuBitableRecords(ctx, {
       urlOrToken: input.urlOrToken,
       tableId,
       ...(viewId ? { viewId } : {}),
@@ -2299,7 +2301,7 @@ export async function inspectFeishuBitableSchema(
     tables,
     views,
     fields,
-    sampleRecords: sampleRes.ok ? sampleRes.records : [],
+    sampleRecords: sampleRes?.ok ? sampleRes.records : [],
   };
 }
 
@@ -2324,6 +2326,7 @@ export async function readFeishuRecordById(
   if (!res.ok) return res;
   const record = (res.data.data as {record?:{record_id?:string;fields?:Record<string,unknown>}})?.record;
   if (!record?.fields || record.record_id !== recordId) throw new Error("飞书回读的记录不匹配。");
+  input.verifyReadback?.(record.fields);
   return {
     ok:true, appId, endpointId:ctx.endpoint.id, identityUsed:res.identity, appToken, tableId, recordId,
     fields:simplifyBitableFields(record.fields),
@@ -2364,6 +2367,7 @@ export async function updateFeishuBitableRecord(
   const res = await callFeishuOpenApi(ctx, {
     method: "PUT",
     path: `/open-apis/bitable/v1/apps/${encodeURIComponent(appToken)}/tables/${encodeURIComponent(tableId)}/records/${encodeURIComponent(recordId)}`,
+    beforeDispatch: () => input.beforeDispatch?.(appToken, tableId, recordId),
     body: { fields: input.fields },
     authMode: input.authMode ?? identityUsed,
     requiredScopes: ["bitable:app"],

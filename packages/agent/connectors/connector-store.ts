@@ -1049,6 +1049,30 @@ export class ConnectorStore {
     return rows.map((r) => this.rowToEvent(r)).reverse();
   }
 
+  findEventById(endpointId: string, eventId: string): ExternalEventRecord | undefined {
+    const row = this.db.prepare("SELECT * FROM external_events WHERE endpoint_id = ? AND id = ?")
+      .get(endpointId, eventId) as Record<string, unknown> | undefined;
+    return row ? this.rowToEvent(row) : undefined;
+  }
+
+  /** Keyset pagination keeps a selected origin usable when later messages arrive. */
+  searchLinkedMessages(endpointId: string, query: string, beforeId?: string) {
+    const before = beforeId ? this.findEventById(endpointId, beforeId) : undefined;
+    if (beforeId && !before) throw new Error("消息列表已变化，请重新搜索。");
+    const rows = this.db.prepare(`
+      SELECT e.* FROM external_events e
+      JOIN external_channel_links c ON c.id = e.channel_link_id AND c.endpoint_id = e.endpoint_id
+      WHERE e.endpoint_id = ?
+        AND json_extract(e.payload_json, '$.externalChatId') = c.external_chat_id
+        AND json_extract(e.payload_json, '$.externalMessageId') IS NOT NULL
+        AND (? IS NULL OR (e.created_at,e.id) < (?,?))
+        AND instr(lower(c.external_title || ' ' || coalesce(e.sender_name, '') || ' ' || e.text),lower(?)) > 0
+      ORDER BY e.created_at DESC, e.id DESC LIMIT 51
+    `).all(endpointId, before?.createdAt ?? null, before?.createdAt ?? null, before?.id ?? null, query.trim()) as Record<string, unknown>[];
+    const items = rows.slice(0,50).map(r => this.rowToEvent(r));
+    return { items, nextPageToken: rows.length > items.length ? items.at(-1)?.id : undefined };
+  }
+
   findEventByExternalMessageId(endpointId: string, externalMessageId: string): ExternalEventRecord | undefined {
     const cleanId = externalMessageId.trim();
     if (!cleanId) return undefined;

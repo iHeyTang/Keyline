@@ -265,6 +265,11 @@ export class LocalMcpBridge {
     if (listed.length === 0) return [];
     const readonlyMode = grant.agent.executionSafetyMode === "readonly";
     const seen = new Set<string>(builtInNames);
+    const counts = new Map<string,number>();
+    for (const item of listed) {
+      const name = item.tool.name?.trim();
+      if (name) counts.set(name,(counts.get(name) ?? 0)+1);
+    }
     const out: Array<{
       pluginSlug: string;
       pluginName: string;
@@ -273,7 +278,7 @@ export class LocalMcpBridge {
     }> = [];
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
-      if (!toolName || seen.has(toolName)) continue;
+      if (!toolName || seen.has(toolName) || counts.get(toolName) !== 1) continue;
       const riskLevel = item.tool.riskLevel === "write" ? "write" : "read";
       if (readonlyMode && riskLevel === "write") continue;
       seen.add(toolName);
@@ -475,6 +480,11 @@ export class LocalMcpBridge {
                 },
               );
               return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+            }
+            if ((grant.externalTrustScope ?? "owner") === "owner" && (this.callbacks.listPluginAgentTools?.({
+              agentId:grant.agentId,channelId:grant.channelId,taskId:grant.taskId,
+            }) ?? []).filter(p => p.tool.name?.trim() === name).length > 1) {
+              throw new Error("多个插件声明了同名工具，请停用冲突的提供方后重试。");
             }
             throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
           }

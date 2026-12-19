@@ -1,3 +1,4 @@
+import { McpPreflightError } from "./capability-mcp-plan.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,27 +13,41 @@ export interface CapabilityBinding {
   plugin: CapabilityPlugin;
   /** Includes install generation + principal, not transient connection health. */
   principal: (endpointId: string) => string;
+  recoveryPrincipal?: (endpointId: string) => string;
+  legacyAction?: (name:string,args:CapabilityInput) => {actionIds:string[]; endpointId?:string;input:CapabilityInput} | undefined;
+  validateTarget?: (action: CapabilityAction, input:CapabilityInput) => void;
   preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput) => Promise<unknown>;
   recovery?: (action: CapabilityAction, input: CapabilityInput, id: string) => CapabilityInput | undefined;
-  run: (action: CapabilityAction, endpointId: string, input: CapabilityInput, requestId: string) => Promise<unknown>;
+  run: (action: CapabilityAction, endpointId: string, input: CapabilityInput, requestId: string, beforeDispatch?: () => void, approvedPreview?:unknown) => Promise<unknown>;
 }
 interface RuntimeOptions {
   dataDir: string;
   bindings: () => CapabilityBinding[];
   resolveProject: (taskId?: string) => string | undefined;
-  checkWrite?: (receipt: CapabilityReceipt) => void;
+  checkWrite?: (receipt: CapabilityReceipt, browserSubject?:string) => void;
   onChange?: () => void;
 }
 type SavedGrant = CapabilityGrant & { revision: string };
-type SavedReceipt = CapabilityReceipt & { revision: string; request: string };
-type Journal = { version: 1; grants: SavedGrant[]; receipts: SavedReceipt[] };
+type SavedReceipt = CapabilityReceipt & { revision: string; request: string; recoveryKey?:string; ownerLookup?:boolean };
+type Handoff = { slug?:string; scope:string; endpointId:string; resource:string };
+type Journal = { version: 1; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
 type Target = Pick<CapabilityGrant,"slug" | "endpointId" | "actionId">;
 const key = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const scopeOf = (r: CapabilityScope) => r.taskId ? "task:" + r.taskId : "channel:" + (r.channelId ?? "");
 const grantKey = (g: CapabilityGrant) => key(g.slug,g.agentId,g.endpointId,g.actionId,g.projectId,g.resourceId);
 function receiptView(r: SavedReceipt): CapabilityReceipt {
-  const { revision, request, ...view } = r;
+  const { revision, request, recoveryKey, ownerLookup, ...view } = r;
   return structuredClone(view);
+}
+
+function callerView(r: SavedReceipt): CapabilityReceipt {
+  const result = receiptView(r);
+  // The owner's review data may contain private original values or message text.
+  if (r.source !== "panel" && r.risk !== "read") {
+    delete result.before;
+    if (result.result) result.result = {remoteId:result.result.remoteId,status:result.result.status,data:null};
+  }
+  return result;
 }
 
 export function checkedResult(raw: unknown, plugin: CapabilityPlugin, action: CapabilityAction): CapabilityResult {
@@ -98,7 +113,7 @@ export class CapabilityRuntime {
     const tmp = this.file + "." + randomUUID();
     try {
       // Reads are previews, not a second local index. Do not store document bodies on disk.
-      const receipts = this.journal.receipts.filter(r => r.risk !== "read" || r.source === "automation")
+      const receipts = this.journal.receipts.filter(r => r.risk !== "read" || r.source === "automation" || !!r.reference)
         .map(r => r.risk === "read" ? {...r, result:undefined} : r);
       writeFileSync(tmp,JSON.stringify({ ...this.journal,receipts }),{ mode:0o600, flush:true });
       renameSync(tmp,this.file);
@@ -119,8 +134,9 @@ export class CapabilityRuntime {
     return { binding, action, revision };
   }
 
-  private verify(r: SavedReceipt, checkGrant = r.source !== "panel") {
+  private verify(r: SavedReceipt, checkGrant = r.source !== "panel" && !r.ownerLookup) {
     const target = this.resolve(r);
+    target.binding.validateTarget?.(target.action, r.input);
     check(r.revision === target.revision, "插件、权限或账号已变更，请重新确认");
     check(r.projectId === this.options.resolveProject(r.taskId), "任务所属项目已变更");
     if (checkGrant) {
@@ -131,6 +147,34 @@ export class CapabilityRuntime {
         (!g.resourceId || (field && r.input[field] === g.resourceId))), "该伙伴尚未获准使用此账号、动作或资源");
     }
     return target;
+  }
+
+  private checkDependencies(r:SavedReceipt, action:CapabilityAction) {
+    if (r.source === "panel") return;
+    if (action.risk !== "paid") {
+      if (action.previewAction) {
+        const dep = this.resolve({...r,actionId:action.previewAction});
+        if (dep.action.expose.length) this.verify({...r,actionId:action.previewAction,revision:dep.revision});
+      }
+      return;
+    }
+    for (const actionId of [action.previewAction,action.followUp]) {
+      check(actionId,"缺少付费预览或续查");
+      const dep = this.resolve({...r,actionId});
+      if (!dep.action.expose.length && actionId === action.previewAction) continue;
+      try { this.verify({...r,actionId,revision:dep.revision}); }
+      catch { throw new Error("提交前需先为同一资源授权：" + dep.action.title); }
+    }
+  }
+
+  // Authorization stamps intentionally rotate on reinstall. A separate, stable
+  // identity pins ONLY a user-initiated readback of an already submitted order.
+  private recoveryKey(t:Target) {
+    const {binding,action} = this.resolve(t);
+    if (!action.followUp) return;
+    const follow = binding.plugin.actions.find(a => a.id === action.followUp);
+    return key(t.slug,t.endpointId,binding.recoveryPrincipal?.(t.endpointId) ?? binding.principal(t.endpointId),
+      action.account,action.resourceKey,action.id,follow);
   }
 
   private get(id: unknown) {
@@ -148,12 +192,24 @@ export class CapabilityRuntime {
     const receipts: CapabilityReceipt[] = [];
     for (const r of this.journal.receipts) {
       if (scopeOf(scope) !== scopeOf(r) || (scope.agentId && scope.agentId !== r.agentId)) continue;
+      if (r.suspended) {
+        try {
+          if (!r.recoveryKey || r.recoveryKey !== this.recoveryKey(r)) continue;
+          receipts.push({...receiptView(r),input:{},before:undefined,result:{data:null,remoteId:r.result?.remoteId}});
+        } catch { /* Wait for the original account to reconnect. */ }
+        continue;
+      }
       try { this.verify(r); } catch { continue; }
       receipts.push(receiptView(r));
     }
+    const active = (r:CapabilityReceipt) => Number(["pending","running","unknown"].includes(r.status));
     return { plugins:this.options.bindings().map(b => b.plugin),
       grants:this.journal.grants.filter(g => (!scope.agentId || g.agentId === scope.agentId) && this.activeGrant(g)).map(({revision, ...g}) => g),
-      receipts:receipts.sort((a,b) => b.updatedAt - a.updatedAt).slice(0,100) };
+      receipts:receipts.sort((a,b) => active(b) - active(a) || b.updatedAt - a.updatedAt).slice(0,Math.max(100,receipts.filter(active).length)) };
+  }
+
+  managesWrites(slug:string, agentId:string) {
+    return !!this.journal.managedWrites?.includes(key(slug,agentId));
   }
 
   grant(g: CapabilityGrant, enabled: boolean) {
@@ -162,43 +218,90 @@ export class CapabilityRuntime {
     check(action.expose.includes("agent") || action.expose.includes("automation"),"动作未开放给伙伴");
     check(!g.resourceId || action.resourceKey, "该动作不支持按资源授权");
     this.journal.grants = this.journal.grants.filter(x => grantKey(x) !== grantKey(g));
-    if (enabled) this.journal.grants.push({ ...g, revision });
+    if (enabled) {
+      this.journal.grants.push({ ...g, revision });
+      if (action.risk === "write" && this.resolve(g).binding.legacyAction && !this.managesWrites(g.slug,g.agentId)) {
+        // Revoking a grant must never re-enable direct writes via a legacy alias.
+        (this.journal.managedWrites ??= []).push(key(g.slug,g.agentId));
+      }
+    }
     else {
       for (const r of this.journal.receipts) {
-        if (r.agentId !== g.agentId || r.endpointId !== g.endpointId || r.actionId !== g.actionId || r.slug !== g.slug) continue;
+        if (r.agentId !== g.agentId || r.endpointId !== g.endpointId || r.slug !== g.slug || r.source === "panel") continue;
         if (g.projectId && g.projectId !== r.projectId) continue;
         if (g.resourceId && (!action.resourceKey || r.input[action.resourceKey] !== g.resourceId)) continue;
-        if (r.status === "pending" && r.source !== "panel") r.status = "rejected";
-        if (r.risk === "read") delete r.result;
+        if (r.actionId !== g.actionId && !this.resolve(g).binding.plugin.actions.some(a => a.id === r.actionId && a.followUp === g.actionId)) continue;
+        if (r.status === "pending") r.status = "rejected";
+        if ((r.status === "running" || r.status === "unknown") && r.result?.nextInput && r.recoveryKey) {
+          r.suspended = true;
+          delete r.before;
+        }
+        if (r.risk === "read") { delete r.result; delete r.reference; }
       }
     }
     this.save();
     return {ok:true};
   }
 
-  invalidate(slug?: string, endpointId?: string) {
+  markHandoff(slug:string, endpointId:string, s:CapabilityScope, resource:unknown) {
+    const handoffs = this.journal.handoffs ??= [];
+    const scope = scopeOf(s);
+    const fingerprint = key(resource);
+    if (!handoffs.some(h => h.endpointId === endpointId && h.scope === scope && h.resource === fingerprint)) {
+      handoffs.push({slug,scope,endpointId,resource:fingerprint});
+    }
+    for (const r of this.journal.receipts) {
+      if (r.endpointId === endpointId && r.risk !== "read" && r.status === "pending" && scopeOf(r) === scope) {
+        r.requiresBrowserIdentity = true;
+      }
+    }
+    this.save();
+  }
+
+  clearPreviews(endpointId:string) {
+    for (const r of this.journal.receipts) if (r.endpointId === endpointId && r.risk === "read") delete r.result;
+    this.options.onChange?.();
+  }
+
+  invalidate(slug?: string, endpointId?: string, purge = false) {
     const matches = (x: {slug:string;endpointId:string}) => (!slug || x.slug === slug) && (!endpointId || x.endpointId === endpointId);
-    const changed = this.journal.grants.some(matches) || this.journal.receipts.some(matches);
+    let changed = this.journal.grants.some(matches) || this.journal.receipts.some(matches);
     this.journal.grants = this.journal.grants.filter(g => !matches(g));
     for (const r of this.journal.receipts.filter(matches)) {
       if (r.status === "pending") r.status = "rejected";
-      if (r.risk === "read") delete r.result;
+      if (r.risk === "read") { delete r.result; delete r.reference; }
+      if ((r.status === "running" || r.status === "unknown") && r.result?.nextInput && r.recoveryKey) {
+        r.suspended = true;
+        delete r.before;
+      }
       r.revision = "";
+    }
+    if (purge) {
+      const retired = new Set(this.journal.receipts.filter(matches).map(r => r.endpointId));
+      this.journal.receipts = this.journal.receipts.filter(r => !matches(r));
+      const handoffs = this.journal.handoffs ?? [];
+      this.journal.handoffs = handoffs.filter(h => !retired.has(h.endpointId) && !matches({...h,slug:h.slug ?? ""}));
+      changed ||= handoffs.length !== this.journal.handoffs.length;
     }
     if (!this.disabled && changed) this.save();
   }
 
   async invoke(t: Target, input: CapabilityInput, requestId: string, scope: CapabilityScope, source: CapabilityReceipt["source"]) {
     const {binding,action,revision} = this.resolve(t);
-    check(action.expose.includes(source), "该入口未获准执行此动作");
+    check(action.expose.includes(source === "cli" ? "agent" : source), "该入口未获准执行此动作");
     check(typeof requestId === "string" && requestId.length > 0 && requestId.length <= 200,"缺少请求编号");
     validateInput(action,input);
     const request = key(t.slug,t.endpointId,source,scope.agentId,scopeOf(scope),requestId);
     const existing = this.journal.receipts.find(r => r.request === request);
     if (existing) {
+      check(!existing.ownerLookup && !existing.suspended,"原请求已暂停，请由用户核对");
       this.verify(existing);
       check(existing.actionId === t.actionId && key(existing.input) === key(input),"不能用同一请求编号变更动作或参数");
-      return receiptView(existing);
+      if (source === "automation" && action.risk === "read" && existing.status === "failed") {
+        existing.status = "running";
+        return this.execute(existing);
+      }
+      return callerView(existing);
     }
     const now = Date.now();
     const r: SavedReceipt = {
@@ -209,25 +312,32 @@ export class CapabilityRuntime {
       ...(action.risk !== "read" ? {expiresAt:now + 15*60_000} : {}),
     };
     this.verify(r);
+    this.checkDependencies(r,action);
+    r.recoveryKey = this.recoveryKey(r);
+    if (action.risk !== "read" && action.resourceKey && this.journal.handoffs?.some(h =>
+      h.scope === scopeOf(r) && h.endpointId === r.endpointId && h.resource === key(r.input[action.resourceKey!]))) {
+      r.requiresBrowserIdentity = true;
+    }
     if (r.status === "pending" && binding.preview) {
       r.before = await binding.preview(action,r.endpointId,r.input);
       this.verify(r);
       const race = this.journal.receipts.find(item => item.request === request);
       if (race) {
         check(race.actionId === r.actionId && key(race.input) === key(input),"同一请求已提交不同参数");
-        return receiptView(race);
+        this.verify(race);
+        return callerView(race);
       }
     }
     if (r.risk === "read" && this.journal.receipts.length >= 200) {
-      const discard = this.journal.receipts.findIndex(x => x.risk === "read" && x.source !== "automation" && !this.busy.has(x.id));
+      const discard = this.journal.receipts.findIndex(x => x.risk === "read" && !x.reference && x.source !== "automation" && !this.busy.has(x.id));
       if (discard >= 0) this.journal.receipts.splice(discard,1);
     }
     this.journal.receipts.push(r);
-    if (r.status === "pending") { this.save(); return receiptView(r); }
+    if (r.status === "pending") { this.save(); return callerView(r); }
     return this.execute(r);
   }
 
-  async decide(id: unknown, approve: boolean) {
+  async decide(id: unknown, approve: boolean, browserSubject?:string) {
     const r = this.get(id);
     if (r.status !== "pending") { this.verify(r); return receiptView(r); }
     if (!approve || Date.now() >= (r.expiresAt ?? 0)) {
@@ -237,26 +347,27 @@ export class CapabilityRuntime {
       return receiptView(r);
     }
     const { binding,action } = this.verify(r);
-    this.options.checkWrite?.(r);
+    this.checkDependencies(r,action);
+    this.options.checkWrite?.(r,browserSubject);
     if (binding.preview) {
       const before = await binding.preview(action,r.endpointId,r.input);
       this.verify(r);
       if (r.status !== "pending") return receiptView(r);
       check(Date.now() < (r.expiresAt ?? 0) && key(before) === key(r.before), "目标数据已变更或审批已超时，请重新预览");
     }
-    this.options.checkWrite?.(r);
+    this.options.checkWrite?.(r,browserSubject);
     r.approvedAt = Date.now();
-    return this.execute(r);
+    return this.execute(r,false,browserSubject);
   }
 
-  private async execute(r: SavedReceipt, refresh = false) {
+  private async execute(r: SavedReceipt, refresh = false, browserSubject?:string) {
     const { binding,action } = this.verify(r);
     if (this.busy.has(r.id)) return receiptView(r);
     const op = refresh ? binding.plugin.actions.find(a => a.id === action.followUp && a.risk === "read" && a.account === action.account) : action;
     const input = refresh ? r.result?.nextInput : r.input;
     check(op && input,"当前任务没有可用的只读查询方式");
     validateInput(op,input);
-    if (refresh && r.source !== "panel") {
+    if (refresh && r.source !== "panel" && !r.ownerLookup) {
       const query = this.resolve({...r,actionId:op.id});
       this.verify({...r,actionId:op.id,input,revision:query.revision});
     }
@@ -268,7 +379,16 @@ export class CapabilityRuntime {
     }
     this.busy.add(r.id);
     try {
-      const raw = await binding.run(op,r.endpointId,structuredClone(input),r.id);
+      const guard = () => {
+        this.verify(r);
+        if (!refresh && action.risk !== "read") {
+          check(Date.now() < (r.expiresAt ?? 0),"审批已过期");
+          this.checkDependencies(r,action);
+          this.options.checkWrite?.(r,browserSubject);
+        }
+      };
+      guard();
+      const raw = await binding.run(op,r.endpointId,structuredClone(input),r.id,guard,r.before);
       this.verify(r);
       const result = checkedResult(raw,binding.plugin,op);
       if (result.status === "running" && action.risk === "read" && !action.followUp) {
@@ -281,7 +401,10 @@ export class CapabilityRuntime {
       r.status = result.status ?? "success";
       delete r.error;
     } catch (e) {
-      if (!refresh) r.status = r.risk === "read" ? "failed" : "unknown";
+      if (!refresh) {
+        r.status = r.risk === "read" || e instanceof McpPreflightError ? "failed" : "unknown";
+        if (e instanceof McpPreflightError) delete r.result;
+      }
       r.error = (e instanceof Error ? e.message : "执行异常").slice(0,500);
     } finally {
       r.updatedAt = Date.now();
@@ -292,9 +415,19 @@ export class CapabilityRuntime {
     return receiptView(r);
   }
 
-  async refresh(id: unknown) {
+  async refresh(id: unknown, manual = false) {
     const r = this.get(id);
     check((r.status === "running" || r.status === "unknown") && r.result?.nextInput, "只允许续查原任务");
+    if (r.suspended) {
+      check(manual && r.recoveryKey && this.recoveryKey(r) === r.recoveryKey,"请以原身份手动核对原单");
+      const {action,revision} = this.resolve(r);
+      check(action.followUp && action.resourceKey && r.projectId === this.options.resolveProject(r.taskId) &&
+        r.input[action.resourceKey] === r.result.nextInput[action.resourceKey], "原单资源或项目已变化");
+      // Only this owner-selected lookup is resumed. Grants and pending writes stay revoked.
+      r.revision = revision;
+      r.ownerLookup = true;
+      delete r.suspended;
+    }
     return this.execute(r,true);
   }
 
@@ -305,16 +438,18 @@ export class CapabilityRuntime {
       if (r.status === "pending" && (r.expiresAt ?? 0) <= now) {
         r.status = "rejected"; r.updatedAt = now; this.save();
       }
-      if (r.status === "running" && r.result?.nextInput && (this.nextCheck.get(r.id) ?? 0) <= now) {
+      if (!r.suspended && (r.status === "running" || r.status === "unknown") && r.result?.nextInput && (this.nextCheck.get(r.id) ?? 0) <= now) {
         this.nextCheck.set(r.id,now + (r.error ? 300_000 : 30_000));
         void this.refresh(r.id).catch(() => { this.nextCheck.set(r.id,now + 300_000); });
       }
     }
   }
 
-  async reference(id:unknown, scope:CapabilityScope) {
+  async reference(id:unknown, scope:CapabilityScope, partId?:string) {
     const r = this.get(id);
-    const { action } = this.scoped(id, scope, true);
+    check(scopeOf(r) === scopeOf(scope) && r.agentId === scope.agentId && r.status === "success" &&
+      (r.result || r.reference), "请在原任务或对话中重新选择资源");
+    const { action } = this.verify(r,true);
     check(action.risk === "read","仅可引用读取结果");
     const { binding } = this.verify(r,true);
     // Verify current platform access. A cached block may have been deleted or unshared.
@@ -322,14 +457,29 @@ export class CapabilityRuntime {
     this.verify(r,true);
     const result = checkedResult(raw,binding.plugin,action);
     check(!result.status || result.status === "success","引用资源已失效，请重新选择");
-    return result;
+    const data = isRecord(result.data) ? result.data : {};
+    const part = partId && Array.isArray(data.blocks) ? data.blocks.find(b => isRecord(b) && b.id === partId) : undefined;
+    check(!partId || (part && typeof part.text === "string"),"选中的内容已不可用，请重新读取");
+    const resourceId = result.remoteId ?? (action.resourceKey && r.input[action.resourceKey]);
+    const version = part?.version ?? data.version;
+    const reference = typeof resourceId === "string" ? {resourceId,
+      ...(version !== undefined ? {version:String(version)} : {}),...(partId ? {partId} : {})} : undefined;
+    check(!r.reference || !reference || r.reference.resourceId === reference.resourceId,"引用目标已改变");
+    // Only persist locators for explicit references, never the body or arbitrary inputs.
+    if (reference && action.resourceKey && Object.keys(r.input).every(k =>
+      k === action.resourceKey || /^([a-zA-Z]+Id|version|cursor|pageToken)$/.test(k))) {
+      r.reference = reference;
+      r.result = result;
+      this.save();
+    }
+    return {...result,...reference,...(part ? {data:{text:part.text}} : {})};
   }
 
   scoped(id: unknown, scope: CapabilityScope, reference = false) {
     const r = this.get(id);
     check(scopeOf(r) === scopeOf(scope) && r.agentId === scope.agentId,"请在原任务或对话中使用该结果");
     check(r.result && r.status === "success","当前尚无可引用结果");
-    const { action, binding } = this.verify(r,reference || r.source !== "panel");
+    const { action, binding } = this.verify(r,reference || (r.source !== "panel" && !r.ownerLookup));
     return { receipt:receiptView(r), result:r.result, action, plugin:binding.plugin };
   }
 
@@ -346,7 +496,7 @@ export class CapabilityRuntime {
       const name = "kl_" + action.id.replace(/[^a-z0-9_]/gi,"_").slice(0,36) + "_" + key(g.slug,g.actionId,g.endpointId).slice(0,16);
       const account = binding.plugin.identities.find(i => i.endpointId === g.endpointId);
       tools.set(name,{pluginSlug:g.slug,pluginName:binding.plugin.name,target:{slug:g.slug,endpointId:g.endpointId,actionId:g.actionId},
-        tool:{ name,description:[account?.title,action.title,action.description,action.risk !== "read" ? "需用户在应用中批准，pending 不表示成功" : ""].filter(Boolean).join(" · "),
+        tool:{ name,description:[account?.title,action.title,action.description,action.risk !== "read" ? "需用户在原会话或事项批准，pending 不表示成功" : ""].filter(Boolean).join(" · "),
           inputSchema:action.inputSchema,riskLevel:action.risk === "read" ? "read" : "write" }});
     }
     return [...tools.values()];

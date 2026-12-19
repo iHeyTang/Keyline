@@ -7,10 +7,11 @@ import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
 import type { KeylinePluginRegistry } from "./plugin-registry.ts";
 import type { KeylinePluginManifest } from "./types.ts";
 import type { CapabilityAccount, CapabilityDeclarations, CapabilityIdentity, CapabilityInput, CapabilityReceipt } from "./capability-types.ts";
-import { feishuBinding } from "./capability-feishu.ts";
+import { bundledCapabilityProviders } from "../connectors/plugins/bundled-capabilities.ts";
+import { mcpRecovery, mcpPreview } from "./capability-mcp-plan.ts";
 import { CapabilityRuntime, type CapabilityScope, type CapabilityBinding } from "./capability-runtime.ts";
 import { CapabilityMcp, type McpAccount } from "./capability-mcp.ts";
-import { requireCapability as check, isRecord } from "./capability-manifest.ts";
+import { requireCapability as check, isRecord, validateInput } from "./capability-manifest.ts";
 
 interface Dependencies {
   store: AgentStore;
@@ -30,13 +31,15 @@ function mcpAccount(pluginSlug:string,a:CapabilityAccount):McpAccount {
   check(a.mcpUrl,"非 MCP 账号");
   return {pluginSlug,accountId:a.id,mcpUrl:a.mcpUrl,mcpPlan:a.mcpPlan};
 }
-function mcpKey(a:McpAccount) { return createHash("sha256").update(JSON.stringify(a)).digest("hex"); }
+function mcpKey(a:McpAccount) {
+  return createHash("sha256").update(JSON.stringify([a.pluginSlug,a.accountId,a.mcpUrl,a.mcpPlan?.scopes ?? []])).digest("hex");
+}
 
 export class CapabilityHost {
   readonly runtime: CapabilityRuntime;
   private deps: Dependencies;
   private readonly identities = new Map<string,CapabilityIdentity>();
-  private readonly views = new Map<string,{endpointId:string;url:string;scope:string;project?:unknown}>();
+  private readonly views = new Map<string,{endpointId:string;url:string;scope:string;resource?:unknown}>();
   private cache?: CapabilityBinding[];
 
   constructor(deps: Dependencies) {
@@ -48,7 +51,7 @@ export class CapabilityHost {
         const task = deps.store.background.findTask(taskId);
         return task?.projectId ?? (task?.rootTaskId ? deps.store.background.findTask(task.rootTaskId)?.projectId : undefined);
       },
-      checkWrite:r => this.checkWrite(r), onChange:deps.onChange,
+      checkWrite:(r,subject) => this.checkWrite(r,subject), onChange:deps.onChange,
     });
     void this.rescan().catch(() => {});
   }
@@ -74,10 +77,10 @@ export class CapabilityHost {
     // A snapshot lasts only for one synchronous permission check / list render.
     if (this.cache) return this.cache;
     const {registry,connectors,mcp} = this.deps;
-    const out = [feishuBinding(connectors)];
+    const out = bundledCapabilityProviders.map(provider => provider.bind(connectors));
     for (const {manifest,generation,platforms} of registry.capabilityManifests()) {
       const {slug,name,version} = manifest;
-      if (slug === "builtin-feishu") continue;
+      if (out.some(b => b.plugin.slug === slug)) continue;
       const {accounts,actions,webApps,eventSources,resources} = manifest.contributes as CapabilityDeclarations;
       const principals = new Map<string,string>();
       const identities:CapabilityIdentity[] = [];
@@ -101,40 +104,44 @@ export class CapabilityHost {
       out.push({
         plugin:{slug,name,version,accounts,actions,resources,eventSources,webApps,identities},
         principal:ep => JSON.stringify([generation,manifest.author,principals.get(ep)]),
+        recoveryPrincipal:ep => JSON.stringify([manifest.author,principals.get(ep)]),
         async preview(action,endpointId,input) {
-          if (action.risk !== "paid") return;
+          if (!action.previewAction) return;
           const a = accounts.find(a => a.id === action.account);
-          const projectKey = a?.mcpPlan?.projectKey;
-          if (!a || !projectKey) return;
-          const read = actions.find(r => r.account === a.id && r.resource === action.resource &&
-            r.resourceKey === projectKey && r.risk === "read" && r.id === action.previewAction);
-          check(read,"付费动作需要声明项目回读方式");
-          const account = mcpAccount(slug,a);
-          const state = await mcp.status(account);
-          check(state.connected && state.identity && endpointId.endsWith(":" + state.identity),"授权身份已变化");
-          const {data,title} = await mcp.invoke(account,{handler:read.handler,risk:"read",
-            input:{[projectKey]:input[projectKey]},requestId:randomUUID()});
-          check(isRecord(data),"未能核对项目");
-          const project = isRecord(data.project) ? data.project : data;
-          const revision = project.revision ?? project.version ?? project.updated_at ?? project.updatedAt;
-          const content = project.nodes ?? data.nodes;
-          return { projectId:input[projectKey],title,revision,
-            ...(content ? {snapshot:createHash("sha256").update(JSON.stringify([content,project.edges])).digest("hex").slice(0,16)} : {}) };
+          const read = actions.find(r => r.account === a?.id && r.resource === action.resource &&
+            r.resourceKey === action.resourceKey && r.risk === "read" && r.id === action.previewAction);
+          check(a && read,"缺少同一资源的只读预览");
+          // Only pass declared preview parameters. The review may display sensitive
+          // original values, so this return value stays in the local approval UI.
+          const args = Object.fromEntries(Object.entries(input).filter(([k]) =>
+            Object.hasOwn(read.inputSchema.properties,k) && (!a.mcpPlan || k === action.resourceKey)));
+          validateInput(read,args);
+          const requestId = randomUUID();
+          if (a.mcpUrl) {
+            const account = mcpAccount(slug,a);
+            const state = await mcp.status(account);
+            check(state.connected && state.identity && endpointId.endsWith(":" + state.identity),"授权身份已变化");
+            const result = await mcp.invoke(account,{handler:read.handler,risk:"read",input:args,requestId});
+            return a.mcpPlan ? mcpPreview(a.mcpPlan,result,input) : result.data;
+          }
+          const platform = platforms.get(a.connectorId!);
+          check(platform,"缺少预览连接器");
+          const result = await connectors.invokeCapability(endpointId,platform,{
+            actionId:read.id,handler:read.handler,input:args,requestId,
+          });
+          check(isRecord(result) && isRecord(result.data),"无法取得原始数据，已停止操作");
+          return result.data;
         },
-        recovery:(action,input,requestId) => {
-          const plan = accounts.find(a => a.id === action.account)?.mcpPlan;
-          return action.risk === "paid" && plan ? {
-            [plan.requestKey]:requestId,[plan.projectKey]:input[plan.projectKey],
-          } : undefined;
-        },
-        run:async (action,endpointId,input,requestId) => {
+        recovery:(action,input,requestId) => action.risk === "paid"
+          ? mcpRecovery(accounts.find(a => a.id === action.account)?.mcpPlan,input,requestId) : undefined,
+        run:async (action,endpointId,input,requestId,beforeDispatch) => {
           const a = accounts.find(a => a.id === action.account)!;
           const {handler,risk} = action;
           if (a.mcpUrl) {
             const account = mcpAccount(slug,a);
             const state = await mcp.status(account);
             check(state.connected && state.identity && endpointId.endsWith(":" + state.identity),"授权身份已变化");
-            return mcp.invoke(account,{handler,risk,input,requestId});
+            return mcp.invoke(account,{handler,risk,input,requestId,beforeDispatch});
           }
           const platform = platforms.get(a.connectorId!);
           check(platform,"缺少连接器");
@@ -147,25 +154,38 @@ export class CapabilityHost {
     return out;
   }
 
-  private checkWrite(r:CapabilityReceipt) {
+  private checkWrite(r:CapabilityReceipt, browserSubject?:string) {
     const tabs = this.deps.browser.getStatus().tabs;
     const app = this.bindings().find(x => x.plugin.slug === r.slug)?.plugin;
     const action = app?.actions.find(a => a.id === r.actionId);
-    const project = action?.resourceKey ? r.input[action.resourceKey] : undefined;
-    let hasCanvas = false;
-    let matchingCanvas = false;
+    const resource = action?.resourceKey ? r.input[action.resourceKey] : undefined;
+    const origins = app?.webApps.filter(w => w.account === action?.account).flatMap(w => w.origins) ?? [];
+    for (const tab of tabs) {
+      if (this.views.has(tab.tabId) || tab.owner.kind !== "agent" || !URL.canParse(tab.url)) continue;
+      if (origins.includes(new URL(tab.url).origin) && tab.owner.agentId === r.agentId &&
+          (tab.owner.taskId || tab.owner.channelId) === (r.taskId || r.channelId)) {
+        throw new Error("当前任务有未核实的网页，请关闭该页并从原任务卡重新打开");
+      }
+    }
+    let hasView = false;
+    let matchingView = false;
     for (const [tabId,view] of this.views) {
       if (r.endpointId !== view.endpointId) continue;
       const tab = tabs.find(t => t.tabId === tabId);
       if (!tab) { this.views.delete(tabId); continue; }
-      hasCanvas = true;
-      if (view.project && project && view.project !== project) continue;
-      matchingCanvas = true;
+      hasView = true;
+      if (view.resource && resource && view.resource !== resource) continue;
+      matchingView = true;
       check(tab.controlState === "agent" && tab.owner.kind === "agent" && tab.owner.agentId === r.agentId &&
         (tab.owner.taskId || tab.owner.channelId) === view.scope, "请先将网页控制权交还给原任务");
       check(tab.url === view.url && view.scope === (r.taskId || r.channelId),"网页已切换项目或任务，请关闭原页并重新核对");
     }
-    check(!hasCanvas || matchingCanvas,"网页与目标项目不一致");
+    check(!hasView || matchingView,"网页与目标项目不一致");
+    if (app?.accounts.find(a => a.id === action?.account)?.mcpPlan && (matchingView || r.requiresBrowserIdentity)) {
+      check(matchingView,"关联网页已关闭，请从任务卡重新核对原站身份");
+      check(isRecord(r.before) && text(r.before.subject) && browserSubject === r.before.subject,
+        "请核实并输入原站当前账号标识。身份不一致或无法确认时只允许查看");
+    }
   }
 
   private safeScope(s:CapabilityScope) {
@@ -185,6 +205,25 @@ export class CapabilityHost {
     return this.runtime.invoke(hit.target,args,requestId,s,"agent");
   }
 
+  // A bundled provider may adopt a legacy tool once the owner enables its
+  // managed write policy. Unmigrated main/v1 sessions keep their original API.
+  legacyAction(name:string,args:CapabilityInput,context:CapabilityInput) {
+    const s = scope(context);
+    if (!s.agentId) return;
+    for (const binding of this.bindings()) {
+      const slug = binding.plugin.slug;
+      if (!binding.legacyAction || !this.runtime.managesWrites(slug,s.agentId)) continue;
+      const mapped = binding.legacyAction(name,args);
+      if (!mapped) continue;
+      check((s.taskId || s.channelId) && this.safeScope(s),"请在原伙伴的本地会话中确认此操作");
+      const matches = this.listTools(s).filter(({target}) => target.slug === slug &&
+        mapped.actionIds.includes(target.actionId) && (!mapped.endpointId || binding.plugin.identities.some(i =>
+          i.endpointId === target.endpointId && (i.endpointId === mapped.endpointId || i.parentEndpointId === mapped.endpointId))));
+      check(matches.length === 1,"请明确选择已授权的账号和动作");
+      return this.callTool(slug,matches[0].tool.name,mapped.input,{...context,runId:context.runId ?? randomUUID()});
+    }
+  }
+
   private authorizeFlow(target:SignalPluginBinding,platform:string) {
     const { endpointId,agentId,channelId,slug,actionId } = target;
     const ep = this.deps.connectors.store.getEndpoint(endpointId);
@@ -195,7 +234,10 @@ export class CapabilityHost {
     const plugin = this.bindings().find(b => b.plugin.slug === slug)?.plugin;
     const action = plugin?.actions.find(a => a.id === actionId && a.expose.includes("automation"));
     check(action && plugin?.identities.some(i => i.account === action.account && i.connected && i.endpointId === endpointId) &&
-      plugin.eventSources.some(event => event.resource === action.resource),"缺少匹配的业务事件声明");
+      plugin.eventSources.filter(event => event.resource === action.resource &&
+        (!target.sourceId || event.id === target.sourceId) && (!event.actionId || event.actionId === action.id) &&
+        Object.keys(target.filters ?? {}).every(key => event.filters?.some(f => f.key === key))).length === 1,
+      "缺少唯一匹配的业务事件声明");
     check(this.runtime.list({agentId,channelId}).grants.some(g => g.slug === slug && g.agentId === agentId &&
       g.actionId === actionId && g.endpointId === endpointId && !g.projectId),"请先在该伙伴的本地对话中授权动作");
   }
@@ -211,10 +253,29 @@ export class CapabilityHost {
     switch (method) {
       case "plugin_capability_flow_status":
       case "plugin_capability_flow_upsert":
+        if (method === "plugin_capability_flow_upsert" && args.enabled === true && args.sourceId) {
+          const plugin = this.bindings().find(b => b.plugin.slug === args.slug)?.plugin;
+          const source = plugin?.eventSources.find(e => e.id === args.sourceId && e.actionId === args.actionId);
+          check(source?.paramsTemplate,"缺少插件声明的事件模板");
+          args = {...args, paramsTemplate:source.paramsTemplate};
+        }
         return handleCapabilityFlow(this.deps.store.signalFlows,method,args,(target,platform) => this.authorizeFlow(target,platform));
-      case "plugin_capability_list":
+      case "plugin_capability_list": {
         await this.rescan();
-        return this.runtime.list(s);
+        const snapshot = this.runtime.list(s);
+        if (s.agentId && !s.channelId && !s.taskId && args.includeLocalChannels === true) {
+          const channels = this.deps.store.workspace.listChannels().filter(c => !c.archived && c.kind === "direct" &&
+            c.primaryAgentId === s.agentId);
+          const links = new Set(this.deps.connectors.store.listChannelLinksByChannelIds(channels.map(c => c.id)).map(l => l.channelId));
+          snapshot.localChannels = channels.filter(c => !links.has(c.id)).map(c => ({id:c.id,title:c.title}));
+        }
+        for (const r of snapshot.receipts) {
+          if (r.status === "pending" && isRecord(r.before) && text(r.before.subject) && [...this.views.values()].some(v => v.endpointId === r.endpointId)) {
+            r.requiresBrowserIdentity = true;
+          }
+        }
+        return snapshot;
+      }
       case "plugin_capability_grant": {
         const agentId = id(args.agentId);
         this.deps.store.workspace.getAgent(agentId);
@@ -227,25 +288,36 @@ export class CapabilityHost {
         check(isRecord(args.input),"动作参数无效");
         return this.runtime.invoke({slug:id(args.slug),endpointId:id(args.endpointId),actionId:id(args.actionId)},
           args.input,id(args.requestId),s,"panel");
-      case "plugin_capability_decide":return this.runtime.decide(args.id,args.approve === true);
-      case "plugin_capability_refresh":return this.runtime.refresh(args.id);
+      case "plugin_capability_decide":return this.runtime.decide(args.id,args.approve === true,text(args.browserSubject));
+      case "plugin_capability_refresh":return this.runtime.refresh(args.id,true);
       case "plugin_capability_reference": {
         check(this.safeScope(s),"不允许将账号内容转交到外部对话");
-        const result = await this.runtime.reference(args.id,s);
+        const result = await this.runtime.reference(args.id,s,text(args.partId));
         const data = result.data;
         const value = isRecord(data) && typeof data.text === "string" ? data.text :
           typeof data === "string" ? data : JSON.stringify(data);
-        return {title:result.title,url:result.url,text:value.slice(0,16000)};
+        return {title:result.title,url:result.url,text:value.slice(0,16000),
+          resourceId:result.resourceId,version:result.version,partId:result.partId};
       }
       case "plugin_capability_open": {
         const {receipt,result,plugin,action} = this.runtime.scoped(args.id,s);
+        if (args.artifact === true) {
+          const artifact = isRecord(result.data) ? result.data.artifact : undefined;
+          const origins = plugin.accounts.find(a => a.id === action.account)?.mcpPlan?.job?.artifact?.origins;
+          check(isRecord(artifact) && typeof artifact.url === "string" && URL.canParse(artifact.url),"成果地址不可用");
+          const media = new URL(artifact.url);
+          check(this.safeScope(s) && media.protocol === "https:" && !media.username && !media.password &&
+            origins?.includes(media.origin),"成果来源未获授权");
+          return this.deps.browser.openPreview(media.href,s);
+        }
         check(result.url && (s.taskId || s.channelId),"当前资源没有可用的链接或对话");
         const url = result.url;
         const app = plugin.webApps.find(a => a.account === action.account && a.origins.includes(new URL(url).origin));
         if (!app || !this.safeScope(s)) return this.deps.browser.openPreview(url,s);
         const opened = await this.deps.browser.open({url,activate:true,reveal:true,newTab:true,context:{actor:"agent",...s}});
         this.views.set(opened.tabId,{endpointId:receipt.endpointId,url,scope:s.taskId || s.channelId!,
-          project:action.resourceKey ? receipt.input[action.resourceKey] : undefined});
+          resource:action.resourceKey ? receipt.input[action.resourceKey] : undefined});
+        this.runtime.markHandoff(receipt.slug, receipt.endpointId, s, action.resourceKey ? receipt.input[action.resourceKey] : undefined);
         this.deps.browser.beginManualTakeover(opened.tabId);
         return opened;
       }
@@ -272,9 +344,9 @@ export class CapabilityHost {
     }
   }
 
-  async retire(manifest:KeylinePluginManifest,uninstall:boolean) {
+  async retire(manifest:KeylinePluginManifest,uninstall:boolean,purge=false) {
     this.cache = undefined;
-    this.runtime.invalidate(manifest.slug);
+    this.runtime.invalidate(manifest.slug,undefined,purge);
     for (const a of manifest.contributes.accounts ?? []) {
       if (!a.mcpUrl) continue;
       const account = mcpAccount(manifest.slug,a);
@@ -292,12 +364,16 @@ export class CapabilityHost {
     const tool = this.listTools(s).find(t => t.target.slug === args.slug && t.target.actionId === args.actionId &&
       t.target.endpointId === args.endpointId);
     check(tool && isRecord(args.input) && (agent.executionSafetyMode !== "readonly" || tool.tool.riskLevel === "read"),"CLI 请求未授权");
-    return this.runtime.invoke(tool.target,args.input,id(args.requestId),s,"agent");
+    return this.runtime.invoke(tool.target,args.input,id(args.requestId),s,"cli");
   }
 
   invalidateEndpoint(endpointId:string) {
     this.runtime.invalidate(undefined,endpointId);
-    this.runtime.invalidate(undefined,"user:" + endpointId);
+    for (const {plugin} of this.bindings()) {
+      for (const identity of plugin.identities) {
+        if (identity.parentEndpointId === endpointId) this.runtime.invalidate(plugin.slug,identity.endpointId);
+      }
+    }
   }
   close() { this.runtime.close(); this.deps.mcp.close(); }
 }

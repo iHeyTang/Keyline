@@ -585,7 +585,7 @@ export function PluginsSettings({
     setInstalling(true);
     setError(null);
     try {
-      const installed = await workspaceRpc<KeylinePluginRecord>("plugin_import", { ...pendingSource, enable: true });
+      const installed = await workspaceRpc<KeylinePluginRecord>("plugin_import", { ...pendingSource, enable: true, approvedChange:importPreview?.changeKey });
       setImportPreview(null);
       setPendingSource(null);
       await loadPlugins({ silent: true });
@@ -599,7 +599,7 @@ export function PluginsSettings({
     } finally {
       setInstalling(false);
     }
-  }, [installing, loadPlugins, pendingSource, showToast]);
+  }, [installing, loadPlugins, pendingSource, importPreview, showToast]);
 
   const handleToggle = useCallback(async (slug: string, enabled: boolean) => {
     setBusySlug(slug);
@@ -1176,6 +1176,12 @@ export function PluginsSettings({
               </div>
 
               <p className="kplugin-review-desc">{importPreview.tagline}</p>
+              {!!importPreview.addedPermissions?.length && (
+                <p role="alert" className="kplugin-callout" data-tone="warning">
+                  {tr("确认升级将新增以下权限", "Approving this upgrade adds the following permissions")}
+                  {" · "}{importPreview.addedPermissions.map(p => getPluginPermissionLabel(p,tr)).join(" · ")}
+                </p>
+              )}
 
               {importPreview.isUpgrade && (() => {
                 const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);

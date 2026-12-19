@@ -6,15 +6,7 @@ export type McpAccount = {
   pluginSlug: string;
   accountId: string;
   mcpUrl: string;
-  mcpPlan?: {
-    doctor: string;
-    target: string;
-    projectKey: string;
-    requestKey: string;
-    taskKey: string;
-    projectUrl?: string;
-    scopes?: readonly string[];
-  };
+  mcpPlan?: import("./capability-mcp-plan.ts").McpPlan;
 };
 
 type Secrets = {
@@ -113,9 +105,22 @@ export class McpAuthorization {
     return raw ? JSON.parse(raw) as Token : undefined;
   }
 
-  private async save(key: string, signal: AbortSignal, token?: Token) {
+  private async save(key: string, signal: AbortSignal, token?: Token, pin?: string) {
     const write = (this.writes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
       signal.throwIfAborted();
+      if (token) {
+        // Concurrent first reads cannot overwrite an earlier subject pin, nor
+        // can a late identity probe overwrite a newly refreshed credential.
+        const current = await this.load(key);
+        signal.throwIfAborted();
+        if (pin) {
+          if (!current || current.identity !== token.identity) throw error();
+          if (current.subject && current.subject !== pin) throw new Error("MCP 账号发生变化，请断开后重新授权。");
+          token = { ...current, subject:pin };
+        } else if (current?.identity === token.identity && current.subject) {
+          token = { ...token, subject:current.subject };
+        }
+      }
       if (!token) {
         this.memory.delete(key);
         await this.deps.hostSecretDelete?.(key);
@@ -130,10 +135,12 @@ export class McpAuthorization {
     const key = keyOf(a);
     const token = await this.load(key);
     const connected = !!token?.access && (!token.expires || token.expires > Date.now() || !!token.refresh);
-    return { connected, pending: this.pending.has(key), error: this.errors.get(key), identity: connected ? token?.identity : undefined };
+    return { connected, pending: this.pending.has(key), error: this.errors.get(key), identity: connected ? token?.identity : undefined,
+      subject: connected ? token?.subject : undefined };
   }
 
   async authorize(a: McpAccount): Promise<{ url: string }> {
+    if (a.mcpPlan && a.mcpPlan.version !== 1) throw new Error("请更新能力插件后重新授权。");
     const resource = this.resource(a);
     const key = keyOf(a);
     if (this.pending.has(key) || (await this.status(a)).connected) throw new Error("已连接或正在授权，请先断开再切换账号。");
@@ -246,7 +253,7 @@ export class McpAuthorization {
 
   protected async assertSubject(a: McpAccount, token: Token, subject: string, signal: AbortSignal) {
     if (token.subject && token.subject !== subject) throw new Error("MCP 账号发生变化，请断开后重新授权。");
-    if (!token.subject) await this.save(keyOf(a), signal, { ...token, subject });
+    if (!token.subject) await this.save(keyOf(a), signal, token, subject);
   }
 
   suspend(a: McpAccount) {

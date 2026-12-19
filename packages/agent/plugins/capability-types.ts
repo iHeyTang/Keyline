@@ -6,21 +6,14 @@ export interface CapabilityAccount {
   title: string;
   connectorId?: string;
   mcpUrl?: string;
-  mcpPlan?: {
-    doctor: string;
-    target: string;
-    projectKey: string;
-    requestKey: string;
-    taskKey: string;
-    projectUrl?: string;
-    scopes?: readonly string[];
-  };
+  mcpPlan?: import("./capability-mcp-plan.ts").McpPlan;
 }
 export interface CapabilityResource {
   id: string;
   title: string;
   account: string;
   hosts?: string[];
+  view?: { id:string; title:string; section:string; actions:string[] };
 }
 export interface CapabilityField {
   type: "string" | "number" | "boolean" | "object" | "array" | "integer";
@@ -32,6 +25,7 @@ export interface CapabilityField {
   maximum?: number;
   maxLength?: number;
   items?: Record<string, unknown>;
+  editor?: "fields";
 }
 export interface CapabilityAction {
   id: string;
@@ -56,6 +50,9 @@ export interface CapabilityEventSource {
   id: string;
   title: string;
   resource: string;
+  actionId?: string;
+  paramsTemplate?: Record<string,string>;
+  filters?: {key:string; title:string}[];
   delivery: ("poll" | "webhook" | "stream")[];
 }
 export interface CapabilityWebApp {
@@ -72,7 +69,8 @@ export interface CapabilityDeclarations {
   webApps: CapabilityWebApp[];
 }
 export interface CapabilityIdentity {
-  feishuOAuthEndpointId?: string;
+  parentEndpointId?: string;
+  authorization?: {kind:"qr"; platform:string; flow:string; method:string; endpointId:string; additionalScopes?:string[]; additionalLabel?:string};
   account: string;
   endpointId: string;
   title: string;
@@ -98,6 +96,7 @@ export interface CapabilityResult {
   data: unknown;
   title?: string;
   url?: string;
+  subject?: string;
   remoteId?: string;
   status?: "running" | "success" | "failed";
   nextInput?: CapabilityInput;
@@ -111,7 +110,10 @@ export interface CapabilityReceipt {
   channelId?: string;
   taskId?: string;
   projectId?: string;
-  source: "panel" | "agent" | "automation";
+  source: "panel" | "agent" | "automation" | "cli";
+  suspended?: boolean;
+  requiresBrowserIdentity?: boolean;
+  reference?: {resourceId:string;version?:string;partId?:string};
   before?: unknown;
   risk: CapabilityRisk;
   input: CapabilityInput;
@@ -124,6 +126,7 @@ export interface CapabilityReceipt {
   error?: string;
 }
 export interface CapabilitySnapshot {
+  localChannels?: {id:string;title:string}[];
   plugins: CapabilityPlugin[];
   grants: CapabilityGrant[];
   receipts: CapabilityReceipt[];

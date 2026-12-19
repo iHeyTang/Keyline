@@ -103,3 +103,20 @@ test("missing host action runtime fails closed with a local explanatory history 
   assert.equal(store.listFlowRuns(id)[0].outcome, "error");
   assert.deepEqual(calls, []);
 });
+
+test("declared source, object and property filters constrain execution and keep legacy rule identity", async t => {
+  const {store, calls, runtime, engine, save} = fixture(t);
+  const {id} = save(args);
+  const filtered = {...args, sourceId:"article.changed",filters:{parent:"source-1",state:"Review",owner:"user-2"}};
+  assert.equal(save(filtered).id, id);
+  assert.notEqual(save({...args,sourceId:"article.created"}).id,id);
+  runtime.grant(target,true);
+  const matched = {...event,sourceId:filtered.sourceId,filters:{parent:"source-1",state:"Review",owner:["user-1","user-2"]}};
+  for (const patch of [{sourceId:"unrelated"},{filters:{}},{filters:{...matched.filters,state:"Archived"}},
+                       {filters:{...matched.filters,parent:"other"}},{filters:{...matched.filters,owner:["user-1"]}}]) {
+    assert.equal(await engine.ingestConnectorEvent({...matched,...patch}),0);
+  }
+  assert.equal(await engine.ingestConnectorEvent(matched),1);
+  assert.equal(calls.length,1);
+  assert.deepEqual(store.getFlow(id).target.plugin.filters,filtered.filters);
+});

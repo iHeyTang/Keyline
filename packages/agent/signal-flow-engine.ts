@@ -648,11 +648,21 @@ export class SignalFlowEngine {
     if (flows.length === 0) return 0;
 
     let dispatchedTotal = 0;
+    let deliveryFailed = false;
     for (const flow of flows) {
+      if (obs.flowDelivery?.completed(flow.id)) continue;
       if (flow.source.kind !== "connector_event") continue;
       const src = flow.source;
       const pluginFlow = isPluginTarget(flow.target);
       if (pluginFlow && (obs.sourceKind !== "feed" || !obs.externalEventId || obs.isLocalManagedBot)) continue;
+      if (isPluginTarget(flow.target)) {
+        const { sourceId, filters } = flow.target.plugin;
+        if (sourceId && sourceId !== obs.sourceId) continue;
+        if (Object.entries(filters ?? {}).some(([key, expected]) => {
+          const field = obs.filters?.[key];
+          return Array.isArray(field) ? !field.includes(expected) : field !== expected;
+        })) continue;
+      }
       if (src.platform && src.platform !== obs.platform) continue;
       if (src.endpointId && src.endpointId !== obs.endpointId) continue;
       if (src.externalChatId && src.externalChatId !== obs.externalChatId) continue;
@@ -682,7 +692,8 @@ export class SignalFlowEngine {
         sourceKind: "connector_event",
         sourceId: flow.id,
         entityKey,
-        fingerprint: computeSignalFingerprint({ text: obs.text, sender: obs.senderOpenId, chat: obs.externalChatId }),
+        fingerprint: computeSignalFingerprint({ text: obs.text, sender: obs.senderOpenId, chat: obs.externalChatId,
+          ...(pluginFlow ? { eventId: obs.externalEventId } : {}) }),
         eventType: "created",
         title: boundText(`${obs.chatTitle ? `[${obs.chatTitle}] ` : ""}${obs.senderName ? `${obs.senderName}: ` : ""}${obs.text}`, 96),
         summary: boundText(obs.text, 500),
@@ -703,12 +714,15 @@ export class SignalFlowEngine {
         try {
           validatePluginFlow(flow);
           const res = await this.processSignals(flow, [signal], { seedOnly: false });
+          if (res.queued) deliveryFailed = true;
+          else obs.flowDelivery?.complete(flow.id);
           dispatchedTotal += res.dispatched;
           this.deps.store.recordPollState(flow.id, {
             polledAt: Date.now(), incrementTrigger: res.dispatched, lastTriggeredAt: res.lastTriggeredAt,
             lastEventTitle: res.lastEventTitle,
           });
         } catch {
+          deliveryFailed = true;
           // Do not block a user's other flows or persist sensitive parameters on a denied action.
           this.deps.store.recordFlowRun({
             flowId: flow.id, signalEntityKey: signal.entityKey, outcome: "error", targetKind: "execute_action",
@@ -718,9 +732,11 @@ export class SignalFlowEngine {
         this.deps.onStateChanged?.();
       } else {
         const res = await this.processSignals(flow, [signal], { seedOnly: false });
+        obs.flowDelivery?.complete(flow.id);
         dispatchedTotal += res.dispatched + res.updatedLinked;
       }
     }
+    if (deliveryFailed && obs.flowDelivery) throw new Error("部分事件规则未完成，待重试。");
     return dispatchedTotal;
   }
 

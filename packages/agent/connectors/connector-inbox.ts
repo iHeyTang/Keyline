@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { NormalizedInboundEvent, PlatformEndpoint } from "./types.ts";
 
 // Poll and push deliveries use the same endpoint-scoped id as external_events.
 // Finished rows are short-lived receipts with *no* content. In-flight rows
 // keep just the normalized event so restart does not need another API call.
-export const CONNECTOR_INBOX_SQL = `
+export const CONNECTOR_INBOX_V14 = `
   CREATE TABLE IF NOT EXISTS connector_inbox (
     endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
     event_id TEXT NOT NULL,
@@ -30,6 +31,39 @@ export const CONNECTOR_INBOX_SQL = `
     disabling INTEGER NOT NULL DEFAULT 0
   ) STRICT;
 `;
+
+export const SUBSCRIPTIONS_SQL = `
+  CREATE TABLE IF NOT EXISTS connector_webhooks (
+    endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+    subscription_id TEXT NOT NULL,
+    cloud_origin TEXT NOT NULL,
+    cloud_user TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    source TEXT NOT NULL,
+    last_sync_at INTEGER,
+    verified INTEGER NOT NULL DEFAULT 0,
+    disabling INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(endpoint_id, source)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS connector_resource_heads (
+    endpoint_id TEXT NOT NULL REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    PRIMARY KEY(endpoint_id, source, resource_id)
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS connector_delivered_flows (
+    endpoint_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    flow_id TEXT NOT NULL,
+    PRIMARY KEY(endpoint_id, event_id, flow_id),
+    FOREIGN KEY(endpoint_id,event_id) REFERENCES connector_inbox(endpoint_id,event_id) ON DELETE CASCADE
+  ) STRICT;
+`;
+// Fresh stores use the current schema. The two historical versions are retained
+// so standalone migration runs never depend on the order of store startup.
+export const CONNECTOR_INBOX_SQL = SUBSCRIPTIONS_SQL + CONNECTOR_INBOX_V14;
 
 export interface WebhookSettings {
   subscription_id: string;
@@ -65,12 +99,26 @@ export class ConnectorInbox {
           SELECT 1 FROM external_events WHERE endpoint_id=? AND external_event_id=?
         ) ON CONFLICT(endpoint_id,event_id) DO NOTHING
       `);
+      const legacy = this.db.prepare(`SELECT 1 FROM connector_inbox WHERE endpoint_id=? AND event_id=?
+        UNION ALL SELECT 1 FROM external_events WHERE endpoint_id=? AND external_event_id=? LIMIT 1`);
+      const advance = this.db.prepare(`INSERT INTO connector_resource_heads(endpoint_id,source,resource_id,version)
+        VALUES(?,?,?,?) ON CONFLICT(endpoint_id,source,resource_id) DO UPDATE SET version=excluded.version
+        WHERE excluded.version>connector_resource_heads.version`);
       for (const event of events) {
         if (event.platform !== endpoint.platform || event.endpointId !== endpoint.id || !event.externalEventId) {
           throw new Error("拒绝接收来自其他连接的事件。");
         }
-        insert.run(endpoint.id, event.externalEventId, JSON.stringify({ ...event, rawContent: undefined }),
-          now, endpoint.id, event.externalEventId);
+        const { sourceId, resourceId, resourceVersion, externalEventId } = event;
+        // Namespace feed receipts end-to-end, including downstream external_events
+        // and automation request keys. Legacy, unscoped messages keep their IDs.
+        const id = sourceId
+          ? "feed:" + createHash("sha256").update(JSON.stringify([sourceId, externalEventId])).digest("hex")
+          : externalEventId;
+        if (sourceId && legacy.get(endpoint.id, externalEventId, endpoint.id, externalEventId)) continue;
+        if (sourceId && resourceId && resourceVersion !== undefined &&
+            !advance.run(endpoint.id, sourceId, resourceId, resourceVersion).changes) continue;
+        insert.run(endpoint.id, id, JSON.stringify({ ...event, externalEventId: id, rawContent: undefined }),
+          now, endpoint.id, id);
       }
       commitCursors();
       this.db.prepare("DELETE FROM connector_inbox WHERE endpoint_id=? AND payload IS NULL AND received_at<?")
@@ -86,6 +134,27 @@ export class ConnectorInbox {
     return this.db.prepare(`SELECT event_id, payload, observed, attempts FROM connector_inbox
       WHERE endpoint_id=? AND payload IS NOT NULL AND retry_at<=? ORDER BY received_at, rowid LIMIT 500`)
       .all(endpointId, now) as { event_id: string; payload: string; observed: number; attempts: number }[];
+  }
+
+  isCurrent(event: NormalizedInboundEvent) {
+    if (!event.sourceId || !event.resourceId || event.resourceVersion === undefined) return true;
+    const head = this.db.prepare(`SELECT version FROM connector_resource_heads
+      WHERE endpoint_id=? AND source=? AND resource_id=?`)
+      .get(event.endpointId, event.sourceId, event.resourceId) as {version:number} | undefined;
+    return !head || event.resourceVersion >= head.version;
+  }
+
+  flowDelivery(endpointId: string, eventId: string) {
+    return {
+      completed: (flowId: string) => Boolean(this.db.prepare(
+        "SELECT 1 FROM connector_delivered_flows WHERE endpoint_id=? AND event_id=? AND flow_id=?"
+      ).get(endpointId, eventId, flowId)),
+      complete: (flowId: string) => {
+        this.db.prepare(`INSERT OR IGNORE INTO connector_delivered_flows(endpoint_id,event_id,flow_id)
+          SELECT endpoint_id,event_id,? FROM connector_inbox WHERE endpoint_id=? AND event_id=?`)
+          .run(flowId, endpointId, eventId);
+      },
+    };
   }
 
   observe(endpointId: string, eventId: string) {
@@ -112,8 +181,17 @@ export class ConnectorInbox {
       FROM connector_inbox WHERE endpoint_id=? AND payload IS NOT NULL`).get(endpointId) as {pending:number;failed:number};
   }
 
-  webhook(endpointId: string) {
-    return this.db.prepare("SELECT * FROM connector_webhooks WHERE endpoint_id=?").get(endpointId) as WebhookSettings | undefined;
+  subscriptions(endpointId: string) {
+    return this.db.prepare("SELECT * FROM connector_webhooks WHERE endpoint_id=?").all(endpointId) as unknown as WebhookSettings[];
+  }
+
+  pendingRemovals() {
+    return this.db.prepare("SELECT endpoint_id,source FROM connector_webhooks WHERE disabling=1")
+      .all() as { endpoint_id:string; source:string }[];
+  }
+
+  webhook(endpointId: string, source?: string) {
+    return this.subscriptions(endpointId).find(x => !source || source === x.source);
   }
 
   subscribe(endpointId: string, value: Pick<WebhookSettings,"subscription_id"|"cloud_origin"|"cloud_user"|"workspace"|"actor"|"source">) {

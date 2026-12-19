@@ -446,6 +446,8 @@ export interface KeylinePluginManifest {
 }
 
 export interface KeylinePluginImportPreview {
+  addedPermissions?: KeylinePluginPermission[];
+  changeKey?: string;
   format: "kplugin-zip-v1" | "directory";
   slug: string;
   name: string;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { McpPreflightError, validateMcpPlan, mcpPreview, mcpRecovery } from "./plugins/capability-mcp-plan.ts";
 import { CapabilityMcp } from "./plugins/capability-mcp.ts";
 
 async function mock(t) {
@@ -57,18 +58,20 @@ async function mock(t) {
         assert.equal(req.headers["mcp-session-id"], "session");
         if (method === "notifications/initialized") return res.writeHead(202).end();
         if (method === "tools/list") return json(frame(params.cursor ? { tools:[
-          { name:"task_status" }, { name:"list_projects" },
-          { name:"generation_submit", inputSchema:{ properties: { idempotency_key:{} } }, annotations:{readOnlyHint:false} },
+          { name:"task_status",inputSchema:{properties:{task_id:{},idempotency_key:{}}} }, { name:"list_projects" }, {name:"list_types"},
+          { name:"generation_submit", inputSchema:{ properties: { idempotency_key:{},max_amount:{type:"number"} } }, annotations:{readOnlyHint:false} },
         ] } : { nextCursor:"p2", tools:[
-          { name:"doctor" }, { name:"target_project", inputSchema:{properties:{project_id:{}}} },
+          { name:"current_user" }, { name:"select_resource", inputSchema:{properties:{project_id:{}}} },
         ] }));
         assert.equal(method, "tools/call");
         calls.push(params);
+        if (params.name === "generation_submit" && state.lostReply) return res.writeHead(504).end();
         const result = {
-          doctor:{userId:state.user}, target_project:{project_id: state.mismatch ? "wrong" : params.arguments.project_id},
+          current_user:{actor:{uid:state.user}}, select_resource:{project_id: state.mismatch ? "wrong" : params.arguments.project_id},
           list_projects:{projects:[{project_id:"p", name:"My Project"}]},
+          list_types:{items:[{id:"type",maxDuration:300}]},
           generation_submit:{task_id:"42", status:"queued"},
-          task_status:{task_id:"42", status:"completed"},
+          task_status:{task_id:state.job ?? "42", status:"completed", request:state.request},
         }[params.name];
         res.writeHead(200, {"Content-Type":"text/event-stream"});
         res.write(": keepalive\r\n\r\ndata: {\"method\":\"notifications/progress\"}\r\n\r\n");
@@ -83,9 +86,17 @@ async function mock(t) {
   const origin = "http://127.0.0.1:" + server.address().port;
   const account = {
     pluginSlug:"test", accountId:"studio", mcpUrl:origin+"/mcp",
-    mcpPlan:{doctor:"doctor", target:"target_project", projectKey:"projectId",
-      projectUrl:"https://example.org/canvas?id={id}", taskKey:"task_id", requestKey:"idempotency_key", scopes:["read"]},
+    mcpPlan:{
+      version:1, identity:{tool:"current_user",subjects:["actor.uid"]},scopes:["read"],
+      context:{tool:"select_resource",key:"projectId",parameters:["project_id"],ids:["project_id"],resultIds:["project_id"],
+        titles:["name"],url:"https://example.org/canvas?id={id}",list:{tool:"list_projects",rows:["projects"]},
+        versions:["stamp"],snapshot:["content"]},
+      job:{submit:"generation_submit",status:"task_status",taskKey:"task_id",requestKey:"idempotency_key",
+        taskIds:["task_id"],requestIds:["request"],states:["status"],failure:["failed"],success:["completed"],
+        budget:{key:"cap",parameters:["max_amount"],unit:"EUR"}},
+    },
   };
+  validateMcpPlan(account.mcpPlan,["https://example.org"]);
   const deps = {
     allowLoopback:true,
     hostSecretGet: async (k) => secrets.get(k),
@@ -125,15 +136,42 @@ test("MCP protocol uses PKCE, private storage, pinned grant, exact target, serve
   assert.equal(list.data.items[0].input.projectId,"p");
   assert.equal(state.refreshes,1);
   assert.equal((await mcp.status(account)).identity,status.identity);
-  const input = {projectId:"p",request:{model:"example"}};
+  const plain = await invoke("list_types",{});
+  assert.deepEqual(plain.data.items,[{id:"type",maxDuration:300}]);
+  const input = {projectId:"p",request:{model:"example"},cap:12};
+  const preview = mcpPreview(account.mcpPlan,{subject:"abc",data:{stamp:1,content:[1]}},input);
+  assert.deepEqual(preview.budget,{amount:12,unit:"EUR"});
+  assert.ok(preview.snapshot);
+  assert.throws(()=>mcpPreview(account.mcpPlan,{subject:"abc",data:{}},input),/版本/);
+  assert.throws(()=>validateMcpPlan(account.mcpPlan,["https://example.net"]),/链接/);
+  const malformed = structuredClone(account.mcpPlan);
+  malformed.identity.subjects = ["constructor.x"];
+  assert.throws(()=>validateMcpPlan(malformed,["https://example.org"]));
+  const who = state.user;
+  state.user = undefined;
+  await assert.rejects(invoke("generation_submit",input,"paid"),/核实/);
+  state.user = who;
+  await assert.rejects(invoke("generation_submit",{...input,cap:0},"paid"), err=>err instanceof McpPreflightError && /费用上限/.test(err.message));
+  await assert.rejects(mcp.invoke(account,{handler:"mcp.generation_submit",risk:"paid",input,requestId:"stop",
+    beforeDispatch(){ throw new Error("grant revoked"); }}),/revoked/);
+  await assert.rejects(invoke("task_status",{projectId:"p"}),/唯一/);
   await assert.rejects(invoke("generation_submit",input), /授权不符/);
   state.mismatch = true;
-  await assert.rejects(invoke("generation_submit",input,"paid"), /项目/);
+  await assert.rejects(invoke("generation_submit",input,"paid"), /资源/);
   state.mismatch = false;
   const submitted = await invoke("generation_submit",input,"paid");
   assert.equal(submitted.status,"running");
   assert.equal(submitted.url,"https://example.org/canvas?id=p");
   assert.deepEqual(submitted.nextInput,{projectId:"p",task_id:"42"});
+  state.job = "other";
+  await assert.rejects(invoke("task_status",submitted.nextInput), /原任务/);
+  state.job = "42";
+  const recovery = mcpRecovery(account.mcpPlan,input,"paid-1");
+  await assert.rejects(invoke("task_status",recovery), /原请求/);
+  state.request = "other";
+  await assert.rejects(invoke("task_status",recovery), /原请求/);
+  state.request = "paid-1";
+  assert.equal((await invoke("task_status",recovery)).remoteId,"42");
   const done = await invoke("task_status",submitted.nextInput);
   assert.equal(done.status,"success");
   state.user = "somebody else";
@@ -141,6 +179,12 @@ test("MCP protocol uses PKCE, private storage, pinned grant, exact target, serve
   const paid = calls.filter(x => x.name === "generation_submit");
   assert.equal(paid.length,1);
   assert.equal(paid[0].arguments.idempotency_key,"paid-1");
+  assert.equal(paid[0].arguments.max_amount,12);
+  state.user = "abc";
+  state.lostReply = true;
+  await assert.rejects(mcp.invoke(account,{handler:"mcp.generation_submit",risk:"paid",input,requestId:"different-job"}),
+    error=>!(error instanceof McpPreflightError) && /504/.test(error.message));
+  assert.equal(calls.filter(c=>c.arguments.idempotency_key==="different-job").length,1);
   await mcp.disconnect(account);
   assert.equal(state.revocations,2);
   assert.equal(secrets.size,0);

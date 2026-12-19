@@ -1093,10 +1093,29 @@ export const feishuPlugin: ConnectorPlugin = {
 
   async send(ctx, target: OutboundTarget, message: OutboundMessage) {
     const { domain } = getAppCredentials(ctx);
+    const strict = target.strictReply;
+    let verifiedThread: string | undefined;
+    if (strict) {
+      if (strict.platform !== "feishu" || !strict.requestId || !target.replyToMessageId ||
+          target.replyMode !== "reply_in_thread" || message.format !== "text" ||
+          !message.text.trim() || message.text.length > 3600 || message.attachments?.length ||
+          message.mentions?.length || message.cardPayload) {
+        throw new Error("请指定原话题，单次确认只发送一条不超过 3600 字的纯文本回复。");
+      }
+      const origin = await feishuPlugin.fetchMessage!(ctx, target.replyToMessageId);
+      if (!origin || origin.externalMessageId !== target.replyToMessageId ||
+          origin.externalChatId !== target.externalChatId ||
+          (target.externalThreadId && origin.externalThreadId !== target.externalThreadId &&
+            origin.rootMessageId !== target.externalThreadId)) {
+        throw new Error("原话题已不可用或目标发生变化。未发送，回复草稿保留在本次请求中。");
+      }
+      verifiedThread = origin.externalThreadId;
+    }
     const token = await fetchTenantAccessToken(ctx);
     const hasText = Boolean(message.text?.trim());
     const outboundAttachments = (message.attachments ?? []).slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE);
-    const payloads = hasText || outboundAttachments.length === 0 ? renderFeishuPayloads(message) : [];
+    const payloads = strict ? [{ msg_type:"text", content:JSON.stringify({ text:message.text }) }]
+      : hasText || outboundAttachments.length === 0 ? renderFeishuPayloads(message) : [];
     let lastMessageId = "";
     let chunksSent = 0;
 
@@ -1124,8 +1143,10 @@ export const feishuPlugin: ConnectorPlugin = {
               msg_type: effective.msg_type,
               content: effective.content,
               ...(mode === "thread" ? { reply_in_thread: true } : {}),
+              ...(strict ? { uuid: strict.requestId } : {}),
             }
           : { receive_id: target.externalChatId, msg_type: effective.msg_type, content: effective.content };
+        strict?.beforeDispatch?.();
         const res = await fetch(url, {
           method: "POST",
           headers: {
@@ -1150,6 +1171,7 @@ export const feishuPlugin: ConnectorPlugin = {
 
       const attemptWithFallbackModes = async (override?: { msg_type: string; content: string }) => {
         let sent = await postPayload(primaryMode, override);
+        if (strict) return sent;
         // If replying in thread fails (e.g. chat/message doesn't support threads), fall back to flat quote-reply first
         if (!sent.ok && primaryMode === "thread" && !isAuthOrPermissionError(sent.data.code)) {
           threadFallbackToFlat = true;
@@ -1165,7 +1187,7 @@ export const feishuPlugin: ConnectorPlugin = {
       const prevThreadFallback = threadFallbackToFlat;
       let sent = await attemptWithFallbackModes();
       // If Feishu rejects post/interactive formatting (e.g. strict syntax or size edge case), fall back to plain text so no reply is lost
-      if (!sent.ok && payload.msg_type !== "text" && payload.fallbackText && !isAuthOrPermissionError(sent.data.code)) {
+      if (!strict && !sent.ok && payload.msg_type !== "text" && payload.fallbackText && !isAuthOrPermissionError(sent.data.code)) {
         threadFallbackToFlat = prevThreadFallback;
         sent = await attemptWithFallbackModes({
           msg_type: "text",
@@ -1173,6 +1195,7 @@ export const feishuPlugin: ConnectorPlugin = {
         });
       }
       if (!sent.ok) {
+        if (strict) throw new Error("原话题投递失败，未改发其他位置。请核对原消息，草稿已保留。");
         throw new Error(`飞书发送消息失败：${sent.data.msg || sent.statusText}`);
       }
       return sent.data.data?.message_id;
@@ -1255,6 +1278,21 @@ export const feishuPlugin: ConnectorPlugin = {
       throw lastAttachmentError;
     }
 
+    if (strict) {
+      if (!lastMessageId) throw new Error("飞书未返回消息编号，请先核对原话题，切勿重发。");
+      const saved = await feishuPlugin.fetchMessage!(ctx, lastMessageId);
+      const targetId = target.replyToMessageId!;
+      // The legacy parser can fall back to root_id for quoted messages.
+      // A plain quote in the group must not count as a verified topic reply.
+      const sameTopic = saved?.externalThreadId?.startsWith("omt_") && (verifiedThread
+        ? saved.externalThreadId === verifiedThread || saved.rootMessageId === verifiedThread
+        : saved.parentMessageId === targetId || saved.rootMessageId === targetId);
+      if (!saved || saved.externalMessageId !== lastMessageId || saved.externalChatId !== target.externalChatId ||
+          !sameTopic || (saved.parentMessageId && saved.parentMessageId !== targetId) ||
+          saved.text.trim() !== message.text.trim()) {
+        throw new Error(`无法核实消息 ${lastMessageId} 已投递到原话题，请先核对，切勿重发。`);
+      }
+    }
     return { externalMessageId: lastMessageId || `feishu-${Date.now()}`, chunksSent };
   },
 
