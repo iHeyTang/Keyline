@@ -47,6 +47,8 @@ pub(crate) struct ContextSnapshot {
     pub(crate) region: String,
     pub(crate) role: String,
     pub(crate) selected_text: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub(crate) browser: Option<crate::browser::dispatch::Target>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pointer_color: Option<String>,
     #[serde(default, skip_serializing_if = "ContextDemand::is_empty")]
@@ -669,10 +671,6 @@ struct Point {
 }
 
 impl Point {
-    fn moved_from(self, origin: Self) -> bool {
-        (self.x - origin.x).hypot(self.y - origin.y) > MOVE_TOLERANCE
-    }
-
     fn screen_position(self) -> PhysicalPosition<i32> {
         PhysicalPosition::new(self.x.round() as i32, self.y.round() as i32)
     }
@@ -685,6 +683,7 @@ enum Gesture<T> {
     Pending {
         deadline: Instant,
         point: Point,
+        tolerance: f64,
         #[cfg_attr(target_os = "windows", allow(dead_code))]
         down: T,
     },
@@ -693,17 +692,30 @@ enum Gesture<T> {
 }
 
 impl<T> Gesture<T> {
-    fn press(&mut self, point: Point, down: T) {
+    fn press(&mut self, point: Point, down: T, browser: bool) {
         let hold_ms = HOLD_MS.load(Ordering::Relaxed);
         *self = Self::Pending {
             deadline: Instant::now() + Duration::from_millis(u64::from(hold_ms)),
             point,
+            // Give canvas panning priority, including slow, short drags.
+            tolerance: if browser { 2.0 } else { MOVE_TOLERANCE },
             down,
         };
     }
 
     fn crossed_tolerance(&self, point: Point) -> bool {
-        matches!(self, Self::Pending { point: start, .. } if point.moved_from(*start))
+        matches!(self, Self::Pending { point: start, tolerance, .. }
+            if (point.x - start.x).hypot(point.y - start.y) > *tolerance)
+    }
+
+    fn forward_pending(&mut self) -> Option<T> {
+        if !matches!(self, Self::Pending { .. }) {
+            return None;
+        }
+        match std::mem::replace(self, Self::Forwarded) {
+            Self::Pending { down, .. } => Some(down),
+            _ => unreachable!(),
+        }
     }
 
     fn trigger(&mut self, captures: &SyncSender<(Point, Instant)>) {
@@ -742,8 +754,11 @@ pub(crate) fn setup(_app: &AppHandle) -> Result<(), String> {
             .name("context-capture".into())
             .spawn(move || {
                 while let Ok((point, at)) = receive.recv() {
-                    let demand = demand::for_gesture(&app);
-                    let snapshot = demand::capture_plan(&demand, || native::capture(point, &demand), || native::pointer_color(point));
+                    let snapshot = crate::browser::dispatch::capture(&app, point.x, point.y)
+                        .unwrap_or_else(|| {
+                            let demand = demand::for_gesture(&app);
+                            demand::capture_plan(&demand, || native::capture(point, &demand), || native::pointer_color(point))
+                        });
                     if CONFIGURED.load(Ordering::Relaxed) && at.elapsed() < Duration::from_secs(2) {
                         crate::launcher::show_context(&app, snapshot, point.screen_position());
                     }
@@ -858,4 +873,49 @@ pub(crate) async fn open_context_permissions(input: Option<ContextField>) -> Res
         .map_err(|error| error.to_string())??;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod browser_gesture_tests {
+    use super::*;
+
+    #[test]
+    fn right_click_returns_down_once_and_short_drags_win_over_the_timer() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let p = Point { x: 140., y: 280. };
+        let mut gesture = Gesture::Idle;
+        gesture.press(p, 1, true);
+        gesture.trigger(&tx);
+        assert!(matches!(std::mem::take(&mut gesture), Gesture::Pending { down: 1, .. }));
+        assert!(rx.try_recv().is_err());
+
+        let drag = Point { x: 143., ..p };
+        gesture.press(p, 2, false);
+        assert!(!gesture.crossed_tolerance(drag));
+        gesture.press(p, 3, true);
+        assert!(!gesture.crossed_tolerance(Point { x: 141., ..p }));
+        assert!(gesture.crossed_tolerance(drag));
+        assert_eq!(gesture.forward_pending(), Some(3));
+        assert_eq!(gesture.forward_pending(), None);
+        gesture.trigger(&tx);
+        assert!(matches!(gesture, Gesture::Forwarded));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn only_a_stationary_hold_with_an_available_worker_consumes_the_click() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut gesture = Gesture::Pending {
+            point: Point { x: 25., y: 60. }, deadline: Instant::now(), down: 42, tolerance: 2.,
+        };
+        let (offline, _) = mpsc::sync_channel(0);
+        gesture.trigger(&offline);
+        assert!(matches!(gesture, Gesture::Pending { .. }));
+        gesture.trigger(&tx);
+        assert_eq!(rx.try_recv().unwrap().0.x, 25.);
+        gesture.trigger(&tx);
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(gesture, Gesture::Triggered));
+        assert_eq!(gesture.forward_pending(), None);
+    }
 }

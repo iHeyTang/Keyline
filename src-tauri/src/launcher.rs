@@ -1906,6 +1906,24 @@ fn handoff_context(
 }
 
 #[tauri::command]
+fn context_browser_action(
+    window: WebviewWindow,
+    context_id: String,
+    action: crate::browser::dispatch::Action,
+) -> Result<(), String> {
+    if window.label() != "context" || !context_is_current(&window, &context_id) {
+        return Err(crate::i18n::tr("闪派菜单已关闭。", "Quick Dispatch has closed.").into());
+    }
+    let message = active_context_for_id(&window, &context_id)
+        .and_then(|snapshot| snapshot.browser)
+        .and_then(|target| target.message(action))
+        .ok_or_else(|| crate::i18n::tr("网页操作已失效。", "Page action expired.").to_owned())?;
+    close_panel(&window, false).map_err(|e| e.to_string())?;
+    window.app_handle().emit_to(AGENT_WORKSPACE_WINDOW_LABEL, "browser-quick-dispatch", message)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn dismiss_context(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "context" {
         return Err(crate::i18n::tr("随境面板当前未打开。", "Context Panel is not currently open.").into());
@@ -4338,6 +4356,7 @@ pub fn run() {
             pinned::close_pinned_tool,
             pinned::set_pinned_always_on_top,
             dismiss_context,
+            context_browser_action,
             context_replace_selection,
             voice_dictation_start,
             voice_dictation_stop,

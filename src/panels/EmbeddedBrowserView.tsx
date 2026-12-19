@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -18,6 +19,8 @@ import type {
   BrowserElementPickerPollResult,
   BrowserPickedElement,
 } from "../../packages/agent/browser/types.ts";
+import { dispatchImageArea, matchesDispatch, type BrowserDispatchEvent } from "../shared/browser-dispatch";
+import { getLinkPreferences, linkHostname, setSiteDispatchEnabled, subscribeLinkPreferences } from "../shared/browser-link-preferences";
 import { BrowserCapture, type BrowserCaptureSource } from "./BrowserCapture";
 import { browserScopeId, isConversationTab, quoteBrowserView } from "../shared/browser-collaboration";
 import { reviewQueueStore } from "../shared/review-queue";
@@ -48,6 +51,7 @@ import {
 import { requestBrowserFavicons } from "../shared/browser-favicons";
 import {
   claimBrowserViewport,
+  ownsBrowserViewport,
   releaseBrowserViewport,
   syncBrowserViewport,
 } from "../shared/browser-viewport";
@@ -649,6 +653,9 @@ export function EmbeddedBrowserView({
     [activeTab?.url, library.bookmarks],
   );
 
+  const [dispatchSites, setDispatchSites] = useState(() => getLinkPreferences().dispatchDisabled);
+  useEffect(() => subscribeLinkPreferences(() => setDispatchSites(getLinkPreferences().dispatchDisabled)), []);
+  const dispatchDisabled = Boolean(dispatchSites?.includes(linkHostname(activeTab?.url ?? "") ?? ""));
   const displayedId = activeTab?.tabId;
   const captureKey = JSON.stringify([scopeIdentity, displayedId, activeTab?.url]);
   const lastKey = useRef(captureKey);
@@ -718,6 +725,8 @@ export function EmbeddedBrowserView({
         width: rect.width,
         height: rect.height,
         activeTabId: visible ? activeTab.tabId : null,
+        bookmarked: activeTabBookmarked,
+        dispatchDisabled,
       }, force);
     };
 
@@ -747,7 +756,7 @@ export function EmbeddedBrowserView({
       ro.disconnect();
       window.removeEventListener("resize", scheduleBounds);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
+  }, [shouldShowNativeWebView, activeTab?.tabId, activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {
@@ -1072,6 +1081,95 @@ export function EmbeddedBrowserView({
       </div>
     );
   };
+
+  function capturePage(request?: BrowserDispatchEvent) {
+    if (!shouldShowNativeWebView || !activeTab || capturing || designModeTabId) return;
+    const imageArea = dispatchImageArea(request?.image);
+    if (request?.action === "image" && !imageArea) return;
+    setCapturing(true);
+    setError("");
+    void invoke<{ base64: string }>("agent_workspace_rpc", {
+      method: "browser_capture_view", args: { tabId: activeTab.tabId },
+    }).then(({ base64 }) => {
+      if (lastKey.current === captureKey) {
+        setCapture({ tabId: activeTab.tabId, title: activeTab.title, url: activeTab.url, base64,
+          quick: Boolean(request), imageArea });
+      }
+    }).catch((err) => setError(errorText(err))).finally(() => setCapturing(false));
+  }
+
+  function quotePage() {
+    if (!activeTab) return;
+    void invoke<{ markdownSnippet?: string }>("agent_workspace_rpc", {
+      method: "browser_extract_context", args: { tabId: activeTab.tabId },
+    }).then((ctx) => {
+      if (ctx?.markdownSnippet) quote(ctx.markdownSnippet);
+    }).catch((err) => setError(errorText(err)));
+  }
+
+  function watchPage() {
+    if (!activeTab) return;
+    void invoke("agent_workspace_rpc", {
+      method: "browser_watch_page",
+      args: {
+        url: activeTab.url, title: displayTabTitle(activeTab, tr), cadence: "daily",
+        ...(scope.channelId ? { channelId: scope.channelId } : {}),
+        ...(scope.agentId ? { agentId: scope.agentId } : {}),
+      },
+    }).catch((err) => setError(errorText(err)));
+  }
+
+  function toggleBookmark() {
+    if (activeTab) toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab, tr));
+  }
+
+  const dispatchBrowserAction = useEffectEvent((request: BrowserDispatchEvent) => {
+    if (!activeTab || !shouldShowNativeWebView || document.hidden || dispatchDisabled
+        || !ownsBrowserViewport(ownerTokenRef.current) || !matchesDispatch(activeTab, request)) return;
+    if (designModeTabId) {
+      setError(tr("请先按 Esc 退出元素点选。", "Press Esc to exit element picking first."));
+      return;
+    }
+    // A long press is handled by the same global gesture as other apps, so
+    // the native page never receives a mouse down. Keep it on an actual action.
+    if (activeTab.preview && request.action !== "disable") {
+      void runRpc("browser_tab_keep", { tabId: activeTab.tabId });
+    }
+    switch (request.action) {
+      case "capture":
+      case "image":
+        capturePage(request);
+        break;
+      case "quote":
+        if (request.selection) {
+          const url = new URL(activeTab.url);
+          quote([url.origin + url.pathname, ...request.selection.split("\n").map((line) => "> " + line)].join("\n"));
+        } else quotePage();
+        break;
+      case "annotate":
+        if (!request.element) return;
+        setPickedElement({ ...request.element, url: activeTab.url, pageTitle: activeTab.title,
+          computedStyles: {}, outerHtmlSnippet: "" });
+        setPickedComment("");
+        requestAnimationFrame(() => pickedInputRef.current?.focus());
+        break;
+      case "watch": watchPage(); break;
+      case "bookmark": toggleBookmark(); break;
+      case "disable":
+        if (!setSiteDispatchEnabled(activeTab.url, false)) {
+          setError(tr("未能保存网站偏好。", "Could not save this site preference."));
+        }
+        break;
+    }
+  });
+
+  useEffect(() => {
+    let live = true;
+    const subscription = listen<BrowserDispatchEvent>("browser-quick-dispatch", ({ payload }) => {
+      if (live) dispatchBrowserAction(payload);
+    }).catch(() => undefined);
+    return () => { live = false; void subscription.then((stop) => stop?.()); };
+  }, []);
 
   // Handle native browser keyboard shortcuts forwarded from WKWebView (⌘T, ⌘W, ⌘L)
   useEffect(() => {
@@ -1452,17 +1550,7 @@ export function EmbeddedBrowserView({
                 aria-label={tr("截图引用", "Quote screenshot")}
                 disabled={!shouldShowNativeWebView || capturing || Boolean(designModeTabId)}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  setCapturing(true);
-                  setError("");
-                  void invoke<{ base64: string }>("agent_workspace_rpc", {
-                    method: "browser_capture_view", args: { tabId: activeTab.tabId },
-                  }).then(({ base64 }) => {
-                    if (lastKey.current === captureKey) {
-                      setCapture({ tabId: activeTab.tabId, title: activeTab.title, url: activeTab.url, base64 });
-                    }
-                  }).catch((err) => setError(errorText(err))).finally(() => setCapturing(false));
-                }}
+                onClick={() => { capturePage(); }}
               >
                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round">
                   <path d="M1.5 5h3l1.4-2h4.2l1.4 2h3v8h-13Z" /><circle cx="8" cy="9" r="2.4" />
@@ -1474,16 +1562,7 @@ export function EmbeddedBrowserView({
                 title={tr("引用当前网页或选中内容到输入框", "Quote current page or selection to composer")}
                 aria-label={tr("引用当前网页到对话", "Quote current page to conversation")}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  void invoke<{ markdownSnippet?: string; title?: string; url?: string }>("agent_workspace_rpc", {
-                    method: "browser_extract_context",
-                    args: { tabId: activeTab.tabId },
-                  }).then((ctx) => {
-                    if (ctx?.markdownSnippet) {
-                      quote(ctx.markdownSnippet);
-                    }
-                  }).catch((err) => setError(errorText(err)));
-                }}
+                onClick={() => { quotePage(); }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M13 3H3v8h3v2.5L9.5 11H13V3Z" />
@@ -1495,18 +1574,7 @@ export function EmbeddedBrowserView({
                 title={tr("定时监控此页面变化（仅在内容变化时通知）", "Monitor this page on a schedule (notify only on changes)")}
                 aria-label={tr("监控此页变化", "Monitor page changes")}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  void invoke("agent_workspace_rpc", {
-                    method: "browser_watch_page",
-                    args: {
-                      url: activeTab.url,
-                      title: displayTabTitle(activeTab, tr),
-                      cadence: "daily",
-                      ...(scope?.channelId ? { channelId: scope.channelId } : {}),
-                      ...(scope?.agentId ? { agentId: scope.agentId } : {}),
-                    },
-                  }).catch(() => {});
-                }}
+                onClick={() => { watchPage(); }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M1.6 8s2.4-4.2 6.4-4.2S14.4 8 14.4 8s-2.4 4.2-6.4 4.2S1.6 8 1.6 8Z" />
@@ -1520,9 +1588,7 @@ export function EmbeddedBrowserView({
                 title={activeTabBookmarked ? tr("取消收藏此页", "Remove bookmark") : tr("收藏此页到书签", "Bookmark this page")}
                 aria-label={activeTabBookmarked ? tr("取消收藏此页", "Remove bookmark") : tr("收藏此页到书签", "Bookmark this page")}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  toggleCurrentPageBookmark(activeTab.url, displayTabTitle(activeTab, tr));
-                }}
+                onClick={() => { toggleBookmark(); }}
               >
                 {activeTabBookmarked ? (
                   <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor">
@@ -1844,6 +1910,8 @@ export function EmbeddedBrowserView({
                 width: rect.width,
                 height: rect.height,
                 activeTabId: visible ? activeTab.tabId : null,
+                bookmarked: activeTabBookmarked,
+                dispatchDisabled,
               }, false);
             }
           }}

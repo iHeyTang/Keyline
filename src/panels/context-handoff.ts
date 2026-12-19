@@ -2,6 +2,7 @@ import type { DesktopContext } from "../../packages/sdk/index.js";
 
 export type ContextSnapshot = Omit<DesktopContext, "selectedImage" | "selectedFiles"> & {
   contextId: string;
+  browser?: import("../shared/browser-dispatch").BrowserDispatchTarget;
   selectedImage?: { id: string; name: string; type: string };
   selectedFiles?: { id: string; name: string; type?: string }[];
   selectedFolders?: { id: string; name: string; path: string; entryCount: number }[];

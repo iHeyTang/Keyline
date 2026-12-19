@@ -2816,6 +2816,23 @@
   color: var(--keyline-text-primary);
 }
 .eb-capture-actions > span:first-child { margin-right: auto; }
+.eb-capture[data-quick="true"] .eb-capture-actions {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 12px);
+  pointer-events: none;
+  background: var(--pp-window-bg);
+  border: 1px solid var(--pp-hairline);
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  z-index: 1;
+}
+.eb-capture[data-quick="true"] .eb-capture-actions button { pointer-events: auto; }
+.eb-capture[data-quick="true"] .eb-capture-image,
+.eb-capture[data-quick="true"] .eb-capture-image img { width: 100%; height: 100%; }
 .eb-capture-stage {
   flex: 1;
   min-height: 0;

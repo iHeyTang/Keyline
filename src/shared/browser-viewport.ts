@@ -7,6 +7,8 @@ export interface BrowserViewportSyncArgs {
   width: number;
   height: number;
   activeTabId: string | null;
+  dispatchDisabled?: boolean;
+  bookmarked?: boolean;
 }
 
 let activeOwner: symbol | null = null;
@@ -21,7 +23,12 @@ function formatSyncKey(args: BrowserViewportSyncArgs): string {
     Math.round(args.width),
     Math.round(args.height),
     args.activeTabId ?? "",
+    args.dispatchDisabled, args.bookmarked,
   ].join("|");
+}
+
+export function ownsBrowserViewport(owner: symbol) {
+  return activeOwner === owner && lastSentKey !== "hidden";
 }
 
 export function claimBrowserViewport(owner: symbol) {
@@ -40,6 +47,8 @@ export function syncBrowserViewport(owner: symbol, args: BrowserViewportSyncArgs
     width: Math.round(args.width),
     height: Math.round(args.height),
     activeTabId: args.visible ? args.activeTabId : null,
+    dispatchDisabled: args.dispatchDisabled,
+    bookmarked: args.bookmarked,
   };
   const key = formatSyncKey(rounded);
   if (!force && key === lastSentKey) {
@@ -53,6 +62,8 @@ export function syncBrowserViewport(owner: symbol, args: BrowserViewportSyncArgs
     width: rounded.width,
     height: rounded.height,
     activeTabId: rounded.activeTabId,
+    dispatchDisabled: rounded.dispatchDisabled,
+    bookmarked: rounded.bookmarked,
   }).catch(() => {});
 }
 

@@ -282,8 +282,19 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
         RIGHT_DOWN
             if !inside_menu && matches!(state.gesture, Gesture::Idle) && CONFIGURED.load(Ordering::Relaxed) =>
         {
+            extern "C" {
+                fn keyline_browser_press_hit(event: Ref) -> bool;
+                fn CGEventGetFlags(event: Ref) -> u64;
+            }
+            let browser = unsafe { keyline_browser_press_hit(event) };
+            // Modified clicks and site exceptions never enter the hold timer.
+            const MOUSE_MODIFIERS: u64 = 0x1e0000; // Shift, Control, Option, Command
+            if browser && (crate::browser::dispatch::disabled() ||
+                unsafe { CGEventGetFlags(event) } & MOUSE_MODIFIERS != 0) {
+                return event;
+            }
             if let Some(down) = CfObject::from_owned(unsafe { CFRetain(event) }) {
-                state.gesture.press(point, down);
+                state.gesture.press(point, down, browser);
                 return ptr::null_mut();
             }
         }
@@ -307,10 +318,8 @@ extern "C" fn mouse_event(proxy: Ref, kind: u32, event: Ref, state: Ref) -> Ref 
 }
 
 fn replay_down(proxy: Ref, gesture: &mut Gesture<CfObject>) {
-    if matches!(gesture, Gesture::Pending { .. }) {
-        if let Gesture::Pending { down, .. } = mem::replace(gesture, Gesture::Forwarded) {
-            unsafe { CGEventTapPostEvent(proxy, down.as_ptr()) };
-        }
+    if let Some(down) = gesture.forward_pending() {
+        unsafe { CGEventTapPostEvent(proxy, down.as_ptr()) };
     }
 }
 

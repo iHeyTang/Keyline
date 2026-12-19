@@ -5,6 +5,7 @@
 #import <stddef.h>
 #import <stdint.h>
 #include <stdbool.h>
+#import <os/lock.h>
 
 extern bool keyline_is_english(void);
 #define KL_TR(zh, en) (keyline_is_english() ? (en) : (zh))
@@ -439,7 +440,42 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
 
 @end
 
+// Cached on the main thread. The global event tap must not wait for AppKit,
+// run JavaScript, or walk the accessibility tree while deciding a right press.
+static os_unfair_lock gBrowserRectLock = OS_UNFAIR_LOCK_INIT;
+static CGRect gBrowserRect;
+static NSInteger gBrowserWindowNumber;
+static BOOL gBrowserKey;
+
+bool keyline_browser_press_hit(CGEventRef event) {
+    CGPoint point = CGEventGetLocation(event);
+    int64_t window = CGEventGetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer);
+    os_unfair_lock_lock(&gBrowserRectLock);
+    bool hit = (window > 0 ? window == gBrowserWindowNumber : gBrowserKey)
+        && CGRectContainsPoint(gBrowserRect, point);
+    os_unfair_lock_unlock(&gBrowserRectLock);
+    return hit;
+}
+
 @implementation KeylineBrowserHost
+
+- (void)updateGestureBounds:(NSNotification * __unused)note {
+    NSWindow *window = _hostWindow;
+    WKWebView *web = _activeTabId ? _tabs[_activeTabId] : nil;
+    NSRect rect = NSZeroRect;
+    if (web && _viewportVisible && web.window == window && web.superview != _backstageView &&
+        !web.isHiddenOrHasHiddenAncestor && window.isVisible && !window.isMiniaturized) {
+        rect = [window convertRectToScreen:[web convertRect:web.bounds toView:nil]];
+        rect.origin.y = NSMaxY(NSScreen.screens.firstObject.frame) - NSMaxY(rect);
+    }
+    NSInteger number = window.windowNumber;
+    BOOL key = window.isKeyWindow;
+    os_unfair_lock_lock(&gBrowserRectLock);
+    gBrowserRect = rect;
+    gBrowserWindowNumber = number;
+    gBrowserKey = key;
+    os_unfair_lock_unlock(&gBrowserRectLock);
+}
 
 + (instancetype)shared {
     static KeylineBrowserHost *instance = nil;
@@ -580,8 +616,17 @@ completionHandler:(void (^)(NSString * _Nullable))completionHandler {
                                                           object:prevHost];
             _observingHostFrame = NO;
         }
+        if (_hostWindow) [[NSNotificationCenter defaultCenter] removeObserver:self name:nil object:_hostWindow];
         _hostWebView = hostWv;
         _hostWindow = hostWv.window;
+        if (_hostWindow) {
+            for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidBecomeKeyNotification,
+                    NSWindowDidResignKeyNotification, NSWindowDidChangeScreenNotification,
+                    NSWindowDidMiniaturizeNotification, NSWindowDidDeminiaturizeNotification]) {
+                [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateGestureBounds:)
+                    name:name object:_hostWindow];
+            }
+        }
         [hostWv setPostsFrameChangedNotifications:YES];
         [[NSNotificationCenter defaultCenter] addObserver:self
                                                  selector:@selector(hostViewFrameDidChange:)
@@ -900,11 +945,36 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
             wv.alphaValue = 1.0;
         }
     }
+    [self updateGestureBounds:nil];
 }
 
 @end
 
 // ===== C ABI entry points =====
+
+// Quartz gives global points with a top-left origin, AppKit uses a bottom-left
+// origin. Work in points throughout, including on mixed-scale displays.
+bool keyline_browser_hit(double x, double y, char *tab, size_t len, double *u, double *v) {
+    KeylineBrowserHost *host = KeylineBrowserHost.shared;
+    NSWindow *window = host.hostWindow;
+    NSString *tid = host.activeTabId;
+    if (!window.isVisible || window.isMiniaturized || ![host isTabVisibleInViewport:tid]) return false;
+    WKWebView *web = host.tabs[tid];
+    NSScreen *primary = NSScreen.screens.firstObject;
+    if (!primary || web.window != window || web.isHiddenOrHasHiddenAncestor) return false;
+    NSPoint screen = NSMakePoint(x, NSMaxY(primary.frame) - y);
+    if ([NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0] != window.windowNumber) return false;
+    NSPoint point = [window convertPointFromScreen:screen];
+    NSView *hit = [window.contentView hitTest:point];
+    if (hit != web && ![hit isDescendantOf:web]) return false;
+    NSPoint local = [web convertPoint:point fromView:nil];
+    NSRect bounds = web.bounds;
+    if (!NSPointInRect(local, bounds) || ![tid getCString:tab maxLength:len encoding:NSUTF8StringEncoding]) return false;
+    *u = (local.x - NSMinX(bounds)) / NSWidth(bounds);
+    *v = (local.y - NSMinY(bounds)) / NSHeight(bounds);
+    if (!web.isFlipped) *v = 1.0 - *v;
+    return true;
+}
 
 NSView * _Nullable keyline_browser_backstage_view(void) {
     return [KeylineBrowserHost shared].backstageView;
