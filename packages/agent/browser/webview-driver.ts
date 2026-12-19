@@ -74,7 +74,7 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
   async createTab(
     tabId: string,
     url: string,
-    opts?: { waitForSettle?: boolean; profileId?: string },
+    opts?: { waitForSettle?: boolean; profileId?: string; preview?: boolean },
   ): Promise<BrowserPageLocation> {
     const safeUrl = assertSafeHttpUrl(url, true);
     const res = await this.hostCall("browser_tab_create", {
@@ -82,12 +82,20 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
       url: safeUrl,
       waitForSettle: opts?.waitForSettle ?? true,
       ...(opts?.profileId ? { profileId: opts.profileId } : {}),
+      ...(opts?.preview ? { preview: true } : {}),
     }) as { url?: string; title?: string } | null;
     return {
       url: typeof res?.url === "string" && res.url ? res.url : safeUrl,
       title: typeof res?.title === "string" ? res.title : "",
     };
   }
+
+  // WebKit sends user_edit directly. On WebView2, check a one-bit document
+  // marker just before reuse. If the check fails, keep the current page.
+  readonly hasPreviewEdit = process.platform === "win32" ? async (tabId: string) => {
+    const state = await this.evalJson(tabId, "({ edited: window.__keylinePreviewEdited !== false })", { edited: true });
+    return state.edited !== false;
+  } : undefined;
 
   async navigate(
     tabId: string,

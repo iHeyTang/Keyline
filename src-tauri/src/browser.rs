@@ -32,6 +32,7 @@ extern "C" {
         tab_id_utf8: *const c_char,
         url_utf8: *const c_char,
         profile_id_utf8: *const c_char,
+        preview: c_int,
     );
     fn keyline_browser_navigate_tab(
         tab_id_utf8: *const c_char,
@@ -280,7 +281,7 @@ pub(crate) fn initialize(app: &AppHandle) {
                         );
                         enqueue_sidecar(event);
                     }
-                    "new_tab" | "user_interact" => {
+                    "new_tab" | "user_interact" | "user_edit" => {
                         enqueue_sidecar(event);
                     }
                     "favicon_hint" => {
@@ -506,6 +507,7 @@ pub(crate) fn tab_create(
     raw_url: &str,
     wait_for_settle: bool,
     profile_id: Option<&str>,
+    preview: bool,
 ) -> Result<Value, String> {
     if tab_id.trim().is_empty() {
         return Err(crate::i18n::tr("缺少目标页签 ID（tabId）。", "Missing target tab ID (tabId).").into());
@@ -553,6 +555,7 @@ pub(crate) fn tab_create(
                         c_profile
                             .as_ref()
                             .map_or(std::ptr::null(), |s| s.as_ptr()),
+                        if preview { 1 } else { 0 },
                     );
                 }
                 let _ = tx.try_send(Ok(()));
@@ -569,12 +572,12 @@ pub(crate) fn tab_create(
 
     #[cfg(target_os = "windows")]
     {
-        crate::platform::webview_browser::tab_create(app, tab_id, parsed_url, profile_id)?;
+        crate::platform::webview_browser::tab_create(app, tab_id, parsed_url, profile_id, preview)?;
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (app, profile_id);
+        let _ = (app, profile_id, preview);
         return Err(crate::i18n::tr(
             "当前平台暂未实现内嵌多页签 WebView。",
             "Embedded multi-tab WebView is not implemented on this platform.",

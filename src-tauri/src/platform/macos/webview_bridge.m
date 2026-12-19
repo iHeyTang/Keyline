@@ -97,7 +97,8 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 
 @class KeylineBrowserHost;
 
-@interface KeylineTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate>
+@interface KeylineTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@property (nonatomic, assign) BOOL previewKept;
 @property (nonatomic, copy) NSString *tabId;
 @property (nonatomic, weak) WKWebView *webView;
 @property (nonatomic, weak) KeylineBrowserHost *host;
@@ -125,7 +126,7 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 + (instancetype)shared;
 - (void)attachHostWebView:(NSView *)hostWv;
 - (BOOL)isTabVisibleInViewport:(NSString *)tabId;
-- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId;
+- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId preview:(BOOL)preview;
 - (BOOL)navigateTab:(NSString *)tabId action:(NSString *)action urlString:(NSString * _Nullable)urlString;
 - (void)closeTab:(NSString *)tabId;
 - (void)closeAllTabs;
@@ -142,6 +143,15 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
 
 @implementation KeylineTabDelegate
+
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (_previewKept || ![message.name isEqualToString:@"keepPreview"] || message.webView != _webView) {
+        return;
+    }
+    _previewKept = YES;
+    keyline_emit_browser_event(@{@"type": @"user_edit", @"tabId": _tabId});
+}
 
 - (instancetype)initWithTabId:(NSString *)tabId webView:(WKWebView *)webView host:(KeylineBrowserHost *)host {
     self = [super init];
@@ -608,7 +618,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     return [WKWebsiteDataStore nonPersistentDataStore];
 }
 
-- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId {
+- (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId preview:(BOOL)preview {
     if (tabId.length == 0) {
         return nil;
     }
@@ -646,6 +656,21 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     }
 
     KeylineTabDelegate *delegate = [[KeylineTabDelegate alloc] initWithTabId:tabId webView:wv host:self];
+    if (preview) {
+        // Observe only trusted edits, in an isolated world. No form values,
+        // element metadata or keystrokes leave the page.
+        WKContentWorld *world = WKContentWorld.defaultClientWorld;
+        WKUserContentController *controller = wv.configuration.userContentController;
+        [controller addScriptMessageHandler:delegate contentWorld:world name:@"keepPreview"];
+        NSString *source =
+            @"(() => { let sent = false;"
+            @"const keep = e => { if (sent || !e.isTrusted) return;"
+            @"sent = true; window.webkit.messageHandlers.keepPreview.postMessage(true); };"
+            @"for (const type of ['beforeinput','input','change','compositionstart','drop'])"
+            @"window.addEventListener(type, keep, true); })();";
+        [controller addUserScript:[[WKUserScript alloc] initWithSource:source
+            injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:world]];
+    }
     wv.navigationDelegate = delegate;
     wv.UIDelegate = delegate;
     [delegate startObserving];
@@ -884,7 +909,8 @@ void keyline_browser_create_tab(
     void *host_wkwebview,
     const char *tab_id_utf8,
     const char *url_utf8,
-    const char *profile_id_utf8
+    const char *profile_id_utf8,
+    int preview
 ) {
     if (tab_id_utf8 == NULL) {
         return;
@@ -901,7 +927,7 @@ void keyline_browser_create_tab(
         if (hostView != nil) {
             [host attachHostWebView:hostView];
         }
-        [host createTab:tabId urlString:urlStr ?: @"" profileId:profileId];
+        [host createTab:tabId urlString:urlStr ?: @"" profileId:profileId preview:(preview != 0)];
     };
     if ([NSThread isMainThread]) {
         work();

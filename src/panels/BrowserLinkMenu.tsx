@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { preferredLinkBrowser, setSiteLinkBrowser, type LinkBrowser } from "../shared/browser-link-preferences";
-import { linkMenuPosition, type ConversationPage } from "./browser-links";
+import { linkMenuPosition, opensSeparateTab, type LinkOpenAction, type ConversationPage } from "./browser-links";
 import { useI18n } from "../shared/i18n";
 
 interface LinkTarget { href: string; url: URL; x: number; y: number }
 
 export function BrowserLinkMenu({ onOpenLink, onError, resolvePage }: {
-  onOpenLink: (href: string, once: LinkBrowser) => void;
+  onOpenLink: (href: string, once: LinkOpenAction) => void;
   onError: (message: string) => void;
   resolvePage: (href: string) => ConversationPage | undefined;
 }) {
@@ -15,18 +15,33 @@ export function BrowserLinkMenu({ onOpenLink, onError, resolvePage }: {
   const [target, setTarget] = useState<LinkTarget | null>(null);
   const popover = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const show = (e: MouseEvent) => {
+    const handleLink = (e: MouseEvent) => {
+      const menu = e.type === "contextmenu";
+      if (!menu && !opensSeparateTab(e)) return;
       const link = e.target instanceof Element && e.target.closest("a.agent-markdown-link, a.pp-user-md-link, a[href^='keyline://browser/']");
       if (!link) return;
       const href = link.getAttribute("href") ?? "";
       const page = resolvePage(href);
       if (!page) return;
       e.preventDefault();
-      setTarget({ href, url: page.url, x: e.clientX, y: e.clientY });
+      if (menu) {
+        setTarget({ href, url: page.url, x: e.clientX, y: e.clientY });
+      } else {
+        // Intercept before either the partner or user Markdown renderer opens the link.
+        e.stopPropagation();
+        setTarget(null);
+        onOpenLink(href, "new-tab");
+      }
     };
-    document.addEventListener("contextmenu", show);
-    return () => document.removeEventListener("contextmenu", show);
-  }, [resolvePage]);
+    document.addEventListener("contextmenu", handleLink);
+    document.addEventListener("click", handleLink, true);
+    document.addEventListener("auxclick", handleLink, true);
+    return () => {
+      document.removeEventListener("contextmenu", handleLink);
+      document.removeEventListener("click", handleLink, true);
+      document.removeEventListener("auxclick", handleLink, true);
+    };
+  }, [resolvePage, onOpenLink]);
 
   useLayoutEffect(() => {
     const el = popover.current;
@@ -87,6 +102,13 @@ export function BrowserLinkMenu({ onOpenLink, onError, resolvePage }: {
       </button>
       <button type="button" role="menuitemradio" aria-checked={preferred === "system"} onClick={() => open("system")}>
         {tr("在系统浏览器中打开", "Open in system browser")}
+      </button>
+      <button type="button" role="menuitem" onClick={() => {
+        setTarget(null);
+        onOpenLink(target.href, "new-tab");
+      }}>
+        {tr("在新页签中打开", "Open in new tab")}
+        <span className="eb-link-shortcut">{/Mac/i.test(navigator.platform) ? "⌘" : "Ctrl"} + {tr("单击", "Click")}</span>
       </button>
       <div role="separator" />
       <button type="button" role="menuitem" title={target.url.hostname} onClick={() => open("builtin", true)}>

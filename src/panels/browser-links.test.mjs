@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { linkMenuPosition, resolveConversationPage } from "./browser-links.ts";
+import { conversationLinkAction, linkMenuPosition, opensSeparateTab, resolveConversationPage } from "./browser-links.ts";
 import {
   getLinkPreferences, linkHostname, preferredLinkBrowser, setDefaultLinkBrowser,
   setSiteLinkBrowser, subscribeLinkPreferences,
@@ -74,6 +74,22 @@ test("ordinary links, prior browser links and explicit references stay inside th
   for (const text of ["file:///local", "javascript:alert(1)", "keyline://tool/x", "https://user@site.test", url + "\n", url + "a".repeat(8200)]) {
     assert.equal(resolve(text), undefined);
   }
+});
+
+test("ordinary clicks preview or focus an exact match, explicit new tabs bypass both", () => {
+  const page = { url: new URL("https://example.org/node?x=1#two") };
+  const match = { ...page, tabId: "open" };
+  assert.deepEqual(conversationLinkAction(page, "builtin"), { kind: "create", preview: true });
+  assert.deepEqual(conversationLinkAction(match, "builtin"), { kind: "activate", tabId: "open" });
+  for (const target of [page, match]) {
+    assert.deepEqual(conversationLinkAction(target, "new-tab"), { kind: "create", preview: false });
+    assert.deepEqual(conversationLinkAction(target, "system"), { kind: "system" });
+  }
+  assert.equal(opensSeparateTab({ button: 0, ctrlKey: false, metaKey: false }), false);
+  assert.equal(opensSeparateTab({ button: 0, metaKey: true }), true);
+  assert.equal(opensSeparateTab({ button: 0, ctrlKey: true }), true);
+  assert.equal(opensSeparateTab({ button: 1 }), true);
+  assert.equal(opensSeparateTab({ button: 2, metaKey: true }), false);
 });
 
 test("the context menu fits beside a native web view near the divider and at the bottom of a window", () => {

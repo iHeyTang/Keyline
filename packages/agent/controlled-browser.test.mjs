@@ -461,6 +461,80 @@ test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrato
   assert.equal(manager.getSnapshot().awaitingTakeoverCount, 0);
 });
 
+test("rapid conversation clicks reuse one native preview in order without reloading identical URLs", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  const chat = { channelId: "chat", agentId: "p" };
+  const urls = ["https://canvas.example/a#one", "https://canvas.example/a#two", "https://other.example/b"];
+  const results = await Promise.all(urls.map((url) => manager.openPreview(url, chat)));
+  const { tabId } = results[0];
+  assert.deepEqual(results.map((r) => r.isNewTab), [true, false, false]);
+  assert.deepEqual(results.map((r) => r.tabId), [tabId, tabId, tabId]);
+  assert.equal((await manager.openPreview(urls[2], chat)).tabId, tabId);
+  assert.deepEqual(driver.calls, [
+    ["createTab", tabId, urls[0]],
+    ["navigate", tabId, "url", urls[1]],
+    ["navigate", tabId, "url", urls[2]],
+  ]);
+  assert.equal(manager.getStatus().tabs[0].preview, true);
+  await manager.closeTab({ tabId, context: { actor: "human" } });
+  assert.notEqual((await manager.openPreview(urls[0], chat)).tabId, tabId);
+  await assert.rejects(manager.openPreview(urls[1], {}));
+  await assert.rejects(manager.openPreview("file:///local", chat));
+});
+
+test("previews cannot replace a manual tab, a partner's page or a different conversation", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  const chat = { channelId: "same", agentId: "p" };
+  const agent = await manager.open({ url: "https://example.com/agent", context: chat });
+  const manual = await manager.open({ url: "https://example.com/manual", newTab: true, context: { ...chat, actor: "human" } });
+  const preview = await manager.openPreview("https://example.com/chat", chat);
+  const task = await manager.openPreview("https://example.com/task", { rootTaskId: "same", taskId: "sub" });
+  const other = await manager.openPreview("https://example.com/other", { ...chat, channelId: "other" });
+  assert.equal((await manager.openPreview("https://example.com/root", { taskId: "same" })).tabId, task.tabId);
+  assert.equal((await manager.openPreview("https://example.com/next", chat)).tabId, preview.tabId);
+  assert.equal(driver.pages.size, 5);
+  for (const tab of [agent, manual, other]) assert.equal(driver.pages.get(tab.tabId).url, tab.url);
+  assert.equal(manager.getStatus().tabs.filter((tab) => tab.preview).length, 3);
+});
+
+test("keeping a preview and editing it protect the page, while a plain click preserves reuse", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  const open = (name) => manager.openPreview("https://example.com/" + name, { channelId: "c" });
+  const a = await open("a");
+  await manager.handleNativeEvent({ type: "user_interact", tabId: a.tabId });
+  assert.equal((await open("b")).tabId, a.tabId);
+  assert.ok(!manager.keepTab(a.tabId).tabs[0].preview);
+  const c = await open("c");
+  assert.notEqual(c.tabId, a.tabId);
+  await manager.handleNativeEvent({ type: "user_edit", tabId: c.tabId });
+  assert.ok(!manager.getStatus().tabs.some((tab) => tab.preview));
+  const d = await open("d");
+  assert.notEqual(d.tabId, c.tabId);
+  assert.equal(driver.pages.get(c.tabId).url, c.url);
+  assert.equal(driver.pages.get(a.tabId).url, "https://example.com/b");
+});
+
+test("a deferred edit check keeps the page on edits, failure, or manual keep while checking", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  const open = (name) => manager.openPreview("https://example.com/" + name, { taskId: "t" });
+  driver.hasPreviewEdit = async () => false;
+  const a = await open("a");
+  assert.equal((await open("b")).tabId, a.tabId);
+  driver.hasPreviewEdit = async () => true;
+  const c = await open("c");
+  assert.notEqual(c.tabId, a.tabId);
+  driver.hasPreviewEdit = async () => { throw new Error("unavailable"); };
+  const d = await open("d");
+  assert.notEqual(d.tabId, c.tabId);
+  driver.hasPreviewEdit = async (id) => { manager.keepTab(id); return false; };
+  assert.notEqual((await open("e")).tabId, d.tabId);
+  assert.equal(driver.pages.size, 4);
+});
+
 test("implicit opens respect the requested profile even when a private tab was most recently used", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });

@@ -766,6 +766,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_export"
         | "workspace_backup_restore"
         | "browser_tab_activate"
+        | "browser_tab_keep"
         | "browser_tab_close"
         | "browser_tabs_close_scope"
         | "browser_tabs_close_all"
@@ -1847,6 +1848,7 @@ impl Client {
                                 url,
                                 wait_for_settle,
                                 profile_id,
+                                args.get("preview").and_then(Value::as_bool).unwrap_or(false),
                             )
                         }
                         "browser_tab_navigate" => {
@@ -2505,6 +2507,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_status",
     "browser_tab_create",
     "browser_tab_activate",
+    "browser_tab_keep",
     "browser_tab_navigate",
     "browser_tab_close",
     "browser_tabs_close_scope",

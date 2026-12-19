@@ -342,6 +342,7 @@ export interface BrowserActionLogEntry {
 
 export interface BrowserTabSnapshot {
   tabId: string;
+  preview?: boolean;
   profileId?: string;
   url: string;
   title: string;
