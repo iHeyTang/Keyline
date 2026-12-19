@@ -109,6 +109,8 @@ import { applyAgentOrder } from "./partner-reorder";
 import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
 import { useTaskProjectDrag } from "./useTaskProjectDrag";
 import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-model";
+import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
+import { isKeylineRuntime } from "./runtime-provider-picker";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
@@ -475,6 +477,8 @@ export function AgentWorkspaceWindow({
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
   const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus);
   const [accountAuthModal, setAccountAuthModal] = useState<OpenAccountAuthOptions & { open: boolean }>({ open: false });
+  const accountAuthRef = useRef(accountAuthModal);
+  accountAuthRef.current = accountAuthModal;
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
@@ -1935,8 +1939,15 @@ export function AgentWorkspaceWindow({
             });
             if (mounted) {
               setCloudStatus(nextStatus);
-              setSettingsPage("sync");
-              setSection("settings");
+              const signIn = accountAuthRef.current;
+              if (signIn.open && signIn.onSuccess) {
+                // Preserve the pending onboarding form or partner selection across OAuth.
+                setAccountAuthModal({ open: false });
+                signIn.onSuccess(nextStatus);
+              } else {
+                setSettingsPage("sync");
+                setSection("settings");
+              }
               showDotWhisper(trNow("Keyline 官方云 OAuth 登录成功", "Signed in to Keyline Cloud via OAuth"));
             }
           } catch (failure) {
@@ -8086,11 +8097,20 @@ export function AgentWorkspaceWindow({
                 <div className="pp-cloud-banner-stack">
                   <div className="pp-cloud-banner is-guardrail" role="alert">
                     <div className="pp-cloud-banner-copy">
-                      <span className="pp-cloud-badge is-warm">{tr("引擎一致性护栏", "Runtime Consistency Guardrail")}</span>
-                      <span className="pp-cloud-banner-title">
-                        {tr("本机未就绪原装引擎「{provider}」（已阻止静默降级）", "Native runtime \"{provider}\" is unavailable locally (silent fallback blocked)", { provider: primaryAgentEngineConsistency.primaryProviderName })}
-                      </span>
-                      <span className="pp-cloud-banner-sub">{primaryAgentEngineConsistency.message}</span>
+                      {primaryProvider && isKeylineRuntime(primaryProvider) ? (
+                        <KeylineAiAccess provider={primaryProvider} onRefresh={handleDiscoverCli} refreshing={probing} />
+                      ) : (
+                        <>
+                          <span className="pp-cloud-badge is-warm">{tr("引擎一致性护栏", "Runtime Consistency Guardrail")}</span>
+                          <span className="pp-cloud-banner-title">
+                            {tr("本机未就绪原装引擎「{provider}」（已阻止静默降级）", "Native runtime \"{provider}\" is unavailable locally (silent fallback blocked)", { provider: primaryAgentEngineConsistency.primaryProviderName })}
+                          </span>
+                          <span className="pp-cloud-banner-sub">{primaryAgentEngineConsistency.message}</span>
+                          {isKeylineRuntime(primaryAgentEngineConsistency.localAlternatives[0]) && (
+                            <span className="pp-cloud-banner-sub">{keylineAiDisclosure()}</span>
+                          )}
+                        </>
+                      )}
                     </div>
                     <div className="pp-cloud-banner-actions">
                       {primaryAgentEngineConsistency.matchingRemoteDevices[0] && (
@@ -8102,7 +8122,7 @@ export function AgentWorkspaceWindow({
                           {tr("切到「{device}」原装执行", "Run natively on \"{device}\"", { device: primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName })}
                         </Button>
                       )}
-                      {primaryAgentEngineConsistency.canInstallLocally && (
+                      {primaryAgentEngineConsistency.canInstallLocally && !isKeylineRuntime(primaryProvider) && (
                         <Button
                           variant="capsule"
                           size="small"
@@ -9605,6 +9625,7 @@ export function AgentWorkspaceWindow({
         open={modal === "create-partner"}
         providers={bundle?.providers ?? []}
         isFirstPartner={activeAgents.length === 0}
+        onDiscoverRuntimes={handleDiscoverCli}
         onClose={() => setModal(null)}
         onOpenDetailedConfig={(initialDraft, initialProviderId) => {
           setSection("chat");
@@ -9763,6 +9784,7 @@ export function AgentWorkspaceWindow({
       <AccountAuthModal
         open={accountAuthModal.open}
         contextHint={accountAuthModal.contextHint}
+        nativeDialog={accountAuthModal.nativeDialog}
         onClose={() => setAccountAuthModal((prev) => ({ ...prev, open: false }))}
         onSuccess={(nextStatus) => {
           setCloudStatus(nextStatus);

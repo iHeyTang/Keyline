@@ -3,11 +3,13 @@ import { Button, Modal } from "../../packages/ui/index.js";
 import type { RuntimeEngineFailoverPolicy } from "../../packages/agent/protocol.ts";
 import { useI18n } from "../shared/i18n";
 import { SettingsSelect } from "./controls";
+import { keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { errorMessage } from "./Preferences";
 
 interface BackupChoice {
   key: string;
   name: string;
+  isKeylineAI?: boolean;
 }
 
 export function RuntimeEngineFailoverModal({
@@ -122,6 +124,9 @@ export function RuntimeEngineFailoverModal({
           </div>
         </div>
 
+        {choices.some((choice) => choice.isKeylineAI && order.includes(choice.key)) && (
+          <p className="rt-slot-row-sub">{keylineAiDisclosure()}</p>
+        )}
         <div className="rt-slot-group">
           <div className="rt-slot-row rt-slot-row-tall">
             <div className="rt-slot-row-stack">

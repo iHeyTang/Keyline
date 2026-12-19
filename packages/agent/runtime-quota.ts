@@ -24,7 +24,7 @@ import {
   resolveExecutable,
   type CliProcessConfig,
 } from "./runtime-adapter.ts";
-import { findRuntimeCatalogEntry } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 
 export const RUNTIME_QUOTA_CACHE_SETTING_KEY = "runtime_quota_stream_cache_v1";
 
@@ -62,6 +62,7 @@ export interface PersistedRuntimeQuotaState {
 }
 
 export interface RuntimeQuotaServiceOptions {
+  getKeylineQuota?: () => Promise<Omit<RuntimeQuotaSnapshot, "localUsage">>;
   getLocalUsageByProvider: (now?: number) => Record<string, RuntimeLocalUsageSummary>;
   getAuthState?: (provider: RuntimeProviderRecord) => Promise<RuntimeAuthStateInfo | undefined> | RuntimeAuthStateInfo | undefined;
   loadPersistedState?: () => PersistedRuntimeQuotaState | null;
@@ -1143,6 +1144,7 @@ function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, n
 
 export class RuntimeQuotaService {
   private readonly getLocalUsageByProvider: (now?: number) => Record<string, RuntimeLocalUsageSummary>;
+  private readonly getKeylineQuota?: RuntimeQuotaServiceOptions["getKeylineQuota"];
   private readonly getAuthState?: (provider: RuntimeProviderRecord) => Promise<RuntimeAuthStateInfo | undefined> | RuntimeAuthStateInfo | undefined;
   private readonly savePersistedState?: (state: PersistedRuntimeQuotaState) => void;
   private readonly codexProbeOverride?: (provider: RuntimeProviderRecord) => Promise<{ account?: unknown; rateLimits?: unknown } | null>;
@@ -1159,6 +1161,7 @@ export class RuntimeQuotaService {
   constructor(options: RuntimeQuotaServiceOptions) {
     this.getLocalUsageByProvider = options.getLocalUsageByProvider;
     this.getAuthState = options.getAuthState;
+    this.getKeylineQuota = options.getKeylineQuota;
     this.savePersistedState = options.savePersistedState;
     this.codexProbeOverride = options.codexProbeOverride;
     this.claudeProbeOverride = options.claudeProbeOverride;
@@ -1390,6 +1393,9 @@ export class RuntimeQuotaService {
     const preset = provider.preset ?? entry?.preset;
     const usagePageUrl = entry?.usagePageUrl;
     const localUsage = localUsageMap[provider.id] ?? emptyLocalUsageSummary(provider.id);
+    if (provider.id === KEYLINE_RUNTIME_ID && this.getKeylineQuota) {
+      return this.hydrateSnapshot({ ...await this.getKeylineQuota(), localUsage }, localUsageMap, now);
+    }
     const providerExtraEnv = extractProviderExtraEnv(provider);
     const providerEnv = extractProviderEnv(provider, this.baseEnv);
 

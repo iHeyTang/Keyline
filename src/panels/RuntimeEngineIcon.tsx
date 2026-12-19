@@ -3,6 +3,7 @@ import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 
 export type RuntimeEngineBrand =
+  | "keyline"
   | "codex"
   | "claude"
   | "gemini"
@@ -104,6 +105,17 @@ export function RuntimeEngineIcon({
   const gradId = `pp-runtime-brand-${brand}-${uid}`;
 
   switch (brand) {
+    case "keyline":
+      return (
+        <svg className={className} width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            fill={monochrome ? "currentColor" : "var(--keyline-text-primary, currentColor)"}
+            fillRule="evenodd"
+            d="M12 4C18.3 4 23 8 23 13.2S19 19 12 19 1 18 1 13.2 5.7 4 12 4ZM7.6 9.2a1.25 1.43 0 1 0 .01 0Zm6.3 2.9q1.9-3.6 4 0a.79.79 0 0 0 1.36-.8q-3.4-5.1-6.72 0a.79.79 0 0 0 1.36.8Z"
+          />
+        </svg>
+      );
+
     case "codex":
       return (
         <svg

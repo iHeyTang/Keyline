@@ -1085,6 +1085,71 @@ export class KeylineCloudService {
     return tokens.accessToken;
   }
 
+  /** Bind every model call in a turn to the account, device and server from its start. */
+  getAiAccountId(): string | undefined {
+    const tokens = this.cachedTokens;
+    if (this.closed || !this.state.user || !tokens || tokens.userId !== this.state.user.id
+      || tokens.serverUrl !== this.state.serverUrl) return undefined;
+    return createHash("sha256").update(JSON.stringify([tokens.serverUrl, tokens.userId, tokens.deviceId])).digest("hex");
+  }
+
+  /** Fixed destination only. Never forward client-supplied headers, credentials or routing. */
+  async requestAi(
+    accountId: string,
+    signal: AbortSignal,
+    body?: string,
+  ): Promise<Response> {
+    const base = this.state.serverUrl;
+    const { protocol, hostname } = new URL(base);
+    if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))) {
+      throw new Error("Keyline AI 只能通过 HTTPS 或本机云服务连接。");
+    }
+    const checkSession = () => {
+      signal.throwIfAborted();
+      if (!accountId || accountId !== this.getAiAccountId()) throw new Error("Keyline 登录已变更，请重新发起任务。");
+      this.assertCapability("ai.chat.v1", "Keyline AI");
+    };
+    checkSession();
+    const key = randomUUID();
+    const generate = body !== undefined;
+    const send = async (refresh: boolean) => {
+      checkSession();
+      const token = await this.getValidAccessToken({ forceRefresh: refresh });
+      checkSession();
+      const response = await this.fetchImpl(base + (generate ? "/v1/ai/chat/completions" : "/v1/ai/status"), {
+        method: generate ? "POST" : "GET",
+        redirect: "error",
+        headers: this.getClientHeaders({
+          authorization: `Bearer ${token}`,
+          ...(generate ? { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": key } : {}),
+        }),
+        signal,
+        body,
+      });
+      try {
+        checkSession();
+      } catch (error) {
+        await response.body?.cancel().catch(() => {});
+        throw error;
+      }
+      return response;
+    };
+    let res = await send(false);
+    // Retry only a rejected login, before a model stream has begun. A revoked device must never retry.
+    for (let attempt = 0; res.status === 401 || res.status === 403; attempt++) {
+      const data = await res.clone().json().catch(() => null) as { code?: string } | null;
+      checkSession();
+      if (data?.code === "DEVICE_REVOKED") {
+        await this.handleLocalSessionInvalidated("该设备已被移除，请重新登录 Keyline。");
+        throw new Error("该设备已被移除，请重新登录 Keyline。");
+      }
+      if (res.status !== 401 || attempt > 0) break;
+      await res.body?.cancel().catch(() => {});
+      res = await send(true);
+    }
+    return res;
+  }
+
   async authenticatedJson<T>(
     path: string,
     init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},

@@ -43,6 +43,7 @@ import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
+  isKeylineRuntime,
   providerSupportsMcp,
   readAgentModelOverride,
   readAgentPinProviderSlot,
@@ -1067,7 +1068,7 @@ export function PartnerSettingsView({
   }, []);
 
   const selectedProvider = providersById.get(draft.providerId);
-  const hasValidProvider = Boolean(selectedProvider);
+  const hasValidProvider = Boolean(selectedProvider) && !(creating && isKeylineRuntime(selectedProvider) && !selectedProvider?.available);
   const activeCapabilityTier = useMemo(
     () => detectPartnerCapabilityTier(draft),
     [
@@ -2985,7 +2986,7 @@ export function PartnerSettingsView({
                       <span className="pp-partner-dirty-dot" aria-hidden="true" />
                       <span>
                         {!hasValidProvider
-                          ? tr("请先选择一个本地 CLI 执行引擎", "Please select a local CLI runtime first")
+                          ? tr("请先选择可用引擎", "Select an available runtime first")
                           : creating
                             ? tr("填写名称即可创建新伙伴", "Enter a name to create this partner")
                             : tr("有未保存的更改", "Unsaved changes")}

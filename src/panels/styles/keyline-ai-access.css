@@ -1,0 +1,44 @@
+.kl-ai-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pp-surface-subtle, var(--keyline-state-hover));
+}
+
+.kl-ai-access-copy {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.kl-ai-access-copy strong {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold, 600);
+}
+
+.pp-em-models > .kl-ai-access {
+  overflow-y: auto;
+}
+
+.kl-ai-other-engines {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-ai-other-engines summary {
+  cursor: pointer;
+  margin-bottom: 8px;
+}
+
+.pp-runtime-grid + .kl-ai-access {
+  margin-top: 8px;
+}

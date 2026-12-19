@@ -41,6 +41,11 @@ export const MEMORY_UPDATES_FILENAME = "memory-updates.json";
 
 const MAX_INJECTED_MEMORIES = 24;
 const MAX_INJECTED_MEMORY_CHARS = 3_200;
+function promptBudget(compact?: boolean) {
+  return compact
+    ? { items: 6, chars: 800 }
+    : { items: MAX_INJECTED_MEMORIES, chars: MAX_INJECTED_MEMORY_CHARS };
+}
 const MAX_MEMORY_VALUE_CHARS = 900;
 const MAX_MEMORY_KEY_CHARS = 120;
 const MAX_MEMORY_UPDATES_FILE_BYTES = 64 * 1024;
@@ -158,8 +163,10 @@ export function buildUnifiedMemoryPrompt(options: {
    * Overflow query-matched memories can be injected into per-turn context via `buildTurnRelevantMemoryHint`.
    */
   stableOrder?: boolean;
+  compact?: boolean;
 }): string[] {
   const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "", stableOrder = false } = options;
+  const budget = promptBudget(options.compact);
   const canRead = agent.mcpPolicy?.memoryRead !== false;
   const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner";
   if (!canRead && !canWrite) return [];
@@ -185,10 +192,10 @@ export function buildUnifiedMemoryPrompt(options: {
     const rendered: string[] = [];
     let usedChars = 0;
     for (const item of filtered) {
-      if (rendered.length >= MAX_INJECTED_MEMORIES) break;
+      if (rendered.length >= budget.items) break;
       const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
       const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
-      if (usedChars + entry.length > MAX_INJECTED_MEMORY_CHARS) break;
+      if (usedChars + entry.length > budget.chars) break;
       rendered.push(entry);
       usedChars += entry.length + 1;
     }
@@ -247,7 +254,9 @@ export function buildTurnRelevantMemoryHint(options: {
   memories: readonly Memory[];
   query?: string;
   maxExtra?: number;
+  compact?: boolean;
 }): string | undefined {
+  const budget = promptBudget(options.compact);
   const { agent, channelId, trustScope, memories, query = "", maxExtra = 6 } = options;
   if (agent.mcpPolicy?.memoryRead === false || !query.trim()) return undefined;
   const allowedScopes = resolveReadableMemoryScopes(agent, channelId, trustScope);
@@ -263,10 +272,10 @@ export function buildTurnRelevantMemoryHint(options: {
   const includedIds = new Set<string>();
   let usedChars = 0;
   for (const item of baseSorted) {
-    if (includedIds.size >= MAX_INJECTED_MEMORIES) break;
+    if (includedIds.size >= budget.items) break;
     const scopeTag = formatScopeLabel(item.scope, agent.id, channelId);
     const entry = `- [${scopeTag}] ${compactSingleLine(item.key, 80)}: ${compactSingleLine(item.value, 220)}`;
-    if (usedChars + entry.length > MAX_INJECTED_MEMORY_CHARS) break;
+    if (usedChars + entry.length > budget.chars) break;
     includedIds.add(`${item.scope}\0${item.key}`);
     usedChars += entry.length + 1;
   }
