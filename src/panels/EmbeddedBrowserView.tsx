@@ -1186,7 +1186,7 @@ export function EmbeddedBrowserView({
         data-group-color={isAgent ? String(tab.owner.groupColorIndex ?? 0) : undefined}
         data-preview={tab.preview || undefined}
         title={tab.preview
-          ? tr("预览页签，双击保留", "Preview tab, double-click to keep") + "\n" + tabOwnerTooltip(tab, tr)
+          ? tr("双击保留此页签", "Double-click to keep this tab") + "\n" + tabOwnerTooltip(tab, tr)
           : tabOwnerTooltip(tab, tr)}
         onDoubleClick={(event) => {
           if (!tab.preview || (event.target as Element).closest("button")) return;
@@ -1220,20 +1220,6 @@ export function EmbeddedBrowserView({
           {showDot && <span className="eb-tab-state-dot" data-state={tab.controlState} />}
         </span>
         <span className="eb-tab-title">{displayTabTitle(tab, tr)}</span>
-        {tab.preview && (
-          <button
-            type="button"
-            className="eb-keep-preview"
-            title={tr("保留此页签，也可双击页签", "Keep this tab or double-click its title")}
-            aria-label={tr("保留预览页签", "Keep preview tab")}
-            onClick={(event) => {
-              event.stopPropagation();
-              void runRpc("browser_tab_keep", { tabId: tab.tabId });
-            }}
-          >
-            {tr("预览", "Preview")}
-          </button>
-        )}
         <button
           type="button"
           className="eb-tab-close"
@@ -1968,6 +1954,7 @@ export function EmbeddedBrowserView({
                           <div
                             key={tab.tabId}
                             className="eb-group-row"
+                            data-preview={tab.preview || undefined}
                             data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
                             onClick={() => { void handleActivateTab(tab.tabId); }}
                           >

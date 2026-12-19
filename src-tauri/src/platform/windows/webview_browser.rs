@@ -56,6 +56,34 @@ fn attach_owner_to_workspace(app: &AppHandle, child: &tauri::WebviewWindow) {
     }
 }
 
+// The callback is bound to this WebView2 instance. Page messages never
+// supply a tab ID or invoke a workspace command.
+fn observe_preview(win: &tauri::WebviewWindow, tab_id: String) {
+    use webview2_com::{take_pwstr, WebMessageReceivedEventHandler};
+
+    let _ = win.with_webview(move |view| unsafe {
+        let Ok(webview) = view.controller().CoreWebView2() else { return };
+        let kept = std::cell::Cell::new(false);
+        let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            if kept.get() {
+                return Ok(());
+            }
+            let Some(args) = args else { return Ok(()) };
+            let mut raw = Default::default();
+            args.WebMessageAsJson(&mut raw)?;
+            if take_pwstr(raw) == r#"{"keylineKeepTab":true}"# {
+                kept.set(true);
+                crate::browser::emit_native_event(
+                    json!({"type": "user_interact", "tabId": tab_id}).to_string(),
+                );
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        let _ = webview.add_WebMessageReceived(&handler, &mut token);
+    });
+}
+
 pub(crate) fn tab_create(
     app: &AppHandle,
     tab_id: &str,
@@ -112,13 +140,21 @@ pub(crate) fn tab_create(
             });
 
         if preview {
-            // WebView2 checks this marker just before a conversation preview is reused.
+            // Notify once. Keep a local flag as a fallback if a click and a
+            // replacement race while the host is processing the message.
             builder = builder.initialization_script(r#"
                 (() => {
-                    let edited = false;
-                    Object.defineProperty(window, "__keylinePreviewEdited", { get: () => edited });
-                    for (const type of ["beforeinput", "input", "change", "compositionstart", "drop"]) {
-                        window.addEventListener(type, e => { if (e.isTrusted) edited = true; }, true);
+                    let used = false;
+                    Object.defineProperty(window, "__keylinePreviewUsed", { get: () => used });
+                    const keep = event => {
+                        if (used || !event.isTrusted) return;
+                        if (event.type === "keydown" && ["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
+                        used = true;
+                        window.chrome.webview.postMessage({ keylineKeepTab: true });
+                    };
+                    for (const type of ["pointerdown", "wheel", "keydown", "beforeinput", "input",
+                                        "change", "compositionstart", "drop"]) {
+                        window.addEventListener(type, keep, { capture: true, passive: true });
                     }
                 })();
             "#);
@@ -132,6 +168,9 @@ pub(crate) fn tab_create(
         let outcome = builder
             .build()
             .map(|win| {
+                if preview {
+                    observe_preview(&win, tab_id_owned.clone());
+                }
                 attach_owner_to_workspace(&app_clone, &win);
                 if let Ok(mut map) = tabs_map().lock() {
                     map.insert(

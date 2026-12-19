@@ -567,7 +567,7 @@ export class ControlledBrowserManager {
     const context: BrowserActionContext = { ...scope, actor: "human" };
     const taskId = scope.rootTaskId || scope.taskId;
     const key = taskId ? "task:" + taskId : scope.channelId ? "channel:" + scope.channelId : undefined;
-    if (!key) throw new Error("请在对应对话中打开网页预览。");
+    if (!key) throw new Error("请在对应对话中打开网页。");
     const safeUrl = assertSafeHttpUrl(url, false);
     const previous = this.previewOpens.get(key);
     const open = async () => {
@@ -576,7 +576,7 @@ export class ControlledBrowserManager {
         this.activateTab(tab.tabId);
         return { tabId: tab.tabId, url: tab.url, title: tab.title, isNewTab: false };
       }
-      if (tab && this.driver.hasPreviewEdit && await this.driver.hasPreviewEdit(tab.tabId).catch(() => true)) {
+      if (tab && this.driver.hasPreviewInteraction && await this.driver.hasPreviewInteraction(tab.tabId).catch(() => true)) {
         this.keepTab(tab.tabId);
       }
       const tabId = tab?.previewScope === key && this.tabs.has(tab.tabId) ? tab.tabId : undefined;
@@ -829,6 +829,9 @@ export class ControlledBrowserManager {
     }
 
     const tab = this.resolveTargetTab(params.tabId, params.context);
+    // Toolbar and address-bar navigation is deliberate. Conversation clicks
+    // use openPreview instead and can continue reusing an untouched tab.
+    if (actor === "human" && tab.previewScope) this.keepTab(tab.tabId);
     await this.waitIfHumanControlling(tab, actor);
     this.markAgentOperating(tab, params.context);
 
@@ -1518,15 +1521,12 @@ export class ControlledBrowserManager {
       return;
     }
 
-    if (event.type === "user_edit") {
-      this.keepTab(event.tabId);
-      return;
-    }
-
-    if (event.type === "user_interact") {
+    if (event.type === "user_interact" || event.type === "user_edit") {
       const tab = this.tabs.get(event.tabId);
       if (!tab) return;
-      if (tab.owner.kind === "agent" && tab.controlState === "agent") {
+      if (tab.previewScope) {
+        this.keepTab(tab.tabId);
+      } else if (event.type === "user_interact" && tab.owner.kind === "agent" && tab.controlState === "agent") {
         this.pauseTabForHuman(tab, true);
       }
       return;

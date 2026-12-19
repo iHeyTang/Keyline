@@ -90,11 +90,11 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
     };
   }
 
-  // WebKit sends user_edit directly. On WebView2, check a one-bit document
-  // marker just before reuse. If the check fails, keep the current page.
-  readonly hasPreviewEdit = process.platform === "win32" ? async (tabId: string) => {
-    const state = await this.evalJson(tabId, "({ edited: window.__keylinePreviewEdited !== false })", { edited: true });
-    return state.edited !== false;
+  // Also check WebView2's local marker before reuse in case the interaction
+  // notification is still in transit. If the check fails, keep the page.
+  readonly hasPreviewInteraction = process.platform === "win32" ? async (tabId: string) => {
+    const state = await this.evalJson(tabId, "({ used: window.__keylinePreviewUsed !== false })", { used: true });
+    return state.used !== false;
   } : undefined;
 
   async navigate(

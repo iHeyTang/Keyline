@@ -250,32 +250,11 @@
   flex-shrink: 0;
 }
 
-.eb-split-tabbar .eb-tab[data-preview="true"] {
-  min-width: 126px;
-  max-width: 192px;
-  gap: 4px;
-}
-
-.eb-tab[data-preview="true"] .eb-tab-title {
+.eb-tab[data-preview="true"] .eb-tab-title,
+.eb-group-row[data-preview="true"] .eb-group-row-title {
+  /* The app disables synthetic faces globally. CJK fonts often lack italics. */
+  font-synthesis: style;
   font-style: italic;
-}
-
-.eb-keep-preview {
-  flex: none;
-  border: 0;
-  border-radius: 4px;
-  padding: 1px 4px;
-  background: var(--pp-hairline);
-  color: var(--keyline-text-secondary);
-  font: inherit;
-  font-size: 10px;
-  cursor: pointer;
-}
-
-.eb-keep-preview:hover,
-.eb-keep-preview:focus-visible {
-  color: var(--keyline-accent);
-  background: var(--pp-hairline-strong);
 }
 
 .eb-tab-title {
