@@ -187,3 +187,43 @@ test("v11 upgrade retires the builtin clipboard tool and preserves unrelated pin
     upgraded.close();
   }
 });
+
+test("v13 to v14 keeps published connector identities, bindings, records and cursors intact with an old-reader backup", (t) => {
+  const dir = makeTempDir(t);
+  const seed = new AgentStore(dir);
+  const platform = "ext:keyline-connector-notion";
+  const ep = seed.connectors.upsertEndpoint({ platform, label: "Notion 1.0" });
+  const org = seed.workspace.upsertOrganization({ name: "legacy" });
+  const agent = seed.workspace.upsertAgent({ orgId: org.id, name: "legacy" });
+  seed.db.prepare("INSERT INTO partner_bindings(id,agent_id,endpoint_id,created_at,updated_at) VALUES('test',?,?,1,1)")
+    .run(agent.id, ep.id);
+  seed.connectors.setCursor(ep.id, "poll_cursor", "v1-ok");
+  const { record } = seed.connectors.recordEventIdempotent({
+    endpointId: ep.id, externalEventId: "notion:legacy", sourceKind: "feed", text: "before", triageLevel: "P2",
+  });
+  seed.db.exec(`DROP TABLE connector_webhooks; DROP TABLE connector_inbox;
+    DELETE FROM schema_migrations WHERE version>13;
+    UPDATE schema_meta SET value='13' WHERE key='schema_version';
+    PRAGMA user_version=13;`);
+  seed.close();
+  const store = new AgentStore(dir);
+  try {
+    assert.ok(store.migrationReport.appliedVersions.includes(14));
+    const before = new DatabaseSync(store.migrationReport.backupPath, { readOnly: true });
+    try {
+      assert.equal(before.prepare("PRAGMA user_version").get().user_version, 13);
+      assert.equal(before.prepare("SELECT id FROM external_events").get().id, record.id);
+    } finally {
+      before.close();
+    }
+    assert.equal(store.connectors.getEndpoint(ep.id).credentialKey, ep.credentialKey);
+    assert.equal(store.connectors.listBindingsForEndpoint(ep.id)[0]?.id, "test");
+    assert.equal(store.connectors.getCursor(ep.id, "poll_cursor"), "v1-ok");
+    assert.equal(store.connectors.listEvents({ endpointId: ep.id })[0].id, record.id);
+    assert.equal(store.connectors.inbox.pending(ep.id).length, 0);
+    assert.equal(store.connectors.inbox.webhook(ep.id), undefined);
+    assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    store.close();
+  }
+});
