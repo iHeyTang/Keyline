@@ -259,8 +259,7 @@ export interface ConnectorSecretPayload {
   caldavUsername?: string;
   caldavPassword?: string;
   appPassword?: string;
-  // Notion / Linear
-  notionToken?: string;
+  // Linear
   linearApiKey?: string;
   apiToken?: string;
   // External connector extension secrets
@@ -314,8 +313,7 @@ export interface PlatformEndpointConfig {
   mailbox?: string;
   caldavUrl?: string;
   caldavUsername?: string;
-  // Notion / Linear
-  notionApiBase?: string;
+  // Linear
   linearApiUrl?: string;
   // External connector extension config fields
   [key: string]: unknown;

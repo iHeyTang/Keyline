@@ -14,7 +14,9 @@ function staticBinding(value: Record<string, unknown>): SignalPluginBinding {
   const {slug, endpointId, actionId, agentId, channelId} = value;
   check(fixed(slug) && fixed(endpointId) && fixed(actionId) && fixed(agentId) && fixed(channelId),
     "插件、账号、动作、伙伴和本地会话必须明确选定，不能由事件指定。");
-  const { sourceId, filters } = value;
+  const { sourceId, filters, delivery } = value;
+  check(delivery === undefined || delivery === "summary" || delivery === "matter", "变更处理方式无效。");
+  check(!delivery || sourceId, "请先选择变更事件源。");
   check(sourceId === undefined || fixed(sourceId), "事件源无效。");
   check(filters === undefined || isRecord(filters), "过滤条件无效。");
   const entries = Object.entries(filters ?? {});
@@ -26,6 +28,7 @@ function staticBinding(value: Record<string, unknown>): SignalPluginBinding {
   }
   return { slug, endpointId, actionId, agentId, channelId,
     ...(sourceId ? { sourceId } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(Object.keys(selected).length ? { filters: selected } : {}),
   };
 }
@@ -72,7 +75,7 @@ export function handleCapabilityFlow(
   authorize: (target: SignalPluginBinding, sourcePlatform: string) => void,
 ) {
   const plugin = staticBinding(args);
-  const { sourceId, filters: _filters, ...base } = plugin;
+  const { sourceId, filters: _filters, delivery: _delivery, ...base } = plugin;
   const key = (value: object) => "flow:plugin:" + createHash("sha256").update(JSON.stringify(value)).digest("hex");
   // Preserve legacy no-source flow IDs while making different sources independent.
   const previous = store.getFlow(key(base));
@@ -82,7 +85,8 @@ export function handleCapabilityFlow(
   const existing = store.getFlow(id);
   check(!existing || isPluginTarget(existing.target), "规则标识已占用。");
   if (method === "plugin_capability_flow_status") return { enabled: existing?.enabled ?? false, id: existing?.id,
-    filters: existing && isPluginTarget(existing.target) ? existing.target.plugin.filters : undefined };
+    filters: existing && isPluginTarget(existing.target) ? existing.target.plugin.filters : undefined,
+    delivery: existing && isPluginTarget(existing.target) ? existing.target.plugin.delivery : undefined };
   check(method === "plugin_capability_flow_upsert" && typeof args.enabled === "boolean", "无效的订阅操作。");
   if (!args.enabled) {
     if (existing) store.setFlowEnabled(id, false);

@@ -84,14 +84,8 @@ export function cleanExternalChannelTitle(rawTitle?: string | null, platformLabe
 function formatExtPlatformLabel(extKey: string): string {
   const clean = extKey.replace(/^ext:/, "").replace(/^keyline-connector-/, "");
   if (clean === "agent-wechat") return tr("微信插件", "WeChat Plugin");
-  if (clean === "slack") return "Slack";
-  if (clean === "telegram") return "Telegram";
-  if (clean === "reddit") return "Reddit";
-  if (clean === "email") return "Email";
   if (clean === "caldav") return "CalDAV";
-  if (clean === "notion") return "Notion";
-  if (clean === "linear") return "Linear";
-  return clean || tr("外部", "External");
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : tr("外部", "External");
 }
 
 function resolvePlatformKey(platform?: string, platformLabel?: string): ConnectorPlatform | "external" {
@@ -106,7 +100,9 @@ function resolvePlatformKey(platform?: string, platformLabel?: string): Connecto
   ) {
     return platform as ConnectorPlatform;
   }
-  if (platform === "slack" || platform === "telegram" || platform === "reddit" || platform === "email" || platform === "caldav" || platform === "notion" || platform === "linear") {
+  // Legacy connector records may contain a bare plugin slug.
+  if (platform && platform !== "external" && /^[a-z0-9][a-z0-9._-]{1,47}$/.test(platform)) {
+    if (Object.hasOwn(KNOWN_PLATFORMS, platform)) return KNOWN_PLATFORMS[platform]!;
     return `ext:${platform}` as ConnectorPlatform;
   }
   const key = (platformLabel ?? platform ?? "").trim().toLowerCase();

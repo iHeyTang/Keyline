@@ -15,25 +15,25 @@ const event = { platform: "ext:sample", endpointId: target.endpointId, sourceKin
   externalEventId: "first", externalMessageId: "page", externalChatId: "page", timestamp: Date.now(),
   text: "{{payload.endpointId}}", isLocalManagedBot: false };
 
-function fixture(t, invoke = true) {
+function fixture(t, invoke = true, provider = {}) {
   const db = new DatabaseSync(":memory:");
   const store = new SignalFlowStore(db);
   store.initialize();
   const calls = [];
   const dataDir = mkdtempSync(join(tmpdir(), "keyline-flow-"));
   const action = {
-    account: "workspace", expose: ["automation"], resourceKey: "pageId",
+    account: "workspace", resource: "page", expose: ["automation"], resourceKey: "pageId",
     inputSchema: { type: "object", properties: { pageId: { type: "string" } }, required: ["pageId"] },
   };
   const runtime = new CapabilityRuntime({ dataDir, resolveProject: () => undefined,
     bindings: () => [{
       plugin: {
-        slug: target.slug, version: "2", webApps: [], resources: [],
+        slug: target.slug, version: "2", webApps: [], resources: provider.resources ?? [],
         identities: [{ account: "workspace", endpointId: target.endpointId, connected: true }],
         actions: [{ ...action, id: "page.read", risk: "read" }, { ...action, id: "page.update", risk: "write" }],
       },
       principal: () => "user-one",
-      run: async (action, endpointId, input) => { calls.push({ action: action.id, endpointId, input }); return { data: "ok" }; },
+      run: async (action, endpointId, input) => { calls.push({ action: action.id, endpointId, input }); return provider.read?.() ?? { data: "ok" }; },
     }],
   });
   const engine = new SignalFlowEngine({ store,
@@ -43,6 +43,9 @@ function fixture(t, invoke = true) {
       return runtime.invoke(binding, input, requestId, { agentId: binding.agentId, channelId: binding.channelId }, "automation");
     } : undefined,
     executeActionImmediately: assert.fail, stageAction: assert.fail,
+    publishPluginSummary: id => runtime.publishAutomationSummary(id),
+    countActiveFlowMatters: () => 0, isMatterActiveOrWaiting: () => false,
+    createMatter: assert.fail, wakeMatter: assert.fail, ...provider.deps,
   });
   t.after(() => { engine.stop(); runtime.close(); db.close(); rmSync(dataDir, { recursive: true, force: true }); });
   const save = (value, check = () => {}) => handleCapabilityFlow(store, "plugin_capability_flow_upsert", value, check);
@@ -119,4 +122,98 @@ test("declared source, object and property filters constrain execution and keep 
   assert.equal(await engine.ingestConnectorEvent(matched),1);
   assert.equal(calls.length,1);
   assert.deepEqual(store.getFlow(id).target.plugin.filters,filtered.filters);
+});
+
+test("only declared UUID resources equate trusted links, dashed IDs and simple IDs, including revocation", async t => {
+  const id = "f".repeat(32), dashed = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF";
+  const url = "https://docs.example.org/path/Title-" + dashed + "?view=1";
+  const {runtime,calls} = fixture(t, true, {resources:[{id:"page",idFormat:"uuid",hosts:["example.org"]}]});
+  const read = pageId => runtime.invoke(target, {pageId}, "read", target, "automation");
+  runtime.grant({...target,resourceId:url},true);
+  assert.equal(runtime.list(target).grants[0].resourceId,id);
+  assert.equal((await read(dashed)).status,"success");
+  assert.equal((await read(id)).status,"success");
+  assert.equal((await read(url)).status,"success");
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].input,{pageId:id});
+  for (const value of ["https://invalidexample.org/"+id,"https://docs.example.org:88/"+id,
+    "https://user@docs.example.org/"+id,"https://docs.example.org/?id="+id,"z"+id]) {
+    assert.throws(()=>runtime.grant({...target,resourceId:value},true));
+    await assert.rejects(read(value));
+  }
+  await assert.rejects(runtime.invoke(target, {pageId:"a".repeat(32)}, "other", target, "automation"),/获准/);
+  runtime.grant({...target,resourceId:dashed},false);
+  await assert.rejects(read(id),/获准/);
+  const plain = fixture(t);
+  plain.runtime.grant({...target,resourceId:url},true);
+  await assert.rejects(plain.runtime.invoke(target,{pageId:id},"plain",target,"automation"),/获准/);
+});
+
+test("change summaries and linked read-only matters are opt-in, ordered and deduplicated by verified readback",async t=>{
+  const created=[], woken=[];
+  let fingerprint="a".repeat(64), active=true;
+  const provider = {
+    read:()=>({title:"Plan",data:{text:"unrelated document"},change:{summary:"Budget 25 @other",fingerprint}}),
+    deps:{
+      createMatter:async p=>{created.push(p);return {taskId:"matter:"+created.length,title:p.title};},
+      wakeMatter:async p=>{woken.push(p);},
+      isMatterActiveOrWaiting:()=>active,
+    },
+  };
+  const {runtime,engine,store,save}=fixture(t,true,provider);
+  const sourceId="article.changed";
+  const emit=externalEventId=>engine.ingestConnectorEvent({...event,externalEventId,sourceId});
+  runtime.grant(target,true);
+  assert.throws(()=>save({...args,delivery:"matter"}),/事件源/);
+  assert.throws(()=>save({...args,sourceId,delivery:"send"}),/处理方式/);
+  const rule={...args,sourceId};
+  const {id}=save(rule);
+  assert.equal(await emit("legacy"),1);
+  const summaries=()=>runtime.list(target).receipts.filter(r=>r.showChange);
+  assert.equal(summaries().length,0);
+  assert.equal(save({...rule,delivery:"summary"}).id,id);
+  assert.equal(await emit("show"),1);
+  assert.equal(summaries()[0].result.change.summary,"Budget 25 @other");
+  assert.equal(await emit("formatting"),0);
+  assert.equal(summaries().length,1);
+  assert.equal(created.length,0);
+  assert.equal(save({...rule,delivery:"matter"}).id,id);
+  assert.deepEqual(await Promise.all([emit("start"),emit("repeat"),emit("repeat")]),[1,0,0]);
+  assert.equal(created.length,1);
+  assert.equal(created[0].safetyMode,"readonly");
+  assert.equal(created[0].ownerAgentId,target.agentId);
+  assert.equal(created[0].pluginOrigin.channelId,target.channelId);
+  assert.match(created[0].text,/Budget 25/);
+  assert.doesNotMatch(created[0].text,/@other|unrelated document|payload.endpointId/);
+  assert.equal(woken.length,0);
+  fingerprint="b".repeat(64);
+  assert.equal(await emit("updated"),1);
+  assert.equal(woken[0].matterId,"matter:1");
+  assert.equal(store.listFlowRuns(id).filter(r=>r.outcome==="updated_linked").length,1);
+  active=false;
+  fingerprint="c".repeat(64);
+  assert.equal(await emit("again"),1);
+  assert.equal(created.length,2);
+  runtime.grant(target,false);
+  assert.equal(summaries().length,0);
+  assert.equal(await emit("revoked"),0);
+  assert.equal(woken.length,1);
+  assert.equal(created.length,2);
+});
+
+test("a disabled subscription or malformed readback cannot spawn tasks",async t=>{
+  const sourceId="article.changed";
+  const rule={...args,sourceId,delivery:"matter"};
+  let disabled=false;
+  const {engine,runtime,save}=fixture(t,true,{
+    read:()=>{
+      if (disabled) save({...rule,enabled:false});
+      return {data:null,change:{fingerprint:disabled?"b".repeat(64):"x",summary:"Example"}};
+    },
+  });
+  runtime.grant(target,true);
+  save(rule);
+  assert.equal(await engine.ingestConnectorEvent({...event,sourceId}),0);
+  disabled=true;
+  assert.equal(await engine.ingestConnectorEvent({...event,sourceId,externalEventId:"second"}),0);
 });

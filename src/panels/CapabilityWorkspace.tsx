@@ -51,6 +51,7 @@ export function CapabilityDock({workspace,onOpenTab}:{
   const [error,setError] = useState("");
   const [busy,setBusy] = useState(false);
   const rows = snapshot?.receipts.filter(r => r.risk !== "read" ||
+    (r.source === "automation" && r.showChange && r.status === "success" && r.result?.change) ||
     (r.source === "agent" && r.status === "success" && safeCapabilityUrl(r.result?.url))) ?? [];
   const active = rows.filter(r => ["pending","running","unknown"].includes(r.status));
   const selected = rows.find(r => r.id === focus);
@@ -75,6 +76,7 @@ export function CapabilityDock({workspace,onOpenTab}:{
     </summary>
     <fieldset disabled={busy}>
       {error && <p role="alert">{error}</p>}
+      {selected?.showChange && selected.result?.change && <p>{selected.result.change.summary}</p>}
       {selected && action && identity ?
         <CapabilityResult key={selected.id} receipt={selected} action={action} identity={identity}
           webApp={plugin?.webApps.find(a => a.account === action.account && selected.result?.url &&
@@ -90,6 +92,7 @@ export function CapabilityDock({workspace,onOpenTab}:{
           const p = snapshot?.plugins.find(item => item.slug === r.slug);
           return <button key={r.id} type="button" className="kl-cap-item" onClick={() => setFocus(r.id)}>
             <strong>{p?.name} · {r.result?.title ?? p?.actions.find(a => a.id === r.actionId)?.title}</strong>
+            {r.showChange && r.result?.change && <span>{r.result.change.summary}</span>}
             <small>{capabilityStatusLabel(r.status)} · {new Date(r.updatedAt).toLocaleString()}</small>
           </button>;
         })}

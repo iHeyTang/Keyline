@@ -25,7 +25,7 @@ function call<T>(method: string, args: object) {
 
 type Target = { slug: string; endpointId: string };
 export type FlowTarget = Target & { agentId: string; channelId: string; actionId: string; sourceId:string };
-type FlowStatus = { enabled: boolean; id?: string; filters?:Record<string,string> };
+type FlowStatus = { enabled: boolean; id?: string; filters?:Record<string,string>; delivery?: "summary" | "matter" };
 
 export const capabilities = {
   skill: (slug:string,skillId:string,agentId:string,enabled:boolean) =>
@@ -45,8 +45,8 @@ export const capabilities = {
   subscription: (target: Target, sourceId: string, op: "status" | "enable" | "disable" | "verify" | "sync") =>
     call<SubscriptionState>("plugin_capability_subscription", { ...target, sourceId, op }),
   flowStatus: (target: FlowTarget) => call<FlowStatus>("plugin_capability_flow_status", target),
-  setFlow: (target: FlowTarget, enabled: boolean, title: string, filters:Record<string,string>) =>
+  setFlow: (target: FlowTarget, enabled: boolean, title: string, filters:Record<string,string>, delivery?: FlowStatus["delivery"]) =>
     call<FlowStatus>("plugin_capability_flow_upsert", {
-      ...target, enabled, title, filters,
+      ...target, enabled, title, filters, delivery,
     }),
 };

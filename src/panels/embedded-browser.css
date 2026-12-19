@@ -1079,11 +1079,6 @@
   background: linear-gradient(180deg, #f3fbfa 0%, #e7f6f4 100%);
 }
 
-.eb-site-icon[data-brand="notion"] {
-  background: linear-gradient(180deg, #ffffff 0%, #f5f4f0 100%);
-  color: #1c1c1e;
-}
-
 .eb-site-icon[data-brand="custom"] {
   background: color-mix(in srgb, var(--eb-group-color, var(--keyline-accent)) 12%, var(--pp-surface-strong));
   color: var(--eb-group-color, var(--keyline-accent));
@@ -1527,10 +1522,6 @@
     background: color-mix(in srgb, #00a896 16%, #26272c);
   }
 
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .eb-site-icon[data-brand="notion"] {
-    background: #2c2d33;
-    color: #f1f2f5;
-  }
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-start-atmosphere {
@@ -1571,11 +1562,6 @@
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-site-icon[data-brand="bing"] {
   background: color-mix(in srgb, #00a896 16%, #26272c);
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .eb-site-icon[data-brand="notion"] {
-  background: #2c2d33;
-  color: #f1f2f5;
 }
 
 /* ─── Animated Inline Side Drawer (matches conversation workspace drawer motion, zero WKWebView overlap!) ─── */
