@@ -212,3 +212,27 @@
   left: calc(100% - 4px);
   max-width: min(260px, 55vw);
 }
+
+@media (max-height: 490px) {
+  .pp-desk[data-windows-layout] .pp-sidebar-nav {
+    gap: 6px;
+  }
+  .pp-desk[data-windows-layout] .pp-sidebar-nav-primary .pp-nav-item {
+    height: 28px;
+  }
+  .pp-desk[data-windows-layout] .pp-sidebar-projects {
+    min-height: 62px;
+    padding-top: 4px;
+  }
+}
+.pp-desk[data-windows-layout="single"] .kl-market-tabs {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.pp-desk[data-windows-layout="single"] .kl-market-tab {
+  max-width: 100%;
+  padding-inline: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
