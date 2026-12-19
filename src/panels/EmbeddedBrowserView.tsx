@@ -80,7 +80,7 @@ type BrowserDrawerTab = "groups" | "bookmarks" | "history" | "actions";
 export interface EmbeddedBrowserViewProps {
   snapshot: BrowserWorkspaceSnapshot | null;
   onSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
-  /** Conversation stream scope (task or partner) that hosts this sidebar browser. */
+  /** Conversation stream scope (task or partner) that hosts the built-in browser. */
   scope: BrowserConversationScope;
   /** True when the hosting conversation sidebar is expanded fullscreen. */
   fullscreen?: boolean;
@@ -734,7 +734,9 @@ export function EmbeddedBrowserView({
       });
     };
 
-    const ro = new ResizeObserver(scheduleBounds);
+    // The divider already batches changes per animation frame. Send the measured
+    // viewport immediately so a shrinking native page cannot cover the divider.
+    const ro = new ResizeObserver(() => pushBounds(false));
     if (viewportRef.current) {
       ro.observe(viewportRef.current);
     }
@@ -2161,7 +2163,7 @@ export function EmbeddedBrowserView({
                       <circle cx="8" cy="8" r="2.2" />
                       <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
                     </svg>
-                    <span>{tr("浏览器设置…", "Browser Settings…")}</span>
+                    <span>{tr("内置浏览器设置…", "Built-in Browser Settings…")}</span>
                   </button>
                 </div>
               )}

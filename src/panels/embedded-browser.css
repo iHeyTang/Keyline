@@ -2828,6 +2828,9 @@
 .eb-link-menu {
   position: fixed;
   z-index: 10010;
+  max-width: calc(100vw - 12px);
+  max-height: calc(100vh - 12px);
+  overflow: auto;
   display: grid;
   gap: 2px;
   padding: 4px;
@@ -2840,9 +2843,16 @@
   background: transparent;
   color: var(--keyline-text-primary);
   text-align: left;
-  padding: 6px 12px;
+  padding: 6px 10px;
   font-size: 13px;
   border: 0;
   border-radius: 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-width: 200px;
 }
+.eb-link-menu button[aria-checked="true"]::after { content: "✓"; font-weight: 600; }
+.eb-link-menu [role="separator"] { height: 1px; background: var(--pp-hairline); margin: 3px 7px; }
 .eb-link-menu button:hover, .eb-link-menu button:focus-visible { background: var(--pp-nav-hover-bg); }

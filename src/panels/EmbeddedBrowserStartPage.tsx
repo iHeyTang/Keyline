@@ -538,7 +538,7 @@ export function EmbeddedBrowserStartPage({
                     <circle cx="8" cy="8" r="2.2" />
                     <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
                   </svg>
-                  <span>{library.bookmarks.length === 0 && library.history.length === 0 ? t("浏览器设置 / 导入 Chrome", "Browser Settings / Import Chrome") : t("浏览器设置", "Browser Settings")}</span>
+                  <span>{library.bookmarks.length === 0 && library.history.length === 0 ? t("内置浏览器设置 / 导入 Chrome", "Built-in Browser Settings / Import Chrome") : t("内置浏览器设置", "Built-in Browser Settings")}</span>
                 </button>
               )}
               {library.quickSitesCustomized && (

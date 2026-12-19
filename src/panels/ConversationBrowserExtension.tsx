@@ -92,19 +92,19 @@ export function useConversationBrowserExtension({
 
   const extension = useMemo<ConversationSidebarExtension>(() => ({
     id: "browser",
-    label: tr("浏览器", "Browser"),
+    label: tr("内置浏览器", "Built-in Browser"),
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
       ? { tone: "warn", label: tr("有网页等待接管", "Page awaiting takeover") }
       : undefined,
     renderHeaderActions: ({ usesExternalHeader }) => (
       onOpenSettings ? (
-        <Tooltip content={tr("浏览器设置", "Browser settings")} placement="down" renderAnchor={(props) => (
+        <Tooltip content={tr("内置浏览器设置", "Built-in browser settings")} placement="down" renderAnchor={(props) => (
           <button
             {...props}
             type="button"
             className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={tr("浏览器设置", "Browser settings")}
+            aria-label={tr("内置浏览器设置", "Built-in browser settings")}
             onClick={onOpenSettings}
           >
             <SidebarSettingsGlyph />

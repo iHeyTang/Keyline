@@ -454,17 +454,19 @@ export class ControlledBrowserManager {
     this.tabOrder.push(tab.tabId);
   }
 
-  private findAgentDefaultTab(bindingKey?: string): InternalBrowserTab | undefined {
+  private findAgentDefaultTab(bindingKey?: string, profile?: string): InternalBrowserTab | undefined {
     if (!bindingKey) return undefined;
+    const matches = (tab: InternalBrowserTab) => tab.bindingKey === bindingKey
+      && (profile === undefined || (tab.profileId ?? "default") === profile);
     const pinnedId = this.bindingActiveTab.get(bindingKey);
     if (pinnedId) {
       const tab = this.tabs.get(pinnedId);
-      if (tab && tab.bindingKey === bindingKey) return tab;
-      this.bindingActiveTab.delete(bindingKey);
+      if (tab && matches(tab)) return tab;
+      if (!tab || tab.bindingKey !== bindingKey) this.bindingActiveTab.delete(bindingKey);
     }
     let best: InternalBrowserTab | undefined;
     for (const tab of this.tabs.values()) {
-      if (tab.bindingKey === bindingKey) {
+      if (matches(tab)) {
         if (!best || tab.updatedAt > best.updatedAt) {
           best = tab;
         }
@@ -479,6 +481,7 @@ export class ControlledBrowserManager {
   private resolveTargetTab(
     explicitTabId: string | undefined,
     ctx?: BrowserActionContext,
+    requestedProfile?: string,
   ): InternalBrowserTab {
     const actor = ctx?.actor ?? "agent";
     const cleanTabId = explicitTabId?.trim() || undefined;
@@ -500,6 +503,9 @@ export class ControlledBrowserManager {
       }
       if (tab.owner.kind !== "agent" || (bindingKey && tab.bindingKey !== bindingKey)) {
         throw new Error("无权操作其他任务、伙伴或用户手动打开的页签，请操作当前任务归属的页签或调用 browser_open 打开新页签。");
+      }
+      if (requestedProfile && (tab.profileId ?? "default") !== requestedProfile) {
+        throw new Error("指定的页签与浏览器配置不一致，请使用对应配置的页签或新建页签。");
       }
       if (bindingKey) {
         this.bindingActiveTab.set(bindingKey, tab.tabId);
@@ -559,18 +565,22 @@ export class ControlledBrowserManager {
     const cleanTabId = params.tabId?.trim() || undefined;
     const bindingKey = actor === "agent" ? buildAgentBindingKey(params.context) : undefined;
 
+    const profileId = params.profileId?.trim() || undefined;
+    // Without an explicit tab, opening a link must not inherit the last task's
+    // private or alternate account. Follow-up actions still target the active tab.
+    const profile = profileId ?? "default";
     const reveal = actor === "agent" && params.reveal === true && safeUrl !== "about:blank";
     let targetTab: InternalBrowserTab | undefined;
     let isNewTab = false;
 
     if (cleanTabId) {
-      targetTab = this.resolveTargetTab(cleanTabId, params.context);
+      targetTab = this.resolveTargetTab(cleanTabId, params.context, profileId);
     } else if (!params.newTab && actor === "agent") {
       // A presentation should not navigate an unrelated working tab away.
       targetTab = reveal
         ? Array.from(this.tabs.values()).find((tab) => bindingKey && tab.bindingKey === bindingKey
-          && tab.owner.kind === "agent" && tab.url === safeUrl && tab.profileId === (params.profileId?.trim() || undefined))
-        : this.findAgentDefaultTab(bindingKey);
+          && tab.owner.kind === "agent" && tab.url === safeUrl && (tab.profileId ?? "default") === profile)
+        : this.findAgentDefaultTab(bindingKey, profile);
       if (!reveal && targetTab && targetTab.tabId === this.visibleTabId && targetTab.url !== safeUrl) {
         // A background lookup must not replace the work the user is reviewing.
         targetTab = undefined;
@@ -616,7 +626,6 @@ export class ControlledBrowserManager {
     // Create a brand new tab
     isNewTab = true;
     const tabId = `tab_${randomUUID().slice(0, 8)}`;
-    const profileId = params.profileId?.trim() || undefined;
     const now = Date.now();
     const { owner, bindingKey: ownerBindingKey } = this.buildOwner(params.context);
     const tab: InternalBrowserTab = {

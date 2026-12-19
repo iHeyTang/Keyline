@@ -159,7 +159,7 @@ function getCategoryLabel(category: string, tr: TrFn): string {
     case "file_write":
       return tr("文件写入", "File Write");
     case "browser_takeover":
-      return tr("浏览器", "Browser");
+      return tr("内置浏览器", "Built-in Browser");
     case "sandbox_policy":
       return tr("沙箱策略", "Sandbox");
     case "backup_sync":

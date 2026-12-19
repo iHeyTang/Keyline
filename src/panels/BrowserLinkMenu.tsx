@@ -1,14 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { agentExternalUrl, agentInternalLink } from "./agent-links";
+import { preferredLinkBrowser, setSiteLinkBrowser, type LinkBrowser } from "../shared/browser-link-preferences";
+import { linkMenuPosition, type ConversationPage } from "./browser-links";
 import { useI18n } from "../shared/i18n";
 
-interface LinkTarget { href: string; url: string; x: number; y: number }
+interface LinkTarget { href: string; url: URL; x: number; y: number }
 
-export function BrowserLinkMenu({ onOpenLink, onOpenChange, resolveTabUrl }: {
-  onOpenLink: (href: string) => void;
-  onOpenChange: (open: boolean) => void;
-  resolveTabUrl: (id: string) => string | undefined;
+export function BrowserLinkMenu({ onOpenLink, onError, resolvePage }: {
+  onOpenLink: (href: string, once: LinkBrowser) => void;
+  onError: (message: string) => void;
+  resolvePage: (href: string) => ConversationPage | undefined;
 }) {
   const { tr } = useI18n();
   const [target, setTarget] = useState<LinkTarget | null>(null);
@@ -18,56 +19,84 @@ export function BrowserLinkMenu({ onOpenLink, onOpenChange, resolveTabUrl }: {
       const link = e.target instanceof Element && e.target.closest("a.agent-markdown-link, a.pp-user-md-link, a[href^='keyline://browser/']");
       if (!link) return;
       const href = link.getAttribute("href") ?? "";
-      const internal = agentInternalLink(href);
-      const raw = internal?.kind === "browser"
-        ? internal.url ?? resolveTabUrl(internal.tabId!) : href;
-      if (!raw || !agentExternalUrl(raw) || raw.length > 2048) return;
+      const page = resolvePage(href);
+      if (!page) return;
       e.preventDefault();
-      setTarget({ href, url: raw, x: e.clientX, y: e.clientY });
+      setTarget({ href, url: page.url, x: e.clientX, y: e.clientY });
     };
     document.addEventListener("contextmenu", show);
     return () => document.removeEventListener("contextmenu", show);
-  }, [resolveTabUrl]);
+  }, [resolvePage]);
 
   useLayoutEffect(() => {
     const el = popover.current;
     if (!target || !el) return;
     const close = () => setTarget(null);
     const outside = (e: Event) => { if (!el.contains(e.target as Node)) close(); };
-    const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); close(); }
+    const keydown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.stopPropagation(); close(); return; }
+      if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const items = Array.from(el.querySelectorAll("button"));
+      const index = items.findIndex(item => item === document.activeElement);
+      items[(index + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length]?.focus();
     };
-    el.style.left = Math.max(4, Math.min(target.x, innerWidth - el.offsetWidth - 6)) + "px";
-    el.style.top = Math.max(4, Math.min(target.y, innerHeight - el.offsetHeight - 6)) + "px";
+    const viewport = document.querySelector('.pp-ws-drawer[data-open="true"] .eb-viewport');
+    const bounds = viewport?.getBoundingClientRect();
+    const { left, top } = linkMenuPosition(target,
+      { width: el.offsetWidth, height: el.offsetHeight }, { width: innerWidth, height: innerHeight }, bounds);
+    el.style.left = left + "px";
+    el.style.top = top + "px";
     el.querySelector("button")?.focus({ preventScroll: true });
-    onOpenChange(true);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside, true);
-    document.addEventListener("keydown", escape, true);
+    document.addEventListener("keydown", keydown, true);
     window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
     return () => {
-      onOpenChange(false);
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside, true);
-      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("keydown", keydown, true);
       window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
     };
-  }, [target, onOpenChange]);
+  }, [target]);
   if (!target) return null;
-  const open = (href: string) => { setTarget(null); onOpenLink(href); };
+  const preferred = preferredLinkBrowser(target.url);
+  const open = (where: LinkBrowser, remember = false) => {
+    setTarget(null);
+    if (remember && !setSiteLinkBrowser(target.url.hostname, where)) {
+      onError(tr("未能保存网站偏好，仅本次生效。", "Could not save this preference. It applies only this time."));
+    }
+    onOpenLink(target.href, where);
+  };
+  const copy = async () => {
+    setTarget(null);
+    try {
+      await invoke("copy_text", { text: target.url.href });
+    } catch {
+      try { await navigator.clipboard.writeText(target.url.href); }
+      catch { onError(tr("复制链接失败。", "Could not copy the link.")); }
+    }
+  };
   return (
-    <div className="eb-link-menu" ref={popover} role="group" aria-label={tr("网页链接", "Page link")}>
-      <button type="button" onClick={() => open(target.href.startsWith("keyline://browser/")
-        ? target.href : "keyline://browser/open?url=" + encodeURIComponent(target.url))}>
-        {tr("在侧栏浏览器中打开", "Open in sidebar browser")}
+    <div className="eb-link-menu" ref={popover} role="menu" aria-label={tr("网页链接", "Page link")}>
+      <button type="button" role="menuitemradio" aria-checked={preferred === "builtin"} onClick={() => open("builtin")}>
+        {tr("在内置浏览器中打开", "Open in built-in browser")}
       </button>
-      <button type="button" onClick={() => open(target.url)}>
+      <button type="button" role="menuitemradio" aria-checked={preferred === "system"} onClick={() => open("system")}>
         {tr("在系统浏览器中打开", "Open in system browser")}
       </button>
-      <button type="button" onClick={() => {
-        setTarget(null);
-        void invoke("copy_text", { text: target.url }).catch(() => navigator.clipboard.writeText(target.url));
-      }}>{tr("复制链接", "Copy link")}</button>
+      <div role="separator" />
+      <button type="button" role="menuitem" title={target.url.hostname} onClick={() => open("builtin", true)}>
+        {tr("始终在内置浏览器中打开此网站", "Always open this site in the built-in browser")}
+      </button>
+      <button type="button" role="menuitem" title={target.url.hostname} onClick={() => open("system", true)}>
+        {tr("始终在系统浏览器中打开此网站", "Always open this site in the system browser")}
+      </button>
+      <div role="separator" />
+      <button type="button" role="menuitem" onClick={copy}>{tr("复制链接", "Copy link")}</button>
     </div>
   );
 }

@@ -7945,7 +7945,8 @@ export class AgentEngine {
       case "browser_status":
         return this.browser.getStatus();
       case "browser_tab_create": {
-        const url = typeof args.url === "string" ? args.url.trim().slice(0, 2_048) : "";
+        const url = typeof args.url === "string" ? args.url.trim() : "";
+        if (url.length > 8_192) throw new Error("网页链接过长。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const profileId = typeof args.profileId === "string" && args.profileId.trim() ? args.profileId.trim().slice(0, 64) : undefined;
         const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;

@@ -482,7 +482,7 @@ test("Runtime permission classifier allows gateway read/help without false exter
 });
 
 test("sidebar wording promotes the browser tools without tying presentation to a vendor", () => {
-  for (const promptText of ["在侧边栏浏览器展示这个项目", "用内部浏览器", "查看画布", "侧栏浏览器里看看"]) {
+  for (const promptText of ["在内置浏览器展示这个项目", "用内部浏览器", "查看画布", "侧栏浏览器里看看"]) {
     assert.equal(detectMcpHotContext({ promptText }).browser, true);
   }
   assert.equal(detectMcpHotContext({ promptText: "查询生成任务进度" }).browser, undefined);

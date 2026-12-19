@@ -461,6 +461,23 @@ test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrato
   assert.equal(manager.getSnapshot().awaitingTakeoverCount, 0);
 });
 
+test("implicit opens respect the requested profile even when a private tab was most recently used", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });
+  const context = { agentId: "p", channelId: "chat" };
+  const url = "https://canvas.example/art";
+  const first = await manager.open({ url, context });
+  const work = await manager.open({ url, context, profileId: "work" });
+  const temp = await manager.open({ url, context, profileId: "ephemeral" });
+  assert.equal(new Set([first.tabId, work.tabId, temp.tabId]).size, 3);
+  assert.equal((await manager.open({ url, context })).tabId, first.tabId);
+  assert.equal((await manager.open({ url, context, profileId: "work" })).tabId, work.tabId);
+  assert.equal((await manager.open({ url, context, tabId: temp.tabId })).tabId, temp.tabId);
+  await assert.rejects(manager.open({ url, context, tabId: work.tabId, profileId: "default" }), /配置不一致/);
+  assert.equal((await manager.snapshot({ context })).tabId, temp.tabId);
+  assert.equal((await manager.open({ url, context, profileId: "default", reveal: true })).tabId, first.tabId);
+});
+
 test("presenting a scoped work product keeps the current viewport, manual control and page state intact", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({
