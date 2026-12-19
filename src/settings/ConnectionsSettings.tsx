@@ -37,7 +37,7 @@ import {
 } from "./runtime-install-manager";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import dingtalkLogoUrl from "../panels/assets/connectors/dingtalk.png";
-import feishuLogoUrl from "../panels/assets/connectors/feishu.svg";
+import { connectorPlugins, connectorPlugin, connectorLogos } from "../plugins/connectors";
 import githubLogoUrl from "../panels/assets/connectors/github.svg";
 import wechatLogoUrl from "../panels/assets/connectors/wechat.svg";
 import wecomLogoUrl from "../panels/assets/connectors/wecom.svg";
@@ -85,10 +85,7 @@ interface EndpointFormState {
   githubApiBaseUrl: string;
   githubWebBaseUrl: string;
   githubAuthKind: "pat" | "oauth" | "gh_cli";
-  // Feishu
-  appId: string;
-  appSecret: string;
-  feishuDomain: string;
+  pluginFields: Record<string, string>;
   // DingTalk
   clientId: string;
   clientSecret: string;
@@ -119,7 +116,7 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
 
 const PLATFORM_LOGOS: Record<string, string> = {
   github: githubLogoUrl,
-  feishu: feishuLogoUrl,
+  ...connectorLogos,
   wechat: wechatLogoUrl,
   "ext:agent-wechat": wechatLogoUrl,
   "ext:keyline-connector-agent-wechat": wechatLogoUrl,
@@ -131,7 +128,7 @@ const PLATFORM_LOGOS: Record<string, string> = {
 function getPlatformLabels(trFn: typeof tr): Record<string, string> {
   return {
     github: "GitHub",
-    feishu: trFn("飞书 / Lark", "Feishu / Lark"),
+    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.label(trFn)])),
     wechat: trFn("微信（个人号）", "WeChat (Personal)"),
     wecom: trFn("企业微信", "WeCom"),
     dingtalk: trFn("钉钉", "DingTalk"),
@@ -142,7 +139,7 @@ function getPlatformLabels(trFn: typeof tr): Record<string, string> {
 function getPlatformShortLabels(trFn: typeof tr): Record<string, string> {
   return {
     github: "GitHub",
-    feishu: trFn("飞书", "Feishu"),
+    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.shortLabel(trFn)])),
     wechat: trFn("微信", "WeChat"),
     wecom: trFn("企业微信", "WeCom"),
     dingtalk: trFn("钉钉", "DingTalk"),
@@ -174,20 +171,7 @@ function getPlatformCatalog(trFn: typeof tr): readonly PlatformCatalogItem[] {
         trFn("仓库监听自动化", "Repo Watchers"),
       ],
     },
-    {
-      platform: "feishu",
-      name: trFn("飞书 / Lark", "Feishu / Lark"),
-      category: trFn("办公协作", "Workplace Collaboration"),
-      tagline: trFn(
-        "软件层接入飞书机器人，支持同时接入多个；独立用于手机远程拍板、飞书文档/知识库桥接，也可一键绑定给指定伙伴聊天",
-        "Connect one or more Feishu bots at the app level. Use standalone for mobile remote approvals and Feishu Docs/Wiki bridging, or bind to a specific Partner for chat.",
-      ),
-      capabilities: [
-        trFn("扫码即用", "QR Setup"),
-        trFn("通知 / 文档桥接", "Alerts / Docs Bridge"),
-        trFn("可绑伙伴聊天", "Bind to Partner"),
-      ],
-    },
+    ...connectorPlugins.map(plugin => plugin.settingsCatalog(trFn)),
     {
       platform: "wechat",
       name: trFn("微信（个人号）", "WeChat (Personal)"),
@@ -283,8 +267,8 @@ function splitCsv(raw: string): string[] {
   return [...new Set(raw.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean))];
 }
 
-function isBuiltinQrPlatform(platform: ConnectorPlatform): platform is "feishu" | "dingtalk" | "wechat" {
-  return platform === "feishu" || platform === "dingtalk" || platform === "wechat";
+function isBuiltinQrPlatform(platform: ConnectorPlatform): boolean {
+  return Boolean(connectorPlugin(platform)) || platform === "dingtalk" || platform === "wechat";
 }
 
 function createEmptyForm(
@@ -298,8 +282,8 @@ function createEmptyForm(
     ? `${meta?.name || platform.slice(4)}${suffix}`
     : platform === "github"
       ? `${trFn("GitHub 账号", "GitHub Account")}${suffix}`
-      : platform === "feishu"
-        ? `${trFn("飞书机器人", "Feishu Bot")}${suffix}`
+      : connectorPlugin(platform)
+        ? `${connectorPlugin(platform)!.defaultLabel(trFn)}${suffix}`
         : platform === "wechat"
           ? `${trFn("微信（个人号）", "WeChat (Personal)")}${suffix}`
           : platform === "wecom"
@@ -317,9 +301,7 @@ function createEmptyForm(
     githubApiBaseUrl: "https://api.github.com",
     githubWebBaseUrl: "https://github.com",
     githubAuthKind: "pat",
-    appId: "",
-    appSecret: "",
-    feishuDomain: "https://open.feishu.cn",
+    pluginFields: connectorPlugin(platform)?.read() ?? {},
     clientId: "",
     clientSecret: "",
     robotCode: "",
@@ -354,9 +336,7 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
     githubApiBaseUrl: ep.config.githubApiBaseUrl || "https://api.github.com",
     githubWebBaseUrl: ep.config.githubWebBaseUrl || "https://github.com",
     githubAuthKind: ep.config.githubAuthKind || "pat",
-    appId: ep.platform === "feishu" ? (ep.externalAppId ?? "") : "",
-    appSecret: "",
-    feishuDomain: ep.platform === "feishu" ? (ep.config.domain || "https://open.feishu.cn") : "https://open.feishu.cn",
+    pluginFields: connectorPlugin(ep.platform)?.read(ep) ?? {},
     clientId: ep.platform === "dingtalk" ? (ep.externalAppId ?? "") : "",
     clientSecret: "",
     robotCode: ep.config.robotCode ?? "",
@@ -406,7 +386,10 @@ export function ConnectionsSettings({
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<EndpointFormState>(() => createEmptyForm("github", 0, undefined, t));
   const [setupMode, setSetupMode] = useState<"qr" | "manual">("manual");
-  const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
+  const [qrOption, setQrOption] = useState("");
+  const plugin = connectorPlugin(form.platform);
+  const updatePluginFields = (patch: Record<string, string>) =>
+    setForm(prev => ({ ...prev, pluginFields: { ...prev.pluginFields, ...patch } }));
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
   const [qrNonce, setQrNonce] = useState(0);
   const [saving, setSaving] = useState(false);
@@ -621,7 +604,7 @@ export function ConnectionsSettings({
         const snapshot = qrLatestFormRef.current;
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
-          ...(platform === "feishu" ? { feishuRegion } : {}),
+          ...connectorPlugin(platform)?.regionArgs(qrOption),
           ...(isExt ? {
             config: serializeExternalConfigPayload(snapshot.extConfig, extMeta?.configFields),
             secrets: serializeExternalSecretsPayload(snapshot.extSecrets),
@@ -699,7 +682,7 @@ export function ConnectionsSettings({
         void workspaceRpc("connector_qr_cancel", { sessionId: sid }).catch(() => {});
       }
     };
-  }, [feishuRegion, form.platform, qrNonce, shouldAutoFetchQr]);
+  }, [qrOption, form.platform, qrNonce, shouldAutoFetchQr]);
 
   const countByPlatform = useMemo(() => {
     const map = new Map<ConnectorPlatform, number>();
@@ -725,7 +708,7 @@ export function ConnectionsSettings({
     setForm(nextForm);
     setSetupMode(supportsQrPlatform(platform) ? "qr" : "manual");
     setSkipSidecarInstall(false);
-    setFeishuRegion("feishu");
+    setQrOption("");
     setQrNonce((n) => n + 1);
     setTestResult(null);
     setModalError(null);
@@ -791,23 +774,7 @@ export function ConnectionsSettings({
         ...(form.githubToken.trim() ? { secrets: { githubToken: form.githubToken.trim() } } : {}),
       };
     }
-    if (form.platform === "feishu") {
-      return {
-        ...(form.endpointId ? { endpointId: form.endpointId } : {}),
-        platform: "feishu",
-        identityKind: "bot",
-        label: form.label.trim() || t("飞书机器人", "Feishu Bot"),
-        enabled: form.enabled,
-        externalAppId: form.appId.trim() || undefined,
-        config: {
-          domain: form.feishuDomain.trim() || "https://open.feishu.cn",
-          ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
-        },
-        ...(form.appId.trim() || form.appSecret.trim()
-          ? { secrets: { appId: form.appId.trim() || undefined, appSecret: form.appSecret.trim() || undefined } }
-          : {}),
-      };
-    }
+    if (plugin) return plugin.endpointInput(form, ownerIds, t);
     if (form.platform === "dingtalk") {
       return {
         ...(form.endpointId ? { endpointId: form.endpointId } : {}),
@@ -992,8 +959,8 @@ export function ConnectionsSettings({
         id="connections-settings-heading"
         title={t("外部连接", "Connections")}
         description={t(
-          "在软件层统一接入 GitHub、飞书、微信等账号与机器人（支持同平台多实例）。系统通知、文档与仓库工具直接走这里桥接；伙伴侧可随时一键绑定或换绑。",
-          "Connect GitHub, Feishu, WeChat, and other accounts or bots at the app level (multiple instances per platform supported). System notifications, docs, and repository tools bridge through here, and Partners can bind or rebind in one click.",
+          "在软件层统一接入 GitHub、微信等账号与机器人（支持同平台多实例）。系统通知、文档与仓库工具直接走这里桥接；伙伴侧可随时一键绑定或换绑。",
+          "Connect GitHub, WeChat, and other accounts or bots at the app level (multiple instances per platform supported). System notifications, docs, and repository tools bridge through here, and Partners can bind or rebind in one click.",
         )}
       />
 
@@ -1381,26 +1348,8 @@ export function ConnectionsSettings({
                   );
                 })()}
               </div>
-              {form.platform === "feishu" && (
-                <div className="pp-set-pills" style={{ marginBottom: 12 }}>
-                  <button
-                    type="button"
-                    className="pp-set-pill"
-                    aria-pressed={feishuRegion === "feishu"}
-                    onClick={() => { setFeishuRegion("feishu"); setQrNonce((n) => n + 1); }}
-                  >
-                    {t("飞书（中国版）", "Feishu (China)")}
-                  </button>
-                  <button
-                    type="button"
-                    className="pp-set-pill"
-                    aria-pressed={feishuRegion === "lark"}
-                    onClick={() => { setFeishuRegion("lark"); setQrNonce((n) => n + 1); }}
-                  >
-                    {t("Lark（国际版）", "Lark (International)")}
-                  </button>
-                </div>
-              )}
+              {plugin && <plugin.RegionPicker scope="settings" value={qrOption}
+                onChange={value => { setQrOption(value); setQrNonce(n => n + 1); }} />}
               {needsSidecarInstall && !skipSidecarInstall && activeSidecarTarget && activeExtMeta && (
                 <SidecarInstallerBanner
                   target={activeSidecarTarget}
@@ -1495,7 +1444,7 @@ export function ConnectionsSettings({
                   className="pp-onboard-input"
                   value={form.label}
                   onChange={(e) => setForm((p) => ({ ...p, label: e.target.value }))}
-                  placeholder={t("例如：个人 GitHub / 公司飞书机器人", "e.g., Personal GitHub / Company Feishu Bot")}
+                  placeholder={t("例如：个人 GitHub / 公司机器人", "e.g., Personal GitHub / Company Bot")}
                 />
               </div>
 
@@ -1567,47 +1516,8 @@ export function ConnectionsSettings({
                 </>
               )}
 
-              {form.platform === "feishu" && (
-                <>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">App ID</label>
-                    <input
-                      type="text"
-                      className="pp-onboard-input"
-                      value={form.appId}
-                      onChange={(e) => setForm((p) => ({ ...p, appId: e.target.value }))}
-                      placeholder="cli_xxxxxxxxxxxxxxxx"
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">
-                      App Secret
-                      {form.hasExistingSecret && <span className="pp-onboard-optional">{t("留空保留现有密钥", "Leave blank to keep existing secret")}</span>}
-                    </label>
-                    <input
-                      type="password"
-                      className="pp-onboard-input"
-                      value={form.appSecret}
-                      onChange={(e) => setForm((p) => ({ ...p, appSecret: e.target.value }))}
-                      placeholder={form.hasExistingSecret
-                        ? t("已保存在系统钥匙串", "Saved in system keychain")
-                        : t("填写飞书应用 App Secret", "Enter Feishu App Secret")}
-                    />
-                  </div>
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label">{t("服务区域", "Service Region")}</label>
-                    <CapsuleSelect
-                      variant="compact"
-                      value={form.feishuDomain}
-                      selectedLabel={form.feishuDomain.includes("larksuite") ? t("Lark 国际版", "Lark International") : t("飞书中国版", "Feishu China")}
-                      onChange={(e) => setForm((p) => ({ ...p, feishuDomain: e.target.value }))}
-                    >
-                      <option value="https://open.feishu.cn">{t("飞书中国版 (open.feishu.cn)", "Feishu China (open.feishu.cn)")}</option>
-                      <option value="https://open.larksuite.com">{t("Lark 国际版 (open.larksuite.com)", "Lark International (open.larksuite.com)")}</option>
-                    </CapsuleSelect>
-                  </div>
-                </>
-              )}
+              {plugin && <plugin.Credentials scope="settings" fields={form.pluginFields}
+                hasExistingSecret={form.hasExistingSecret} onChange={updatePluginFields} />}
 
               {form.platform === "dingtalk" && (
                 <>

@@ -47,7 +47,7 @@ import { tr, useI18n } from "../shared/i18n";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
 import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
-import feishuLogoUrl from "./assets/connectors/feishu.svg";
+import { connectorPlugins, connectorPlugin, connectorLogos } from "../plugins/connectors";
 import githubLogoUrl from "./assets/connectors/github.svg";
 import wechatLogoUrl from "./assets/connectors/wechat.svg";
 import wecomLogoUrl from "./assets/connectors/wecom.svg";
@@ -77,10 +77,7 @@ interface ConnectorFormState {
   endpointIdentityKind?: ConnectorIdentityKind;
   label: string;
   enabled: boolean;
-  // Feishu
-  appId: string;
-  appSecret: string;
-  feishuDomain: string;
+  pluginFields: Record<string, string>;
   // DingTalk
   clientId: string;
   clientSecret: string;
@@ -153,16 +150,7 @@ function getPlatformCatalog(t: TrFn): readonly ConnectorPlatformCatalogItem[] {
       ),
       capabilities: [t("WebSocket 长连接", "WebSocket"), t("私聊 / 群聊", "DM & Groups"), t("流式思考反馈", "Streaming Status")],
     },
-    {
-      platform: "feishu",
-      name: t("飞书 / Lark", "Feishu / Lark"),
-      category: t("办公协作", "Team Collaboration"),
-      tagline: t(
-        "长连接免公网接入私聊与群聊，支持 @ 触发、旁听汇总与多伙伴同群接力",
-        "Connect DMs and group chats via persistent connection with no public server — supports @mentions, digests, and multi-Partner group relay.",
-      ),
-      capabilities: [t("私聊 / 群聊", "DM & Groups"), t("观察汇总", "Observe & Digest"), t("同群接力", "Group Relay")],
-    },
+    ...connectorPlugins.map(plugin => plugin.partnerCatalog(t)),
     {
       platform: "dingtalk",
       name: t("钉钉", "DingTalk"),
@@ -210,7 +198,7 @@ const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
 )}`;
 
 const PLATFORM_LOGOS: Record<string, string> = {
-  feishu: feishuLogoUrl,
+  ...connectorLogos,
   dingtalk: dingtalkLogoUrl,
   wechat: wechatLogoUrl,
   "ext:agent-wechat": wechatLogoUrl,
@@ -244,7 +232,7 @@ type QrUiState =
 
 function getPlatformLabels(t: TrFn): Record<string, string> {
   return {
-    feishu: t("飞书 / Lark", "Feishu / Lark"),
+    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.label(t)])),
     dingtalk: t("钉钉", "DingTalk"),
     wechat: t("微信（个人号）", "WeChat (Personal)"),
     wecom: t("企业微信", "WeCom"),
@@ -256,7 +244,7 @@ function getPlatformLabels(t: TrFn): Record<string, string> {
 function getPlatformShort(t: TrFn): Record<string, string> {
   return {
     desktop: t("本机", "Local"),
-    feishu: t("飞书", "Feishu"),
+    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.shortLabel(t)])),
     dingtalk: t("钉钉", "DingTalk"),
     wechat: t("微信", "WeChat"),
     wecom: t("企业微信", "WeCom"),
@@ -400,8 +388,8 @@ function createEmptyForm(
   const personalIm = isPersonalAccountIm(meta);
   const defaultLabel = isExt
     ? `${agentName} · ${meta?.name || platform.slice(4)}`
-    : platform === "feishu"
-      ? tr("{agentName} · 飞书机器人", "{agentName} · Feishu Bot", { agentName })
+    : connectorPlugin(platform)
+      ? connectorPlugin(platform)!.defaultLabel(tr, agentName)
       : platform === "dingtalk"
         ? tr("{agentName} · 钉钉机器人", "{agentName} · DingTalk Bot", { agentName })
         : platform === "wechat"
@@ -416,9 +404,7 @@ function createEmptyForm(
     endpointIdentityKind: resolveEndpointIdentityKind(meta),
     label: defaultLabel,
     enabled: true,
-    appId: "",
-    appSecret: "",
-    feishuDomain: "https://open.feishu.cn",
+    pluginFields: connectorPlugin(platform)?.read() ?? {},
     clientId: "",
     clientSecret: "",
     robotCode: "",
@@ -474,9 +460,7 @@ function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatform
     endpointIdentityKind: endpoint.identityKind,
     label: endpoint.label,
     enabled: binding.enabled,
-    appId: endpoint.platform === "feishu" ? (endpoint.externalAppId ?? "") : "",
-    appSecret: "",
-    feishuDomain: endpoint.platform === "feishu" ? (endpoint.config.domain || "https://open.feishu.cn") : "https://open.feishu.cn",
+    pluginFields: connectorPlugin(endpoint.platform)?.read(endpoint) ?? {},
     clientId: endpoint.platform === "dingtalk" ? (endpoint.externalAppId ?? "") : "",
     clientSecret: "",
     robotCode: endpoint.config.robotCode ?? "",
@@ -550,7 +534,7 @@ export function PartnerConnectorsSection({
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm("feishu", agentName || tr("伙伴", "Partner")));
+  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm(connectorPlugins[0]?.platform ?? "wechat", agentName || tr("伙伴", "Partner")));
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectorVerifyResult | null>(null);
@@ -560,7 +544,10 @@ export function PartnerConnectorsSection({
   const [syncingChats, setSyncingChats] = useState(false);
   const [setupMode, setSetupMode] = useState<"existing" | "qr" | "manual">("qr");
   const [editTab, setEditTab] = useState<"settings" | "sessions">("settings");
-  const [feishuRegion, setFeishuRegion] = useState<"feishu" | "lark">("feishu");
+  const [qrOption, setQrOption] = useState("");
+  const plugin = connectorPlugin(form.platform);
+  const updatePluginFields = (patch: Record<string, string>) =>
+    setForm(prev => ({ ...prev, pluginFields: { ...prev.pluginFields, ...patch } }));
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
   const [qrNonce, setQrNonce] = useState(0);
@@ -676,7 +663,7 @@ export function PartnerConnectorsSection({
 
   // Automatic QR device-authorization flow for built-in & extension QR platforms
   const isQrPlatform = useCallback((platform: ConnectorPlatform) =>
-    platform === "feishu" || platform === "dingtalk" || platform === "wechat"
+    Boolean(connectorPlugin(platform)) || platform === "dingtalk" || platform === "wechat"
     || Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding), [catalogByPlatform]);
 
   const qrLatestExtRef = useRef({ extConfig: form.extConfig, extSecrets: form.extSecrets });
@@ -753,7 +740,7 @@ export function PartnerConnectorsSection({
         const snapshot = qrLatestExtRef.current;
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
           platform,
-          ...(platform === "feishu" ? { feishuRegion } : {}),
+          ...connectorPlugin(platform)?.regionArgs(qrOption),
           ...(isExt ? {
             config: serializeExternalConfigPayload(snapshot.extConfig, extMeta?.configFields),
             secrets: serializeExternalSecretsPayload(snapshot.extSecrets),
@@ -833,7 +820,7 @@ export function PartnerConnectorsSection({
         void workspaceRpc("connector_qr_cancel", { sessionId: sid }).catch(() => {});
       }
     };
-  }, [agentId, feishuRegion, form.platform, qrNonce, shouldAutoFetchQr]);
+  }, [agentId, qrOption, form.platform, qrNonce, shouldAutoFetchQr]);
 
   const openCreateModal = (platform: ConnectorPlatform) => {
     const meta = catalogByPlatform.get(platform);
@@ -845,7 +832,7 @@ export function PartnerConnectorsSection({
     setSetupMode(reusable.length > 0 ? "existing" : (isQrPlatform(platform) ? "qr" : "manual"));
     setSkipSidecarInstall(false);
     setEditTab("settings");
-    setFeishuRegion("feishu");
+    setQrOption("");
     setAdvancedOpen(false);
     setQrNonce((n) => n + 1);
     setTestResult(null);
@@ -886,7 +873,7 @@ export function PartnerConnectorsSection({
         },
         outboundPolicy: isExt
           ? (extDefaults?.outboundPolicy ?? "require_approval")
-          : (ep.platform === "webhook" || ep.platform === "feishu" || ep.platform === "wechat"
+          : (ep.platform === "webhook" || connectorPlugin(ep.platform)?.allowListedOutbound || ep.platform === "wechat"
             ? "auto_in_allowlist"
             : "require_approval"),
       });
@@ -928,9 +915,9 @@ export function PartnerConnectorsSection({
     const urgentKeywords = splitCsv(form.urgentKeywords);
 
     const secrets: PartnerConnectorUpsertInput["secrets"] = {};
-    if (form.platform === "feishu") {
-      if (form.appId.trim()) secrets.appId = form.appId.trim();
-      if (form.appSecret.trim()) secrets.appSecret = form.appSecret.trim();
+    const pluginInput = plugin?.serialize(form.pluginFields);
+    if (pluginInput) {
+      Object.assign(secrets, pluginInput.secrets);
     } else if (form.platform === "dingtalk") {
       if (form.clientId.trim()) secrets.clientId = form.clientId.trim();
       if (form.clientSecret.trim()) secrets.clientSecret = form.clientSecret.trim();
@@ -952,8 +939,8 @@ export function PartnerConnectorsSection({
       ? serializeExternalConfigPayload(form.extConfig, extMeta?.configFields)
       : {};
 
-    const externalAppId = form.platform === "feishu"
-      ? form.appId.trim()
+    const externalAppId = pluginInput
+      ? pluginInput.externalAppId
       : form.platform === "dingtalk"
         ? form.clientId.trim()
         : form.platform === "wechat"
@@ -975,7 +962,7 @@ export function PartnerConnectorsSection({
       ...(externalAppId ? { externalAppId } : {}),
       config: {
         ...extConfigPayload,
-        ...(form.platform === "feishu" && form.feishuDomain.trim() ? { domain: form.feishuDomain.trim() } : {}),
+        ...pluginInput?.config,
         ...(form.platform === "dingtalk" && form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
         ...(form.platform === "wechat" && form.wechatDomain.trim() ? { domain: form.wechatDomain.trim() } : {}),
         ...(form.platform === "wecom" && form.wecomWsUrl.trim() ? { domain: form.wecomWsUrl.trim() } : {}),
@@ -1101,7 +1088,7 @@ export function PartnerConnectorsSection({
   }, [agentId, loadData]);
 
   useEffect(() => {
-    if (modalOpen && editTab === "sessions" && form.bindingId && form.platform === "feishu") {
+    if (modalOpen && editTab === "sessions" && form.bindingId && plugin?.supportsChatSync) {
       void handleSyncChats(form.bindingId);
     }
   }, [modalOpen, editTab, form.bindingId, form.platform, handleSyncChats]);
@@ -1320,7 +1307,7 @@ export function PartnerConnectorsSection({
   );
 
   const softwareSharedBridges = useMemo(
-    () => allEndpoints.filter((item) => item.endpoint.enabled && (item.endpoint.platform === "github" || item.endpoint.platform === "feishu")),
+    () => allEndpoints.filter((item) => item.endpoint.enabled && (item.endpoint.platform === "github" || connectorPlugin(item.endpoint.platform)?.shareBridge)),
     [allEndpoints],
   );
   const boundEndpointIdSet = useMemo(() => new Set(records.map((r) => r.endpoint.id)), [records]);
@@ -1398,8 +1385,8 @@ export function PartnerConnectorsSection({
             <span className="pp-set-desc">
               {softwareSharedBridges.length > 0
                 ? tr(
-                    "已通过软件连接池自动共享：{bridges}。GitHub 读写与飞书文档可直接按需使用，无需重复绑定。",
-                    "Automatically shared via the app connection pool: {bridges}. GitHub access and Feishu Docs can be used on demand without binding again.",
+                    "已通过软件连接池自动共享：{bridges}。已授权的工具可直接按需使用，无需重复绑定。",
+                    "Automatically shared via the app connection pool: {bridges}. Authorized tools can be used on demand without binding again.",
                     {
                       bridges: softwareSharedBridges
                         .map((s) => tr("{platform}（{label}）", "{platform} ({label})", {
@@ -1816,12 +1803,7 @@ export function PartnerConnectorsSection({
                   <div className="pp-conn-modal-threads-empty">
                     <span className="pp-set-label">{tr("暂无外部会话", "No external sessions yet")}</span>
                     <span className="pp-set-desc">
-                      {form.platform === "feishu"
-                        ? tr(
-                            "把机器人拉入飞书群或开始私聊后会自动同步到这里；若刚拉群尚未显示，可点击下方「刷新群聊」。",
-                            "Add the bot to a Feishu group or start a DM and it will sync here automatically. If a newly joined group hasn't appeared yet, click \"Refresh Groups\" below.",
-                          )
-                        : tr(
+                      {plugin?.sessionHint() ?? tr(
                             "在{platform}私聊或群内与该连接产生对话后，对应的会话会自动出现在这里。",
                             "Once you chat with this connection via {platform} DM or group, the session will appear here automatically.",
                             { platform: getShort(form.platform) },
@@ -1912,7 +1894,7 @@ export function PartnerConnectorsSection({
               )}
 
               <div className="pp-conn-modal-actions pp-conn-modal-actions-end">
-                {form.platform === "feishu" && form.bindingId && (
+                {plugin?.supportsChatSync && form.bindingId && (
                   <Button
                     variant="text"
                     disabled={syncingChats}
@@ -2174,28 +2156,8 @@ export function PartnerConnectorsSection({
               </div>
 
               <div className="pp-conn-qr-foot">
-                {form.platform === "feishu" ? (
-                  <div className="pp-set-inline-actions">
-                    <button
-                      type="button"
-                      className="pp-set-inline-btn"
-                      aria-pressed={feishuRegion === "feishu"}
-                      data-active={feishuRegion === "feishu" || undefined}
-                      onClick={() => setFeishuRegion("feishu")}
-                    >
-                      {tr("飞书国内版", "Feishu (China)")}
-                    </button>
-                    <span className="pp-set-hint">·</span>
-                    <button
-                      type="button"
-                      className="pp-set-inline-btn"
-                      aria-pressed={feishuRegion === "lark"}
-                      data-active={feishuRegion === "lark" || undefined}
-                      onClick={() => setFeishuRegion("lark")}
-                    >
-                      {tr("Lark 国际版", "Lark (International)")}
-                    </button>
-                  </div>
+                {plugin ? (
+                  <plugin.RegionPicker scope="partner" value={qrOption} onChange={setQrOption} />
                 ) : (
                   <span className="pp-set-hint">{tr("凭证将自动加密存入系统钥匙串", "Credentials are automatically encrypted in your system keychain")}</span>
                 )}
@@ -2270,34 +2232,8 @@ export function PartnerConnectorsSection({
                   </>
                 )}
 
-                {form.platform === "feishu" && (
-                  <>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-fs-appid">App ID</label>
-                      <input
-                        id="conn-fs-appid"
-                        type="text"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder="cli_xxxxxxxxxxxx"
-                        value={form.appId}
-                        onChange={(e) => setForm((prev) => ({ ...prev, appId: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-fs-secret">App Secret</label>
-                      <input
-                        id="conn-fs-secret"
-                        type="password"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret
-                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                          : tr("填写飞书应用 App Secret", "Enter Feishu app App Secret")}
-                        value={form.appSecret}
-                        onChange={(e) => setForm((prev) => ({ ...prev, appSecret: e.target.value }))}
-                      />
-                    </div>
-                  </>
-                )}
+                {plugin && <plugin.Credentials scope="partner" fields={form.pluginFields}
+                  hasExistingSecret={form.hasExistingSecret} onChange={updatePluginFields} />}
 
                 {form.platform === "dingtalk" && (
                   <>
@@ -2552,20 +2488,16 @@ export function PartnerConnectorsSection({
                       </CapsuleSelect>
                     </div>
                     {renderOutboundRiskCallout()}
-                    {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
+                    {(plugin?.typingLabel || form.platform === "wechat" || form.platform === "wecom") && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
                           <span className="pp-set-label">
-                            {form.platform === "feishu"
-                              ? tr("「在做了」表情反馈", "\"Working on it\" emoji reaction")
-                              : form.platform === "wechat"
+                            {plugin ? plugin.typingLabel() : form.platform === "wechat"
                                 ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
                                 : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
                           </span>
                           <span className="pp-set-desc">
-                            {form.platform === "feishu"
-                              ? tr("接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消", "Automatically adds a \"Working on it\" reaction to the incoming message while processing, and removes it when done.")
-                              : form.platform === "wechat"
+                            {plugin ? plugin.typingDescription() : form.platform === "wechat"
                                 ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
                                 : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
                           </span>
@@ -2576,7 +2508,7 @@ export function PartnerConnectorsSection({
                         />
                       </div>
                     )}
-                    {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                    {(plugin?.supportsMobileDecisions || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
                           <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
@@ -2668,34 +2600,9 @@ export function PartnerConnectorsSection({
                   </>
                 )}
 
-                {form.platform === "feishu" && (
-                      <>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-fs-domain">{tr("服务域名", "Service Domain")}</label>
-                          <input
-                            id="conn-fs-domain"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            value={form.feishuDomain}
-                            onChange={(e) => setForm((prev) => ({ ...prev, feishuDomain: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-owner-ids">{tr("本人标识（open_id / union_id）", "Owner ID (open_id / union_id)")}</label>
-                            <span className="pp-set-desc">{tr("用于识别本人私聊与跨渠道查历史", "Used to recognize owner DMs and look up cross-channel history")}</span>
-                          </div>
-                          <input
-                            id="conn-owner-ids"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={tr("可选，如 ou_xxx", "Optional, e.g. ou_xxx")}
-                            value={form.ownerCanonicalIds}
-                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
-                          />
-                        </div>
-                      </>
-                    )}
+                    {plugin && <plugin.AdvancedFields fields={form.pluginFields} onChange={updatePluginFields}
+                      ownerIds={form.ownerCanonicalIds} onOwnerIds={ownerCanonicalIds =>
+                        setForm(prev => ({...prev, ownerCanonicalIds}))} />}
 
                     {form.platform === "dingtalk" && (
                       <>
@@ -2847,20 +2754,16 @@ export function PartnerConnectorsSection({
                           </CapsuleSelect>
                         </div>
                         {renderOutboundRiskCallout()}
-                        {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom") && (
+                        {(plugin?.typingLabel || form.platform === "wechat" || form.platform === "wecom") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <span className="pp-set-label">
-                                {form.platform === "feishu"
-                                  ? tr("「在做了」表情反馈", "\"Working on it\" emoji reaction")
-                                  : form.platform === "wechat"
+                                {plugin ? plugin.typingLabel() : form.platform === "wechat"
                                     ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
                                     : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
                               </span>
                               <span className="pp-set-desc">
-                                {form.platform === "feishu"
-                                  ? tr("接到消息开始工作时，自动给原消息挂上「在做了」表情，处理完成后取消", "Automatically adds a \"Working on it\" reaction to the incoming message while processing, and removes it when done.")
-                                  : form.platform === "wechat"
+                                {plugin ? plugin.typingDescription() : form.platform === "wechat"
                                     ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
                                     : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
                               </span>
@@ -2871,7 +2774,7 @@ export function PartnerConnectorsSection({
                             />
                           </div>
                         )}
-                        {(form.platform === "feishu" || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                        {(plugin?.supportsMobileDecisions || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
