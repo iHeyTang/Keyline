@@ -14,6 +14,13 @@ export interface BrowserPageSnapshot {
   title: string;
   textExcerpt: string;
   elements: BrowserPageElement[];
+  target?: {
+    tagName: string;
+    cssSelector: string;
+    label: string;
+    rect: BrowserPickedElement["rect"];
+    resourceUrl?: string;
+  };
 }
 
 export interface BrowserClickTarget {
@@ -155,6 +162,8 @@ export interface EmbeddedBrowserDriver {
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;
   screenshot(tabId: string): Promise<BrowserScreenshotResult>;
+  readLocation?(tabId: string): Promise<BrowserPageLocation>;
+  readReference?(tabId: string, selector?: string, maxElements?: number): Promise<BrowserPageSnapshot>;
   hasPreviewInteraction?(tabId: string): Promise<boolean>;
   installDiagnosticsHook?(tabId: string): Promise<void>;
   readDiagnostics?(tabId: string, opts?: { includeWarnings?: boolean; limit?: number }): Promise<BrowserDiagnosticsResult>;

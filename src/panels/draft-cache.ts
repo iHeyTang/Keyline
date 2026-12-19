@@ -1,3 +1,4 @@
+import { isBrowserReference } from "../../packages/agent/browser/references.ts";
 import type { ExecutionSafetyMode, MessageReference } from "../../packages/agent/protocol.ts";
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes.ts";
 import { tr } from "../shared/i18n.ts";
@@ -226,6 +227,11 @@ function deserializeDraftFromStorage(raw: unknown): AgentDraft | null {
     const parsed: AgentDraftContextRef[] = [];
     for (const ref of raw.contextRefs) {
       if (!isPlainObject(ref) || typeof ref.id !== "string" || typeof ref.label !== "string") continue;
+      if (isBrowserReference(ref)) {
+        const { id, label, source, host } = ref;
+        parsed.push({ id, label, source, host, kind: "browser" });
+        continue;
+      }
       if (ref.kind !== "file" && ref.kind !== "dir" && ref.kind !== "doc") continue;
       parsed.push({
         id: ref.id,

@@ -8,6 +8,7 @@ import vm from "node:vm";
 import {
   buildClickScript,
   buildPageMetaScript,
+  buildReferenceSnapshotScript,
   buildScrollScript,
   buildSnapshotScript,
   buildTypeScript,
@@ -51,6 +52,15 @@ function createFakeEmbeddedDriver() {
       }
       pages.set(tabId, page);
       return { url: page.url, title: page.title };
+    },
+    async readLocation(tabId) { return pages.get(tabId); },
+    async readReference(tabId, selector) {
+      const page = pages.get(tabId);
+      calls.push(["readReference", tabId, selector]);
+      return {
+        url: page.url, title: page.title, textExcerpt: selector ? "提交" : "页面内容", elements: [],
+        ...(selector ? { target: { cssSelector: selector, tagName: "button" } } : {}),
+      };
     },
     async snapshot(tabId) {
       calls.push(["snapshot", tabId]);
@@ -721,6 +731,27 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
   assert.equal(tabs1.length, 1);
   assert.equal(tabs1[0].tabId, opened1.tabId);
 
+  // Referencing a human tab grants only the requested read to this conversation.
+  const url = "https://studio.example/board?work=1";
+  const user = await manager.open({ url, newTab: true, context: { actor: "human" } });
+  const args = { scopeId: "task:task-mcp-1", tabId: user.tabId, url, selector: "#send", elementLabel: "提交" };
+  const ref = manager.createReference(args);
+  assert.equal(driver.calls.filter(([name]) => name === "readReference").length, 0);
+  const snapshotRequest = { name: "browser_snapshot", arguments: { tabId: ref.id } };
+  const response = await callMcp(grant1, "tools/call", snapshotRequest);
+  const resolved = JSON.parse(response.content[0].text);
+  assert.equal(resolved.target.cssSelector, "#send");
+  assert.equal(resolved.textExcerpt, "提交");
+  assert.equal(resolved.tabId, ref.id);
+  await assert.rejects(callMcp(grant2, "tools/call", snapshotRequest), /引用已失效/);
+  await assert.rejects(callMcp(grant1, "tools/call", {
+    name: "browser_click", arguments: { tabId: ref.id, selector: "#send" },
+  }), /不存在|无权/);
+  await assert.rejects(callMcp(grant1, "tools/call", {
+    name: "browser_snapshot", arguments: { tabId: user.tabId },
+  }), /无权/);
+  assert.equal(driver.calls.some(([method]) => method === "click"), false);
+
   // Grant 1 trying to snapshot Grant 2's tab should error cleanly
   await assert.rejects(
     () => callMcp(grant1, "tools/call", {
@@ -729,6 +760,86 @@ test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-g
     }),
     /无权操作/,
   );
+});
+
+test("reference snapshots read only the requested node and never set data attributes or read form values", () => {
+  const url = "https://studio.example/test";
+  const selector = "#product";
+  const node = {
+    localName: "button", innerText: "查看详情", getAttribute: () => null, closest: () => null,
+    getBoundingClientRect: () => ({ x: 30, y: 32, width: 100, height: 54 }), querySelectorAll: () => [],
+  };
+  const document = {
+    title: "产品图",
+    body: { ...node, localName: "body", innerText: "周围的内容" },
+    querySelectorAll: (q) => q === selector ? [node] : [],
+  };
+  const read = (target) => vm.runInNewContext(buildReferenceSnapshotScript(target), { document, location: { href: url }, URL });
+  assert.equal(JSON.parse(read()).textExcerpt, "周围的内容");
+  const element = JSON.parse(read(selector));
+  assert.equal(element.target.cssSelector, selector);
+  assert.equal(element.textExcerpt, "查看详情");
+  assert.doesNotMatch(JSON.stringify(element), /周围的内容/);
+  assert.equal(read("#gone"), null);
+  node.currentSrc = "https://studio.example/image.jpg";
+  assert.equal(JSON.parse(read(selector)).target.resourceUrl, node.currentSrc);
+  node.currentSrc = "data:image/png;base64,AAAA";
+  assert.equal(JSON.parse(read(selector)).target.resourceUrl, undefined);
+  Object.assign(node, { localName: "input", value: "secret", closest: () => node });
+  assert.doesNotMatch(read(selector), /secret|查看详情/);
+  document.querySelectorAll = () => [node, node];
+  assert.equal(read(selector), null);
+});
+
+test("web mentions resolve on demand without switching focus, opening a tab or consuming takeovers", async () => {
+  const driver = createFakeEmbeddedDriver();
+  const mgr = new ControlledBrowserManager({ driver });
+  const url = "https://studio.example/work?id=123&token=secret";
+  const { tabId } = await mgr.openPreview(url, { channelId: "chat" });
+  const args = { tabId, url, scopeId: "channel:chat" };
+  const ref = mgr.createReference(args);
+  assert.deepEqual(mgr.createReference(args), ref);
+  assert.doesNotMatch(JSON.stringify(ref), /token|secret|id=123/);
+  assert.throws(() => mgr.createReference({ ...args, url: url + "2" }), /已失效/);
+  const selection = mgr.createReference({ ...args, selection: "标题中选中的文字" });
+  const ctx = { actor: "agent", agentId: "p", channelId: "chat" };
+  const current = await mgr.openPreview("https://second.example", { channelId: "chat" });
+  assert.notEqual(current.tabId, tabId);
+  assert.equal((await mgr.snapshot({ tabId: selection.id, context: ctx })).textExcerpt, "标题中选中的文字");
+  await assert.rejects(mgr.screenshot({ tabId: selection.id, context: ctx }), /选文或元素/);
+  await assert.rejects(mgr.snapshot({ tabId: ref.id, context: { ...ctx, channelId: "other" } }), /已失效/);
+  assert.ok(!driver.calls.some(([kind]) => kind === "readReference"));
+  assert.equal((await mgr.snapshot({ tabId: ref.id, context: ctx })).textExcerpt, "页面内容");
+  assert.equal((await mgr.screenshot({ tabId: ref.id, context: ctx })).mimeType, "image/png");
+  assert.equal(mgr.getStatus().activeTabId, current.tabId);
+  assert.equal(mgr.getStatus().tabs.find(t => t.tabId === tabId).owner.kind, "user");
+  assert.equal(driver.revealed.length, 0);
+  driver.pages.get(tabId).url = "https://new.example/";
+  await assert.rejects(mgr.snapshot({ tabId: ref.id, context: ctx }), /已失效/);
+  await assert.rejects(mgr.screenshot({ tabId: ref.id, context: ctx }), /已失效/);
+  await mgr.handleNativeEvent({ type: "meta", tabId, url: "https://new.example/" });
+  await mgr.handleNativeEvent({ type: "meta", tabId, url });
+  await assert.rejects(mgr.snapshot({ tabId: selection.id, context: ctx }), /已失效/);
+});
+
+test("new-task references bind only to the created matter and are invalidated during in-flight reads", async () => {
+  const { formatBrowserReference } = await import("./browser/references.ts");
+  const driver = createFakeEmbeddedDriver();
+  const mgr = new ControlledBrowserManager({ driver });
+  const url = "https://studio.example/";
+  const { tabId } = await mgr.open({ url, context: { actor: "human" } });
+  const ref = mgr.createReference({ tabId, url, scopeId: "new" });
+  const params = { tabId: ref.id, context: { taskId: "child", rootTaskId: "root" } };
+  await assert.rejects(mgr.snapshot(params), /已失效/);
+  mgr.bindNewTaskReferences(formatBrowserReference(ref), "root");
+  mgr.bindNewTaskReferences(formatBrowserReference(ref), "other");
+  await assert.rejects(mgr.snapshot({ ...params, context: { taskId: "other" } }), /已失效/);
+  assert.equal((await mgr.snapshot(params)).textExcerpt, "页面内容");
+  driver.readReference = async () => {
+    await mgr.closeAll();
+    return { url, title: "closed", elements: [], textExcerpt: "must not be delivered" };
+  };
+  await assert.rejects(mgr.snapshot(params), /已失效/);
 });
 
 test("ControlledBrowserManager preserves conversation scope on human-opened tabs and supports closeAll", async () => {

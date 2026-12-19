@@ -34,7 +34,7 @@ pub(crate) struct Target {
     #[serde(default, skip_serializing)]
     image: Option<Value>,
     #[serde(default)]
-    can_annotate: bool,
+    can_reference_element: bool,
     #[serde(default)]
     bookmarked: bool,
 }
@@ -42,11 +42,10 @@ pub(crate) struct Target {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Action {
-    Annotate,
+    Element,
     Capture,
     Quote,
     Image,
-    Watch,
     Bookmark,
     Disable,
 }
@@ -57,7 +56,7 @@ impl Target {
     pub(crate) fn message(&self, action: Action) -> Option<Value> {
         let mut msg = json!({ "tabId": self.tab_id, "url": self.url, "action": action });
         match action {
-            Action::Annotate => msg["element"] = self.element.clone()?,
+            Action::Element => msg["element"] = self.element.clone()?,
             Action::Image => msg["image"] = self.image.clone()?,
             Action::Quote if !self.selection.is_empty() => msg["selection"] = json!(self.selection),
             _ => {}
@@ -116,7 +115,7 @@ pub(crate) fn capture(app: &AppHandle, x: f64, y: f64) -> Option<crate::context:
     let mut target: Target = serde_json::from_value(reply.get("result")?.clone()).ok()?;
     super::is_url_safe(&target.url).ok()?;
     target.tab_id = tab_id;
-    target.can_annotate = target.element.is_some();
+    target.can_reference_element = target.element.is_some();
     target.bookmarked = BOOKMARKED.load(Ordering::Relaxed);
     Some(crate::context::ContextSnapshot {
         app_name: "Keyline".into(),
@@ -135,7 +134,7 @@ mod tests {
     fn the_menu_only_receives_action_hints_and_cannot_retarget_an_action() {
         let mut target: Target = serde_json::from_value(json!({
             "tabId":"spoof", "url":"https://example.test/?private=yes", "kind":"canvas",
-            "selection":"selected", "canAnnotate":false
+            "selection":"selected", "canReferenceElement":false
         }))
         .unwrap();
         assert!(target.tab_id.is_empty());
@@ -143,11 +142,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&target).unwrap(),
             json!({
-                "kind":"canvas", "canAnnotate":false, "bookmarked":false
+                "kind":"canvas", "canReferenceElement":false, "bookmarked":false
             })
         );
         assert!(target.message(Action::Image).is_none());
-        assert!(target.message(Action::Annotate).is_none());
+        assert!(target.message(Action::Element).is_none());
         let request = target.message(Action::Quote).unwrap();
         assert_eq!(request["tabId"], "native-id");
         assert_eq!(request["selection"], "selected");

@@ -29,7 +29,7 @@
   // Preserve the element under the original press, not the cursor position
   // after the user moves into the menu. Never copy form values or markup.
   const path = [];
-  for (let el = element; el && path.length < 8; el = el.parentElement) {
+  for (let el = element; el && path.length < 40; el = el.parentElement) {
     if (el.id && el.id.length < 100 && window.CSS?.escape) {
       path.unshift("#" + CSS.escape(el.id));
       break;
@@ -43,7 +43,7 @@
   const editable = element.closest("input, textarea, select, [contenteditable]");
   result.element = {
     tagName: tag, cssSelector: path.join(" > "),
-    textPreview: editable ? "" : String(element.innerText || element.alt || "").trim().slice(0, 200),
+    textPreview: editable ? "" : String(element.innerText || element.alt || element.getAttribute?.("aria-label") || "").trim().slice(0, 100),
     rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
   };
   return result;

@@ -767,6 +767,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_restore"
         | "browser_tab_activate"
         | "browser_tab_keep"
+        | "browser_reference_create"
         | "browser_tab_close"
         | "browser_tabs_close_scope"
         | "browser_tabs_close_all"
@@ -2508,6 +2509,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_tab_create",
     "browser_tab_activate",
     "browser_tab_keep",
+    "browser_reference_create",
     "browser_tab_navigate",
     "browser_tab_close",
     "browser_tabs_close_scope",

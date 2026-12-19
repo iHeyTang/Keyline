@@ -47,7 +47,7 @@ import {
 } from "../shared/matter-thread-presentation";
 import { resolveAgentMatterRole, summarizeMatterSubtasks, type AgentMatterItem } from "../shared/agent-matters";
 import { buildMatterGroupRoster } from "../shared/matter-group-members";
-import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
+import { addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
@@ -103,7 +103,7 @@ import {
   interleaveThreadEntriesAndReceipts,
 } from "../shared/matter-thread-receipts";
 import type { WikiHistoryRpcResponse } from "./ProjectWikiHistoryDrawer";
-import { dispatchComposerTextInsert } from "../shared/review-queue";
+import { copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskHeaderActionBar,
@@ -1557,29 +1557,27 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   }, [busyFollowupId, matterId, onCancelFollowup]);
 
+  const restoreUserMessage = useCallback((text: string) => {
+    const { body, refs } = splitBrowserReferences(text);
+    let restoredOffset = 0;
+    setInstructionDraft((current) => {
+      const nextText = [current.text.trimEnd(), body].filter(Boolean).join("\n");
+      restoredOffset = nextText.length;
+      return refs.reduce(addBrowserReference, { ...current, text: nextText, requestId: crypto.randomUUID() });
+    });
+    requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, restoredOffset));
+  }, [setInstructionDraft]);
+
   const handleEditQueuedFollowup = useCallback(async (item: MatterQueuedFollowupItem) => {
     if (!onCancelFollowup || !matterId || busyFollowupId || !item.canRestoreToComposer) return;
     setBusyFollowupId(item.taskId);
     try {
       await onCancelFollowup(item.taskId, matterId);
-      let restoredOffset = item.text.length;
-      setInstructionDraft((current) => {
-        const existing = current.text.trimEnd();
-        const nextText = existing ? `${existing}\n${item.text}` : item.text;
-        restoredOffset = nextText.length;
-        return {
-          ...current,
-          text: nextText,
-          requestId: crypto.randomUUID(),
-        };
-      });
-      requestAnimationFrame(() => {
-        applyPrefillFocusToComposer(composerRef.current, restoredOffset);
-      });
+      restoreUserMessage(item.text);
     } finally {
       setBusyFollowupId((curr) => (curr === item.taskId ? null : curr));
     }
-  }, [busyFollowupId, matterId, onCancelFollowup, setInstructionDraft]);
+  }, [busyFollowupId, matterId, onCancelFollowup, restoreUserMessage]);
 
   useEffect(() => {
     setHeaderProjectPickerOpen(false);
@@ -2631,7 +2629,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "task-brief" || undefined}
                           aria-label={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                          onClick={() => { void handleCopyText("task-brief", initialText); }}
+                          onClick={() => { void handleCopyText("task-brief", copyableBrowserText(initialText)); }}
                         >
                           <CopyActionIcon copied={copiedId === "task-brief"} />
                         </button>
@@ -3065,7 +3063,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             type="button"
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             aria-label={tr("填入输入框修改重问", "Edit in composer and resend")}
-                            onClick={() => { dispatchComposerTextInsert(bossText); }}
+                            onClick={() => { restoreUserMessage(bossText); }}
                           >
                             <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                               <path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z" />
@@ -3079,7 +3077,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             data-copied={copiedId === ev.id || undefined}
                             aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                            onClick={() => { void handleCopyText(ev.id, bossText); }}
+                            onClick={() => { void handleCopyText(ev.id, copyableBrowserText(bossText)); }}
                           >
                             <CopyActionIcon copied={copiedId === ev.id} />
                           </button>

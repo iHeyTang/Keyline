@@ -527,7 +527,7 @@ export function buildExtractPageContextScript(opts?: { maxTextChars?: number }):
 /**
  * Interactive DOM Element Picker ("Design Mode / 指哪改哪") injected into the embedded browser.
  * Highlights hovered elements with a non-intrusive blue frame + dimension badge; clicking captures
- * CSS selector, outerHTML snippet, computed styles, and bounding box without navigating away.
+ * a locator and short label for a browser mention without navigating away.
  */
 export function buildStartElementPickerScript(): string {
   return `(() => {
@@ -600,7 +600,7 @@ export function buildStartElementPickerScript(): string {
       if (el.id) return "#" + escapeIdent(el.id);
       const parts = [];
       let cur = el;
-      for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth += 1) {
+      for (let depth = 0; cur && cur.nodeType === 1 && depth < 40; depth += 1) {
         const tag = cur.tagName.toLowerCase();
         if (cur.id) {
           parts.unshift("#" + escapeIdent(cur.id));
@@ -619,7 +619,7 @@ export function buildStartElementPickerScript(): string {
           }
         }
         parts.unshift(seg);
-        if (tag === "main" || tag === "article" || tag === "body") break;
+        if (tag === "body") break;
         cur = parent;
       }
       return parts.join(" > ");
@@ -672,6 +672,7 @@ export function buildStartElementPickerScript(): string {
     };
 
     const onBlockMouse = (ev) => {
+      if (ev.button !== 0) return;
       ev.preventDefault();
       ev.stopPropagation();
     };
@@ -686,20 +687,8 @@ export function buildStartElementPickerScript(): string {
         return;
       }
       const rect = target.getBoundingClientRect();
-      const cs = window.getComputedStyle ? window.getComputedStyle(target) : null;
-      const computedStyles = {};
-      if (cs) {
-        const keys = ["display", "color", "backgroundColor", "fontSize", "fontWeight", "padding", "margin", "borderRadius", "gap"];
-        for (let i = 0; i < keys.length; i += 1) {
-          const k = keys[i];
-          const val = cs[k];
-          if (val && val !== "0px" && val !== "normal" && val !== "rgba(0, 0, 0, 0)") {
-            computedStyles[k] = String(val);
-          }
-        }
-      }
-      const rawHtml = String(target.outerHTML || "").replace(/\\s+/g, " ").trim().slice(0, 420);
-      const rawText = String(target.innerText || target.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 200);
+      const rawText = target.closest("input, textarea, select, [contenteditable]") ? "" :
+        String(target.innerText || target.alt || target.getAttribute("aria-label") || "").trim().slice(0, 100);
       const picked = {
         url: String(window.location ? window.location.href : ""),
         pageTitle: String(document.title || ""),
@@ -708,8 +697,8 @@ export function buildStartElementPickerScript(): string {
         id: target.id ? String(target.id) : undefined,
         className: typeof target.className === "string" && target.className.trim() ? target.className.trim().slice(0, 140) : undefined,
         textPreview: rawText,
-        outerHtmlSnippet: rawHtml,
-        computedStyles,
+        outerHtmlSnippet: "",
+        computedStyles: {},
         rect: {
           x: Math.round(rect.left),
           y: Math.round(rect.top),
@@ -773,4 +762,36 @@ export function buildStopElementPickerScript(): string {
     return JSON.stringify({ ok: false });
   }
 })()`;
+}
+
+// Mentions must not mark nodes, read form values or take control of a live tab.
+export function buildReferenceSnapshotScript(selector = "", maxElements = 60): string {
+  const limit = Number.isFinite(maxElements) ? Math.min(200, Math.max(1, Math.floor(maxElements))) : 60;
+  return `(() => {
+    const selector = ${JSON.stringify(selector)};
+    const matches = selector ? document.querySelectorAll(selector) : [];
+    if (selector && matches.length !== 1) return null;
+    const node = selector ? matches[0] : document.body;
+    if (!node) return null;
+    const editable = el => el.closest("input, textarea, select, [contenteditable]");
+    const text = el => editable(el) ? "" : String(el.innerText || "").trim().slice(0, 4000);
+    const label = el => String(el.getAttribute("aria-label") || el.getAttribute("alt") ||
+      el.title || text(el) || el.localName).trim().slice(0, 120);
+    const result = { url: location.href, title: document.title, textExcerpt: text(node), elements: [] };
+    if (selector) {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      result.target = { tagName: node.localName, cssSelector: selector, label: label(node), rect: { x, y, width, height } };
+      const resource = node.currentSrc || node.href || node.src;
+      if (typeof resource === "string" && resource.length <= 4096 && /^https?:/i.test(resource)) {
+        const url = new URL(resource);
+        if (!url.username && !url.password) result.target.resourceUrl = url.href;
+      }
+    }
+    for (const el of node.querySelectorAll(${JSON.stringify(INTERACTIVE_SELECTOR)})) {
+      if (!el.getClientRects().length || el.closest("[hidden], [aria-hidden='true']")) continue;
+      result.elements.push({ tag: el.localName, label: label(el), ref: "" });
+      if (result.elements.length >= ${limit}) break;
+    }
+    return JSON.stringify(result);
+  })()`;
 }

@@ -30,6 +30,8 @@ import { AgentRunError } from "./AgentRunError";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
+import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
 import { UserMessageText } from "./UserMessageText";
 import {
   StreamCard,
@@ -139,6 +141,8 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   const { tr } = useI18n();
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
+  const [editRefs, setEditRefs] = useState<BrowserReference[]>([]);
+  const editText = [editDraft.trim(), editRefs.map(formatBrowserReference).join("\n")].filter(Boolean).join("\n\n");
   const [resendingEdit, setResendingEdit] = useState(false);
 
   const { prompts, visibleReplies, combinedReplyText } = useMemo(() => {
@@ -245,6 +249,18 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               if (editingMsgId === msg.id) {
                 return (
                   <div className="pp-user-inline-edit">
+                    {editRefs.length > 0 && (
+                      <div className="agent-composer-chips">
+                        {editRefs.map((ref) => (
+                          <span key={ref.id} className="agent-composer-chip" data-kind="browser" title={ref.host}>
+                            <span className="agent-composer-chip-label">@{browserReferenceName(ref)}</span>
+                            <button type="button" className="agent-composer-chip-remove" disabled={resendingEdit}
+                              aria-label={tr("移除引用 {label}", "Remove reference {label}", { label: ref.label })}
+                              onClick={() => setEditRefs((refs) => refs.filter((r) => r.id !== ref.id))}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <textarea
                       className="pp-user-inline-edit-textarea"
                       value={editDraft}
@@ -255,10 +271,10 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         if (e.key === "Escape" && !resendingEdit) {
                           e.preventDefault();
                           setEditingMsgId(null);
-                        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && editDraft.trim() && onEditResend) {
+                        } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && editText && onEditResend) {
                           e.preventDefault();
                           setResendingEdit(true);
-                          void Promise.resolve(onEditResend(run, editDraft.trim()))
+                          void Promise.resolve(onEditResend(run, editText))
                             .then(() => setEditingMsgId(null))
                             .finally(() => setResendingEdit(false));
                         }
@@ -291,11 +307,11 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         <Button
                           variant="filled"
                           size="small"
-                          disabled={resendingEdit || !editDraft.trim()}
+                          disabled={resendingEdit || !editText}
                           onClick={() => {
-                            if (!onEditResend || !editDraft.trim()) return;
+                            if (!onEditResend || !editText) return;
                             setResendingEdit(true);
-                            void Promise.resolve(onEditResend(run, editDraft.trim()))
+                            void Promise.resolve(onEditResend(run, editText))
                               .then(() => setEditingMsgId(null))
                               .finally(() => setResendingEdit(false));
                           }}
@@ -342,7 +358,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                               cleanBody,
                               Boolean(msg.attachments?.length),
                             );
-                            setEditDraft(body || cleanBody);
+                            const edit = splitBrowserReferences(body || cleanBody);
+                            setEditDraft(edit.body);
+                            setEditRefs(edit.refs);
                             setEditingMsgId(msg.id);
                           }}
                         >
@@ -363,7 +381,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         className="pp-msg-action-btn pp-msg-icon-btn"
                         data-copied={copiedMsgId === msg.id || undefined}
                         aria-label={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                        onClick={() => { void onCopyMessage(msg.id, cleanBody); }}
+                        onClick={() => { void onCopyMessage(msg.id, copyableBrowserText(cleanBody)); }}
                       >
                         <CopyActionIcon copied={copiedMsgId === msg.id} />
                       </button>

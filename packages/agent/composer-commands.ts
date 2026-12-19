@@ -1,3 +1,4 @@
+import { formatBrowserReference, type BrowserReference } from "./browser/references.ts";
 import { agentNamePinyinKeys } from "./agent-mention.ts";
 
 export type ComposerTriggerChar = "/" | "@" | "$";
@@ -51,14 +52,14 @@ export interface ComposerDocumentItem {
   summary?: string;
 }
 
-export interface ComposerContextRefInput {
+export type ComposerContextRefInput = BrowserReference | {
   id: string;
   kind: "file" | "dir" | "doc";
   label: string;
   path?: string;
   docId?: string;
   docKind?: string;
-}
+};
 
 export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
   {
@@ -393,7 +394,9 @@ export function composeComposerPrompt(input: {
     if (source) refLines.push("[网页引用 · " + source + "]");
   }
   for (const ref of input.contextRefs ?? []) {
-    if (ref.kind === "doc") {
+    if (ref.kind === "browser") {
+      refLines.push(formatBrowserReference(ref));
+    } else if (ref.kind === "doc") {
       const tag = ref.docKind === "plan" ? "参考计划" : "参考文档";
       refLines.push(`[${tag}：${ref.label}${ref.docId ? ` (docId: ${ref.docId})` : ""}]`);
     } else if (ref.path) {
