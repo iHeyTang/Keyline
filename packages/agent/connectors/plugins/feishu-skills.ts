@@ -19,8 +19,12 @@ const skills = [
 // Source imports sit beside the skill directories. In a packaged app import.meta.url
 // points at agent-runner.mjs, beside the plugin-skills resource directory.
 function loadSkills(): PluginSkillSource[] {
-  const root = ["./feishu-skills/", "./plugin-skills/feishu-skills/"]
-    .map(path => fileURLToPath(new URL(path, import.meta.url))).find(path => existsSync(path));
+  const root = ["./plugin-skills/feishu-skills/", "./feishu-skills/"]
+    .map(path => fileURLToPath(new URL(path, import.meta.url)))
+    .find(path => {
+      // Node's permission model can reject even a directory existence check.
+      try { return existsSync(path); } catch { return false; }
+    });
   if (!root) return [];
   return skills.flatMap(({ id, title, actionIds }) => {
     const directory = join(root, id);

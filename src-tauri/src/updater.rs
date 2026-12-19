@@ -331,9 +331,11 @@ pub(crate) fn stage_runtime_into_dir(
             })?;
         }
 
-        let skills_src = runtime_src_dir.join("builtin-skills");
-        if skills_src.is_dir() {
-            copy_dir_recursive(&skills_src, &staging_dir.join("builtin-skills"))?;
+        for folder in ["builtin-skills", "plugin-skills"] {
+            let skills_src = runtime_src_dir.join(folder);
+            if skills_src.is_dir() {
+                copy_dir_recursive(&skills_src, &staging_dir.join(folder))?;
+            }
         }
 
         clone_or_copy_executable(node_src, &staging_dir.join("keyline-node"))?;
@@ -705,6 +707,9 @@ mod tests {
         let data = root.path().join("data");
         let fake_node = root.path().join("keyline-node");
         fs::create_dir_all(src.join("builtin-skills/sample")).unwrap();
+        let guide = "plugin-skills/provider-skills/sample/references/example.md";
+        fs::create_dir_all(src.join(guide).parent().unwrap()).unwrap();
+        fs::write(src.join(guide), b"# example").unwrap();
         fs::write(src.join("agent-runner.mjs"), b"export const v = 1;").unwrap();
         fs::write(src.join("mcp-stdio-bridge.mjs"), b"export const m = 1;").unwrap();
         fs::write(src.join("builtin-skills/sample/SKILL.md"), b"# skill").unwrap();
@@ -715,6 +720,11 @@ mod tests {
         assert!(first.node_path.is_file());
         assert!(first.runner_path.is_file());
         assert!(first.runner_path.parent().unwrap().join("builtin-skills/sample/SKILL.md").is_file());
+
+        assert_eq!(
+            fs::read(first.runner_path.parent().unwrap().join(guide)).unwrap(),
+            b"# example"
+        );
 
         // Staging identical runtime reuses existing directory.
         let cached = stage_runtime_into_dir(&src, &fake_node, &data).expect("stage cached");
