@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserActionContext } from "./browser-manager.ts";
-import { type BrowserReference, parseBrowserReference, referenceLabel } from "./references.ts";
+import { type BrowserReference, MAX_BROWSER_SELECTION, parseBrowserReference, referenceLabel } from "./references.ts";
 import { assertSafeHttpUrl, type BrowserPageSnapshot, type EmbeddedBrowserDriver } from "./types.ts";
 
 type Tab = { tabId: string; url: string; title: string };
@@ -26,7 +26,7 @@ export class LiveBrowserReferences {
     const scope = String(args.scopeId ?? "");
     if (!tab || tab.url !== args.url || !/^(?:new|(?:task|channel):.{1,200})$/.test(scope)) expired();
     const host = new URL(assertSafeHttpUrl(tab.url)).host;
-    const selection = typeof args.selection === "string" ? args.selection.trim().slice(0, 2400) : "";
+    const selection = typeof args.selection === "string" ? args.selection.trim().slice(0, MAX_BROWSER_SELECTION) : "";
     const selector = typeof args.selector === "string" ? args.selector : "";
     if (args.selector !== undefined && (!selector || selector.length > 2048)) expired();
     if (args.selection !== undefined && (!selection || selector)) expired();

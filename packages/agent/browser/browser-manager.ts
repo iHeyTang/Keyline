@@ -1,4 +1,5 @@
 import { LiveBrowserReferences } from "./live-references.ts";
+import { MAX_BROWSER_SELECTION } from "./references.ts";
 import { randomUUID } from "node:crypto";
 import type {
   ApprovalDecisionResult,
@@ -114,6 +115,7 @@ interface BrowserOpenParams {
 
 interface InternalBrowserTab {
   tabId: string;
+  pageRevision?: number;
   previewScope?: string;
   profileId?: string;
   url: string;
@@ -128,7 +130,7 @@ interface InternalBrowserTab {
   takeoverReason?: BrowserTakeoverReason;
   takeoverSummary?: string;
   pendingApprovalId?: string;
-  manualGate: { promise: Promise<void>; resolve: () => void } | null;
+  manualGate: { promise: Promise<boolean>; resolve: (resume: boolean) => void; revision?: number } | null;
   actions: BrowserActionLogEntry[];
   createdAt: number;
   updatedAt: number;
@@ -205,6 +207,29 @@ export class ControlledBrowserManager {
     return reference;
   }
 
+  async quoteCurrentSelection(args: Record<string, unknown>) {
+    const tab = this.tabs.get(String(args.tabId ?? ""));
+    if (!tab || tab.url !== args.url || args.selector !== undefined || args.selection !== undefined) {
+      throw new Error("网页已变更，请重新引用。");
+    }
+    assertSafeHttpUrl(tab.url);
+    const revision = tab.pageRevision;
+    const picked = await this.driver.readSelection?.(tab.tabId);
+    if (!picked || typeof picked.selection !== "string") {
+      throw new Error("无法读取选文，请点击网页正文后重新引用。");
+    }
+    if (this.tabs.get(tab.tabId) !== tab || revision !== tab.pageRevision || picked.url !== tab.url) {
+      throw new Error("网页已变更，请重新引用。");
+    }
+    if (picked.selection.length > MAX_BROWSER_SELECTION) {
+      throw new Error(`选文超过 ${MAX_BROWSER_SELECTION} 字，请缩小范围后重新引用。`);
+    }
+    return this.createReference({
+      tabId: tab.tabId, scopeId: args.scopeId, url: tab.url,
+      ...(picked.selection ? { selection: picked.selection } : {}),
+    });
+  }
+
   bindNewTaskReferences(text: string, taskId: string) {
     this.references.bindNewTask(text, taskId);
   }
@@ -213,6 +238,7 @@ export class ControlledBrowserManager {
     if (!url || url === tab.url) return;
     // Going back to the same URL must not revive a previous document's references.
     this.references.forget(tab.tabId);
+    tab.pageRevision = (tab.pageRevision ?? 0) + 1;
     tab.url = url;
   }
 
@@ -554,10 +580,16 @@ export class ControlledBrowserManager {
     return bound;
   }
 
-  private async waitIfHumanControlling(tab: InternalBrowserTab, actor: "agent" | "human"): Promise<void> {
+  private async waitIfHumanControlling(tab: InternalBrowserTab, actor: "agent" | "human", needsSamePage = false): Promise<void> {
     if (actor === "human") return;
     while (tab.manualGate) {
-      await tab.manualGate.promise;
+      const gate = tab.manualGate;
+      const resume = await gate.promise;
+      if (!this.tabs.has(tab.tabId)) throw new Error("当前浏览器页签已被用户关闭。");
+      if (!resume) throw new Error("用户已停止当前网页操作。");
+      if (needsSamePage && tab.pageRevision !== gate.revision) {
+        throw new Error("接管期间网页已变更，请先用 browser_snapshot 重新读取网页。");
+      }
     }
     if (!this.tabs.has(tab.tabId)) {
       throw new Error("当前浏览器页签已被用户关闭。");
@@ -661,7 +693,7 @@ export class ControlledBrowserManager {
       if (reveal && targetTab.url === safeUrl) {
         return { ...await this.switchTab({ tabId: targetTab.tabId, context: params.context, reveal }), isNewTab: false };
       }
-      if (actor === "agent") await this.waitIfHumanControlling(targetTab, actor);
+      if (actor === "agent") await this.waitIfHumanControlling(targetTab, actor, true);
       this.markAgentOperating(targetTab, params.context);
       this.updateTabUrl(targetTab, safeUrl);
       targetTab.isLoading = safeUrl !== "about:blank";
@@ -853,7 +885,7 @@ export class ControlledBrowserManager {
     // Toolbar and address-bar navigation is deliberate. Conversation clicks
     // use openPreview instead and can continue reusing an untouched tab.
     if (actor === "human" && tab.previewScope) this.keepTab(tab.tabId);
-    await this.waitIfHumanControlling(tab, actor);
+    await this.waitIfHumanControlling(tab, actor, true);
     this.markAgentOperating(tab, params.context);
 
     const normalizedUrl = params.action === "url"
@@ -1038,7 +1070,7 @@ export class ControlledBrowserManager {
   }): Promise<BrowserClickResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor);
+    await this.waitIfHumanControlling(tab, actor, true);
     this.markAgentOperating(tab, params.context);
 
     const res = await this.driver.click(tab.tabId, { ref: params.ref, selector: params.selector });
@@ -1068,7 +1100,7 @@ export class ControlledBrowserManager {
   }): Promise<BrowserTypeResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor);
+    await this.waitIfHumanControlling(tab, actor, true);
     this.markAgentOperating(tab, params.context);
 
     const res = await this.driver.type(tab.tabId, {
@@ -1104,7 +1136,7 @@ export class ControlledBrowserManager {
   }): Promise<BrowserScrollResult & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     const tab = this.resolveTargetTab(params.tabId, params.context);
-    await this.waitIfHumanControlling(tab, actor);
+    await this.waitIfHumanControlling(tab, actor, true);
     this.markAgentOperating(tab, params.context);
 
     const res = await this.driver.scroll(tab.tabId, params.direction, params.amountPx);
@@ -1151,17 +1183,25 @@ export class ControlledBrowserManager {
     return { ...shot, tabId: tab.tabId };
   }
 
+  private holdForHuman(tab: InternalBrowserTab) {
+    if (tab.manualGate) return;
+    let release!: (resume: boolean) => void;
+    const promise = new Promise<boolean>((resolve) => { release = resolve; });
+    tab.manualGate = { promise, resolve: release, revision: tab.pageRevision };
+  }
+
+  private releaseHumanControl(tab: InternalBrowserTab, resume: boolean, detached = false) {
+    tab.pendingApprovalId = undefined;
+    tab.takeoverReason = undefined;
+    tab.takeoverSummary = undefined;
+    tab.controlState = resume && !detached && tab.owner.kind === "agent" ? "agent" : "idle";
+    tab.manualGate?.resolve(resume);
+    tab.manualGate = null;
+  }
+
   private pauseTabForHuman(tab: InternalBrowserTab, autoPaused: boolean): BrowserWorkspaceSnapshot {
-    if (tab.controlState === "human" && tab.manualGate) {
-      return this.getSnapshot();
-    }
-    if (!tab.manualGate) {
-      let release!: () => void;
-      const promise = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      tab.manualGate = { promise, resolve: release };
-    }
+    if (tab.manualGate) return this.getSnapshot();
+    this.holdForHuman(tab);
     delete tab.previewScope;
     tab.controlState = "human";
     this.logAction(tab, {
@@ -1208,10 +1248,11 @@ export class ControlledBrowserManager {
       await Promise.resolve(this.options.resolveApproval(approvalId, "approved", note, "resume"));
       return this.getSnapshot();
     }
-    if (tab.manualGate) {
+    if (tab.controlState === "human" && tab.manualGate) {
       const gate = tab.manualGate;
-      tab.manualGate = null;
-      tab.controlState = tab.owner.kind === "agent" ? "agent" : "idle";
+      if (tab.owner.kind === "agent") await this.refreshAfterTakeover(tab);
+      if (gate !== tab.manualGate || tab.controlState !== "human") return this.getSnapshot();
+      this.releaseHumanControl(tab, true);
       this.logAction(tab, {
         kind: "takeover_resumed",
         summary: note?.trim() ? `已交还伙伴继续（${note.trim()}）` : "已交还当前页签，伙伴继续执行",
@@ -1219,7 +1260,6 @@ export class ControlledBrowserManager {
         ok: true,
         actor: "human",
       });
-      gate.resolve();
     }
     return this.getSnapshot();
   }
@@ -1233,10 +1273,8 @@ export class ControlledBrowserManager {
       await Promise.resolve(this.options.resolveApproval(approvalId, "rejected", note, "cancel"));
       return this.getSnapshot();
     }
-    if (tab.manualGate) {
-      const gate = tab.manualGate;
-      tab.manualGate = null;
-      tab.controlState = "idle";
+    if (tab.controlState === "human" && tab.manualGate) {
+      this.releaseHumanControl(tab, false);
       this.logAction(tab, {
         kind: "takeover_cancelled",
         summary: note?.trim() ? `已停止伙伴操作（${note.trim()}）` : "已停止当前页签的伙伴操作",
@@ -1244,7 +1282,6 @@ export class ControlledBrowserManager {
         ok: true,
         actor: "human",
       });
-      gate.resolve();
     }
     return this.getSnapshot();
   }
@@ -1263,8 +1300,10 @@ export class ControlledBrowserManager {
       actor: "agent",
     };
     const tab = this.resolveTargetTab(params.tabId, ctx);
+    if (tab.controlState === "awaiting_human") throw new Error("当前页签已在等待人工接管。");
     this.markAgentOperating(tab, ctx);
 
+    this.holdForHuman(tab);
     tab.controlState = "awaiting_human";
     tab.takeoverReason = reason;
     tab.takeoverSummary = cleanSummary;
@@ -1280,72 +1319,70 @@ export class ControlledBrowserManager {
       ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
     });
 
-    await this.driver.revealTab({
-      tabId: tab.tabId,
-      scopeKey: tab.owner.scopeKey,
-      taskId: params.taskId,
-      rootTaskId: params.rootTaskId,
-      agentId: params.agentId,
-      channelId: params.channelId,
-      reason,
-    });
-
-    const decision = await this.options.requestTakeoverApproval(
-      {
-        channelId: params.channelId,
-        ...(params.taskId ? { taskId: params.taskId } : {}),
-        ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
-        runId: params.runId,
+    let decision: ApprovalDecisionResult;
+    try {
+      await this.driver.revealTab({
+        tabId: tab.tabId,
+        scopeKey: tab.owner.scopeKey,
+        taskId: params.taskId,
+        rootTaskId: params.rootTaskId,
         agentId: params.agentId,
-        actionKind: "browser_takeover",
-        title: `网页需要你接管：${reasonLabel}`,
-        summary: cleanSummary,
-        options: [
-          {
-            id: "resume",
-            label: "已完成，交还伙伴继续",
-            description: "我已在内置浏览器完成登录、验证码或确认操作，请伙伴继续推进",
-            tone: "primary",
+        channelId: params.channelId,
+        reason,
+      });
+
+      if (!this.tabs.has(tab.tabId)) throw new Error("当前浏览器页签已被用户关闭。");
+      decision = await this.options.requestTakeoverApproval(
+        {
+          channelId: params.channelId,
+          ...(params.taskId ? { taskId: params.taskId } : {}),
+          ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
+          runId: params.runId,
+          agentId: params.agentId,
+          actionKind: "browser_takeover",
+          title: `网页需要你接管：${reasonLabel}`,
+          summary: cleanSummary,
+          options: [
+            {
+              id: "resume",
+              label: "已完成，交还伙伴继续",
+              description: "我已在内置浏览器完成登录、验证码或确认操作，请伙伴继续推进",
+              tone: "primary",
+            },
+            {
+              id: "cancel",
+              label: "停止当前网页操作",
+              description: "终止当前网页代办步骤",
+              tone: "destructive",
+            },
+          ],
+          detail: {
+            tabId: tab.tabId,
+            reason,
+            reasonLabel,
+            url: tab.url,
+            title: tab.title,
+            taskTitle: tab.owner.taskTitle,
+            agentName: tab.owner.agentName,
           },
-          {
-            id: "cancel",
-            label: "停止当前网页操作",
-            description: "终止当前网页代办步骤",
-            tone: "destructive",
-          },
-        ],
-        detail: {
-          tabId: tab.tabId,
-          reason,
-          reasonLabel,
-          url: tab.url,
-          title: tab.title,
-          taskTitle: tab.owner.taskTitle,
-          agentName: tab.owner.agentName,
         },
-      },
-      params.signal,
-      (approval) => {
-        tab.pendingApprovalId = approval.id;
-        this.emitState();
-      },
-    );
+        params.signal,
+        (approval) => {
+          tab.pendingApprovalId = approval.id;
+          this.emitState();
+        },
+      );
+    } catch (error) {
+      this.releaseHumanControl(tab, false);
+      this.emitState();
+      throw error;
+    }
 
-    const stillExists = this.tabs.has(tab.tabId);
-    tab.pendingApprovalId = undefined;
-    tab.takeoverReason = undefined;
-    tab.takeoverSummary = undefined;
-
-    const approved = decision.status === "approved" && decision.chosenOptionId !== "cancel" && stillExists;
-    if (stillExists) {
-      tab.controlState = approved ? (decision.detached ? "idle" : "agent") : "idle";
-      if (approved) {
-        try {
-          const snap = await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: 120 });
-          this.updateTabUrl(tab, snap.url);
-          if (snap.title) tab.title = snap.title;
-        } catch { /* best-effort refresh */ }
-      }
+    const resume = decision.status === "approved" && decision.chosenOptionId !== "cancel";
+    if (resume && this.tabs.has(tab.tabId)) await this.refreshAfterTakeover(tab);
+    const approved = resume && this.tabs.has(tab.tabId);
+    if (this.tabs.has(tab.tabId)) {
+      this.releaseHumanControl(tab, approved, decision.detached);
       const actionKind: BrowserActionKind = approved ? "takeover_resumed" : "takeover_cancelled";
       this.logAction(tab, {
         kind: actionKind,
@@ -1368,6 +1405,25 @@ export class ControlledBrowserManager {
     };
   }
 
+  // Refresh before unblocking queued actions, so old element references never act on a new URL.
+  private async refreshAfterTakeover(tab: InternalBrowserTab) {
+    const gate = tab.manualGate;
+    const revision = tab.pageRevision;
+    let location: BrowserPageLocation | undefined;
+    try {
+      location = this.driver.readLocation
+        ? await this.driver.readLocation(tab.tabId)
+        : await this.driver.snapshot(tab.tabId, { maxElements: 1, maxTextChars: 120 });
+    } catch { /* A failed probe requires a fresh snapshot before retrying a queued write. */ }
+    if (tab.manualGate !== gate || tab.pageRevision !== revision) return;
+    if (!location?.url) {
+      tab.pageRevision = (revision ?? 0) + 1;
+      return;
+    }
+    this.updateTabUrl(tab, location.url);
+    if (location.title) tab.title = location.title;
+  }
+
   /**
    * Fallback cleanup when a `browser_takeover` approval is resolved without an in-memory waiter
    * (e.g. after app restart or detached state) so the tab never stays stuck in `awaiting_human`.
@@ -1381,17 +1437,9 @@ export class ControlledBrowserManager {
       }
     }
     if (!matched) return false;
-    matched.pendingApprovalId = undefined;
-    matched.takeoverReason = undefined;
-    matched.takeoverSummary = undefined;
-    matched.controlState = "idle";
-    if (approved) {
-      try {
-        const snap = await this.driver.snapshot(matched.tabId, { maxElements: 1, maxTextChars: 120 });
-        this.updateTabUrl(matched, snap.url);
-        if (snap.title) matched.title = snap.title;
-      } catch { /* best-effort refresh */ }
-    }
+    if (approved) await this.refreshAfterTakeover(matched);
+    if (matched.pendingApprovalId !== approvalId) return false;
+    this.releaseHumanControl(matched, approved, true);
     this.logAction(matched, {
       kind: approved ? "takeover_resumed" : "takeover_cancelled",
       summary: approved
@@ -1421,9 +1469,7 @@ export class ControlledBrowserManager {
   private removeTabState(tabId: string) {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
-    const gate = tab.manualGate;
-    tab.manualGate = null;
-    gate?.resolve();
+    this.releaseHumanControl(tab, false);
 
     const idx = this.tabOrder.indexOf(tabId);
     this.references.forget(tabId);
@@ -1463,6 +1509,7 @@ export class ControlledBrowserManager {
     }
 
     const tabId = tab.tabId;
+    if (actor === "agent" && tab.manualGate) throw new Error("用户正在接管当前页签，无法关闭。");
     const pendingApprovalId = tab.pendingApprovalId;
     this.removeTabState(tabId);
     await this.driver.closeTab(tabId).catch(() => {});
@@ -1474,7 +1521,6 @@ export class ControlledBrowserManager {
     }
 
     this.emitState();
-    void actor;
     return { ok: true, closedTabId: tabId };
   }
 
@@ -1524,6 +1570,7 @@ export class ControlledBrowserManager {
         changed = true;
       }
       if (typeof event.isLoading === "boolean" && event.isLoading !== tab.isLoading) {
+        if (event.isLoading) tab.pageRevision = (tab.pageRevision ?? 0) + 1;
         tab.isLoading = event.isLoading;
         changed = true;
       }

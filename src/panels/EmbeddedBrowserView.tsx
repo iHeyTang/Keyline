@@ -656,7 +656,14 @@ export function EmbeddedBrowserView({
   const captureKey = JSON.stringify([scopeIdentity, displayedId, activeTab?.url]);
   const lastKey = useRef(captureKey);
   lastKey.current = captureKey;
+  const [quoteFeedback, setQuoteFeedback] = useState("");
   useEffect(() => {
+    if (!quoteFeedback) return;
+    const timer = window.setTimeout(() => setQuoteFeedback(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [quoteFeedback]);
+  useEffect(() => {
+    setQuoteFeedback("");
     setCapture(null);
     setDesignModeTabId(null);
   }, [captureKey]);
@@ -1096,10 +1103,16 @@ export function EmbeddedBrowserView({
   function quoteReference(target?: Pick<BrowserDispatchEvent, "selection" | "element">) {
     if (!activeTab) return;
     const scopeId = browserScopeId(scope);
-    void createBrowserReference(activeTab, scopeId, target).then((reference) => {
+    setQuoteFeedback("");
+    void createBrowserReference(activeTab, scopeId, target ?? { preferSelection: true }).then((reference) => {
       if (lastKey.current !== captureKey) return;
-      setError(quoteBrowserView({ scopeId, reference }) ? "" :
-        tr("无法加入当前对话，请检查输入框。", "Check the composer and try again."));
+      if (!quoteBrowserView({ scopeId, reference })) {
+        setError(tr("无法加入当前对话，请检查输入框。", "Check the composer and try again."));
+        return;
+      }
+      setError("");
+      setQuoteFeedback(reference.source === "selection" ? tr("已引用选文", "Selection added")
+        : reference.source === "element" ? tr("已引用元素", "Element added") : tr("已引用网页", "Page added"));
     }).catch((err) => {
       if (lastKey.current === captureKey) setError(errorText(err));
     });
@@ -1538,13 +1551,14 @@ export function EmbeddedBrowserView({
               <button
                 type="button"
                 className="eb-omnibox-star"
-                title={tr("引用当前网页到对话", "Reference this page in chat")}
-                aria-label={tr("引用当前网页到对话", "Quote current page to conversation")}
+                title={quoteFeedback || tr("引用选中文本，未选择时引用当前网页", "Quote selected text, or the page if nothing is selected")}
+                aria-label={quoteFeedback || tr("引用选文或当前网页到对话", "Quote selection or page in chat")}
+                disabled={!shouldShowNativeWebView || capturing || Boolean(designModeTabId)}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => quoteReference()}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M13 3H3v8h3v2.5L9.5 11H13V3Z" />
+                  <path d={quoteFeedback ? "M2.5 8l3.5 3.5 7.5-7.5" : "M13 3H3v8h3v2.5L9.5 11H13V3Z"} />
                 </svg>
               </button>
               <button
@@ -1733,7 +1747,7 @@ export function EmbeddedBrowserView({
               type="button"
               className="eb-strip-btn"
               data-tone="primary"
-              disabled={busy}
+              disabled={busy || (activeTab.controlState === "awaiting_human" && !activeTab.pendingApprovalId)}
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId }); }}
             >
               {activeTab.controlState === "awaiting_human" ? tr("已完成，交还继续", "Done, Hand Back") : tr("交还继续", "Hand Back")}
@@ -1742,7 +1756,7 @@ export function EmbeddedBrowserView({
               type="button"
               className="eb-strip-btn"
               data-tone="ghost"
-              disabled={busy}
+              disabled={busy || (activeTab.controlState === "awaiting_human" && !activeTab.pendingApprovalId)}
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId, cancel: true }); }}
             >
               {tr("停止", "Stop")}
@@ -1768,6 +1782,8 @@ export function EmbeddedBrowserView({
           {(!activeTab || isBlankBrowserUrl(activeTab.url)) && (
             <EmbeddedBrowserStartPage
               compact={!isWideStage}
+              scope={scope}
+              onPluginOpened={applySnapshot}
               busy={busy}
               allTabs={allTabs}
               awaitingTabs={groupedTabs.awaiting}

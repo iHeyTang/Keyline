@@ -1,3 +1,4 @@
+import { MAX_BROWSER_SELECTION } from "./references.ts";
 import type {
   BrowserClickTarget,
   BrowserScrollDirection,
@@ -371,6 +372,25 @@ export function buildScrollScript(direction: BrowserScrollDirection, amountPx = 
 
 export function buildPageMetaScript(): string {
   return `(() => JSON.stringify({ url: String(window.location ? window.location.href : ""), title: String(document.title || "") }))()`;
+}
+
+// One shot, on explicit user action. Never turn an unreadable selection into page access.
+export function buildSelectionScript(): string {
+  return `(() => {
+    const result = selection => JSON.stringify({ url: window.location.href, selection });
+    const protectedField = 'input, textarea, select, iframe, frame, [autocomplete*="password" i], [autocomplete*="one-time-code" i], [autocomplete*="cc-" i]';
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (active?.closest(protectedField)) return result(null);
+    const selected = window.getSelection();
+    if (!selected) return result(null);
+    if (selected.isCollapsed) return result("");
+    for (const node of [selected.anchorNode, selected.focusNode]) {
+      const el = node?.nodeType === 1 ? node : node?.parentElement;
+      if (el?.closest(protectedField)) return result(null);
+    }
+    return result(selected.toString().trim().slice(0, ${MAX_BROWSER_SELECTION + 1}) || null);
+  })()`;
 }
 
 export function buildHistoryNavScript(action: "back" | "forward" | "reload"): string {

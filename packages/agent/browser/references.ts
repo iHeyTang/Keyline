@@ -8,6 +8,7 @@ export interface BrowserReference {
   host: string;
 }
 
+export const MAX_BROWSER_SELECTION = 2400;
 const names = { page: "网页", element: "元素", selection: "选文" } as const;
 
 export function isBrowserReference(value: unknown): value is BrowserReference {
