@@ -256,28 +256,17 @@ mod native {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn has_screen_recording_permission() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        native::query(SystemPermissionKind::ScreenRecording) == SystemPermissionStatus::Granted
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    native::query(SystemPermissionKind::ScreenRecording) == SystemPermissionStatus::Granted
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn request_screen_recording_prompt_once() {
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        static PROMPTED: AtomicBool = AtomicBool::new(false);
-        if PROMPTED
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            native::request_screen_recording_prompt_only();
-        }
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PROMPTED: AtomicBool = AtomicBool::new(false);
+    if !PROMPTED.swap(true, Ordering::SeqCst) {
+        native::request_screen_recording_prompt_only();
     }
 }
 
@@ -310,7 +299,7 @@ fn collect_snapshot() -> SystemPermissionsSnapshot {
                 title: kind.title(),
                 description: kind.description(),
                 settings_path: kind.settings_path(),
-                status: SystemPermissionStatus::Granted,
+                status: SystemPermissionStatus::Unsupported,
             })
             .collect();
         SystemPermissionsSnapshot {
