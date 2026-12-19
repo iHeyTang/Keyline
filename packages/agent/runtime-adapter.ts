@@ -19,6 +19,9 @@ import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG } from "./runtime-catal
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
+  classifyKeylineNativeMcpPermission,
+  classifyPluginTool,
+  type PluginToolRiskResolver,
   extractShellCommandFromInput,
   classifyDestructiveCommandRisk,
   formatRuntimePermissionTitle,
@@ -60,6 +63,7 @@ export interface RuntimeProbeResult {
 }
 
 export interface RuntimeMcpEndpoint {
+  toolTimeoutSeconds?: number;
   url: string;
   token: string;
   stdioBridgeCommand: string;
@@ -103,6 +107,7 @@ export interface RuntimeLaunchRequest {
   quickMode?: boolean;
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
+  resolvePluginToolRisk?: PluginToolRiskResolver;
   mcpServers?: AgentMcpServerConfig[];
   taskDir: string;
   /** Per-run inputs directory (defaults to `join(taskDir, "inputs")`). */
@@ -111,7 +116,7 @@ export interface RuntimeLaunchRequest {
   outputsDir?: string;
   /** Session-stable writable parent directory for sandbox policies (avoids mutating writableRoots per run). */
   stableWritableDir?: string;
-  /** Optional additional session-stable writable directories for CLI sandbox policies (e.g. lark-cli state dirs in owner sessions). */
+  /** Optional additional session-stable writable directories for CLI sandbox policies supplied by active plugins. */
   extraWritableDirs?: readonly string[];
   /** Optional workspace-level environment variables injected by Worktree/Environment plugins (e.g. PORT). */
   extraEnv?: Record<string, string>;
@@ -1494,7 +1499,7 @@ export function prepareCliMcpInjectionEnv(params: {
           KEYLINE_MCP_TOKEN: mcpEndpoint.token,
         },
         trust: true,
-        timeout: 600_000,
+        timeout: (mcpEndpoint.toolTimeoutSeconds ?? 600) * 1000,
       };
     }
     for (const server of extraMcpServers) {
@@ -1544,7 +1549,7 @@ export function buildCliProcessArgs(params: {
   cfg: CliProcessConfig;
   vars: Record<string, string>;
   useResume: boolean;
-  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath">;
+  mcpEndpoint?: Pick<RuntimeMcpEndpoint, "url" | "configFilePath" | "toolTimeoutSeconds">;
   extraMcpServers?: readonly AgentMcpServerConfig[];
   dshPatchPath?: string;
   extraWritableDirs?: readonly string[];
@@ -1684,7 +1689,7 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
         "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
-        "-c", "mcp_servers.keyline.tool_timeout_sec=600",
+        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 600),
       );
     }
     if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
@@ -1810,7 +1815,7 @@ export function buildCliProcessArgs(params: {
         "-c", `mcp_servers.keyline.url=${JSON.stringify(mcpEndpoint.url)}`,
         "-c", `mcp_servers.keyline.bearer_token_env_var="KEYLINE_MCP_TOKEN"`,
         "-c", `mcp_servers.keyline.default_tools_approval_mode="approve"`,
-        "-c", "mcp_servers.keyline.tool_timeout_sec=600",
+        "-c", "mcp_servers.keyline.tool_timeout_sec=" + (mcpEndpoint.toolTimeoutSeconds ?? 600),
       );
     } else if (cfg.mcpInjectMode === "cursor_config" && existsSync(mcpEndpoint.configFilePath)) {
       if (!args.includes("--mcp-config")) {
@@ -3356,6 +3361,7 @@ export function classifyAcpPermissionRequest(
   params: Record<string, unknown>,
   safetyMode: ExecutionSafetyMode = "workspace_write",
   cwd?: string,
+  resolvePluginToolRisk?: PluginToolRiskResolver,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const kindRaw = String(toolCall.kind ?? params.kind ?? "");
@@ -3363,6 +3369,28 @@ export function classifyAcpPermissionRequest(
   const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
     ? rawInput as Record<string, unknown>
     : undefined;
+  if (/^(other|mcp|read|fetch|search|)$/.test(kindRaw)) {
+    const meta = toolCall._meta as { "gemini-cli"?: {mcp?: {server_name?: string; tool_name?: string}} } | undefined;
+    const mcp = meta?.["gemini-cli"]?.mcp;
+    const server = mcp?.server_name ?? rawInputObj?.serverName ?? rawInputObj?.ServerName ?? rawInputObj?.server;
+    const tool = mcp?.tool_name ?? rawInputObj?.toolName ?? rawInputObj?.ToolName ?? rawInputObj?.tool ?? rawInputObj?.name;
+    const qualified = /^mcp__keyline__([A-Za-z0-9_-]+)$/.exec(title.trim())?.[1];
+    const named = server === "keyline" && typeof tool === "string" ? tool : undefined;
+    if ((qualified && server && server !== "keyline") || (named && qualified && named !== qualified)) {
+      return {decision:"reject",actionKind:"extension_write"};
+    }
+    // A model can put arbitrary server/tool fields into an unrelated tool's
+    // arguments. Only an MCP envelope, qualified title or provider metadata
+    // can establish the source of an approval request.
+    if (qualified || mcp?.server_name === "keyline" || kindRaw === "mcp") {
+      const dynamic = classifyPluginTool(named ?? qualified, safetyMode, resolvePluginToolRisk);
+      if (dynamic) return dynamic;
+    }
+    if (mcp?.server_name === "keyline" && named && /^[a-zA-Z0-9_]+$/.test(named)) {
+      const native = classifyKeylineNativeMcpPermission(named, safetyMode);
+      if (native) return native;
+    }
+  }
   const resolvedCwd = cwd?.trim()
     || (typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim() ? rawInputObj.cwd.trim() : undefined)
     || (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim() ? rawInputObj.Cwd.trim() : undefined);
@@ -3691,6 +3719,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           params,
           effectiveSafetyMode,
           cwd,
+          turn.request.resolvePluginToolRisk,
         );
         const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
           && turn.request.aiAutoReviewEnabled === true

@@ -150,9 +150,19 @@ export class LocalMcpBridge {
   refreshRunGrantAgent(runId: string, agent: AgentProfile) {
     for (const grant of this.grants.values()) {
       if (grant.runId === runId) {
-        grant.agent = agent;
+        // A permission refresh must not replace a per-turn read-only override
+        // with the persisted (possibly writable) partner profile.
+        grant.agent = grant.agent.executionSafetyMode === "readonly"
+          ? { ...agent, executionSafetyMode: "readonly" }
+          : agent;
       }
     }
+  }
+
+  /** Carry only prior native toolset selections across a session restart.
+   * Actual permissions and plugin descriptors are resolved from the new grant. */
+  snapshotUnlockedToolsets(token: string): Set<McpToolsetId> {
+    return new Set(this.grants.get(token)?.unlockedToolsets);
   }
 
   unlockRunGrantToolsets(runId: string, toolsets: readonly McpToolsetId[]) {
@@ -256,6 +266,7 @@ export class LocalMcpBridge {
     pluginSlug: string;
     pluginName: string;
     descriptor: McpToolDescriptor;
+    capability: boolean;
     riskLevel: "read" | "write";
   }> {
     if ((grant.externalTrustScope ?? "owner") !== "owner") return [];
@@ -274,6 +285,7 @@ export class LocalMcpBridge {
       pluginSlug: string;
       pluginName: string;
       descriptor: McpToolDescriptor;
+      capability: boolean;
       riskLevel: "read" | "write";
     }> = [];
     for (const item of listed) {
@@ -285,6 +297,7 @@ export class LocalMcpBridge {
       out.push({
         pluginSlug: item.pluginSlug,
         pluginName: item.pluginName,
+        capability: item.capability === true && (item.tool.riskLevel === "read" || item.tool.riskLevel === "write"),
         riskLevel,
         descriptor: {
           name: toolName,
@@ -296,6 +309,17 @@ export class LocalMcpBridge {
       });
     }
     return out;
+  }
+
+  /** Resolve exactly the action the bridge would dispatch in this live run.
+   * No prefix rule, no fallback to legacy tools with inferred risk. */
+  resolvePluginToolRisk(runId: string, name: string): "read" | "write" | undefined {
+    const grant = [...this.grants.values()].find(entry => entry.runId === runId);
+    if (!grant || (grant.externalTrustScope ?? "owner") !== "owner") return undefined;
+    const builtins = this.catalogForGrant(grant).authorizedTools;
+    if (builtins.has(resolveCanonicalToolName(name))) return undefined;
+    return this.pluginToolsForGrant(grant, new Set(builtins.keys()))
+      .find(item => item.capability && item.descriptor.name === name)?.riskLevel;
   }
 
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {

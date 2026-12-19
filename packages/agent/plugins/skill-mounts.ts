@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
-import { scanSkillPackageDirectory, summarizeSkillFiles } from "../skills.ts";
+import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { computeSkillPackageContentHash, scanSkillPackageDirectory, summarizeSkillFiles } from "../skills.ts";
 import { syncAgentRuntimeSkills } from "../workspace-isolation.ts";
 import type { CapabilityHost } from "./capability-host.ts";
 import type { CapabilityScope } from "./capability-runtime.ts";
@@ -30,29 +31,131 @@ export function listReadableSkills(skills:Skill[]) {
   });
 }
 
-type Mount = {scope:CapabilityScope; readOnly:boolean; root:string; ids:Set<string>};
+type OnChange = (ids: readonly string[]) => void;
+type Mount = {
+  scope: CapabilityScope;
+  readOnly: boolean;
+  root: string;
+  ids: Set<string>;
+  toolDigest: string;
+  onChange?: OnChange;
+};
+
+function clearMount(root: string) {
+  // This is the per-run plugin tree only. Never recurse through a link that
+  // the running process could have substituted for the skills directory.
+  try {
+    if (!existsSync(root) || lstatSync(dirname(root)).isSymbolicLink()) return;
+    if (!lstatSync(root).isSymbolicLink()) syncAgentRuntimeSkills(root, []);
+    rmSync(root, { recursive: true, force: true });
+  } catch { /* best-effort teardown must not mask the run result */ }
+}
+
+// Detached engines may still be reading the previous tree. Reuse it only if
+// all authorized names and bytes match, including reference files.
+function matchesMount(root: string, skills: Skill[]) {
+  if (!existsSync(root)) return skills.length === 0;
+  try {
+    if (lstatSync(dirname(root)).isSymbolicLink() || lstatSync(root).isSymbolicLink()) return false;
+    const groups = new Set(skills.map(s => group(s.slug)));
+    if (readdirSync(root).length !== groups.size) return false;
+    for (const dir of groups) {
+      const entries = skills.filter(s => group(s.slug) === dir);
+      if (!lstatSync(join(root, dir)).isDirectory() || readdirSync(join(root, dir)).length !== entries.length) return false;
+      for (const skill of entries) {
+        if (!skill.directory || computeSkillPackageContentHash(join(root, dir, skill.id))
+            !== computeSkillPackageContentHash(skill.directory)) return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SkillMounts {
-  private active = new Map<string,Mount>();
-  mount(run:string,root:string,scope:CapabilityScope,readOnly:boolean,skills:Skill[]) {
-    const mounted = mountPluginSkills(root,skills);
-    if (mounted.length) this.active.set(run,{root,scope,readOnly,ids:new Set(mounted.map(s=>s.id))});
-    return mounted;
+  private active = new Map<string, Mount>();
+  private readonly host: CapabilityHost;
+
+  constructor(host: CapabilityHost) {
+    this.host = host;
   }
-  refresh(host:CapabilityHost, agentId?:string, revokedSlug?:string) {
-    for (const [run,mount] of this.active) {
+
+  // Multiple actions can authorize the same skill. A tool removal must also
+  // retire its old instructions even if the mounted file set is unchanged.
+  private toolDigest(scope: CapabilityScope, readOnly: boolean, revokedSlug?: string) {
+    const names = this.host.listTools(scope)
+      .filter(t => t.pluginSlug !== revokedSlug && (!readOnly || t.tool.riskLevel === "read"))
+      .map(t => t.tool.riskLevel + ":" + t.tool.name)
+      .sort();
+    return createHash("sha256").update(JSON.stringify(names)).digest("hex");
+  }
+
+  snapshotToolDigest(run: string) {
+    return this.active.get(run)?.toolDigest;
+  }
+
+  mount(run: string, root: string, scope: CapabilityScope, readOnly: boolean, skills: Skill[], onChange?: OnChange) {
+    try {
+      if (existsSync(dirname(root)) && lstatSync(dirname(root)).isSymbolicLink()) throw new Error("技能目录不允许使用符号链接。");
+      const mounted = mountPluginSkills(root, skills);
+      // Keep watching a live run even when its last skill was switched off.
+      if (mounted.length || onChange) {
+        this.active.set(run, {
+          root, scope, readOnly, ids: new Set(mounted.map(s => s.id)), onChange, toolDigest: this.toolDigest(scope, readOnly),
+        });
+      }
+      return mounted;
+    } catch (error) {
+      clearMount(root);
+      throw error;
+    }
+  }
+
+  restore(
+    run: string, root: string, scope: CapabilityScope, readOnly: boolean, skills: Skill[], onChange: OnChange,
+    previousToolDigest?: string,
+  ) {
+    if (matchesMount(root, skills)) {
+      const ids = new Set(skills.map(s => s.qualifiedId));
+      const toolDigest = this.toolDigest(scope, readOnly);
+      this.active.set(run, { root, scope, readOnly, ids, onChange, toolDigest });
+      if (previousToolDigest && previousToolDigest !== toolDigest) onChange([...ids]);
+      return;
+    }
+    clearMount(root);
+    this.mount(run, root, scope, readOnly, skills, onChange);
+    onChange(skills.map(s => s.qualifiedId));
+  }
+
+  refresh(agentId?: string, revokedSlug?: string) {
+    // Snapshot first. Remounting replaces map entries, and live iteration would
+    // revisit them. Compare set membership, not just the number of skills.
+    for (const [run, mount] of [...this.active]) {
       if (agentId && mount.scope.agentId !== agentId) continue;
-      const keep = host.listSkills(mount.scope,mount.readOnly)
-        .filter(s=>s.slug!==revokedSlug && mount.ids.has(s.qualifiedId));
-      if (keep.length === mount.ids.size) continue;
+      const next = this.host.listSkills(mount.scope, mount.readOnly).filter(s => s.slug !== revokedSlug);
+      if (next.length === mount.ids.size && next.every(s => mount.ids.has(s.qualifiedId))) {
+        const toolDigest = this.toolDigest(mount.scope, mount.readOnly, revokedSlug);
+        if (mount.toolDigest !== toolDigest) {
+          mount.toolDigest = toolDigest;
+          mount.onChange?.([...mount.ids]);
+        }
+        continue;
+      }
       this.remove(run);
-      this.mount(run,mount.root,mount.scope,mount.readOnly,keep);
+      const mounted = this.mount(run, mount.root, mount.scope, mount.readOnly, next, mount.onChange);
+      mount.onChange?.(mounted.map(s => s.id));
     }
   }
-  remove(run:string) {
-    const mount = this.active.get(run);
-    if (mount) {
-      this.active.delete(run);
-      syncAgentRuntimeSkills(mount.root,[]);
-    }
+
+  detach(run: string) {
+    // The broker still owns the active workspace until reattachment.
+    this.active.delete(run);
+  }
+
+  remove(run: string, fallbackRoot?: string) {
+    const root = this.active.get(run)?.root ?? fallbackRoot;
+    this.active.delete(run);
+    if (root) clearMount(root);
   }
 }

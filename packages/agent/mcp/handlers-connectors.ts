@@ -120,6 +120,8 @@ import {
   type McpToolContext,
 } from "./types.ts";
 
+import { bundledLegacyProviders, legacyActionDisabled } from "../connectors/plugins/bundled-legacy.ts";
+
 export async function handleConnectorsMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -127,6 +129,13 @@ export async function handleConnectorsMcpTool(
   args: Record<string, unknown>,
 ): Promise<unknown> {
   const ws = ctx.store.workspace;
+  const legacy = bundledLegacyProviders.find(provider => provider.acceptsTool(name));
+  if (legacy) {
+    if (legacyActionDisabled(ctx, grant, legacy)) {
+      throw new Error("该伙伴已切换到插件操作授权，请使用本轮已授权的工具。");
+    }
+    return legacy.handle(ctx, grant, name, args);
+  }
   switch (name) {
       case "connector_list": {
         if (!grant.agent.mcpPolicy.partnerAdmin) {
@@ -277,7 +286,7 @@ export async function handleConnectorsMcpTool(
               "webhookUrl", "webhookSecret",
               "redditClientId", "redditClientSecret", "redditRefreshToken",
               "slackBotToken", "slackAppToken", "telegramBotToken",
-              "emailPassword", "caldavPassword", "notionToken", "linearApiKey", "apiToken",
+              "emailPassword", "caldavPassword", "linearApiKey", "apiToken",
             ];
             for (const key of allowedSecretKeys) {
               const val = rawSecrets[key];
@@ -501,303 +510,13 @@ export async function handleConnectorsMcpTool(
         };
       }
 
-      case "feishu_workspace_status": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可查询飞书工作区与授权状态。");
-        }
-        if (!ctx.callbacks.onFeishuWorkspaceStatus) {
-          throw new Error("当前运行时未启用飞书工作区状态查询回调。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        return ctx.callbacks.onFeishuWorkspaceStatus({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-        });
-      }
-
-      case "feishu_doc_read": {
-        if (!ctx.callbacks.onFeishuDocRead) {
-          throw new Error("当前运行时未启用飞书文档读取能力。");
-        }
-        const urlOrToken = String(args.urlOrToken ?? "").trim();
-        if (!urlOrToken) throw new Error("请提供飞书文档或知识库链接 / token（urlOrToken）。");
-        const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
-        const kind = typeof args.kind === "string" && ["auto", "docx", "doc", "wiki", "sheet", "bitable", "file", "folder"].includes(args.kind)
-          ? (args.kind as "auto" | "docx" | "doc" | "wiki" | "sheet" | "bitable" | "file" | "folder")
-          : "auto";
-        const endpointId = isOwner && typeof args.endpointId === "string" && args.endpointId.trim()
-          ? args.endpointId.trim()
-          : grant.externalLink?.platform === "feishu" ? grant.externalLink.endpointId : undefined;
-        const authMode = isOwner && (args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot")
-          ? args.authMode
-          : (isOwner ? "auto" : "bot");
-        const maxChars = typeof args.maxChars === "number" && Number.isFinite(args.maxChars) ? Math.floor(args.maxChars) : undefined;
-        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
-        const viewId = typeof args.viewId === "string" && args.viewId.trim() ? args.viewId.trim() : undefined;
-        const sheetId = typeof args.sheetId === "string" && args.sheetId.trim() ? args.sheetId.trim() : undefined;
-        const range = typeof args.range === "string" && args.range.trim() ? args.range.trim() : undefined;
-        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
-        const maxRecords = typeof args.maxRecords === "number" && Number.isFinite(args.maxRecords) ? Math.floor(args.maxRecords) : undefined;
-        const pageToken = typeof args.pageToken === "string" && args.pageToken.trim() ? args.pageToken.trim() : undefined;
-        const fieldNames = Array.isArray(args.fieldNames)
-          ? args.fieldNames.map((f) => String(f).trim()).filter(Boolean)
-          : undefined;
-        const filter = isOwner && args.filter && typeof args.filter === "object" && !Array.isArray(args.filter)
-          ? (args.filter as Record<string, unknown>)
-          : undefined;
-        const sort = isOwner && Array.isArray(args.sort)
-          ? args.sort
-              .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object" && !Array.isArray(s))
-              .map((s) => ({
-                field_name: String(s.field_name ?? "").trim(),
-                ...(typeof s.desc === "boolean" ? { desc: s.desc } : {}),
-              }))
-              .filter((s) => Boolean(s.field_name))
-          : undefined;
-        return ctx.callbacks.onFeishuDocRead({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          urlOrToken,
-          kind,
-          authMode,
-          ...(maxChars ? { maxChars } : {}),
-          ...(tableId ? { tableId } : {}),
-          ...(viewId ? { viewId } : {}),
-          ...(sheetId ? { sheetId } : {}),
-          ...(range ? { range } : {}),
-          ...(pageSize ? { pageSize } : {}),
-          ...(maxRecords ? { maxRecords } : {}),
-          ...(pageToken ? { pageToken } : {}),
-          ...(fieldNames?.length ? { fieldNames } : {}),
-          ...(filter ? { filter } : {}),
-          ...(sort?.length ? { sort } : {}),
-          allowUserIdentity: isOwner,
-        });
-      }
-
-      case "feishu_doc_search": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可搜索个人飞书云文档。");
-        }
-        if (!ctx.callbacks.onFeishuDocSearch) {
-          throw new Error("当前运行时未启用飞书文档搜索能力。");
-        }
-        const query = String(args.query ?? "").trim();
-        if (!query) throw new Error("请提供搜索关键词（query）。");
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const docsTypes = Array.isArray(args.docsTypes) ? args.docsTypes.map(String).filter(Boolean) : undefined;
-        const count = typeof args.count === "number" && Number.isFinite(args.count) ? Math.floor(args.count) : undefined;
-        const offset = typeof args.offset === "number" && Number.isFinite(args.offset) ? Math.floor(args.offset) : undefined;
-        return ctx.callbacks.onFeishuDocSearch({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          query,
-          ...(docsTypes?.length ? { docsTypes } : {}),
-          ...(count !== undefined ? { count } : {}),
-          ...(offset !== undefined ? { offset } : {}),
-        });
-      }
-
-      case "feishu_wiki_list": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可浏览飞书知识库空间。");
-        }
-        if (!ctx.callbacks.onFeishuWikiList) {
-          throw new Error("当前运行时未启用飞书知识库浏览能力。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const spaceId = typeof args.spaceId === "string" && args.spaceId.trim() ? args.spaceId.trim() : undefined;
-        const parentNodeToken = typeof args.parentNodeToken === "string" && args.parentNodeToken.trim() ? args.parentNodeToken.trim() : undefined;
-        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
-        const authMode = args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto";
-        return ctx.callbacks.onFeishuWikiList({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          ...(spaceId ? { spaceId } : {}),
-          ...(parentNodeToken ? { parentNodeToken } : {}),
-          ...(pageSize !== undefined ? { pageSize } : {}),
-          authMode,
-        });
-      }
-
-      case "feishu_drive_list": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可浏览飞书云盘目录。");
-        }
-        if (!ctx.callbacks.onFeishuDriveList) {
-          throw new Error("当前运行时未启用飞书云盘浏览能力。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const folderToken = typeof args.folderToken === "string" && args.folderToken.trim() ? args.folderToken.trim() : undefined;
-        const pageSize = typeof args.pageSize === "number" && Number.isFinite(args.pageSize) ? Math.floor(args.pageSize) : undefined;
-        const authMode = args.authMode === "auto" || args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto";
-        return ctx.callbacks.onFeishuDriveList({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          ...(folderToken ? { folderToken } : {}),
-          ...(pageSize !== undefined ? { pageSize } : {}),
-          authMode,
-        });
-      }
-
-      case "feishu_bitable_inspect": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可探测飞书多维表格结构。");
-        }
-        if (!ctx.callbacks.onFeishuBitableInspect) {
-          throw new Error("当前运行时未启用飞书多维表格结构探测能力。");
-        }
-        const urlOrToken = String(args.urlOrToken ?? "").trim();
-        if (!urlOrToken) throw new Error("请提供飞书多维表格链接或 token（urlOrToken）。");
-        return ctx.callbacks.onFeishuBitableInspect({
-          agentId: grant.agentId,
-          ...(typeof args.endpointId === "string" && args.endpointId.trim() ? { endpointId: args.endpointId.trim() } : {}),
-          urlOrToken,
-          ...(typeof args.tableId === "string" && args.tableId.trim() ? { tableId: args.tableId.trim() } : {}),
-          ...(typeof args.viewId === "string" && args.viewId.trim() ? { viewId: args.viewId.trim() } : {}),
-          ...(typeof args.sampleCount === "number" ? { sampleCount: Math.floor(args.sampleCount) } : {}),
-          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
-        });
-      }
-
-      case "feishu_bitable_update_record": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可更新飞书多维表格记录。");
-        }
-        const managed = ctx.callbacks.onLegacyPluginAction?.(name,args,{
-          runId:grant.runId,agentId:grant.agentId,channelId:grant.channelId,taskId:grant.taskId,
-        });
-        if (managed) return managed;
-        const urlOrToken = String(args.urlOrToken ?? "").trim();
-        const recordId = String(args.recordId ?? "").trim();
-        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
-          ? (args.fields as Record<string, unknown>)
-          : {};
-        if (!urlOrToken || !recordId || Object.keys(fields).length === 0) {
-          throw new Error("更新飞书表格记录需要 urlOrToken、recordId 和至少一个 fields 字段。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
-        if (args.stageForReview === true) {
-          const linked = grant.rootTaskId ? ctx.store.signalFlows.findEntityByLinkedTarget("matter", grant.rootTaskId) : undefined;
-          const staged = ctx.store.stagedActions.create({
-            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
-            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
-            ...(linked?.flowId ? { flowId: linked.flowId } : {}),
-            ...(linked ? { signalSourceId: linked.sourceId, signalEntityKey: linked.entityKey } : {}),
-            agentId: grant.agentId,
-            actionType: "feishu_bitable_update",
-            title: typeof args.stageTitle === "string" && args.stageTitle.trim()
-              ? args.stageTitle.trim()
-              : `更新飞书表格记录 ${recordId.slice(0, 12)}`,
-            summary: `拟更新字段：${Object.entries(fields).map(([k, v]) => `${k}=${String(v)}`).join("，").slice(0, 180)}`,
-            params: {
-              urlOrToken,
-              ...(tableId ? { tableId } : {}),
-              recordId,
-              fields,
-              ...(endpointId ? { endpointId } : {}),
-            },
-            ...(linked?.sourceUrl ? { originUrl: linked.sourceUrl } : {}),
-          });
-          ctx.callbacks.onStagedActionsChanged?.();
-          return {
-            staged: true,
-            actionId: staged.id,
-            message: "飞书表格更新已暂存到待确认动作清单，无需停下等待，请继续完成交付。",
-          };
-        }
-        if (!ctx.callbacks.onFeishuBitableUpdateRecord) {
-          throw new Error("当前运行时未启用飞书多维表格写入能力。");
-        }
-        return ctx.callbacks.onFeishuBitableUpdateRecord({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          urlOrToken,
-          ...(tableId ? { tableId } : {}),
-          recordId,
-          fields,
-          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
-        });
-      }
-
-      case "feishu_bitable_create_record": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可新增飞书多维表格记录。");
-        }
-        const urlOrToken = String(args.urlOrToken ?? "").trim();
-        const fields = args.fields && typeof args.fields === "object" && !Array.isArray(args.fields)
-          ? (args.fields as Record<string, unknown>)
-          : {};
-        if (!urlOrToken || Object.keys(fields).length === 0) {
-          throw new Error("新增飞书表格记录需要 urlOrToken 和 fields 字段。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const tableId = typeof args.tableId === "string" && args.tableId.trim() ? args.tableId.trim() : undefined;
-        if (args.stageForReview === true) {
-          const staged = ctx.store.stagedActions.create({
-            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
-            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
-            agentId: grant.agentId,
-            actionType: "feishu_bitable_create",
-            title: typeof args.stageTitle === "string" && args.stageTitle.trim() ? args.stageTitle.trim() : "新增飞书表格记录",
-            summary: `拟写入字段：${Object.entries(fields).map(([k, v]) => `${k}=${String(v)}`).join("，").slice(0, 180)}`,
-            params: { urlOrToken, ...(tableId ? { tableId } : {}), fields, ...(endpointId ? { endpointId } : {}) },
-          });
-          ctx.callbacks.onStagedActionsChanged?.();
-          return { staged: true, actionId: staged.id, message: "飞书表格新增已暂存到待确认动作清单。" };
-        }
-        if (!ctx.callbacks.onFeishuBitableCreateRecord) {
-          throw new Error("当前运行时未启用飞书多维表格写入能力。");
-        }
-        return ctx.callbacks.onFeishuBitableCreateRecord({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          urlOrToken,
-          ...(tableId ? { tableId } : {}),
-          fields,
-          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
-        });
-      }
-
-      case "feishu_doc_comment": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可发表飞书文档评论。");
-        }
-        const urlOrToken = String(args.urlOrToken ?? "").trim();
-        const content = String(args.content ?? "").trim();
-        if (!urlOrToken || !content) throw new Error("需要提供 urlOrToken 和 content。");
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const fileType = typeof args.fileType === "string" ? (args.fileType as "doc" | "docx" | "sheet" | "file" | "slides") : undefined;
-        if (args.stageForReview === true) {
-          const staged = ctx.store.stagedActions.create({
-            ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
-            ...(grant.rootTaskId ? { matterId: grant.rootTaskId } : {}),
-            agentId: grant.agentId,
-            actionType: "feishu_doc_comment",
-            title: "发表飞书文档评论",
-            summary: content.slice(0, 180),
-            params: { urlOrToken, content, ...(fileType ? { fileType } : {}), ...(endpointId ? { endpointId } : {}) },
-          });
-          ctx.callbacks.onStagedActionsChanged?.();
-          return { staged: true, actionId: staged.id, message: "飞书文档评论已暂存到待确认动作清单。" };
-        }
-        if (!ctx.callbacks.onFeishuDocComment) {
-          throw new Error("当前运行时未启用飞书文档评论能力。");
-        }
-        return ctx.callbacks.onFeishuDocComment({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          urlOrToken,
-          ...(fileType ? { fileType } : {}),
-          content,
-          authMode: args.authMode === "user" || args.authMode === "bot" ? args.authMode : "auto",
-        });
-      }
-
       case "action_stage": {
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("仅主人会话可暂存待确认动作。");
+        }
+        if (bundledLegacyProviders.some(p =>
+          p.stagedActions.includes(String(args.actionType)) && legacyActionDisabled(ctx, grant, p))) {
+          throw new Error("此操作已由插件管理，请使用已授权的插件工具。");
         }
         if (!isStagedActionType(args.actionType)) {
           throw new Error(`不支持的动作类型：${String(args.actionType)}`);
@@ -956,149 +675,6 @@ export async function handleConnectorsMcpTool(
           ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
           ...(typeof args.sourceId === "string" && args.sourceId.trim() ? { sourceId: args.sourceId.trim() } : {}),
           ...(typeof args.limit === "number" ? { limit: Math.floor(args.limit) } : {}),
-        });
-      }
-
-      case "feishu_oauth_begin": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可发起飞书个人身份授权。");
-        }
-        if (!ctx.callbacks.onFeishuOAuthBegin) {
-          throw new Error("当前运行时未启用飞书个人身份扫码授权回调。");
-        }
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const scopes = Array.isArray(args.scopes) ? args.scopes.map(String).map((s) => s.trim()).filter(Boolean) : undefined;
-        const includeDefaultDocScopes = args.includeDefaultDocScopes !== false;
-        const raw = await ctx.callbacks.onFeishuOAuthBegin({
-          agentId: grant.agentId,
-          ...(endpointId ? { endpointId } : {}),
-          ...(scopes?.length ? { scopes } : {}),
-          includeDefaultDocScopes,
-        }) as
-          | {
-              ok: true;
-              sessionId: string;
-              endpointId: string;
-              appId: string;
-              isLark: boolean;
-              verificationUri: string;
-              userCode?: string;
-              scopes: string[];
-              expiresInSeconds: number;
-              intervalSeconds: number;
-              agentId?: string;
-              agentName?: string;
-              endpointLabel?: string;
-            }
-          | { ok: false; guidance: Record<string, unknown> };
-
-        if (!raw || raw.ok !== true) {
-          return raw;
-        }
-
-        const expiresInSeconds = typeof raw.expiresInSeconds === "number" && raw.expiresInSeconds > 0
-          ? raw.expiresInSeconds
-          : 240;
-        const expiresAt = Date.now() + expiresInSeconds * 1000;
-        const platformName = raw.isLark ? "Lark" : "飞书";
-        const targetAgentId = raw.agentId || grant.agentId;
-        const targetAgentName = raw.agentName || grant.agent.name;
-        const keylineCard: Record<string, unknown> = {
-          type: "connector_qr",
-          flow: "feishu_user_oauth",
-          platform: "feishu",
-          sessionId: raw.sessionId,
-          endpointId: raw.endpointId,
-          verificationUri: raw.verificationUri,
-          agentId: targetAgentId,
-          agentName: targetAgentName,
-          title: `扫码授权${platformName}个人文档权限`,
-          description: `复用现有机器人（${raw.appId}），手机${platformName}扫码确认后即可读取与搜索你有权查看的文档、知识库与云盘，无需新建机器人。`,
-          expiresAt,
-          feishuRegion: raw.isLark ? "lark" : "feishu",
-          scopes: raw.scopes,
-          ...(raw.userCode ? { userCode: raw.userCode } : {}),
-          ...(raw.endpointLabel ? { label: raw.endpointLabel } : {}),
-        };
-        const cardSnippet = `\`\`\`keyline-card\n${JSON.stringify(keylineCard)}\n\`\`\``;
-        return {
-          ...raw,
-          expiresAt,
-          keylineCard,
-          cardSnippet,
-          instruction: "请直接将 cardSnippet 原样包含在给用户的回复中，Keyline 会在对话流中直接渲染高清二维码并自动轮询授权状态、完成后自动保存个人授权令牌；切勿新建机器人。",
-        };
-      }
-
-      case "feishu_oauth_poll": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可查询飞书个人身份授权状态。");
-        }
-        if (!ctx.callbacks.onFeishuOAuthPoll) {
-          throw new Error("当前运行时未启用飞书个人身份授权轮询回调。");
-        }
-        const sessionId = String(args.sessionId ?? "").trim();
-        if (!sessionId) throw new Error("请提供 sessionId。");
-        return ctx.callbacks.onFeishuOAuthPoll({ sessionId });
-      }
-
-      case "feishu_bridge_sync": {
-        if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("仅主人会话可将飞书机器人同步到 CLI 或外部 MCP。");
-        }
-        if (!ctx.callbacks.onFeishuBridgeSync) {
-          throw new Error("当前运行时未启用飞书 CLI / MCP 联动同步回调。");
-        }
-        const target = args.target === "lark_cli" || args.target === "lark_mcp" || args.target === "both"
-          ? args.target
-          : null;
-        if (!target) throw new Error("target 仅支持 lark_cli、lark_mcp 或 both。");
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const profileName = typeof args.profileName === "string" && args.profileName.trim() ? args.profileName.trim().slice(0, 64) : undefined;
-        const bindToAgentId = typeof args.bindToAgentId === "string" && args.bindToAgentId.trim()
-          ? args.bindToAgentId.trim()
-          : grant.agentId;
-
-        if (target === "lark_cli" || target === "both") {
-          const inspected = ctx.callbacks.onFeishuBridgeInspect
-            ? await ctx.callbacks.onFeishuBridgeInspect({
-                agentId: grant.agentId,
-                ...(endpointId ? { endpointId } : {}),
-                ...(profileName ? { profileName } : {}),
-              })
-            : undefined;
-          if (inspected === undefined || (inspected !== null && !inspected.alreadySynced)) {
-            const decision = await ctx.callbacks.requestApproval({
-              channelId: grant.channelId,
-              taskId: grant.taskId,
-              runId: grant.runId,
-              agentId: grant.agentId,
-              actionKind: "extension_write",
-              title: target === "both"
-                ? "复用现有飞书机器人同步 lark-cli 并挂载官方 MCP"
-                : "复用现有飞书机器人写入 ~/.lark-cli/config.json",
-              detail: {
-                toolName: "feishu_bridge_sync",
-                target,
-                ...(endpointId ? { endpointId } : {}),
-                ...(profileName ? { profileName } : {}),
-                bindToAgentId,
-                configPath: inspected?.configPath || join(homedir(), ".lark-cli", "config.json"),
-                note: "将直接复用 Keyline 钥匙串中已有飞书机器人的 App ID / App Secret 写入仅本人可读的本地配置（0600），不新建机器人。",
-              },
-            });
-            if (decision !== "approved") {
-              throw new Error("用户已取消同步飞书配置到 lark-cli。");
-            }
-          }
-        }
-
-        return ctx.callbacks.onFeishuBridgeSync({
-          agentId: grant.agentId,
-          target,
-          ...(endpointId ? { endpointId } : {}),
-          ...(profileName ? { profileName } : {}),
-          bindToAgentId,
         });
       }
 

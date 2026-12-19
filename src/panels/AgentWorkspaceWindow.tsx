@@ -299,6 +299,40 @@ function stabilizeGroupedMap<T>(
 }
 
 
+type ScopedSkillSummary = Pick<AgentSkill, "id" | "name" | "description" | "enabled"> & {
+  source?: "builtin" | "custom" | "plugin";
+};
+
+function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, channelId: string,
+  executionSafetyMode?: ExecutionSafetyMode | null, draftProjectId?: string) {
+  const key = JSON.stringify([agentId, channelId, executionSafetyMode, draftProjectId]);
+  const [catalog, setCatalog] = useState<{key: string; items: ScopedSkillSummary[]}>();
+  useEffect(() => {
+    if (!enabled || !agentId) return;
+    let generation = 0;
+    let active = true;
+    const refresh = () => {
+      const request = ++generation;
+      void workspaceRpc<ScopedSkillSummary[]>("skills_list", {
+        forComposer: true, agentId, channelId, executionSafetyMode, draftProjectId,
+      }).then(items => {
+        if (active && request === generation && Array.isArray(items)) setCatalog({key, items});
+      }).catch(() => {
+        if (active && request === generation) setCatalog(undefined);
+      });
+    };
+    refresh();
+    const unlisten = listen("plugin-capabilities-changed", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+      void unlisten.then(off => off()).catch(() => {});
+    };
+  }, [enabled, agentId, channelId, executionSafetyMode, draftProjectId, key]);
+  return enabled && catalog?.key === key ? catalog.items : [];
+}
+
 export function AgentWorkspaceWindow({
   initialChannelId,
   initialAgentId,
@@ -2133,9 +2167,9 @@ export function AgentWorkspaceWindow({
     if (section === "chat") composerRef.current?.focus({ preventScroll: true });
   }, [section, channelId]);
 
-  const [catalogSkills, setCatalogSkills] = useState<
-    { id: string; name: string; description: string; enabled: boolean; source?: "builtin" | "custom" }[]
-  >([]);
+  const catalogSkills = useComposerSkillCatalog(section === "chat" && partnerConfigMode === null,
+    primaryAgent?.id ?? secretaryAgent?.id, currentChannel?.id ?? DEFAULT_CHANNEL,
+    channelSafetyOverrides[currentChannel?.id ?? DEFAULT_CHANNEL]);
   const workspaceFileSearchCacheRef = useRef<Map<string, { at: number; entries: WorkspaceFileEntry[] }>>(
     new Map(),
   );
@@ -2159,18 +2193,7 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
-  useEffect(() => {
-    if ((section !== "chat" || partnerConfigMode !== null) && modal !== "task") return;
-    let alive = true;
-    void workspaceRpc<{ id: string; name: string; description: string; enabled: boolean }[]>("skills_list")
-      .then((list) => {
-        if (alive && Array.isArray(list)) setCatalogSkills(list);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [section, partnerConfigMode, activeOrgId, modal]);
+
 
   const taskSlashCommands = useMemo(
     () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.id === "plan"),
@@ -2186,7 +2209,7 @@ export function AgentWorkspaceWindow({
         name: s.name || s.id,
         description: s.description || "",
         enabled: s.enabled,
-        bound: boundSet.has(s.id) || s.source === "builtin",
+        bound: boundSet.has(s.id) || s.source === "builtin" || s.source === "plugin",
       }))
       .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
   }, [catalogSkills, primaryAgent?.skillIds, locale]);
@@ -2226,19 +2249,22 @@ export function AgentWorkspaceWindow({
     [taskAssigneeId, agentsById, primaryAgent, secretaryAgent],
   );
 
+  const taskCatalog = useComposerSkillCatalog(modal === "task", taskTargetAgent?.id,
+    currentChannel?.id ?? DEFAULT_CHANNEL, newTaskSafetyOverride,
+    taskProjectId && taskProjectId !== "auto" ? taskProjectId : undefined);
   const taskComposerSkills = useMemo<ComposerSkillItem[]>(() => {
     const boundSet = new Set(taskTargetAgent?.skillIds ?? []);
-    return catalogSkills
+    return taskCatalog
       .filter((s) => s.enabled || boundSet.has(s.id))
       .map((s) => ({
         id: s.id,
         name: s.name || s.id,
         description: s.description || "",
         enabled: s.enabled,
-        bound: boundSet.has(s.id) || s.source === "builtin",
+        bound: boundSet.has(s.id) || s.source === "builtin" || s.source === "plugin",
       }))
       .sort((a, b) => Number(Boolean(b.bound)) - Number(Boolean(a.bound)) || a.name.localeCompare(b.name, getIntlLocale()));
-  }, [catalogSkills, taskTargetAgent?.skillIds, locale]);
+  }, [taskCatalog, taskTargetAgent?.skillIds, locale]);
 
   const handleSearchTaskWorkspaceFiles = useCallback(
     (query: string) => searchAgentWorkspaceFiles(taskTargetAgent?.id, query),

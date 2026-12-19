@@ -15,6 +15,8 @@ export interface CapabilityResource {
   title: string;
   account: string;
   hosts?: string[];
+  /** Opt in to UUID normalization, optionally from the final path segment on declared hosts. */
+  idFormat?: "uuid";
   view?: { id:string; title:string; section:string; actions:string[] };
 }
 export interface CapabilityField {
@@ -55,7 +57,9 @@ export interface CapabilityEventSource {
   resource: string;
   actionId?: string;
   paramsTemplate?: Record<string,string>;
-  filters?: {key:string; title:string}[];
+  filters?: {key:string; title:string; idFormat?:"uuid"}[];
+  /** The approved read action provides a semantic fingerprint and local summary. */
+  changeDigest?: boolean;
   delivery: ("poll" | "webhook" | "stream")[];
 }
 export interface CapabilityWebApp {
@@ -89,6 +93,8 @@ export interface CapabilityIdentity {
   error?: string;
 }
 export interface CapabilityPlugin extends CapabilityDeclarations {
+  replacesLegacyAccess?: boolean;
+  pendingActions?: string[];
   skillChoices?: { id:string; title:string; description:string; enabled:boolean; actionIds?:string[] }[];
   slug: string;
   name: string;
@@ -105,6 +111,7 @@ export interface CapabilityGrant {
 }
 export interface CapabilityResult {
   data: unknown;
+  change?: { fingerprint:string; summary:string };
   title?: string;
   url?: string;
   subject?: string;
@@ -123,6 +130,7 @@ export interface CapabilityReceipt {
   projectId?: string;
   source: "panel" | "agent" | "automation" | "cli";
   suspended?: boolean;
+  showChange?: boolean;
   requiresBrowserIdentity?: boolean;
   reference?: {resourceId:string;version?:string;partId?:string};
   before?: unknown;

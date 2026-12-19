@@ -1,3 +1,4 @@
+import { exportPluginPreferences, importPluginPreferences, type PluginPreferences } from "./plugins/capability-preferences.ts";
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import {
   existsSync,
@@ -168,7 +169,9 @@ interface EncryptedSecretsEnvelopeV1 {
   count: number;
 }
 
+
 interface BackupV2WorkspacePayload {
+  pluginPreferences?: PluginPreferences;
   organizations: Array<Pick<Organization, "id" | "name" | "slug" | "workspaceDir">>;
   projects: Array<{
     id: string;
@@ -917,6 +920,7 @@ export async function collectWorkspaceBackupV2Entries(
   }
 
   const workspace: BackupV2WorkspacePayload = {
+    pluginPreferences: exportPluginPreferences(store, agents.map(a => a.id)),
     organizations,
     projects,
     agents,
@@ -2206,6 +2210,11 @@ async function restoreParsedWorkspaceBackupV2(
     } catch (err) {
       warnings.push(`部分凭据写回系统钥匙串失败：${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  if (workspace.pluginPreferences) {
+    const count = importPluginPreferences(store,workspace.pluginPreferences,agentIdMap);
+    if (count) warnings.push("备份中的插件授权已保留为待确认记录，需在本机核对账号并重新授权。");
   }
 
   syncOptions?.onIdMaps?.({

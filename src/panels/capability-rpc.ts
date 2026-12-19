@@ -31,6 +31,7 @@ export const capabilities = {
   skill: (slug:string,skillId:string,agentId:string,enabled:boolean) =>
     call("plugin_capability_skill",{slug,skillId,agentId,enabled}),
   list: (scope: ConversationScope & {includeLocalChannels?:boolean}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
+  dismissReminders: (slug:string, agentId:string) => call("plugin_capability_dismiss_reminders",{slug,agentId}),
   grant: (grant: CapabilityGrant, enabled: boolean) =>
     call("plugin_capability_grant", { ...grant, enabled }),
   run: (scope: ConversationScope, target: Target, actionId: string, input: CapabilityInput, requestId: string) =>

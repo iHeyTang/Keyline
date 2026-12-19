@@ -94,7 +94,7 @@ test("the MCP skills API reads only authorized plugin files and rechecks every r
   await toggle("lark-base",true);
   await grant("bot.rows",false);
   await assert.rejects(run({id,filePath}));
-  assert.ok((await run({id:"feishu-liaison"})).content);
+  await assert.rejects(run({id:"feishu-liaison"}));
 });
 
 test("legacy connector guidance is scoped to sessions without the new plugin grants", async t => {
@@ -111,5 +111,38 @@ test("legacy connector guidance is scoped to sessions without the new plugin gra
   assert.doesNotMatch(prompt(), /飞书原生联动|lark-cli auth/);
   assert.match(engine.buildBoundCapabilitiesPrompt(agent, [], [], undefined, "external").join("\n"), /当前为外部会话/);
   await grant("bot.rows", false);
-  assert.match(prompt(), /飞书原生联动与文档能力/);
+  assert.doesNotMatch(prompt(), /飞书原生联动与文档能力/);
+});
+
+test("read-only adoption retires every broad owner tool across revokes and restarts, preserving external bot reads", async t => {
+  const {dir,store,scope,agent,engine,grant,host} = fixture(t);
+  store.connectors.upsertPartnerConnector({
+    agentId: agent.id, platform: "feishu", label: "Test Robot", enabled: true,
+    config: {domain: "https://open.feishu.cn"}, modes: ["owner_dm","group"],
+  });
+  const context = {...scope,agent,runId:"run",taskDir:dir,cwd:dir,role:"partner",
+    externalTrustScope:"owner",hotContext:{feishu:true}};
+  const legacy = (g=context) => [...engine.mcp.catalogForGrant(g).authorizedTools.keys()].filter(n=>n.startsWith("feishu_"));
+  const visible = () => engine.mcp.toolsForGrant(context).map(tool=>tool.name);
+  assert.equal(legacy().length,11);
+  assert.ok(visible().includes("feishu_doc_read"));
+  await grant("bot.rows");
+  assert.deepEqual(legacy(),[]);
+  assert.ok(visible().some(n=>n.startsWith("kl_bot_rows_")));
+  assert.deepEqual(legacy({...context,externalTrustScope:"external"}),["feishu_doc_read"]);
+  assert.equal(host.managesProvider(feishuSlug,"unrelated"),false);
+  for (const name of ["feishu_doc_read","feishu_bitable_update_record","feishu_bitable_create_record","feishu_doc_comment"]) {
+    await assert.rejects(engine.mcp.handleRpc(context,"tools/call",{name,arguments:{}}),/无权|授权/);
+    await assert.rejects(engine.mcp.executeHandlerTool(context,name,{}),/授权/);
+  }
+  for (const actionType of ["feishu_bitable_update","feishu_bitable_create","feishu_doc_comment"]) {
+    await assert.rejects(engine.mcp.executeHandlerTool(context,"action_stage",{actionType}),/授权/);
+  }
+  assert.throws(()=>engine.handle("feishu_doc_comment",scope),/授权/);
+  await grant("bot.rows",false);
+  assert.deepEqual(legacy(),[]);
+  assert.ok(!visible().some(n=>n.startsWith("kl_bot_rows_")));
+  const {CapabilityRuntime} = await import("./plugins/capability-runtime.ts");
+  const runtime = new CapabilityRuntime({dataDir:dir,bindings:()=>[],resolveProject:()=>undefined});
+  assert.equal(runtime.managesLegacy(feishuSlug,agent.id),true);
 });

@@ -8,6 +8,7 @@ import {
   type PlaybookLike,
 } from "../../packages/agent/composer-commands.ts";
 import { tr } from "./i18n.ts";
+import { matchComposerSkill, skillAliases } from "../../packages/agent/skill-names.ts";
 
 export type ComposerSyntaxKind = "partner" | "file" | "command" | "skill";
 
@@ -46,7 +47,7 @@ export interface ParsedUserBubbleContent {
   body: string;
 }
 
-const SLASH_TOKEN_RE = /^([^\s/,，。！？!?:：;；()（）[\]【】]+)/u;
+const SLASH_TOKEN_RE = /^(plugin:[a-z0-9_.-]+:[a-z0-9_.-]+|[^\s/,，。！？!?:：;；()（）[\]【】]+)/u;
 const AT_SINGLE_TOKEN_RE = /^([^\s@,，。！？!?:：;；()（）[\]【】]{1,120})/u;
 const KNOWN_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|jsonc?|md|mdx|css|scss|less|html?|xml|svg|ya?ml|toml|ini|env|lock|rs|py|go|java|kt|swift|rb|php|sh|zsh|bash|sql|sqlite|db|txt|log|csv|tsv|pdf|png|jpe?g|webp|gif|mp4|mp3|wav|zip|tar|gz|docx?|xlsx?|pptx?|vue|svelte|astro|proto|graphql)$/i;
 
@@ -180,11 +181,22 @@ export function tokenizeComposerSyntax(
   // Build longest-first skill candidates
   const skillCandidates: SkillCandidate[] = [];
   const seenSkillKeys = new Set<string>();
+  const aliases = skillAliases(skills);
+  const byId = new Map(skills.map(skill => [skill.id.toLowerCase(),skill]));
+  const uniqueNames = new Map<string,typeof skills[number] | null>();
   for (const skill of skills) {
-    for (const raw of [skill.name.trim(), skill.id.trim()]) {
+    const key = skill.name.trim().toLowerCase();
+    uniqueNames.set(key, uniqueNames.has(key) ? null : skill);
+  }
+  for (const skill of skills) {
+    const alias = aliases.get(skill.id);
+    if (alias) byId.set(alias, skill);
+  }
+  for (const skill of skills) {
+    for (const raw of [skill.name.trim(), skill.id.trim(), aliases.get(skill.id)]) {
       if (!raw) continue;
       const lower = raw.toLowerCase();
-      if (seenSkillKeys.has(lower)) continue;
+      if (seenSkillKeys.has(lower) || (byId.get(lower) ?? uniqueNames.get(lower)) !== skill) continue;
       seenSkillKeys.add(lower);
       skillCandidates.push({ key: raw, keyLower: lower, skill });
     }
@@ -252,9 +264,7 @@ export function tokenizeComposerSyntax(
           plainStart = end;
           continue;
         }
-        const skill = skills.find(
-          (s) => s.id.trim().toLowerCase() === lower || s.name.trim().toLowerCase() === lower,
-        );
+        const skill = matchComposerSkill(skills, lower);
         if (skill) {
           flushPlain(i);
           segments.push({

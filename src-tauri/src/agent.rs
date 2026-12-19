@@ -2195,6 +2195,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_platforms_list",
     "plugins_list",
     "plugin_capability_list",
+    "plugin_capability_dismiss_reminders",
     "plugin_capability_skill",
     "plugin_capability_grant",
     "plugin_capability_invoke",

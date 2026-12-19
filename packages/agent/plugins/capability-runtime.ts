@@ -1,3 +1,5 @@
+import type { PluginPreferences } from "./capability-preferences.ts";
+import { resourceId as canonicalId } from "./resource-id.ts";
 import { McpPreflightError } from "./capability-mcp-plan.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -27,6 +29,7 @@ function validateRequest(binding:CapabilityBinding,action:CapabilityAction,input
     check(isRecord(input) && Buffer.byteLength(JSON.stringify(input)) <= 256 * 1024, "MCP 工具参数无效或过大");
   } else validateInput(action,input);
 }
+
 interface RuntimeOptions {
   dataDir: string;
   bindings: () => CapabilityBinding[];
@@ -37,7 +40,7 @@ interface RuntimeOptions {
 type SavedGrant = CapabilityGrant & { revision: string };
 type SavedReceipt = CapabilityReceipt & { revision: string; request: string; recoveryKey?:string; ownerLookup?:boolean };
 type Handoff = { slug?:string; scope:string; endpointId:string; resource:string };
-type Journal = { version: 1; disabledSkills?:{slug:string;id:string;agentId:string}[]; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
+type Journal = { version: 1; reauthorize?:PluginPreferences["access"]; disabledSkills?:{slug:string;id:string;agentId:string}[]; managedWrites?:string[]; handoffs?:Handoff[]; grants: SavedGrant[]; receipts: SavedReceipt[] };
 type Target = Pick<CapabilityGrant,"slug" | "endpointId" | "actionId">;
 const key = (...values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
 const scopeOf = (r: CapabilityScope) => r.taskId ? "task:" + r.taskId : "channel:" + (r.channelId ?? "");
@@ -62,6 +65,10 @@ export function checkedResult(raw: unknown, plugin: CapabilityPlugin, action: Ca
     "插件结果为空或过大，请改用分页或文件交付");
   check(!raw.status || ["running","success","failed"].includes(String(raw.status)), "无效的插件回执");
   const result: CapabilityResult = { data: raw.data };
+  if (action.risk === "read" && isRecord(raw.change) && typeof raw.change.summary === "string" &&
+      typeof raw.change.fingerprint === "string" && /^[a-f0-9]{64}$/.test(raw.change.fingerprint)) {
+    result.change = { fingerprint: raw.change.fingerprint, summary: raw.change.summary.trim().slice(0, 1800) };
+  }
   if (typeof raw.title === "string") result.title = raw.title.slice(0,500);
   if (typeof raw.remoteId === "string") result.remoteId = raw.remoteId;
   if (raw.status) result.status = raw.status as CapabilityResult["status"];
@@ -97,6 +104,11 @@ export class CapabilityRuntime {
         const data = JSON.parse(readFileSync(this.file, "utf8"));
         check(data?.version === 1 && Array.isArray(data.grants) && Array.isArray(data.receipts), "回执版本不支持");
         this.journal = data;
+        // Older journals only marked migrated writers. A previous read grant also
+        // replaces the old broad connector policy, including after a later revoke.
+        const managed = new Set(this.journal.managedWrites ?? []);
+        for (const grant of this.journal.grants) managed.add(key(grant.slug,grant.agentId));
+        this.journal.managedWrites = [...managed];
         for (const r of this.journal.receipts) {
           if (r.status === "running" && !r.result?.nextInput) {
             r.status = "unknown";
@@ -190,6 +202,48 @@ export class CapabilityRuntime {
     return r;
   }
 
+  publishAutomationSummary(id: string) {
+    const receipt = this.get(id);
+    this.verify(receipt);
+    check(receipt.source === "automation" && receipt.status === "success" &&
+      receipt.risk === "read" && receipt.result?.change, "只能发布已授权的读取摘要");
+    receipt.showChange = true;
+    this.save();
+  }
+
+  preferences(agentIds:string[]):PluginPreferences {
+    const grants = this.journal.grants;
+    const access = [...(this.journal.reauthorize ?? []), ...grants.map(g=>({
+      slug:g.slug, agentId:g.agentId, actionId:g.actionId, accountKey:key(g.slug,g.endpointId),
+    }))];
+    const managed = this.options.bindings().filter(b=>b.legacyAction)
+      .flatMap(({plugin:{slug}})=> agentIds.filter(id=>this.managesLegacy(slug,id)).map(agentId=>({slug,agentId})));
+    return {managed,disabled:structuredClone(this.journal.disabledSkills ?? []),
+      access:[...new Map(access.map(g=>[key(g.slug,g.agentId,g.actionId,g.accountKey),g])).values()]};
+  }
+
+  mergePreferences(incoming:PluginPreferences) {
+    const managed = new Set(this.journal.managedWrites);
+    for (const g of [...incoming.managed,...incoming.access]) managed.add(key(g.slug,g.agentId));
+    this.journal.managedWrites = [...managed];
+    const disabled = [...(this.journal.disabledSkills ?? []), ...incoming.disabled];
+    this.journal.disabledSkills = [...new Map(disabled.map(g=>[key(g.slug,g.agentId,g.id),g])).values()];
+    const access = [...(this.journal.reauthorize ?? []), ...incoming.access];
+    const existing = new Set(this.journal.grants.map(g=>key(g.slug,g.agentId,g.actionId,key(g.slug,g.endpointId))));
+    this.journal.reauthorize = [...new Map(access.map(g=>[key(g.slug,g.agentId,g.actionId,g.accountKey),g]))]
+      .filter(([id])=>!existing.has(id)).map(([,g])=>g);
+    this.save();
+  }
+
+  dismissPendingActions(slug:string,agentId:string) {
+    this.journal.reauthorize = this.journal.reauthorize?.filter(g=>g.slug!==slug || g.agentId!==agentId);
+    this.save();
+  }
+
+  pendingActions(slug:string,agentId:string) {
+    return [...new Set(this.journal.reauthorize?.filter(g=>g.slug===slug && g.agentId===agentId).map(g=>g.actionId))];
+  }
+
   private activeGrant(g: SavedGrant) {
     try { return this.resolve(g).revision === g.revision; } catch { return false; }
   }
@@ -243,20 +297,25 @@ export class CapabilityRuntime {
     return {ok:true};
   }
 
-  managesWrites(slug:string, agentId:string) {
-    return !!this.journal.managedWrites?.includes(key(slug,agentId));
+  // Keep the v1 journal key readable by older builds. A damaged journal must not
+  // silently switch an existing owner session to the unscoped legacy catalog.
+  managesLegacy(slug:string, agentId:string) {
+    return this.disabled || !!this.journal.managedWrites?.includes(key(slug,agentId));
   }
 
   grant(g: CapabilityGrant, enabled: boolean) {
     check(typeof g.agentId === "string" && g.agentId.trim(), "请先选择伙伴");
-    const { action, revision } = this.resolve(g);
+    const { binding, action, revision } = this.resolve(g);
+    if (g.resourceId) g = {...g, resourceId: canonicalId(g.resourceId, binding.plugin.resources?.find(r => r.id === action.resource))};
     check(action.expose.includes("agent") || action.expose.includes("automation"),"动作未开放给伙伴");
     check(!g.resourceId || action.resourceKey, "该动作不支持按资源授权");
     this.journal.grants = this.journal.grants.filter(x => grantKey(x) !== grantKey(g));
     if (enabled) {
       this.journal.grants.push({ ...g, revision });
-      if (action.risk === "write" && this.resolve(g).binding.legacyAction && !this.managesWrites(g.slug,g.agentId)) {
-        // Revoking a grant must never re-enable direct writes via a legacy alias.
+      this.journal.reauthorize = this.journal.reauthorize?.filter(item => item.agentId !== g.agentId ||
+        item.actionId !== g.actionId || item.slug !== g.slug || item.accountKey !== key(g.slug,g.endpointId));
+      if (this.resolve(g).binding.legacyAction && !this.managesLegacy(g.slug,g.agentId)) {
+        // A revoked or out-of-scope grant must never reactivate legacy aliases.
         (this.journal.managedWrites ??= []).push(key(g.slug,g.agentId));
       }
     }
@@ -312,6 +371,10 @@ export class CapabilityRuntime {
       r.revision = "";
     }
     if (purge) {
+      if (slug && !endpointId && this.journal.reauthorize?.some(x=>x.slug===slug)) {
+        this.journal.reauthorize = this.journal.reauthorize.filter(x=>x.slug!==slug);
+        changed = true;
+      }
       if (slug && !endpointId && this.journal.disabledSkills?.some(x=>x.slug===slug)) {
         this.journal.disabledSkills = this.journal.disabledSkills.filter(x=>x.slug!==slug);
         changed = true;
@@ -330,13 +393,20 @@ export class CapabilityRuntime {
     check(action.expose.includes(source === "cli" ? "agent" : source), "该入口未获准执行此动作");
     check(typeof requestId === "string" && requestId.length > 0 && requestId.length <= 200,"缺少请求编号");
     validateRequest(binding,action,input);
+    const resource = binding.plugin.resources?.find(r => r.id === action.resource);
+    if (resource?.idFormat && action.resourceKey && input[action.resourceKey] !== undefined) {
+      input = {...input, [action.resourceKey]: canonicalId(input[action.resourceKey], resource)};
+    }
     const request = key(t.slug,t.endpointId,source,scope.agentId,scopeOf(scope),requestId);
     const existing = this.journal.receipts.find(r => r.request === request);
     if (existing) {
       check(!existing.ownerLookup && !existing.suspended,"原请求已暂停，请由用户核对");
       this.verify(existing);
       check(existing.actionId === t.actionId && key(existing.input) === key(input),"不能用同一请求编号变更动作或参数");
-      if (source === "automation" && action.risk === "read" && existing.status === "failed") {
+      // Read bodies are in memory only. If delivery was interrupted after a
+      // successful read, re-fetch it under the current grant after a restart.
+      if (source === "automation" && action.risk === "read" && (existing.status === "failed" ||
+          ("delivery" in t && t.delivery && existing.status === "success" && !existing.result))) {
         existing.status = "running";
         return this.execute(existing);
       }
@@ -497,8 +567,15 @@ export class CapabilityRuntime {
     const result = checkedResult(raw,binding.plugin,action);
     check(!result.status || result.status === "success","引用资源已失效，请重新选择");
     const data = isRecord(result.data) ? result.data : {};
-    const part = partId && Array.isArray(data.blocks) ? data.blocks.find(b => isRecord(b) && b.id === partId) : undefined;
-    check(!partId || (part && typeof part.text === "string"),"选中的内容已不可用，请重新读取");
+    // Match the selected identifier in the newly authorized response, never
+    // accept text or a citation link from the renderer. A repeated ID is ambiguous.
+    const blocks = partId && Array.isArray(data.blocks) ? data.blocks.filter(b => isRecord(b) && b.id === partId) : [];
+    const items = partId && Array.isArray(data.items)
+      ? data.items.filter(i => isRecord(i) && i.canReference === true && i.id === partId) : [];
+    const part = blocks[0] ?? items[0];
+    const selectedText = items.length ? part?.description : part?.text;
+    check(!partId || (blocks.length + items.length === 1 && typeof selectedText === "string"),
+      "选中的内容已不可用，请重新读取");
     const resourceId = result.remoteId ?? (action.resourceKey && r.input[action.resourceKey]);
     const version = part?.version ?? data.version;
     const reference = typeof resourceId === "string" ? {resourceId,
@@ -511,7 +588,13 @@ export class CapabilityRuntime {
       r.result = result;
       this.save();
     }
-    return {...result,...reference,...(part ? {data:{text:part.text}} : {})};
+    if (items.length) {
+      const source = checkedResult({
+        data:{text:selectedText}, remoteId:partId, url:part.url, title:part.title,
+      },binding.plugin,action);
+      return {...source,...reference,resourceId:partId};
+    }
+    return {...result,...reference,...(part ? {data:{text:selectedText}} : {})};
   }
 
   scoped(id: unknown, scope: CapabilityScope, reference = false) {
@@ -522,9 +605,11 @@ export class CapabilityRuntime {
     return { receipt:receiptView(r), result:r.result, action, plugin:binding.plugin };
   }
 
-  tools(scope: CapabilityScope) {
+  tools(scope: CapabilityScope, draftProjectId?: string) {
     if (!scope.agentId || !this.journal.grants.some(g => g.agentId === scope.agentId)) return [];
-    const projectId = this.options.resolveProject(scope.taskId);
+    // A new task may preview its project catalog before there is a task ID.
+    // Calls and receipt verification always resolve the saved task's actual project.
+    const projectId = scope.taskId ? this.options.resolveProject(scope.taskId) : draftProjectId;
     const tools = new Map<string,{pluginSlug:string;pluginName:string;target:Target;tool:{
       name:string;description:string;inputSchema:Record<string,unknown>;riskLevel:"read"|"write"
     }}>();

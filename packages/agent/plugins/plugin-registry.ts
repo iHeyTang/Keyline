@@ -56,6 +56,7 @@ import type { ApplyWorkspaceChangesResult, WorkspaceDiffSummary } from "../works
 import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execution-backend.ts";
 import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI18n } from "./plugin-i18n.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
+import { signPlugin, verifyPluginPublisher } from "./plugin-publisher.ts";
 import { parseCapabilities } from "./capability-manifest.ts";
 import { inspectPluginSkills, type PluginSkillSource } from "./plugin-skills.ts";
 import {
@@ -648,13 +649,13 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     throw new Error("manifest.json 必须是合法的 JSON 对象。");
   }
 
-  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 2) {
+  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 3) {
     throw new Error(
-      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v2），请先升级 Keyline 后再安装。`,
+      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v3），请先升级 Keyline 后再安装。`,
     );
   }
-  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) {
-    throw new Error("不支持的 Keyline Plugin schemaVersion（当前支持 1 和 2）。");
+  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2 && raw.schemaVersion !== 3) {
+    throw new Error("不支持的 Keyline Plugin schemaVersion（当前支持 1、2、3）。");
   }
   if (raw.kind !== "plugin") {
     throw new Error("manifest.json 缺少 kind: \"plugin\"。");
@@ -735,7 +736,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   if (Array.isArray(rawC.connectors) && rawC.connectors.length > 0) {
     contributes.connectors = parseConnectorContributions(rawC.connectors);
   }
-  if (raw.schemaVersion === 2) {
+  if (raw.schemaVersion >= 2) {
     if (slug.startsWith("builtin-")) throw new Error("不能覆盖内置账号提供方。");
     const ids = (contributes.connectors ?? []).map(c => c.id ?? "default");
     if (new Set(ids).size !== ids.length) throw new Error("连接器标识重复。");
@@ -1188,7 +1189,7 @@ function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipR
   return entries;
 }
 
-export function packKeylinePluginDir(dirPath: string): {
+export function packKeylinePluginDir(dirPath: string, options?: { signingKey?: import("node:crypto").KeyObject }): {
   archive: Buffer;
   filename: string;
   manifest: KeylinePluginManifest;
@@ -1210,6 +1211,8 @@ export function packKeylinePluginDir(dirPath: string): {
     }
   }
   const filtered = entries.filter((e) => e.name !== KTOOL_CHECKSUMS_FILE);
+  if (options?.signingKey) signPlugin(filtered, options.signingKey);
+  verifyPluginPublisher(filtered);
   const checksumsDoc = buildChecksumsDocument(filtered);
   const writeEntries: ZipWriteEntry[] = [
     ...filtered.map((e) => ({ name: e.name, data: e.data, mode: e.mode || 0o644 })),
@@ -1225,6 +1228,7 @@ export function packKeylinePluginDir(dirPath: string): {
 }
 
 interface PersistedPluginEntry {
+  publisherFingerprint?: string;
   primaryConnector?: string;
   skillDigest?: string;
   slug: string;
@@ -1682,6 +1686,7 @@ export class KeylinePluginRegistry {
               installedAt: typeof entry.installedAt === "number" ? entry.installedAt : Date.now(),
               updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
               checksumVerified: Boolean(entry.checksumVerified),
+              ...(entry.publisherFingerprint ? {publisherFingerprint: String(entry.publisherFingerprint)} : {}),
               fileCount: typeof entry.fileCount === "number" ? entry.fileCount : 0,
               totalBytes: typeof entry.totalBytes === "number" ? entry.totalBytes : 0,
             });
@@ -1759,6 +1764,8 @@ export class KeylinePluginRegistry {
     const manifestPath = join(this.packageDirFor(slug), KEYLINE_PLUGIN_MANIFEST_FILE);
     if (!existsSync(manifestPath)) return null;
     try {
+      const fingerprint = this.state.get(slug)?.publisherFingerprint;
+      if (fingerprint) verifyPluginPublisher(collectPluginDirectoryEntries(this.packageDirFor(slug)),fingerprint);
       return validateKeylinePluginManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
     } catch {
       return null;
@@ -1929,7 +1936,7 @@ export class KeylinePluginRegistry {
   capabilityManifests() {
     return [...this.manifests.entries()].flatMap(([slug, manifest]) => {
       const entry = this.state.get(slug);
-      if (!entry?.enabled || manifest.schemaVersion !== 2 || (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
+      if (!entry?.enabled || manifest.schemaVersion < 2 || (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
       const connectors = manifest.contributes.connectors ?? [];
       const platforms = this.connectorPlatformsForManifest(slug, manifest);
       return [{ manifest, generation: entry.updatedAt, platforms: new Map(connectors.map((c, i) => [c.id ?? "default", platforms[i]])) }];
@@ -1939,7 +1946,7 @@ export class KeylinePluginRegistry {
   listCapabilitySkills(slug: string): PluginSkillSource[] {
     const entry = this.state.get(slug);
     const manifest = this.manifests.get(slug);
-    if (!entry?.enabled || !entry.skillDigest || manifest?.schemaVersion !== 2 || !manifest.contributes.skills?.length ||
+    if (!entry?.enabled || !entry.skillDigest || !manifest || manifest.schemaVersion < 2 || !manifest.contributes.skills?.length ||
       (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
     const pkg = this.packageDirFor(slug);
     const root = join(pkg, "skills");
@@ -2082,6 +2089,7 @@ export class KeylinePluginRegistry {
     manifest: KeylinePluginManifest;
     hasChecksums: boolean;
     checksumVerified: boolean;
+    publisherFingerprint?: string;
     iconDataUrl?: string;
     totalBytes: number;
   } {
@@ -2199,13 +2207,14 @@ export class KeylinePluginRegistry {
       manifest,
       hasChecksums,
       checksumVerified,
+      publisherFingerprint: verifyPluginPublisher(entries,this.state.get(manifest.slug)?.publisherFingerprint),
       iconDataUrl,
       totalBytes,
     };
   }
 
   private upgradeReview(previous: KeylinePluginManifest | undefined, next: KeylinePluginManifest) {
-    if (!previous || (previous.schemaVersion !== 2 && next.schemaVersion !== 2)) return {};
+    if (!previous || (previous.schemaVersion < 2 && next.schemaVersion < 2)) return {};
     const addedPermissions = next.runtime.permissions.filter(p => !previous.runtime.permissions.includes(p));
     if (!addedPermissions.length) return {};
     return {
@@ -2237,7 +2246,7 @@ export class KeylinePluginRegistry {
       riskLevel: manifest.riskLevel,
       ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
       contributionSummary: {
-        ...(manifest.schemaVersion === 2 ? {
+        ...(manifest.schemaVersion >= 2 ? {
           ...(c.skills?.length ? { skills: c.skills.length } : {}),
           accounts: c.accounts?.length ?? 0, resources: c.resources?.length ?? 0,
           actions: c.actions?.length ?? 0, eventSources: c.eventSources?.length ?? 0, webApps: c.webApps?.length ?? 0,
@@ -2267,6 +2276,7 @@ export class KeylinePluginRegistry {
       totalBytes: parsed.totalBytes,
       hasChecksums: parsed.hasChecksums,
       checksumVerified: parsed.checksumVerified,
+      ...(parsed.publisherFingerprint ? {publisherFingerprint:parsed.publisherFingerprint} : {}),
       ...(parsed.iconDataUrl ? { iconDataUrl: parsed.iconDataUrl } : {}),
       isUpgrade: Boolean(existing),
       ...(existing ? { existingVersion: existing.version } : {}),
@@ -2307,7 +2317,7 @@ export class KeylinePluginRegistry {
         new Set(nextConnectors.map(c => !c.id || c.id === primaryConnector ? "" : c.id)).size !== nextConnectors.length) {
       throw new Error("同一插件的连接器平台标识必须唯一。");
     }
-    if (previous && (manifest.schemaVersion === 2 || previous.schemaVersion === 2) && previous.author !== manifest.author) {
+    if (previous && (manifest.schemaVersion >= 2 || previous.schemaVersion >= 2) && previous.author !== manifest.author) {
       throw new Error("插件发布者发生变化，请核实来源后重新安装。");
     }
 
@@ -2329,13 +2339,14 @@ export class KeylinePluginRegistry {
         const mode = !skillFile && (entry.executable || entry.name === manifest.runtime.sidecar?.command) ? 0o755 : 0o644;
         try { chmodSync(dest, mode); } catch { /* ignore */ }
       }
+      if (parsed.publisherFingerprint) verifyPluginPublisher(collectPluginDirectoryEntries(stageDir), parsed.publisherFingerprint);
       // Finish writing the replacement before interrupting a working installed connector.
       const prevHost = this.hosts.get(manifest.slug);
       if (prevHost) {
         await prevHost.stop({ preserveDetachedSidecar: false });
         this.hosts.delete(manifest.slug);
       }
-      const hotSwap = previous?.schemaVersion === 2 && manifest.schemaVersion === 2 &&
+      const hotSwap = previous && previous.schemaVersion >= 2 && manifest.schemaVersion >= 2 &&
         (source.enable ?? existing?.enabled) === true &&
         previous.contributes.eventSources?.every(event => manifest.contributes.eventSources?.some(next =>
           next.id === event.id && next.resource === event.resource && next.delivery.includes("webhook"))) &&
@@ -2355,6 +2366,7 @@ export class KeylinePluginRegistry {
         installedAt: existing?.installedAt ?? now,
         updatedAt: now,
         checksumVerified: parsed.checksumVerified,
+        ...(parsed.publisherFingerprint ? {publisherFingerprint:parsed.publisherFingerprint} : {}),
         fileCount: parsed.entries.length,
         totalBytes: parsed.totalBytes,
       });
@@ -2376,7 +2388,7 @@ export class KeylinePluginRegistry {
 
       const record = this.getPlugin(manifest.slug);
       if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
-      if (previous?.schemaVersion === 2) await this.onCapabilityRetired?.(previous,false);
+      if (previous && previous.schemaVersion >= 2) await this.onCapabilityRetired?.(previous,false);
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
     } catch (err) {
@@ -2410,7 +2422,7 @@ export class KeylinePluginRegistry {
     entry.enabled = enabled;
     entry.updatedAt = Date.now();
     this.saveRegistryFile();
-    if (!enabled && manifest.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,false);
+    if (!enabled && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,false);
 
     if (enabled) {
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
@@ -2443,7 +2455,7 @@ export class KeylinePluginRegistry {
 
   async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
     const manifest = this.manifests.get(slug);
-    if (manifest?.schemaVersion === 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
+    if (manifest && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
     this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {
@@ -2521,6 +2533,7 @@ export class KeylinePluginRegistry {
       packageDir: this.packageDirFor(slug),
       dataDir: this.dataDirFor(slug),
       checksumVerified: entry.checksumVerified,
+      ...(entry.publisherFingerprint ? {publisherFingerprint:entry.publisherFingerprint} : {}),
       fileCount: entry.fileCount,
       totalBytes: entry.totalBytes,
       iconDataUrl: this.readInstalledIconDataUrl(slug, manifest),

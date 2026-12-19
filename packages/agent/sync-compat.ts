@@ -102,6 +102,7 @@ const KNOWN_WORKSPACE_ROOT_KEYS = new Set([
   "githubWatchers",
   "connectors",
   "microTools",
+  "pluginPreferences",
   "browserLibrary",
 ]);
 

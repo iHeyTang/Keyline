@@ -274,6 +274,8 @@ export interface McpBridgeCallbacks {
   hiddenBuiltinSkills?: (grant: McpRunGrant) => ReadonlySet<string>;
   listPluginSkills?: (grant:McpRunGrant) => ReturnType<typeof import("../plugins/skill-mounts.ts").listReadableSkills>;
   listPluginAgentTools?: (scope: Pick<McpRunGrant, "agentId" | "channelId" | "taskId">) => Array<{
+    /** Set by the host for scoped actions, never by a v1 tool manifest. */
+    capability?: boolean;
     pluginSlug: string;
     pluginName: string;
     tool: {
@@ -416,6 +418,7 @@ export interface McpBridgeCallbacks {
     sampleCount?: number;
     authMode?: "auto" | "user" | "bot";
   }) => Promise<unknown>;
+  managesProvider?: (slug:string, agentId:string) => boolean;
   onLegacyPluginAction?: (name:string,args:Record<string,unknown>,scope:Record<string,unknown>) => Promise<unknown> | undefined;
   onFeishuBitableUpdateRecord?: (params: {
     agentId?: string;

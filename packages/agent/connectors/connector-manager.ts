@@ -4,49 +4,7 @@ import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
 import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
 import { ConnectorStore } from "./connector-store.ts";
-import {
-  FEISHU_DEFAULT_DOCS_READ_SCOPES,
-  FeishuUserOAuthService,
-  createFeishuBitableRecord,
-  createFeishuDocComment,
-  getFeishuAppCredentials,
-  inspectFeishuBitableSchema,
-  inspectLarkCliStatus,
-  isLarkDomain,
-  listFeishuBitableRecords,
-  listFeishuDrive,
-  listFeishuWiki,
-  normalizeFeishuApiDomain,
-  parseStoredUserOAuthState,
-  readFeishuDocument,
-  readFeishuRecordById,
-  inspectFeishuConnectorLarkCliSync,
-  searchFeishuDocs,
-  syncFeishuConnectorToLarkCli,
-  updateFeishuBitableRecord,
-  type FeishuAuthMode,
-  type FeishuBitableCreateRecordOptions,
-  type FeishuBitableInspectOptions,
-  type FeishuBitableInspectResponse,
-  type FeishuBitableListRecordsOptions,
-  type FeishuBitableListRecordsResponse,
-  type FeishuBitableUpdateRecordOptions,
-  type FeishuBitableWriteRecordResponse,
-  type FeishuDocCommentOptions,
-  type FeishuDocCommentResponse,
-  type FeishuDocReadOptions,
-  type FeishuDocReadResponse,
-  type FeishuDocSearchResponse,
-  type FeishuDriveListResponse,
-  type FeishuOAuthBeginResult,
-  type FeishuOAuthPollResult,
-  type FeishuPermissionGuidance,
-  type FeishuResourceKind,
-  type FeishuWikiListResponse,
-  type LarkCliStatus,
-  type LarkCliSyncCheckResult,
-  type LarkCliSyncResult,
-} from "./feishu-workspace.ts";
+import { FeishuAccounts } from "./plugins/feishu-accounts.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
 import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./platform-catalog.ts";
@@ -75,16 +33,14 @@ import {
   type GitHubWorkspaceContext,
 } from "./github-workspace.ts";
 import {
-  FEISHU_APPROVAL_CARD_ACTION,
-  buildFeishuApprovalCard,
+  APPROVAL_CARD_ACTION,
   formatRemoteApprovalPrompt,
   formatRemoteApprovalResolutionNotice,
   parseOwnerApprovalReply,
   type PendingRemoteApprovalRef,
 } from "./remote-approval.ts";
 import {
-  FEISHU_MATTER_HANDOFF_CARD_ACTION,
-  buildFeishuMatterHandoffCard,
+  MATTER_HANDOFF_CARD_ACTION,
   buildRemoteHandoffOptions,
   formatRemoteDigestSummary,
   formatRemoteMatterHandoffPrompt,
@@ -102,6 +58,7 @@ import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts
 import {
   DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
   MAX_HARD_GROUP_RELAY_HOPS,
+  isBuiltinConnectorPlatform,
   isExternalConnectorPlatform,
   isExternalMessageInThread,
   normalizeRemoteApprovalDeliverySettings,
@@ -253,7 +210,7 @@ export interface ConnectorManagerDeps {
     note?: string,
     source?: "desktop" | "mobile",
   ) => Promise<unknown> | unknown;
-  /** Optional hook to preview & execute staged side-effect actions attached to a Matter from mobile Feishu cards. */
+  /** Optional hook to preview & execute staged side-effect actions attached to a Matter from interactive cards. */
   getMatterStagedActionsPreview?: (rootTaskId: string) => string[];
   onApproveStagedActionsForMatter?: (
     rootTaskId: string,
@@ -328,15 +285,6 @@ interface OwnerDmDestination {
 }
 
 const REMOTE_APPROVAL_PLATFORMS = new Set<ConnectorPlatform>(["feishu", "wechat", "wecom", "dingtalk"]);
-const EXTRACTED_LEGACY_CONNECTOR_PLATFORMS = new Set<string>([
-  "slack",
-  "telegram",
-  "email",
-  "caldav",
-  "notion",
-  "linear",
-  "reddit",
-]);
 const REMOTE_APPROVAL_TTL_MS = 48 * 60 * 60 * 1000;
 
 function formatReplyModeApprovalTag(mode?: ConnectorReplyMode): string {
@@ -407,7 +355,7 @@ export class ConnectorManager {
   private readonly remoteHandoffsByTaskId = new Map<string, RemoteMatterHandoffDelivery>();
   private readonly pendingHandoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private nextRemoteHandoffSeq = 1;
-  private readonly feishuOAuth: FeishuUserOAuthService;
+  private readonly feishuAccounts: FeishuAccounts;
   private closed = false;
 
   constructor(deps: ConnectorManagerDeps) {
@@ -420,7 +368,12 @@ export class ConnectorManager {
       if (!this.closed) void this.webhooks.retryRemovals().catch(() => {});
     }, 60_000);
     this.removalTimer.unref();
-    this.feishuOAuth = new FeishuUserOAuthService(deps.fetchImpl);
+    this.feishuAccounts = new FeishuAccounts({
+      store: this.store,
+      getAgentName: id => deps.getAgentName(id),
+      context: endpoint => this.buildWorkspaceContext(endpoint),
+      fetchImpl: deps.fetchImpl,
+    });
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
     for (const builtinMeta of BUILTIN_CONNECTOR_PLATFORM_CATALOG) {
       this.platformMeta.set(builtinMeta.platform, builtinMeta);
@@ -1215,8 +1168,8 @@ export class ConnectorManager {
         "error",
         isExternalConnectorPlatform(endpoint.platform)
           ? `未安装或已停用连接器扩展（${endpoint.platform}），请在「外部连接」中重新启用或导入。`
-          : EXTRACTED_LEGACY_CONNECTOR_PLATFORMS.has(String(endpoint.platform))
-            ? `「${endpoint.platform}」已独立为官方连接器插件，请前往模板广场安装对应的 .kplugin 插件后重新配置。`
+          : !isBuiltinConnectorPlatform(endpoint.platform)
+            ? `「${endpoint.platform}」缺少对应连接器，请在模板广场安装相应的 .kplugin 插件后重新配置。`
             : `不支持的连接平台：${endpoint.platform}`,
       );
       return;
@@ -2796,6 +2749,12 @@ export class ConnectorManager {
     }
   }
 
+  private remoteCards(platform: ConnectorPlatform) {
+    const plugin = this.plugins.get(platform);
+    // Legacy replacements of a built-in transport keep its existing card format.
+    return plugin && (plugin.remoteCards ?? DEFAULT_CONNECTOR_PLUGINS.find(p => p.platform === platform)?.remoteCards);
+  }
+
   /**
    * Schedules remote forwarding for a pending Keyline approval.
    * Desktop always notifies first; if the approval remains unresolved after the configured delay,
@@ -2891,19 +2850,16 @@ export class ConnectorManager {
       ...(matterTitle ? { matterTitle } : {}),
       totalPendingCount,
     });
-    const useFeishuCard = endpoint.platform === "feishu";
-    const cardPayload = useFeishuCard
-      ? buildFeishuApprovalCard({
-          shortCode,
-          approval,
-          agentName,
-          ...(matterTitle ? { matterTitle } : {}),
-          totalPendingCount,
-          state: "pending",
-        })
-      : undefined;
-
+    const cards = this.remoteCards(endpoint.platform);
     try {
+      const cardPayload = cards?.approval?.({
+        shortCode,
+        approval,
+        agentName,
+        ...(matterTitle ? { matterTitle } : {}),
+        totalPendingCount,
+        state: "pending",
+      });
       const sent = await this.sendViaEndpoint(
         endpoint.id,
         {
@@ -2912,21 +2868,21 @@ export class ConnectorManager {
           sourceKind: "owner_dm",
           ...(replyContext ? { replyContext } : {}),
         },
-        useFeishuCard
+        cardPayload
           ? { text: promptText, title: approval.title, format: "card", cardPayload }
           : { text: promptText, format: "markdown" },
       );
-      if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
+      if (sent.externalMessageId && cards?.isMessageId?.(sent.externalMessageId) !== false) {
         delivery.externalMessageId = sent.externalMessageId;
       }
-      if (useFeishuCard) {
+      if (cardPayload) {
         delivery.isInteractiveCard = true;
       }
-      // Race guard: if the approval was already resolved while the IM send was in-flight, immediately patch the Feishu card so stale buttons disappear.
-      if (!this.remoteApprovalsById.has(approval.id) && useFeishuCard && delivery.externalMessageId && this.plugins.get(endpoint.platform)?.updateMessage) {
+      // Race guard: if the approval was already resolved while the IM send was in-flight, immediately patch the card so stale buttons disappear.
+      if (!this.remoteApprovalsById.has(approval.id) && cards?.approval && delivery.externalMessageId && this.plugins.get(endpoint.platform)?.updateMessage) {
         const latest = this.deps.getApproval?.(approval.id);
         if (latest && latest.status !== "pending") {
-          const updatedCard = buildFeishuApprovalCard({
+          const updatedCard = cards.approval({
             shortCode: delivery.shortCode,
             approval: latest,
             agentName,
@@ -2973,22 +2929,23 @@ export class ConnectorManager {
         chosenLabel,
       });
 
-      // For Feishu interactive cards, update the original card in-place (including expired/cancelled approvals so stale buttons disappear)
+      // Patch the original card even on expiration to remove stale buttons.
+      const cards = this.remoteCards(delivery.platform);
       if (
-        delivery.platform === "feishu"
+        cards?.approval
         && delivery.isInteractiveCard
         && delivery.externalMessageId
         && this.plugins.get(delivery.platform)?.updateMessage
       ) {
-        const updatedCard = buildFeishuApprovalCard({
-          shortCode: delivery.shortCode,
-          approval,
-          agentName: delivery.agentName,
-          state: "resolved",
-          source,
-          chosenLabel,
-        });
         try {
+          const updatedCard = cards.approval({
+            shortCode: delivery.shortCode,
+            approval,
+            agentName: delivery.agentName,
+            state: "resolved",
+            source,
+            chosenLabel,
+          });
           await this.updateMessageViaEndpoint(
             delivery.endpointId,
             delivery.externalMessageId,
@@ -2997,7 +2954,7 @@ export class ConnectorManager {
           continue;
         } catch (err) {
           if (this.closed) return;
-          console.warn(`[connectors] feishu approval card in-place update failed (${delivery.endpointId}):`, err);
+          console.warn(`[connectors] approval card in-place update failed (${delivery.endpointId}):`, err);
           // Fall through to text notice for non-expired decisions
         }
       }
@@ -3074,15 +3031,15 @@ export class ConnectorManager {
   }
 
   /**
-   * Handles interactive card button callbacks (e.g. Feishu `card.action.trigger` over WebSocket).
+   * Handles normalized interactive card button callbacks.
    */
   async handleCardAction(action: ConnectorCardActionEvent): Promise<ConnectorCardActionResult | void> {
     if (this.closed) return;
     const klAction = typeof action.actionValue?.kl_action === "string" ? action.actionValue.kl_action.trim() : "";
-    if (klAction === FEISHU_MATTER_HANDOFF_CARD_ACTION) {
+    if (klAction === MATTER_HANDOFF_CARD_ACTION) {
       return this.handleMatterHandoffCardAction(action);
     }
-    if (klAction !== FEISHU_APPROVAL_CARD_ACTION) return;
+    if (klAction !== APPROVAL_CARD_ACTION) return;
 
     const approvalId = typeof action.actionValue.approval_id === "string" ? action.actionValue.approval_id.trim() : "";
     if (!approvalId || !this.deps.onResolveApproval) {
@@ -3341,7 +3298,7 @@ export class ConnectorManager {
     this.pendingHandoffTimers.set(rootTaskId, timer);
   }
 
-  private async patchFeishuMatterHandoffCard(
+  private async patchMatterHandoffCard(
     delivery: RemoteMatterHandoffDelivery,
     options: {
       outcome: RemoteMatterHandoffResolutionKind;
@@ -3349,35 +3306,36 @@ export class ConnectorManager {
       note?: string;
     },
   ): Promise<void> {
+    const cards = this.remoteCards(delivery.platform);
     if (
       this.closed
-      || delivery.platform !== "feishu"
+      || !cards?.handoff
       || !delivery.isInteractiveCard
       || !delivery.externalMessageId
       || !this.plugins.get(delivery.platform)?.updateMessage
     ) {
       return;
     }
-    const updatedCard = buildFeishuMatterHandoffCard({
-      shortCode: delivery.shortCode,
-      rootTaskId: delivery.rootTaskId,
-      taskTitle: delivery.taskTitle,
-      matterPhase: delivery.matterPhase,
-      bossSummary: delivery.bossSummary,
-      agentName: delivery.agentName,
-      state: "resolved",
-      outcome: options.outcome,
-      source: options.source,
-      ...(options.note ? { note: options.note } : {}),
-    });
-    const noticeText = formatRemoteMatterHandoffResolutionNotice({
-      shortCode: delivery.shortCode,
-      taskTitle: delivery.taskTitle,
-      outcome: options.outcome,
-      source: options.source,
-      ...(options.note ? { note: options.note } : {}),
-    });
     try {
+      const updatedCard = cards.handoff({
+        shortCode: delivery.shortCode,
+        rootTaskId: delivery.rootTaskId,
+        taskTitle: delivery.taskTitle,
+        matterPhase: delivery.matterPhase,
+        bossSummary: delivery.bossSummary,
+        agentName: delivery.agentName,
+        state: "resolved",
+        outcome: options.outcome,
+        source: options.source,
+        ...(options.note ? { note: options.note } : {}),
+      });
+      const noticeText = formatRemoteMatterHandoffResolutionNotice({
+        shortCode: delivery.shortCode,
+        taskTitle: delivery.taskTitle,
+        outcome: options.outcome,
+        source: options.source,
+        ...(options.note ? { note: options.note } : {}),
+      });
       await this.updateMessageViaEndpoint(
         delivery.endpointId,
         delivery.externalMessageId,
@@ -3385,7 +3343,7 @@ export class ConnectorManager {
       );
     } catch (err) {
       if (this.closed) return;
-      console.warn(`[connectors] feishu handoff card in-place update failed (${delivery.endpointId}):`, err);
+      console.warn(`[connectors] handoff card in-place update failed (${delivery.endpointId}):`, err);
     }
   }
 
@@ -3402,7 +3360,7 @@ export class ConnectorManager {
     if (!delivery) return;
     // Remove synchronously before any await so concurrent notifications never duplicate
     this.remoteHandoffsByTaskId.delete(rootTaskId);
-    await this.patchFeishuMatterHandoffCard(delivery, {
+    await this.patchMatterHandoffCard(delivery, {
       outcome: options?.outcome ?? "handled",
       source: options?.source ?? "desktop",
       ...(options?.note ? { note: options.note } : {}),
@@ -3490,23 +3448,20 @@ export class ConnectorManager {
       agentName,
       options,
     });
-    const useFeishuCard = target.endpoint.platform === "feishu";
-    const cardPayload = useFeishuCard
-      ? buildFeishuMatterHandoffCard({
-          shortCode,
-          rootTaskId,
-          taskTitle: matter.task.title,
-          matterPhase: matter.matterPhase,
-          bossSummary: matter.bossSummary,
-          agentName,
-          ...(stagedActionsPreview.length > 0 ? { stagedActionsPreview } : {}),
-          options,
-          totalPendingCount,
-          state: "pending",
-        })
-      : undefined;
-
+    const cards = this.remoteCards(target.endpoint.platform);
     try {
+      const cardPayload = cards?.handoff?.({
+        shortCode,
+        rootTaskId,
+        taskTitle: matter.task.title,
+        matterPhase: matter.matterPhase,
+        bossSummary: matter.bossSummary,
+        agentName,
+        ...(stagedActionsPreview.length > 0 ? { stagedActionsPreview } : {}),
+        options,
+        totalPendingCount,
+        state: "pending",
+      });
       const sent = await this.sendViaEndpoint(
         target.endpoint.id,
         {
@@ -3515,14 +3470,14 @@ export class ConnectorManager {
           sourceKind: "owner_dm",
           ...(replyContext ? { replyContext } : {}),
         },
-        useFeishuCard
+        cardPayload
           ? { text: promptText, title: matter.task.title, format: "card", cardPayload }
           : { text: promptText, format: "markdown" },
       );
-      if (sent.externalMessageId && !sent.externalMessageId.startsWith("feishu-")) {
+      if (sent.externalMessageId && cards?.isMessageId?.(sent.externalMessageId) !== false) {
         delivery.externalMessageId = sent.externalMessageId;
       }
-      if (useFeishuCard) {
+      if (cardPayload) {
         delivery.isInteractiveCard = true;
       }
       // If an older interactive card for this same task existed, clear its stale buttons now that the newer card landed.
@@ -3532,12 +3487,12 @@ export class ConnectorManager {
         && existing.externalMessageId
         && existing.externalMessageId !== delivery.externalMessageId
       ) {
-        void this.patchFeishuMatterHandoffCard(existing, { outcome: "superseded", source: "desktop" });
+        void this.patchMatterHandoffCard(existing, { outcome: "superseded", source: "desktop" });
       }
-      // Race guard: if the matter was already handled/viewed while the IM send was in-flight, immediately patch the Feishu card so stale buttons disappear.
+      // Race guard: if the matter was already handled/viewed while the IM send was in-flight, immediately patch the card so stale buttons disappear.
       if (
         this.remoteHandoffsByTaskId.get(rootTaskId) !== delivery
-        && useFeishuCard
+        && cardPayload
         && delivery.externalMessageId
       ) {
         const latest = this.deps.getMatterSummary?.(rootTaskId);
@@ -3550,7 +3505,7 @@ export class ConnectorManager {
               : (latest?.lastViewedAt && latest.lastViewedAt >= deliveredAt)
                 ? "viewed"
                 : "handled";
-        await this.patchFeishuMatterHandoffCard(delivery, {
+        await this.patchMatterHandoffCard(delivery, {
           outcome: raceOutcome,
           source: "desktop",
           ...(latest?.waitingMeta?.reason ? { note: latest.waitingMeta.reason } : {}),
@@ -4234,66 +4189,6 @@ export class ConnectorManager {
     };
   }
 
-  private resolveFeishuTarget(params: {
-    agentId?: string;
-    endpointId?: string;
-    allowFallbackToAny?: boolean;
-  }): { endpoint: PlatformEndpoint; binding?: PartnerBinding; agentId?: string } | null {
-    const cleanEndpointId = params.endpointId?.trim();
-    if (cleanEndpointId) {
-      const ep = this.store.getEndpoint(cleanEndpointId);
-      if (!ep || ep.platform !== "feishu") return null;
-      const bindings = this.store.listBindingsForEndpoint(ep.id);
-      const preferredBinding = (params.agentId
-        ? bindings.find((b) => b.agentId === params.agentId && b.enabled) ?? bindings.find((b) => b.agentId === params.agentId)
-        : undefined) ?? bindings.find((b) => b.enabled) ?? bindings[0];
-      return { endpoint: ep, binding: preferredBinding, agentId: preferredBinding?.agentId ?? params.agentId };
-    }
-
-    const cleanAgentId = params.agentId?.trim();
-    if (cleanAgentId) {
-      const agentConnectors = this.store.listPartnerConnectors(cleanAgentId)
-        .filter((rec) => rec.endpoint.platform === "feishu");
-      const pick = agentConnectors.find((r) => r.binding.enabled && r.endpoint.config.userOAuthAuthorizedAt)
-        ?? agentConnectors.find((r) => r.binding.enabled)
-        ?? agentConnectors[0];
-      if (pick) {
-        return { endpoint: pick.endpoint, binding: pick.binding, agentId: pick.binding.agentId };
-      }
-    }
-
-    if (params.allowFallbackToAny === false) return null;
-
-    const allFeishu = this.store.listPartnerConnectors()
-      .filter((rec) => rec.endpoint.platform === "feishu");
-    const pick = allFeishu.find((r) => r.binding.enabled && r.endpoint.config.userOAuthAuthorizedAt)
-      ?? allFeishu.find((r) => r.binding.enabled)
-      ?? allFeishu[0];
-    if (pick) {
-      return { endpoint: pick.endpoint, binding: pick.binding, agentId: pick.binding.agentId };
-    }
-
-    const standaloneEndpoint = this.store.listEndpoints("feishu")[0];
-    if (standaloneEndpoint) {
-      return { endpoint: standaloneEndpoint, agentId: cleanAgentId };
-    }
-    return null;
-  }
-
-  private notConnectedFeishuGuidance(): FeishuPermissionGuidance {
-    return {
-      reason: "not_connected",
-      missingScopes: [],
-      recommendedScopes: [...FEISHU_DEFAULT_DOCS_READ_SCOPES],
-      canStartUserOAuth: false,
-      message: "当前尚未接入任何飞书机器人连接器，无法通过飞书 API 读取文档。",
-      nextSteps: [
-        "若伙伴拥有管理权限，可直接调用 `connector_qr_begin(platform=\"feishu\")` 在对话中出示扫码接入卡片；否则引导用户在伙伴「外部渠道」中接入飞书。",
-        "如用户只想临时查看这篇页面而暂不接入飞书，可在征得用户同意后使用内置浏览器 `browser_open` 打开。",
-      ],
-    };
-  }
-
   /** In-process providers only. Neither worker RPCs nor UI receive this context. */
   async runBundledConnector<T>(endpointId:string, platform:ConnectorPlatform, run:(ctx:BundledConnectorContext) => Promise<T>) {
     const endpoint = this.store.getEndpoint(endpointId);
@@ -4317,429 +4212,66 @@ export class ConnectorManager {
     };
   }
 
-  async getFeishuWorkspaceStatus(params: {
-    agentId?: string;
-    endpointId?: string;
-    cliConfigPath?: string;
-  }): Promise<{
-    connected: boolean;
-    connectors: Array<{
-      endpointId: string;
-      bindingId?: string;
-      agentId?: string;
-      agentName?: string;
-      label: string;
-      status: ConnectorEndpointStatus;
-      enabled: boolean;
-      externalAppId?: string;
-      externalActorName?: string;
-      domain: string;
-      isLark: boolean;
-      userOAuth: ReturnType<typeof parseStoredUserOAuthState>;
-      cli: LarkCliStatus;
-    }>;
-    primaryEndpointId?: string;
-  }> {
-    const allRecords = this.store.listPartnerConnectors().filter((r) => r.endpoint.platform === "feishu");
-    const filtered = params.endpointId?.trim()
-      ? allRecords.filter((r) => r.endpoint.id === params.endpointId!.trim())
-      : allRecords;
-    const sorted = [...filtered].sort((a, b) => {
-      const aOwn = params.agentId && a.binding.agentId === params.agentId ? 1 : 0;
-      const bOwn = params.agentId && b.binding.agentId === params.agentId ? 1 : 0;
-      if (aOwn !== bOwn) return bOwn - aOwn;
-      const aEnabled = a.binding.enabled ? 1 : 0;
-      const bEnabled = b.binding.enabled ? 1 : 0;
-      if (aEnabled !== bEnabled) return bEnabled - aEnabled;
-      return b.endpoint.updatedAt - a.endpoint.updatedAt;
-    });
-
-    const seenEndpoints = new Set<string>();
-    const connectors = [];
-    for (const rec of sorted) {
-      if (seenEndpoints.has(rec.endpoint.id)) continue;
-      seenEndpoints.add(rec.endpoint.id);
-      const secrets = await this.loadSecrets(rec.endpoint.credentialKey);
-      const appId = (secrets.appId || rec.endpoint.externalAppId || "").trim() || undefined;
-      const domain = normalizeFeishuApiDomain(rec.endpoint.config.domain);
-      connectors.push({
-        endpointId: rec.endpoint.id,
-        bindingId: rec.binding.id,
-        agentId: rec.binding.agentId,
-        agentName: this.deps.getAgentName(rec.binding.agentId),
-        label: rec.endpoint.label,
-        status: rec.endpoint.status,
-        enabled: rec.endpoint.enabled && rec.binding.enabled,
-        ...(appId ? { externalAppId: appId } : {}),
-        ...(rec.endpoint.externalActorName ? { externalActorName: rec.endpoint.externalActorName } : {}),
-        domain,
-        isLark: isLarkDomain(domain),
-        userOAuth: parseStoredUserOAuthState(rec.endpoint, secrets),
-        cli: inspectLarkCliStatus(appId, params.cliConfigPath),
-      });
-    }
-
-    // Also include standalone software-level Feishu endpoints (0 partner bindings)
-    const allEndpoints = this.store.listEndpoints("feishu").filter((ep) =>
-      !params.endpointId?.trim() || ep.id === params.endpointId.trim(),
-    );
-    for (const ep of allEndpoints) {
-      if (seenEndpoints.has(ep.id)) continue;
-      seenEndpoints.add(ep.id);
-      const secrets = await this.loadSecrets(ep.credentialKey);
-      const appId = (secrets.appId || ep.externalAppId || "").trim() || undefined;
-      const domain = normalizeFeishuApiDomain(ep.config.domain);
-      connectors.push({
-        endpointId: ep.id,
-        label: ep.label,
-        status: ep.status,
-        enabled: ep.enabled,
-        ...(appId ? { externalAppId: appId } : {}),
-        ...(ep.externalActorName ? { externalActorName: ep.externalActorName } : {}),
-        domain,
-        isLark: isLarkDomain(domain),
-        userOAuth: parseStoredUserOAuthState(ep, secrets),
-        cli: inspectLarkCliStatus(appId, params.cliConfigPath),
-      });
-    }
-
-    const primary = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-
-    return {
-      connected: connectors.length > 0,
-      connectors,
-      ...(primary ? { primaryEndpointId: primary.endpoint.id } : {}),
-    };
+  // Preserve existing desktop, micro-tool and partner APIs. Argument types and
+  // responses follow the bundled provider without repeating its account logic.
+  getFeishuWorkspaceStatus(...args: Parameters<FeishuAccounts["getFeishuWorkspaceStatus"]>) {
+    return this.feishuAccounts.getFeishuWorkspaceStatus(...args);
   }
 
-  async readFeishuDocument(params: FeishuDocReadOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuDocReadResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: allowUserIdentity,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    // Strict security boundary: non-owner chats MUST NEVER use the owner's user_access_token
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return readFeishuDocument(ctx, {
-      ...params,
-      authMode: effectiveAuthMode,
-    });
+  readFeishuDocument(...args: Parameters<FeishuAccounts["readFeishuDocument"]>) {
+    return this.feishuAccounts.readFeishuDocument(...args);
   }
 
-  async searchFeishuDocs(params: {
-    agentId?: string;
-    endpointId?: string;
-    query: string;
-    docsTypes?: string[];
-    count?: number;
-    offset?: number;
-  }): Promise<FeishuDocSearchResponse> {
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    return searchFeishuDocs(ctx, {
-      query: params.query,
-      docsTypes: params.docsTypes,
-      count: params.count,
-      offset: params.offset,
-    });
+  searchFeishuDocs(...args: Parameters<FeishuAccounts["searchFeishuDocs"]>) {
+    return this.feishuAccounts.searchFeishuDocs(...args);
   }
 
-  async listFeishuWiki(params: {
-    agentId?: string;
-    endpointId?: string;
-    spaceId?: string;
-    parentNodeToken?: string;
-    pageSize?: number;
-    authMode?: FeishuAuthMode;
-  }): Promise<FeishuWikiListResponse> {
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    return listFeishuWiki(ctx, {
-      spaceId: params.spaceId,
-      parentNodeToken: params.parentNodeToken,
-      pageSize: params.pageSize,
-      authMode: params.authMode,
-    });
+  listFeishuWiki(...args: Parameters<FeishuAccounts["listFeishuWiki"]>) {
+    return this.feishuAccounts.listFeishuWiki(...args);
   }
 
-  async listFeishuDrive(params: {
-    agentId?: string;
-    endpointId?: string;
-    folderToken?: string;
-    pageSize?: number;
-    authMode?: FeishuAuthMode;
-  }): Promise<FeishuDriveListResponse> {
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    return listFeishuDrive(ctx, {
-      folderToken: params.folderToken,
-      pageSize: params.pageSize,
-      authMode: params.authMode,
-    });
+  listFeishuDrive(...args: Parameters<FeishuAccounts["listFeishuDrive"]>) {
+    return this.feishuAccounts.listFeishuDrive(...args);
   }
 
-  async inspectFeishuBitableSchema(params: FeishuBitableInspectOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuBitableInspectResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return inspectFeishuBitableSchema(ctx, { ...params, authMode: effectiveAuthMode });
+  inspectFeishuBitableSchema(...args: Parameters<FeishuAccounts["inspectFeishuBitableSchema"]>) {
+    return this.feishuAccounts.inspectFeishuBitableSchema(...args);
   }
 
-  async listFeishuBitableRecords(params: FeishuBitableListRecordsOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuBitableListRecordsResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return listFeishuBitableRecords(ctx, { ...params, authMode: effectiveAuthMode });
+  listFeishuBitableRecords(...args: Parameters<FeishuAccounts["listFeishuBitableRecords"]>) {
+    return this.feishuAccounts.listFeishuBitableRecords(...args);
   }
 
-  async readFeishuRecordById(params: FeishuBitableUpdateRecordOptions & { endpointId: string }) {
-    const endpoint = this.store.getEndpoint(params.endpointId);
-    if (!endpoint?.enabled || endpoint.platform !== "feishu") throw new Error("飞书连接不可用。");
-    return readFeishuRecordById(await this.buildWorkspaceContext(endpoint), params);
+  updateFeishuBitableRecord(...args: Parameters<FeishuAccounts["updateFeishuBitableRecord"]>) {
+    return this.feishuAccounts.updateFeishuBitableRecord(...args);
   }
 
-  async updateFeishuBitableRecord(params: FeishuBitableUpdateRecordOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuBitableWriteRecordResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return updateFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
+  createFeishuBitableRecord(...args: Parameters<FeishuAccounts["createFeishuBitableRecord"]>) {
+    return this.feishuAccounts.createFeishuBitableRecord(...args);
   }
 
-  async createFeishuBitableRecord(params: FeishuBitableCreateRecordOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuBitableWriteRecordResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return createFeishuBitableRecord(ctx, { ...params, authMode: effectiveAuthMode });
+  createFeishuDocComment(...args: Parameters<FeishuAccounts["createFeishuDocComment"]>) {
+    return this.feishuAccounts.createFeishuDocComment(...args);
   }
 
-  async createFeishuDocComment(params: FeishuDocCommentOptions & {
-    agentId?: string;
-    endpointId?: string;
-    allowUserIdentity?: boolean;
-  }): Promise<FeishuDocCommentResponse> {
-    const allowUserIdentity = params.allowUserIdentity !== false;
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const effectiveAuthMode: FeishuAuthMode = allowUserIdentity ? (params.authMode ?? "auto") : "bot";
-    return createFeishuDocComment(ctx, { ...params, authMode: effectiveAuthMode });
+  beginFeishuUserOAuth(...args: Parameters<FeishuAccounts["beginFeishuUserOAuth"]>) {
+    return this.feishuAccounts.beginFeishuUserOAuth(...args);
   }
 
-  async beginFeishuUserOAuth(params: {
-    agentId?: string;
-    endpointId?: string;
-    scopes?: string[];
-    includeDefaultDocScopes?: boolean;
-  }): Promise<FeishuOAuthBeginResult & { agentId?: string; agentName?: string; endpointLabel?: string }> {
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) {
-      return { ok: false, guidance: this.notConnectedFeishuGuidance() };
-    }
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const { appId, appSecret, apiDomain, accountsBase } = getFeishuAppCredentials(ctx);
-    const result = await this.feishuOAuth.begin({
-      endpointId: resolved.endpoint.id,
-      appId,
-      appSecret,
-      apiDomain,
-      accountsBaseUrl: accountsBase,
-      scopes: params.scopes,
-      includeDefaultDocScopes: params.includeDefaultDocScopes,
-      agentId: resolved.agentId,
-      agentName: resolved.agentId ? this.deps.getAgentName(resolved.agentId) : undefined,
-      label: resolved.endpoint.label,
-    });
-    return {
-      ...result,
-      ...(resolved.agentId ? { agentId: resolved.agentId, agentName: this.deps.getAgentName(resolved.agentId) } : {}),
-      endpointLabel: resolved.endpoint.label,
-    };
+  pollFeishuUserOAuth(...args: Parameters<FeishuAccounts["pollFeishuUserOAuth"]>) {
+    return this.feishuAccounts.pollFeishuUserOAuth(...args);
   }
 
-  async pollFeishuUserOAuth(sessionId: string): Promise<FeishuOAuthPollResult> {
-    return this.feishuOAuth.poll(sessionId, async (endpointId, tokens) => {
-      const endpoint = this.store.getEndpoint(endpointId);
-      if (!endpoint) throw new Error("未找到对应的飞书连接端点。");
-      await this.saveSecrets(endpoint.credentialKey, {
-        userAccessToken: tokens.accessToken,
-        ...(tokens.refreshToken ? { userRefreshToken: tokens.refreshToken } : {}),
-        userAccessTokenExpiresAt: String(tokens.expiresAt),
-        ...(tokens.refreshExpiresAt ? { userRefreshTokenExpiresAt: String(tokens.refreshExpiresAt) } : {}),
-        ...(tokens.scopes.length ? { userOAuthScopes: tokens.scopes.join(" ") } : {}),
-      });
-      this.store.patchEndpointConfig(endpoint.id, {
-        userOAuthAuthorizedAt: Date.now(),
-        userOAuthGrantId: randomUUID(),
-        ...(tokens.scopes.length ? { userOAuthScopes: tokens.scopes } : {}),
-      });
-    });
+  getFeishuBridgeCredentials(...args: Parameters<FeishuAccounts["getFeishuBridgeCredentials"]>) {
+    return this.feishuAccounts.getFeishuBridgeCredentials(...args);
   }
 
-  async getFeishuBridgeCredentials(params: {
-    agentId?: string;
-    endpointId?: string;
-  }): Promise<{
-    endpointId: string;
-    agentId?: string;
-    label: string;
-    appId: string;
-    appSecret: string;
-    domain: string;
-  } | null> {
-    const resolved = this.resolveFeishuTarget({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-      allowFallbackToAny: true,
-    });
-    if (!resolved) return null;
-    const ctx = await this.buildWorkspaceContext(resolved.endpoint);
-    const { appId, appSecret, apiDomain } = getFeishuAppCredentials(ctx);
-    return {
-      endpointId: resolved.endpoint.id,
-      ...(resolved.agentId ? { agentId: resolved.agentId } : {}),
-      label: resolved.endpoint.label,
-      appId,
-      appSecret,
-      domain: apiDomain,
-    };
+  inspectFeishuLarkCliSync(...args: Parameters<FeishuAccounts["inspectFeishuLarkCliSync"]>) {
+    return this.feishuAccounts.inspectFeishuLarkCliSync(...args);
   }
 
-  async inspectFeishuLarkCliSync(params: {
-    agentId?: string;
-    endpointId?: string;
-    profileName?: string;
-    configPath?: string;
-  }): Promise<(LarkCliSyncCheckResult & { endpointId: string }) | null> {
-    const creds = await this.getFeishuBridgeCredentials({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-    });
-    if (!creds) return null;
-    const check = inspectFeishuConnectorLarkCliSync({
-      appId: creds.appId,
-      appSecret: creds.appSecret,
-      domain: creds.domain,
-      profileName: params.profileName,
-      configPath: params.configPath,
-    });
-    return {
-      endpointId: creds.endpointId,
-      ...check,
-    };
-  }
-
-  async syncFeishuToLarkCli(params: {
-    agentId?: string;
-    endpointId?: string;
-    profileName?: string;
-    configPath?: string;
-  }): Promise<LarkCliSyncResult> {
-    const creds = await this.getFeishuBridgeCredentials({
-      agentId: params.agentId,
-      endpointId: params.endpointId,
-    });
-    if (!creds) {
-      throw new Error("当前尚未接入任何飞书机器人连接器，请先接入飞书后再同步到 lark-cli。");
-    }
-    return syncFeishuConnectorToLarkCli({
-      appId: creds.appId,
-      appSecret: creds.appSecret,
-      domain: creds.domain,
-      profileName: params.profileName,
-      configPath: params.configPath,
-    });
+  syncFeishuToLarkCli(...args: Parameters<FeishuAccounts["syncFeishuToLarkCli"]>) {
+    return this.feishuAccounts.syncFeishuToLarkCli(...args);
   }
 
   // --- Software-level GitHub Workspace Bridge ---
