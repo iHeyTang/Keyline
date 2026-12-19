@@ -1930,6 +1930,7 @@ dependencies = [
  "uuid",
  "webview2-com",
  "windows 0.61.3",
+ "windows 0.62.2",
  "windows-sys 0.60.2",
 ]
 
