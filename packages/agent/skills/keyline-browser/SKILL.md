@@ -9,7 +9,7 @@ metadata:
 
 当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。若当前工具列表未直接挂载 `browser_*`，先调 `keyline_toolset_help({ toolset: "browser" })` 查看签名，再用 `keyline_toolset_read` / `keyline_toolset_exec` 当轮直接调用。
 
-> **飞书文档优先规则**：若目标链接为飞书 / Lark 云文档、知识库、表格或多维表格（`feishu.cn` / `larksuite.com` / `larkoffice.com`）且当前可用 `feishu_doc_read` 等原生飞书工具，**必须先走飞书原生工具及权限/OAuth 引导**，严禁跳过权限引导直接用 `browser_open` 打开；仅当资源类型不受飞书 API 支持或用户明确同意用浏览器查看时才以内置浏览器兜底。
+> 对插件支持的资源，优先使用本轮已授权的插件工具。权限不足时说明缺失的授权。不要用浏览器切换身份或绕过审批。
 
 ## 何时展示给用户
 

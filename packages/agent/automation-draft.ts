@@ -1,3 +1,5 @@
+import { draftBundledSource, draftBundledWriteBack, type BundledDraftHints } from "./connectors/plugins/bundled-automation.ts";
+export { extractFeishuBitableUrlFromText, type AutomationDraftFeishuSchemaHint } from "./connectors/plugins/feishu-automation.ts";
 import {
   agentNamePinyinKeys,
   extractMentionTokens,
@@ -87,16 +89,7 @@ export interface AutomationDraftPlaybookCandidate {
   kind?: string;
 }
 
-export interface AutomationDraftFeishuSchemaHint {
-  urlOrToken: string;
-  endpointId?: string;
-  title?: string;
-  tableId?: string;
-  viewId?: string;
-  fields: Array<{ fieldName: string; options?: string[] }>;
-}
-
-export interface AutomationDraftContext {
+export interface AutomationDraftContext extends BundledDraftHints {
   agents: readonly AutomationDraftAgentCandidate[];
   projects: readonly AutomationDraftProjectCandidate[];
   playbooks: readonly AutomationDraftPlaybookCandidate[];
@@ -105,7 +98,6 @@ export interface AutomationDraftContext {
   activeProjectId?: string | null;
   timeZone?: string;
   nowMs?: number;
-  feishuBitableSchema?: AutomationDraftFeishuSchemaHint;
 }
 
 export interface DraftAutomationOptions {
@@ -1821,23 +1813,17 @@ export function mergeAutomationAiOutput(
   return merged;
 }
 
-const FEISHU_URL_RE = /https?:\/\/[^\s)）\]>]+?(?:feishu\.cn|larksuite\.com)\/(?:base|wiki)\/[^\s)）\]>]+/i;
-const SIGNAL_FLOW_STRONG_RE = /(?:多维表格|飞书表格|bitable|webhook|连线流|信号流|回写状态|写回飞书|沉淀到\s*wiki|写入\s*wiki)/i;
+const SIGNAL_FLOW_STRONG_RE = /(?:webhook|连线流|信号流|回写状态|写回飞书|沉淀到\s*wiki|写入\s*wiki)/i;
 const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:飞书群|群消息|群聊)|收到.*(?:飞书|群消息|反馈).*(?:自动|立项|建任务|排查|回写))/i;
 const EXPLICIT_SCHEDULE_TIME_RE = /(?:每个?(?:工作日|周[一二三四五六日天]|天|晚|早)|每天|每小时|\d{1,2}\s*[:：点]\s*\d{0,2})/;
-
-export function extractFeishuBitableUrlFromText(prompt: string): string | undefined {
-  const m = prompt.match(FEISHU_URL_RE);
-  return m?.[0]?.replace(/[。，,;；]+$/, "");
-}
 
 export function tryDraftSignalFlowLocally(
   prompt: string,
   ctx: AutomationDraftContext,
 ): AutomationDraft | null {
   const trimmed = prompt.trim();
-  const feishuUrl = extractFeishuBitableUrlFromText(trimmed) ?? ctx.feishuBitableSchema?.urlOrToken;
-  const hasStrongSignalIntent = Boolean(feishuUrl) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
+  const pluginSource = draftBundledSource(trimmed,ctx);
+  const hasStrongSignalIntent = Boolean(pluginSource) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
   const hasEventSignalIntent = SIGNAL_FLOW_EVENT_RE.test(trimmed) && !EXPLICIT_SCHEDULE_TIME_RE.test(trimmed);
   if (!hasStrongSignalIntent && !hasEventSignalIntent) {
     return null;
@@ -1848,31 +1834,13 @@ export function tryDraftSignalFlowLocally(
     ? ctx.projects.find((p) => p.id === ctx.activeProjectId)
     : undefined;
   const matchedProject = activeProject ?? ctx.projects.find((p) => !p.archived && p.name && trimmed.includes(p.name));
-  const feishuConnector = ctx.connectors.find((c) => c.endpoint.platform === "feishu" && c.endpoint.enabled);
-
   // 1. Source
   let source: SignalFlowRuleInput["source"];
   let triggerLabel: string;
-  const schema = ctx.feishuBitableSchema;
-  const schemaFieldNames = schema?.fields.map((f) => f.fieldName) ?? [];
-
-  if (feishuUrl || /多维表格|飞书表格|bitable/i.test(trimmed)) {
-    if (!feishuUrl) {
-      warnings.push("可点「转手工微调」粘贴飞书多维表格链接，或直接「交给伙伴对话配置」。");
-    }
-    if (!feishuConnector) {
-      warnings.push("尚未检测到已启用的飞书连接器，启用前请先在「外部连接」中绑定飞书。");
-    }
-    source = {
-      kind: "feishu_bitable",
-      ...(schema?.endpointId || feishuConnector?.endpoint.id ? { endpointId: schema?.endpointId ?? feishuConnector?.endpoint.id } : {}),
-      urlOrToken: feishuUrl || "",
-      ...(schema?.tableId ? { tableId: schema.tableId } : {}),
-      ...(schema?.viewId ? { viewId: schema.viewId } : {}),
-      pollIntervalSec: 180,
-      seedExisting: true,
-    };
-    triggerLabel = schema?.title ? `飞书多维表格「${schema.title}」（每 3 分钟增量）` : "飞书多维表格（每 3 分钟增量）";
+  const schemaFieldNames = pluginSource?.schemaFieldNames ?? [];
+  if (pluginSource) {
+    ({source,triggerLabel} = pluginSource);
+    warnings.push(...pluginSource.warnings);
   } else if (/webhook/i.test(trimmed)) {
     source = {
       kind: "webhook",
@@ -1910,7 +1878,7 @@ export function tryDraftSignalFlowLocally(
   const wantsWiki = /wiki|知识库|文档沉淀|沉淀知识/i.test(trimmed);
   const wantsMemory = /写入记忆|长期记忆/i.test(trimmed);
   const wantsReadonly = /只排查|只分析|仅分析|出方案|不改代码/i.test(trimmed);
-  const cleanedTaskText = trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim();
+  const cleanedTaskText = (pluginSource?.taskText ?? trimmed).replace(/\s+/g, " ").trim();
   const target: SignalFlowRuleInput["target"] = wantsWiki
     ? {
         kind: "write_knowledge",
@@ -1946,25 +1914,7 @@ export function tryDraftSignalFlowLocally(
       defaultSelected: true,
     });
   }
-  if (source.kind === "feishu_bitable" && /回写|写回|更新状态|改成|改为/i.test(trimmed)) {
-    const targetStatusMatch = trimmed.match(/(?:改成|改为|更新为|更新成|变为)\s*[「"']?([^\s，,。；;」"']+)[」"']?/i);
-    const statusField = schemaFieldNames.find((f) => /状态|status|进度/i.test(f)) ?? "状态";
-    const noteField = schemaFieldNames.find((f) => /说明|结论|备注|回复|处理/i.test(f)) ?? "处理说明";
-    stagedActionTemplates.push({
-      actionType: "feishu_bitable_update",
-      title: `回写飞书表格（${statusField} → ${targetStatusMatch?.[1] || "待验证"}）`,
-      paramsTemplate: {
-        urlOrToken: "{{originRef.urlOrToken}}",
-        tableId: "{{originRef.tableId}}",
-        recordId: "{{originRef.recordId}}",
-        fields: {
-          [statusField]: targetStatusMatch?.[1] || "待验证",
-          [noteField]: "{{summary}}",
-        },
-      },
-      defaultSelected: true,
-    });
-  }
+  stagedActionTemplates.push(...draftBundledWriteBack(source,trimmed,schemaFieldNames));
   if (/回复群|通知提报人|回原群|群里回复/i.test(trimmed)) {
     stagedActionTemplates.push({
       actionType: "connector_reply",
@@ -1979,9 +1929,9 @@ export function tryDraftSignalFlowLocally(
     });
   }
 
-  const title = schema?.title
-    ? `${schema.title} · 自动处理`
-    : trimmed.replace(FEISHU_URL_RE, "").replace(/\s+/g, " ").trim().slice(0, 32) || "自动触发任务";
+  const title = pluginSource?.title
+    ? `${pluginSource.title} · 自动处理`
+    : cleanedTaskText.slice(0, 32) || "自动触发任务";
 
   const flowInput: SignalFlowRuleInput = {
     title,
@@ -2017,7 +1967,7 @@ export function tryDraftSignalFlowLocally(
     summary: `监听${triggerLabel} → ${targetSummary}`,
     triggerLabel,
     usedAi: false,
-    confidence: feishuUrl || fieldPredicates.length > 0 ? "high" : "medium",
+    confidence: pluginSource?.hasUrl || fieldPredicates.length > 0 ? "high" : "medium",
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(matchedProject ? { projectId: matchedProject.id, projectName: matchedProject.name } : {}),
     signalFlow: flowInput,

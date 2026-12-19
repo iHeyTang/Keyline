@@ -8,6 +8,7 @@ export interface ResourceChoice {
   title: string;
   description?: string;
   values?: Values;
+  canReference?: boolean;
   input: Values;
 }
 
@@ -56,6 +57,7 @@ export function resourcePreview(data: unknown) {
         title: item.title,
         description: typeof item.description === "string" ? item.description : undefined,
         ...(isObject(item.values) ? { values: item.values } : {}),
+        ...(item.canReference === true && typeof item.description === "string" ? {canReference:true} : {}),
         input: isObject(item.input) ? item.input : {},
       });
     }

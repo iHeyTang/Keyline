@@ -1,9 +1,13 @@
-import { parseStoredUserOAuthState } from "../feishu-workspace.ts";
+import { parseStoredUserOAuthState, resolveLarkCliWritableDirs } from "./feishu-workspace.ts";
 import type { LegacyConnectorGuidance } from "./bundled-capabilities.ts";
 
 /** Preserve the original connector behavior for older setups and external chats. */
 export const legacyFeishuGuidance: LegacyConnectorGuidance = {
   skillIds: ["feishu-liaison"],
+  writableDirs: store => store.listEndpoints("feishu").some(ep => ep.enabled)
+    ? resolveLarkCliWritableDirs({ensureTokenDir:true}) : [],
+  ownsServer: server => server.id === "feishu-lark-mcp" ||
+    !!server.args?.some(arg => arg.includes("@larksuiteoapi/lark-mcp")),
   prompt(connectors, agent, trustScope) {
     const sections: string[] = [];
     // Surface Feishu guidance concisely for non-Feishu partners (full guidance is injected when the

@@ -108,7 +108,20 @@ export function CapabilityResult({
           onClick={() => onReference(b.id)}>{b.text.slice(0,140)}</button>)}
       </details>}
       {truncated && <small>{tr("仅展示部分正文，请打开原文核对。", "Partial preview. Open the original for the full text.")}</small>}
-      {onPick && items.map((item, index) => (
+      {items.map((item, index) => item.canReference && risk === "read" ? (
+        <div className="kl-cap-stack" key={item.id}>
+          <strong>{item.title}</strong>
+          <small>{item.description}</small>
+          <div className="kl-cap-row">
+            {onReference && <button type="button" onClick={() => onReference(item.id)}>
+              {tr("引用此项", "Cite this item")}
+            </button>}
+            {onPick && !!Object.keys(item.input).length && <button type="button" onClick={() => onPick(item)}>
+              {tr("选择并编辑", "Select to edit")}
+            </button>}
+          </div>
+        </div>
+      ) : onPick && (
         <button key={index} type="button" className="kl-cap-item" disabled={!Object.keys(item.input).length}
           onClick={() => onPick(item)}>
           <strong>{item.title}</strong>
@@ -133,7 +146,7 @@ export function CapabilityResult({
         {Boolean(artifact) && status === "success" && <button type="button" onClick={() => onOpen(true)}>
           {tr("在浏览器查看成果","View output in browser")}</button>}
         {onReference && risk === "read" && status === "success" && (
-          <button type="button" onClick={() => onReference(receipt.reference?.partId)}>{receipt.reference && !result ? tr("重新核对并引用","Recheck and cite") : tr("引用到草稿", "Add to draft")}</button>
+          <button type="button" onClick={() => onReference(result ? undefined : receipt.reference?.partId)}>{receipt.reference && !result ? tr("重新核对并引用","Recheck and cite") : items.some(item => item.canReference) ? tr("引用全部结果", "Cite all results") : tr("引用到草稿", "Add to draft")}</button>
         )}
       </div>
     </section>
