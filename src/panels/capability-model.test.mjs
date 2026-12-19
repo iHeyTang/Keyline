@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feishuBinding } from "../../packages/agent/plugins/capability-feishu.ts";
+import { feishuBinding } from "../../packages/agent/connectors/plugins/feishu-capabilities.ts";
 import { coerceFormValues } from "../shared/tool-schema-form.ts";
 import {
-  actionFields, capabilityCitation, choiceAction, choiceValues, resourcePreview, safeCapabilityUrl, singleFieldUpdate,
+  actionFields, declaredViews, viewKey, capabilityCitation, choiceAction, choiceValues, resourcePreview, safeCapabilityUrl, singleFieldUpdate,
 } from "./capability-model.ts";
 
 const actions = feishuBinding({ store: { listEndpoints: () => [] } }).plugin.actions
@@ -61,4 +61,13 @@ test("Citations preserve line boundaries and refuse links with credentials or un
   }
   assert.equal(capabilityCitation("Docs", { title: "Page", text: "First\nSecond", url: "https://example.com/path" }),
     "> Docs · Page\n> https://example.com/path\n> First\n> Second");
+});
+
+test("only explicit resource views can appear in the sidebar, regardless of action or web app count", () => {
+  const sample = {slug:"partner-x",actions:[{expose:["panel"]}],webApps:[{origins:["https://example.org"]}],resources:[]};
+  assert.deepEqual(declaredViews(sample),[]);
+  const resource = {view:{id:"board",section:"Inbox",title:"Tickets"}};
+  const views = declaredViews({...sample,resources:[resource,{view:{...resource.view,section:"Assigned"}}]});
+  assert.deepEqual(views,[{slug:sample.slug,id:"board",title:"Tickets"}]);
+  assert.notEqual(viewKey(views[0]),viewKey({...views[0],slug:"another"}));
 });

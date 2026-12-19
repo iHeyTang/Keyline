@@ -62,7 +62,7 @@ test("desktop and MCP share Feishu identity, resource, approval, reread and orig
   t.after(() => {engine.close();store.close();});
   const agent = store.workspace.listAgents()[0];
   const channelId = store.workspace.listChannels()[0].id;
-  const ep = store.connectors.upsertEndpoint({platform:"feishu",label:"test"});
+  const ep = store.connectors.upsertEndpoint({platform:"feishu",label:"test",externalAppId:"test-app"});
   const scope = {agentId:agent.id,channelId};
   const selection = {slug:"builtin-feishu",endpointId:ep.id};
   const call = (name,args = {}) => engine.handle("plugin_capability_"+name,{...scope,...args});
