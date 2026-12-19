@@ -232,6 +232,20 @@ function PluginAccounts(props: AppProps) {
         </button>
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
+      {props.grantsOnly && props.agentId && !!plugin.skillChoices?.length && (
+        <details className="kl-cap-stack">
+          <summary>{tr("配套技能 · {n}","Included skills · {n}",{n:plugin.skillChoices.length})}</summary>
+          <p>{tr("获得相关工具授权后，伙伴会按需读取已勾选的技能。开关不会授予操作权限。",
+            "Selected skills become available with the relevant tool permissions. These switches grant no tool access.")}</p>
+          {plugin.skillChoices.map(skill => <label key={skill.id} className="kl-cap-check">
+            <input type="checkbox" checked={skill.enabled} onChange={e=>{
+              const checked = e.currentTarget.checked;
+              void run(async()=>{await capabilities.skill(plugin.slug,skill.id,props.agentId!,checked);});
+            }} />
+            <span>{skill.title}<small style={{display:"block",overflowWrap:"anywhere"}}>{skill.id}</small></span>
+          </label>)}
+        </details>
+      )}
       {props.manage && identity && plugin.eventSources.filter(e => e.delivery.includes("webhook") &&
         plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
         <CapabilitySubscription key={e.id+identity.endpointId} slug={plugin.slug} sourceId={e.id}

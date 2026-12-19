@@ -1,0 +1,108 @@
+import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { CapabilityMcp, McpAccount, McpDiscovery, McpDiscoveredTool } from "./capability-mcp.ts";
+import type { CapabilityScope } from "./capability-runtime.ts";
+import type { CapabilityAction, CapabilityInput } from "./capability-types.ts";
+import { isRecord, requireCapability as check } from "./capability-manifest.ts";
+
+const hash = (...v:unknown[]) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+const scopeKey = (endpoint:string,s:CapabilityScope) => hash(endpoint,s.agentId,s.taskId,s.channelId);
+function describe(account:McpAccount, tool:McpDiscoveredTool):CapabilityAction {
+  const hints = tool.annotations;
+  const read = hints?.readOnlyHint === true && hints.destructiveHint !== true;
+  return {
+    id:"remote." + hash(account.accountId,tool.name).slice(0,32),
+    account:account.accountId, handler:"mcp." + tool.name, title:tool.name,
+    description:tool.description, expose:["agent"], remoteTool:true,
+    risk:read ? "read" : "write",
+    inputSchema:tool.inputSchema as CapabilityAction["inputSchema"],
+  };
+}
+
+type Live = {endpoint:string; slug:string; account:McpAccount; discovery:McpDiscovery; revision:string; recent?:{tool:string; identifiers:Record<string,string>}[]};
+type Directory = {slug:string; actions:CapabilityAction[]; expires:number};
+
+// Discovery is separate from execution. Never grant a new method automatically,
+// use an admin discovery session to run a task, or reuse another task's target.
+export class RemoteTools {
+  private client:CapabilityMcp;
+  private directories = new Map<string,Directory>();
+  private sessions = new Map<string,Live>();
+  private scanning = new Map<string,Promise<void>>();
+  constructor(client:CapabilityMcp) { this.client = client; }
+
+  async inspect(m:McpAccount, endpoint:string) {
+    const catalog = this.directories.get(endpoint);
+    if (catalog && catalog.expires > Date.now()) return;
+    const ongoing = this.scanning.get(endpoint);
+    if (ongoing) return ongoing;
+    const scan = this.client.discover(m,"catalog").then(snapshot => {
+      if (this.scanning.get(endpoint) === scan) this.update(m,endpoint,snapshot);
+    }).finally(() => { if (this.scanning.get(endpoint) === scan) this.scanning.delete(endpoint); });
+    this.scanning.set(endpoint,scan);
+    return scan;
+  }
+  private update(m:McpAccount,endpoint:string,snapshot:McpDiscovery) {
+    this.directories.set(endpoint,{slug:m.pluginSlug,actions:snapshot.tools.map(t => describe(m,t)),expires:Date.now()+300_000});
+  }
+  actions(endpoint:string) { return this.directories.get(endpoint)?.actions ?? []; }
+  clear(slug:string) {
+    for (const [key,s] of this.sessions) if (s.slug === slug) this.sessions.delete(key);
+    for (const [id,s] of this.directories) if (s.slug === slug) this.directories.delete(id);
+    this.scanning.clear();
+  }
+  async prepare(m:McpAccount,endpoint:string,scope:CapabilityScope) {
+    check(scope.agentId && (scope.taskId || scope.channelId),"远程工具需要本地任务或会话");
+    const key = scopeKey(endpoint,scope);
+    const discovery = await this.client.discover(m,key).catch(error=>{
+      this.sessions.delete(key);
+      throw error;
+    });
+    this.update(m,endpoint,discovery);
+    const previous = this.sessions.get(key);
+    const sameSession = previous?.discovery.tools.some(tool=>discovery.tools.includes(tool));
+    this.sessions.delete(key);
+    this.sessions.set(key,{slug:m.pluginSlug,endpoint,account:m,discovery,
+      recent:sameSession ? previous?.recent : [],
+      revision:sameSession ? previous!.revision : randomUUID()});
+    if (this.sessions.size > 128) this.sessions.delete(this.sessions.keys().next().value!);
+  }
+  instructions(endpoint:string,scope:CapabilityScope) {
+    return this.sessions.get(scopeKey(endpoint,scope))?.discovery.instructions?.slice(0,16000);
+  }
+  private resolve(endpoint:string,scope:CapabilityScope,action:CapabilityAction) {
+    const key = scopeKey(endpoint,scope);
+    const live = this.sessions.get(key);
+    const tool = live?.discovery.tools.find(t => "mcp."+t.name === action.handler);
+    check(live && tool && this.client.isDiscoveryActive(live.account,key,tool)
+      && isDeepStrictEqual(action,describe(live.account,tool)),"MCP 会话或工具已变化，请在原任务重新确认");
+    return {key,live,tool};
+  }
+  preview(endpoint:string,scope:CapabilityScope,action:CapabilityAction) {
+    const {live,tool} = this.resolve(endpoint,scope,action);
+    return {tool:tool.name,revision:live.revision,recent:live.recent ?? []};
+  }
+  invoke(endpoint:string,scope:CapabilityScope,action:CapabilityAction,input:CapabilityInput,
+    beforeDispatch:(()=>void)|undefined,approved:unknown) {
+    const {key,live,tool} = this.resolve(endpoint,scope,action);
+    return this.client.invokeDiscovered(live.account,key,tool.name,input,() => {
+      beforeDispatch?.();
+      const current = this.resolve(endpoint,scope,action).live;
+      check(current === live && (action.risk === "read" ||
+        (isRecord(approved) && approved.revision === live.revision && approved.tool === tool.name)),
+        "工具上下文已变更，请重新核对目标后审批");
+      // Even a read can select another remote resource in a stateful MCP session.
+      live.revision = randomUUID();
+    },tool).then(result=>{
+      // Display only recent locator parameters to the local reviewer. A skill's
+      // references and arbitrary tool responses never become approval metadata.
+      const identifiers = Object.fromEntries(Object.entries(input)
+        .filter(([k,v])=>/(?:Id|_id|^id$|^key$)$/.test(k) && !/secret|token|auth|api.?key|password/i.test(k)
+          && typeof v==="string" && v.length<=128).slice(0,6)) as Record<string,string>;
+      if (Object.keys(identifiers).length) {
+        live.recent = [...(live.recent ?? []),{tool:tool.name,identifiers}].slice(-3);
+      }
+      return result;
+    });
+  }
+}

@@ -57,6 +57,7 @@ import { LOCAL_EXECUTION_BACKEND_ID, LocalExecutionBackend } from "./local-execu
 import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI18n } from "./plugin-i18n.ts";
 import { PluginProcessHost } from "./plugin-process.ts";
 import { parseCapabilities } from "./capability-manifest.ts";
+import { inspectPluginSkills, type PluginSkillSource } from "./plugin-skills.ts";
 import {
   KEYLINE_PLUGIN_BINDINGS_FILE,
   KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
@@ -1132,7 +1133,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   };
 }
 
-function collectPluginDirectoryEntries(dirPath: string): ZipReadEntry[] {
+function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipReadEntry[] {
   const root = realpathSync(dirPath);
   const entries: ZipReadEntry[] = [];
   let totalBytes = 0;
@@ -1141,15 +1142,15 @@ function collectPluginDirectoryEntries(dirPath: string): ZipReadEntry[] {
     if (depth > MAX_DEPTH) throw new Error("插件包目录层级过深。");
     const items = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const item of items) {
-      if (
-        item.name === ".DS_Store"
-        || item.name === ".git"
+      if (item.name === ".DS_Store") continue;
+      if (!skillTree && (
+        item.name === ".git"
         || item.name === ".gitignore"
         || item.name === "node_modules"
         || item.name === "target"
         || item.name === "dist"
         || item.name === "test"
-      ) continue;
+      )) continue;
       const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
       const full = join(current, item.name);
       const stat = lstatSync(full);
@@ -1183,7 +1184,7 @@ function collectPluginDirectoryEntries(dirPath: string): ZipReadEntry[] {
       }
     }
   };
-  walk(root, "", 0);
+  walk(root, skillTree ? "skills" : "", skillTree ? 1 : 0);
   return entries;
 }
 
@@ -1199,6 +1200,7 @@ export function packKeylinePluginDir(dirPath: string): {
     throw new Error(`目录缺少 ${KEYLINE_PLUGIN_MANIFEST_FILE}。`);
   }
   const manifest = validateKeylinePluginManifest(JSON.parse(manifestEntry.data.toString("utf8")));
+  inspectPluginSkills(manifest, entries);
   if (!entries.some((e) => e.name === manifest.runtime.entry)) {
     throw new Error(`目录缺少 manifest.runtime.entry 指定的入口文件：${manifest.runtime.entry}`);
   }
@@ -1224,6 +1226,7 @@ export function packKeylinePluginDir(dirPath: string): {
 
 interface PersistedPluginEntry {
   primaryConnector?: string;
+  skillDigest?: string;
   slug: string;
   enabled: boolean;
   installedAt: number;
@@ -1673,6 +1676,7 @@ export class KeylinePluginRegistry {
           if (SLUG_RE.test(slug) && isPlainObject(entry)) {
             this.state.set(slug, {
               slug,
+              ...(typeof entry.skillDigest === "string" ? { skillDigest: entry.skillDigest } : {}),
               ...(typeof entry.primaryConnector === "string" && SAFE_ID_RE.test(entry.primaryConnector) ? { primaryConnector: entry.primaryConnector } : {}),
               enabled: entry.enabled !== false,
               installedAt: typeof entry.installedAt === "number" ? entry.installedAt : Date.now(),
@@ -1932,6 +1936,25 @@ export class KeylinePluginRegistry {
     });
   }
 
+  listCapabilitySkills(slug: string): PluginSkillSource[] {
+    const entry = this.state.get(slug);
+    const manifest = this.manifests.get(slug);
+    if (!entry?.enabled || !entry.skillDigest || manifest?.schemaVersion !== 2 || !manifest.contributes.skills?.length ||
+      (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
+    const pkg = this.packageDirFor(slug);
+    const root = join(pkg, "skills");
+    try {
+      // Never follow a replacement link at either directory above the recursive walk.
+      if (!lstatSync(pkg).isDirectory() || !lstatSync(root).isDirectory()) throw new Error("技能目录无效");
+      const { skills, digest } = inspectPluginSkills(manifest, collectPluginDirectoryEntries(root, true), pkg);
+      if (digest !== entry.skillDigest) throw new Error("技能内容已变化，请重新安装插件");
+      return skills;
+    } catch (err) {
+      this.onLog?.(slug, "warn", `未加载插件技能：${err instanceof Error ? err.message : String(err)}`);
+      return [];
+    }
+  }
+
   private hasNonConnectorDaemonRuntime(manifest: KeylinePluginManifest): boolean {
     if (manifest.runtime.mode !== "daemon") return false;
     const c = manifest.contributes;
@@ -2054,6 +2077,7 @@ export class KeylinePluginRegistry {
 
   private readSourceEntries(source: KeylinePluginImportSource): {
     format: "kplugin-zip-v1" | "directory";
+    skillDigest?: string;
     entries: ZipReadEntry[];
     manifest: KeylinePluginManifest;
     hasChecksums: boolean;
@@ -2124,6 +2148,7 @@ export class KeylinePluginRegistry {
       throw new Error("manifest.json 解析失败，不是合法的 JSON。");
     }
     const manifest = validateKeylinePluginManifest(rawManifest);
+    const { digest: skillDigest } = inspectPluginSkills(manifest, entries);
 
     if (manifest.os && !manifest.os.includes(currentOsTag())) {
       throw new Error(`此插件仅支持 ${manifest.os.join(" / ")}，当前系统为 ${currentOsTag()}。`);
@@ -2169,6 +2194,7 @@ export class KeylinePluginRegistry {
     const totalBytes = entries.reduce((acc, e) => acc + e.data.byteLength, 0);
     return {
       format,
+      skillDigest,
       entries,
       manifest,
       hasChecksums,
@@ -2212,6 +2238,7 @@ export class KeylinePluginRegistry {
       ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
       contributionSummary: {
         ...(manifest.schemaVersion === 2 ? {
+          ...(c.skills?.length ? { skills: c.skills.length } : {}),
           accounts: c.accounts?.length ?? 0, resources: c.resources?.length ?? 0,
           actions: c.actions?.length ?? 0, eventSources: c.eventSources?.length ?? 0, webApps: c.webApps?.length ?? 0,
         } : {}),
@@ -2298,7 +2325,8 @@ export class KeylinePluginRegistry {
         const dest = join(stageDir, entry.name);
         mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
         writeFileSync(dest, entry.data);
-        const mode = entry.executable || entry.name === manifest.runtime.sidecar?.command ? 0o755 : 0o644;
+        const skillFile = parsed.skillDigest && entry.name.startsWith("skills/");
+        const mode = !skillFile && (entry.executable || entry.name === manifest.runtime.sidecar?.command) ? 0o755 : 0o644;
         try { chmodSync(dest, mode); } catch { /* ignore */ }
       }
       // Finish writing the replacement before interrupting a working installed connector.
@@ -2321,6 +2349,7 @@ export class KeylinePluginRegistry {
       const enabled = source.enable ?? existing?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
+        ...(parsed.skillDigest ? { skillDigest: parsed.skillDigest } : {}),
         ...(primaryConnector ? { primaryConnector } : {}),
         enabled,
         installedAt: existing?.installedAt ?? now,

@@ -32,11 +32,14 @@ export function CapabilityResult({
   const blocks = Array.isArray(data?.blocks) ? data.blocks.filter(b => b && typeof b.id === "string" && typeof b.text === "string" && b.text.trim()) : [];
   const artifact = data?.artifact && typeof data.artifact === "object" && "url" in data.artifact && safeCapabilityUrl(data.artifact.url);
   const { text, items, truncated, cursor, pageToken } = resourcePreview(result?.data);
-  const page = cursor && action?.inputSchema.properties.cursor ? { cursor }
-    : pageToken && action?.inputSchema.properties.pageToken ? { pageToken } : undefined;
+  const page = cursor && action?.inputSchema.properties?.cursor ? { cursor }
+    : pageToken && action?.inputSchema.properties?.pageToken ? { pageToken } : undefined;
   const output = formatToolOutput(result?.data);
   const url = safeCapabilityUrl(result?.url);
   const pending = status === "pending";
+  const recent = action?.remoteTool && receipt.before && typeof receipt.before==="object" &&
+    "recent" in receipt.before && Array.isArray(receipt.before.recent) ? receipt.before.recent : [];
+  const preview = action?.remoteTool ? (recent.length ? recent : undefined) : receipt.before;
   const expired = receipt.expiresAt !== undefined && receipt.expiresAt <= Date.now();
   return (
     <section className="kl-cap-block">
@@ -52,23 +55,25 @@ export function CapabilityResult({
         {receipt.agentId && " · " + receipt.agentId}</p>
       {pending ? (
         <>
-          {receipt.before !== undefined && (
+          {preview !== undefined && (
             <>
-              <small>{tr("当前值", "Current value")}</small>
-              <pre>{formatToolOutput(receipt.before).text}</pre>
+              <small>{action?.remoteTool ? tr("当前会话最近使用的标识","Recent identifiers in this session") : tr("当前值", "Current value")}</small>
+              <pre>{formatToolOutput(preview).text}</pre>
             </>
           )}
           <small>{tr("即将执行的操作参数", "Proposed action parameters")}</small>
           <dl className="kl-cap-review">
             {Object.entries(input).map(([name, value]) => (
               <div key={name}>
-                <dt>{action?.inputSchema.properties[name]?.title ?? name}</dt>
+                <dt>{typeof action?.inputSchema.properties?.[name]?.title === "string" ? action.inputSchema.properties[name].title : name}</dt>
                 <dd>{formatToolOutput(value).text}</dd>
               </div>
             ))}
           </dl>
           {receipt.expiresAt !== undefined && <small>{tr("有效期至", "Expires")} {formatDateTime(receipt.expiresAt)}</small>}
           {expired && <p role="alert">{tr("请求已过期。", "Request expired.")}</p>}
+          {action?.remoteTool && <p role="alert">{tr("远端工具可能修改数据、外发或产生费用。请先核对参数、目标和费用，无法确认时请拒绝。",
+            "This remote tool may write, send or charge. Reject it if the target, arguments or cost are unclear.")}</p>}
           {risk === "paid" && <p>{tr("这项操作可能扣费，请先核对项目和费用上限。", "This may incur charges. Check the project and budget first.")}</p>}
           {receipt.requiresBrowserIdentity && <label className="kl-cap-field">
             {tr("请在原站核实当前账号 ID 后输入。无法确认时请勿批准。","Verify and enter the account ID from the original site. Do not approve if uncertain.")}

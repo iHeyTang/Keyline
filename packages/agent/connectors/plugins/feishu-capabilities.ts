@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ConnectorManager } from "../connector-manager.ts";
 import { parseFeishuResourceRef, simplifyBitableFieldValue } from "../feishu-workspace.ts";
 import { personalMessageScopes, readPersonalMessages } from "./feishu-personal-messages.ts";
+import { feishuSkills } from "./feishu-skills.ts";
 import type { CapabilityBinding } from "../../plugins/capability-runtime.ts";
 import type { CapabilityAction, CapabilityField, CapabilityInput } from "../../plugins/capability-types.ts";
 import { isRecord, requireCapability as check } from "../../plugins/capability-manifest.ts";
@@ -175,6 +176,7 @@ export function feishuBinding(manager:ConnectorManager):CapabilityBinding {
   }
   const sections = { message:"话题", document:"文档", table:"多维表格" };
   return {
+    skills: feishuSkills,
     validateTarget,
     legacyAction(name,args) {
       if (name !== "feishu_bitable_update_record") return;

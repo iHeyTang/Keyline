@@ -188,6 +188,7 @@ function formatContributionCounts(summary) {
   const labels = [
     ["connectors", "连接器"],
     ["accounts", "账号"],
+    ["skills", "配套技能"],
     ["actions", "动作"],
     ["resources", "资源"],
     ["eventSources", "事件源"],

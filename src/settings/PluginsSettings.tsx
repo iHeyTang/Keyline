@@ -106,6 +106,7 @@ function countPluginCapabilities(manifest: KeylinePluginRecord["manifest"]): num
   return (
     (c.connectors?.length ?? 0)
     + (c.accounts?.length ?? 0)
+    + (c.skills?.length ?? 0)
     + (c.actions?.length ?? 0)
     + (c.resources?.length ?? 0)
     + (c.eventSources?.length ?? 0)
@@ -173,6 +174,7 @@ function summarizeContributions(manifest: KeylinePluginRecord["manifest"], tr: T
 function applicationGroups(tr: TrFn) {
   return [
     { key: "accounts", title: tr("账号类型", "Account types") },
+    { key: "skills", title: tr("配套技能", "Included skills") },
     { key: "actions", title: tr("应用操作", "App actions") },
     { key: "resources", title: tr("资源", "Resources") },
     { key: "eventSources", title: tr("事件源", "Event sources") },
@@ -1531,7 +1533,7 @@ export function PluginsSettings({
                   {detailTab === "capabilities" && (
                     <div className="kplugin-detail-caps">
                       {!!c.accounts?.length && (
-                        <p>{tr("在事项或伙伴对话的侧栏打开「应用」，选择账号并单独授权。", "Open Apps in a task or partner sidebar to choose an account and grant access.")}</p>
+                        <p>{tr("在「设置 → 外部连接」连接账号。在伙伴设置中授权操作和管理配套技能。", "Connect accounts in Settings → Connections. Manage actions and included skills in partner settings.")}</p>
                       )}
                       {applicationGroups(tr).map(({ key, title }) => c[key]?.length ? (
                         <div key={key} className="kplugin-cap-group">
@@ -1539,9 +1541,11 @@ export function PluginsSettings({
                           {c[key].map((entry) => (
                             <div key={entry.id} className="kplugin-cap-row">
                               <div className="kplugin-cap-row-head">
-                                <span className="kplugin-cap-row-title">{entry.title}</span>
+                                <span className="kplugin-cap-row-title">{entry.title ?? entry.id}</span>
                                 {"risk" in entry && <span className="kplugin-chip">{capabilityRiskLabel(entry.risk)}</span>}
                               </div>
+                              {"path" in entry && <div className="kplugin-cap-row-sub">{entry.id}</div>}
+                              {"mcpDiscovery" in entry && entry.mcpDiscovery && <div className="kplugin-cap-row-sub">{tr("授权后从 MCP 服务读取可用工具","Available tools are discovered after MCP sign-in")}</div>}
                               {"origins" in entry && <div className="kplugin-cap-row-sub">{entry.origins.join(" · ")}</div>}
                               {"mcpUrl" in entry && entry.mcpUrl && <div className="kplugin-cap-row-sub">{entry.mcpUrl}</div>}
                               {"delivery" in entry && <div className="kplugin-cap-row-sub">{entry.delivery.join(" · ")}</div>}

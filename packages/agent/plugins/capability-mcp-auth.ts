@@ -6,6 +6,8 @@ export type McpAccount = {
   pluginSlug: string;
   accountId: string;
   mcpUrl: string;
+  mcpDiscovery?: boolean;
+  mcpTimeoutSeconds?: number;
   mcpPlan?: import("./capability-mcp-plan.ts").McpPlan;
 };
 
@@ -54,7 +56,7 @@ async function json(url: string, init: RequestInit = {}): Promise<Record<string,
     if (size > 128 * 1024) throw error();
     chunks.push(c);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw error(); }
 }
 
 async function exchange(a: McpAccount, token: Token, grant: Record<string, string>) {
@@ -102,7 +104,7 @@ export class McpAuthorization {
   private async load(key: string) {
     if (!this.deps.hostSecretGet) return this.memory.get(key);
     const raw = await this.deps.hostSecretGet(key);
-    return raw ? JSON.parse(raw) as Token : undefined;
+    try { return raw ? JSON.parse(raw) as Token : undefined; } catch { throw error(); }
   }
 
   private async save(key: string, signal: AbortSignal, token?: Token, pin?: string) {
@@ -144,6 +146,8 @@ export class McpAuthorization {
     const resource = this.resource(a);
     const key = keyOf(a);
     if (this.pending.has(key) || (await this.status(a)).connected) throw new Error("已连接或正在授权，请先断开再切换账号。");
+    // A new authorization cannot inherit a task session from an expired credential.
+    if (a.mcpDiscovery) this.suspend(a);
     const signal = this.signal(a);
     const endpoint = (value: unknown) => {
       if (typeof value !== "string") throw error();
@@ -240,6 +244,7 @@ export class McpAuthorization {
     const key = keyOf(a);
     const signal = this.signal(a);
     const token = await this.load(key);
+    signal.throwIfAborted();
     if (!token?.access) throw error();
     if (!token.expires || token.expires > Date.now() + 30_000) return token;
     if (!token.refresh) throw error();
@@ -248,7 +253,7 @@ export class McpAuthorization {
     const update = exchange(a, token, { grant_type: "refresh_token", refresh_token: token.refresh })
       .then(async (next) => { await this.save(key, signal, next); return next; });
     this.renewing.set(key, update);
-    try { return await update; } finally { this.renewing.delete(key); }
+    try { return await update; } finally { if (this.renewing.get(key) === update) this.renewing.delete(key); }
   }
 
   protected async assertSubject(a: McpAccount, token: Token, subject: string, signal: AbortSignal) {
@@ -261,6 +266,7 @@ export class McpAuthorization {
     this.pending.get(key)?.();
     this.controllers.get(key)?.abort();
     this.controllers.delete(key);
+    this.renewing.delete(key);
     this.errors.delete(key);
   }
 

@@ -468,6 +468,7 @@ export interface KeylinePluginImportPreview {
     resources?: number;
     eventSources?: number;
     webApps?: number;
+    skills?: number;
     connectors: number;
     workspaceHooks: number;
     workspaceDiff?: number;

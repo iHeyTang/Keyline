@@ -6,6 +6,8 @@ export interface CapabilityAccount {
   title: string;
   connectorId?: string;
   mcpUrl?: string;
+  mcpDiscovery?: boolean;
+  mcpTimeoutSeconds?: number;
   mcpPlan?: import("./capability-mcp-plan.ts").McpPlan;
 }
 export interface CapabilityResource {
@@ -45,6 +47,7 @@ export interface CapabilityAction {
   };
   followUp?: string;
   previewAction?: string;
+  remoteTool?: boolean;
 }
 export interface CapabilityEventSource {
   id: string;
@@ -61,7 +64,14 @@ export interface CapabilityWebApp {
   account: string;
   origins: string[];
 }
+export interface CapabilitySkillDeclaration {
+  id:string;
+  path:string;
+  title?:string;
+  actionIds?:string[];
+}
 export interface CapabilityDeclarations {
+  skills?: CapabilitySkillDeclaration[];
   accounts: CapabilityAccount[];
   actions: CapabilityAction[];
   resources: CapabilityResource[];
@@ -79,6 +89,7 @@ export interface CapabilityIdentity {
   error?: string;
 }
 export interface CapabilityPlugin extends CapabilityDeclarations {
+  skillChoices?: { id:string; title:string; description:string; enabled:boolean; actionIds?:string[] }[];
   slug: string;
   name: string;
   version: string;

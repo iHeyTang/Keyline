@@ -1,3 +1,4 @@
+import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -1356,6 +1357,9 @@ export class AgentEngine {
       toolSecretStore: this.toolSecretStore,
       microToolHostBridge: this.microToolHostBridge,
       microToolTestHostBridge: this.microToolTestHostBridge,
+      listPluginSkills: grant => listReadableSkills(this.capabilities.listSkills({
+        agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
+      },grant.agent.executionSafetyMode==="readonly")),
       listPluginAgentTools: scope => [...this.plugins.listPluginAgentTools(), ...this.capabilities.listTools(scope)],
       callPluginAgentTool: (pluginSlug, toolName, args, context) =>
         this.capabilities.callTool(pluginSlug,toolName,args,context ?? {}) ??
@@ -2964,6 +2968,7 @@ export class AgentEngine {
         return this.connectors.listPlatformCatalog();
       }
       case "plugin_capability_list":
+      case "plugin_capability_skill":
       case "plugin_capability_grant":
       case "plugin_capability_invoke":
       case "plugin_capability_decide":
@@ -14843,15 +14848,26 @@ export class AgentEngine {
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
 
-      const runtimeSkillsDir = resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
-      let syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, boundSkills, {
-        templateVars: this.skillTemplateVars(),
-        readOnly: true,
-      });
-      cleanupLegacyManagedWorkspaceSkills(executionWorkspace.cwd);
       const extMeta = this.externalRunMeta.get(runId);
       const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
+      const pluginScope = {agentId:currentAgent.id,channelId:channel.id,taskId:backgroundTaskId};
+      const syncSkills = async (personal:AgentSkill[]) => {
+        const readOnly = currentAgent.executionSafetyMode === "readonly";
+        const owner = effectiveTrustScope === "owner";
+        const guidance = owner ? await this.capabilities.prepareAgent(pluginScope,readOnly) : [];
+        const skills = owner ? this.capabilities.listSkills(pluginScope,readOnly) : [];
+        // Plugin skills are isolated per run. Never expose a project grant to
+        // another task or to an external conversation of the same agent.
+        const root = skills.length ? join(executionWorkspace.taskDir,"skills")
+          : resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
+        this.capabilities.mounts.remove(runId);
+        const synced = syncAgentRuntimeSkills(root,personal,{templateVars:this.skillTemplateVars(),readOnly:true});
+        if (skills.length) synced.push(...this.capabilities.mounts.mount(runId,join(root,".plugins"),pluginScope,readOnly,skills));
+        return {runtimeSkillsDir:root,syncedSkills:synced,pluginGuidance:guidance};
+      };
+      let {runtimeSkillsDir,syncedSkills,pluginGuidance} = await syncSkills(boundSkills);
+      cleanupLegacyManagedWorkspaceSkills(executionWorkspace.cwd);
       let capabilityGuidance = this.buildBoundCapabilitiesPrompt(
         currentAgent,
         syncedSkills,
@@ -14859,6 +14875,7 @@ export class AgentEngine {
         runtimeSkillsDir,
         effectiveTrustScope,
       );
+      capabilityGuidance.push(...pluginGuidance);
       const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text);
       const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
       const memoryUpdatesPath = join(executionWorkspace.taskDir, MEMORY_UPDATES_FILENAME);
@@ -15868,10 +15885,7 @@ export class AgentEngine {
           currentAgent = this.store.workspace.findAgent(agent.id) ?? currentAgent;
           this.mcp.refreshRunGrantAgent(runId, currentAgent);
           const refreshedBoundSkills = this.resolveAgentBoundSkills(currentAgent);
-          syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, refreshedBoundSkills, {
-            templateVars: this.skillTemplateVars(),
-            readOnly: true,
-          });
+          ({runtimeSkillsDir,syncedSkills,pluginGuidance} = await syncSkills(refreshedBoundSkills));
           capabilityGuidance = this.buildBoundCapabilitiesPrompt(
             currentAgent,
             syncedSkills,
@@ -15879,6 +15893,7 @@ export class AgentEngine {
             runtimeSkillsDir,
             effectiveTrustScope,
           );
+          capabilityGuidance.push(...pluginGuidance);
           const refreshedMemories = this.store.listMemory();
           unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
             agent: currentAgent,
@@ -16065,6 +16080,7 @@ export class AgentEngine {
         failure = errorMessage(error);
       }
     } finally {
+      this.capabilities.mounts.remove(runId);
       active.steer = undefined;
       active.brokerProtected = false;
       active.captureBrokerDetach = undefined;
@@ -19237,6 +19253,17 @@ export class AgentEngine {
       updatedAt: Date.now(),
     });
 
+    // Detached processes can retain their working directory across an update.
+    // Restore only currently authorized skills, never the previous grant snapshot.
+    if ((record.mcpGrant?.externalTrustScope ?? "owner")==="owner" && record.mcpGrant) {
+      const s = {agentId:agent.id,channelId:record.channelId,taskId:record.mcpGrant.taskId};
+      const readOnly = agent.executionSafetyMode==="readonly";
+      try {
+        await this.capabilities.prepareAgent(s,readOnly);
+        const skills = this.capabilities.listSkills(s,readOnly);
+        if (skills.length) this.capabilities.mounts.mount(record.runId,join(record.taskDir,"skills",".plugins"),s,readOnly,skills);
+      } catch { /* A missing optional plugin must not interrupt an attached run. */ }
+    }
     void this.runReattachedBrokerRun(active, record, submission, agent, provider);
     return true;
   }
@@ -19575,6 +19602,7 @@ export class AgentEngine {
       active.captureBrokerDetach = undefined;
       clearTimeout(publishTimer);
       clearTimeout(deltaTimer);
+      this.capabilities.mounts.remove(runId);
       if (active.detachedForRestart) {
         this.releaseForegroundRun(active.channelId, active);
         this.backgroundRuns.delete(active.id);
