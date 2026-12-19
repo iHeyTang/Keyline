@@ -295,12 +295,16 @@ export class SignalFlowStore {
     };
   }
 
-  listFlows(filter: { orgId?: string; enabledOnly?: boolean } = {}): SignalFlowRule[] {
+  listFlows(filter: { orgId?: string; enabledOnly?: boolean; pluginOrgId?: string | null } = {}): SignalFlowRule[] {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (filter.orgId) {
       clauses.push("(org_id = ? OR (org_id IS NULL AND id NOT LIKE 'flow:plugin:%'))");
       params.push(filter.orgId);
+    }
+    if (filter.pluginOrgId !== undefined) {
+      clauses.push("(id NOT LIKE 'flow:plugin:%' OR org_id = ?)");
+      params.push(filter.pluginOrgId);
     }
     if (filter.enabledOnly) {
       clauses.push("enabled = 1");
@@ -491,7 +495,13 @@ export class SignalFlowStore {
     return row ? this.mapEntity(row) : undefined;
   }
 
+  assertPluginEntityScope(sourceId: string, entityKey: string, orgId: string | null): void {
+    const id = this.getEntityState(sourceId, entityKey)?.flowId;
+    if (id) this.assertPluginFlowScope(id, orgId);
+  }
+
   listEntityStates(filter: {
+    pluginOrgId?: string | null;
     flowId?: string;
     sourceId?: string;
     status?: SignalEntityStatus;
@@ -499,6 +509,11 @@ export class SignalFlowStore {
   } = {}): SignalEntityState[] {
     const clauses: string[] = [];
     const params: unknown[] = [];
+    if (filter.pluginOrgId !== undefined) {
+      clauses.push(`(flow_id IS NULL OR flow_id NOT LIKE 'flow:plugin:%' OR
+        flow_id IN (SELECT id FROM signal_flow_rules WHERE org_id = ?))`);
+      params.push(filter.pluginOrgId);
+    }
     if (filter.flowId) {
       clauses.push("flow_id = ?");
       params.push(filter.flowId);

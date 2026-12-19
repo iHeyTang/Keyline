@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { automationSource } from "./automation.ts";
+import { automationSource } from "../plugins/automation.ts";
 
 test("built-in table editor preserves existing filters and columns when editing polling options", () => {
   const existing = {
@@ -19,7 +19,7 @@ test("built-in table editor preserves existing filters and columns when editing 
 });
 
 test("manual editor uses the same flow envelope for dry run and save and contains no provider-specific inspection RPC", () => {
-  const source = readFileSync(new URL("../panels/SignalFlowEditorModal.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./SignalFlowEditorModal.tsx", import.meta.url), "utf8");
   for (const method of ["signal_flow_dry_run", "signal_flow_upsert"]) {
     assert.match(source, new RegExp('"' + method + '",\\s*\\{\\s*flow:\\s*input\\b'));
   }

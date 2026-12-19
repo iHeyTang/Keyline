@@ -245,3 +245,25 @@ test("subscription ownership comes from the host channel, preserves old IDs and 
   assert.equal(store.listFlows({orgId:"a"}).length, 2);
   assert.equal(store.listFlows({orgId:"b"}).length, 1);
 });
+
+test("MCP operations cannot list or change another organization's subscription by supplying its ID", async t => {
+  const { handleConnectorsMcpTool } = await import("./mcp/handlers-connectors.ts");
+  const { store, save } = fixture(t);
+  const { id } = save(args);
+  store.upsertEntityState({ flowId: id, sourceId: "source", entityKey: "entry", fingerprint: "initial" });
+  const run = (orgId, method, input = {}) => handleConnectorsMcpTool(
+    { store: { signalFlows: store }, callbacks: {} }, { agent: {orgId} }, method, { ...input, orgId: "org-a" });
+  for (const org of ["org-b", undefined]) {
+    assert.equal((await run(org, "signal_flow_list")).length, 0);
+    assert.equal((await run(org, "signal_flow_entities")).length, 0);
+    for (const action of ["delete", "disable", "enable", "poll_now"]) {
+      await assert.rejects(run(org, "signal_flow_manage", {id, action}), /组织/);
+    }
+    for (const action of ["ignore", "reset"]) {
+      await assert.rejects(run(org, "signal_flow_entities", {action, sourceId: "source", entityKey: "entry"}), /组织/);
+    }
+  }
+  assert.equal((await run("org-a", "signal_flow_list")).length, 1);
+  assert.equal((await run("org-a", "signal_flow_entities")).length, 1);
+  assert.equal((await run("org-a", "signal_flow_manage", {id, action: "disable"})).enabled, false);
+});

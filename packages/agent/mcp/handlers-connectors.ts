@@ -546,6 +546,7 @@ export async function handleConnectorsMcpTool(
           throw new Error("仅主人会话可查看连线流规则。");
         }
         return ctx.store.signalFlows.listFlows({
+          pluginOrgId: grant.agent.orgId ?? null,
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
         });
@@ -583,6 +584,7 @@ export async function handleConnectorsMcpTool(
         const id = String(args.id ?? "").trim();
         const action = String(args.action ?? "").trim();
         if (!id) throw new Error("缺少连线流 ID。");
+        ctx.store.signalFlows.assertPluginFlowScope(id, grant.agent.orgId ?? null);
         if (action === "delete") {
           const out = ctx.store.signalFlows.deleteFlow(id);
           ctx.callbacks.onSignalFlowsChanged?.();
@@ -612,6 +614,9 @@ export async function handleConnectorsMcpTool(
         if (!ctx.callbacks.onSignalFlowDryRun) {
           throw new Error("当前运行时不支持连线流试跑预览。");
         }
+        if (typeof args.flowId === "string") {
+          ctx.store.signalFlows.assertPluginFlowScope(args.flowId.trim(), grant.agent.orgId ?? null);
+        }
         return ctx.callbacks.onSignalFlowDryRun({
           ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
           ...(args.flow && typeof args.flow === "object" ? { flow: args.flow as Record<string, unknown> } : {}),
@@ -628,15 +633,18 @@ export async function handleConnectorsMcpTool(
           const sourceId = String(args.sourceId ?? "").trim();
           const entityKey = String(args.entityKey ?? "").trim();
           if (!sourceId || !entityKey) throw new Error("需要提供 sourceId 和 entityKey。");
+          ctx.store.signalFlows.assertPluginEntityScope(sourceId, entityKey, grant.agent.orgId ?? null);
           return { ok: true, entity: ctx.store.signalFlows.setEntityStatus(sourceId, entityKey, "ignored") ?? null };
         }
         if (action === "reset") {
           const sourceId = String(args.sourceId ?? "").trim();
           const entityKey = String(args.entityKey ?? "").trim();
           if (!sourceId || !entityKey) throw new Error("需要提供 sourceId 和 entityKey。");
+          ctx.store.signalFlows.assertPluginEntityScope(sourceId, entityKey, grant.agent.orgId ?? null);
           return { reset: ctx.store.signalFlows.resetEntityState(sourceId, entityKey) };
         }
         return ctx.store.signalFlows.listEntityStates({
+          pluginOrgId: grant.agent.orgId ?? null,
           ...(typeof args.flowId === "string" && args.flowId.trim() ? { flowId: args.flowId.trim() } : {}),
           ...(typeof args.sourceId === "string" && args.sourceId.trim() ? { sourceId: args.sourceId.trim() } : {}),
           ...(typeof args.limit === "number" ? { limit: Math.floor(args.limit) } : {}),
