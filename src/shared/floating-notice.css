@@ -21,6 +21,8 @@ html[data-web-mobile-pwa="true"] .kl-notice-stack {
 .kl-notice {
   box-sizing: border-box;
   --notice-color: var(--keyline-status-success);
+  --notice-shadow: 0 2px 6px rgb(18 23 35 / 7%), 0 10px 30px rgb(18 23 35 / 16%);
+  --notice-shadow-dark: 0 2px 8px rgb(0 0 0 / 22%), 0 12px 32px rgb(0 0 0 / 42%);
   position: relative;
   display: flex;
   align-items: center;
@@ -29,15 +31,23 @@ html[data-web-mobile-pwa="true"] .kl-notice-stack {
   min-height: 44px;
   padding: 8px 10px 8px 14px;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 18px;
   background: var(--keyline-surface-dialog);
-  box-shadow: 0 0 0 1px var(--keyline-surface-border), var(--keyline-shadow-popover);
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--keyline-surface-border) 60%, transparent),
+    var(--notice-shadow);
   color: var(--keyline-text-primary);
   font: 400 13px/1.5 var(--keyline-font-sans);
   text-align: start;
   pointer-events: auto;
   -webkit-app-region: no-drag;
 }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance]) .kl-notice { --notice-shadow: var(--notice-shadow-dark); }
+}
+
+:root[data-keyline-appearance="dark"] .kl-notice { --notice-shadow: var(--notice-shadow-dark); }
 
 .kl-notice[data-tone="info"] { --notice-color: var(--keyline-status-info); }
 .kl-notice[data-tone="warn"] { --notice-color: var(--keyline-status-warning); }
