@@ -2,6 +2,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -682,7 +683,7 @@ export function MobileComposer({
     el.style.height = `${Math.min(120, Math.max(24, el.scrollHeight))}px`;
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     adjustHeight();
   }, [text, adjustHeight]);
 
@@ -714,9 +715,6 @@ export function MobileComposer({
     try {
       await onSend(payloadText, payloadAtts);
       clearSubmitted();
-      if (textareaRef.current) {
-        textareaRef.current.style.height = "24px";
-      }
     } catch (err) {
       // Keep the draft and its attachments if the request did not reach the selected computer.
       showNotice(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), { tone: "error" });

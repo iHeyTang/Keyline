@@ -16,6 +16,8 @@
 
 html[data-web-mobile-pwa="true"] .kl-notice-stack {
   --notice-top: calc(env(safe-area-inset-top, 0px) + var(--m-navbar-h, 48px) + 8px);
+  top: calc(var(--m-vv-top, 0px) + var(--notice-top));
+  max-height: calc(var(--m-vvh, 100dvh) - var(--notice-top) - 16px);
 }
 
 .kl-notice {
