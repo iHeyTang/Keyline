@@ -64,8 +64,9 @@ export function CapabilitySuggestion(props: Options) {
   const [dismissed,setDismissed] = useState(false);
   const running = useRef<AbortController | null>(null);
   const currentTaskId = returnScope?.startsWith("task:") ? returnScope.slice(5) : undefined;
-  const showHistory = !!orgId && !capabilityReview && (historyMode || (!dismissed && !props.disableHistory
-    && (!currentTaskId || (!props.origin && items.some(item => !item.artifactId))))));
+  const checkingTaskFiles = !props.origin && items.some(item => !item.artifactId);
+  const autoHistory = !dismissed && !props.disableHistory && (!currentTaskId || checkingTaskFiles);
+  const showHistory = !!orgId && !capabilityReview && (historyMode || autoHistory);
   const showCapability = !historyMode && !historyShown;
   useLayoutEffect(() => () => { running.current?.abort(); }, [orgId,returnScope,question,historyMode,projectId]);
   useLayoutEffect(() => { onVisible?.(historyShown || capabilityShown); }, [historyShown,capabilityShown,onVisible]);
