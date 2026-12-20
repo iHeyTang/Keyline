@@ -387,3 +387,40 @@ test("v17 backs up an older endpoint table, keeps original account across restar
   assert.equal(reopened.connectors.matchesChatOrigin(reopened.connectors.getEndpoint(source.id)),false);
   assert.deepEqual(reopened.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
+
+test("v21 indexes legacy task originals without reading blobs, retains inputs and prunes deleted tasks", (t) => {
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const org = old.workspace.upsertOrganization({ name: "在库工作区", activate: true });
+  const original = old.createBackgroundTask({
+    requestId: "legacy-source", orgId: org.id, title: "报价", text: "比价",
+    attachments: [{ name: "供应商.txt", mimeType: "text/plain", base64: "YWJj" }],
+  });
+  for (const source of ["background_tasks", "agent_mailbox"]) {
+    for (const event of ["insert", "update", "delete"]) {
+      old.db.exec(`DROP TRIGGER work_history_${source}_${event}`);
+    }
+  }
+  old.db.exec(`
+    DROP TABLE work_history_inputs;
+    DROP TABLE work_history_terms;
+    DROP TABLE work_history_snapshots;
+    DROP TABLE work_history_files;
+    DELETE FROM schema_migrations WHERE version > 20;
+    UPDATE schema_meta SET value='20' WHERE key='schema_version';
+    PRAGMA user_version=20;
+  `);
+  old.close();
+  const migrated = new AgentStore(dir);
+  t.after(() => migrated.close());
+  assert.ok(migrated.migrationReport.backupPath);
+  assert.ok(migrated.migrationReport.appliedVersions.includes(21));
+  assert.equal(migrated.db.prepare("SELECT COUNT(hash) AS n FROM work_history_files").get().n, 0);
+  const link = migrated.db.prepare("SELECT task_id,artifact_id FROM work_history_inputs").get();
+  assert.equal(link.task_id, original.id);
+  assert.equal(link.artifact_id, original.attachmentIds[0]);
+  assert.deepEqual(migrated.background.task(original.id).attachmentIds, original.attachmentIds);
+  migrated.db.prepare("DELETE FROM background_tasks WHERE id=?").run(original.id);
+  assert.equal(migrated.db.prepare("SELECT COUNT(*) AS n FROM work_history_inputs").get().n, 0);
+  assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});

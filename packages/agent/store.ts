@@ -1,3 +1,5 @@
+import { WorkHistory } from "./work-history.ts";
+import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
 import { AutomationDeliveries, AUTOMATION_DELIVERIES_V20, type AutomationDeliveryDeps } from "./automation-deliveries.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -381,6 +383,7 @@ export class AgentStore {
   readonly signalFlows: SignalFlowStore;
   readonly stagedActions: StagedActionStore;
   readonly wikiVersions: ProjectWikiVersionStore;
+  readonly workHistory: WorkHistory;
   readonly migrationReport: MigrationRunReport;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
   private readonly completedMatterRunCache = new Map<string, {
@@ -434,6 +437,7 @@ export class AgentStore {
     this.asyncWakeups = new AsyncWakeupStore(this.db);
     this.signalFlows = new SignalFlowStore(this.db);
     this.stagedActions = new StagedActionStore(this.db);
+    this.workHistory = new WorkHistory(this.db, this, (operation) => this.transaction(operation));
     this.wikiVersions = new ProjectWikiVersionStore(this.db);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
@@ -562,6 +566,8 @@ export class AgentStore {
     this.signalFlows.initialize();
     this.stagedActions.initialize();
     this.wikiVersions.initialize();
+    this.db.exec(WORK_HISTORY_V21);
+    this.db.exec(WORK_HISTORY_TRIGGERS);
   }
 
   private cleanupStaleStagedUploads(maxAgeMs = 60 * 60 * 1000) {
@@ -1726,7 +1732,7 @@ export class AgentStore {
     orgId?: string | null,
   ): Artifact[] {
     let base64Bytes = 0;
-    return (inputs ?? []).map((attachment) => {
+    const files = (inputs ?? []).map((attachment) => {
       if (typeof attachment === "string") {
         return this.artifact(attachment, orgId);
       }
@@ -1755,6 +1761,8 @@ export class AgentStore {
       if (base64Bytes > MAX_UPLOAD_BYTES) throw new Error("附件总大小不能超过 16 MB。");
       return artifact;
     });
+    if (files.length) indexWorkFiles(this.db, files);
+    return files;
   }
 
   saveInputAttachments(
@@ -2353,7 +2361,8 @@ export class AgentStore {
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
-      ?? (legacyPartnerCreation(enriched.partnerCreation) ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
+      ?? (legacyPartnerCreation(enriched.partnerCreation) || this.background.taskRequestId(enriched.id)?.startsWith("saved-work:")
+        ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
     const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
       WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
     const subRow = this.db.prepare(`SELECT
@@ -3216,6 +3225,7 @@ export class AgentStore {
       } catch { /* ignore dangling artifact reference */ }
     };
     for (const artId of matter.task.attachmentIds ?? []) rememberInputArtifact(artId);
+    for (const artId of this.workHistory.savedOriginals(matter.task.id)) rememberInputArtifact(artId);
     for (const art of matter.task.result?.artifacts ?? []) artifactMap.set(art.id, art);
     for (const sub of subtasks) {
       const subRes = liveSubtaskResults.get(sub.id) ?? sub.result;

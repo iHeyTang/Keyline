@@ -446,6 +446,8 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
 // A local or web caller cannot supply this internal key through a JSON request.
 const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
+  "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
+  "work_history_read", "work_history_save",
   "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
@@ -4702,6 +4704,21 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, created.id));
         return created;
       }
+      case "work_history_scope":
+        return { orgId: this.store.workspace.getActiveOrganizationId() ?? undefined };
+      case "work_history_search":
+        return this.store.workHistory.search(args);
+      case "work_history_get":
+        return this.store.workHistory.get(args.orgId, args.taskId);
+      case "work_history_document":
+        return this.store.workHistory.document(args.orgId, args.taskId, args.id);
+      case "work_history_read":
+        return this.store.workHistory.read(args.orgId, args.taskId, args.id, args.offset, args.length);
+      case "work_history_save": {
+        const saved = this.store.workHistory.save(args);
+        this.publish(this.snapshot());
+        return saved;
+      }
       case "matter_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -5219,6 +5236,7 @@ export class AgentEngine {
           throw new Error("请输入补充指示或添加附件。");
         }
         const matterTaskId = validation(args.taskId, "事项标识", 64);
+        const workRelations = this.store.workHistory.instructionRelations(matterTaskId, args.workRelations, attachments.length);
         const deliveryMode = parseOptionalDeliveryMode(args.deliveryMode) ?? "queue";
         const explicitAssigneeAgentId = typeof args.assigneeAgentId === "string" && args.assigneeAgentId.trim()
           ? validation(args.assigneeAgentId, "目标伙伴标识", 64)
@@ -5234,7 +5252,7 @@ export class AgentEngine {
           rawInstruction,
           attachments,
           deliveryMode,
-          undefined,
+          workRelations ? { workRelations } : undefined,
           explicitAssigneeAgentId,
           true,
         );
@@ -11872,13 +11890,18 @@ export class AgentEngine {
         throw new Error("已创建的伙伴当前不可用，请检查伙伴和组织设置。");
       }
     }
+    // A result saved in an empty organization has no owner. Never borrow a
+    // fallback partner from another workspace if the user later continues it.
+    const defaultOwnerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent(matter.orgId).id;
+    if (explicitAssigneeAgentId && matter.orgId && this.store.workspace.findAgent(explicitAssigneeAgentId)?.orgId !== matter.orgId) {
+      throw new Error("请选择当前工作区的伙伴。");
+    }
     const instructNote = rawInstruction.trim() ? boundText(rawInstruction.trim(), 80) : undefined;
     void this.connectors.notifyMatterHandoffHandled(rootId, {
       outcome: "followup",
       source: triggerMeta?.source === "mobile" ? "mobile" : "desktop",
       ...(instructNote ? { note: instructNote } : {}),
     });
-    const defaultOwnerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = this.resolveMatterMentionedAgents(
       matter,
       rawInstruction,
@@ -12080,6 +12103,7 @@ export class AgentEngine {
         ...(steeredArtifactIds.length > 0 ? { artifactIds: steeredArtifactIds } : {}),
         metadata: {
           deliveryMode: "steer",
+          ...(triggerMeta?.workRelations ? { workRelations: triggerMeta.workRelations } : {}),
           steeredTaskId: steerRun.backgroundTaskId ?? rootId,
           steeredRunId: steerRun.id,
           ...(attachmentNames.length > 0 ? { attachmentNames } : {}),

@@ -2643,6 +2643,19 @@ export class WorkspaceStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(id, channel.id, input.taskId ?? null, rootTaskId, input.fromAgentId ?? null, input.toAgentId ?? null,
         input.kind, subject, body, JSON.stringify(artifactIds), JSON.stringify(metadata), hopCount, at);
+    // Match the user-confirmed positions to actual persisted IDs, including fan-out and real-time follow-ups.
+    if (rootTaskId && input.kind==="boss_instruction" && !input.fromAgentId && Array.isArray(metadata.workRelations)) {
+      const bind = this.db.prepare(`UPDATE work_history_inputs SET previous_id=?,batch=?
+        WHERE task_id=? AND origin=? AND artifact_id=? AND (? IS NULL OR EXISTS (
+          SELECT 1 FROM work_history_inputs old WHERE old.task_id=? AND old.artifact_id=?))`);
+      for (const link of metadata.workRelations) {
+        const file = input.artifactIds?.[link?.index];
+        if (!file || !Number.isSafeInteger(link.index)) continue;
+        const previous = typeof link.previousId==="string" && link.previousId!==file ? link.previousId : null;
+        const batch = typeof link.batch==="string" ? link.batch : null;
+        bind.run(previous,batch,rootTaskId,"mail:"+id,file,previous,rootTaskId,previous);
+      }
+    }
     this.touchChannel(channel.id, at);
     const row = this.db.prepare("SELECT * FROM agent_mailbox WHERE id = ?").get(id) as MailboxRow;
     return mailFromRow(row);
