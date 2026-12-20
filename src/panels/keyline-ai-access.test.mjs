@@ -89,30 +89,26 @@ test("Built-in settings show live remaining, usage, reset and a cloud-only selec
   const modelCatalog = { cloudDefault: "v", models: [{ id: "v", displayName: "Vista" }, { id: "t", displayName: "Text" }] };
   const quota = {
     coverage: "live_quota", modelCatalog, localUsage: { todayRuns: 3, monthRuns: 9 },
-    windows: [
-      { id: "daily-tokens", used: 55, remaining: 945, limit: 1000, remainingPercent: 94.5 },
-      { id: "daily-requests", used: 10, remaining: 0, limit: 10, remainingPercent: 0 },
-    ], limitReached: true,
+    windows: [{ id: "daily-tokens", used: 55, remaining: 945, limit: 1000, remainingPercent: 94.5 }],
+    todayModelRequests: 101,
   };
   const render = (props = {}) => renderToStaticMarkup(React.createElement(KeylineRuntimePanel,
     { provider: available, quota, busy: false, resetText: "08:00", ...props }));
   const ready = render();
   assert.match(ready, /945 \/ 1,?000/);
-  assert.match(ready, /0 \/ 10/);
+  assert.match(ready, /今日模型请求 101 次|Model requests today 101/);
   assert.match(ready, /已用 55|55 used/);
   assert.match(ready, /今日 3 次|Today 3/);
   assert.match(ready, /本月 9 次|This month 9/);
   assert.match(ready, /08:00/);
   assert.match(ready, /value="t">Text/);
-  assert.match(ready, /今日请求已用完|Daily request limit reached/);
-  assert.match(ready, /一次运行可能请求模型多次|multiple model requests/);
-  const normal = render({quota:{...quota, limitReached:false, windows:[quota.windows[0], {...quota.windows[1], used:2, remaining:8, remainingPercent:80}]}});
-  assert.match(normal, /请求详情|Request details/);
-  assert.doesNotMatch(normal, /8 \/ 10/);
-  assert.doesNotMatch(ready, /DeepSeek|无需安装|手动输入/);
+  assert.doesNotMatch(ready, /请求已用完|请求详情|额度已用完|Limit reached|DeepSeek|无需安装|手动输入/);
+  assert.equal(ready.match(/role="meter"/g)?.length, 1);
+  const empty = render({quota:{...quota, limitReached:true, windows:[{...quota.windows[0], used:1000, remaining:0, remainingPercent:0}]}});
+  assert.match(empty, /额度已用完|Limit reached/);
   const retired = render({quota:{...quota, modelCatalog:{...modelCatalog, preferredModel:"retired"}}});
   assert.match(retired, /模型已下线|Model unavailable/);
   const old = render({ provider:unavailable, auth:{status:"unknown",detail:"当前连接的云端服务版本暂不支持「Keyline AI」，请升级云端服务后重试。"} });
   assert.match(old, /云端版本暂不支持 AI|Cloud update required/);
-  assert.doesNotMatch(old, /请升级|0 \/ 10|Vista|额度已用完|Limit reached/);
+  assert.doesNotMatch(old, /请升级|101|Vista|额度已用完|Limit reached/);
 });

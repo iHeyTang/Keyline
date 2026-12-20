@@ -104,7 +104,7 @@ test("Revoked devices and stale accounts cannot continue Pi turns or refresh the
   assert.equal(calls, 1);
 });
 
-test("Built-in availability follows cloud capability, service and both account limits", async t => {
+test("Legacy request counts do not trigger quota exhaustion or a backup switch", async t => {
   let enabled = false, checks = 0;
   const cloud = await signedIn(t, async url => {
     checks++;
@@ -122,9 +122,9 @@ test("Built-in availability follows cloud capability, service and both account l
   assert.equal(b.available, true);
   assert.equal(checks, 2);
   const quota = await adapter.quota();
-  assert.deepEqual(quota.windows.map(w => w.remainingPercent), [85, 0]);
-  assert.equal(quota.windows[1].status, "limit_reached");
-  assert.deepEqual(quota.windows.map(w => [w.limit, w.remaining, w.used]), [[100000, 85000, 15000], [100, 0, 100]]);
+  assert.equal(quota.todayModelRequests, 100);
+  assert.deepEqual(quota.windows.map(w => w.remainingPercent), [85]);
+  assert.deepEqual(quota.windows.map(w => [w.limit, w.remaining, w.used]), [[100000, 85000, 15000]]);
   assert.deepEqual(quota.modelCatalog.models.map(m => m.id), [KEYLINE_AI_MODEL]);
   cloud.applyServerCompatibility({ capabilities: ["sync"] });
   assert.equal((await adapter.probe()).available, false);
@@ -176,7 +176,7 @@ test("Cloud catalog preferences survive a reset, reject retired models and never
   const def = { id: "studio-vision", displayName: "Studio", supportsImages: true, supportsReasoning: false, upstream: "sensitive/mapping" };
   const text = { ...def, id: "text-v2", displayName: "Text", supportsImages: false };
   const status = { enabled: true, model: def.id, models: [def, text], usedTokens: 260, limitTokens: 250,
-    remainingTokens: 0, limitRequests: 12, remainingRequests: 5, resetsAt: Date.now() + 50000 };
+    remainingTokens: 0, usedRequests: 101, resetsAt: Date.now() + 50000 };
   const cloud = await signedIn(t, () => Response.json(status));
   const saved = new Map();
   const adapter = new KeylineAiAdapter(cloud, { read: key => saved.get(key), write: (key,value) => saved.set(key,value) });
@@ -184,7 +184,9 @@ test("Cloud catalog preferences survive a reset, reject retired models and never
   assert.equal(initial.configuredDefault, def.id);
   assert.equal(initial.models[0].displayName, "Studio");
   assert.doesNotMatch(JSON.stringify(initial), /sensitive|upstream/);
-  assert.equal((await adapter.quota()).windows[0].used, 260);
+  const quota = await adapter.quota();
+  assert.equal(quota.todayModelRequests, 101);
+  assert.deepEqual(quota.windows.map(w => [w.id,w.used,w.status]), [["daily-tokens",260,"limit_reached"]]);
   await assert.rejects(adapter.setPreferredModel("not-listed"), /模型不可用/);
   await adapter.setPreferredModel(text.id);
   adapter.reset();
@@ -206,7 +208,6 @@ test("A cloud response arriving after an account change cannot save model prefer
   const adapter = new KeylineAiAdapter(cloud, { read: () => null, write: () => assert.fail("stale write") });
   const pending = adapter.setPreferredModel("m");
   current = "B";
-  release(Response.json({ enabled:true, model:"m", limitTokens:10, remainingTokens:5, limitRequests:3,
-    remainingRequests:2, resetsAt:Date.now()+50000 }));
+  release(Response.json({ enabled:true, model:"m", limitTokens:10, remainingTokens:5, usedRequests:1, resetsAt:Date.now()+50000 }));
   await assert.rejects(pending, /登录/);
 });

@@ -1179,6 +1179,8 @@ export interface RuntimeRateLimitAlert {
 }
 
 export interface RuntimeQuotaSnapshot {
+  /** Account usage only. Never included in quota or backup thresholds. */
+  todayModelRequests?: number;
   modelCatalog?: RuntimeModelCatalog;
   providerId: string;
   preset?: RuntimePreset;

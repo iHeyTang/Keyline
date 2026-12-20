@@ -23,8 +23,7 @@ interface AiStatus {
   model: string;
   limitTokens: number;
   remainingTokens: number;
-  limitRequests: number;
-  remainingRequests: number;
+  usedRequests?: number;
   resetsAt: number;
 }
 
@@ -37,11 +36,17 @@ const signedOut: Availability = {
   probe: { available: false, authState: "login_required", message: "请先登录 Keyline 账号。" },
 };
 
-function readStatus(value: AiStatus): AiStatus | undefined {
-  if (![value.limitTokens, value.remainingTokens, value.limitRequests, value.remainingRequests, value.resetsAt,
-    value.usedTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
-    value.remainingTokens > value.limitTokens || value.remainingRequests > value.limitRequests ||
-    value.resetsAt > 8.64e15) return;
+function readStatus(value: AiStatus & { limitRequests?: number; remainingRequests?: number }): AiStatus | undefined {
+  const counter = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  if (![value.limitTokens, value.remainingTokens, value.resetsAt].every(counter) ||
+    (value.usedTokens !== undefined && !counter(value.usedTokens)) ||
+    value.remainingTokens > value.limitTokens || value.resetsAt > 8.64e15) return;
+  // Old servers only reported the remaining count. Never convert it to a quota window.
+  let usedRequests = value.usedRequests;
+  if (usedRequests === undefined && counter(value.limitRequests) && counter(value.remainingRequests)) {
+    usedRequests = value.limitRequests - value.remainingRequests;
+  }
+  if (usedRequests !== undefined && !counter(usedRequests)) return;
   // A v1 deployment can advertise just its single model, with no models array.
   const legacy = value.model === KEYLINE_AI_MODEL;
   const models = value.models === undefined
@@ -57,7 +62,7 @@ function readStatus(value: AiStatus): AiStatus | undefined {
     ids.add(model.id);
   }
   if (!ids.has(value.model)) return;
-  return { ...value, models: models.map(({id, displayName, supportsImages, supportsReasoning}) =>
+  return { ...value, usedRequests, models: models.map(({id, displayName, supportsImages, supportsReasoning}) =>
     ({id, displayName, supportsImages, supportsReasoning})) };
 }
 
@@ -191,9 +196,8 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       billingMode: "unknown", coverage: quota ? "live_quota" : "local_only",
       windows: quota ? [
         quotaWindow("daily-tokens", "每日 Token", quota.remainingTokens, quota.limitTokens, quota.resetsAt, quota.usedTokens),
-        quotaWindow("daily-requests", "每日模型请求", quota.remainingRequests, quota.limitRequests, quota.resetsAt),
       ] : [],
-      ...(quota ? { modelCatalog: this.catalog(quota) } : { note: probe.message }),
+      ...(quota ? { modelCatalog: this.catalog(quota), todayModelRequests: quota.usedRequests } : { note: probe.message }),
     };
   }
 
