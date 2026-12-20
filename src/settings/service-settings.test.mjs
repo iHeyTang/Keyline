@@ -42,16 +42,63 @@ const summary = {
     startsAt:now-60000, expiresAt:i===1 ? now : now+86400000,
   })),
 };
-const html = result => renderToStaticMarkup(React.createElement(ServiceOverview, { result, busy: false }));
-const page = overrides => html({ state:"ready", serverUrl, summary:{...summary,...overrides} });
+const html = (result, props) => renderToStaticMarkup(React.createElement(ServiceOverview, { result, busy: false, ...props }));
+const page = (overrides, props) => html({ state:"ready", serverUrl, summary:{...summary,...overrides} }, props);
 
 test("account navigation and sign-in, upgrade and retry states", () => {
-  for (const query of ["增值服务", "Add-on Services", "席位"]) assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
+  for (const query of ["云服务", "Cloud services", "增值服务", "Add-on Services", "席位", "团队协作", "我的团队"]) {
+    assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
+    assert.equal(searchSettings(query, "en-US")[0].label, "Cloud services");
+  }
+  for (const query of ["本机工作区", "个人空间", "Local workspace"]) {
+    const [hit] = searchSettings(query, "zh-CN");
+    assert.deepEqual([hit.page, hit.target], ["general", "local-workspace"]);
+  }
   assert.match(html(undefined), /正在读取|Loading/);
   assert.match(html({state:"signedOut"}), /登录 Keyline|Sign in to Keyline/);
   assert.match(html({state:"unsupported"}), /暂不支持|does not support/);
   assert.match(html({state:"upgrade"}), /更新 Keyline|Update Keyline/);
   assert.match(html({state:"error"}), /检查网络|Check your connection/);
+});
+
+test("team collaboration is reachable from cloud services before joining a team or signing in", () => {
+  const nav = { onOpenTeams() {} };
+  const signedOut = html({state:"signedOut"}, nav);
+  assert.match(signedOut, /登录 Keyline 账号|Sign in to Keyline/);
+  for (const view of [signedOut, page({teams:[]}, nav)]) {
+    assert.match(view, /团队协作|Team collaboration/);
+    assert.match(view, /创建或加入团队|Create or join a team/);
+    assert.doesNotMatch(view, /我的团队|My teams/);
+  }
+  assert.match(page({}, nav), /我的团队|My teams/);
+  assert.match(html({state:"error"}, nav), /我的团队|My teams/);
+});
+
+test("a team's plan page keeps that team's usage and grants without exposing unrelated offers", () => {
+  const nav = { teamId:"space", onBackToTeam() {}, onOpenTeams() {} };
+  const teamPlan = {...plan, id:"team-plan", kind:"team", name:"Team Plus", limits:{seats:20,hubItems:100}};
+  const grants = ["space", "other"].map(subjectId => ({
+    ...summary.grants[0], id:subjectId, subjectId, plan:{...teamPlan, name:"Active-"+subjectId},
+  }));
+  const view = page({
+    teams:[...summary.teams, {...summary.teams[0], id:"other", name:"Other team"}],
+    grants:[...summary.grants, ...grants, {...summary.grants[0], subjectId:"space"}],
+    plans:[...summary.plans, teamPlan],
+  }, nav);
+  assert.match(view, /返回团队|Back to team/);
+  assert.match(view, /Lab/);
+  assert.match(view, /团队编号|Team ID/);
+  assert.match(view, />space<\/span>/);
+  assert.match(view, /4 \/ 12/);
+  assert.match(view, /Active-space/);
+  assert.match(view, /Team Plus/);
+  assert.match(view, /开通或升级|activate or upgrade/);
+  assert.doesNotMatch(view, /Active-other|Other team|Snapshot-active|Daily|94.5%|3 MiB|我的团队|My teams|套餐说明|Plan details/);
+  for (const unavailable of [page({teams:[]}, nav), html({state:"error"}, nav), html(undefined, nav)]) {
+    assert.match(unavailable, /返回团队|Back to team/);
+    assert.doesNotMatch(unavailable, /94.5%|3 MiB|Daily|Snapshot-active/);
+  }
+  assert.match(page({teams:[]}, nav), /已无法访问这个团队|team is no longer available/);
 });
 
 test("summary shows only the combined percent, effective grants and published plans", () => {

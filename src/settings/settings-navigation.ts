@@ -15,7 +15,7 @@ const groups = [
   ]],
   ["账号与数据", "Account & Data", [
     ["account", "Keyline 账号", "Keyline Account", "账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 login devices remote access recent activity uploads"],
-    ["services", "增值服务", "Add-on Services", "套餐 权益 开通 AI 额度 个人云 云协作 席位 空间 plans quota collaboration services"],
+    ["services", "云服务", "Cloud services", "增值服务 套餐 权益 开通 AI 额度 个人云 云协作 团队协作 我的团队 席位 中转 Add-on Services plans quota team collaboration"],
     ["backup", "备份与恢复", "Backup & Restore"],
   ]],
   ["引擎与扩展", "Runtimes & Extensions", [
@@ -47,6 +47,7 @@ export function resolveSettingsLocation(location: SettingsLocation): SettingsLoc
 // Keep the searchable names and their in-page destinations together. Aliases work in either language.
 const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
   general: [
+    ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
     ["language", "语言与地区", "Language & Region", "中文 英文 English locale"],
     ["startup", "开机自动启动", "Launch at Login", "自启动 开机启动 自启 启动项 startup autostart"],
     ["running-send", "运行中默认发送方式", "Send While Running", "任务 排队 插入 回车 queue enter"],
