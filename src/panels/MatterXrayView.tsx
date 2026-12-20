@@ -3609,8 +3609,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
             && (interactionState === "closed" || interactionState === "needs_review")
             && !pendingDecisions.length && !matter.pendingDecisionCount
-            && !matter.task.partnerCreation && !matter.task.scheduleId && !matter.signalOrigin && (
-            <ProactiveHelp key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
+            && !matter.task.scheduleId && !matter.signalOrigin && (
+            <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
                 matterDocsForSidebar.filter(doc => doc.docKey.startsWith("history-")).length].join(":")}
               orgId={matter.task.orgId} taskId={matter.task.id} />
           )}
