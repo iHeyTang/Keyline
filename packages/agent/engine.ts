@@ -5831,13 +5831,20 @@ export class AgentEngine {
           ? validation(args.requestId, "发送标识", 128)
           : randomUUID();
         const hydrated = this.hydrateSchedulePlaybookArgs(args);
-        const schedule = this.store.createSchedule({ requestId, ...scheduleInput(hydrated) });
+        const schedule = this.store.createSchedule({ requestId, ...scheduleInput(hydrated), startPaused: args.startPaused === true });
         this.publish(this.snapshot());
         return schedule;
       }
       case "schedule_update": {
         const hydrated = this.hydrateSchedulePlaybookArgs(args);
-        const updated = this.store.updateSchedule(validation(args.scheduleId, "计划标识", 64), scheduleInput(hydrated));
+        const id = validation(args.scheduleId, "计划标识", 64);
+        if (args.pausedRevision !== undefined) {
+          const current = this.store.background.schedule(id);
+          if (!current || current.enabled || current.updatedAt !== args.pausedRevision || current.orgId !== args.orgId) {
+            throw new Error("规则已发生变化，请重新检查后再保存。");
+          }
+        }
+        const updated = this.store.updateSchedule(id, scheduleInput(hydrated));
         this.publish(this.snapshot());
         return updated;
       }

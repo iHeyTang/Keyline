@@ -107,6 +107,7 @@ export interface WorkspaceOpenTarget {
   draftText?: string;
   toolHandoffId?: string;
   toolReturn?: boolean;
+  toolSchedule?: { toolId: string; input: Record<string, unknown> };
   returnOrgId?: string;
   toolNewTask?: { projectId?: string };
   sendImmediately?: boolean;

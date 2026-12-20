@@ -1,5 +1,5 @@
 import { useProviderUis } from "../plugins/provider-ui";
-import { initialToolDraft, priorScheduleBindings, scheduleDestinations, scheduleEditText, scheduleEditorState } from "../shared/schedule-editor";
+import { initialToolDraft, priorScheduleBindings, scheduleDestinations, scheduleEditText, scheduleEditorState, toolScheduleOptions } from "../shared/schedule-editor";
 import { scheduleBrief } from "../../packages/agent/schedule-config";
 import { SchedulePreview, ScheduleSetupNote, ScheduleSteps } from "./ScheduleSteps";
 import { useRepositoryWatcher } from "../plugins/RepositoryWatcher";
@@ -752,6 +752,8 @@ export function AgentWorkspaceWindow({
   const [schedTiming, setSchedTiming] = useState<ScheduleDraftTiming>(() => defaultScheduleDraftTiming());
   const [schedAgentId, setSchedAgentId] = useState("");
   const [schedPlaybookId, setSchedPlaybookId] = useState("");
+  const [toolScheduleDraft, setToolScheduleDraft] = useState<{ orgId?: string | null; revision?: number } | null>(null);
+  const [scheduleChoice, setScheduleChoice] = useState<{ target: WorkspaceOpenTarget; rules: TaskSchedule[] } | null>(null);
   const [schedToolId, setSchedToolId] = useState("");
   const [schedToolDraft, setSchedToolDraft] = useState(() => initialToolDraft());
   const schedDrafts = useRef(new Map<string, typeof schedToolDraft>());
@@ -2112,6 +2114,10 @@ export function AgentWorkspaceWindow({
       }
       const incomingAttachments = incomingDraftAttachments(target.attachments);
       const draftText = target.draftText ?? "";
+      if (target.toolSchedule) {
+        prepareToolSchedule(target);
+        return;
+      }
       if (target.toolReturn) {
         if (!validToolReturn(target, bundle)) {
           setError(tr("找不到原任务或对话。请切回原工作区后从工具重试。", "Return to the original workspace and try again from the tool."));
@@ -4443,6 +4449,7 @@ export function AgentWorkspaceWindow({
   };
 
   const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
+    setToolScheduleDraft(null);
     schedDrafts.current.clear();
     setEditingScheduleId(null);
     setSchedTitle("");
@@ -4487,6 +4494,7 @@ export function AgentWorkspaceWindow({
   };
 
   const openEditScheduleModal = (schedule: TaskSchedule, workspace: WorkspaceBundle | null = bundle) => {
+    setToolScheduleDraft(null);
     schedDrafts.current.clear();
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
@@ -4505,6 +4513,49 @@ export function AgentWorkspaceWindow({
     setSchedOnlyOnChange(Boolean(schedule.onlyNotifyOnChange));
     setSchedShowMore(Boolean(schedule.setupRequired?.length));
     setModal("schedule");
+  };
+
+  const prepareToolSchedule = (target: WorkspaceOpenTarget, selectedId?: string) => {
+    if (!bundle || !target.toolSchedule) return;
+    if (modal || submittingSchedule) {
+      showWorkspaceNotice(tr("请先完成当前编辑，再从工具配置定时执行。", "Finish editing before scheduling from the tool."));
+      return;
+    }
+    if (target.returnOrgId && target.returnOrgId !== bundle.activeOrgId) {
+      setError(tr("请切回原工作区后从工具重试。", "Switch back to the original workspace and retry from the tool."));
+      return;
+    }
+    const { toolId, input } = target.toolSchedule;
+    const tool = bundle.tools?.find(t => t.id === toolId && t.enabled && t.sourceKind !== "builtin");
+    if (!tool || !input || typeof input !== "object" || Array.isArray(input) || !Object.keys(input).length) {
+      setError(tr("工具或输入不可用，请从工具重新配置。", "Tool or input unavailable. Try again from the tool."));
+      return;
+    }
+    const { active, choices } = toolScheduleOptions(bundle.schedules ?? [], bundle.activeOrgId, toolId, input);
+    if (active) {
+      openAutomationsNav({ ruleKey: formatAutomationRuleKey("schedule", active.id), viewMode: "tasks" });
+      showWorkspaceNotice(tr("「{name}」已使用这份输入，当前已开启。", "{name} is already enabled for this input.", { name: active.title }));
+      return;
+    }
+    if (!selectedId && choices.length > 1) {
+      setScheduleChoice({ target: { ...target, returnOrgId: bundle.activeOrgId ?? undefined }, rules: choices });
+      return;
+    }
+    const rule = selectedId ? choices.find(s => s.id === selectedId) : choices[0];
+    if (selectedId && !rule) {
+      setError(tr("规则已更改，请从工具重试。", "Rule changed. Try again from the tool."));
+      return;
+    }
+    if (rule) {
+      openEditScheduleModal(rule, bundle);
+    } else {
+      openNewScheduleModal(undefined, "", "");
+      const snapshot = typeof input.snapshot === "string" ? input.snapshot.trim().slice(0, 60) : "";
+      setSchedTitle(snapshot ? tool.title + " · " + snapshot : tool.title);
+      setSchedToolId(tool.id);
+    }
+    setToolScheduleDraft({ orgId: bundle.activeOrgId, revision: rule?.updatedAt });
+    setSchedToolDraft(initialToolDraft(tool, JSON.stringify(input)));
   };
 
   const openNewWatcherModal = (explicitProjectId?: string) => {
@@ -4567,6 +4618,7 @@ export function AgentWorkspaceWindow({
       const s = draft.schedule;
       const anchor = new Date(s.startsAt || Date.now() + 3_600_000);
       const pad2 = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
+      setToolScheduleDraft(null);
       setEditingScheduleId(null);
       setSchedTitle(draft.title);
       setSchedText(s.text);
@@ -4879,8 +4931,10 @@ export function AgentWorkspaceWindow({
   const schedTools = modal === "schedule" ? (bundle?.tools ?? []).filter(t => t.enabled && t.sourceKind !== "builtin") : [];
   const schedModel = modal === "schedule" ? scheduleEditorState({
     text: schedText, toolId: schedToolId, tool: schedTools.find(t => t.id === schedToolId),
-    draft: schedToolDraft, variables: schedVariables, imported: editingSchedule?.setupRequired,
+    draft: schedToolDraft, variables: schedVariables,
+    imported: toolScheduleDraft ? [...(editingSchedule?.setupRequired ?? []), "input"] : editingSchedule?.setupRequired,
   }) : null;
+  const staysPaused = Boolean(toolScheduleDraft || (editingSchedule && !editingSchedule.enabled));
   const submitScheduleForm = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!schedModel || schedIssues.length || (editingScheduleId && !editingSchedule)) return;
@@ -4911,6 +4965,7 @@ export function AgentWorkspaceWindow({
         useSavedPrompt: true,
         variableValues: schedModel.variableValues,
         setupRequired: [],
+        ...(toolScheduleDraft && (editingScheduleId ? { pausedRevision: toolScheduleDraft.revision } : { startPaused: true })),
         toolId: schedToolId,
         toolInputJson: schedModel.input,
         toolGateMode: schedToolId && schedText.trim() ? schedToolGateMode : "always",
@@ -5911,6 +5966,10 @@ export function AgentWorkspaceWindow({
   const schedDestinationLabel = selectedSchedDestination?.label ?? (schedNotifyBindingId
     ? tr("请重新选择通知去向", "Reselect a destination") : tr("仅保留在工作台", "Workspace only"));
   const schedIssues = [...(schedModel?.issues ?? [])];
+  if (schedModel && toolScheduleDraft && (toolScheduleDraft.orgId !== bundle?.activeOrgId
+      || (editingScheduleId && (editingSchedule?.enabled || editingSchedule?.updatedAt !== toolScheduleDraft.revision)))) {
+    schedIssues.unshift({ target: "sched-title", message: tr("工作区或规则已更改，请取消后重试", "Workspace or rule changed. Cancel and retry.") });
+  }
   if (schedModel && !schedText.trim() && !schedToolId && !schedModel.requiresTool) {
     schedIssues.unshift({ target: "sched-text", message: tr("填写执行内容或选择小工具", "Enter instructions or choose a tool") });
   }
@@ -6848,6 +6907,7 @@ export function AgentWorkspaceWindow({
 
         {section === "tools" && !showOrgOnboarding && (
           <ToolsWorkspaceView
+            activeOrgId={activeOrgId ?? undefined}
             tools={bundle?.tools}
             projects={projects}
             playbooks={agentPlaybooks}
@@ -6906,6 +6966,11 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "automations" && (
           <AutomationsWorkspaceView
+            onSetupSource={(page) => {
+              setSettingsResource(null);
+              setSettingsPage(page === "plugins" ? "plugins" : "connections");
+              setSection("settings");
+            }}
             onDiscover={() => openMarketplace("automation")}
             onShareSchedule={schedule => openTemplateShareModal({ scheduleIds: [schedule.id] })}
             orgId={activeOrgId}
@@ -8633,7 +8698,7 @@ export function AgentWorkspaceWindow({
                   <button type="button" className="pp-sched-jump" onClick={focusIssue} title={firstIssue.message}>
                     <span aria-live="polite">{firstIssue.message}</span><span aria-hidden="true">›</span>
                   </button>
-                ) : editingSchedule && !editingSchedule.enabled ? (
+                ) : staysPaused ? (
                   <small className="pp-sched-state">{tr("保存后仍暂停", "Stays paused after saving")}</small>
                 ) : !editingScheduleId && (
                   <small className="pp-sched-state">{tr("创建后自动开启", "Enabled on creation")}</small>
@@ -8679,7 +8744,9 @@ export function AgentWorkspaceWindow({
                   }}>{tr("沿用{fields}", "Reuse {fields}", { fields: settings.join(tr("、", ", ")) })}</button>}
                 </div>;
               })}
-              {editingSchedule?.setupRequired?.length ? <ScheduleSetupNote fields={editingSchedule.setupRequired} /> : null}
+              {toolScheduleDraft && !editingSchedule?.setupRequired?.some(f => f !== "input") ? (
+                <div className="pp-sched-note" role="status">{tr("已带入工具输入。请核对时间和内容，保存后到「自动化」开启。", "Tool input filled in. Check the time and details, then enable the saved rule in Automations.")}</div>
+              ) : editingSchedule?.setupRequired?.length ? <ScheduleSetupNote fields={editingSchedule.setupRequired} /> : null}
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-title">
                   {tr("名称", "Name")}
@@ -8771,7 +8838,7 @@ export function AgentWorkspaceWindow({
                   </div>
                 )}
                 <span className="pp-sched-next-hint">
-                  {!previewNextAt ? scheduleTimeHint : editingSchedule && !editingSchedule.enabled
+                  {!previewNextAt ? scheduleTimeHint : staysPaused
                     ? tr("若现在开启，首次执行 {time}", "If enabled now, first run {time}", { time: formatNextRunLabel(previewNextAt) })
                     : tr("下次执行 {time}", "Next run {time}", { time: formatNextRunLabel(previewNextAt) })}
                 </span>
@@ -9668,6 +9735,19 @@ export function AgentWorkspaceWindow({
         onInspectItem={handleInspectAbnormalExitItem}
       />
 
+      {scheduleChoice && (
+        <Modal open className="pp-org-modal" title={tr("选择要配置的定时规则", "Choose a schedule")}
+          onCancel={() => setScheduleChoice(null)}>
+          <div className="pp-org-modal-form">
+            {scheduleChoice.rules.map(rule => (
+              <button type="button" className="pp-org-ghost-btn" key={rule.id} onClick={() => {
+                setScheduleChoice(null);
+                prepareToolSchedule(scheduleChoice.target, rule.id);
+              }}>{rule.title} · {formatNextRunLabel(rule.startsAt)}</button>
+            ))}
+          </div>
+        </Modal>
+      )}
       {pendingToolMerge && (
         <ConfirmModal
           open

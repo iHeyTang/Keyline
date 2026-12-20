@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { materialDisplayNames, acceptsMaterial, matchesMaterials, materialLimitError, prepareToolMaterials } from "./tool-materials.ts";
+import { materialDisplayNames, initialMaterialTarget, materialSelection, acceptsMaterial, matchesMaterials, materialLimitError, prepareToolMaterials } from "./tool-materials.ts";
 import { MAX_TOOL_INPUT_BYTES } from "../../packages/agent/material-input.ts";
 
 const input = { extensions: ["csv", "tsv", "txt"], maxFiles: 10, acceptsText: true };
@@ -17,6 +17,30 @@ test("only enabled matching tools see compatible items, proprietary extensions a
   assert(!acceptsMaterial({ ...input, acceptsText: false }, text));
   assert(!acceptsMaterial(input, { name: "csv.jpg" }));
   assert(!acceptsMaterial(input, { name: "document.xlsx" }));
+});
+
+test("dispatch only preselects a receiver when the destination is unambiguous", () => {
+  assert.equal(initialMaterialTarget(["quote", "inventory"], false), undefined);
+  assert.equal(initialMaterialTarget(["quote", "inventory"], false, "inventory"), "inventory");
+  assert.equal(initialMaterialTarget(["quote", "inventory"], false, "unavailable"), undefined);
+  assert.equal(initialMaterialTarget(["quote"], false, "unavailable"), undefined);
+  assert.equal(initialMaterialTarget(["quote"], false), "quote");
+  assert.equal(initialMaterialTarget(["quote"], true), undefined);
+  assert.equal(initialMaterialTarget([], true), "");
+});
+
+test("changing tools and reverting to attachments cannot widen the checked subset", () => {
+  const pdf = { id: "doc", name: "private.pdf" };
+  const items = [csv, text, pdf];
+  const original = materialSelection(items, input);
+  assert.deepEqual([...original], ["file", "text"]);
+  original.delete("text");
+  const attachments = materialSelection(items, undefined, original);
+  assert.deepEqual([...attachments], ["file"]);
+  const changed = materialSelection(items, { ...input, extensions: ["pdf"] }, attachments);
+  assert.equal(changed.size, 0);
+  assert.equal(materialSelection(items, input, changed).size, 0);
+  assert.equal(materialSelection(items, input, new Set(["file", "doc"])).has("doc"), false);
 });
 
 test("selected materials deliver complete content and order without leaking paths, excerpts or references", async () => {

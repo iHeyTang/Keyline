@@ -8,6 +8,24 @@ type ToolRef = Pick<ToolRegistryRecord, "id" | "inputSchema" | "enabled" | "titl
 export type ToolDraft = { raw: string; values: Record<string, unknown>; hasExtra?: boolean };
 export type ScheduleIssue = { target: string; message: string };
 
+/** Reuse an identical configuration, then an unfinished pack rule. Never replace other data. */
+export function toolScheduleOptions(schedules: readonly TaskSchedule[], orgId: string | null | undefined,
+  toolId: string, input: Record<string, unknown>) {
+  const local = schedules.filter(s => s.toolId === toolId && (s.orgId ?? null) === (orgId ?? null));
+  const identical = local.filter(s => {
+    if (!s.toolInputJson) return false;
+    try {
+      const values = JSON.parse(s.toolInputJson);
+      return values && typeof values === "object" && !Array.isArray(values)
+        && Object.keys(values).length === Object.keys(input).length
+        && Object.keys(input).every(k => Object.hasOwn(values, k) && JSON.stringify(values[k]) === JSON.stringify(input[k]));
+    } catch { return false; }
+  });
+  const active = identical.find(s => s.enabled);
+  const pending = local.filter(s => !s.enabled && s.packRuleId && s.setupRequired?.includes("input") && !s.toolInputJson?.trim());
+  return { active, choices: active ? [] : identical.length ? identical : pending };
+}
+
 /** Legacy rules may point to an endpoint. Only a unique binding can stand in for it. */
 export function scheduleDestinations(endpoints: PlatformEndpoint[], records: PartnerConnectorRecord[]) {
   return endpoints.flatMap(endpoint => {

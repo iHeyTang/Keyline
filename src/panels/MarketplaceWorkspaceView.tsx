@@ -120,10 +120,12 @@ function ManageResources({ items, onManage }: {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   if (!items.length) return null;
+  const rulesOnly = items.every(item => item.kind === "automation");
+  const label = rulesOnly ? tr("配置规则", "Configure rules") : tr("管理", "Manage");
   if (items.length === 1) {
     return (
       <Button size="small" variant="glass" onClick={() => onManage(items[0])}>
-        {tr("管理", "Manage")}
+        {label}
       </Button>
     );
   }
@@ -131,15 +133,15 @@ function ManageResources({ items, onManage }: {
     <Menu
       open={open}
       onOpenChange={setOpen}
-      label={tr("选择要管理的资源", "Choose a resource to manage")}
+      label={rulesOnly ? tr("选择要配置的规则", "Choose a rule") : tr("选择要管理的资源", "Choose a resource to manage")}
       align="end"
       groups={[{ actions: items.map(item => ({
-        title: getKindLabel(item.kind, tr) + " · " + item.name,
+        title: rulesOnly ? item.name : getKindLabel(item.kind, tr) + " · " + item.name,
         onSelect: () => onManage(item),
       })) }]}
       renderAnchor={props => (
         <Button {...props} size="small" variant="glass">
-          {tr("管理", "Manage")}
+          {label}
           <span className="keyline-disclosure-chevron" data-direction="down" aria-hidden="true" />
         </Button>
       )}
@@ -904,7 +906,9 @@ export function MarketplaceWorkspaceView({
                           </Button>
                         )}
                         <div className="kl-market-card-actions">
-                          <PackStartActions start={rec.start} resources={latest} onStart={onStart} compact />
+                          {!(rec.start?.kind === "automation" && resources.every(r => r.kind === "automation")) && (
+                            <PackStartActions start={rec.start} resources={latest} onStart={onStart} compact />
+                          )}
                           {latest.length > 0 && (
                             <Button size="small" variant="text" onClick={() => onOpenShare(shareFromRecord(rec, latest))}>
                               {tr("Remix 分享", "Remix & Share")}

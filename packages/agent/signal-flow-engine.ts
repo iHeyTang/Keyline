@@ -2,7 +2,7 @@ import { portableSourceKey } from "./portable-flows.ts";
 import { connectorHooks } from "./connectors/provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import type { CapabilityReceipt } from "./plugins/capability-types.ts";
 import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
@@ -821,7 +821,8 @@ export class SignalFlowEngine {
       governor: normalizeGovernor(flowInput.governor),
       target: flowInput.target,
       effectPolicy: normalizeEffectPolicy(flowInput.effectPolicy),
-      seeded: existing?.seeded ?? false,
+      // Keep the first-check preview consistent with the source reset in upsertFlow.
+      seeded: !!existing?.seeded && JSON.stringify(existing.source) === JSON.stringify(flowInput.source),
       triggerCount: existing?.triggerCount ?? 0,
       consecutiveErrors: 0,
       createdAt: Date.now(),
@@ -830,8 +831,11 @@ export class SignalFlowEngine {
 
     try {
       const imported = !!(pseudoFlow.filter.packBinding || existing?.filter.packBinding);
-      if (imported && (!portableSourceKey(pseudoFlow.source) || pseudoFlow.source.kind === "micro_tool")) {
-        throw new Error("请先绑定本机来源。为避免执行脚本，小工具轮询不支持只读预检。");
+      if (imported && pseudoFlow.source.kind === "micro_tool") {
+        throw new Error("为避免执行脚本，小工具轮询不支持只读预检。");
+      }
+      if (imported && !portableSourceKey(pseudoFlow.source)) {
+        throw new Error(pseudoFlow.source.kind === "web_url" ? "请填写完整的网页地址。" : "请先配置本机来源。");
       }
       const seedPreview = imported && !pseudoFlow.seeded && "seedExisting" in pseudoFlow.source && pseudoFlow.source.seedExisting;
       const fetched = await this.fetchSignalsFromSource(pseudoFlow, true);
@@ -1151,6 +1155,9 @@ export class SignalFlowEngine {
     }
 
     if (src.kind === "folder") {
+      if (!src.folderPath.trim() || (flow.filter.packBinding && !isAbsolute(src.folderPath))) {
+        return { signals: [], error: "请选择本机文件夹或输入绝对路径。" };
+      }
       const rootDir = resolve(src.folderPath);
       if (!existsSync(rootDir)) {
         return { signals: [], error: `目录不存在：${src.folderPath}` };
@@ -1164,7 +1171,11 @@ export class SignalFlowEngine {
         let entries: ReturnType<typeof readdirSync>;
         try {
           entries = readdirSync(dir, { withFileTypes: true });
-        } catch {
+        } catch (err) {
+          if (depth === 0) {
+            throw new Error((err as NodeJS.ErrnoException).code === "ENOTDIR"
+              ? "这里需要文件夹，请选择文件所在的目录。" : "无法读取所选文件夹，请检查访问权限。");
+          }
           return;
         }
         for (const entry of entries) {

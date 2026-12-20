@@ -94,6 +94,7 @@ export interface AutomationsWorkspaceViewProps {
   onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
   onDiscover?: () => void;
+  onSetupSource?: (page: "plugins" | "connectors") => void;
   onShareSchedule?: (schedule: TaskSchedule) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
@@ -181,6 +182,7 @@ export function AutomationsWorkspaceView({
   onCreateTaskFromWiki,
   onProjectsChanged,
   onDiscover,
+  onSetupSource,
   onShareSchedule,
   onCreateSchedule,
   onEditSchedule,
@@ -1071,6 +1073,7 @@ export function AutomationsWorkspaceView({
         open={flowEditorOpen}
         initialMode={editingFlow ? "manual" : "ai"}
         initialFlow={editingFlow}
+        onSetupSource={onSetupSource}
         orgId={orgId}
         activeChannelId={activeChannelId}
         projects={projects}

@@ -135,10 +135,27 @@ test("Folder, URL and tool rules are inert until rebound. Preview never executes
   assert.equal((await engine.dryRunFlow(bind(web,{...web.source,url:"https://example.com"}))).totalFetched,1);
   writeFileSync(join(root,"one.csv"),"a,b");
   const local=bind(folder,{...folder.source,folderPath:root});
+  for (const [folderPath, expected] of [["",/本机来源/],["relative",/绝对路径/],[join(root,"one.csv"),/文件夹/],[join(root,"missing"),/不存在/]]) {
+    const result = await engine.dryRunFlow(bind(folder, {...folder.source, folderPath}));
+    assert.equal(result.ok, false);
+    assert.match(result.error, expected);
+    assert.doesNotMatch(result.error, /小工具/);
+  }
   const preview=await engine.dryRunFlow(local);
   assert.equal(preview.totalFetched,1);
   assert.equal(preview.wouldDispatchCount,0);
   assert.equal(b.signalFlows.getFlow(folder.id).seeded,false);
+
+  b.signalFlows.upsertFlow(local);
+  b.signalFlows.recordPollState(folder.id,{polledAt:Date.now(),seeded:true});
+  assert.equal((await engine.dryRunFlow(local)).wouldDispatchCount,1);
+  const replacement = join(root,"replacement");
+  mkdirSync(replacement);
+  writeFileSync(join(replacement,"two.csv"),"c,d");
+  const rebound = await engine.dryRunFlow(bind(folder,{...folder.source,folderPath:replacement}));
+  assert.equal(rebound.matchedCount,1);
+  assert.equal(rebound.wouldDispatchCount,0);
+  assert.equal(b.signalFlows.getFlow(folder.id).source.folderPath,root);
 });
 
 test("Authorized subscriptions, plugin actions, unknown targets and ambiguous local keys are rejected", t=>{
