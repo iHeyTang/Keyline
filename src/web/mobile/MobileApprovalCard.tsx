@@ -12,7 +12,7 @@ import {
 } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
-import { formatMobileTime } from "./mobile-helpers.ts";
+import { formatMobileTime, mobileCardSummary } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalCard({
@@ -136,7 +136,7 @@ export function MobileApprovalCard({
 
       {(approval.summary || detail.instantSummary || detail.reason) && (
         <p className="m-approval-summary">
-          {approval.summary || detail.instantSummary || detail.reason}
+          {mobileCardSummary(approval.summary || detail.instantSummary || detail.reason || "")}
         </p>
       )}
 

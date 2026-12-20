@@ -23,6 +23,7 @@ import {
   shouldAutoFormatCode,
 } from "../../packages/agent/code-syntax.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
+import { isUnclosedFence } from "./agent-markdown-fence";
 import { pendingInlineBlockLabel } from "./agent-markdown-pending";
 import { AgentReferenceLink } from "./AgentReferenceLink";
 import { visualKind } from "./agent-visual-source";
@@ -60,13 +61,6 @@ const VisualContext = createContext<{
   footnotePrefix: "",
   footnoteLabelId: "",
 });
-
-function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLine?: number): boolean {
-  if (!lines || !startLine || !endLine) return false;
-  const opening = lines[startLine - 1]?.match(/(`{3,}|~{3,})/)?.[1];
-  const closing = lines[endLine - 1]?.match(/^[\s>]*(`{3,}|~{3,})\s*$/)?.[1];
-  return !opening || !closing || closing[0] !== opening[0] || closing.length < opening.length;
-}
 
 function MarkdownCodeBlock({
   source,
@@ -221,6 +215,7 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
         return (
           <InlineA2UICard
             surface={surface}
+            renderToolEmbed={(spec) => <InlineA2UIToolWindow spec={spec} onOpenLink={onOpenLink} />}
             onOpenLink={onOpenLink}
             superseded={superseded}
             turnAttachments={turnAttachments}

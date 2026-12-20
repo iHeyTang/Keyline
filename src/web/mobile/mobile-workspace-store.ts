@@ -9,6 +9,7 @@ import type {
   MatterDisposition,
   MatterDocument,
   MatterSummary,
+  MatterWaitingMeta,
   MatterXray,
   Organization,
   Snapshot,
@@ -260,16 +261,13 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
-  const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition) => {
-    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", { taskId, disposition });
-    showToast(
-      disposition === "closed"
-        ? tr("任务已标记完成", "Marked task complete")
-        : tr("任务状态已更新", "Task status updated"),
-      "ok",
-    );
+  const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
+      taskId, disposition, source: "mobile",
+      ...(disposition === "waiting" && waitingMeta ? { waitingMeta } : {}),
+    });
     void refreshWorkspace({ silent: true });
-  }, [refreshWorkspace, showToast, tr]);
+  }, [refreshWorkspace]);
 
   const markMatterViewed = useCallback(async (taskId: string) => {
     try {
