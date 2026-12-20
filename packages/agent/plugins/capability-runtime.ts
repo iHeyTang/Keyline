@@ -38,6 +38,7 @@ interface RuntimeOptions {
   dataDir: string;
   bindings: () => CapabilityBinding[];
   resolveProject: (taskId?: string) => string | undefined;
+  canAccessMatter?: (scope: CapabilityScope) => boolean;
   checkWrite?: (receipt: CapabilityReceipt, browserSubject?:string) => void;
   onChange?: () => void;
 }
@@ -156,6 +157,10 @@ export class CapabilityRuntime {
   }
 
   private verify(r: SavedReceipt, checkGrant = r.source !== "panel" && !r.ownerLookup) {
+    if (r.reference?.linked) {
+      check(this.options.canAccessMatter?.(r) ?? true, "关联事项已变更，请核对任务、伙伴和会话");
+      checkGrant = true;
+    }
     const target = this.resolve(r);
     target.binding.validateTarget?.(target.action, r.input);
     check(r.revision === target.revision, "插件、权限或账号已变更，请重新确认");
@@ -265,6 +270,10 @@ export class CapabilityRuntime {
   list(scope: CapabilityScope): CapabilitySnapshot {
     check(!this.disabled,"能力记录不可用，请检查本地备份");
     const receipts: CapabilityReceipt[] = [];
+    const matter = scope.taskId && scope.agentId && scope.channelId && (this.options.canAccessMatter?.(scope) ?? true);
+    const linked = new Set<string>();
+    const candidates = new Map<string,string>();
+    const resourceKey = (r:SavedReceipt,id:string) => JSON.stringify([r.slug,r.endpointId,r.actionId,id]);
     for (const r of this.journal.receipts) {
       if (scopeOf(scope) !== scopeOf(r) || (scope.agentId && scope.agentId !== r.agentId)) continue;
       if (r.suspended) {
@@ -274,13 +283,31 @@ export class CapabilityRuntime {
         } catch { /* Wait for the original account to reconnect. */ }
         continue;
       }
+      if (r.reference?.linked) {
+        if (!matter || scope.channelId !== r.channelId) continue;
+        linked.add(resourceKey(r,r.reference.resourceId));
+      }
       try { this.verify(r); } catch { continue; }
-      receipts.push(receiptView(r));
+      const view = receiptView(r);
+      if (matter && scope.channelId === r.channelId && r.status === "success" && r.risk === "read" &&
+          !r.reference?.linked && r.result) {
+        try {
+          const locator = this.locator(r,r.result,this.verify(r,true).action);
+          if (locator) {
+            candidates.set(r.id,resourceKey(r,locator.resourceId));
+            view.canLink = true;
+          }
+        } catch { /* Panel reads still need an agent grant before they may be linked. */ }
+      }
+      receipts.push(view);
     }
     const active = (r:CapabilityReceipt) => Number(["pending","running","unknown"].includes(r.status));
     return { plugins:this.options.bindings().map(b => b.plugin),
       grants:this.journal.grants.filter(g => (!scope.agentId || g.agentId === scope.agentId) && this.activeGrant(g)).map(({revision, ...g}) => g),
-      receipts:receipts.sort((a,b) => active(b) - active(a) || b.updatedAt - a.updatedAt).slice(0,Math.max(100,receipts.filter(active).length)) };
+      receipts:receipts.filter(r => !r.canLink || !linked.has(candidates.get(r.id)!))
+        .sort((a,b) => active(b) - active(a) ||
+        Number(!!b.reference?.linked) - Number(!!a.reference?.linked) || b.updatedAt - a.updatedAt)
+        .slice(0,Math.max(100,receipts.filter(r => active(r) || r.reference?.linked).length)) };
   }
 
   hasMcpGrant(agentId:string,prefix:string) {
@@ -336,7 +363,7 @@ export class CapabilityRuntime {
     }
     else {
       for (const r of this.journal.receipts) {
-        if (r.agentId !== g.agentId || r.endpointId !== g.endpointId || r.slug !== g.slug || r.source === "panel") continue;
+        if (r.agentId !== g.agentId || r.endpointId !== g.endpointId || r.slug !== g.slug || (r.source === "panel" && !r.reference?.linked)) continue;
         if (g.projectId && g.projectId !== r.projectId) continue;
         if (g.resourceId && (!action.resourceKey || r.input[action.resourceKey] !== g.resourceId)) continue;
         if (r.actionId !== g.actionId && !this.resolve(g).binding.plugin.actions.some(a => a.id === r.actionId && a.followUp === g.actionId)) continue;
@@ -537,6 +564,15 @@ export class CapabilityRuntime {
       }
       r.result = result;
       r.status = result.status ?? "success";
+      if (r.taskId && r.status === "success" && !refresh && r.risk === "read") {
+        const locator = this.locator(r,result,action);
+        const linked = locator && this.matchingLinks(r,locator.resourceId).find(row => row.taskId === r.taskId);
+        if (linked && linked !== r) {
+          linked.reference = {...locator,linked:linked.reference!.linked};
+          linked.result = structuredClone(result);
+          linked.updatedAt = Date.now();
+        }
+      }
       delete r.error;
     } catch (e) {
       if (!refresh) {
@@ -583,16 +619,101 @@ export class CapabilityRuntime {
     }
   }
 
-  async reference(id:unknown, scope:CapabilityScope, partId?:string) {
+  // A matter link retains only an exact, replayable read locator. The original
+  // account, partner, grant and project are checked again on every readback.
+  private locator(r: SavedReceipt, result: CapabilityResult, action: CapabilityAction) {
+    const field = action.resourceKey;
+    const id = field && r.input[field];
+    if (r.risk !== "read" || action.risk !== "read" || !action.resource ||
+        typeof id !== "string" || !id.trim() || id.length > 512 || Object.keys(r.input).length !== 1 ||
+        (result.remoteId !== undefined && result.remoteId !== id)) return;
+    const version = isRecord(result.data) ? result.data.version : undefined;
+    return {
+      resourceId:id,
+      ...(typeof version === "string" || typeof version === "number" ? {version:String(version).slice(0,256)} : {}),
+      ...(result.change ? {fingerprint:result.change.fingerprint} : {}),
+    };
+  }
+
+  private matchingLinks(r: SavedReceipt, resourceId: string) {
+    return this.journal.receipts.filter(row => {
+      if (!row.taskId || !row.reference?.linked || row.reference.resourceId !== resourceId ||
+          row.slug !== r.slug || row.actionId !== r.actionId || row.endpointId !== r.endpointId ||
+          row.agentId !== r.agentId || row.channelId !== r.channelId || row.revision !== r.revision) return false;
+      try { this.verify(row,true); return true; } catch { return false; }
+    });
+  }
+
+  private delivery(id: string) {
+    const source = this.get(id);
+    const {action} = this.verify(source,true);
+    check(source.source === "automation" && !source.taskId && source.status === "success" &&
+      source.result?.change, "需要已核对的订阅变更");
+    const locator = this.locator(source,source.result,action);
+    if (!locator) return;
+    const links = this.matchingLinks(source,locator.resourceId);
+    return {source,locator,links};
+  }
+
+  linkedMatter(id: string) {
+    const delivery = this.delivery(id);
+    if (!delivery) return;
+    const {source,locator,links} = delivery;
+    const linked = links.find(row => row.reference?.linked === "manual") ?? links.at(-1);
+    if (!linked?.taskId) return;
+    return {taskId:linked.taskId, agentId:source.agentId, channelId:source.channelId,
+      manual:linked.reference?.linked === "manual", unchanged:linked.reference?.fingerprint === locator.fingerprint};
+  }
+
+  syncMatter(id: string, taskId: string, validateScope: (s:CapabilityScope) => boolean) {
+    const delivery = this.delivery(id);
+    if (!delivery) return;
+    const {source,locator,links} = delivery;
+    const current = links.find(row => row.taskId === taskId);
+    const row: SavedReceipt = current ?? {
+      ...source, id:randomUUID(), request:key("linked",source.request,taskId), taskId,
+      projectId:this.options.resolveProject(taskId),
+    };
+    check(validateScope(row), "关联事项已变更，请核对任务、伙伴和会话");
+    this.verify(row,true);
+    row.reference = {...locator,linked:current?.reference?.linked ?? "flow"};
+    row.result = structuredClone(source.result);
+    row.showChange = true;
+    row.updatedAt = Date.now();
+    if (!current) this.journal.receipts.push(row);
+    this.save();
+  }
+
+  unlink(id: unknown, scope: CapabilityScope) {
+    const r = this.get(id);
+    check(r.reference?.linked && r.taskId && r.taskId === scope.taskId && r.agentId === scope.agentId &&
+      r.channelId === scope.channelId, "请在原事项中解除关联");
+    check(r.reference.linked === "manual", "请在订阅设置中管理自动关联");
+    delete r.reference;
+    delete r.showChange;
+    this.save();
+    return {ok:true};
+  }
+
+  async reference(id:unknown, scope:CapabilityScope, partId?:string, operation?: "link" | "refresh") {
     const r = this.get(id);
     check(scopeOf(r) === scopeOf(scope) && r.agentId === scope.agentId && r.status === "success" &&
       (r.result || r.reference), "请在原任务或对话中重新选择资源");
-    const { action } = this.verify(r,true);
+    const { action, binding } = this.verify(r,true);
     check(action.risk === "read","仅可引用读取结果");
-    const { binding } = this.verify(r,true);
+    const previous = r.reference;
+    if (operation) {
+      check(!partId && scope.taskId && r.channelId === scope.channelId && scope.agentId &&
+        (operation !== "refresh" || previous?.linked), "请在原事项中选择资源");
+    }
     // Verify current platform access. A cached block may have been deleted or unshared.
-    const raw = await binding.run(action,r.endpointId,structuredClone(r.input),randomUUID());
-    this.verify(r,true);
+    const guard = () => {
+      if (operation) check(this.options.canAccessMatter?.(scope) ?? true, "关联事项已变更");
+      this.verify(r,true);
+    };
+    guard();
+    const raw = await binding.run(action,r.endpointId,structuredClone(r.input),randomUUID(),guard,undefined,scope);
+    guard();
     const result = checkedResult(raw,binding.plugin,action);
     check(!result.status || result.status === "success","引用资源已失效，请重新选择");
     const data = isRecord(result.data) ? result.data : {};
@@ -610,8 +731,22 @@ export class CapabilityRuntime {
     const reference = typeof resourceId === "string" ? {resourceId,
       ...(version !== undefined ? {version:String(version)} : {}),...(partId ? {partId} : {})} : undefined;
     check(!r.reference || !reference || r.reference.resourceId === reference.resourceId,"引用目标已改变");
+    if (operation) {
+      check(r.reference === previous, "关联已变化，请刷新后重试");
+      const locator = this.locator(r,result,action);
+      check(locator && (!r.result?.remoteId || locator.resourceId === r.result.remoteId),
+        "该读取结果未提供可核对的唯一资源标识");
+      const links = this.matchingLinks(r,locator.resourceId);
+      check(!links.some(row => row.taskId !== r.taskId && row.reference?.linked === "manual"),
+        "该资源已关联到当前对话的其他事项");
+      const linked = links.find(row => row.taskId === r.taskId) ?? r;
+      linked.reference = {...locator,linked:linked.reference?.linked ?? "manual"};
+      linked.result = result;
+      linked.updatedAt = Date.now();
+      this.save();
+    }
     // Only persist locators for explicit references, never the body or arbitrary inputs.
-    if (reference && action.resourceKey && Object.keys(r.input).every(k =>
+    else if (!r.reference?.linked && reference && action.resourceKey && Object.keys(r.input).every(k =>
       k === action.resourceKey || /^([a-zA-Z]+Id|version|cursor|pageToken)$/.test(k))) {
       r.reference = reference;
       r.result = result;
@@ -629,6 +764,7 @@ export class CapabilityRuntime {
   scoped(id: unknown, scope: CapabilityScope, reference = false) {
     const r = this.get(id);
     check(scopeOf(r) === scopeOf(scope) && r.agentId === scope.agentId,"请在原任务或对话中使用该结果");
+    if (r.reference?.linked) check(r.channelId === scope.channelId,"请在原事项中使用该结果");
     check(r.result && r.status === "success","当前尚无可引用结果");
     const { action, binding } = this.verify(r,reference || (r.source !== "panel" && !r.ownerLookup));
     return { receipt:receiptView(r), result:r.result, action, plugin:binding.plugin };

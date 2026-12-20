@@ -5113,6 +5113,14 @@ export const MatterXrayView = memo(function MatterXrayView({
               />
             </ConversationSidebarDrawer>
           </div>
+          {workspacePlugins.actionError && (
+            <div className="pp-subtask-side-err" role="alert">
+              {workspacePlugins.actionError}
+              <button type="button" className="kl-plugin-ctx-btn" onClick={workspacePlugins.dismissActionError}>
+                {tr("关闭", "Dismiss")}
+              </button>
+            </div>
+          )}
           <WorkspaceBottomDrawer
             panels={workspacePlugins.bottomPanels}
             context={workspacePlugins.context}

@@ -1,4 +1,5 @@
-import { createDecipheriv, randomBytes, randomUUID } from "node:crypto";
+import { prepareOutboundMedia, type OutboundMedia } from "./outbound-media.ts";
+import { createCipheriv, createHash, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import {
   MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
   MAX_CONNECTOR_MEDIA_BYTES,
@@ -64,12 +65,22 @@ function getCredentials(ctx: ConnectorPluginContext): {
   return { botToken, botId, baseUrl };
 }
 
+const ILINK_CDN = "https://novac2c.cdn.weixin.qq.com/c2c";
+type IlinkMedia = { aes_key?: string; encrypt_query_param?: string; full_url?: string };
+
+function ilinkMediaUrl(media?: IlinkMedia): string {
+  if (media?.full_url?.trim()) return media.full_url.trim();
+  return media?.encrypt_query_param
+    ? ILINK_CDN + "/download?encrypted_query_param=" + encodeURIComponent(media.encrypt_query_param)
+    : "";
+}
+
 interface IlinkMessageItem {
   type?: number;
   text_item?: { text?: string };
-  image_item?: { url?: string; aeskey?: string; mid_size?: number; media?: { aes_key?: string; encrypt_query_param?: string } };
+  image_item?: { url?: string; aeskey?: string; mid_size?: number; media?: IlinkMedia };
   voice_item?: { text?: string; playtime?: number };
-  file_item?: { file_name?: string; len?: string | number; url?: string; media_id?: string; aeskey?: string; media?: { aes_key?: string } };
+  file_item?: { file_name?: string; len?: string | number; url?: string; media_id?: string; aeskey?: string; media?: IlinkMedia };
   video_item?: { video_size?: number };
   ref_msg?: {
     title?: string;
@@ -128,7 +139,7 @@ function extractIlinkAttachments(items: IlinkMessageItem[] | undefined, messageI
   for (const item of items) {
     if (!item || typeof item !== "object") continue;
     if (item.type === 2 || item.image_item) {
-      const url = typeof item.image_item?.url === "string" ? item.image_item.url.trim() : "";
+      const url = item.image_item?.url?.trim() || ilinkMediaUrl(item.image_item?.media);
       const aesKey = (item.image_item?.aeskey || item.image_item?.media?.aes_key || "").trim();
       const sizeBytes = typeof item.image_item?.mid_size === "number" && item.image_item.mid_size > 0
         ? item.image_item.mid_size
@@ -146,7 +157,7 @@ function extractIlinkAttachments(items: IlinkMessageItem[] | undefined, messageI
       }
     } else if (item.type === 4 || item.file_item) {
       const name = item.file_item?.file_name?.trim() || "wechat-file";
-      const url = typeof item.file_item?.url === "string" ? item.file_item.url.trim() : "";
+      const url = item.file_item?.url?.trim() || ilinkMediaUrl(item.file_item?.media);
       const mediaId = typeof item.file_item?.media_id === "string" ? item.file_item.media_id.trim() : "";
       const aesKey = (item.file_item?.aeskey || item.file_item?.media?.aes_key || "").trim();
       const lenNum = Number(item.file_item?.len);
@@ -303,10 +314,13 @@ async function postIlinkJson(
         data = { raw: text };
       }
     }
-    return { ok: res.ok, status: res.status, data };
+    const ok = res.ok && !("raw" in data) && data.ok !== false && data.success !== false
+      && !data.error && Number(data.ret ?? 0) === 0 && Number(data.errcode ?? 0) === 0;
+    return { ok, status: res.status, data };
   } catch (err) {
     if (timedOut && !outerSignal?.aborted) {
-      return { ok: true, status: 200, data: {}, timedOut: true };
+      if (outerSignal && url.endsWith("/getupdates")) return { ok: true, status: 200, data: {}, timedOut: true };
+      throw new Error(url.endsWith("/sendmessage") ? "微信发送超时，结果未知，请先核对会话。" : "微信请求超时，未能确认结果。");
     }
     throw err;
   } finally {
@@ -351,6 +365,38 @@ async function resolveTypingTicket(
   return ticket;
 }
 
+// Tencent/openclaw-weixin docs/protocol.md describes the encrypted upload and CDN receipt.
+async function uploadMedia(media: OutboundMedia, baseUrl: string, token: string, chatId: string) {
+  const { bytes, name, kind } = media;
+  const key = randomBytes(16);
+  const filekey = randomBytes(16).toString("hex");
+  const cipher = createCipheriv("aes-128-ecb", key, null);
+  const body = Buffer.concat([cipher.update(bytes), cipher.final()]);
+  const info = await postIlinkJson(baseUrl + "/ilink/bot/getuploadurl", token, {
+    filekey, media_type: kind === "image" ? 1 : 3, to_user_id: chatId,
+    rawsize: bytes.length, rawfilemd5: createHash("md5").update(bytes).digest("hex"),
+    filesize: body.length, no_need_thumb: true, aeskey: key.toString("hex"),
+    base_info: { channel_version: ILINK_CHANNEL_VERSION },
+  }, REQUEST_TIMEOUT_MS);
+  const { upload_full_url: fullUrl, upload_param: param } = info.data;
+  const url = typeof fullUrl === "string" && fullUrl || (typeof param === "string" && param
+    ? ILINK_CDN + "/upload?encrypted_query_param=" + encodeURIComponent(param) + "&filekey=" + filekey : "");
+  if (!info.ok || !url.startsWith("https://")) throw new Error("微信未返回有效的附件上传地址。");
+  const receipt = await fetch(url, {
+    method: "POST", body, headers: { "content-type": "application/octet-stream" }, signal: AbortSignal.timeout(30_000),
+  });
+  const reference = receipt.headers.get("x-encrypted-param")?.trim();
+  if (receipt.status !== 200 || !reference) throw new Error("微信附件上传失败或未确认，消息未发送。");
+  const ref = {
+    encrypt_query_param: reference,
+    aes_key: Buffer.from(key.toString("hex")).toString("base64"),
+    encrypt_type: 1,
+  };
+  return kind === "image"
+    ? { type: 2, image_item: { media: ref, mid_size: body.length } }
+    : { type: 4, file_item: { media: ref, file_name: name, len: String(bytes.length) } };
+}
+
 export const wechatPlugin: ConnectorPlugin = {
   platform: "wechat",
   label: "微信（个人号 iLink）",
@@ -380,11 +426,10 @@ export const wechatPlugin: ConnectorPlugin = {
         8_000,
       );
       const errcode = typeof res.data.errcode === "number" ? res.data.errcode : 0;
-      const ret = typeof res.data.ret === "number" ? res.data.ret : 0;
-      if (res.status === 401 || res.status === 403 || errcode === -14) {
+      if (res.status === 401 || res.status === 403 || errcode === -14 || Number(res.data.ret) === -14) {
         throw new Error("微信 Bot Token 已失效，请重新扫码绑定。");
       }
-      if (!res.ok || (ret !== 0 && errcode !== 0)) {
+      if (!res.ok) {
         const errmsg = typeof res.data.errmsg === "string" ? res.data.errmsg : `HTTP ${res.status}`;
         throw new Error(`微信 iLink 凭证校验失败：${errmsg}`);
       }
@@ -399,10 +444,10 @@ export const wechatPlugin: ConnectorPlugin = {
         5_000,
       );
       const errcode = typeof res.data.errcode === "number" ? res.data.errcode : 0;
-      if (res.status === 401 || res.status === 403 || errcode === -14) {
+      if (res.status === 401 || res.status === 403 || errcode === -14 || Number(res.data.ret) === -14) {
         throw new Error("微信 Bot Token 已失效，请重新扫码绑定。");
       }
-      if (!res.timedOut && !res.ok) {
+      if (!res.ok) {
         const errmsg = typeof res.data.errmsg === "string" ? res.data.errmsg : `HTTP ${res.status}`;
         throw new Error(`微信 iLink 凭证校验失败：${errmsg}`);
       }
@@ -444,10 +489,10 @@ export const wechatPlugin: ConnectorPlugin = {
 
       const errcode = typeof res.data.errcode === "number" ? res.data.errcode : 0;
       const ret = typeof res.data.ret === "number" ? res.data.ret : 0;
-      if (res.status === 401 || res.status === 403 || errcode === -14) {
+      if (res.status === 401 || res.status === 403 || errcode === -14 || Number(res.data.ret) === -14) {
         throw new Error("微信登录凭证已失效（errcode=-14），请重新扫码绑定。");
       }
-      if (!res.ok || (ret !== 0 && errcode !== 0)) {
+      if (!res.ok) {
         const errmsg = typeof res.data.errmsg === "string" && res.data.errmsg.trim()
           ? res.data.errmsg.trim()
           : `HTTP ${res.status} (ret=${ret}, errcode=${errcode})`;
@@ -486,17 +531,25 @@ export const wechatPlugin: ConnectorPlugin = {
       throw new Error("个人微信回复需要会话 context_token，请先在微信私聊中发送一条消息后再回复。");
     }
 
-    const allAttachments = (message.attachments ?? []).slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE);
-    const urlAttachments = allAttachments.filter((att) => isSafeHttpUrl(att.url));
-    const summaryOnlyAttachments = allAttachments.filter((att) => !isSafeHttpUrl(att.url));
-
-    const summaryBlock = summaryOnlyAttachments.length > 0
-      ? formatOutboundAttachmentFallback(summaryOnlyAttachments)
-      : "";
-    const combinedText = [message.text?.trim() ?? "", summaryBlock].filter(Boolean).join("\n\n");
-    const chunks = combinedText || urlAttachments.length === 0
-      ? renderWeChatPayloads({ ...message, text: combinedText || message.text })
-      : [];
+    const allAttachments = message.attachments ?? [];
+    if (allAttachments.length > MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE) throw new Error("一次发送的附件过多，请分批发送。");
+    if (target.replyContext?.ilinkUserId && target.replyContext.ilinkUserId !== target.externalChatId) {
+      throw new Error("微信会话与上下文不一致，请重新建联。");
+    }
+    const files = prepareOutboundMedia(allAttachments.filter(att => att.base64 != null || (att.artifactId && !att.url)));
+    const items: Array<Record<string, unknown>> = [];
+    const metadataOnly = allAttachments.filter(att => att.base64 == null && !att.artifactId && !att.url);
+    if (metadataOnly.length && !message.text.trim()) throw new Error("缺少微信附件内容，消息未发送。");
+    // Older hosts may provide only a descriptive attachment reference for a text reply.
+    const summary = metadataOnly.length ? "仅附文件说明，原文件未发送。\n" + formatOutboundAttachmentFallback(metadataOnly) : "";
+    const chunks = renderWeChatPayloads({ ...message, text: [message.text, summary].filter(Boolean).join("\n\n") }).filter(Boolean);
+    for (const att of allAttachments.filter(att => att.base64 == null && att.url)) {
+      if (!isSafeHttpUrl(att.url)) throw new Error("微信附件地址无效，消息未发送。");
+      items.push(att.kind === "image" ? { type: 2, image_item: { url: att.url } }
+        : { type: 4, file_item: { file_name: att.name, url: att.url, ...(att.sizeBytes ? { len: String(att.sizeBytes) } : {}) } });
+    }
+    for (const file of files) items.push(await uploadMedia(file, baseUrl, botToken, target.externalChatId));
+    if (!items.length && !chunks.length) throw new Error("微信消息内容为空。");
 
     const sendItemList = async (itemList: Array<Record<string, unknown>>): Promise<string> => {
       const clientId = `keyline-${randomUUID()}`;
@@ -519,10 +572,10 @@ export const wechatPlugin: ConnectorPlugin = {
       );
       const errcode = typeof res.data.errcode === "number" ? res.data.errcode : 0;
       const ret = typeof res.data.ret === "number" ? res.data.ret : 0;
-      if (res.status === 401 || res.status === 403 || errcode === -14) {
+      if (res.status === 401 || res.status === 403 || errcode === -14 || Number(res.data.ret) === -14) {
         throw new Error("微信登录凭证已失效，请重新扫码绑定。");
       }
-      if (!res.ok || (ret !== 0 && errcode !== 0)) {
+      if (!res.ok) {
         const errmsg = typeof res.data.errmsg === "string" && res.data.errmsg.trim()
           ? res.data.errmsg.trim()
           : `HTTP ${res.status} (ret=${ret}, errcode=${errcode})`;
@@ -538,19 +591,9 @@ export const wechatPlugin: ConnectorPlugin = {
       chunksSent += 1;
     }
 
-    for (const att of urlAttachments) {
-      const item = att.kind === "image"
-        ? { type: 2, image_item: { url: att.url } }
-        : { type: 4, file_item: { file_name: att.name, url: att.url, ...(att.sizeBytes ? { len: att.sizeBytes } : {}) } };
-      try {
-        lastClientId = await sendItemList([item]);
-        chunksSent += 1;
-      } catch {
-        // Fallback to readable summary text if structured media item isn't accepted
-        const fallbackText = formatOutboundAttachmentFallback([att]);
-        lastClientId = await sendItemList([{ type: 1, text_item: { text: fallbackText } }]);
-        chunksSent += 1;
-      }
+    for (const item of items) {
+      lastClientId = await sendItemList([item]);
+      chunksSent += 1;
     }
 
     return {

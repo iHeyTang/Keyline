@@ -39,12 +39,7 @@ import { tr, getIntlLocale } from "../shared/i18n";
 import type { DraftUpdate } from "./AgentComposer";
 import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import type { SettingsPageId } from "./PaperclipViews";
-import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
-import feishuLogoUrl from "./assets/connectors/feishu.svg";
-import githubLogoUrl from "./assets/connectors/github.svg";
-import redditLogoUrl from "./assets/connectors/reddit.svg";
-import wechatLogoUrl from "./assets/connectors/wechat.svg";
-import wecomLogoUrl from "./assets/connectors/wecom.svg";
+import { PLATFORM_LOGOS } from "../plugins/connector-catalog";
 
 export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
 
@@ -276,44 +271,7 @@ export function starterPromptsFor(agent?: AgentProfile): string[] {
   }
 }
 
-export const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-)}`;
-
-function makeMonogramSvg(bg: string, letter: string): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="6" fill="${bg}"/><text x="12" y="16" text-anchor="middle" fill="#fff" font-family="system-ui,sans-serif" font-size="12" font-weight="700">${letter}</text></svg>`,
-  )}`;
-}
-
-export const SLACK_LOGO_DATA_URL = makeMonogramSvg("#4A154B", "S");
-export const TELEGRAM_LOGO_DATA_URL = makeMonogramSvg("#229ED9", "T");
-export const EMAIL_LOGO_DATA_URL = makeMonogramSvg("#2563EB", "@");
-export const CALDAV_LOGO_DATA_URL = makeMonogramSvg("#059669", "C");
-export const LINEAR_LOGO_DATA_URL = makeMonogramSvg("#5E6AD2", "L");
-
-export const CONNECTOR_PLATFORM_LOGO_URLS: Record<string, string> = {
-  feishu: feishuLogoUrl,
-  dingtalk: dingtalkLogoUrl,
-  wechat: wechatLogoUrl,
-  "ext:agent-wechat": wechatLogoUrl,
-  "ext:keyline-connector-agent-wechat": wechatLogoUrl,
-  wecom: wecomLogoUrl,
-  github: githubLogoUrl,
-  webhook: WEBHOOK_LOGO_DATA_URL,
-  "ext:slack": SLACK_LOGO_DATA_URL,
-  "ext:keyline-connector-slack": SLACK_LOGO_DATA_URL,
-  "ext:telegram": TELEGRAM_LOGO_DATA_URL,
-  "ext:keyline-connector-telegram": TELEGRAM_LOGO_DATA_URL,
-  "ext:email": EMAIL_LOGO_DATA_URL,
-  "ext:keyline-connector-email": EMAIL_LOGO_DATA_URL,
-  "ext:caldav": CALDAV_LOGO_DATA_URL,
-  "ext:keyline-connector-caldav": CALDAV_LOGO_DATA_URL,
-  "ext:linear": LINEAR_LOGO_DATA_URL,
-  "ext:keyline-connector-linear": LINEAR_LOGO_DATA_URL,
-  "ext:reddit": redditLogoUrl,
-  "ext:keyline-connector-reddit": redditLogoUrl,
-};
+export { PLATFORM_LOGOS as CONNECTOR_PLATFORM_LOGO_URLS };
 
 export function ExternalPlatformIcon({
   platformKey,
@@ -327,7 +285,7 @@ export function ExternalPlatformIcon({
   iconUrl?: string;
 }) {
   if (platformKey !== "external") {
-    const logoSrc = iconUrl || CONNECTOR_PLATFORM_LOGO_URLS[platformKey] || makeExtensionMonogramSvg(platformKey);
+    const logoSrc = iconUrl || PLATFORM_LOGOS[platformKey] || makeExtensionMonogramSvg(platformKey);
     return (
       <img
         src={logoSrc}

@@ -1,12 +1,15 @@
+import { createHash } from "node:crypto";
 import {
-  MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
   MAX_CONNECTOR_MEDIA_BYTES,
   defaultAttachmentName,
   detectMimeFromBuffer,
-  formatOutboundAttachmentFallback,
   isSafeHttpUrl,
   readBoundedResponseBuffer,
 } from "../media-utils.ts";
+import { prepareOutboundMedia, type OutboundMedia } from "./outbound-media.ts";
+import {
+  approvalCardUpdate, buildDingTalkApproval, DingTalkApprovals, dingTalkApprovalTemplate, DINGTALK_APPROVAL_TOPIC,
+} from "./dingtalk-approval.ts";
 import { renderDingTalkPayloads } from "../outbound-renderer.ts";
 import type {
   ConnectorPlugin,
@@ -23,6 +26,7 @@ import type {
 const DEFAULT_DINGTALK_API = "https://api.dingtalk.com";
 
 interface CachedToken {
+  credential: string;
   token: string;
   expiresAt: number;
 }
@@ -47,9 +51,10 @@ function getCredentials(ctx: ConnectorPluginContext): {
 
 async function fetchAccessToken(ctx: ConnectorPluginContext): Promise<string> {
   const { clientId, clientSecret, baseUrl } = getCredentials(ctx);
-  const key = `${baseUrl}::${clientId}`;
+  const key = `${ctx.endpoint.id}::${baseUrl}::${clientId}`;
+  const credential = createHash("sha256").update(clientSecret).digest("hex");
   const cached = tokenCache.get(key);
-  if (cached && cached.expiresAt > Date.now() + 120_000) return cached.token;
+  if (cached?.credential === credential && cached.expiresAt > Date.now() + 120_000) return cached.token;
   const res = await fetch(`${baseUrl}/v1.0/oauth2/accessToken`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -60,7 +65,7 @@ async function fetchAccessToken(ctx: ConnectorPluginContext): Promise<string> {
     throw new Error(`获取钉钉 AccessToken 失败：${data.message || res.statusText}`);
   }
   const expireSec = typeof data.expireIn === "number" && data.expireIn > 60 ? data.expireIn : 7200;
-  tokenCache.set(key, { token: data.accessToken, expiresAt: Date.now() + expireSec * 1000 });
+  tokenCache.set(key, { credential, token: data.accessToken, expiresAt: Date.now() + expireSec * 1000 });
   return data.accessToken;
 }
 
@@ -191,7 +196,52 @@ export function parseDingTalkBotCallback(
   };
 }
 
+async function requireDingTalkReceipt(res: Response, label: string) {
+  const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+  if (!res.ok || !data || data.success === false || data.ok === false || data.error ||
+      Number(data.errcode ?? 0) !== 0 || (data.code != null && !["0", "200", "OK"].includes(String(data.code))) ||
+      [data.invalidStaffIdList, data.flowControlledStaffIdList, data.robotCodeNotExistStaffIdList]
+        .some(list => Array.isArray(list) && list.length)) {
+    const code = data?.errcode ?? data?.code;
+    throw new Error(`钉钉${label}失败（HTTP ${res.status}${code != null ? "，错误码 " + code : ""}）。`);
+  }
+  return data;
+}
+
+async function uploadDingTalkMedia(ctx: ConnectorPluginContext, { name, kind, bytes, mime }: OutboundMedia) {
+  const { baseUrl } = getCredentials(ctx);
+  const upload = new URL((baseUrl === DEFAULT_DINGTALK_API ? "https://oapi.dingtalk.com" : baseUrl) + "/media/upload");
+  upload.searchParams.set("type", kind);
+  upload.searchParams.set("access_token", await fetchAccessToken(ctx));
+  const form = new FormData();
+  form.append("media", new Blob([new Uint8Array(bytes)], { type: mime || "application/octet-stream" }), name);
+  const res = await fetch(upload.href, { method: "POST", body: form, signal: AbortSignal.timeout(30_000), redirect: "error" });
+  const data = await requireDingTalkReceipt(res, "附件上传");
+  const id = data.media_id;
+  if (typeof id !== "string" || !id) throw new Error("钉钉上传未返回媒体标识，消息未发送。");
+  return kind === "image"
+    ? { msgKey: "sampleImageMsg", msgParam: JSON.stringify({ photoURL: id }) }
+    : { msgKey: "sampleFile", msgParam: JSON.stringify({ mediaId: id, fileName: name, fileType: name.split(".").pop() || "bin" }) };
+}
+
+const activeCards = new Map<string, DingTalkApprovals>();
+
+async function cardApi(ctx: ConnectorPluginContext, method: "POST" | "PUT", body: Record<string, unknown>) {
+  const { baseUrl } = getCredentials(ctx);
+  const token = await fetchAccessToken(ctx);
+  const res = await fetch(baseUrl + "/v1.0/card/instances" + (method === "POST" ? "/createAndDeliver" : ""), {
+    method,
+    headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+  });
+  return requireDingTalkReceipt(res, "审批卡片");
+}
+
 export const dingtalkPlugin: ConnectorPlugin = {
+  remoteCards: {
+    approval: buildDingTalkApproval,
+    isMessageId: id => id.startsWith("kl_"),
+  },
   platform: "dingtalk",
   label: "钉钉 (Stream 模式)",
   capabilities: {
@@ -201,7 +251,7 @@ export const dingtalkPlugin: ConnectorPlugin = {
       canReply: true,
       canSendProactive: true,
       supportsThreads: false,
-      supportsInteractiveCard: false,
+      supportsInteractiveCard: true,
       maxTextChars: 1_850,
     },
   },
@@ -220,6 +270,7 @@ export const dingtalkPlugin: ConnectorPlugin = {
   async startStream(ctx, emit, signal) {
     const { clientId, clientSecret, baseUrl } = getCredentials(ctx);
     ctx.onStatus?.("connecting");
+    const cards = new DingTalkApprovals(dingTalkApprovalTemplate(ctx));
 
     const openRes = await fetch(`${baseUrl}/v1.0/gateway/connections/open`, {
       method: "POST",
@@ -229,6 +280,7 @@ export const dingtalkPlugin: ConnectorPlugin = {
         clientSecret,
         subscriptions: [
           { type: "CALLBACK", topic: "/v1.0/im/bot/messages/get" },
+          ...(cards.template && ctx.onCardAction ? [{ type: "CALLBACK", topic: DINGTALK_APPROVAL_TOPIC }] : []),
         ],
         ua: "keyline-connector/1.0",
       }),
@@ -254,6 +306,7 @@ export const dingtalkPlugin: ConnectorPlugin = {
       const finish = (err?: Error) => {
         if (settled) return;
         settled = true;
+        if (activeCards.get(ctx.endpoint.id) === cards) activeCards.delete(ctx.endpoint.id);
         signal.removeEventListener("abort", onAbort);
         if (err) reject(err);
         else resolve();
@@ -266,6 +319,8 @@ export const dingtalkPlugin: ConnectorPlugin = {
       signal.addEventListener("abort", onAbort, { once: true });
 
       ws.addEventListener("open", () => {
+        if (settled || signal.aborted) return;
+        if (cards.template && ctx.onCardAction) activeCards.set(ctx.endpoint.id, cards);
         ctx.onStatus?.("connected");
       });
 
@@ -293,6 +348,18 @@ export const dingtalkPlugin: ConnectorPlugin = {
             } else if (topic === "disconnect") {
               try { ws.close(1000, "server requested disconnect"); } catch { /* ignore */ }
             }
+            return;
+          }
+
+          if (frame.type === "CALLBACK" && topic === DINGTALK_APPROVAL_TOPIC && activeCards.get(ctx.endpoint.id) === cards) {
+            const payload = typeof frame.data === "string" ? JSON.parse(frame.data) : frame.data;
+            if (!payload || typeof payload !== "object") return;
+            // Acknowledge transport separately. The approval outcome is delivered via UpdateCard.
+            ws.send(JSON.stringify({
+              code: 200, headers: { contentType: "application/json", messageId },
+              message: "OK", data: "{}",
+            }));
+            void cards.resolve(ctx, payload, messageId).catch(() => ctx.onStatus?.("connected", "审批回传失败，请在 Keyline 核对审批状态。"));
             return;
           }
 
@@ -331,20 +398,62 @@ export const dingtalkPlugin: ConnectorPlugin = {
 
   async send(ctx, target: OutboundTarget, message: OutboundMessage) {
     const { robotCode, baseUrl } = getCredentials(ctx);
-    const attachmentNote = message.attachments?.length
-      ? formatOutboundAttachmentFallback(message.attachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE))
-      : "";
-    const composedText = [message.text?.trim() ?? "", attachmentNote].filter(Boolean).join("\n\n");
-    const payloads = renderDingTalkPayloads({ ...message, text: composedText || message.text });
+    const payloads = renderDingTalkPayloads(message).filter(chunk => chunk.body);
+    const isGroup = target.sourceKind === "group" || target.replyContext?.conversationType === "2";
+    if (target.replyContext?.conversationId && target.replyContext.conversationId !== target.externalChatId) {
+      throw new Error("钉钉会话与回复目标不一致。");
+    }
+    const cards = activeCards.get(ctx.endpoint.id);
+    if (cards && cards.template === dingTalkApprovalTemplate(ctx) && target.sourceKind === "owner_dm" &&
+        !isGroup && message.cardPayload && !message.attachments?.length && typeof target.replyContext?.senderStaffId === "string") {
+      const request = cards.prepare(message.cardPayload, target.replyContext.senderStaffId, target.externalChatId, robotCode);
+      if (request) {
+        try {
+          const result = (await cardApi(ctx, "POST", request)).result as {
+            outTrackId?: string; deliverResults?: Array<{ success?: boolean }>;
+          } | undefined;
+          if (result?.outTrackId !== request.outTrackId || !result.deliverResults?.length ||
+              !result.deliverResults.every(d => d.success === true)) {
+            throw new Error("未确认钉钉卡片投递，请核对会话后再重试。");
+          }
+          return { externalMessageId: request.outTrackId, chunksSent: 1 };
+        } catch (error) {
+          cards.drop(request.outTrackId);
+          throw error;
+        }
+      }
+    }
     const sessionWebhook = typeof target.replyContext?.sessionWebhook === "string"
       ? target.replyContext.sessionWebhook
       : undefined;
-    const webhookExpiry = typeof target.replyContext?.sessionWebhookExpiredTime === "number"
-      ? target.replyContext.sessionWebhookExpiredTime
-      : 0;
-    const canUseSessionWebhook = Boolean(sessionWebhook && (webhookExpiry === 0 || webhookExpiry > Date.now() + 5_000));
+    const webhookExpiry = Number(target.replyContext?.sessionWebhookExpiredTime ?? 0);
+    const canUseSessionWebhook = isSafeHttpUrl(sessionWebhook) && (webhookExpiry === 0 || webhookExpiry > Date.now() + 5_000);
+    const media = [];
+    for (const attachment of prepareOutboundMedia(message.attachments)) {
+      media.push(await uploadDingTalkMedia(ctx, attachment));
+    }
+    if (!media.length && !payloads.length) throw new Error("钉钉消息内容为空。");
+    const sendDirect = async (msgKey: string, msgParam: string, atUserIds: string[] = []) => {
+      const token = await fetchAccessToken(ctx);
+      const userId = typeof target.replyContext?.senderStaffId === "string" && target.replyContext.senderStaffId.trim()
+        ? target.replyContext.senderStaffId : target.externalChatId;
+      const path = isGroup ? "groupMessages/send" : "oToMessages/batchSend";
+      const res = await fetch(baseUrl + "/v1.0/robot/" + path, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
+        body: JSON.stringify({
+          msgKey, msgParam, robotCode,
+          ...(isGroup ? { openConversationId: target.externalChatId, ...(atUserIds.length ? { atUserIds } : {}) } : { userIds: [userId] }),
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const data = await requireDingTalkReceipt(res, "消息发送");
+      const key = data.processQueryKey;
+      if (typeof key !== "string" || !key) throw new Error("钉钉未返回发送回执，结果未知，请先核对会话。");
+      return key;
+    };
 
-    let lastId = `dt-${Date.now()}`;
+    let lastId = "";
     for (const chunk of payloads) {
       if (canUseSessionWebhook && sessionWebhook) {
         const body = chunk.msgtype === "markdown"
@@ -362,53 +471,35 @@ export const dingtalkPlugin: ConnectorPlugin = {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(15_000),
         });
-        if (!res.ok) throw new Error(`钉钉会话 Webhook 回复失败：HTTP ${res.status}`);
+        const data = await requireDingTalkReceipt(res, "会话回复");
+        if (String(data.errcode) !== "0" && !data.processQueryKey) throw new Error("钉钉会话回执无效，请先核对会话。");
+        lastId = String(data.processQueryKey || res.headers.get("x-request-id") || `dt-${Date.now()}`);
         continue;
       }
 
-      const token = await fetchAccessToken(ctx);
-      const isGroup = target.sourceKind === "group" || target.replyContext?.conversationType === "2";
       const msgParam = chunk.msgtype === "markdown"
         ? JSON.stringify({ title: chunk.title, text: chunk.body })
         : JSON.stringify({ content: chunk.body });
       const msgKey = chunk.msgtype === "markdown" ? "sampleMarkdown" : "sampleText";
 
-      if (isGroup) {
-        const res = await fetch(`${baseUrl}/v1.0/robot/groupMessages/send`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
-          body: JSON.stringify({
-            msgParam,
-            msgKey,
-            openConversationId: target.externalChatId,
-            robotCode,
-          }),
-        });
-        const data = await res.json() as { processQueryKey?: string; message?: string };
-        if (!res.ok) throw new Error(`钉钉群消息发送失败：${data.message || res.statusText}`);
-        if (data.processQueryKey) lastId = data.processQueryKey;
-      } else {
-        const userId = typeof target.replyContext?.senderStaffId === "string"
-          ? target.replyContext.senderStaffId
-          : target.externalChatId;
-        const res = await fetch(`${baseUrl}/v1.0/robot/oToMessages/batchSend`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-acs-dingtalk-access-token": token },
-          body: JSON.stringify({
-            robotCode,
-            userIds: [userId],
-            msgKey,
-            msgParam,
-          }),
-        });
-        const data = await res.json() as { processQueryKey?: string; message?: string };
-        if (!res.ok) throw new Error(`钉钉单聊发送失败：${data.message || res.statusText}`);
-        if (data.processQueryKey) lastId = data.processQueryKey;
-      }
+      lastId = await sendDirect(msgKey, msgParam, chunk.atUserIds);
     }
+    for (const item of media) lastId = await sendDirect(item.msgKey, item.msgParam);
+    return { externalMessageId: lastId, chunksSent: payloads.length + media.length };
+  },
 
-    return { externalMessageId: lastId, chunksSent: payloads.length };
+  async updateMessage(ctx, externalMessageId, message) {
+    const session = activeCards.get(ctx.endpoint.id);
+    if (!session || session.template !== dingTalkApprovalTemplate(ctx)) throw new Error("钉钉审批连接已变更。");
+    const { approvalId, status, label } = approvalCardUpdate(message.cardPayload);
+    session.complete(externalMessageId, approvalId);
+    const response = await cardApi(ctx, "PUT", {
+      outTrackId: externalMessageId, cardData: { cardParamMap: { status, result: label } },
+      cardUpdateOptions: { updateCardDataByKey: true },
+    });
+    if (response.result !== true) throw new Error("钉钉未确认审批卡片更新结果。");
   },
 
   async downloadAttachment(

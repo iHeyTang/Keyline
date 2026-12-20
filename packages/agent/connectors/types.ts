@@ -768,6 +768,10 @@ export interface ConnectorSidecarStatus {
 }
 
 export interface ConnectorPlatformMeta {
+  verifySendsMessage?: boolean;
+  identityField?: string;
+  typingIndicator?: boolean;
+  shortQrPoll?: boolean;
   platform: ConnectorPlatform;
   name: string;
   shortName: string;
@@ -851,11 +855,17 @@ export interface BundledConnectorContext {
 }
 
 export interface ConnectorPluginContext {
+  /** Optional services for in-process, trusted adapters only. */
+  fetchImpl?: typeof fetch;
+  saveSecrets?: (patch: ConnectorSecretPayload) => Promise<void>;
+  patchEndpointConfig?: (patch: Partial<PlatformEndpointConfig>) => void;
   endpoint: PlatformEndpoint;
   secrets: ConnectorSecretPayload;
   getCursor: (cursorKey: string) => string | null;
   setCursor: (cursorKey: string, value: string) => void;
   onStatus?: (status: ConnectorEndpointStatus, detail?: string) => void;
+  /** Surface partial progress only after the host has committed the healthy sources. */
+  onPollWarning?: (message: string) => void;
   onChatDiscovered?: (chat: DiscoveredExternalChat) => Promise<void> | void;
   onCardAction?: (action: ConnectorCardActionEvent) => Promise<ConnectorCardActionResult | void>;
 }
@@ -867,6 +877,11 @@ export interface ConnectorRemoteCards {
 }
 
 export interface ConnectorPlugin {
+  /** Verification that reaches a recipient requires explicit outbound approval. */
+  readonly defaultPushTarget?: string;
+  readonly accountOnly?: boolean;
+  readonly verifySendsMessage?: boolean;
+  proactiveContext?(metadata: Record<string, unknown>): Record<string, unknown>;
   readonly remoteCards?: ConnectorRemoteCards;
   readonly platform: ConnectorPlatform;
   readonly label: string;

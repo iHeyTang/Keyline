@@ -282,6 +282,9 @@ describe("Partner Multi-Platform Connectors", () => {
 
       // Test DingTalk chunked send (>2000 chars splits cleanly into 2 chunks)
       const longText = "这是一段很长的钉钉回复内容。\n".repeat(180);
+      await assert.rejects(engine.connectors.sendViaEndpoint(dtA.endpoint.id,
+        { externalChatId: "disabled" }, {text:"must not send"}), /停用/);
+      store.connectors.setBindingEnabled(dtA.binding.id, true);
       const dtSend = await engine.connectors.sendViaEndpoint(
         dtA.endpoint.id,
         {
@@ -321,6 +324,9 @@ describe("Partner Multi-Platform Connectors", () => {
           text: "这是待审批的飞书回复草稿",
         },
       });
+      await assert.rejects(engine.handle("approval_resolve", {approvalId: approval.id, status:"approved"}), /停用/);
+      assert.equal(sentFeishuMessages.length, 0);
+      store.connectors.setBindingEnabled(fsA.binding.id,true);
       const resolved = await engine.handle("approval_resolve", {
         approvalId: approval.id,
         status: "approved",

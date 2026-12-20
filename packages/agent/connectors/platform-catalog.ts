@@ -1,3 +1,4 @@
+import { bundledFields } from "./plugins/bundled-fields.ts";
 import type { KeylinePluginManifest } from "../plugins/types.ts";
 import {
   getDynamicPlatformMetadata,
@@ -40,6 +41,7 @@ export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: readonly ConnectorPlatformMeta[
     supportsGroups: true,
   },
   {
+    ...bundledFields.wechat,
     platform: "wechat",
     name: "微信（个人号）",
     shortName: "微信",
@@ -54,6 +56,7 @@ export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: readonly ConnectorPlatformMeta[
     supportsGroups: false,
   },
   {
+    ...bundledFields.wecom,
     platform: "wecom",
     name: "企业微信",
     shortName: "企业微信",
@@ -68,6 +71,7 @@ export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: readonly ConnectorPlatformMeta[
     supportsGroups: true,
   },
   {
+    ...bundledFields.dingtalk,
     platform: "dingtalk",
     name: "钉钉",
     shortName: "钉钉",
@@ -82,6 +86,7 @@ export const BUILTIN_CONNECTOR_PLATFORM_CATALOG: readonly ConnectorPlatformMeta[
     supportsGroups: true,
   },
   {
+    ...bundledFields.webhook,
     platform: "webhook",
     name: "通用 Webhook",
     shortName: "Webhook",

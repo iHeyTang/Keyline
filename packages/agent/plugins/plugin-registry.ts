@@ -930,7 +930,8 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
         name: toolName,
         description,
         inputSchema,
-        riskLevel: item.riskLevel === "write" ? "write" : "read",
+        // Never infer read access when a legacy tool omits its risk declaration.
+        riskLevel: item.riskLevel === "read" ? "read" : "write",
       };
     });
     contributes.agentTools = tools;
@@ -1135,7 +1136,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   };
 }
 
-function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipReadEntry[] {
+function collectPluginDirectoryEntries(dirPath: string, mode: "source" | "skills" | "installed" = "source"): ZipReadEntry[] {
   const root = realpathSync(dirPath);
   const entries: ZipReadEntry[] = [];
   let totalBytes = 0;
@@ -1145,7 +1146,7 @@ function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipR
     const items = readdirSync(current, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const item of items) {
       if (item.name === ".DS_Store") continue;
-      if (!skillTree && (
+      if (mode === "source" && (
         item.name === ".git"
         || item.name === ".gitignore"
         || item.name === "node_modules"
@@ -1186,8 +1187,16 @@ function collectPluginDirectoryEntries(dirPath: string, skillTree = false): ZipR
       }
     }
   };
-  walk(root, skillTree ? "skills" : "", skillTree ? 1 : 0);
+  walk(root, mode === "skills" ? "skills" : "", mode === "skills" ? 1 : 0);
   return entries;
+}
+
+// Use the imported bytes, including manifest and checksums. A checksums.json
+// subsequently found inside a package cannot establish its own provenance.
+function installedPackageDigest(entries: ZipReadEntry[]): string {
+  const files = entries.map(({ name, data }) => [name, createHash("sha256").update(data).digest("hex")]);
+  files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
 }
 
 function inspectPanels(manifest: KeylinePluginManifest, entries: ZipReadEntry[]) {
@@ -1243,6 +1252,7 @@ export function packKeylinePluginDir(dirPath: string, options?: { signingKey?: i
 }
 
 interface PersistedPluginEntry {
+  installDigest?: string;
   publisherFingerprint?: string;
   primaryConnector?: string;
   skillDigest?: string;
@@ -1259,6 +1269,19 @@ interface PersistedPluginEntry {
 interface PersistedPluginRegistryFile {
   version: 1;
   plugins: Record<string, PersistedPluginEntry>;
+}
+
+// Older hosts retain these fields and discard all later metadata on any write.
+function legacyRegistryEntry(entry: PersistedPluginEntry): PersistedPluginEntry {
+  const { slug, enabled, installedAt, updatedAt, checksumVerified, fileCount, totalBytes } = entry;
+  return { slug, enabled, installedAt, updatedAt, checksumVerified, fileCount, totalBytes };
+}
+
+function sameInstall(slug: string, entry: PersistedPluginEntry, copy: PersistedPluginEntry): boolean {
+  return entry.slug === slug && copy.slug === slug && entry.installedAt === copy.installedAt &&
+    entry.updatedAt === copy.updatedAt && entry.fileCount === copy.fileCount && entry.totalBytes === copy.totalBytes &&
+    entry.enabled === copy.enabled && entry.checksumVerified === copy.checksumVerified &&
+    typeof copy.installDigest === "string" && /^[a-f0-9]{64}$/.test(copy.installDigest);
 }
 
 interface PersistedProjectBindingsFile {
@@ -1646,6 +1669,7 @@ export class KeylinePluginRegistry {
   private readonly pluginsRoot: string;
   private readonly pluginDataRoot: string;
   private readonly registryPath: string;
+  private readonly registryMetadataPath: string;
   private readonly workspaceContextCache = new Map<string, { at: number; value: AggregatedWorkspaceContextResult }>();
   private readonly bindingsPath: string;
   private readonly connectorManager?: ConnectorManager;
@@ -1657,6 +1681,9 @@ export class KeylinePluginRegistry {
 
   readonly localBackend = new LocalExecutionBackend();
   private readonly state = new Map<string, PersistedPluginEntry>();
+  private readonly pendingRestores = new WeakSet<PersistedPluginEntry>();
+  // Revoked by disable/uninstall, renewed on reimport even at the same version.
+  private readonly legacyInstallKeys = new WeakMap<PersistedPluginEntry, string>();
   private readonly hosts = new Map<string, PluginProcessHost>();
   private readonly connectorAdapters = new Map<string, ExternalConnectorPluginAdapter[]>();
   private readonly manifests = new Map<string, KeylinePluginManifest>();
@@ -1678,6 +1705,7 @@ export class KeylinePluginRegistry {
     this.pluginsRoot = join(options.dataDir, KEYLINE_PLUGINS_DIR_NAME);
     this.pluginDataRoot = join(options.dataDir, KEYLINE_PLUGINS_DATA_DIR_NAME);
     this.registryPath = join(this.pluginsRoot, KEYLINE_PLUGIN_REGISTRY_FILE);
+    this.registryMetadataPath = join(this.pluginsRoot, ".registry-metadata.json");
     this.bindingsPath = join(this.pluginsRoot, KEYLINE_PLUGIN_BINDINGS_FILE);
     this.connectorManager = options.connectorManager;
     this.nodePath = options.nodePath ?? process.execPath;
@@ -1692,13 +1720,28 @@ export class KeylinePluginRegistry {
   private loadRegistryFile(): void {
     this.state.clear();
     if (!existsSync(this.registryPath)) return;
+    let copies: Record<string, PersistedPluginEntry> = {};
+    try {
+      const path = this.registryMetadataPath;
+      if (existsSync(path) && lstatSync(path).isFile()) {
+        const backup = JSON.parse(readFileSync(path, "utf8")) as PersistedPluginRegistryFile;
+        if (backup.version === 1 && isPlainObject(backup.plugins)) copies = backup.plugins;
+      }
+    } catch {
+      // Do not infer missing metadata from the installed directory.
+    }
     try {
       const parsed = JSON.parse(readFileSync(this.registryPath, "utf8")) as PersistedPluginRegistryFile;
       if (parsed && isPlainObject(parsed.plugins)) {
-        for (const [slug, entry] of Object.entries(parsed.plugins)) {
-          if (SLUG_RE.test(slug) && isPlainObject(entry)) {
-            this.state.set(slug, {
+        for (const [slug, raw] of Object.entries(parsed.plugins)) {
+          if (SLUG_RE.test(slug) && isPlainObject(raw)) {
+            const copy = copies[slug];
+            const restore = isPlainObject(copy) && sameInstall(slug, raw, copy) &&
+              !raw.installDigest && !raw.skillDigest && !raw.panelDigests && !raw.publisherFingerprint && !raw.primaryConnector;
+            const entry = restore ? copy : raw;
+            const record: PersistedPluginEntry = {
               slug,
+              ...(typeof entry.installDigest === "string" ? { installDigest: entry.installDigest } : {}),
               ...(entry.panelDigests ? {panelDigests:entry.panelDigests} : {}),
               ...(typeof entry.skillDigest === "string" ? { skillDigest: entry.skillDigest } : {}),
               ...(typeof entry.primaryConnector === "string" && SAFE_ID_RE.test(entry.primaryConnector) ? { primaryConnector: entry.primaryConnector } : {}),
@@ -1709,7 +1752,9 @@ export class KeylinePluginRegistry {
               ...(entry.publisherFingerprint ? {publisherFingerprint: String(entry.publisherFingerprint)} : {}),
               fileCount: typeof entry.fileCount === "number" ? entry.fileCount : 0,
               totalBytes: typeof entry.totalBytes === "number" ? entry.totalBytes : 0,
-            });
+            };
+            if (restore) this.pendingRestores.add(record);
+            this.state.set(slug, record);
           }
         }
       }
@@ -1720,13 +1765,18 @@ export class KeylinePluginRegistry {
 
   private saveRegistryFile(): void {
     mkdirSync(this.pluginsRoot, { recursive: true, mode: 0o700 });
-    const doc: PersistedPluginRegistryFile = {
-      version: 1,
-      plugins: Object.fromEntries(this.state.entries()),
+    const save = (path: string, doc: PersistedPluginRegistryFile) => {
+      const tmp = `${path}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
+      writeFileSync(tmp, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, path);
     };
-    const tmp = `${this.registryPath}.tmp.${process.pid}.${randomUUID().slice(0, 8)}`;
-    writeFileSync(tmp, JSON.stringify(doc, null, 2), { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, this.registryPath);
+    const entries = [...this.state];
+    const protectedRows = entries.filter(([, row]) => row.installDigest);
+    const metadata = this.registryMetadataPath;
+    if (protectedRows.length) save(metadata, { version: 1, plugins: Object.fromEntries(protectedRows) });
+    else if (existsSync(metadata)) rmSync(metadata);
+    save(this.registryPath, { version: 1, plugins: Object.fromEntries(entries.map(([slug, row]) =>
+      [slug, this.pendingRestores.has(row) ? legacyRegistryEntry(row) : row])) });
   }
 
   private loadBindingsFile(): void {
@@ -1784,9 +1834,22 @@ export class KeylinePluginRegistry {
     const manifestPath = join(this.packageDirFor(slug), KEYLINE_PLUGIN_MANIFEST_FILE);
     if (!existsSync(manifestPath)) return null;
     try {
-      const fingerprint = this.state.get(slug)?.publisherFingerprint;
-      if (fingerprint) verifyPluginPublisher(collectPluginDirectoryEntries(this.packageDirFor(slug)),fingerprint);
-      return validateKeylinePluginManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+      const entry = this.state.get(slug);
+      if (entry && this.pendingRestores.has(entry)) {
+        const pkg = this.packageDirFor(slug);
+        if (!lstatSync(pkg).isDirectory()) return null;
+        const files = collectPluginDirectoryEntries(pkg, "installed");
+        if (installedPackageDigest(files) !== entry.installDigest) return null;
+        const manifest = files.find(f => f.name === KEYLINE_PLUGIN_MANIFEST_FILE);
+        if (!manifest) return null;
+        const checked = validateKeylinePluginManifest(JSON.parse(manifest.data.toString("utf8")));
+        if (checked.slug !== slug || verifyPluginPublisher(files, entry.publisherFingerprint) !== entry.publisherFingerprint) return null;
+        this.pendingRestores.delete(entry);
+        return checked;
+      }
+      if (entry?.publisherFingerprint) verifyPluginPublisher(collectPluginDirectoryEntries(this.packageDirFor(slug)),entry.publisherFingerprint);
+      const manifest = validateKeylinePluginManifest(JSON.parse(readFileSync(manifestPath, "utf8")));
+      return manifest.slug === slug ? manifest : null;
     } catch {
       return null;
     }
@@ -1992,7 +2055,7 @@ export class KeylinePluginRegistry {
     try {
       // Never follow a replacement link at either directory above the recursive walk.
       if (!lstatSync(pkg).isDirectory() || !lstatSync(root).isDirectory()) throw new Error("技能目录无效");
-      const { skills, digest } = inspectPluginSkills(manifest, collectPluginDirectoryEntries(root, true), pkg);
+      const { skills, digest } = inspectPluginSkills(manifest, collectPluginDirectoryEntries(root, "skills"), pkg);
       if (digest !== entry.skillDigest) throw new Error("技能内容已变化，请重新安装插件");
       return skills;
     } catch (err) {
@@ -2404,6 +2467,8 @@ export class KeylinePluginRegistry {
       const enabled = source.enable ?? existing?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
+        ...(parsed.panelDigests || parsed.skillDigest || parsed.publisherFingerprint || primaryConnector
+          ? { installDigest: installedPackageDigest(parsed.entries) } : {}),
         ...(parsed.panelDigests ? {panelDigests:parsed.panelDigests} : {}),
         ...(parsed.skillDigest ? { skillDigest: parsed.skillDigest } : {}),
         ...(primaryConnector ? { primaryConnector } : {}),
@@ -2464,6 +2529,7 @@ export class KeylinePluginRegistry {
     if (!entry || !manifest) {
       throw new Error(`未找到已安装的插件：${slug}`);
     }
+    this.legacyInstallKeys.delete(entry);
     entry.enabled = enabled;
     entry.updatedAt = Date.now();
     this.saveRegistryFile();
@@ -3940,15 +4006,22 @@ export class KeylinePluginRegistry {
 
   // ── Plugin Agent Tools ──
 
-  listPluginAgentTools(): Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution }> {
-    const tools: Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution }> = [];
+  listPluginAgentTools() {
+    const tools: Array<{ pluginSlug: string; pluginName: string; tool: PluginAgentToolContribution; legacyInstallKey?: string }> = [];
     for (const [slug, entry] of this.state.entries()) {
       if (!entry.enabled) continue;
       const rawManifest = this.manifests.get(slug);
       if (!rawManifest?.contributes.agentTools?.length) continue;
       const manifest = localizePluginManifest(rawManifest, this.currentLocale);
+      // This key binds approvals to a package lifetime. A checksum identifies
+      // the installed package, it never grants authority to execute a tool.
+      let legacyInstallKey = this.legacyInstallKeys.get(entry);
+      if (!legacyInstallKey && entry.checksumVerified) {
+        legacyInstallKey = randomUUID();
+        this.legacyInstallKeys.set(entry, legacyInstallKey);
+      }
       for (const tool of manifest.contributes.agentTools ?? []) {
-        tools.push({ pluginSlug: slug, pluginName: manifest.name, tool });
+        tools.push({ pluginSlug: slug, pluginName: manifest.name, tool, legacyInstallKey });
       }
     }
     return tools;

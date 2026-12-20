@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { memo, useEffect, useRef, useState } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
+import { toolExportError } from "../shared/tool-export.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getLocale, subscribeLocale, tr as trCurrent, useI18n } from "../shared/i18n";
 import { dispatchComposerTextInsert } from "../shared/review-queue";
@@ -418,6 +419,13 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
       }
 
       if (msg.type === "host_action") {
+        if (msg.action === "save_file" || msg.action === "copy_image") {
+          const problem = toolExportError(msg.action, msg);
+          if (problem) {
+            onToastRef.current?.(problem, "error");
+            return;
+          }
+        }
         if (msg.action === "copy_text" && typeof msg.text === "string") {
           void copyTextToClipboard(msg.text).then(() => {
             onToastRef.current?.(trCurrent("已复制到剪贴板", "Copied to clipboard"), "ok");
@@ -451,7 +459,9 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
               a.download = msg.filename;
               a.click();
               window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-            } catch { /* ignore */ }
+            } catch {
+              onToastRef.current?.(trCurrent("文件内容无效，无法保存。", "Invalid file content. Cannot save the file."), "error");
+            }
           }
         } else if (msg.action === "toast" && typeof msg.text === "string") {
           const tone = msg.tone === "ok" || msg.tone === "warn" || msg.tone === "error" ? msg.tone : "info";

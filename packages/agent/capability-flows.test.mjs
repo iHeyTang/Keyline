@@ -44,6 +44,8 @@ function fixture(t, invoke = true, provider = {}) {
     } : undefined,
     executeActionImmediately: assert.fail, stageAction: assert.fail,
     publishPluginSummary: id => runtime.publishAutomationSummary(id),
+    linkedPluginMatter: id => runtime.linkedMatter(id),
+    syncPluginMatter: (id,taskId) => runtime.syncMatter(id,taskId,() => true),
     countActiveFlowMatters: () => 0, isMatterActiveOrWaiting: () => false,
     createMatter: assert.fail, wakeMatter: assert.fail, ...provider.deps,
   });
@@ -261,4 +263,55 @@ test("MCP operations cannot list or change another organization's subscription b
   assert.equal((await run("org-a", "signal_flow_list")).length, 1);
   assert.equal((await run("org-a", "signal_flow_entities")).length, 1);
   assert.equal((await run("org-a", "signal_flow_manage", {id, action: "disable"})).enabled, false);
+});
+
+test("opted-in events update the same manual link without creating a task or waking a writable agent",async t=>{
+  let v=1;
+  const {runtime,engine,store,save}=fixture(t,true,{
+    read:()=>({remoteId:"page",title:"Plan",data:{version:v},change:{summary:"v"+v,fingerprint:String(v).repeat(64)}}),
+    deps:{isMatterActiveOrWaiting:()=>true},
+  });
+  runtime.grant(target,true);
+  const scope={agentId:target.agentId,channelId:target.channelId,taskId:"matter:manual"};
+  const receipt=await runtime.invoke(target,{pageId:"page"},"manual",scope,"automation");
+  await runtime.reference(receipt.id,scope,undefined,"link");
+  const {id}=save({...args,sourceId:"article.changed",delivery:"matter"});
+  const emit=externalEventId=>engine.ingestConnectorEvent({...event,externalEventId,sourceId:"article.changed",resourceId:"page"});
+  v=2;
+  assert.deepEqual(await Promise.all([emit("two"),emit("two-again")]),[1,0]);
+  const [pinned]=runtime.list(scope).receipts;
+  assert.equal(pinned.id,receipt.id);
+  assert.equal(pinned.reference.version,"2");
+  assert.equal(pinned.result.change.summary,"v2");
+  assert.equal(store.listFlowRuns(id).find(r=>r.outcome==="updated_linked").targetId,scope.taskId);
+  runtime.unlink(pinned.id,scope);
+  assert.equal(runtime.list(scope).receipts[0].reference,undefined);
+});
+
+test("independent event sources for a single resource create one read-only task and only wake it on changes",async t=>{
+  let version=1;
+  const tasks=[],wake=[];
+  const {runtime,engine,save}=fixture(t,true,{
+    read:()=>({remoteId:"page",title:"Document",data:{version},change:{summary:"v"+version,fingerprint:String(version).repeat(64)}}),
+    deps:{
+      createMatter:async args=>{tasks.push(args);return {taskId:"matter:"+tasks.length,title:args.title};},
+      isMatterActiveOrWaiting:id=>id==="matter:1",
+      wakeMatter:async args=>wake.push(args.matterId),
+    },
+  });
+  runtime.grant(target,true);
+  const sources=["article.changed","article.created"];
+  for(const sourceId of sources)save({...args,sourceId,delivery:"matter"});
+  const emit=()=>Promise.all(sources.map(sourceId=>engine.ingestConnectorEvent({...event,sourceId,
+    externalEventId:sourceId+version,resourceId:"page",externalChatId:sourceId})));
+  assert.deepEqual(await emit(),[1,1]);
+  assert.equal(tasks.length,1);
+  assert.deepEqual(wake,[]);
+  version++;
+  assert.deepEqual(await emit(),[1,1]);
+  assert.equal(tasks.length,1);
+  assert.deepEqual(wake,["matter:1"]);
+  const rows=runtime.list({...target,taskId:"matter:1"}).receipts;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].reference.version,"2");
 });

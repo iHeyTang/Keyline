@@ -1213,6 +1213,14 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
 
   async verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult> {
     const raw = await this.callOnEndpoint<Record<string, unknown>>(ctx, "verify", {}, 20_000);
+    // Older personal-device manifests express the selected device as accountId.
+    // Never accept a worker silently resolving a different logged-in account.
+    const requested = ctx.endpoint.config.accountId;
+    if (!this.usesCapabilityAccounts && this.capabilities.role === "im_chat" &&
+        this.capabilities.identities.includes("user_oauth") && typeof requested === "string" &&
+        requested.trim() && raw?.ok && raw.externalAppId !== requested.trim()) {
+      return {ok:false, message:"插件返回的账号与所选账号不匹配。"};
+    }
     return {
       ok: Boolean(raw?.ok),
       message: typeof raw?.message === "string" && raw.message.trim()
@@ -1358,10 +1366,15 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     const res = await this.callOnEndpoint<{
       events?: unknown[];
       cursors?: Record<string, string>;
+      warnings?: unknown[];
     }>(ctx, "poll", {
       cursor: ctx.getCursor("poll_cursor"),
       ...(this.manifest.schemaVersion >= 2 ? { pageCursor: ctx.getCursor("poll_page") } : {}),
     }, 30_000);
+    if (Array.isArray(res?.warnings) && res.warnings.length) {
+      const warnings = res.warnings.filter((w): w is string => typeof w === "string").slice(0, 5);
+      if (warnings.length) ctx.onPollWarning?.(warnings.join(" · ").slice(0, 400));
+    }
     if (res?.cursors && typeof res.cursors === "object") {
       for (const [k, v] of Object.entries(res.cursors)) {
         if (typeof v === "string") ctx.setCursor(k, v);
@@ -1389,18 +1402,22 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     target: OutboundTarget,
     message: OutboundMessage,
   ): Promise<{ externalMessageId: string; chunksSent: number }> {
-    const res = await this.callOnEndpoint<{ externalMessageId?: string; chunksSent?: number }>(
+    const res = await this.callOnEndpoint<{ ok?: boolean; externalMessageId?: string; chunksSent?: number }>(
       ctx,
       "send",
       { target, message },
       30_000,
     );
-    return {
-      externalMessageId: typeof res?.externalMessageId === "string" && res.externalMessageId.trim()
-        ? res.externalMessageId.trim()
-        : `ext-msg-${Date.now()}`,
-      chunksSent: typeof res?.chunksSent === "number" && res.chunksSent > 0 ? Math.floor(res.chunksSent) : 1,
-    };
+    const id = typeof res?.externalMessageId === "string" ? res.externalMessageId.trim() : "";
+    const count = res?.chunksSent;
+    if (res?.ok === false || (count !== undefined && (!Number.isSafeInteger(count) || count < 1))) {
+      throw new Error("插件未确认发出消息，请核对发送记录。");
+    }
+    if (!id && res?.ok !== true && count === undefined) {
+      throw new Error("缺少发送回执，结果未知，请先核对原会话。");
+    }
+    // Legacy workers may acknowledge a send without returning a remote ID.
+    return { externalMessageId: id, chunksSent: count ?? 1 };
   }
 
   private async updateMessageImpl(

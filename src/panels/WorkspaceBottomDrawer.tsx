@@ -12,15 +12,23 @@ import type {
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n, useLocale } from "../shared/i18n";
 import { PluginWebviewHost } from "./PluginWebviewHost";
+import { matchesPanelShortcut } from "./workspace-panel-shortcuts.ts";
 import "./plugin-surfaces.css";
+
+const macShortcuts = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+const panelGlyphs = new Map([
+  ["terminal", "M2 3h12v10H2z M5 6l2 2-2 2 M9 10h2"],
+  ["code", "M5 4L1 8l4 4 M11 4l4 4-4 4 M9 2L7 14"],
+  ["folder", "M1 4h5l2 2h7v7H1z"],
+  ["grid", "M2 2h4v4H2z M10 2h4v4h-4z M2 10h4v4H2z M10 10h4v4h-4z"],
+]);
 
 function formatShortcutBadge(shortcut?: string): string {
   if (!shortcut) return "";
-  const isMac = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
   return shortcut
-    .replace(/Mod\+/gi, isMac ? "⌘" : "Ctrl+")
-    .replace(/Shift\+/gi, isMac ? "⇧" : "Shift+")
-    .replace(/Alt\+/gi, isMac ? "⌥" : "Alt+");
+    .replace(/Mod\+/gi, macShortcuts ? "⌘" : "Ctrl+")
+    .replace(/Shift\+/gi, macShortcuts ? "⇧" : "Shift+")
+    .replace(/Alt\+/gi, macShortcuts ? "⌥" : "Alt+");
 }
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -54,6 +62,7 @@ export function useWorkspacePluginContributions({
   }>({ key: "", data: null });
   const reqSeqRef = useRef(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [actionError, setActionError] = useState<{ key: string; message: string }>();
   const [activeBottomPanelKey, setActiveBottomPanelKey] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -122,7 +131,7 @@ export function useWorkspacePluginContributions({
     [data?.panels],
   );
 
-  // Register Cmd+J / Ctrl+J toggle ONLY when at least one bottom drawer panel matches the current workspace
+  // The first visible declaration wins if two panels request a shortcut.
   useEffect(() => {
     if (!isSettled) return;
     if (bottomPanels.length === 0) {
@@ -130,14 +139,17 @@ export function useWorkspacePluginContributions({
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
-        e.preventDefault();
-        setDrawerOpen((prev) => !prev);
-      }
+      const target = bottomPanels.find(panel => matchesPanelShortcut(panel.shortcut, e, macShortcuts));
+      if (!target) return;
+      e.preventDefault();
+      const key = target.pluginSlug + ":" + target.panelId;
+      const current = bottomPanels.find(panel => panel.pluginSlug + ":" + panel.panelId === activeBottomPanelKey) ?? bottomPanels[0];
+      setActiveBottomPanelKey(key);
+      setDrawerOpen(prev => current !== target || !prev);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bottomPanels.length, isSettled]);
+  }, [bottomPanels, activeBottomPanelKey, isSettled]);
 
   const openPanel = useCallback((pluginSlug: string, panelId: string) => {
     const isSidebar = sidebarPanels.some((p) => p.pluginSlug === pluginSlug && p.panelId === panelId);
@@ -168,9 +180,7 @@ export function useWorkspacePluginContributions({
       } : {}),
       ...extraPayload,
     };
-    if (action.targetPanelId) {
-      openPanel(action.pluginSlug, action.targetPanelId);
-    }
+    setActionError(undefined);
     try {
       const res = await workspaceRpc<{ openPanel?: { pluginSlug: string; panelId: string } }>("plugin_action_invoke", {
         pluginSlug: action.pluginSlug,
@@ -179,9 +189,13 @@ export function useWorkspacePluginContributions({
       });
       if (res?.openPanel) {
         openPanel(res.openPanel.pluginSlug, res.openPanel.panelId);
+      } else if (action.targetPanelId) {
+        openPanel(action.pluginSlug, action.targetPanelId);
       }
-    } catch { /* handled cleanly inside plugin */ }
-  }, [data?.context, openPanel]);
+    } catch (error) {
+      setActionError({ key: contextKey, message: error instanceof Error ? error.message : String(error) });
+    }
+  }, [data?.context, openPanel, contextKey]);
 
   return {
     isSettled,
@@ -199,6 +213,8 @@ export function useWorkspacePluginContributions({
     setActiveBottomPanelKey,
     openPanel,
     triggerContextAction,
+    actionError: actionError?.key === contextKey ? actionError.message : undefined,
+    dismissActionError: () => setActionError(undefined),
     reload,
   };
 }
@@ -360,7 +376,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
           {panels.map((panel) => {
             const key = `${panel.pluginSlug}:${panel.panelId}`;
             const active = open && key === resolvedKey;
-            const isTerminal = panel.icon === "terminal" || panel.panelId === "terminal";
+            const icon = panel.icon && (panelGlyphs.get(panel.icon) ?? panelGlyphs.get("grid"));
             return (
               <button
                 key={key}
@@ -378,7 +394,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
                   }
                 }}
               >
-                {isTerminal && (
+                {icon && (
                   <svg
                     className="kl-bottom-drawer-tab-icon"
                     width="13"
@@ -391,9 +407,7 @@ export const WorkspaceBottomDrawer = memo(function WorkspaceBottomDrawer({
                     strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <rect x="2" y="2.8" width="12" height="10.4" rx="2.2" />
-                    <path d="m4.8 6.4 2 1.7-2 1.7" />
-                    <path d="M8.4 9.8h2.8" />
+                    <path d={icon} />
                   </svg>
                 )}
                 <span>{panel.title}</span>

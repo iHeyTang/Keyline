@@ -1,3 +1,4 @@
+import { githubWatchTask } from "./connectors/plugins/github-watch.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
@@ -36,7 +37,7 @@ import { inspectBundledDrafts } from "./connectors/plugins/bundled-automation.ts
 import { bundledMicroToolServices } from "./connectors/plugins/bundled-micro-tools.ts";
 import {
   bundledConnectorCallbacks, bundledConnectorRpc, bundledStagedCallbacks, bundledSignalCallbacks,
-  allowPartnerServer, legacyReplyEndpoint, legacyReplyDisabled,
+  allowPartnerServer, legacyReplyDisabled,
 } from "./connectors/plugins/bundled-legacy.ts";
 import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./connectors/github-workspace.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
@@ -1526,6 +1527,7 @@ export class AgentEngine {
           else delete meta.replyModeReason;
         }
       },
+      connectorCatalog: () => this.connectors.listPlatformCatalog({ includeSidecarProbe: false }),
       onConnectorQrBegin: async input => this.qrOnboarding.begin(input),
       onConnectorQrPoll: async ({ sessionId, agentId, label }) => {
         const agent = this.store.workspace.getAgent(agentId);
@@ -1775,27 +1777,22 @@ export class AgentEngine {
       ...bundledStagedCallbacks(this.connectors),
       managesProvider: (slug, agentId) => this.capabilities.managesProvider(slug, agentId),
       sendConnectorReply: async (params) => {
-        let endpointId = params.endpointId?.trim();
-        if (!endpointId && params.bindingId?.trim()) {
-          const rec = this.store.connectors.listPartnerConnectors().find((c) => c.binding.id === params.bindingId?.trim());
-          endpointId = rec?.endpoint.id;
+        const binding = params.bindingId ? this.store.connectors.getBinding(params.bindingId) : undefined;
+        if (params.bindingId && (!binding?.enabled || binding.outboundPolicy === "read_only" ||
+          (params.agentId && params.agentId !== binding.agentId) || (params.endpointId && params.endpointId !== binding.endpointId))) {
+          return {ok:false,error:"原始连接绑定已失效或账号不匹配。"};
         }
-        if (!endpointId) {
-          for (const ep of this.store.connectors.listEndpoints()) {
-            const links = this.store.connectors.listChannelLinksForEndpoint(ep.id);
-            if (links.some((l) => l.externalChatId === params.externalChatId)) {
-              endpointId = ep.id;
-              break;
-            }
-          }
+        const selectedId = binding?.endpointId ?? params.endpointId?.trim();
+        const matches = this.store.connectors.listEndpoints().filter(ep => ep.enabled && (!selectedId || ep.id === selectedId))
+          .flatMap(ep => this.store.connectors.listChannelLinksForEndpoint(ep.id))
+          .filter(l => l.externalChatId === params.externalChatId &&
+            (!params.agentId || params.agentId === l.agentId) &&
+            (!params.externalThreadId || params.externalThreadId === l.externalThreadId));
+        const endpointId = selectedId ?? matches[0]?.endpointId;
+        if (!endpointId || (matches.length > 1 && (!selectedId || !params.externalThreadId))) {
+          return {ok:false,error:"请明确指定要发送的账号、会话和话题。"};
         }
-        if (!endpointId) {
-          const enabledEp = legacyReplyEndpoint(this.store.connectors.listEndpoints());
-          endpointId = enabledEp?.id;
-        }
-        if (!endpointId) {
-          return { ok: false, error: "未找到可用的外部平台连接端点。" };
-        }
+        const thread = params.externalThreadId || matches[0]?.externalThreadId;
         const actor = params.agentId;
         if (actor && legacyReplyDisabled(this.store.connectors.getEndpoint(endpointId)?.platform,
           slug => this.capabilities.managesProvider(slug,actor))) {
@@ -1805,6 +1802,7 @@ export class AgentEngine {
           endpointId,
           {
             externalChatId: params.externalChatId,
+            ...(thread ? { externalThreadId:thread } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.replyContext ? { replyContext: params.replyContext } : {}),
           },
@@ -1813,17 +1811,7 @@ export class AgentEngine {
         return { ok: true, externalMessageId: sent.externalMessageId };
       },
       commentGitHubIssue: async (params) => {
-        let endpointId = params.endpointId?.trim();
-        if (!endpointId) {
-          endpointId = this.store.connectors.listEndpoints().find((e) => e.enabled && e.platform === "github")?.id;
-        }
-        if (!endpointId) return { ok: false, error: "未找到已启用的 GitHub 连接。" };
-        const res = await this.connectors.commentGitHubIssue({
-          endpointId,
-          repo: params.repo,
-          issueNumber: params.issueNumber,
-          body: params.body,
-        });
+        const res = await this.connectors.commentGitHubIssue(params);
         return { ok: true, htmlUrl: res.htmlUrl };
       },
       writeProjectWiki: async ({ projectId, relativePath, content, reason, matterId }) => {
@@ -1875,6 +1863,8 @@ export class AgentEngine {
     });
     this.signalFlows = new SignalFlowEngine({
       store: store.signalFlows,
+      linkedPluginMatter: id => this.capabilities.linkedMatter(id),
+      syncPluginMatter: (id, taskId) => this.capabilities.syncMatter(id, taskId),
       publishPluginSummary: id => this.capabilities.runtime.publishAutomationSummary(id),
       invokePluginAction: ({target,input,requestId,sourceEndpointId,sourcePlatform}) =>
         this.capabilities.automate(target,input,requestId,sourceEndpointId,sourcePlatform),
@@ -3314,9 +3304,14 @@ export class AgentEngine {
         return this.qrOnboarding.begin({
           platform,
           ...normalizeQrOptions(args),
+          ...(typeof args.agentId === "string" && args.agentId.trim() ? {agentId:args.agentId.trim()} : {}),
           ...(config ? { config } : {}),
           ...(secrets ? { secrets } : {}),
         });
+      }
+      case "connector_qr_image": {
+        const sessionId = validation(args.sessionId, "扫码会话标识", 120);
+        return { qrImageDataUrl: this.qrOnboarding.image(sessionId, String(args.platform ?? ""), String(args.agentId ?? "")) };
       }
       case "connector_qr_poll": {
         const sessionId = validation(args.sessionId, "扫码会话标识", 120);
@@ -18017,44 +18012,14 @@ export class AgentEngine {
       ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
     const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
 
-    const kindLabel = event.eventType === "issues_opened"
-      ? "新 Issue"
-      : event.eventType === "issue_comments"
-        ? "Issue 新评论"
-        : event.eventType === "pr_opened"
-          ? "新 Pull Request"
-          : "PR 新评论";
-    const replyDirective = watcher.replyMode === "auto_reply"
-      ? `请分析该事件并直接调用 \`github_issue_comment(endpointId="${watcher.endpointId}", repo="${event.repo}", issueNumber=${event.issueNumber}, body=...)\` 向 GitHub 发表清晰、专业、有帮助的回复。`
-      : watcher.replyMode === "require_approval"
-        ? `请分析该事件并草拟回复；准备好后调用 \`github_issue_comment(endpointId="${watcher.endpointId}", repo="${event.repo}", issueNumber=${event.issueNumber}, body=...)\`（系统会先推送给用户审批确认，用户批准后自动发到 GitHub）。`
-        : "本次仅需分析整理结论与行动建议并汇报在 Keyline 工作台，不要向 GitHub 发表公开评论。";
-
-    const lines = [
-      `【GitHub 仓库监听 · ${kindLabel}】`,
-      `仓库：${event.repo}`,
-      `${event.isPullRequest ? "PR" : "Issue"}：#${event.issueNumber} ${event.title}`,
-      `触发人：@${event.authorLogin || "unknown"}`,
-      ...(event.labels.length > 0 ? [`标签：${event.labels.join(", ")}`] : []),
-      ...(event.htmlUrl ? [`链接：${event.htmlUrl}`] : []),
-      `GitHub 连接 ID：${watcher.endpointId}`,
-      "",
-      "内容摘要：",
-      boundText(event.body || "（无正文内容）", 3_000),
-      "",
-      "处理要求：",
-      replyDirective,
-      ...(watcher.promptTemplate.trim() ? ["", "附加说明：", watcher.promptTemplate.trim()] : []),
-    ];
-
+    const endpoint = this.store.connectors.getEndpoint(watcher.endpointId);
+    if (!endpoint?.enabled || endpoint.platform !== "github") return;
     try {
       const now = Date.now();
       this.store.createBackgroundTask({
         orgId: watcher.orgId,
         ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
-        requestId: `ghwatch:${watcher.id}:${event.signature}:${now}`,
-        title: `[${event.repo} #${event.issueNumber}] ${event.title}`.slice(0, 120),
-        text: lines.join("\n"),
+        ...githubWatchTask(event, endpoint, now),
         channelId,
         assigneeAgentId: targetAgentId,
         ownerAgentId: targetAgentId,
@@ -18073,17 +18038,19 @@ export class AgentEngine {
     const targetRef = params.bindingId.trim();
     const record = this.store.connectors.listPartnerConnectors().find((item) => item.binding.id === targetRef);
     const endpoint = record?.endpoint ?? this.store.connectors.getEndpoint(targetRef);
-    if (!endpoint || !endpoint.enabled) return;
+    if (!endpoint?.enabled || (record && (!record.binding.enabled || record.binding.outboundPolicy === "read_only"))) return;
     const links = record
       ? this.store.connectors.listChannelLinksForAgent(record.binding.agentId, endpoint.platform).filter((l) => l.endpointId === endpoint.id)
       : this.store.connectors.listChannelLinksForEndpoint(endpoint.id);
-    const matchedLink = links.find((l) => l.sourceKind === "owner_dm") ?? links[0];
+    const matchedLink = params.explicitChatId?.trim()
+      ? links.find(l => l.externalChatId === params.explicitChatId?.trim() && !l.externalThreadId)
+      : links.find(l => l.sourceKind === "owner_dm" && !l.externalThreadId);
     const externalChatId = params.explicitChatId?.trim()
       || matchedLink?.externalChatId
       || endpoint.config.ownerDmChatId
       || endpoint.config.ownerOpenIds?.[0]
       || endpoint.config.ownerCanonicalIds?.[0]
-      || (endpoint.platform === "webhook" ? "webhook:default" : undefined);
+      || this.connectors.getPlugin(endpoint.platform).defaultPushTarget;
     if (!externalChatId) return;
 
     const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
@@ -18093,7 +18060,8 @@ export class AgentEngine {
       {
         externalChatId,
         ...(matchedLink?.sourceKind ? { sourceKind: matchedLink.sourceKind } : { sourceKind: "owner_dm" }),
-        ...(endpoint.config.ownerDmReplyContext ? { replyContext: endpoint.config.ownerDmReplyContext } : {}),
+        ...(matchedLink?.sourceKind === "owner_dm" || endpoint.config.ownerDmChatId === externalChatId
+          ? { replyContext: this.connectors.buildProactiveReplyContext(endpoint.platform,endpoint.config.ownerDmReplyContext) } : {}),
       },
       { text, format: "markdown" },
     ).catch(() => {

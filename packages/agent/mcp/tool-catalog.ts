@@ -1,5 +1,5 @@
 import {
-  CONNECTOR_PLATFORMS, CONNECTOR_SECRETS_SCHEMA, connectorConfigProperties, qrDescription, qrProperties,
+  connectorSchemas, connectorConfigProperties, qrDescription, qrProperties,
 } from "../connectors/plugins/bundled-onboarding.ts";
 import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
 import { SNAPSHOT_MODES } from "../browser/types.ts";
@@ -62,6 +62,7 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "mcp_server_upsert",
   "mcp_server_delete",
   "team_upsert_agent",
+  "connector_test",
   "connector_upsert",
   "connector_update_binding",
   "connector_delete",
@@ -139,6 +140,7 @@ const CONNECTOR_BINDING_PROPERTIES = {
 
 export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext): ResolvedMcpCatalog {
   const policy = grant.agent.mcpPolicy;
+  const connectors = connectorSchemas(ctx.callbacks.connectorCatalog?.());
   const trustScope = grant.externalTrustScope ?? "owner";
   const isOwner = trustScope === "owner";
   const isReadonlyMode = grant.agent.executionSafetyMode === "readonly";
@@ -1179,7 +1181,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
         inputSchema: {
           type: "object",
           properties: {
-            platform: { type: "string", enum: ["desktop", ...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: ["desktop", ...connectors.platforms] },
           },
           additionalProperties: false,
         },
@@ -1195,7 +1197,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           type: "object",
           properties: {
             query: { type: "string" },
-            platform: { type: "string", enum: ["desktop", ...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: ["desktop", ...connectors.platforms] },
             channelId: { type: "string" },
             includeOtherChannels: { type: "boolean" },
             limit: { type: "integer" },
@@ -1462,155 +1464,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   for (const provider of legacy) provider.register(ctx, grant, unlocked, register);
-
-  // --- Toolset: github ---
-  if (ctx.callbacks.onGitHubStatus && isOwner) {
-    const githubEndpoints = ctx.store.connectors.listEndpoints("github").filter((ep) => ep.enabled);
-    if (githubEndpoints.length > 0) {
-      const exposeGithubHot = Boolean(hot.github || unlocked.has("github"));
-      const exposeGithubAll = unlocked.has("github");
-
-      register(
-        {
-          name: "github_repo_list",
-          description: "List accessible GitHub repositories for a connected account.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              endpointId: { type: "string" },
-              query: { type: "string" },
-              perPage: { type: "integer" },
-              page: { type: "integer" },
-            },
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubHot, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_issue_list",
-          description: "List Issues/PRs in a repo (`repo: 'owner/repo'`), or pass `query` to search GitHub Issues/PRs.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              repo: { type: "string" },
-              query: { type: "string", description: "Optional search query (runs GitHub issue search)." },
-              state: { type: "string", enum: ["open", "closed", "all"] },
-              labels: { type: "array", items: { type: "string" } },
-              perPage: { type: "integer" },
-              includePullRequests: { type: "boolean" },
-              endpointId: { type: "string" },
-            },
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubHot, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_issue_read",
-          description: "Read details and comments of a GitHub Issue or PR.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              repo: { type: "string" },
-              issueNumber: { type: "integer" },
-              includeComments: { type: "boolean" },
-              maxComments: { type: "integer" },
-              endpointId: { type: "string" },
-            },
-            required: ["repo", "issueNumber"],
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubHot, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_pr_read",
-          description: "Read Pull Request metadata, branch refs, and changed files/diff patches.",
-          inputSchema: {
-            type: "object",
-            properties: {
-              repo: { type: "string" },
-              pullNumber: { type: "integer" },
-              includeFiles: { type: "boolean" },
-              maxFiles: { type: "integer" },
-              endpointId: { type: "string" },
-            },
-            required: ["repo", "pullNumber"],
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubHot, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_issue_comment",
-          description: "Post a Markdown comment on a GitHub Issue or PR (requires approval unless auto_reply watcher).",
-          inputSchema: {
-            type: "object",
-            properties: {
-              repo: { type: "string" },
-              issueNumber: { type: "integer" },
-              body: { type: "string" },
-              endpointId: { type: "string" },
-            },
-            required: ["repo", "issueNumber", "body"],
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubHot, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_connections_status",
-          description: "List software-level GitHub account connections (`endpointId`, login, API base URL, scopes).",
-          inputSchema: {
-            type: "object",
-            properties: { endpointId: { type: "string" } },
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubAll, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_issue_create",
-          description: "Create a new GitHub Issue in a repository (requires owner approval).",
-          inputSchema: {
-            type: "object",
-            properties: {
-              repo: { type: "string" },
-              title: { type: "string" },
-              body: { type: "string" },
-              labels: { type: "array", items: { type: "string" } },
-              endpointId: { type: "string" },
-            },
-            required: ["repo", "title"],
-            additionalProperties: false,
-          },
-        },
-        { expose: exposeGithubAll, toolset: "github" },
-      );
-
-      register(
-        {
-          name: "github_watcher_list",
-          description: "List GitHub repository event watchers configured in Automation Center.",
-          inputSchema: { type: "object", properties: {}, additionalProperties: false },
-        },
-        { expose: exposeGithubAll, toolset: "github" },
-      );
-    }
-  }
 
   // --- Toolset: micro_tool_dev ---
   if (policy.extensions) {
@@ -2524,17 +2377,18 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   // --- Toolset: connectors ---
-  if (policy.partnerAdmin) {
+  if (policy.partnerAdmin && isOwner) {
     const exposeConnectors = unlocked.has("connectors");
     register(
       {
         name: "connector_list",
-        description: "List native external platform connectors with status and policies (secrets redacted).",
+        description: "List active bindings (secrets redacted). Set includePlatforms=true for installed connectors, onboarding and declared fields.",
         inputSchema: {
           type: "object",
           properties: {
             agentId: { type: "string" },
-            platform: { type: "string", enum: [...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: [...connectors.platforms] },
+            includePlatforms: { type: "boolean" },
           },
           additionalProperties: false,
         },
@@ -2550,7 +2404,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           type: "object",
           properties: {
             agentId: { type: "string" },
-            platform: { type: "string", enum: [...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: [...connectors.platforms] },
             refresh: { type: "boolean" },
             includeRecentEvents: { type: "boolean" },
             limit: { type: "integer" },
@@ -2571,10 +2425,11 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           properties: {
             bindingId: { type: "string" },
             endpointId: { type: "string" },
-            platform: { type: "string", enum: [...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: [...connectors.platforms] },
             domain: { type: "string" },
             externalAppId: { type: "string" },
-            secrets: CONNECTOR_SECRETS_SCHEMA,
+            secrets: connectors.secrets,
+            config: connectors.config,
           },
           additionalProperties: false,
         },
@@ -2590,13 +2445,14 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           type: "object",
           properties: {
             agentId: { type: "string" },
-            platform: { type: "string", enum: [...CONNECTOR_PLATFORMS] },
+            platform: { type: "string", enum: [...connectors.bindable] },
             bindingId: { type: "string" },
             endpointId: { type: "string" },
             label: { type: "string" },
             externalAppId: { type: "string" },
             ...connectorConfigProperties,
-            secrets: CONNECTOR_SECRETS_SCHEMA,
+            secrets: connectors.secrets,
+            config: connectors.config,
             ...CONNECTOR_BINDING_PROPERTIES,
           },
           additionalProperties: false,
@@ -2628,6 +2484,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           properties: {
             action: { type: "string", enum: ["begin", "poll"] },
             ...qrProperties,
+            platform: { type: "string", enum: connectors.qr },
+            config: connectors.config,
             agentId: { type: "string" },
             label: { type: "string" },
             sessionId: { type: "string", description: "Required when action='poll'." },

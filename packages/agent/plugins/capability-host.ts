@@ -66,6 +66,7 @@ export class CapabilityHost {
         const task = deps.store.background.findTask(taskId);
         return task?.projectId ?? (task?.rootTaskId ? deps.store.background.findTask(task.rootTaskId)?.projectId : undefined);
       },
+      canAccessMatter:s => this.matchesMatter(s),
       checkWrite:(r,subject) => this.checkWrite(r,subject), onChange:deps.onChange,
     });
     this.detachPreferences = attachPluginPreferences(deps.store,this.runtime,()=>this.mounts.refresh());
@@ -532,6 +533,22 @@ export class CapabilityHost {
     return receipt;
   }
 
+  linkedMatter(receiptId:string) {
+    return this.runtime.linkedMatter(receiptId);
+  }
+
+  private matchesMatter(scope: CapabilityScope) {
+    if (!scope.taskId || !scope.agentId || !scope.channelId || !this.safeScope(scope)) return false;
+    const task = this.deps.store.background.findTask(scope.taskId);
+    return task?.taskKind === "matter" && task.channelId === scope.channelId &&
+      (task.ownerAgentId ?? task.assigneeAgentId) === scope.agentId;
+  }
+
+  syncMatter(receiptId:string, taskId:string) {
+    this.runtime.syncMatter(receiptId,taskId,
+      scope => this.matchesMatter(scope));
+  }
+
   async handle(method:string, args:CapabilityInput) {
     const s = scope(args);
     switch (method) {
@@ -636,6 +653,13 @@ export class CapabilityHost {
       case "plugin_capability_refresh":return this.runtime.refresh(args.id,true);
       case "plugin_capability_reference": {
         check(this.safeScope(s),"不允许将账号内容转交到外部对话");
+        if (args.operation !== undefined) {
+          check(this.matchesMatter(s), "请在原伙伴的当前事项中管理关联资源");
+          if (args.operation === "unlink") return this.runtime.unlink(args.id,s);
+          check(args.operation === "link" || args.operation === "refresh","不支持的关联操作");
+          await this.runtime.reference(args.id,s,undefined,args.operation);
+          return {ok:true};
+        }
         const result = await this.runtime.reference(args.id,s,text(args.partId));
         const data = result.data;
         const value = isRecord(data) && typeof data.text === "string" ? data.text :

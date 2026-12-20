@@ -4,6 +4,7 @@ import type { ConnectorPlugin } from "../types.ts";
 export const githubPlugin: ConnectorPlugin = {
   platform: "github",
   label: "GitHub",
+  accountOnly: true,
   capabilities: {
     ingestion: ["pull_poll"],
     identities: ["user_oauth"],
@@ -19,6 +20,7 @@ export const githubPlugin: ConnectorPlugin = {
   async verify(ctx) {
     const res = await verifyGitHubToken({
       endpoint: ctx.endpoint,
+      fetchImpl:ctx.fetchImpl, saveSecrets:ctx.saveSecrets, patchEndpointConfig:ctx.patchEndpointConfig,
       secrets: ctx.secrets,
     });
     return {
@@ -36,7 +38,7 @@ export const githubPlugin: ConnectorPlugin = {
       throw new Error(`GitHub 目标格式无效（应为 owner/repo#编号）：${target.externalChatId}`);
     }
     const posted = await commentGitHubIssue(
-      { endpoint: ctx.endpoint, secrets: ctx.secrets },
+      { endpoint: ctx.endpoint, secrets: ctx.secrets, fetchImpl:ctx.fetchImpl },
       { repo: match[1]!, issueNumber: Number(match[2]), body: message.text },
     );
     return {

@@ -155,8 +155,9 @@ export interface CapabilityReceipt {
   source: "panel" | "agent" | "automation" | "cli";
   suspended?: boolean;
   showChange?: boolean;
+  canLink?: boolean;
   requiresBrowserIdentity?: boolean;
-  reference?: {resourceId:string;version?:string;partId?:string};
+  reference?: {resourceId:string;version?:string;partId?:string;linked?:"manual"|"flow";fingerprint?:string};
   before?: unknown;
   risk: CapabilityRisk;
   input: CapabilityInput;
