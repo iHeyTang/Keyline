@@ -119,6 +119,17 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(webHtml, /interactive-widget=resizes-content/);
 });
 
+test("mobile navigation reserves the same safe area as the root flow and keeps full-height touch targets", () => {
+  const css = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  assert.match(css, /--m-navbar-h:\s*44px;/);
+  assert.match(css, /--m-navbar-total:\s*calc\(var\(--m-navbar-h\) \+ env\(safe-area-inset-top, 0px\)\);/);
+  assert.match(css, /\.m-navbar\s*\{[^}]*min-height:\s*var\(--m-navbar-total\)/);
+  assert.match(css, /\.m-root-body\s*\{[^}]*padding-top:\s*var\(--m-navbar-total\)/);
+  assert.match(css, /\.m-nav-icon-btn\s*\{[^}]*min-width:\s*var\(--m-navbar-h\);[^}]*height:\s*var\(--m-navbar-h\)/);
+  assert.match(css, /\.m-nav-back-btn\s*\{[^}]*min-height:\s*var\(--m-navbar-h\)/);
+  assert.doesNotMatch(css, /env\(safe-area-inset-top, 0px\)\s*\+\s*\d+px/, "standalone mode must not add a second top inset");
+});
+
 test("mobile task detail and partner chat auto-scroll to the bottom on open and hydration", () => {
   const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
   const partnerChatSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnerChat.tsx"), "utf8");

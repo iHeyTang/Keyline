@@ -597,10 +597,10 @@ export function MobileMatterDetail({
                   })}
                 </span>
               </div>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 620, lineHeight: 1.38 }}>{matter.task.title}</h2>
+              <h2 className="m-task-detail-title">{matter.task.title}</h2>
               <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                 {owner && (
-                  <div className="m-task-owner" style={{ fontSize: 12.5 }}>
+                  <div className="m-task-owner">
                     <PartnerAvatar agent={owner} size="xs" />
                     <span>{owner.name}</span>
                   </div>
@@ -653,7 +653,7 @@ export function MobileMatterDetail({
                       <div key={sub.id} className="m-subtask-row">
                         <span className={`m-subtask-icon ${tone}`}>{glyph}</span>
                         <div className="m-cell-body">
-                          <span className="m-cell-title" style={{ whiteSpace: "normal", fontSize: 14.5 }}>
+                          <span className="m-cell-title" style={{ whiteSpace: "normal" }}>
                             {sub.title}
                           </span>
                           <span className="m-cell-sub">

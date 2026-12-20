@@ -211,7 +211,7 @@ export function MobileApprovalCard({
                 <span className="m-radio" aria-hidden="true" />
                 <div className="m-cell-body">
                   <div className="m-cell-top">
-                    <span className="m-cell-title" style={{ whiteSpace: "normal", fontSize: 14.5 }}>
+                    <span className="m-cell-title" style={{ whiteSpace: "normal" }}>
                       {opt.label}
                     </span>
                     {opt.recommended && (

@@ -141,10 +141,11 @@ export function ChevronRightIcon() {
   );
 }
 
-export function PlusIcon() {
+export function PlusIcon({ circled = false }: { circled?: boolean }) {
   return (
     <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" aria-hidden="true">
-      <path d="M10 4.2v11.6M4.2 10h11.6" />
+      {circled && <circle cx="10" cy="10" r="8.4" />}
+      <path d={circled ? "M10 5.8v8.4M5.8 10h8.4" : "M10 4.2v11.6M4.2 10h11.6"} />
     </svg>
   );
 }
