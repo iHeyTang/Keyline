@@ -5,7 +5,7 @@ import { getSettingsGroups, searchSettings } from "./settings-navigation.ts";
 test("settings navigation keeps every page in one group in both languages", () => {
   const expected = [
     ["general", "appearance", "shortcuts", "browser"],
-    ["account", "sync", "backup"],
+    ["account", "services", "sync", "backup"],
     ["runtimes", "usage", "skills", "plugins", "connections"],
     ["context", "notifications", "dynamic-island", "desktop-pet"],
     ["permissions", "security"],

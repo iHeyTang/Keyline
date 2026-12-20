@@ -753,6 +753,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "cloud_auth_verify_code"
         | "cloud_auth_oauth_start"
         | "cloud_auth_oauth_complete"
+        | "cloud_entitlements_get"
         | "cloud_devices_refresh"
         | "cloud_device_kick"
         | "matter_create"
@@ -2430,6 +2431,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_conflicts_list",
     "workspace_sync_conflict_resolve",
     "cloud_status_get",
+    "cloud_entitlements_get",
     "cloud_server_url_set",
     "cloud_auth_send_code",
     "cloud_auth_verify_code",

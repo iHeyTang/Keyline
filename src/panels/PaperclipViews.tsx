@@ -92,6 +92,7 @@ import { getSettingsGroups, type SettingsLocation, type SettingsPageId } from ".
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
 );
+const ServiceSettings = lazy(() => import("../settings/ServiceSettings"));
 const AgentRuntimeSettings = lazy(() => import("../settings/AgentRuntimeSettings"));
 const AgentSkills = lazy(() => import("../settings/AgentSkills"));
 const ConnectionsSettings = lazy(() =>
@@ -3342,6 +3343,11 @@ export function SettingsView({
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
                   <AccountSettings onOpenCloudSync={() => onChangePage("sync")} />
+                </Suspense>
+              )}
+              {activePage === "services" && (
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取增值服务…", "Loading add-on services…")}</p>}>
+                  <ServiceSettings />
                 </Suspense>
               )}
               {activePage === "runtimes" && (

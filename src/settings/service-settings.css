@@ -1,0 +1,76 @@
+.service-settings {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.service-account,
+.service-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-account {
+  margin: 0 4px 16px;
+  font-size: var(--keyline-font-size-label);
+  color: var(--keyline-text-secondary);
+}
+
+.service-account > span { margin-right: auto; }
+.service-fallback.settings-group { padding: 14px; }
+.service-fallback p { margin: 0 auto 0 0; flex: 1 1 240px; }
+
+.service-settings .settings-row-label {
+  white-space: normal;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.service-settings .settings-row-control {
+  text-align: right;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(--keyline-font-size-label);
+}
+
+.service-settings strong { font-weight: var(--keyline-font-weight-semibold); }
+.service-space .settings-row-control { color: var(--keyline-text-secondary); }
+.service-space strong { margin-left: 4px; color: var(--keyline-text-primary); }
+
+.service-meter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.service-meter strong { min-width: 40px; }
+.service-meter meter {
+  width: clamp(80px, 24cqi, 150px);
+  height: 5px;
+  border-radius: 8px;
+  background: var(--keyline-state-selected);
+  appearance: none;
+}
+
+.service-meter meter::-webkit-meter-bar { height: 5px; border: none; background: transparent; }
+.service-meter meter::-webkit-meter-optimum-value { border-radius: 8px; background: var(--keyline-accent); }
+
+.service-empty { padding: 12px 14px; }
+.service-catalog { margin-top: 24px; }
+.service-catalog h3 { margin: 0 4px 6px; font-size: var(--keyline-font-size-reading); font-weight: 600; }
+.service-catalog > p { margin: 0 4px; }
+.service-catalog .settings-section { margin-top: 16px; }
+.service-description { margin-top: 4px; white-space: pre-line; }
+.service-price { display: grid; gap: 2px; white-space: nowrap; }
+.service-price strong { font-size: var(--keyline-font-size-reading); }
+.service-price span { color: var(--keyline-text-secondary); }
+
+@container (max-width: 430px) {
+  .service-settings > .settings-section .settings-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .service-settings > .settings-section .settings-row-control { justify-content: flex-start; text-align: left; }
+  .service-account > span { width: 100%; }
+  .service-meter { width: 100%; }
+  .service-meter meter { flex: 1; }
+  .service-meter strong { text-align: right; }
+}

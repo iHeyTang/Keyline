@@ -259,6 +259,9 @@ export async function invoke<T = unknown>(
     if (method === "cloud_status_get") {
       return cloudBridge.buildCloudStatusSnapshot() as T;
     }
+    if (method === "cloud_entitlements_get") {
+      return await cloudBridge.getEntitlements() as T;
+    }
     if (method === "cloud_devices_refresh") {
       const status = await cloudBridge.refreshDevices();
       return { ok: true, status } as T;

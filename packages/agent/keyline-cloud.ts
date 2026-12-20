@@ -5,6 +5,7 @@ import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
+import { readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
 export const DEFAULT_KEYLINE_CLOUD_SERVER_URL = (
@@ -1148,6 +1149,20 @@ export class KeylineCloudService {
       res = await send(true);
     }
     return res;
+  }
+
+  async getEntitlements() {
+    await this.init();
+    const capability = "entitlements.v1";
+    if (this.isSignedIn() && (!this.serverCapabilities || !this.supports(capability))) {
+      // A cloud upgrade may have added the endpoint since the account signed in.
+      await this.fetchServerMeta().catch(() => {});
+    }
+    return readEntitlements(
+      () => ({ userId: this.isSignedIn() ? this.state.user?.id : undefined, serverUrl: this.state.serverUrl }),
+      this.supports(capability),
+      path => this.authenticatedJson<ServiceSummary>(path),
+    );
   }
 
   async authenticatedJson<T>(

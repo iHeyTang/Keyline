@@ -1,3 +1,4 @@
+import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
 
@@ -24,6 +25,7 @@ export interface PublicSiteMeta {
 }
 
 export interface CloudMetaResponse {
+  capabilities?: string[];
   ok: boolean;
   region: string;
   apiBaseUrl: string;
@@ -403,13 +405,27 @@ export class CloudWebBridge {
     }
   }
 
-  async init(): Promise<void> {
+  private async refreshMeta(): Promise<void> {
     try {
       this.meta = await rawRequest<CloudMetaResponse>("/v1/meta/region");
       this.emitState();
     } catch {
       // ignore transient offline
     }
+  }
+
+  async getEntitlements() {
+    const capability = "entitlements.v1";
+    if (this.session && !this.meta?.capabilities?.includes(capability)) await this.refreshMeta();
+    return readEntitlements(
+      () => ({ userId: this.session?.user.id, serverUrl: window.location.origin }),
+      this.meta?.capabilities?.includes(capability) ?? true,
+      path => this.authedJson<ServiceSummary>(path),
+    );
+  }
+
+  async init(): Promise<void> {
+    await this.refreshMeta();
     if (this.session) {
       void this.refreshDevices();
       this.connectRealtime();

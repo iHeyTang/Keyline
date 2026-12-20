@@ -446,3 +446,36 @@ test("CloudWebBridge leaves snapshot refresh to the active view and coalesces ch
     env.restore();
   }
 });
+
+test("web add-on services recheck the server capability and use the current browser account", async () => {
+  let capabilities = [];
+  const requests = [];
+  const user = { id: "web-user", email: "web@example.invalid" };
+  const env = installMockBrowserEnv({
+    fetchImpl: async (path, init) => {
+      if (path === "/v1/meta/region") return Response.json({ ok: true, capabilities });
+      requests.push([path, init.headers.get("authorization"), init.headers.get("x-keyline-client-kind")]);
+      return Response.json({
+        ok: true, account: user, isAdmin: false, plans: [], grants: [], teams: [],
+        ai: { enabled: false, remainingPercent: 0, resetsAt: Date.now(), packRemainingPercent: null },
+        cloud: { storageMB: null, usedBytes: 0, retentionDays: 1 },
+      });
+    },
+  });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify({
+      user, deviceId: "web-device", accessToken: "test-access", refreshToken: "test-refresh",
+      expiresAt: Date.now() + 600_000,
+    }));
+    const bridge = new CloudWebBridge();
+    assert.equal((await bridge.getEntitlements()).state, "unsupported");
+    assert.equal(requests.length, 0);
+    capabilities = ["entitlements.v1"];
+    const result = await bridge.getEntitlements();
+    assert.equal(result.state, "ready");
+    assert.equal(result.serverUrl, "https://cloud.test");
+    assert.deepEqual(requests, [["/v1/entitlements", "Bearer test-access", "web"]]);
+  } finally {
+    env.restore();
+  }
+});
