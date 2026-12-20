@@ -18,7 +18,8 @@ import {
 import { createBrowserReference } from "../shared/browser-reference";
 import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
-import { ComposerMaterialTools } from "./ToolMaterialPicker";
+import { DesktopReferences } from "./DesktopReferences";
+import { ComposerMaterialTools } from "./ComposerMaterialTools";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
@@ -324,6 +325,7 @@ export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
   browserScopeId,
+  currentAgentId,
   returnOrgId,
   composer,
   label,
@@ -364,6 +366,7 @@ export const AgentComposer = memo(function AgentComposer({
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
   browserScopeId?: string;
+  currentAgentId?: string;
   returnOrgId?: string;
   composer: RefObject<HTMLTextAreaElement | null>;
   label: string;
@@ -1486,6 +1489,29 @@ export const AgentComposer = memo(function AgentComposer({
             </div>
 
             <div className="agent-cmd-list" ref={listRef}>
+              {paletteMode === "plus" && !activeQuery && (activeTab === "all" || activeTab === "file") && (
+                <DesktopReferences
+                  key={JSON.stringify([returnOrgId, browserScopeId])}
+                  disabled={pending || picking}
+                  remaining={MAX_ATTACHMENTS - draft.attachments.length}
+                  existing={draft.attachments}
+                  onAttach={(files, native) => {
+                    const attachments: AgentDraftAttachment[] = [
+                      ...files.map(file => ({
+                        id: crypto.randomUUID(), name: file.name, type: file.type,
+                        size: file.size, file, selectedText: file.selectedText,
+                      })),
+                      ...native.map(({ id, contextId, name, mime, size }) => ({
+                        id, contextId, name, type: mime, size,
+                      })),
+                    ];
+                    setError("");
+                    onDraftChange(current => addAgentDraftInput(current, "", attachments));
+                    setPlusPickerOpen(false);
+                    composer.current?.focus({ preventScroll: true });
+                  }}
+                />
+              )}
               {paletteItems.length === 0 ? (
                 <div className="agent-cmd-empty">
                   {searchingFiles
@@ -1936,10 +1962,20 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
-        {draft.attachments.length > 0 && !pending && !picking && (
+        {(draft.attachments.length > 0 || (returnOrgId && draft.text.trim().length > 1)) && !pending && !picking && (
           <ComposerMaterialTools
             key={JSON.stringify([returnOrgId, browserScopeId, ...draft.attachments.map(a => a.id)])}
             items={draft.attachments}
+            question={draft.text}
+            suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length)}
+            mentionIds={mentionAgents.map(a => a.id)}
+            currentAgentId={currentAgentId}
+            projectAgentId={projects.find(p => p.id === activeProjectId)?.defaultAgentId}
+            onMention={name => {
+              const text = "@" + name + " " + draft.text;
+              onDraftChange(current => ({ ...current, text, requestId: crypto.randomUUID() }));
+              focusCaret(text.length);
+            }}
             returnScope={browserScopeId}
             returnOrgId={returnOrgId}
           />
