@@ -57,7 +57,13 @@ export function recordResources(record: InstalledTemplateRecord, index: ReturnTy
   const latest = resolve(record.entityIds);
   const previous = record.previousEntityIds ? resolve(record.previousEntityIds) : [];
   const live = [...new Set([...latest, ...previous])];
-  return { latest, live };
+  // A local reimport can replace a plugin without removing its old receipt.
+  // Keep that management shortcut separate from the resources eligible for Remix.
+  const slugs = record.entityIds.plugins;
+  const localPlugin = !live.length && record.templateKind === "plugin" && slugs?.length === 1
+    ? index.resources.get("plugin:" + slugs[0])
+    : undefined;
+  return { latest, live, localPlugin };
 }
 
 export function isCurrentSource(record: InstalledTemplateRecord, serverUrl?: string) {
@@ -75,15 +81,13 @@ export function catalogResources(
     && (rec.originSpaceId ?? "") === (item.spaceId ?? "")
     && (rec.originScope === "space") === Boolean(item.spaceId)
     && (rec.templateId ? rec.templateId === item.id : rec.templateSlug === item.slug));
-  return record ? recordResources(record, index).live : [];
-}
-
-export function localCatalogPlugin(item: MarketplaceCatalogItem, index: ReturnType<typeof indexResources>) {
-  // Only use a matching official slug as a local shortcut. This is not an acquisition
-  // and must never grant a published package ownership of a local installation.
-  return item.kind === "plugin" && item.official && !item.spaceId
+  if (record) return recordResources(record, index);
+  // Public listings default to the package slug. An exact match only links to
+  // local settings. Official picks are editorial and do not establish origin.
+  const localPlugin = item.kind === "plugin" && !item.spaceId
     ? index.resources.get("plugin:" + item.slug)
     : undefined;
+  return { live: [], localPlugin };
 }
 
 export function shareFromRecord(record: InstalledTemplateRecord, resources: ManagedResource[]) {
