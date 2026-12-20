@@ -624,6 +624,7 @@ export interface PartnerSettingsViewProps {
   embedded?: boolean;
   onSectionSelected?: () => void;
   targetAgentId?: string;
+  initialSection?: PartnerSettingSectionId;
   startInCreateMode?: boolean;
   initialArchitectDraft?: PartnerArchitectDraft | null;
   initialProviderId?: string;
@@ -653,6 +654,7 @@ export function PartnerSettingsView({
   embedded = false,
   onSectionSelected,
   targetAgentId,
+  initialSection = "general",
   startInCreateMode,
   initialArchitectDraft,
   initialProviderId,
@@ -695,7 +697,7 @@ export function PartnerSettingsView({
   );
   const [selectedId, setSelectedId] = useState<string>(() => initialAgent?.id ?? "");
   const [creating, setCreating] = useState<boolean>(() => Boolean(startInCreateMode) || agents.length === 0);
-  const [activeSection, setActiveSection] = useState<PartnerSettingSectionId>("general");
+  const [activeSection, setActiveSection] = useState<PartnerSettingSectionId>(initialSection);
   const [activePresetId, setActivePresetId] = useState<string>("blank");
   const [connectorCount, setConnectorCount] = useState<number>(0);
   const [draft, setDraft] = useState<PartnerDraft>(() => (

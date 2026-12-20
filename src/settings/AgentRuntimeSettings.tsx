@@ -1159,7 +1159,7 @@ export default function AgentRuntimeSettings({
   return (
     <div className="settings-form">
       {systemAssistant && (
-        <SettingsGroup title={tr("系统辅助模型", "System Assistant Model")} className="rt-group-card">
+        <SettingsGroup data-settings-target="assistant-model" title={tr("系统辅助模型", "System Assistant Model")} className="rt-group-card">
           <SettingsRow
             label={tr("辅助执行引擎", "Assistant Runtime")}
             description={tr(
@@ -1358,7 +1358,7 @@ export default function AgentRuntimeSettings({
         </SettingsGroup>
       )}
 
-      <section className="settings-section">
+      <section className="settings-section" data-settings-target="engines">
         <div className="settings-section-heading">
           <h2>
             {providers.length > engineGroups.length

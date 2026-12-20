@@ -85,7 +85,9 @@ import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { GeneralPreferences } from "../settings/GeneralPreferences";
-import { useI18n, tr, trFor, type ResolvedLocale } from "../shared/i18n";
+import { useI18n, tr } from "../shared/i18n";
+import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
+import { getSettingsGroups, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
 
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
@@ -123,25 +125,7 @@ const AppearanceSettings = lazy(() =>
   import("../settings/AppearanceSettings").then(({ AppearanceSettings }) => ({ default: AppearanceSettings })),
 );
 
-export type SettingsPageId =
-  | "general"
-  | "account"
-  | "runtimes"
-  | "skills"
-  | "plugins"
-  | "connections"
-  | "browser"
-  | "appearance"
-  | "shortcuts"
-  | "context"
-  | "notifications"
-  | "desktop-pet"
-  | "dynamic-island"
-  | "permissions"
-  | "security"
-  | "usage"
-  | "sync"
-  | "backup";
+export type { SettingsPageId } from "../settings/settings-navigation";
 
 export interface CapabilityItem {
   id: string;
@@ -3293,195 +3277,9 @@ export function TeamOrgView({
    3. Integrated Settings View — Master-Detail Sidebar + Clean Paper Sheet
    ============================================================================ */
 
-interface SettingsNavItem {
-  id: SettingsPageId;
-  label: string;
-  summary: string;
-}
-
-function getSettingsGroups(locale: ResolvedLocale): readonly { title: string; items: readonly SettingsNavItem[] }[] {
-  const t = (zh: string, en: string) => trFor(locale, zh, en);
-  return [
-    {
-      title: t("通用与账号", "General & Account"),
-      items: [
-        { id: "general", label: t("通用", "General"), summary: t("管理界面语言与通用显示偏好。", "Manage display language and general interface preferences.") },
-        { id: "account", label: t("Keyline 账号", "Keyline Account"), summary: t("管理统一的 Keyline 云账号、已登录设备与同事工位，以及跨设备协作状态。", "Manage your unified Keyline Cloud account, signed-in devices, workstations, and cross-device collaboration.") },
-      ],
-    },
-    {
-      title: t("引擎与能力", "Runtimes & Capabilities"),
-      items: [
-        { id: "runtimes", label: t("执行引擎", "Runtimes"), summary: t("安装、登录并管理外部 CLI / ACP 执行引擎与自定义命令。", "Install, authenticate, and manage external CLI / ACP execution runtimes and custom commands.") },
-        { id: "skills", label: t("技能", "Skills"), summary: t("启用内置技能或导入自定义 SKILL.md 扩展伙伴能力。", "Enable built-in skills or import custom SKILL.md packages to extend partner capabilities.") },
-        { id: "plugins", label: t("能力插件", "Plugins"), summary: t("按需安装与管理 .kplugin 能力插件（交互终端、Worktree 环境与端口隔离、外部连接器等）。", "Install and manage .kplugin capability plugins (interactive terminal, worktree environments & ports, external connectors, etc.).") },
-        { id: "connections", label: t("外部连接", "Connections"), summary: t("在软件层统一管理 GitHub、飞书、微信等三方账号与机器人连接（支持同平台多实例）。", "Manage third-party accounts and bot connections such as GitHub, Feishu, and WeChat across multiple instances.") },
-        { id: "browser", label: t("内置浏览器", "Built-in Browser"), summary: t("统一管理内置浏览器的搜索引擎、书签栏、常用网站、Chrome 导入与会话数据。", "Manage the built-in browser's search engine, bookmarks bar, top sites, Chrome import, and session data.") },
-      ],
-    },
-    {
-      title: t("系统交互", "System & Interaction"),
-      items: [
-        { id: "appearance", label: t("外观与主题", "Appearance & Themes"), summary: t("独立切换浅色/深色外观、挑选内置配色方案，或打造并导入导出自定义主题。", "Switch light/dark appearance, pick built-in color schemes, or design and import/export custom themes.") },
-        { id: "shortcuts", label: t("快捷键", "Hotkeys"), summary: t("自定义浮窗闪派与截屏闪派的系统快捷键。", "Customize global hotkeys for Launcher Dispatch and Screenshot Dispatch.") },
-        { id: "context", label: t("闪派", "Quick Dispatch"), summary: t("统一管理右键、截屏、浮窗三种闪派形态、默认承接伙伴与展示内容。", "Configure Context Panel, Screenshot, and Launcher dispatch modes, default partner routing, and visible actions.") },
-        { id: "notifications", label: t("通知与提醒", "Notifications"), summary: t("管理系统横幅通知，并指定审批超时后的唯一手机远程拍板渠道与延时。", "Manage system banner notifications and remote mobile approval fallback channels.") },
-        { id: "dynamic-island", label: t("灵动岛", "Dynamic Island"), summary: t("管理贴合刘海的全局灵动岛开关、悬停交互、模块布局排序及插件扩展槽位。", "Manage the notch-hugging Dynamic Island visibility, hover behavior, module layout, and plugin widget slots.") },
-        { id: "desktop-pet", label: t("桌面宠物", "Desktop Pet"), summary: t("管理 Keyline 独立悬浮桌宠的常驻开关、启动显示与专属形象。", "Manage the floating Keyline Desktop Pet visibility, launch behavior, and avatar.") },
-        { id: "permissions", label: t("系统权限", "System Permissions"), summary: t("统一查看并管理麦克风、语音识别、屏幕录制、辅助功能、输入监控与通知授权。", "View and manage microphone, speech recognition, screen recording, accessibility, input monitoring, and notification permissions.") },
-        { id: "security", label: t("安全沙箱与审计", "Security & Audit"), summary: t("管理「帮我批准」动态策略、已记住的持久授权、内核级硬沙箱与统一安全审计时间线。", "Manage adaptive approval policies, persistent grants, kernel-level sandbox, and the unified security audit timeline.") },
-      ],
-    },
-    {
-      title: t("数据与生态", "Data & Ecosystem"),
-      items: [
-        { id: "sync", label: t("云同步", "Cloud Sync"), summary: t("通过已登录的 Keyline 账号开启官方云同步，或使用 iCloud、坚果云、Dropbox、自建云盘在多台电脑间自动同步。", "Enable official Keyline Cloud Sync or automatically sync across devices via iCloud, Nutstore, Dropbox, or WebDAV.") },
-        { id: "usage", label: t("用量统计", "Usage"), summary: t("按执行引擎、伙伴、项目与日期查看 Token 消耗与调用次数统计。", "Inspect token usage and invocation metrics by runtime, partner, project, and date.") },
-        { id: "backup", label: t("备份与恢复", "Backup & Restore"), summary: t("手动导出或还原本地备份、管理自动时光机，以及在遇到问题时导出排错日志。", "Export or restore local backups, manage automatic snapshots, and export diagnostic logs.") },
-      ],
-    },
-  ];
-}
-
-function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
-  switch (kind) {
-    case "general":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.6" />
-          <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
-        </svg>
-      );
-    case "account":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="8" cy="5.4" r="2.6" />
-          <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
-        </svg>
-      );
-    case "runtimes":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
-          <path d="m5.2 6.4 1.8 1.6-1.8 1.6M8.3 9.6h2.4" />
-        </svg>
-      );
-    case "skills":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4Z" />
-          <path d="M2.5 8.1 8 11l5.5-2.9" />
-          <path d="M2.5 10.9 8 13.8l5.5-2.9" />
-        </svg>
-      );
-    case "plugins":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6.2 2.6v2.2M9.8 2.6v2.2M4 4.8h8v3.1a4 4 0 0 1-8 0V4.8ZM8 11.9v1.9" />
-        </svg>
-      );
-    case "connections":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6.4 9.6 9.6 6.4" />
-          <path d="M7.2 4.8 8.6 3.4a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4" />
-          <path d="M8.8 11.2 7.4 12.6a2.6 2.6 0 1 1-3.7-3.7l1.4-1.4" />
-        </svg>
-      );
-    case "browser":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.6" />
-          <path d="M2.6 8h10.8M8 2.4c1.55 1.5 2.4 3.45 2.4 5.6S9.55 12.1 8 13.6C6.45 12.1 5.6 10.15 5.6 8S6.45 3.9 8 2.4Z" />
-        </svg>
-      );
-    case "appearance":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2a5.8 5.8 0 1 0 0 11.6c1 0 1.6-.6 1.6-1.35 0-.42-.18-.72-.38-.96-.2-.24-.32-.5-.32-.84a1.1 1.1 0 0 1 1.1-1.1h1.25A2.55 2.55 0 0 0 13.8 7c0-2.65-2.6-4.8-5.8-4.8Z" />
-          <circle cx="5.4" cy="7.2" r="0.7" fill="currentColor" stroke="none" />
-          <circle cx="7.4" cy="5.2" r="0.7" fill="currentColor" stroke="none" />
-          <circle cx="10.2" cy="5.6" r="0.7" fill="currentColor" stroke="none" />
-        </svg>
-      );
-    case "shortcuts":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M6.2 6.2V4.4a1.6 1.6 0 1 0-1.6 1.6h6.8a1.6 1.6 0 1 0-1.6-1.6v7.2a1.6 1.6 0 1 0 1.6-1.6H4.6a1.6 1.6 0 1 0 1.6 1.6V6.2Z" />
-        </svg>
-      );
-    case "context":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.2" />
-          <path d="M2.2 6h11.6" />
-          <path d="M5.2 9.4h5.6" />
-        </svg>
-      );
-    case "notifications":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.4a3.6 3.6 0 0 1 3.6 3.6v2.6l1.1 1.7H3.3l1.1-1.7V6A3.6 3.6 0 0 1 8 2.4Z" />
-          <path d="M6.6 12.2a1.4 1.4 0 0 0 2.8 0" />
-        </svg>
-      );
-    case "dynamic-island":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2" y="4.2" width="12" height="7.6" rx="3.8" />
-          <circle cx="5.4" cy="8" r="1.2" fill="currentColor" stroke="none" />
-          <path d="M8.5 8h2.6" />
-        </svg>
-      );
-    case "desktop-pet":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.4c3.4 0 5.6 2.1 5.6 5.6S11.4 13.6 8 13.6 2.4 11.5 2.4 8 4.6 2.4 8 2.4Z" />
-          <circle cx="6.2" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
-          <circle cx="9.8" cy="7.5" r="0.8" fill="currentColor" stroke="none" />
-          <path d="M6.3 10.1c.5.5 1.1.8 1.7.8s1.2-.3 1.7-.8" />
-        </svg>
-      );
-    case "permissions":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Z" />
-          <path d="m5.8 8.1 1.5 1.5 3-3.1" />
-        </svg>
-      );
-    case "usage":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 13V8.5M8 13V3.5M13 13V6.5" />
-        </svg>
-      );
-    case "sync":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M4.5 11.8h7.1a2.6 2.6 0 0 0 .35-5.18A4 4 0 0 0 4.3 5.9a2.4 2.4 0 0 0 .2 5.9Z" />
-          <path d="M6.4 9.5 8 7.9l1.6 1.6M8 7.9v3.6" />
-        </svg>
-      );
-    case "backup":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="2.5" y="3" width="11" height="3.2" rx="1" />
-          <path d="M3.5 6.2v6.1a1.2 1.2 0 0 0 1.2 1.2h6.6a1.2 1.2 0 0 0 1.2-1.2V6.2" />
-          <path d="M6.6 9.4h2.8" />
-        </svg>
-      );
-    case "security":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8 2.2 12.8 4v3.8c0 2.9-2 5.1-4.8 5.9-2.8-.8-4.8-3-4.8-5.9V4L8 2.2Z" />
-          <path d="M6.2 8.2 7.5 9.5l2.5-2.7" />
-        </svg>
-      );
-  }
-}
-
 export function SettingsView({
-  page,
+  location,
+  partnerConnections,
   onChangePage,
   backLabel,
   onBack,
@@ -3494,8 +3292,9 @@ export function SettingsView({
   onRequestConnectorConnect,
   onOpenMarketplace,
 }: {
-  page: SettingsPageId;
-  onChangePage: (next: SettingsPageId) => void;
+  location: SettingsLocation;
+  partnerConnections?: (agentId: string) => (() => void) | undefined;
+  onChangePage: (next: SettingsPageId, target?: string) => void;
   backLabel?: string;
   onBack?: () => void;
   onOpenShortcuts?: () => void;
@@ -3508,11 +3307,11 @@ export function SettingsView({
   onOpenMarketplace?: (kind?: string) => void;
 }) {
   const { locale, tr } = useI18n();
-  const categories = useWindowsCategories(page);
-  const settingsGroups = useMemo(() => getSettingsGroups(locale), [locale]);
-  const allSettingsItems = useMemo(() => settingsGroups.flatMap((group) => group.items), [settingsGroups]);
-  const activePage: SettingsPageId = allSettingsItems.some((item) => item.id === page) ? page : "runtimes";
-  const activeMeta = allSettingsItems.find((item) => item.id === activePage) ?? allSettingsItems[0]!;
+  const categories = useWindowsCategories(location.page);
+  const scroll = useSettingsJump(location);
+  const items = useMemo(() => getSettingsGroups(locale).flatMap(group => group.items), [locale]);
+  const activeMeta = items.find(item => item.id === location.page) ?? items[0]!;
+  const activePage = activeMeta.id;
 
   return (
     <div className="pp-view-shell">
@@ -3529,30 +3328,12 @@ export function SettingsView({
         ) : undefined}
       />
       <div className="pp-settings-layout" data-show-categories={categories.open || undefined}>
-        <aside className="pp-settings-rail" aria-label={tr("系统设置分类", "Settings categories")}>
-          <nav className="pp-settings-rail-scroll">
-            {settingsGroups.map((group) => (
-              <div key={group.title} className="pp-settings-nav-group">
-                <div className="pp-settings-nav-title">{group.title}</div>
-                {group.items.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="pp-settings-nav-item"
-                    aria-current={activePage === item.id ? "page" : undefined}
-                    onClick={() => { categories.close(); onChangePage(item.id); }}
-                  >
-                    <SettingsNavIcon kind={item.id} />
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </nav>
-        </aside>
-
+        <SettingsRail page={activePage} onNavigate={(page, target) => {
+          categories.close();
+          onChangePage(page, target);
+        }} />
         <section className="pp-settings-stage" aria-label={activeMeta.label}>
-          <div className="pp-settings-scroll">
+          <div className="pp-settings-scroll" ref={scroll}>
             <div className="pp-settings-body">
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
@@ -3581,7 +3362,7 @@ export function SettingsView({
                 </section>
               )}
               {activePage === "plugins" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取能力插件…", "Loading Plugins…")}</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
                   <PluginsSettings
                     onConnectPlatform={onRequestConnectorConnect}
                     onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
@@ -3591,8 +3372,9 @@ export function SettingsView({
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
                   <ConnectionsSettings
-                    onOpenNotifications={() => onChangePage("notifications")}
-                    onOpenPlugins={() => onChangePage("plugins")}
+                    partnerConnections={partnerConnections}
+                    onOpenNotifications={() => onChangePage("notifications", "mobile-approval")}
+                    onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
                     pendingConnectRequest={pendingConnectorConnectRequest}
                     onConsumePendingConnect={onConsumePendingConnectorConnect}
                   />
@@ -3619,21 +3401,21 @@ export function SettingsView({
               )}
               {activePage === "notifications" && (
                 <NotificationsPreferences
-                  onOpenPermissions={() => onChangePage("permissions")}
-                  onOpenConnections={() => onChangePage("connections")}
+                  onOpenPermissions={() => onChangePage("permissions", "permission-notifications")}
+                  onOpenConnections={() => onChangePage("connections", "accounts")}
                 />
               )}
               {activePage === "permissions" && <SystemPermissionsPreferences />}
               {activePage === "security" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全沙箱与审计日志…", "Loading Security Sandbox & Audit Logs…")}</p>}>
-                  <SecurityAuditSettings />
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载安全与审计…", "Loading Security Sandbox & Audit Logs…")}</p>}>
+                  <SecurityAuditSettings destination={location} />
                 </Suspense>
               )}
               {activePage === "dynamic-island" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载灵动岛设定…", "Loading Dynamic Island Settings…")}</p>}>
                     <DynamicIslandSettings
-                      onOpenNotifications={() => onChangePage("notifications")}
+                      onOpenNotifications={() => onChangePage("notifications", "island-alerts")}
                       onOpenPlugins={() => onChangePage("plugins")}
                     />
                   </Suspense>
@@ -3642,7 +3424,7 @@ export function SettingsView({
               {activePage === "desktop-pet" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">{tr("正在加载桌面宠物设定…", "Loading Desktop Pet Settings…")}</p>}>
-                    <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications")} />
+                    <DesktopPetSettings onOpenNotifications={() => onChangePage("notifications", "pet-alerts")} />
                   </Suspense>
                 </section>
               )}
@@ -3657,7 +3439,7 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "backup" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与调用配置…", "Loading Backup & Deep-link Settings…")}</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与恢复…", "Loading Backup & Restore…")}</p>}>
                   <BackupAndDeeplinkPreferences />
                 </Suspense>
               )}

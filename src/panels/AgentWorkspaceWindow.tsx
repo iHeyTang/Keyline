@@ -105,6 +105,7 @@ import {
   SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
+import type { SettingsLocation } from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
 import { compilePartnerAppearance, derivePartnerCompanionScene } from "./mofli-partner";
@@ -370,7 +371,11 @@ export function AgentWorkspaceWindow({
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsPage, setSettingsPage] = useState<SettingsPageId>("runtimes");
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: "general" });
+  const settingsPage = settingsLocation.page;
+  const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
+    setSettingsLocation({ page, target });
+  }, []);
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
   const [pendingConnectorConnectRequest, setPendingConnectorConnectRequest] = useState<{ platform: ConnectorPlatform; nonce: number } | null>(null);
   const runtimeInstallState = useSyncExternalStore(
@@ -654,7 +659,7 @@ export function AgentWorkspaceWindow({
   // Partner configuration panel inside unified Chat view (edit active partner or create new partner)
   const [partnerConfigMode, setPartnerConfigMode] = useState<
     | null
-    | { mode: "edit"; agentId: string }
+    | { mode: "edit"; agentId: string; initialSection?: "connectors" }
     | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string; initialModelId?: string }
   >(null);
   const partnerCategories = useWindowsCategories(partnerConfigMode);
@@ -1972,6 +1977,7 @@ export function AgentWorkspaceWindow({
         }
         if (p.section) {
           const targetSec = normalizeSection(p.section);
+          if (targetSec === "settings") setSettingsPage("general");
           setSection(targetSec);
           if (targetSec === "marketplace" && p.slug?.trim()) {
             setMarketplaceInspectTarget({ slug: p.slug.trim() });
@@ -2108,7 +2114,7 @@ export function AgentWorkspaceWindow({
           setAutomationsRailRevealSeq((n) => n + 1);
         }
         setSection(nextSection);
-        if (nextSection === "settings") return;
+        if (nextSection === "settings") { setSettingsPage("general"); return; }
       }
       let resolvedChannelId = target.channelId;
       if (!resolvedChannelId && target.agentId) {
@@ -5750,6 +5756,7 @@ export function AgentWorkspaceWindow({
       }
       if (key === ",") {
         event.preventDefault();
+        setSettingsPage("general");
         setSection("settings");
       } else if (showOrgOnboarding || showFirstAgentOnboarding) {
         return;
@@ -6342,7 +6349,7 @@ export function AgentWorkspaceWindow({
                     if (isSettingsActive) {
                       setSection("tasks");
                     } else {
-                      if (showSidebarAccountDock && settingsPage === "account") setSettingsPage("runtimes");
+                      setSettingsPage("general");
                       setSection("settings");
                     }
                   }}
@@ -6580,7 +6587,11 @@ export function AgentWorkspaceWindow({
 
         {section === "settings" && (
           <SettingsView
-            page={settingsPage}
+            location={settingsLocation}
+            partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
+              setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });
+              setSection("chat");
+            } : undefined}
             onChangePage={setSettingsPage}
             backLabel={needsFirstOrg ? tr("返回创建组织", "Back to Create Organization") : needsFirstAgent ? tr("返回添加伙伴", "Back to Add Partner") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
@@ -7062,6 +7073,7 @@ export function AgentWorkspaceWindow({
                   matterCountByAgent={matterCountByAgent}
                   probingCli={probing}
                   targetAgentId={editingPartner?.id}
+                  initialSection={partnerConfigMode.mode === "edit" ? partnerConfigMode.initialSection : undefined}
                   startInCreateMode={partnerConfigMode.mode === "create"}
                   initialArchitectDraft={partnerConfigMode.mode === "create" ? partnerConfigMode.initialDraft : undefined}
                   initialProviderId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialProviderId : undefined}
@@ -7093,7 +7105,7 @@ export function AgentWorkspaceWindow({
                   onShareAgent={(agent) => openTemplateShareModal({ agentIds: [agent.id] })}
                   onOpenRemoteApprovalSettings={() => {
                     setPartnerConfigMode(null);
-                    setSettingsPage("notifications");
+                    setSettingsPage("notifications", "mobile-approval");
                     setSection("settings");
                   }}
                   onOpenGlobalConnections={() => {
@@ -9076,8 +9088,8 @@ export function AgentWorkspaceWindow({
               openAutomationsNav();
               return;
             }
-            if (nextSection === "settings" && nextSettingsPage) {
-              setSettingsPage(nextSettingsPage);
+            if (nextSection === "settings") {
+              setSettingsPage(nextSettingsPage ?? "general");
             }
             setSection(nextSection);
           }}

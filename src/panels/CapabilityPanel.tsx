@@ -14,6 +14,7 @@ import { CapabilityGrants } from "./CapabilityGrants";
 import { CapabilityResult } from "./CapabilityResult";
 import { CapabilitySubscription, CapabilityEventFlow } from "./CapabilitySubscription";
 import {
+  accountSubscriptions, managedAccountPlugins, type ManagedAccount,
   capabilityCitation, capabilityStatusLabel, choiceAction, declaredViews, viewKey, safeCapabilityUrl, type ResourceChoice,
 } from "./capability-model";
 import { capabilities, type ConversationScope } from "./capability-rpc";
@@ -34,8 +35,7 @@ interface PanelProps extends ConversationScope {
 
 type Operation = (callback: () => Promise<void>) => void;
 
-export function CapabilityPanel(props: PanelProps) {
-  const { tr } = useI18n();
+function useCapabilityState(props: PanelProps, enabled = true) {
   const { taskId, channelId, agentId } = props;
   const viewSlug = props.view?.slug, viewId = props.view?.id;
   const [snapshot, setSnapshot] = useState<CapabilitySnapshot>();
@@ -45,20 +45,22 @@ export function CapabilityPanel(props: PanelProps) {
   const latest = useRef(0);
   const lock = useRef(false);
   const load = useCallback(async () => {
+    if (!enabled) return;
     const current = ++latest.current;
     try {
       const next = await capabilities.list({ taskId, channelId, agentId, includeLocalChannels:props.grantsOnly,
         ...(viewSlug && viewId ? {panel:{slug:viewSlug,id:viewId}} : {}) });
       if (current === latest.current) {
         setSnapshot(next);
-
+        setError("");
       }
     } catch (failure) {
       if (current === latest.current) { setSnapshot(undefined); setError(String(failure)); }
     }
-  }, [taskId, channelId, agentId,props.grantsOnly,viewSlug,viewId]);
+  }, [taskId, channelId, agentId, props.grantsOnly, viewSlug, viewId, enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     void load();
     const focus = () => { if (!lock.current) void load(); };
     window.addEventListener("focus", focus);
@@ -66,7 +68,7 @@ export function CapabilityPanel(props: PanelProps) {
       latest.current++;
       window.removeEventListener("focus", focus);
     };
-  }, [load]);
+  }, [load, enabled]);
 
   const plugins = snapshot?.plugins.filter(p => props.flowBinding ? p.slug === props.flowBinding.slug : props.manage || props.grantsOnly ||
     (p.slug === props.view?.slug && p.resources.some(r => r.view?.id === props.view?.id))) ?? [];
@@ -102,6 +104,41 @@ export function CapabilityPanel(props: PanelProps) {
     }
   };
 
+  return { snapshot, plugins, busy, error, run, load, dismissError };
+}
+
+export function useConnectionAccounts(enabled: boolean) {
+  return useCapabilityState({ manage: true, agentName: "" }, enabled);
+}
+
+export function ConnectionAccountControls({ state, target }: {
+  state: ReturnType<typeof useConnectionAccounts>;
+  target: ManagedAccount;
+}) {
+  const { tr } = useI18n();
+  const { snapshot, busy, error, run, load, dismissError } = state;
+  if (error) return <p role="alert">{error}</p>;
+  if (!snapshot) return <p role="status">{tr("正在读取账号…", "Loading account…")}</p>;
+  const plugins = managedAccountPlugins(snapshot.plugins, target);
+  if (!plugins.length) return null;
+  return (
+    <div className="kl-cap kl-cap-connection" aria-busy={busy}>
+      <fieldset disabled={busy}>
+        {plugins.map(plugin => (
+          <section className="kl-cap-stack" key={JSON.stringify([plugin.slug, plugin.version, plugin.accounts[0].id, plugin.identities[0]?.endpointId])}>
+            {"endpointId" in target && plugin.identities[0]?.authorization && <strong>{plugin.identities[0].title}</strong>}
+            <PluginAccounts manage agentName="" plugin={plugin} snapshot={snapshot}
+              run={run} reload={load} onDismissError={dismissError} />
+          </section>
+        ))}
+      </fieldset>
+    </div>
+  );
+}
+
+export function CapabilityPanel(props: PanelProps) {
+  const { tr } = useI18n();
+  const { snapshot, plugins, busy, error, run, load, dismissError } = useCapabilityState(props);
   return (
     <div className={props.view ? "kl-cap kl-cap-sidebar" : "kl-cap"} aria-busy={busy}>
       <fieldset disabled={busy}>
@@ -115,7 +152,6 @@ export function CapabilityPanel(props: PanelProps) {
           if (props.view || props.flowBinding) return account;
           return <details key={plugin.slug} className="kl-cap-stack">
             <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
-            {props.manage && declaredViews(plugin).map(view => <ViewPreference key={view.id} view={view} />)}
             {account}
           </details>;
         })}
@@ -124,7 +160,7 @@ export function CapabilityPanel(props: PanelProps) {
   );
 }
 
-function ViewPreference({view}:{view:ReturnType<typeof declaredViews>[number]}) {
+export function ViewPreference({view}:{view:ReturnType<typeof declaredViews>[number]}) {
   const { tr } = useI18n();
   const key = viewKey(view);
   const [enabled,setEnabled] = useState(() => localStorage.getItem(key) === "1");
@@ -192,7 +228,7 @@ function PluginAccounts(props: AppProps) {
   return (
     <>
       <div className={props.view && identity?.connected ? "kl-cap-account" : "kl-cap-stack"}>
-      {!!plugin.identities.length && (
+      {!props.manage && !!plugin.identities.length && (
         <select disabled={Boolean(props.flowBinding)} aria-label={tr("选择账号", "Account")} value={identity?.endpointId ?? ""}
           onChange={(event) => { setEndpointId(event.target.value); setDisconnect(false); setQr(undefined); props.onDismissError(); }}>
           {!identity && <option value="" disabled>{tr("请选择账号", "Choose an account")}</option>}
@@ -206,7 +242,7 @@ function PluginAccounts(props: AppProps) {
         </select>
       )}
       <div className="kl-cap-row">
-        {identity?.connected && <small className="kl-cap-grow">{tr("已连接", "Connected")}</small>}
+        {identity?.connected && (!props.manage || account?.mcpUrl || identity.authorization) && <small className="kl-cap-grow">{tr("已连接", "Connected")}</small>}
         {identity && !identity.connected && (
           <small className="kl-cap-grow">{identity.pending
             ? tr("请在浏览器完成授权", "Finish authorization in your browser")
@@ -278,8 +314,7 @@ function PluginAccounts(props: AppProps) {
           </label>)}
         </details>
       )}
-      {props.manage && identity && plugin.eventSources.filter(e => e.delivery.includes("webhook") &&
-        plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
+      {props.manage && identity && accountSubscriptions(plugin, identity.account).map(e =>
         <CapabilitySubscription key={e.id+identity.endpointId} slug={plugin.slug} sourceId={e.id}
           title={e.title} endpointId={identity.endpointId} />)}
       {props.grantsOnly && identity?.connected && plugin.eventSources.some(e => e.actionId) && (

@@ -7,8 +7,6 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { Button, Switch } from "../../packages/ui/index.js";
 import { tr as translate, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsHeading, SettingsRow, SettingsSelect } from "./controls";
-import { parseRunningSendMode } from "../shared/running-send-mode";
-import { useRunningSendMode } from "../shared/use-running-send-mode";
 
 type Binding = { kind: "doubleCommand" } | { kind: "chord"; accelerator: string };
 
@@ -33,13 +31,6 @@ interface PttShortcutSettings {
   ready: boolean;
   supported: boolean;
   presets: { id: string; label: string }[];
-}
-
-interface AutostartStatus {
-  supported: boolean;
-  enabled: boolean;
-  requiresApproval: boolean;
-  reason?: string;
 }
 
 type TrFn = ReturnType<typeof useI18n>["tr"];
@@ -147,16 +138,9 @@ export function ShortcutPreferences() {
   const [pttSaving, setPttSaving] = useState(false);
   const [pttError, setPttError] = useState("");
 
-  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
-  const [autostartSaving, setAutostartSaving] = useState(false);
-  const [autostartError, setAutostartError] = useState("");
-
   const { settings, draft } = form ?? {};
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
-  const [defaultRunningSendMode, setDefaultRunningSendMode] = useRunningSendMode();
-  const altSendShortcut = isMac ? tr("⌘+回车", "⌘+Enter") : tr("Ctrl+回车", "Ctrl+Enter");
-
   useEffect(() => {
     let mounted = true;
     const sub = listen<ScreenshotShortcutSettings>("screenshot-shortcut-changed", ({ payload }) => {
@@ -177,32 +161,6 @@ export function ShortcutPreferences() {
       void sub.then((cleanup) => cleanup()).catch(() => {});
     };
   }, []);
-
-  useEffect(() => {
-    let mounted = true;
-    void invoke<AutostartStatus>("autostart_status")
-      .then((loaded) => {
-        if (mounted) setAutostart(loaded);
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  async function toggleAutostart(nextEnabled: boolean) {
-    if (autostartSaving) return;
-    setAutostartSaving(true);
-    setAutostartError("");
-    try {
-      const saved = await invoke<AutostartStatus>("set_autostart_enabled", { enabled: nextEnabled });
-      setAutostart(saved);
-    } catch (failure) {
-      setAutostartError(reason(failure, tr("无法更新开机自启动设置。", "Unable to update Launch at Login setting.")));
-    } finally {
-      setAutostartSaving(false);
-    }
-  }
 
   useEffect(() => {
     let mounted = true;
@@ -440,31 +398,6 @@ export function ShortcutPreferences() {
 
   return (
     <section className="settings-page shortcut-settings-page" aria-labelledby="shortcut-settings-heading">
-      {autostart && (
-        <>
-          <SettingsHeading title={tr("启动与常驻", "Startup & Background")} />
-          <SettingsGroup>
-            <SettingsRow
-              label={tr("开机自动启动 Keyline", "Launch Keyline at Login")}
-              description={
-                autostart.reason
-                  ?? tr(
-                    "登录系统后自动在后台启动，确保全局快捷键、定时自动化和文件夹监听随时就绪。",
-                    "Start automatically in the background at login so global hotkeys, scheduled Automations, and folder watchers stay ready.",
-                  )
-              }
-            >
-              <Switch
-                checked={autostart.enabled}
-                disabled={!autostart.supported || autostartSaving}
-                aria-label={tr("开机自动启动 Keyline", "Launch Keyline at login")}
-                onChange={(event) => { void toggleAutostart(event.target.checked); }}
-              />
-            </SettingsRow>
-          </SettingsGroup>
-        </>
-      )}
-
       <SettingsHeading id="shortcut-settings-heading" title={tr("快捷键", "Hotkeys")} />
       {settings && draft ? (
         <SettingsGroup>
@@ -721,39 +654,9 @@ export function ShortcutPreferences() {
         <Button variant="text" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{tr("重新读取", "Retry")}</Button>
       ) : <p className="settings-note" role="status">{tr("正在读取快捷键…", "Loading hotkeys…")}</p>}
 
-      <SettingsHeading title={tr("任务对话", "Task Chat")} />
-      <SettingsGroup>
-        <SettingsRow
-          label={tr("运行中默认发送方式", "Default Send Behavior While Running")}
-          description={defaultRunningSendMode === "queue"
-            ? tr(
-                "任务进行中按回车默认排队等待，按 {shortcut} 立即插入。",
-                "While a task is running, press Enter to queue your message, or {shortcut} to insert immediately.",
-                { shortcut: altSendShortcut },
-              )
-            : tr(
-                "任务进行中按回车默认立即插入（支持实时插话时直接注入，否则中止当前步并无缝续接），按 {shortcut} 排队等待。",
-                "While a task is running, press Enter to insert immediately (injects live if supported, otherwise interrupts the current step and continues seamlessly), or {shortcut} to queue.",
-                { shortcut: altSendShortcut },
-              )}
-        >
-          <SettingsSelect
-            aria-label={tr("运行中默认发送方式", "Default send behavior while running")}
-            value={defaultRunningSendMode}
-            selectedLabel={defaultRunningSendMode === "queue" ? tr("排队等待", "Queue") : tr("立即插入", "Insert Immediately")}
-            onChange={(event) => {
-              setDefaultRunningSendMode(parseRunningSendMode(event.target.value));
-            }}
-          >
-            <option value="queue">{tr("排队等待（默认）", "Queue (Default)")}</option>
-            <option value="insert">{tr("立即插入", "Insert Immediately")}</option>
-          </SettingsSelect>
-        </SettingsRow>
-      </SettingsGroup>
-
-      {(loadError || error || shotError || pttError || autostartError) && (
+      {(loadError || error || shotError || pttError) && (
         <p className="settings-error keyline-error-text" role="alert">
-          {loadError || error || shotError || pttError || autostartError}
+          {loadError || error || shotError || pttError}
         </p>
       )}
     </section>

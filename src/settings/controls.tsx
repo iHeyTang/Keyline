@@ -70,16 +70,17 @@ export function SettingsHeading({ id, title, description, actions }: {
   );
 }
 
-export function SettingsGroup({ title, actions, children, className = "" }: {
+export function SettingsGroup({ title, actions, children, className = "", "data-settings-target": target }: {
+  "data-settings-target"?: string;
   title?: string;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
-  const surface = <Card className={`settings-group ${className}`}>{children}</Card>;
+  const surface = <Card className={`settings-group ${className}`} data-settings-target={title ? undefined : target}>{children}</Card>;
   if (!title) return surface;
   return (
-    <section className="settings-section">
+    <section className="settings-section" data-settings-target={target}>
       <div className="settings-section-heading">
         <h2>{title}</h2>
         {actions}
@@ -89,7 +90,8 @@ export function SettingsGroup({ title, actions, children, className = "" }: {
   );
 }
 
-export function SettingsRow({ label, htmlFor, description, tooltip, children, className = "" }: {
+export function SettingsRow({ label, htmlFor, description, tooltip, children, className = "", "data-settings-target": target }: {
+  "data-settings-target"?: string;
   label: ReactNode;
   htmlFor?: string;
   description?: ReactNode;
@@ -101,7 +103,7 @@ export function SettingsRow({ label, htmlFor, description, tooltip, children, cl
     ? <label className="settings-row-label" htmlFor={htmlFor}>{label}</label>
     : <span className="settings-row-label">{label}</span>;
   return (
-    <div className={`settings-row ${className}`}>
+    <div className={`settings-row ${className}`} data-settings-target={target}>
       <div className="settings-row-copy">
         {tooltip ? (
           <div className="settings-row-label-wrap">

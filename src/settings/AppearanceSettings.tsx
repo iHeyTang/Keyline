@@ -716,7 +716,7 @@ export function AppearanceSettings() {
       )}
 
       {/* 1. Appearance Mode */}
-      <SettingsGroup title={tr("外观模式", "Appearance Mode")}>
+      <SettingsGroup data-settings-target="appearance-mode" title={tr("外观模式", "Appearance Mode")}>
         <div className="kl-appearance-mode-grid" role="group" aria-label={tr("外观模式选择", "Appearance mode selection")}>
           {modeOptions.map((item) => {
             const selected = settings.appearanceMode === item.mode;
@@ -766,7 +766,7 @@ export function AppearanceSettings() {
       </SettingsGroup>
 
       {/* 2. Built-in Preset Themes */}
-      <SettingsGroup title={tr("内置配色主题", "Built-in Themes")}>
+      <SettingsGroup data-settings-target="themes" title={tr("内置配色主题", "Built-in Themes")}>
         <div className="kl-theme-grid" role="list" aria-label={tr("内置配色主题", "Built-in Themes")}>
           {BUILTIN_THEMES.map((theme) => {
             const isActive = settings.activeThemeId === theme.id;
@@ -824,7 +824,7 @@ export function AppearanceSettings() {
       </SettingsGroup>
 
       {/* 3. Custom Themes Library */}
-      <SettingsGroup
+      <SettingsGroup data-settings-target="custom-theme"
         title={settings.customThemes.length > 0
           ? tr("自定义主题（{count}）", "Custom Themes ({count})", { count: settings.customThemes.length })
           : tr("自定义主题", "Custom Themes")}

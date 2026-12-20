@@ -13,13 +13,6 @@ import {
 } from "../panels/desktop-pet-bubble";
 import { MofliAvatarEditor } from "../panels/MofliAvatarEditor";
 import { SettingsInfoTip } from "./controls";
-import {
-  formatNotificationTestReport,
-  type NativeNotificationDeliveryReport,
-} from "../shared/desktop-notifications";
-import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
-import { fetchSystemPermissions } from "../shared/system-permissions";
-import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import {
@@ -36,7 +29,6 @@ export {
 
 export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotifications?: () => void } = {}) {
   const { tr } = useI18n();
-  const caps = usePlatformCapabilities();
   const [settings, setSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: true,
@@ -47,9 +39,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const [nameInput, setNameInput] = useState("Keyline");
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
-  const [notificationPermDenied, setNotificationPermDenied] = useState(false);
-  const [testingNotify, setTestingNotify] = useState(false);
   const showNotice = useNotice();
   const [error, setError] = useState<string>("");
   const mountedRef = useRef(true);
@@ -60,20 +49,8 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const sizeThrottleTimerRef = useRef<number | null>(null);
   const pendingSizeRef = useRef<number | null>(null);
 
-  const refreshNotifyPerm = useCallback(() => {
-    void fetchSystemPermissions()
-      .then((snap) => {
-        if (!mountedRef.current || !snap?.supported) return;
-        const item = snap.items.find((entry) => entry.kind === "notifications");
-        setNotificationPermDenied(item?.status === "denied");
-      })
-      .catch(() => {});
-  }, []);
-
   useEffect(() => {
     mountedRef.current = true;
-    refreshNotifyPerm();
-    window.addEventListener("focus", refreshNotifyPerm);
     void invoke<DesktopPetSettingsRecord>("desktop_pet_settings")
       .then((loaded) => {
         if (!mountedRef.current || !loaded) return;
@@ -86,14 +63,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
         if (mountedRef.current) setVisible(Boolean(v));
       })
       .catch(() => {});
-    void invoke<{ enabled: boolean }>("desktop_notification_settings")
-      .then((prefs) => {
-        if (mountedRef.current && prefs && typeof prefs.enabled === "boolean") {
-          setNotificationsEnabled(prefs.enabled);
-        }
-      })
-      .catch(() => {});
-
     const unlisteners: (() => void)[] = [];
     void Promise.all([
       listen<{ visible: boolean }>("desktop-pet-state", (event) => {
@@ -116,11 +85,10 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
 
     return () => {
       mountedRef.current = false;
-      window.removeEventListener("focus", refreshNotifyPerm);
       if (sizeThrottleTimerRef.current !== null) window.clearTimeout(sizeThrottleTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
-  }, [refreshNotifyPerm]);
+  }, []);
 
   const persist = useCallback(async (next: DesktopPetSettingsRecord, notice?: string) => {
     const resolvedNotice = notice ?? tr("已同步到桌面宠物", "Synced to Desktop Pet");
@@ -343,104 +311,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
           </div>
 
           <div className="pp-set-row">
-            <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="desktop-pet-bubble-notifications">{tr("桌宠优先弹出提醒气泡", "Prefer Desktop Pet notification bubbles")}</label>
-              <SettingsInfoTip content={tr("桌宠显示时，任务交付、待拍板审批与紧急消息优先从桌宠上方弹出气泡提示，不重复刷系统横幅；桌宠隐藏或关闭此项时自动回退系统通知。", "When the Desktop Pet is visible, task deliveries, Needs Decision approvals, and urgent alerts appear as bubbles above the pet without duplicating system banners. Automatically falls back to system notifications when hidden or disabled.")} />
-            </div>
-            <div className="pp-set-control">
-              <Switch
-                id="desktop-pet-bubble-notifications"
-                checked={settings.bubbleNotifications !== false}
-                aria-label={tr("桌宠优先弹出提醒气泡", "Prefer Desktop Pet notification bubbles")}
-                onChange={(e) => {
-                  const nextVal = e.target.checked;
-                  void persist(
-                    { ...settings, bubbleNotifications: nextVal },
-                    nextVal ? tr("已开启桌宠提醒气泡", "Desktop Pet notification bubbles enabled") : tr("已改为仅走系统通知", "Switched to system notifications only"),
-                  );
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="pp-set-row">
-            <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="desktop-notifications-enabled">{tr("系统通知提醒", "System Notifications")}</label>
-              <SettingsInfoTip content={tr("桌宠未显示或关闭桌宠气泡时，通过系统横幅送达提醒，点击可直达对应界面。", "Delivers alerts via system banners when the Desktop Pet is hidden or bubbles are off. Click a banner to jump straight to the relevant view.")} />
-            </div>
-            <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
-              {caps.nativeNotifications ? (
-                <>
-                  <Button
-                    variant="glass"
-                    size="small"
-                    disabled={(!notificationsEnabled && !(visible && settings.bubbleNotifications !== false)) || testingNotify}
-                    onClick={() => {
-                      setTestingNotify(true);
-                      setError("");
-                      void invoke<NativeNotificationDeliveryReport>("desktop_notification_test")
-                        .then((report) => {
-                          const feedback = formatNotificationTestReport(report);
-                          if (feedback.permissionDenied) {
-                            setNotificationPermDenied(true);
-                          }
-                          if (feedback.notice) {
-                            showNotice(feedback.notice);
-                          } else {
-                            showNotice("");
-                          }
-                          if (feedback.error) {
-                            setError(feedback.error);
-                          }
-                        })
-                        .catch((failure) => setError(typeof failure === "string" ? failure : tr("发送测试通知失败。", "Failed to send test notification.")))
-                        .finally(() => {
-                          setTestingNotify(false);
-                          refreshNotifyPerm();
-                        });
-                    }}
-                  >
-                    {testingNotify ? tr("发送中…", "Sending…") : tr("测试通知", "Test Notification")}
-                  </Button>
-                  <Switch
-                    id="desktop-notifications-enabled"
-                    checked={notificationsEnabled}
-                    aria-label={tr("系统通知提醒", "System Notifications")}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setNotificationsEnabled(next);
-                      setError("");
-                      void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
-                        .then((saved) => {
-                          if (saved) setNotificationsEnabled(saved.enabled);
-                          showNotice(next ? tr("已开启系统通知", "System notifications enabled") : tr("已关闭系统通知", "System notifications disabled"));
-                          if (next) refreshNotifyPerm();
-                        })
-                        .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存通知设置失败。", "Failed to save notification settings.")));
-                    }}
-                  />
-                </>
-              ) : (
-                <span className="pp-set-hint">{tr("当前平台暂未提供原生横幅通知", "Native banner notifications are not available on this platform")}</span>
-              )}
-              {onOpenNotifications && (
-                <Button variant="text" size="small" onClick={onOpenNotifications}>
-                  {tr("详细设置 →", "More Settings →")}
-                </Button>
-              )}
-            </div>
-          </div>
-
-          {notificationsEnabled && notificationPermDenied && (
-            <div style={{ padding: "8px 12px 2px" }}>
-              <PermissionPromptBanner
-                kind="notifications"
-                onGranted={() => setNotificationPermDenied(false)}
-              />
-            </div>
-          )}
-
-          <div className="pp-set-row">
             <label className="pp-set-label" htmlFor="desktop-pet-name">{tr("桌宠称呼", "Desktop Pet Name")}</label>
             <input
               id="desktop-pet-name"
@@ -458,6 +328,24 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                 }
               }}
             />
+          </div>
+
+          <div className="pp-set-row">
+            <div className="pp-set-copy">
+              <span className="pp-set-label">{tr("桌宠气泡提醒", "Desktop Pet Bubbles")}</span>
+              <span className="pp-set-desc">
+                {settings.bubbleNotifications === false
+                  ? tr("已关闭", "Off")
+                  : visible
+                    ? tr("已开启", "On")
+                    : tr("已开启 · 桌宠当前隐藏", "On · Desktop Pet hidden")}
+              </span>
+            </div>
+            {onOpenNotifications && (
+              <Button variant="text" size="small" onClick={onOpenNotifications}>
+                {tr("管理提醒 →", "Manage Alerts →")}
+              </Button>
+            )}
           </div>
         </div>
         {error && <p className="pp-field-error" role="alert">{error}</p>}

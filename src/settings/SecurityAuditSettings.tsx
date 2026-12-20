@@ -306,9 +306,13 @@ function compactSingleLine(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-export function SecurityAuditSettings() {
+export function SecurityAuditSettings({ destination }: { destination?: { target?: string } }) {
   const { tr } = useI18n();
   const [activeTab, setActiveTab] = useState<SecurityTabId>("approvals");
+  useEffect(() => {
+    const tab = destination?.target;
+    if (tab === "approvals" || tab === "sandbox" || tab === "audit") setActiveTab(tab);
+  }, [destination]);
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
   const [adaptivePolicy, setAdaptivePolicy] = useState<AdaptiveApprovalPolicyView | null>(null);
   const [mcpGrants, setMcpGrants] = useState<McpElicitationGrantView[]>([]);
@@ -652,7 +656,7 @@ export function SecurityAuditSettings() {
     <section className="settings-page sec-audit-page" aria-labelledby="security-audit-settings-heading">
       <SettingsHeading
         id="security-audit-settings-heading"
-        title={tr("安全沙箱与审计", "Security & Audit")}
+        title={tr("安全与审计", "Security & Audit")}
         description={tr(
           "管理「帮我批准」动态策略、已记住的持久授权、内核级硬沙箱与统一安全审计时间线。",
           "Manage adaptive approval policies, persistent grants, kernel sandbox, and the unified security audit timeline.",
@@ -665,6 +669,7 @@ export function SecurityAuditSettings() {
             variant="capsule"
             size="small"
             role="tab"
+            data-settings-target="approvals"
             aria-selected={activeTab === "approvals"}
             onClick={() => setActiveTab("approvals")}
           >
@@ -681,6 +686,7 @@ export function SecurityAuditSettings() {
             variant="capsule"
             size="small"
             role="tab"
+            data-settings-target="sandbox"
             aria-selected={activeTab === "sandbox"}
             onClick={() => setActiveTab("sandbox")}
           >
@@ -693,6 +699,7 @@ export function SecurityAuditSettings() {
             variant="capsule"
             size="small"
             role="tab"
+            data-settings-target="audit"
             aria-selected={activeTab === "audit"}
             onClick={() => setActiveTab("audit")}
           >

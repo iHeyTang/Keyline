@@ -1,10 +1,19 @@
-import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { version as bundledVersion } from "../../package.json";
+import type { AppUpdateCheckResult, DiagnosticBundleExportResult } from "../../packages/agent/diagnostics-updater.ts";
+import { Button } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
+import { usePlatformCapabilities } from "../shared/platform-capabilities";
+import { parseRunningSendMode } from "../shared/running-send-mode";
+import { useRunningSendMode } from "../shared/use-running-send-mode";
 import {
   useI18n,
   type LocalePreference,
   type ResolvedLocale,
 } from "../shared/i18n";
-import { SettingsGroup, SettingsRow, SettingsSelect } from "./controls";
+import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
+import { downloadZip } from "./settings-download";
 
 function formatLocaleName(locale: ResolvedLocale, uiIsEn: boolean): string {
   if (locale === "zh-CN") {
@@ -13,7 +22,7 @@ function formatLocaleName(locale: ResolvedLocale, uiIsEn: boolean): string {
   return uiIsEn ? "English" : "English（英文）";
 }
 
-export function GeneralPreferences() {
+function LanguageSettings() {
   const { preference, locale, systemLocale, isEn, tr, setPreference } = useI18n();
   const [saving, setSaving] = useState(false);
 
@@ -35,52 +44,356 @@ export function GeneralPreferences() {
       : "English";
 
   return (
-    <section className="settings-page">
-      <SettingsGroup title={tr("语言与地区", "Language & Region")}>
-        <SettingsRow
-          label={tr("界面语言", "Display Language")}
-          htmlFor="keyline-locale-select"
-          description={tr(
-            "支持跟随系统、简体中文或 English。切换后会立即同步到所有窗口、菜单栏与原生提示，无需重启。",
-            "Choose Follow System, Simplified Chinese, or English. Updates apply immediately across all windows, the menu bar, and native prompts without restarting.",
+    <SettingsGroup data-settings-target="language" title={tr("语言与地区", "Language & Region")}>
+      <SettingsRow
+        label={tr("界面语言", "Display Language")}
+        htmlFor="keyline-locale-select"
+        description={tr(
+          "支持跟随系统、简体中文或 English。切换后会立即同步到所有窗口、菜单栏与原生提示，无需重启。",
+          "Choose Follow System, Simplified Chinese, or English. Updates apply immediately across all windows, the menu bar, and native prompts without restarting.",
+        )}
+      >
+        <SettingsSelect
+          id="keyline-locale-select"
+          aria-label={tr("选择界面语言", "Choose display language")}
+          value={preference}
+          selectedLabel={selectedLabel}
+          disabled={saving}
+          onChange={(e) => {
+            void handleChange(e.target.value as LocalePreference);
+          }}
+        >
+          <option value="system">
+            {tr("跟随系统（{lang}）", "Follow System ({lang})", { lang: systemLocaleLabel })}
+          </option>
+          <option value="zh-CN">简体中文</option>
+          <option value="en-US">English</option>
+        </SettingsSelect>
+      </SettingsRow>
+      <SettingsRow
+        label={tr("当前生效语言", "Active Language")}
+        description={
+          preference === "system"
+            ? tr(
+              "当前跟随操作系统语言设置自动切换。",
+              "Automatically following your operating system language setting.",
+            )
+            : tr(
+              "已手动锁定界面语言，不受系统语言变更影响。",
+              "Display language is pinned manually and independent of OS language changes.",
+            )
+        }
+      >
+        <span className="settings-pill">
+          {locale === "zh-CN" ? "简体中文 · zh-CN" : "English · en-US"}
+        </span>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+interface AutostartStatus {
+  supported: boolean;
+  enabled: boolean;
+  requiresApproval: boolean;
+  reason?: string;
+}
+
+function BehaviorSettings() {
+  const { tr } = useI18n();
+  const caps = usePlatformCapabilities();
+  const isMac = caps.platform === "macos" || (typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac"));
+  const [autostart, setAutostart] = useState<AutostartStatus | null>(null);
+  const [autostartSaving, setAutostartSaving] = useState(false);
+  const [autostartError, setAutostartError] = useState("");
+
+  const [defaultRunningSendMode, setDefaultRunningSendMode] = useRunningSendMode();
+  const altSendShortcut = isMac ? tr("⌘+回车", "⌘+Enter") : tr("Ctrl+回车", "Ctrl+Enter");
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<AutostartStatus>("autostart_status")
+      .then((loaded) => {
+        if (mounted) setAutostart(loaded);
+      })
+      .catch(() => {
+        if (mounted) setAutostart({ supported: false, enabled: false, requiresApproval: false });
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  async function toggleAutostart(nextEnabled: boolean) {
+    if (!autostart?.supported || autostartSaving) return;
+    setAutostartSaving(true);
+    setAutostartError("");
+    try {
+      const saved = await invoke<AutostartStatus>("set_autostart_enabled", { enabled: nextEnabled });
+      setAutostart(saved);
+    } catch (failure) {
+      setAutostartError(typeof failure === "string" ? failure : tr("无法更新开机自启动设置。", "Unable to update Launch at Login setting."));
+    } finally {
+      setAutostartSaving(false);
+    }
+  }
+
+  return (
+    <SettingsGroup title={tr("启动与发送", "Startup & Sending")}>
+      <SettingsRow
+        data-settings-target="startup"
+        label={tr("开机自动启动 Keyline", "Launch Keyline at Login")}
+        description={autostart?.reason ?? (autostart?.supported === false
+          ? tr("当前环境无法设置开机启动。", "Launch at login is unavailable in this environment.")
+          : tr(
+            "登录系统后自动在后台启动，确保全局快捷键、定时自动化和文件夹监听随时就绪。",
+            "Start automatically in the background at login so global hotkeys, scheduled Automations, and folder watchers stay ready.",
+          ))}
+      >
+        <SettingsSwitch
+          checked={autostart?.enabled ?? false}
+          disabled={!autostart?.supported || autostartSaving}
+          aria-label={tr("开机自动启动 Keyline", "Launch Keyline at login")}
+          onChange={(event) => { void toggleAutostart(event.target.checked); }}
+        />
+      </SettingsRow>
+      {autostartError && <p className="settings-error keyline-error-text" role="alert">{autostartError}</p>}
+      <SettingsRow
+        data-settings-target="running-send"
+        label={tr("运行中默认发送方式", "Default Send Behavior While Running")}
+        description={defaultRunningSendMode === "queue"
+          ? tr(
+              "任务进行中按回车默认排队等待，按 {shortcut} 立即插入。",
+              "While a task is running, press Enter to queue your message, or {shortcut} to insert immediately.",
+              { shortcut: altSendShortcut },
+            )
+          : tr(
+              "任务进行中按回车默认立即插入（支持实时插话时直接注入，否则中止当前步并无缝续接），按 {shortcut} 排队等待。",
+              "While a task is running, press Enter to insert immediately (injects live if supported, otherwise interrupts the current step and continues seamlessly), or {shortcut} to queue.",
+              { shortcut: altSendShortcut },
+            )}
+      >
+        <SettingsSelect
+          aria-label={tr("运行中默认发送方式", "Default send behavior while running")}
+          value={defaultRunningSendMode}
+          selectedLabel={defaultRunningSendMode === "queue" ? tr("排队等待", "Queue") : tr("立即插入", "Insert Immediately")}
+          onChange={(event) => {
+            setDefaultRunningSendMode(parseRunningSendMode(event.target.value));
+          }}
+        >
+          <option value="queue">{tr("排队等待（默认）", "Queue (Default)")}</option>
+          <option value="insert">{tr("立即插入", "Insert Immediately")}</option>
+        </SettingsSelect>
+      </SettingsRow>
+    </SettingsGroup>
+  );
+}
+
+function getDeeplinkExamples(trFn: ReturnType<typeof useI18n>["tr"]) {
+  return [
+    {
+      id: "task",
+      label: trFn("通过链接派发新任务", "Dispatch a new task via link"),
+      cmd: trFn(
+        "keyline://task?text=整理本周接口变更并输出发布清单",
+        "keyline://task?text=Summarize this week's API changes and draft a release checklist",
+      ),
+    },
+    {
+      id: "run",
+      label: trFn("通过链接运行指定快捷指令", "Run a specific Quick Action via link"),
+      cmd: trFn(
+        "keyline://run?playbook=daily-brief&param_topic=研发进展",
+        "keyline://run?playbook=daily-brief&param_topic=Engineering Updates",
+      ),
+    },
+  ];
+}
+
+interface BridgeInfo {
+  running: boolean;
+  version?: string;
+  updateFeedUrl?: string;
+}
+
+function AboutSettings() {
+  const { tr } = useI18n();
+  const showNotice = useNotice();
+  const setError = useNotice("error");
+  const [bridge, setBridge] = useState<BridgeInfo>();
+  const [developerOpen, setDeveloperOpen] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const [updateFeedUrl, setUpdateFeedUrl] = useState<string>();
+  const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult>();
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const appVersion = bridge?.version ?? updateCheckResult?.currentVersion ?? bundledVersion;
+
+  useEffect(() => {
+    void invoke<BridgeInfo>("agent_workspace_rpc", { method: "cli_bridge_status", args: {} })
+      .then(setBridge)
+      .catch(() => {});
+  }, []);
+
+  const handleCopy = (cmd: string) => {
+    void navigator.clipboard.writeText(cmd).then(() => {
+      setCopiedCmd(cmd);
+      window.setTimeout(() => setCopiedCmd((c) => (c === cmd ? null : c)), 1600);
+    }).catch(() => {});
+  };
+
+  const handleCheckAppUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setError("");
+    try {
+      const result = await invoke<AppUpdateCheckResult>("agent_workspace_rpc", {
+        method: "app_update_check",
+        // An omitted feed uses the saved URL. Do not clear it while bridge info is loading.
+        args: updateFeedUrl === undefined ? {} : { feedUrl: updateFeedUrl.trim() },
+      });
+      setUpdateCheckResult(result);
+      if (result.status === "unconfigured") setDeveloperOpen(true);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("检查版本更新失败。", "Failed to check for updates."));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleExportDiagnostics = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setError("");
+    showNotice("");
+    try {
+      const result = await invoke<DiagnosticBundleExportResult>("agent_workspace_rpc", {
+        method: "app_diagnostics_export",
+        args: {},
+      });
+      downloadZip(result);
+      showNotice(tr("已导出 {filename}（{size} KB）", "Exported {filename} ({size} KB)", {
+        filename: result.filename,
+        size: (result.sizeBytes / 1024).toFixed(1),
+      }));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("导出排错日志失败。", "Failed to export diagnostic logs."));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <SettingsGroup title={tr("关于与诊断", "About & Diagnostics")}>
+      <SettingsRow
+        data-settings-target="updates"
+        label={tr("当前版本", "Current Version")}
+        description={bridge?.running
+          ? tr("Keyline v{version} · 本地桥接已就绪", "Keyline v{version} · Local bridge ready", { version: appVersion })
+          : `Keyline v${appVersion}`}
+      >
+        <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
+          {checkingUpdate ? tr("检查中…", "Checking…") : tr("检查更新", "Check for Updates")}
+        </Button>
+      </SettingsRow>
+      {updateCheckResult && (
+        <div role="status" style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--settings-separator)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <span>{updateCheckResult.message}</span>
+            {updateCheckResult.updateAvailable && updateCheckResult.downloadUrl && (
+              <Button
+                variant="filled"
+                size="small"
+                onClick={() => {
+                  void invoke("agent_open_link", { url: updateCheckResult.downloadUrl }).catch(() => {});
+                }}
+              >
+                {tr("下载 v{version}", "Download v{version}", { version: updateCheckResult.latestVersion ?? "" })}
+              </Button>
+            )}
+          </div>
+          {updateCheckResult.releaseNotes && (
+            <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 11, opacity: 0.8 }}>
+              {updateCheckResult.releaseNotes}
+            </pre>
           )}
+        </div>
+      )}
+      <SettingsRow
+        data-settings-target="diagnostics"
+        label={tr("导出排错日志", "Export Diagnostic Logs")}
+        description={tr("遇到异常或卡顿时，导出诊断信息供排查。", "Export diagnostic information to help investigate errors or slowdowns.")}
+      >
+        <Button variant="capsule" size="small" disabled={exporting} onClick={() => void handleExportDiagnostics()}>
+          {exporting ? tr("导出中…", "Exporting…") : tr("导出日志包", "Export Logs")}
+        </Button>
+      </SettingsRow>
+      <button
+        type="button"
+        className="sync-disclosure-trigger"
+        data-settings-target="advanced"
+        aria-expanded={developerOpen}
+        onClick={() => setDeveloperOpen((v) => !v)}
+      >
+        <span className="sync-disclosure-copy">
+          <span className="settings-row-label">{tr("开发者与高级选项", "Developer & Advanced Options")}</span>
+          <span className="settings-row-description">{tr("自定义更新源检查、Apple 快捷指令与外部软件唤起链接（keyline://）", "Custom update feed check, Apple Shortcuts, and external deep links (keyline://)")}</span>
+        </span>
+        <svg
+          className={`sync-chevron${developerOpen ? " is-open" : ""}`}
+          width="14"
+          height="14"
+          viewBox="0 0 16 16"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          <SettingsSelect
-            id="keyline-locale-select"
-            aria-label={tr("选择界面语言", "Choose display language")}
-            value={preference}
-            selectedLabel={selectedLabel}
-            disabled={saving}
-            onChange={(e) => {
-              void handleChange(e.target.value as LocalePreference);
-            }}
+          <path d="m6 3.8 4.2 4.2L6 12.2" />
+        </svg>
+      </button>
+
+      {developerOpen && (
+        <>
+          <SettingsRow
+            label={tr("自定义更新源", "Custom Update Feed")}
+            htmlFor="settings-update-feed"
+            description={tr("填写更新清单地址，点击上方「检查更新」保存并检测版本。", "Enter a manifest URL and click Check for Updates above to save it and check for a new release.")}
           >
-            <option value="system">
-              {tr("跟随系统（{lang}）", "Follow System ({lang})", { lang: systemLocaleLabel })}
-            </option>
-            <option value="zh-CN">简体中文</option>
-            <option value="en-US">English</option>
-          </SettingsSelect>
-        </SettingsRow>
-        <SettingsRow
-          label={tr("当前生效语言", "Active Language")}
-          description={
-            preference === "system"
-              ? tr(
-                "当前跟随操作系统语言设置自动切换。",
-                "Automatically following your operating system language setting.",
-              )
-              : tr(
-                "已手动锁定界面语言，不受系统语言变更影响。",
-                "Display language is pinned manually and independent of OS language changes.",
-              )
-          }
-        >
-          <span className="settings-pill">
-            {locale === "zh-CN" ? "简体中文 · zh-CN" : "English · en-US"}
-          </span>
-        </SettingsRow>
-      </SettingsGroup>
+            <SettingsInput
+              id="settings-update-feed"
+              type="url"
+              value={updateFeedUrl ?? bridge?.updateFeedUrl ?? ""}
+              disabled={checkingUpdate}
+              onChange={(e) => {
+                setUpdateFeedUrl(e.target.value);
+                setUpdateCheckResult(undefined);
+              }}
+              placeholder="https://…/latest.json"
+              className="sync-input-medium"
+            />
+          </SettingsRow>
+          {getDeeplinkExamples(tr).map((item) => (
+            <SettingsRow key={item.id} label={item.label} description={item.cmd}>
+              <Button variant="capsule" size="small" onClick={() => handleCopy(item.cmd)}>
+                {copiedCmd === item.cmd ? tr("已复制", "Copied") : tr("复制", "Copy")}
+              </Button>
+            </SettingsRow>
+          ))}
+        </>
+      )}
+    </SettingsGroup>
+  );
+}
+
+export function GeneralPreferences() {
+  return (
+    <section className="settings-page">
+      <LanguageSettings />
+      <BehaviorSettings />
+      <AboutSettings />
     </section>
   );
 }

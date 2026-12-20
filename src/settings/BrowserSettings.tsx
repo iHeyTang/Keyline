@@ -165,7 +165,7 @@ export function BrowserSettings() {
 
       <BrowserLinkSettings />
 
-      <SettingsGroup title={tr("浏览与界面", "Browsing & Interface")}>
+      <SettingsGroup data-settings-target="browsing" title={tr("浏览与界面", "Browsing & Interface")}>
         <SettingsRow
           label={tr("默认搜索引擎", "Default Search Engine")}
           htmlFor="settings-browser-search-engine"
@@ -249,7 +249,7 @@ export function BrowserSettings() {
         </SettingsRow>
       </SettingsGroup>
 
-      {canImportBrowser && <SettingsGroup title={tr("外部浏览器迁移", "Import from External Browsers")}>
+      {canImportBrowser && <SettingsGroup data-settings-target="browser-import" title={tr("外部浏览器迁移", "Import from External Browsers")}>
         <SettingsRow
           label={tr("从 Chrome / Arc / Edge / Brave 导入", "Import from Chrome / Arc / Edge / Brave")}
           description={tr(
@@ -272,7 +272,7 @@ export function BrowserSettings() {
         </SettingsRow>
       </SettingsGroup>}
 
-      <SettingsGroup
+      <SettingsGroup data-settings-target="sites"
         title={tr("起始页常用网站", "Start Page Quick Sites")}
         actions={(
           <div className="settings-inline-controls">
@@ -389,7 +389,7 @@ export function BrowserSettings() {
         </div>
       </SettingsGroup>
 
-      <SettingsGroup title={tr("数据与页签管理", "Data & Tab Management")}>
+      <SettingsGroup data-settings-target="browser-data" title={tr("数据与页签管理", "Data & Tab Management")}>
         <SettingsRow
           label={tr("已打开的共享页签", "Open Shared Tabs")}
           description={openTabs.length > 0
