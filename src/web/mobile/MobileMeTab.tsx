@@ -10,12 +10,10 @@ export type MobileMePage = "appearance" | "devices" | "teams" | "services";
 export function MobileMeTab({
   store,
   installGuide,
-  onOpenOrgSwitcher,
   onOpenPage,
 }: {
   store: MobileWorkspaceStore;
   installGuide: MobilePwaInstallGuideState;
-  onOpenOrgSwitcher: () => void;
   onOpenPage: (page: MobileMePage) => void;
 }) {
   const { tr } = useI18n();
@@ -59,15 +57,6 @@ export function MobileMeTab({
         )}
 
         <div className="m-list-group">
-          {store.canSwitchOrganization && (
-            <button type="button" className="m-list-cell" onClick={onOpenOrgSwitcher}>
-              <span className="m-cell-body">
-                <span className="m-cell-title">{tr("个人工作区", "Personal workspace")}</span>
-              </span>
-              <span className="m-cell-value">{store.activeOrg?.name}</span>
-              <ChevronRightIcon />
-            </button>
-          )}
           <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("团队", "Teams")}</span>

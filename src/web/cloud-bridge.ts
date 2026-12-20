@@ -77,6 +77,8 @@ export interface CloudBridgeSnapshot {
   wsStatus: BridgeWsStatus;
   devices: CloudDevice[];
   pendingApprovals: Array<Record<string, unknown>>;
+  /** Presence only. The selected computer still owns all visible request details. */
+  approvalDeviceIds: ReadonlySet<string>;
   lastError: string | null;
   kickedReason: string | null;
 }
@@ -448,6 +450,9 @@ export class CloudWebBridge {
           ? this.devices.map(d => d.deviceId === workstation.deviceId ? workstation : d)
           : this.devices,
         pendingApprovals: this.workstationApprovals(),
+        approvalDeviceIds: new Set(this.pendingApprovals
+          .map(a => a.requestDeviceId ?? a.sourceDeviceId)
+          .filter((id): id is string => typeof id === "string" && id !== "")),
         lastError: this.lastError,
         kickedReason: this.kickedReason,
       };

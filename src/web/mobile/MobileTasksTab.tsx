@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
@@ -25,12 +25,12 @@ export function MobileTasksTab({
   store,
   onOpenMatter,
   onOpenNewTask,
-  onOpenOrgSwitcher,
+  leading,
 }: {
   store: MobileWorkspaceStore;
   onOpenMatter: (taskId: string) => void;
   onOpenNewTask: (projectId?: string) => void;
-  onOpenOrgSwitcher: () => void;
+  leading: ReactNode;
 }) {
   const { tr } = useI18n();
   const [filter, setFilter] = useState<MobileTaskFilter>("all");
@@ -82,20 +82,7 @@ export function MobileTasksTab({
   return (
     <>
       <MobileNavBar
-        left={
-          store.canSwitchOrganization && store.activeOrg ? (
-            <button
-              type="button"
-              className="m-org-pill-btn"
-              onClick={onOpenOrgSwitcher}
-              aria-label={tr("切换个人工作区", "Switch personal workspace")}
-            >
-              <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-text)" }} />
-              <span>{store.activeOrg.name}</span>
-              <ChevronDownIcon />
-            </button>
-          ) : null
-        }
+        left={leading}
         title={tr("任务", "Tasks")}
         right={
           <>
@@ -187,13 +174,13 @@ export function MobileTasksTab({
               ? tr("没有匹配的任务", "No matching tasks")
               : filter === "my_turn"
                 ? tr("当前没有待处理的任务", "Nothing needs your attention")
+                : !store.workstationOnline ? tr("暂无可查看的任务", "No tasks available offline")
                 : tr("还没有任务", "No Tasks Yet")}
           </h3>
           <p>
-            {tr(
-              "点击右上角「+」为这台电脑布置任务。",
-              "Tap + to create a task for this computer.",
-            )}
+            {store.workstationOnline
+              ? tr("点击右上角「+」为这台电脑布置任务。", "Tap + to create a task for this computer.")
+              : tr("新任务将排队，等这台电脑上线后执行。", "New tasks will wait for this computer to come online.")}
           </p>
           <button
             type="button"

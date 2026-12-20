@@ -4,6 +4,7 @@ import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
+import type { WorkspaceComputerMenu } from "./workspace-window-helpers";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -1430,7 +1431,50 @@ export function FirstAgentOnboardingStage({
    3. Sidebar Organization Switcher (Paperclip / Linear Minimalist Popover)
    ============================================================================ */
 
+function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onClose: () => void }) {
+  const { tr, formatDateTime } = useI18n();
+  return (
+    <>
+      <div className="pp-org-popover-head">{tr("我的电脑", "My computers")}</div>
+      <div className="pp-org-popover-list">
+        {menu.options.map(device => {
+          const selected = device.deviceId === menu.activeId;
+          const duplicate = menu.options.some(other => other.deviceId !== device.deviceId && other.name === device.name);
+          const status = [
+            device.online ? tr("在线", "Online") : tr("离线", "Offline"),
+            duplicate && device.deviceId.slice(-4),
+            !device.online && device.lastSeenAt > 0 && tr("最后在线 {time}", "Last online {time}", {
+              time: formatDateTime(device.lastSeenAt, { dateStyle: "short", timeStyle: "short" }),
+            }),
+            menu.approvalDeviceIds.has(device.deviceId) && tr("有待审批", "Pending approval"),
+          ].filter(Boolean).join(" · ");
+          return (
+            <button
+              type="button" key={device.deviceId} role="menuitemradio"
+              className="pp-org-popover-item" data-computer-id={device.deviceId}
+              data-active={selected || undefined} aria-checked={selected} title={device.name}
+              onClick={() => {
+                onClose();
+                if (!selected) menu.select(device.deviceId);
+              }}
+            >
+              <span className="kl-workstation-dot" data-online={device.online} aria-hidden="true" />
+              <span className="pp-org-popover-copy">
+                <span className="pp-org-popover-name">{device.name}</span>
+                <span className="pp-org-popover-meta">{status}</span>
+              </span>
+              {selected && <span className="pp-org-check" aria-hidden="true">✓</span>}
+            </button>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 export function OrgSwitcher({
+  computerMenu,
+  onManageComputers,
   organizations,
   activeOrg,
   open,
@@ -1438,6 +1482,8 @@ export function OrgSwitcher({
   onSelectOrg,
   onEditCurrentOrg,
 }: {
+  computerMenu?: WorkspaceComputerMenu;
+  onManageComputers?: () => void;
   organizations: Organization[];
   activeOrg?: Organization;
   open: boolean;
@@ -1446,6 +1492,14 @@ export function OrgSwitcher({
   onEditCurrentOrg: (org: Organization) => void;
 }) {
   const { tr } = useI18n();
+  const current = computerMenu?.options.find(d => d.deviceId === computerMenu.activeId);
+  const showWorkspaces = !computerMenu
+    || (current?.online && (organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal")));
+  const hasOtherRequests = computerMenu?.options.some(device =>
+    device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
+  const computerLabel = current
+    ? tr("切换电脑 · {name}", "Switch computer · {name}", { name: current.name })
+    : tr("选择电脑", "Choose a computer");
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -1473,23 +1527,42 @@ export function OrgSwitcher({
         className="pp-org-switcher-btn"
         aria-haspopup="menu"
         aria-expanded={open}
+        data-computer-switcher={computerMenu ? "true" : undefined}
+        aria-label={computerMenu ? [
+          computerLabel,
+          showWorkspaces && activeOrg?.name,
+          hasOtherRequests && tr("其他电脑有待审批请求", "Pending requests on other computers"),
+        ].filter(Boolean).join(" · ") : undefined}
         title={
-          activeOrg
+          computerMenu ? computerLabel : activeOrg
             ? tr("{name} · 切换或管理工作区", "{name} · Switch or manage workspace", { name: activeOrg.name })
             : tr("切换工作区", "Switch workspace")
         }
         onClick={() => onOpenChange(!open)}
       >
-        <span
-          className="pp-org-avatar"
-          style={{ background: activeOrg?.color || "#18191c" }}
-          aria-hidden="true"
-        >
-          {orgMonogram(activeOrg?.name || "K")}
-        </span>
-        <span className="pp-org-switcher-name">
-          {activeOrg?.name || tr("选择工作区", "Select workspace")}
-        </span>
+        {computerMenu ? (
+          <>
+            {current && <span className="kl-workstation-dot" data-online={current.online} aria-hidden="true" />}
+            <span className="pp-org-switcher-name">
+              {computerMenu.shortName || computerLabel}
+              {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
+            </span>
+            {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}
+          </>
+        ) : (
+          <>
+            <span
+              className="pp-org-avatar"
+              style={{ background: activeOrg?.color || "#18191c" }}
+              aria-hidden="true"
+            >
+              {orgMonogram(activeOrg?.name || "K")}
+            </span>
+            <span className="pp-org-switcher-name">
+              {activeOrg?.name || tr("选择工作区", "Select workspace")}
+            </span>
+          </>
+        )}
         <svg
           className="pp-org-switcher-chevron"
           width="12"
@@ -1508,61 +1581,74 @@ export function OrgSwitcher({
       </button>
 
       {open && (
-        <div className="pp-org-popover" role="menu" aria-label={tr("工作区列表", "Local workspaces")}>
-          <div className="pp-org-popover-head">{tr("本机工作区", "Local workspaces")}</div>
-          <div className="pp-org-popover-list">
-            {organizations.map((org) => {
-              const isActive = org.id === activeOrg?.id;
-              return (
-                <button
-                  key={org.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={isActive}
-                  className="pp-org-popover-item"
-                  data-active={isActive || undefined}
-                  onClick={() => {
-                    onOpenChange(false);
-                    if (!isActive) onSelectOrg(org.id);
-                  }}
-                >
-                  <span
-                    className="pp-org-avatar"
-                    style={{ background: org.color || "#18191c" }}
-                    aria-hidden="true"
+        <div className="pp-org-popover" role="menu" aria-label={computerMenu ? computerLabel : tr("工作区列表", "Local workspaces")}>
+          {computerMenu && <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />}
+          {showWorkspaces && <>
+            {computerMenu && <div className="pp-org-popover-sep" />}
+            <div className="pp-org-popover-head">{current
+              ? tr("「{name}」的工作区", "Workspaces on {name}", { name: current.name })
+              : tr("本机工作区", "Local workspaces")}</div>
+            <div className="pp-org-popover-list">
+              {organizations.map((org) => {
+                const isActive = org.id === activeOrg?.id;
+                return (
+                  <button
+                    key={org.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isActive}
+                    className="pp-org-popover-item"
+                    data-active={isActive || undefined}
+                    onClick={() => {
+                      onOpenChange(false);
+                      if (!isActive) onSelectOrg(org.id);
+                    }}
                   >
-                    {orgMonogram(org.name)}
-                  </span>
-                  <span className="pp-org-popover-copy">
-                    <span className="pp-org-popover-name">{org.name}</span>
-                    <span className="pp-org-popover-meta">
-                      {formatPartnerCount(org.memberCount ?? 0, tr)}
-                      {(org.activeMatterCount ?? 0) > 0
-                        ? tr(" · {count} 进行中", " · {count} in progress", { count: org.activeMatterCount })
-                        : ""}
+                    <span
+                      className="pp-org-avatar"
+                      style={{ background: org.color || "#18191c" }}
+                      aria-hidden="true"
+                    >
+                      {orgMonogram(org.name)}
                     </span>
-                  </span>
-                  {isActive && (
-                    <span className="pp-org-check" aria-hidden="true">✓</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-          <div className="pp-org-popover-sep" />
-          {activeOrg && (
-            <button
-              type="button"
-              role="menuitem"
-              className="pp-org-popover-action"
-              onClick={() => {
-                onOpenChange(false);
-                onEditCurrentOrg(activeOrg);
-              }}
-            >
-              {tr("管理 / 删除当前工作区…", "Manage / Delete organization…")}
+                    <span className="pp-org-popover-copy">
+                      <span className="pp-org-popover-name">{org.name}</span>
+                      <span className="pp-org-popover-meta">
+                        {formatPartnerCount(org.memberCount ?? 0, tr)}
+                        {(org.activeMatterCount ?? 0) > 0
+                          ? tr(" · {count} 进行中", " · {count} in progress", { count: org.activeMatterCount })
+                          : ""}
+                      </span>
+                    </span>
+                    {isActive && (
+                      <span className="pp-org-check" aria-hidden="true">✓</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="pp-org-popover-sep" />
+            {activeOrg && (
+              <button
+                type="button"
+                role="menuitem"
+                className="pp-org-popover-action"
+                onClick={() => {
+                  onOpenChange(false);
+                  onEditCurrentOrg(activeOrg);
+                }}
+              >
+                {tr("管理 / 删除当前工作区…", "Manage / Delete organization…")}
+              </button>
+            )}
+          </>}
+          {computerMenu && onManageComputers && <>
+            <div className="pp-org-popover-sep" />
+            <button type="button" role="menuitem" className="pp-org-popover-action"
+              onClick={() => { onOpenChange(false); onManageComputers(); }}>
+              {tr("管理设备", "Manage devices")}
             </button>
-          )}
+          </>}
         </div>
       )}
     </div>

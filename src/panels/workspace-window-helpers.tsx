@@ -43,7 +43,19 @@ import { PLATFORM_LOGOS } from "../plugins/connector-catalog";
 
 export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
 
+/** Browser workspaces can switch host without exposing the web bridge to the native app. */
+export interface WorkspaceComputerMenu {
+  activeId?: string;
+  shortName?: string;
+  openInitially: boolean;
+  options: { deviceId: string; name: string; online: boolean; lastSeenAt: number }[];
+  approvalDeviceIds: ReadonlySet<string>;
+  select: (id: string) => void;
+}
+
 export interface AgentWorkspaceProps {
+  computerMenu?: WorkspaceComputerMenu;
+  workstationOffline?: boolean;
   embedded?: boolean;
   initialChannelId?: string;
   initialAgentId?: string;

@@ -535,20 +535,43 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   flex-wrap: wrap;
   gap: 3px 12px;
   padding: 4px 16px;
-  background: var(--keyline-surface-sidebar, var(--m-surface));
+  background: var(--keyline-surface-sidebar, var(--pp-window-bg));
   border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
   font-size: 13px;
   line-height: 1.5;
 }
 
-.kl-workstation label {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 6px;
+.kl-workstation > span {
+  overflow-wrap: anywhere;
+  flex: 1 1 240px;
 }
 
-.kl-workstation-dot {
+.kl-workstation button {
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+  min-height: 30px;
+}
+
+/* Reuse the workspace menu. The first-use view has only the window header. */
+.pp-shell-header > .pp-org-switcher:has([data-computer-switcher]) {
+  min-width: 0;
+  max-width: min(260px, 30vw);
+  padding-bottom: 0;
+}
+
+.pp-org-switcher-btn[data-computer-switcher] + .pp-org-popover {
+  width: 260px;
+  max-height: calc(100dvh - 112px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+.kl-workstation-dot,
+.kl-workstation-request {
   flex: none;
   width: 7px;
   height: 7px;
@@ -557,18 +580,5 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 .kl-workstation-dot[data-online="true"] { background: #26a269; }
-.kl-workstation > span { opacity: .8; flex: 1 1 240px; }
-.kl-workstation select, .kl-workstation button {
-  color: inherit;
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 500;
-  min-height: 30px;
-  max-width: min(320px, 80vw);
-  text-overflow: ellipsis;
-}
-.kl-workstation option { color: CanvasText; background: Canvas; }
-.m-root-body .kl-workstation { padding-block: 2px 6px; }
-.m-root-body .kl-workstation select { min-height: 36px; font-size: 16px; }
+.kl-workstation-org { color: var(--keyline-text-secondary); font-weight: 400; }
+.kl-workstation-request { background: var(--keyline-status-warning, #d97706); }

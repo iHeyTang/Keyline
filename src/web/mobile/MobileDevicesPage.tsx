@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { summarizeAvailableDeviceEngines } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
-import { cloudBridge, type CloudDevice } from "../cloud-bridge.ts";
+import type { CloudDevice } from "../cloud-bridge.ts";
 import { MobileHandoffSheet } from "./MobileInstallGuide.tsx";
 import { formatMobileTime, formatPlatformLabel } from "./mobile-helpers.ts";
 import {
@@ -16,9 +16,11 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 export function MobileDevicesPage({
   store,
   onBack,
+  onSelectComputer,
 }: {
   store: MobileWorkspaceStore;
   onBack: () => void;
+  onSelectComputer: (deviceId: string) => void;
 }) {
   const { tr } = useI18n();
   const [handoffSheetOpen, setHandoffSheetOpen] = useState(false);
@@ -59,7 +61,7 @@ export function MobileDevicesPage({
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{tr("我的", "Me")}</span>
+            <span>{tr("返回", "Back")}</span>
           </button>
         }
         right={
@@ -124,7 +126,7 @@ export function MobileDevicesPage({
                       {store.bridge.workstation?.deviceId === dev.deviceId
                         ? <span className="m-cell-sub">{tr("当前电脑", "Selected computer")}</span>
                         : store.bridge.workstationState !== "unsupported" && store.bridge.workstationState !== "error" && (
-                          <button type="button" className="m-text-link-btn" onClick={() => cloudBridge.selectWorkstation(dev.deviceId)}>
+                          <button type="button" className="m-text-link-btn" onClick={() => onSelectComputer(dev.deviceId)}>
                             {tr("切换至这台电脑", "Use this computer")}
                           </button>
                         )}

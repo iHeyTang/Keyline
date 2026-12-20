@@ -18,15 +18,15 @@ import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.ts
 import {
   BackChevronIcon,
   MobileNavBar,
-  CheckIcon,
-  MobileBottomSheet,
   MobileConnectionBanner,
   MobileTabBar,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import { useMobileNavigation } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
-import { WorkstationBar } from "../WorkstationBar.tsx";
+import { cloudBridge } from "../cloud-bridge.ts";
+import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
+import type { MobileSession } from "./mobile-session.ts";
 import { isServicesLink } from "../services-link.ts";
 import "./mobile.css";
 
@@ -39,14 +39,19 @@ const MobileTeamsPage = lazy(() => import("./MobileTeamsPage.tsx"));
  * - Zero desktop layout code or CSS overrides
  * - Shares Keyline themes, light/dark/system appearance, i18n, and cloudBridge realtime RPC layer
  */
-export function MobileWorkbenchApp() {
+export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const { tr } = useI18n();
   const [cloudLanding] = useState(() => isServicesLink(window.location) || new URLSearchParams(window.location.search).has("invite"));
-  const store = useMobileWorkspace({ silentInitialSync: cloudLanding });
+  const store = useMobileWorkspace(session, { silentInitialSync: cloudLanding });
   const installGuide = useMobilePwaInstallGuide();
-  const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, store.bridge.workstation?.deviceId]));
+  const computerId = store.bridge.workstation?.deviceId;
+  const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, computerId]), session.tab);
   const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
-  const [orgSheetOpen, setOrgSheetOpen] = useState(false);
+  const [restorePosition] = useState(() => session.positions.get(JSON.stringify([computerId, activeTab])));
+  useLayoutEffect(() => {
+    session.choosingWorkspaceOn = "";
+    session.tab = activeTab;
+  }, [activeTab, session]);
 
   // Track visualViewport height so iOS/Android soft keyboards smoothly resize the app container
   useEffect(() => {
@@ -105,9 +110,35 @@ export function MobileWorkbenchApp() {
     };
   }, [activeTab, hasPushedPage, rootScrollY]);
 
+  // Restore only a list's offset after its own data arrives. Never carry a
+  // task id, chat, picker or history entry across the computer boundary.
+  useLayoutEffect(() => {
+    if (store.loading || restorePosition === undefined || !computerId) return;
+    const key = JSON.stringify([computerId, activeTab]);
+    if (session.positions.get(key) !== restorePosition) return;
+    session.positions.delete(key);
+    if (!hasPushedPage && !rootScrollY) window.scrollTo({ top: restorePosition, behavior: "instant" });
+  }, [store.loading, restorePosition, computerId, activeTab, session, hasPushedPage, rootScrollY]);
+
   const handleOpenMatter = (taskId: string) => navigation.pushPage({ kind: "matter", taskId });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
   const handleOpenMePage = (kind: MobileMePage) => navigation.pushPage({ kind });
+
+  const handleSelectComputer = (id: string) => {
+    if (id === computerId) return;
+    if (computerId && !hasPushedPage) session.positions.set(JSON.stringify([computerId, activeTab]), window.scrollY);
+    session.tab = activeTab === "me" ? "tasks" : activeTab;
+    session.choosingWorkspaceOn = id;
+    cloudBridge.selectWorkstation(id);
+  };
+  const menu = (
+    <MobileComputerMenu
+      store={store}
+      chooseWorkspace={!!computerId && session.choosingWorkspaceOn === computerId}
+      onSelect={handleSelectComputer}
+      onManage={() => handleOpenMePage("devices")}
+    />
+  );
 
   const meAlertDot =
     store.bridge.wsStatus === "disconnected"
@@ -122,18 +153,18 @@ export function MobileWorkbenchApp() {
             onReconnect={store.reconnect}
           />
 
-          {activeTab !== "me" && <WorkstationBar snapshot={store.bridge} />}
           {activeTab !== "me" && !store.bridge.workstation && (
-            <>
-              <MobileNavBar title={activeTab === "tasks" ? tr("任务", "Tasks") : activeTab === "partners" ? tr("伙伴", "Partners") : tr("审批", "Approvals")} />
-              <div className="m-empty">
-                <h3>{store.workstations.length ? tr("选择要访问的电脑", "Choose a computer") : tr("连接你的电脑", "Connect your computer")}</h3>
-                <p>{tr("任务、伙伴和审批来自你选择的电脑。团队资料可以直接访问。", "Tasks, partners and approvals belong to the selected computer. Team resources are available independently.")}</p>
-                <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => handleOpenMePage("teams")}>
-                  {tr("我的团队", "My Teams")}
-                </button>
-              </div>
-            </>
+            <MobileComputerStart
+              store={store}
+              tab={activeTab}
+              autoOpen={!cloudLanding && !hasPushedPage}
+              onSelect={handleSelectComputer}
+              onManage={() => handleOpenMePage("devices")}
+              onTeams={() => handleOpenMePage("teams")}
+            />
+          )}
+          {activeTab !== "me" && store.bridge.workstation && !store.workstationOnline && (
+            <MobileComputerNotice store={store} tab={activeTab} />
           )}
 
           {store.bridge.workstation && activeTab === "tasks" && (
@@ -141,7 +172,7 @@ export function MobileWorkbenchApp() {
               store={store}
               onOpenMatter={handleOpenMatter}
               onOpenNewTask={(projectId) => navigation.pushPage({ kind: "new-task", projectId })}
-              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
+              leading={menu}
             />
           )}
 
@@ -149,12 +180,13 @@ export function MobileWorkbenchApp() {
             <MobilePartnersTab
               store={store}
               onOpenChat={handleOpenChat}
-              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
+              leading={menu}
             />
           )}
 
           {store.bridge.workstation && activeTab === "approvals" && (
             <MobileApprovalsTab
+              leading={menu}
               store={store}
               onOpenMatter={handleOpenMatter}
             />
@@ -164,7 +196,6 @@ export function MobileWorkbenchApp() {
             <MobileMeTab
               store={store}
               installGuide={installGuide}
-              onOpenOrgSwitcher={() => setOrgSheetOpen(true)}
               onOpenPage={handleOpenMePage}
             />
           )}
@@ -209,7 +240,7 @@ export function MobileWorkbenchApp() {
                 </section>
               )}
               {page.kind === "appearance" && <MobileAppearancePage onBack={navigation.goBack} />}
-              {page.kind === "devices" && <MobileDevicesPage store={store} onBack={navigation.goBack} />}
+              {page.kind === "devices" && <MobileDevicesPage store={store} onSelectComputer={handleSelectComputer} onBack={navigation.goBack} />}
               {page.kind === "matter" && (
                 <MobileMatterDetail
                   taskId={page.taskId}
@@ -253,39 +284,6 @@ export function MobileWorkbenchApp() {
           meAlertDot={meAlertDot}
         />
       )}
-
-      {/* Workspace / Organization Switcher Bottom Sheet */}
-      <MobileBottomSheet
-        open={orgSheetOpen && store.canSwitchOrganization}
-        title={tr("切换个人工作区", "Switch personal workspace")}
-        onClose={() => setOrgSheetOpen(false)}
-      >
-        {store.availableOrganizations.map((org) => {
-          const selected = org.id === store.activeOrg?.id;
-          return (
-            <button
-              key={org.id}
-              type="button"
-              className={`m-action-item${selected ? " is-selected" : ""}`}
-              onClick={() => {
-                setOrgSheetOpen(false);
-                if (!selected) void store.switchOrganization(org.id);
-              }}
-            >
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                <span
-                  className="m-org-dot"
-                  style={{ width: 9, height: 9, background: org.color || "var(--m-text)" }}
-                />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {org.name}
-                </span>
-              </span>
-              {selected && <CheckIcon />}
-            </button>
-          );
-        })}
-      </MobileBottomSheet>
 
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />

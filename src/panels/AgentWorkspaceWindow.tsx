@@ -366,6 +366,8 @@ function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, 
 }
 
 export function AgentWorkspaceWindow({
+  computerMenu,
+  workstationOffline,
   initialChannelId,
   initialAgentId,
   initialSettingsPage,
@@ -793,7 +795,7 @@ export function AgentWorkspaceWindow({
   } | null>(null);
   const [sendingExternalMessage, setSendingExternalMessage] = useState(false);
   const [externalSendError, setExternalSendError] = useState("");
-  const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
+  const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(computerMenu?.openInitially ?? false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<string | null>(null);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
@@ -5774,6 +5776,24 @@ export function AgentWorkspaceWindow({
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
+  const hasWorkspaceMenu = !workstationOffline && (organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal"));
+  const hasSwitcher = Boolean(computerMenu || (!hideSidebar && hasWorkspaceMenu));
+  useEffect(() => {
+    if (!hasSwitcher) setOrgSwitcherOpen(false);
+  }, [hasSwitcher]);
+  const workspaceSwitcher = hasSwitcher && (
+    <OrgSwitcher
+      computerMenu={computerMenu}
+      onManageComputers={() => { setSettingsPage("account"); setSection("settings"); }}
+      organizations={organizations}
+      activeOrg={activeOrg}
+      open={orgSwitcherOpen}
+      onOpenChange={setOrgSwitcherOpen}
+      onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+      onEditCurrentOrg={setEditingOrg}
+    />
+  );
+
   const renderMatterDetailView = (
     matterId: string,
     {
@@ -5969,16 +5989,7 @@ export function AgentWorkspaceWindow({
               />
             )}
           </div>
-          {(organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal")) && (
-            <OrgSwitcher
-              organizations={organizations}
-              activeOrg={activeOrg}
-              open={orgSwitcherOpen}
-              onOpenChange={setOrgSwitcherOpen}
-              onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-              onEditCurrentOrg={setEditingOrg}
-            />
-          )}
+          {workspaceSwitcher}
 
           {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Experts) */}
         <div className="pp-sidebar-cta-wrap">
@@ -6406,6 +6417,7 @@ export function AgentWorkspaceWindow({
             {hideSidebar && (
               <div className="pp-shell-traffic-spacer" data-tauri-drag-region aria-hidden="true" />
             )}
+            {hideSidebar && computerMenu && workspaceSwitcher}
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
           </header>
 
@@ -6421,7 +6433,7 @@ export function AgentWorkspaceWindow({
             onJoin={() => setJoinSpaceModal({ open: true })}
             onOpenTeams={openTeams}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
-            legacy={activeOrg ? {
+            legacy={activeOrg && !computerMenu && !workstationOffline ? {
               workspaces: organizations, active: activeOrg,
               select: (id) => { void handleSelectOrg(id); },
               edit: setEditingOrg,
