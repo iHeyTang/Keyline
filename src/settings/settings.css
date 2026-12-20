@@ -706,6 +706,33 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  max-width: 100%;
+}
+
+.sync-device-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sync-device-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.sync-device-row .settings-row-description {
+  overflow-wrap: anywhere;
+}
+
+@container settings-content (max-width: 500px) {
+  .sync-device-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sync-device-row :is(.settings-row-control, .sync-inline-controls) {
+    justify-content: flex-start;
+  }
 }
 
 .sync-disclosure-trigger {

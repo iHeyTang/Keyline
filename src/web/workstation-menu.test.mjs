@@ -42,11 +42,13 @@ const popup = (data, organizations) => renderToStaticMarkup(React.createElement(
   computerMenu: desktopComputerMenu(data, true), onManageComputers: () => {}, organizations, activeOrg: organizations[0], open: true,
 }));
 
-test("desktop browser uses no extra row or computer menu for a single online computer", () => {
-  assert.equal(desktopComputerMenu(snapshot, true), undefined);
+test("desktop shows even a single computer in the existing switcher without an extra row", () => {
+  assert.equal(desktopComputerMenu(snapshot, true).shortName, home.name);
+  assert.equal(desktopComputerMenu(snapshot, true).openInitially, false);
+  assert.match(popup(snapshot, []), /data-computer-id="home"/);
   assert.equal(bar(snapshot), "");
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true, devices: [office, browser] };
-  assert.equal(desktopComputerMenu(offline, true), undefined);
+  assert.equal(desktopComputerMenu(offline, true).shortName, office.name);
   assert.match(bar(offline), /办公室 MacBook Pro/);
   assert.doesNotMatch(bar({ ...offline, offlineRecordsReady: false }), /暂无保存的记录|No saved records/);
   assert.match(bar(offline), /暂无保存的记录|No saved records/);
@@ -71,7 +73,7 @@ test("desktop browser shares one menu between computers and the selected compute
   assert.match(sameName, / · 1234/);
   assert.doesNotMatch(popup(data, [{ id: "a", slug: "personal", name: "Default" }]), /Default/);
   assert.doesNotMatch(popup({ ...data, workstation: office }, orgs), /Writing|kl-workstation-request/);
-  assert.doesNotMatch(popup(snapshot, orgs), /data-computer-switcher/);
+  assert.match(popup(snapshot, orgs), /data-computer-switcher/);
 });
 
 test("desktop browser keeps unavailable targets explicit and team invitations independent", () => {
@@ -95,8 +97,14 @@ const renderMobile = (Component, props, tab = "tasks") => renderToStaticMarkup(R
   },
 }));
 
-test("mobile roots show a single left title control only when there is a choice", () => {
-  assert.equal(renderMobile(MobileComputerMenu, {}), "");
+test("mobile roots identify the current computer even when it is the only one", () => {
+  assert.equal(renderMobile(MobileComputerMenu, { bridge: { ...snapshot, workstation: null } }), "");
+  const only = renderMobile(MobileComputerMenu, { computerLabel: home.name });
+  assert.match(only, /m-workstation-trigger/);
+  assert.match(only, /m-live-dot/);
+  assert.match(only, />家里 Mac mini</);
+  assert.doesNotMatch(only, /m-computer-pending/);
+  assert.match(renderMobile(MobileComputerMenu, { bridge: { ...snapshot, workstation: office }, workstations: [office] }), /m-live-dot is-off/);
   const two = renderMobile(MobileComputerMenu, { workstations: [home, office] });
   assert.match(two, /m-workstation-trigger/);
   assert.match(two, />家里</);
@@ -106,7 +114,8 @@ test("mobile roots show a single left title control only when there is a choice"
   const workspaces = { canSwitchOrganization: true, activeOrg: org, availableOrganizations: [org, { id: "b", name: "旅行" }] };
   const single = renderMobile(MobileComputerMenu, workspaces);
   assert.match(single, /摄影/);
-  assert.doesNotMatch(single, /家里|m-computer-pending/);
+  assert.match(single, /家里/);
+  assert.doesNotMatch(single, /m-computer-pending/);
   const both = renderMobile(MobileComputerMenu, { ...workspaces, workstations: [home, office] });
   assert.equal((both.match(/aria-haspopup="dialog"/g) ?? []).length, 1);
   assert.match(both, /摄影/);
@@ -130,9 +139,9 @@ test("offline and invalid computer states stay explicit and keep teams accessibl
 });
 
 test("title abbreviations never collapse two distinct computers with the same prefix", () => {
-  assert.equal(shortComputerName(office.name, [office, home]), "办公室");
-  assert.equal(shortComputerName("Studio PC", [{ name: "Studio PC" }, { name: "Studio Mac mini" }]), "Studio PC");
-  assert.equal(shortComputerName("MacBook Pro", [home]), "MacBook Pro");
+  assert.equal(shortComputerName(office, [office, home]), "办公室");
+  assert.equal(shortComputerName({ name: "Studio PC" }, [{ name: "Studio PC" }, { name: "Studio Mac mini" }]), "Studio PC");
+  assert.equal(shortComputerName({ name: "MacBook Pro" }, [home]), "MacBook Pro");
 });
 
 test("draft slots are isolated per login, device, workspace and composer", () => {
@@ -144,4 +153,18 @@ test("draft slots are isolated per login, device, workspace and composer", () =>
   assert.equal(session.drafts.has(mobileDraftKey("home", "work", "chat", "12")), false);
   assert.equal(session.drafts.has(mobileDraftKey("office", "other", "chat", "12")), false);
   assert.equal(session.drafts.has(mobileDraftKey("office", "work", "task", "12")), false);
+});
+
+test("explicit computer labels take priority, preserve model suffixes and leave the original name in the menu", () => {
+  const labeled = { ...home, remark: "剪辑 Mac mini" };
+  const data = { ...snapshot, workstation: labeled, devices: [labeled, office, browser] };
+  const label = shortComputerName(labeled, data.devices);
+  assert.equal(label, labeled.remark);
+  assert.equal(desktopComputerMenu(data, false).shortName, label);
+  const html = popup(data, []);
+  assert.match(html, /剪辑 Mac mini/);
+  assert.match(html, /家里 Mac mini/);
+  assert.match(renderMobile(MobileComputerMenu, { bridge: data, workstations: [labeled], computerLabel: label }), />剪辑 Mac mini</);
+  assert.match(popup({ ...data, devices: [labeled, { ...office, deviceId: "other-4321", remark: labeled.remark }] }, []), /4321/);
+  assert.equal(shortComputerName(home, [home, { ...office, remark: "家里" }]), home.name);
 });

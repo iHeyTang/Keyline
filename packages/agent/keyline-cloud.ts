@@ -134,6 +134,7 @@ export interface KeylineCloudDeviceCapabilities {
 export interface KeylineCloudDevice {
   deviceId: string;
   name: string;
+  remark?: string;
   platform: string;
   arch: string;
   appVersion: string;
@@ -202,6 +203,7 @@ export interface KeylineCloudPersistedState {
 
 export interface KeylineCloudStatusSnapshot {
   projectionEnabled: boolean;
+  supportsDeviceRemarks?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -591,6 +593,7 @@ export class KeylineCloudService {
     return {
       signedIn: Boolean(this.state.user),
       projectionEnabled: this.projectionEnabled(),
+      supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,
@@ -1319,6 +1322,40 @@ export class KeylineCloudService {
     this.devices = Array.isArray(res.devices) ? res.devices : [];
     this.emitState();
     return this.devices;
+  }
+
+  async setDeviceRemark(deviceId: string, value: unknown): Promise<void> {
+    const remark = typeof value === "string" ? value.trim() : null;
+    if (remark === null || remark.length > 32 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(remark)) {
+      throw new Error("设备备注限 32 个字符，不能换行。");
+    }
+    const userId = this.state.user?.id;
+    const serverUrl = this.state.serverUrl;
+    const ensureAccount = () => {
+      if (!userId || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl || this.closed) {
+        throw new Error("账号已切换，请重新选择设备。");
+      }
+    };
+    ensureAccount();
+    // Older PATCH handlers ignore unknown fields and could report a false success.
+    if (!this.serverCapabilities?.has("device_remark.v1")) {
+      await this.fetchServerMeta();
+      ensureAccount();
+      if (!this.serverCapabilities?.has("device_remark.v1")) {
+        throw new Error("当前云端尚不支持设备备注。");
+      }
+    }
+    const { ok, device } = await this.authenticatedJson<{ ok: boolean; device: KeylineCloudDevice }>(
+      `/v1/devices/${encodeURIComponent(deviceId)}`,
+      { method: "PATCH", body: { remark } },
+    );
+    ensureAccount();
+    if (!ok || device?.deviceId !== deviceId || (device.remark ?? "") !== remark) {
+      throw new Error("设备备注未保存，请刷新后重试。");
+    }
+    // Preserve presence and the current-device flag, which belong to this session.
+    this.devices = this.devices.map(d => d.deviceId === deviceId ? { ...d, remark: device.remark } : d);
+    this.emitState();
   }
 
   async kickDevice(targetDeviceId: string): Promise<KeylineCloudDevice[]> {
@@ -2084,7 +2121,7 @@ export class KeylineCloudService {
       throw new Error("找不到目标工位设备。");
     }
     if (!targetDev.online) {
-      throw new Error(`工位设备「${targetDev.name}」当前离线。`);
+      throw new Error(`工位设备「${targetDev.remark || targetDev.name}」当前离线。`);
     }
 
     const dispatchId = `disp_${randomUUID()}`;

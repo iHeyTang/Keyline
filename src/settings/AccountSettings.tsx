@@ -1,7 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
-import { Button } from "../../packages/ui/index.js";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Button, Modal, TextField } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
@@ -9,10 +9,13 @@ import {
   pickRemoteRejectOptionId,
 } from "../shared/approval-presentation";
 import {
+  deviceDisplayName,
+  deviceNameForId,
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
   otherComputers,
   summarizeAvailableDeviceEngines,
+  type CloudDeviceView,
   type CloudRemoteApprovalView,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
@@ -48,6 +51,74 @@ function deriveAccountInitial(displayName?: string, email?: string): string {
   return raw ? raw.slice(0, 1).toUpperCase() : "K";
 }
 
+function DeviceRemarkEditor({ device, onClose, onSaved }: {
+  device: CloudDeviceView;
+  onClose: () => void;
+  onSaved: (status: CloudStatusSnapshotView) => void;
+}) {
+  const { tr } = useI18n();
+  const formId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState(device.remark ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const remark = draft.trim();
+  const changed = remark !== (device.remark ?? "");
+  useEffect(() => { input.current?.select(); }, []);
+
+  const save = async () => {
+    if (saving || !changed) return;
+    setSaving(true);
+    setError("");
+    try {
+      const { status } = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_remark", {
+        deviceId: device.deviceId, remark,
+      });
+      onSaved(status);
+      onClose();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : typeof failure === "string" ? failure
+        : tr("保存备注失败，请重试。", "Could not save this label. Try again."));
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      size="compact"
+      title={tr("设备备注", "Device label")}
+      description={tr("设备原名 · {name}", "Device name · {name}", { name: device.name })}
+      onCancel={() => { if (!saving) onClose(); }}
+      actions={<>
+        <Button variant="text" disabled={saving} onClick={onClose}>{tr("取消", "Cancel")}</Button>
+        <Button type="submit" form={formId} variant="filled" disabled={saving || !changed}>
+          {saving ? tr("保存中…", "Saving…") : remark || !device.remark ? tr("保存", "Save") : tr("恢复原名", "Restore name")}
+        </Button>
+      </>}
+    >
+      <form id={formId} onSubmit={event => { event.preventDefault(); void save(); }}>
+        <TextField
+          ref={input}
+          className="settings-control"
+          aria-label={tr("设备备注", "Device label")}
+          placeholder={device.name}
+          autoComplete="off"
+          maxLength={32}
+          value={draft}
+          onChange={event => { setDraft(event.target.value); setError(""); }}
+          disabled={saving}
+        />
+        <div className="settings-note sync-device-hint">
+          <span>{tr("留空恢复原名，仅对本账号生效。", "Leave blank to use the original name. Only visible to you.")}</span>
+          <span>{draft.length}/32</span>
+        </div>
+        {error && <p className="settings-error" role="alert">{error}</p>}
+      </form>
+    </Modal>
+  );
+}
+
 export function AccountSettings({
   onOpenBackup,
 }: {
@@ -57,6 +128,7 @@ export function AccountSettings({
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
   const [busy, setBusy] = useState(false);
   const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
+  const [remarkTarget, setRemarkTarget] = useState<{ deviceId: string; account: string }>();
   const showNotice = useNotice();
   const setError = useNotice("error");
 
@@ -173,6 +245,10 @@ export function AccountSettings({
   };
 
   const signedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const account = cloudStatus?.serverUrl + "/" + cloudStatus?.user?.id;
+  const editingDevice = cloudStatus?.supportsDeviceRemarks && remarkTarget?.account === account
+    ? cloudStatus.devices.find(d => d.deviceId === remarkTarget.deviceId)
+    : undefined;
   const computers = cloudStatus ? otherComputers(cloudStatus) : [];
   const onlinePeersCount = computers.filter(d => d.online).length;
 
@@ -272,7 +348,9 @@ export function AccountSettings({
                     </span>
                   </div>
                   <div className="sync-hero-sub">
-                    {cloudStatus?.user?.email} · {tr("当前设备「{deviceName}」", "This device \"{deviceName}\"", { deviceName: cloudStatus?.deviceName ?? "" })}
+                    {cloudStatus?.user?.email} · {tr("当前设备「{deviceName}」", "This device \"{deviceName}\"", {
+                      deviceName: deviceNameForId(cloudStatus, cloudStatus?.deviceId, cloudStatus?.deviceName ?? ""),
+                    })}
                   </div>
                 </div>
               </div>
@@ -346,22 +424,25 @@ export function AccountSettings({
             >
               {cloudStatus!.devices.map((dev) => {
                 const engines = summarizeAvailableDeviceEngines(dev);
+                const name = deviceDisplayName(dev);
                 const isCurrent = dev.isCurrentDevice || dev.deviceId === cloudStatus?.deviceId;
                 const canVisit = isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
                 return (
                   <SettingsRow
                     key={dev.deviceId}
+                    className="sync-device-row"
                     label={
                       <span className="sync-device-label">
                         <span className={`sync-dot-pill ${dev.online ? "is-ok" : "is-idle"}`}>
                           <span className="sync-dot" aria-hidden="true" />
                           {dev.online ? tr("在线", "Online") : tr("离线", "Offline")}
                         </span>
-                        <span>{dev.name}</span>
+                        <span className="sync-device-name" title={name}>{name}</span>
                         {isCurrent && <span className="sync-pill is-accent">{tr("本机", "This Device")}</span>}
                       </span>
                     }
                     description={[
+                      name !== dev.name ? dev.name : null,
                       `${formatPlatformLabel(dev.platform)}${dev.arch ? ` (${dev.arch})` : ""}`,
                       engines.length > 0
                         ? tr("引擎：{engines}", "Runtimes: {engines}", { engines: engines.join(" / ") })
@@ -369,7 +450,7 @@ export function AccountSettings({
                       tr("最近活跃：{time}", "Last active: {time}", { time: formatRelativeTime(dev.lastSeenAt) }),
                     ].filter(Boolean).join(" · ")}
                   >
-                    {!isCurrent && (
+                    {(!isCurrent || cloudStatus?.supportsDeviceRemarks) && (
                       <div className="sync-inline-controls">
                         {canVisit && (
                           <Button variant="capsule" size="small"
@@ -381,20 +462,39 @@ export function AccountSettings({
                             {dev.online ? tr("远程访问", "Remote Access") : tr("查看记录与排队", "Records & Queue")}
                           </Button>
                         )}
-                        <Button
+                        {cloudStatus?.supportsDeviceRemarks && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            disabled={kickingDeviceId === dev.deviceId}
+                            onClick={() => setRemarkTarget({ deviceId: dev.deviceId, account })}
+                          >
+                            {dev.remark ? tr("修改备注", "Edit label") : tr("设置备注", "Add label")}
+                          </Button>
+                        )}
+                        {!isCurrent && <Button
                           variant="text"
                           size="small"
                           disabled={kickingDeviceId === dev.deviceId}
-                          onClick={() => void handleKickDevice(dev.deviceId, dev.name)}
+                          onClick={() => void handleKickDevice(dev.deviceId, name)}
                         >
                           {kickingDeviceId === dev.deviceId ? tr("下线中…", "Signing out…") : tr("下线设备", "Sign Out Device")}
-                        </Button>
+                        </Button>}
                       </div>
                     )}
                   </SettingsRow>
                 );
               })}
             </SettingsGroup>
+          )}
+
+          {editingDevice && (
+            <DeviceRemarkEditor
+              device={editingDevice}
+              onClose={() => setRemarkTarget(undefined)}
+              onSaved={status => setCloudStatus(current => current?.serverUrl === status.serverUrl
+                && current.user?.id === status.user?.id ? status : current)}
+            />
           )}
 
           {(cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
@@ -409,7 +509,9 @@ export function AccountSettings({
                   label={
                     <span className="sync-device-label">
                       <span className="sync-pill is-warm">
-                        {tr("来自「{deviceName}」", "From \"{deviceName}\"", { deviceName: ap.requestDeviceName })}
+                        {tr("来自「{deviceName}」", "From \"{deviceName}\"", {
+                          deviceName: deviceNameForId(cloudStatus, ap.requestDeviceId, ap.requestDeviceName),
+                        })}
                       </span>
                       <span>{ap.title}</span>
                     </span>

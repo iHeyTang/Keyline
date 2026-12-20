@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
+import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import { formatMobileTime, formatPlatformLabel, type MobileRootTab } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 import {
@@ -20,7 +21,8 @@ function ComputerList({ store, onSelect, onManage }: ComputerProps) {
         const current = computer.deviceId === store.bridge.workstation?.deviceId;
         const pending = store.bridge.approvalDeviceIds.has(computer.deviceId);
         const seen = !computer.online && formatMobileTime(computer.lastSeenAt);
-        const duplicate = store.workstations.some(peer => peer !== computer && peer.name === computer.name);
+        const name = deviceDisplayName(computer);
+        const duplicate = store.workstations.some(peer => peer.deviceId !== computer.deviceId && deviceDisplayName(peer) === name);
         return (
           <button
             key={computer.deviceId}
@@ -32,7 +34,8 @@ function ComputerList({ store, onSelect, onManage }: ComputerProps) {
           >
             <ComputerIcon />
             <span className="m-computer-copy">
-              <strong>{computer.name}</strong>
+              <strong>{name}</strong>
+              {computer.remark && <span className="m-device-original">{computer.name}</span>}
               <span>
                 <i className={computer.online ? "m-live-dot" : "m-live-dot is-off"} />
                 {computer.online ? tr("在线", "Online") : tr("离线", "Offline")}
@@ -62,17 +65,16 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
   const multiple = store.workstations.length > 1;
   useEffect(() => {
     if (sheet === "workspace" && !store.loading && !store.canSwitchOrganization) setSheet(null);
-    if (sheet === "computer" && !multiple) setSheet(null);
-  }, [sheet, store.loading, store.canSwitchOrganization, multiple]);
-  if (!workstation || (!multiple && !store.canSwitchOrganization)) return null;
+  }, [sheet, store.loading, store.canSwitchOrganization]);
+  if (!workstation) return null;
 
   const workspace = store.canSwitchOrganization ? store.activeOrg : null;
   const pendingElsewhere = store.workstations.some(c => c.deviceId !== workstation.deviceId && approvalDeviceIds.has(c.deviceId));
-  const pickerTitle = multiple ? tr("切换电脑", "Switch computer") : tr("切换个人工作区", "Switch personal workspace");
-  const label = [multiple && workstation.name, workspace?.name].filter(Boolean).join(" · ");
+  const pickerTitle = multiple ? tr("切换电脑", "Switch computer") : tr("当前电脑", "Current computer");
+  const label = [deviceDisplayName(workstation), workspace?.name, workstation.online ? tr("在线", "Online") : tr("离线", "Offline")].filter(Boolean).join(" · ");
   const close = () => setSheet(null);
   const openWorkspace = sheet === "workspace" && !!workspace;
-  const openComputer = sheet === "computer" && multiple;
+  const openComputer = sheet === "computer";
 
   return (
     <>
@@ -83,14 +85,12 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
         title={label}
         aria-haspopup="dialog"
         aria-expanded={openComputer || openWorkspace}
-        onClick={() => setSheet(multiple ? "computer" : "workspace")}
+        onClick={() => setSheet(!multiple && workspace ? "workspace" : "computer")}
       >
-        {multiple
-          ? <i className={workstation.online ? "m-live-dot" : "m-live-dot is-off"} />
-          : <i className="m-org-dot" style={{ background: workspace?.color || "var(--m-text)" }} />}
+        <i className={workstation.online ? "m-live-dot" : "m-live-dot is-off"} />
         <span className="m-computer-label">
-          <span>{multiple ? store.computerLabel : workspace?.name}</span>
-          {multiple && workspace && <small>{workspace.name}</small>}
+          <span>{store.computerLabel}</span>
+          {workspace && <small>{workspace.name}</small>}
         </span>
         <ChevronDownIcon />
         {pendingElsewhere && <i className="m-computer-pending" />}
@@ -113,7 +113,7 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
           <>
             {multiple && (
               <button type="button" className="m-computer-return" onClick={() => setSheet("computer")}>
-                <ComputerIcon />{workstation.name}<ChevronDownIcon />
+                <ComputerIcon />{deviceDisplayName(workstation)}<ChevronDownIcon />
               </button>
             )}
             {store.availableOrganizations.map(org => {
@@ -134,6 +134,11 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
                 </button>
               );
             })}
+            {!multiple && (
+              <button type="button" className="m-computer-row is-manage" onClick={() => { close(); onManage(); }}>
+                {tr("管理设备", "Manage devices")} <ChevronRightIcon />
+              </button>
+            )}
           </>
         )}
       </MobileBottomSheet>

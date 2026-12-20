@@ -95,6 +95,18 @@ test("describeSidebarAccountDock hides guest/incomplete states and formats onlin
   assert.equal(onlineSolo.presenceTone, "online");
   assert.equal(onlineSolo.subtitle, "云端已连接");
   assert.equal(onlineSolo.regionLabel, "国内 · 杭州");
+  assert.equal(onlineSolo.deviceName, "Mac Studio");
+
+  const renamed = describeSidebarAccountDock({
+    ...baseSignedIn,
+    devices: [
+      { ...baseSignedIn.devices[0], remark: "  家中  " },
+      { ...baseSignedIn.devices[0], deviceId: "dev-2", isCurrentDevice: false, remark: "办公室" },
+      { ...baseSignedIn.devices[0], deviceId: "dev-3", isCurrentDevice: false, remark: "   " },
+    ],
+  });
+  assert.equal(renamed.deviceName, "家中");
+  assert.deepEqual(renamed.onlinePeerNames, ["办公室", "Mac Studio"]);
 
   const withPeers = describeSidebarAccountDock({
     ...baseSignedIn,

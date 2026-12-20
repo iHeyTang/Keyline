@@ -11,6 +11,7 @@ import {
   resolveApprovalOptions,
 } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
+import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import { formatMobileTime } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
@@ -62,9 +63,10 @@ export function MobileApprovalCard({
     ?? (typeof (approval as unknown as Record<string, unknown>).agentName === "string"
       ? String((approval as unknown as Record<string, unknown>).agentName)
       : undefined);
-  const requestDeviceName = typeof (approval as unknown as Record<string, unknown>).requestDeviceName === "string"
-    ? String((approval as unknown as Record<string, unknown>).requestDeviceName)
-    : undefined;
+  const remote = approval as ApprovalRequest & { requestDeviceId?: string; sourceDeviceId?: string; requestDeviceName?: string };
+  const origin = store.bridge.devices.find(device => device.deviceId === (remote.requestDeviceId ?? remote.sourceDeviceId));
+  const requestDeviceName = origin ? deviceDisplayName(origin)
+    : typeof remote.requestDeviceName === "string" ? remote.requestDeviceName : undefined;
   const isSecretInput = approval.actionKind === "secret_input";
   const linkedMatterId = approval.rootTaskId || approval.taskId;
 

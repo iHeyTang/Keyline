@@ -33,6 +33,7 @@ export interface CloudDeviceEngineCap {
 export interface CloudDeviceView {
   deviceId: string;
   name: string;
+  remark?: string;
   platform: string;
   arch: string;
   appVersion: string;
@@ -87,6 +88,7 @@ export type CloudWsStatusView = "disconnected" | "connecting" | "connected" | "r
 export interface CloudStatusSnapshotView {
   workstationId?: string;
   projectionEnabled?: boolean;
+  supportsDeviceRemarks?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -159,6 +161,19 @@ export function formatCloudRegionLabel(region?: string | null): string {
     "ap-singapore": tr("海外 · 新加坡", "Global · Singapore"),
   };
   return map[clean] ?? region!.trim();
+}
+
+export function deviceDisplayName(device: Pick<CloudDeviceView, "name" | "remark">): string {
+  return device.remark?.trim() || device.name;
+}
+
+export function deviceNameForId(
+  status: Pick<CloudStatusSnapshotView, "devices"> | null,
+  deviceId: string | undefined,
+  fallback: string,
+): string {
+  const device = status?.devices?.find(d => d.deviceId === deviceId);
+  return device ? deviceDisplayName(device) : fallback;
 }
 
 export function isDesktopWorkstationDevice(d: Pick<CloudDeviceView, "platform" | "isCurrentDevice"> & {
@@ -254,7 +269,7 @@ export function evaluateLocalEngineConsistencyClient(params: {
     if (hit) {
       matchingRemoteDevices.push({
         deviceId: dev.deviceId,
-        deviceName: dev.name,
+        deviceName: deviceDisplayName(dev),
         platform: dev.platform,
         engineId: hit.id,
         engineName: hit.name || primaryName,

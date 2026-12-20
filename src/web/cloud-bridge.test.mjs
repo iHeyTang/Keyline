@@ -632,3 +632,41 @@ test("switching computers discards late reads and cancels sends still preparing 
     await assert.rejects(initial);
   } finally { env.restore(); }
 });
+
+test("device labels use account API, preserve newer presence and never switch the target", async () => {
+  const requests = [];
+  const saved = Promise.withResolvers();
+  const env = installMockBrowserEnv({ fetchImpl: async (url, options) => {
+    requests.push([url, options.method, JSON.parse(options.body)]);
+    return requests.length === 1 ? saved.promise : Response.json({ ok: true, device: laptop });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge, [mac, laptop]);
+    bridge.selectWorkstation(mac.deviceId);
+    const assertCurrent = bridge.captureWorkstation();
+    assert.equal(bridge.buildCloudStatusSnapshot().supportsDeviceRemarks, false);
+    await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "旧版"));
+    bridge.meta.capabilities.push("device_remark.v1");
+    assert.equal(bridge.buildCloudStatusSnapshot().supportsDeviceRemarks, true);
+    await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "a".repeat(33)));
+    await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "a\nb"));
+    await assert.rejects(bridge.setDeviceRemark("absent", "abc"));
+    assert.equal(requests.length, 0);
+    const pending = bridge.setDeviceRemark(laptop.deviceId, "  工作室  ");
+    await waitUntil(() => requests.length === 1);
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac, { ...laptop, online: true }] });
+    saved.resolve(Response.json({ ok: true, device: { ...laptop, remark: "工作室" } }));
+    await pending;
+    assert.deepEqual(requests[0], ["/v1/devices/pc_2", "PATCH", { remark: "工作室" }]);
+    assert.equal(bridge.getSnapshot().devices[1].online, true);
+    assert.equal(bridge.getSnapshot().devices[1].remark, "工作室");
+    assert.equal(bridge.getSnapshot().devices[1].name, laptop.name);
+    await bridge.setDeviceRemark(laptop.deviceId, "  ");
+    assert.deepEqual(requests[1][2], { remark: "" });
+    assert.equal(bridge.getSnapshot().devices[1].remark, undefined);
+    assert.equal(bridge.getSnapshot().workstation.deviceId, mac.deviceId);
+    assertCurrent();
+  } finally { env.restore(); }
+});

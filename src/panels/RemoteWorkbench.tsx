@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type { MatterXray, Snapshot } from "../../packages/agent/protocol.ts";
-import type { CloudDeviceView } from "../shared/cloud-presentation";
+import { deviceDisplayName, type CloudDeviceView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
 import type { WorkspaceBundle } from "./workspace-window-helpers";
 import "./styles/remote-workbench.css";
@@ -24,6 +24,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export function RemoteWorkbench({ device, userId, serverUrl, onClose }: Props) {
   const { tr } = useI18n();
   const targetDeviceId = device.deviceId;
+  const deviceName = deviceDisplayName(device);
   const rpc = useCallback(
     <T,>(method: string, args: Record<string, unknown> = {}) =>
       invoke<T>("agent_workspace_rpc", {
@@ -124,8 +125,8 @@ export function RemoteWorkbench({ device, userId, serverUrl, onClose }: Props) {
       setDrafts((prev) => ({ ...prev, [key]: "" }));
       setFeedback({
         text: receipt.queued
-          ? tr("已排队，等待「{name}」上线。", "Queued until {name} is online.", { name: device.name })
-          : tr("已发给「{name}」。", "Sent to {name}.", { name: device.name }),
+          ? tr("已排队，等待「{name}」上线。", "Queued until {name} is online.", { name: deviceName })
+          : tr("已发给「{name}」。", "Sent to {name}.", { name: deviceName }),
       });
       refresh();
     } catch (e) {
@@ -161,7 +162,7 @@ export function RemoteWorkbench({ device, userId, serverUrl, onClose }: Props) {
   return (
     <Modal
       open
-      title={device.name}
+      title={deviceName}
       className="kl-remote-modal"
       onCancel={() => {
         if (!sending) onClose();
@@ -321,7 +322,7 @@ export function RemoteWorkbench({ device, userId, serverUrl, onClose }: Props) {
                   rows={2}
                   disabled={sending}
                   value={draft}
-                  aria-label={tr("发送给 {name}", "Send to {name}", { name: device.name })}
+                  aria-label={tr("发送给 {name}", "Send to {name}", { name: deviceName })}
                   placeholder={
                     !selected.id
                       ? tr("给这台电脑安排新任务…", "Create a task on this computer…")

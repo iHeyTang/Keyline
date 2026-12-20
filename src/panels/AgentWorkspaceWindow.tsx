@@ -186,6 +186,8 @@ import {
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
+  deviceDisplayName,
+  deviceNameForId,
   evaluateLocalEngineConsistencyClient,
   pickOnlinePeerWorkstations,
   otherComputers,
@@ -7957,7 +7959,9 @@ export function AgentWorkspaceWindow({
                   {visibleRemotePendingApprovals.slice(0, 2).map((ap) => (
                     <div key={ap.approvalId} className="pp-cloud-banner is-approval" role="region" aria-label={tr("异机待办审批", "Remote device pending approval")}>
                       <div className="pp-cloud-banner-copy">
-                        <span className="pp-cloud-badge is-warm">{tr("异机审批 · {device}", "Remote Approval · {device}", { device: ap.requestDeviceName })}</span>
+                        <span className="pp-cloud-badge is-warm">{tr("异机审批 · {device}", "Remote Approval · {device}", {
+                          device: deviceNameForId(cloudStatus, ap.requestDeviceId, ap.requestDeviceName),
+                        })}</span>
                         <span className="pp-cloud-banner-title">{ap.title}</span>
                         {ap.summary && <span className="pp-cloud-banner-sub">{ap.summary}</span>}
                       </div>
@@ -7997,7 +8001,7 @@ export function AgentWorkspaceWindow({
                       <div className="pp-cloud-banner-copy">
                         <span className="pp-cloud-badge is-accent">
                           {tr("远端工位 · {device}（{status}）", "Remote Workstation · {device} ({status})", {
-                            device: run.targetDeviceName,
+                            device: deviceNameForId(cloudStatus, run.targetDeviceId, run.targetDeviceName),
                             status: run.phase === "completed"
                               ? tr("已完成", "Completed")
                               : run.phase === "failed"
@@ -8098,7 +8102,9 @@ export function AgentWorkspaceWindow({
                     {unavailableTarget
                       ? tr("远程电脑不可用，请等待上线或切回本机", "Remote computer unavailable. Reconnect or select Local.")
                       : selectedWorkstationDeviceId
-                      ? tr("将在「{device}」执行", "Will run on \"{device}\"", { device: onlinePeerWorkstations.find((d) => d.deviceId === selectedWorkstationDeviceId)?.name ?? tr("远端工位", "Remote Workstation") })
+                      ? tr("将在「{device}」执行", "Will run on \"{device}\"", {
+                        device: deviceNameForId(cloudStatus, selectedWorkstationDeviceId, tr("远端工位", "Remote Workstation")),
+                      })
                       : tr("工作台：本机", "Workstation: Local")}
                   </span>
                   {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId) && (
@@ -8121,7 +8127,7 @@ export function AgentWorkspaceWindow({
                           }}
                         >
                           <span className="pp-cloud-online-dot" aria-hidden="true" />
-                          {dev.name}
+                          {deviceDisplayName(dev)}
                         </button>
                       ))}
                     </div>

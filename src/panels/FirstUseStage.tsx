@@ -5,7 +5,7 @@ import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProvid
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
-import { otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
 import { keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -337,7 +337,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         {(account.devices === null || account.teamCount === null) &&
           <p role="status">{tr("部分信息暂时无法读取，可重新检查。","Some information is unavailable. Try checking again.")}</p>}
         {(devices.length > 0 || Boolean(account.teamCount)) && <div className="kl-start-list">
-          {devices.map((device) => <Choice key={device.deviceId} label={device.name}
+          {devices.map((device) => <Choice key={device.deviceId} label={deviceDisplayName(device)}
             detail={device.online
               ? summarizeAvailableDeviceEngines(device).join(" · ") || tr("打开远程工作台", "Open remote workbench")
               : device.lastSeenAt ? tr("最后在线 {time}", "Last online {time}", { time: formatDateTime(device.lastSeenAt, {dateStyle:"medium",timeStyle:"short"}) })
