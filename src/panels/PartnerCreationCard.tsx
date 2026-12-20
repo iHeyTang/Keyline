@@ -47,7 +47,7 @@ function statusLabel(phase: PartnerCreationState["phase"]) {
     case "draft": return tr("待确认", "Review draft");
     case "saving": return tr("正在保存并核对", "Saving and verifying");
     case "saved": return tr("已创建", "Created");
-    case "cancelled": return tr("已取消", "Cancelled");
+    case "cancelled": return tr("已放弃", "Discarded");
   }
 }
 
@@ -80,11 +80,10 @@ function Elapsed({ startedAt }: { startedAt: number }) {
 }
 
 function CreationSteps({ state, engine }: { state: PartnerCreationState; engine: string }) {
-  const { phase, draft } = state;
   const names = [
     tr("识别要求", "Read your request"),
     tr("核对执行引擎", "Check runtime access"),
-    draft && !draft.usedAi ? tr("使用基础草稿", "Local draft") : tr("起名、编写职责和设计形象", "Design the name, role and appearance"),
+    tr("起名、编写职责和设计形象", "Design the name, role and appearance"),
     tr("核对技能、目录和权限", "Check skills, folder and permissions"),
   ];
   const details = [
@@ -92,16 +91,14 @@ function CreationSteps({ state, engine }: { state: PartnerCreationState; engine:
     state.runtimeProviderId && tr("伙伴使用 {runtime}", "Partner uses {runtime}", {
       runtime: [engine, state.model].filter(Boolean).join(" · "),
     }),
-    draft && !draft.usedAi && phase !== "generating" ? tr("本地生成", "Generated locally")
-      : state.generatorName && tr("草稿由 {generator} 生成", "Draft by {generator}", { generator: state.generatorName }),
-    draft && [draft.matchedSkillNames.join("、") || tr("无需额外技能", "No extra skills"), folderName(draft)].join(" · "),
+    state.generatorName && tr("草稿由 {generator} 生成", "Draft by {generator}", { generator: state.generatorName }),
   ];
-  const current = STAGES.indexOf(phase);
+  const current = STAGES.indexOf(state.phase);
   return (
     <ol className="pc-steps">
       {names.map((name, i) => {
         const active = i === current;
-        const done = current < 0 || i < current;
+        const done = i < current;
         return (
           <li key={name} data-done={done || undefined} aria-current={active ? "step" : undefined}>
             <span className="pc-step-dot" aria-hidden="true">{done && "✓"}</span>
@@ -182,6 +179,7 @@ function CreationRevision({
   const inFlight = useRef(false);
   const busy = Boolean(pending) || phase === "saving";
   const running = STAGES.includes(phase);
+  const showLegacyProgress = running && !state.replyRunId && !state.draft;
   const blocked = phase === "blocked";
   const failed = phase === "failed";
   const saved = phase === "saved";
@@ -214,7 +212,7 @@ function CreationRevision({
       setEdits(null);
     } catch (failure) {
       setError((typeof failure === "string" ? failure : failure instanceof Error ? failure.message : "")
-        || tr("未能更新任务，请重试。", "Could not update this task. Please try again."));
+        || tr("未能更新名片，请重试。", "Could not update the partner card. Please try again."));
     } finally {
       inFlight.current = false;
       setPending(undefined);
@@ -223,8 +221,8 @@ function CreationRevision({
 
   return (
     <StreamCard as="section" category="entity" tone="neutral" size="fill" compact={compact}
-      className="pc-card" aria-label={tr("伙伴创建任务", "Partner creation task")}>
-      {running ? (
+      className="pc-card" aria-label={tr("伙伴名片", "Partner card")}>
+      {showLegacyProgress ? (
         <details className="pc-history">
           <summary>
             <span role="status">{status}</span>
@@ -250,7 +248,7 @@ function CreationRevision({
                 <span>{draft.roleTitle}</span>
               </div>
             </>
-          ) : <strong>{compact ? task.title : tr("创建伙伴", "Create partner")}</strong>}
+          ) : <strong>{saved ? tr("伙伴名片", "Partner card") : tr("伙伴草稿", "Partner draft")}</strong>}
           <span role="status" className="pc-state" data-phase={phase}>{status}</span>
         </div>
       )}
@@ -259,7 +257,7 @@ function CreationRevision({
         ? <DraftEditor draft={draft} busy={busy} onEdit={(change) => setEdits({ ...edits, ...change })} />
         : <p className="pc-description">{draft.description}</p>
       )}
-      {(showProfile || blocked || (failed && runtimeProviderId)) && (
+      {(showProfile || blocked || ((saved || failed) && runtimeProviderId)) && (
         <div className="pc-row">
           <span>{tr("执行引擎", "Runtime")}</span>
           <div className="pc-runtime">
@@ -283,10 +281,10 @@ function CreationRevision({
           </div>
         </div>
       )}
-      {!compact && showProfile && draft && (
+      {!compact && showProfile && draft && (!saved || showDetails) && (
         <>
           <div className="pc-row"><span>{tr("工作目录", "Workspace")}</span><span>{folderName(draft)}</span></div>
-          {draft.matchedSkillNames.length > 0 && (
+          {draft.matchedSkillNames?.length > 0 && (
             <div className="pc-row"><span>{tr("技能", "Skills")}</span><span>{draft.matchedSkillNames.join("、")}</span></div>
           )}
           {state.isFirstPartner && (
@@ -305,16 +303,6 @@ function CreationRevision({
             </div>
           )}
           {builtin && !saved && <p className="pc-note">{keylineAiDisclosure()}</p>}
-          {!edits && (
-            <details className="pc-history">
-              <summary>
-                {draft.usedAi && state.finishedAt
-                  ? tr("生成用时 {time}", "Generated in {time}", { time: elapsed(state.startedAt, state.finishedAt) })
-                  : draft.usedAi ? tr("生成过程", "Generation details") : tr("基础草稿", "Local draft")}
-              </summary>
-              <CreationSteps state={state} engine={engine} />
-            </details>
-          )}
         </>
       )}
       {(compact || canAct || saved) && (
@@ -324,7 +312,7 @@ function CreationRevision({
               {phase === "draft" ? tr("查看并确认", "Review and confirm") : tr("查看任务", "View task")}
             </Action>
           )}
-          {canCancel && <Action tone="ghost" onClick={() => void send({ action: "cancel" })}>{tr("取消任务", "Cancel task")}</Action>}
+          {canCancel && <Action tone="ghost" onClick={() => void send({ action: "cancel" })}>{tr("放弃草稿", "Discard draft")}</Action>}
           {canAct && (blocked || failed) && (
             <>
               {blocked && onOpenSettings && <Action disabled={busy} onClick={onOpenSettings}>{tr("引擎设置", "Runtime settings")}</Action>}
@@ -357,7 +345,7 @@ function CreationRevision({
               </Action>
             </>
           ))}
-          {saved && !compact && (
+          {saved && draft && !compact && (
             <Action tone="ghost" aria-expanded={showDetails} onClick={() => setShowDetails(!showDetails)}>
               {showDetails ? tr("收起配置", "Hide settings") : tr("查看配置", "View settings")}
             </Action>

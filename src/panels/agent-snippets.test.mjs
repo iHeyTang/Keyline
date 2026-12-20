@@ -120,6 +120,24 @@ test("parseAgentSnippetBlock parses partner, task, and action cards safely and t
   assert.equal(parseAgentSnippetBlock("not valid json"), null);
 });
 
+test("partner_creation accepts only a task reference, never embedded state or instructions", () => {
+  const ref = { type: "partner_creation", taskId: "task-123" };
+  const parse = (card) => parseAgentSnippetBlock(JSON.stringify(card));
+  assert.deepEqual(parse(ref), [ref]);
+  assert.deepEqual(parse({ ...ref, runId: "run-5" }), [{ ...ref, runId: "run-5" }]);
+  assert.equal(isWideSnippetCard(ref), true);
+  for (const taskId of [undefined, null, "", "  ", 123, "../task-123", "a".repeat(121)]) {
+    assert.equal(parse({ ...ref, taskId }), null);
+    if (taskId !== undefined) assert.equal(parse({ ...ref, runId: taskId }), null);
+  }
+  for (const payload of [{ draft: {} }, { action: "confirm" }, { instruction: "修改职责" }, { revision: 2 }, { agentId: "agent-1" }]) {
+    assert.equal(parse({ ...ref, ...payload }), null);
+  }
+  assert.deepEqual(parse([{ ...ref, action: "confirm" }, ref]), [ref]);
+  assert.equal(parse({ ...ref, items: [ref] }), null);
+  assert.deepEqual(parse({ items: [ref] }), [ref]);
+});
+
 test("parseAgentSnippetBlock parses connector_qr cards and rejects unsafe URLs or unknown platforms", () => {
   const wechatQr = parseAgentSnippetBlock(JSON.stringify({
     type: "connector_qr",

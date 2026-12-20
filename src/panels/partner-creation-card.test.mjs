@@ -61,17 +61,18 @@ test("brief modal starts a task without presenting a native runtime picker or wa
 
 test("progress and terminal phases never expose an editable card or a confirm action", () => {
   for (const phase of ["analyzing", "checking_engine", "generating", "checking_draft"]) {
-    const html = render(phase, { goal: "处理简单任务", draft });
+    const html = render(phase, { goal: "处理简单任务" });
     assert.equal(html.match(/aria-current="step"/g)?.length, 1);
     assert.match(html, /<details class="pc-history"><summary><span role="status">[^<]+<\/span><span class="pc-clock">/);
     assert.doesNotMatch(html, /pc-byline|pc-refine|<textarea/);
-    assert.match(html, /取消任务|Cancel task/);
+    assert.match(html, /放弃草稿|Discard draft/);
+    assert.doesNotMatch(html, /取消任务|Cancel task/);
     assert.doesNotMatch(html, noConfirm);
   }
   for (const phase of ["cancelled", "saving", "saved"]) {
     const html = render(phase, { draft, finishedAt: 7000, savedAgentId: phase === "saved" ? "p" : undefined });
     assert.doesNotMatch(html, noConfirm);
-    assert.doesNotMatch(html, /<textarea|<select|pc-name|取消任务|Cancel task/);
+    assert.doesNotMatch(html, /<textarea|<select|pc-name|取消任务|Cancel task|放弃草稿|Discard draft|pc-history/);
     if (phase === "saved") {
       assert.match(html, /开始对话|Start chat/);
       assert.match(html, /查看配置|View settings/);
@@ -86,7 +87,7 @@ test("only the editable task card confirms, with the explicitly requested runtim
   const full = render("draft", state);
   assert.match(full, noConfirm);
   assert.match(full, /^<section class="kl-sc pc-card"/);
-  assert.match(full, /<details class="pc-history"><summary>/);
+  assert.match(full, /放弃草稿|Discard draft/);
   assert.doesNotMatch(full, /pc-byline|pc-flow|pc-refine|<textarea/);
   assert.match(full, /编辑伙伴名称|Edit partner name/);
   assert.match(full, /aria-haspopup="dialog"/);
@@ -95,8 +96,7 @@ test("only the editable task card confirms, with the explicitly requested runtim
   assert.match(full, /Keyline AI/);
   assert.match(full, /按你的要求|As requested/);
   assert.match(full, /管理其他伙伴|manage other partners/);
-  assert.match(full, /6 秒|6s/);
-  assert.match(full, /测试生成器/);
+  assert.doesNotMatch(full, /pc-history|pc-steps|pc-clock|测试生成器|取消任务|Cancel task/);
   const compact = render("draft", state, { compact: true });
   assert.match(compact, /查看并确认|Review and confirm/);
   assert.match(compact, /Keyline AI/);
@@ -131,16 +131,35 @@ test("an unavailable Keyline connection presents one issue and one retry action"
   assert.doesNotMatch(outage, /登录 Keyline|Sign in to Keyline/);
 });
 
-test("distinguish the draft generator from the partner runtime and disclose directory access", () => {
+test("ordinary run replies never repeat task progress or present a task cancellation action", () => {
+  for (const phase of ["generating", "draft", "saving", "saved", "blocked"]) {
+    const html = render(phase, {
+      draft: phase === "generating" ? undefined : draft, replyRunId: "run-1",
+      generatorName: "测试生成器", finishedAt: 7000, issue: phase === "blocked" ? "暂时无法连接云端" : undefined,
+    });
+    assert.doesNotMatch(html, /pc-history|pc-steps|pc-clock|测试生成器|取消任务|Cancel task/);
+    if (phase === "draft") assert.match(html, /放弃草稿|Discard draft/);
+    if (phase === "saved") assert.match(html, /Keyline AI/);
+    if (phase === "blocked") assert.match(html, /暂时无法连接云端/);
+  }
+  assert.doesNotMatch(render("generating", { draft }), /pc-history|pc-steps|pc-clock/);
+});
+
+test("directory access is disclosed before confirmation, receipts keep the runtime and collapse the configuration", () => {
   const active = render("generating", { generatorName: "Codex CLI" });
   assert.match(active, /伙伴使用 Keyline AI|Partner uses Keyline AI/);
   assert.match(active, /草稿由 Codex CLI 生成|Draft by Codex CLI/);
-  const receipt = render("saved", {
+  const profile = {
     draft: { ...draft, defaultCwd: "~/Projects/app", workspacePolicy: "shared" },
-    savedAgentId: "p", model: "assigned-model",
-  });
-  assert.match(receipt, /直接修改原目录|Edit original folder directly/);
-  assert.match(receipt, /~\/Projects\/app/);
+    model: "assigned-model",
+  };
+  const preview = render("draft", profile);
+  assert.match(preview, /直接修改原目录|Edit original folder directly/);
+  assert.match(preview, /~\/Projects\/app/);
+  const receipt = render("saved", { ...profile, savedAgentId: "p" });
+  assert.doesNotMatch(receipt, /~\/Projects\/app/);
+  assert.match(receipt, /Keyline AI/);
+  assert.match(receipt, /查看配置|View settings/);
   assert.match(receipt, /assigned-model/);
   const compact = render("saved", { draft, savedAgentId: "p" }, { compact: true });
   assert.match(compact, /Keyline AI/);

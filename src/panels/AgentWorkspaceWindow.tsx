@@ -117,7 +117,6 @@ import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-m
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { isKeylineRuntime } from "./runtime-provider-picker";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
-import { PartnerCreationCard } from "./PartnerCreationCard";
 import { shouldStartPartnerCreation, newestPartnerTask } from "./partner-creation-navigation";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
@@ -1881,12 +1880,13 @@ export function AgentWorkspaceWindow({
         return true;
       }
       if (shouldStartPartnerCreation(payload)) {
-        await workspaceRpc<MatterSummary>("partner_creation_start", {
-          brief: text, orgId: activeOrgId, channelId: targetChannelId,
+        const created = await workspaceRpc<MatterSummary>("matter_create", {
+          text, orgId: activeOrgId, channelId: targetChannelId, replyFormat: "partner_creation",
           requestId: payload.requestId || crypto.randomUUID(),
+          ...(primaryAgent?.id ? { ownerAgentId: primaryAgent.id } : {}),
+          ...(channelOverrideSafetyMode ? { executionSafetyMode: channelOverrideSafetyMode } : {}),
         });
-        await loadBundle(targetChannelId);
-        chatScroll.scrollToBottom("instant");
+        await focusCreatedMatterRef.current(created);
         return true;
       }
       await invoke("agent_send", {
@@ -2580,7 +2580,7 @@ export function AgentWorkspaceWindow({
     };
   }, [chatMenuOpen]);
 
-  const handleDiscoverCli = async () => {
+  const handleDiscoverCli = useCallback(async () => {
     setProbing(true);
     try {
       await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
@@ -2590,7 +2590,7 @@ export function AgentWorkspaceWindow({
     } finally {
       setProbing(false);
     }
-  };
+  }, [loadBundle]);
 
   const loadingLogsRef = useRef<Set<string>>(new Set());
   const loadRunLogs = useCallback(async (runId: string) => {
@@ -3598,6 +3598,8 @@ export function AgentWorkspaceWindow({
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         taskId: rootTaskId,
         instruction,
+        ...(priorMatter?.task.partnerCreation && !priorMatter.task.partnerCreation.replyRunId
+          ? { draftRevision: priorMatter.task.partnerCreation.revision } : {}),
         ...(deliveryMode ? { deliveryMode } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
@@ -4817,11 +4819,9 @@ export function AgentWorkspaceWindow({
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
-      const partnerRequest = !isMicroToolTask && !matterProjectId && !selectedTaskAssignee
-        && !pendingSplitCleanup && shouldStartPartnerCreation(submission);
-      const created = partnerRequest ? await workspaceRpc<MatterSummary>("partner_creation_start", {
-        brief: composedText, orgId: activeOrgId, requestId: submission.requestId || crypto.randomUUID(),
-      }) : await workspaceRpc<MatterSummary>("matter_create", {
+      const created = await workspaceRpc<MatterSummary>("matter_create", {
+        ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
+          ? { replyFormat: "partner_creation" } : {}),
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         ...(matterProjectId ? { projectId: matterProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
@@ -5864,40 +5864,17 @@ export function AgentWorkspaceWindow({
   ) => {
     const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
     const detail = xrayByMatter[matterId];
-    const creationTask = newestPartnerTask(detail?.matter, resolvedFallback);
+    const creationTask = newestPartnerTask(resolvedFallback, detail?.matter);
     const activeMatterSummary = creationTask && creationTask === resolvedFallback?.task
       ? resolvedFallback : detail?.matter ?? resolvedFallback;
     const setup = creationTask?.partnerCreation;
-    const configuring = setup && setup.phase !== "saved";
+    const configuring = setup && !setup.replyRunId && setup.phase !== "saved";
     const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
     const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
     return (
       <MatterXrayView
         headerLeading={sidebarToggle}
-        headerExtraActions={creationTask ? (
-          <>
-            {creationTask.sourceRunId && creationTask.channelId && (
-              <Button variant="text" onClick={() => openChannelTarget({ channelId: creationTask.channelId })}>
-                {tr("原对话", "Original chat")}
-              </Button>
-            )}
-            {needsFirstAgent && (
-              <Button variant="text" onClick={() => setSection("chat")}>{tr("返回引导", "Back to setup")}</Button>
-            )}
-            {headerActions}
-          </>
-        ) : headerActions}
-        rootReplyCard={creationTask && (
-          <PartnerCreationCard
-            key={creationTask.id}
-            task={creationTask}
-            providers={bundle?.providers}
-            onAction={handlePartnerCreationAction}
-            onStartChat={(agentId) => openChannelTarget({ agentId })}
-            onOpenSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
-            onDiscoverRuntimes={handleDiscoverCli}
-          />
-        )}
+        headerExtraActions={headerActions}
         onToggleProjectWiki={onToggleProjectWiki}
         projectWikiActive={matterWikiActive}
         sidebarOpen={taskSidebarOpen}
@@ -5931,11 +5908,7 @@ export function AgentWorkspaceWindow({
           void loadMatterXray(rootTaskId);
         }}
         onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
-        onInstructMatter={configuring ? async (taskId, instruction, attachments) => {
-          if (attachments?.length) throw new Error(tr("调整名片时请只发送文字。", "Use text to refine the draft."));
-          if (setup.phase !== "draft") throw new Error(tr("请先等待名片就绪。", "Wait for the draft to be ready."));
-          await handlePartnerCreationAction({ action: "refine", taskId, revision: setup.revision, instruction });
-        } : handleInstructMatter}
+        onInstructMatter={handleInstructMatter}
         onPrioritizeFollowup={handlePrioritizeFollowup}
         onCancelFollowup={handleCancelFollowup}
         onStopTurn={handleStopMatterTurn}
@@ -6005,10 +5978,27 @@ export function AgentWorkspaceWindow({
   const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode)
     || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
 
+  const partnerCardActions = useMemo(() => ({
+    referenceTasks: bundle?.snapshot.tasks?.filter(task => task.orgId === activeOrgId && task.partnerCreation),
+    providers: bundle?.providers ?? [],
+    onAction: handlePartnerCreationAction,
+    onStartChat: (agentId: string) => openChannelTarget({ agentId }),
+    onOpenTask: focusMatterById,
+    onOpenSettings: () => { setSettingsPage("runtimes"); setSection("settings"); },
+    onDiscoverRuntimes: handleDiscoverCli,
+  }), [bundle?.providers, bundle?.snapshot.tasks, activeOrgId, handlePartnerCreationAction, openChannelTarget, focusMatterById, handleDiscoverCli]);
+  const markdownMatters = useMemo(() => {
+    const active = mountedMatterId ? xrayByMatter[mountedMatterId]?.matter : undefined;
+    if (!active?.task.partnerCreation || active.task.orgId !== activeOrgId) return matters;
+    const listed = matters.find(m => m.task.id === active.task.id);
+    return newestPartnerTask(active, listed) === active.task ? upsertMatterSummary(matters, active) : matters;
+  }, [matters, mountedMatterId, xrayByMatter, activeOrgId]);
+
   return (
     <KeylineMarkdownWorkspaceProvider
       agents={bundle?.agents ?? []}
-      matters={matters}
+      matters={markdownMatters}
+      partnerCreation={partnerCardActions}
       tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
       onOpenToolInSidebar={canOpenToolInSidebar ? openToolInConversationSidebar : undefined}
@@ -7754,8 +7744,6 @@ export function AgentWorkspaceWindow({
                             runAgent={runAgent}
                             runProvider={runProvider}
                             runMatters={runMatters}
-                            partnerProviders={runMatters.some(m => m.task.partnerCreation) ? bundle?.providers : undefined}
-                            onOpenPartnerTask={focusMatterById}
                             runDocs={runDocs}
                             logs={logsByRun[run.id]}
                             agents={bundle?.agents}
@@ -7794,7 +7782,7 @@ export function AgentWorkspaceWindow({
                             }}
                             canEditResend={
                               !sending
-                              && !runMatters.some(m => m.task.partnerCreation)
+                              && !runMatters.some(m => m.task.partnerCreation && !m.task.partnerCreation.replyRunId)
                               && !runningRun
                               && !restarting
                               && currentChannelApprovals.length === 0
@@ -9236,9 +9224,12 @@ export function AgentWorkspaceWindow({
           if (!needsFirstAgent) setPartnerConfigMode({ mode: "create" });
         }}
         onStart={async (brief, requestId) => {
-          const created = await workspaceRpc<MatterSummary>("partner_creation_start", {
-            brief, orgId: activeOrgId, requestId,
-          });
+          // Onboarding has no agent yet. All workspaces with an assignee dispatch ordinary tasks.
+          const created = needsFirstAgent
+            ? await workspaceRpc<MatterSummary>("partner_creation_start", { brief, orgId: activeOrgId, requestId })
+            : await workspaceRpc<MatterSummary>("matter_create", {
+              text: brief, orgId: activeOrgId, requestId, replyFormat: "partner_creation",
+            });
           void focusCreatedMatter(created);
         }}
       />

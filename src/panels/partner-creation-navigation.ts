@@ -2,8 +2,7 @@ import type { BackgroundTask, MatterSummary } from "../../packages/agent/protoco
 import { isExplicitPartnerCreationRequest } from "../../packages/agent/partner-intent.ts";
 import type { AgentDraft } from "./agent-draft.ts";
 
-// Only intercept a direct, plain-language request. Routing a structured prompt
-// through the brief-only RPC would lose attachments, skills or quoted context.
+// A plain creation request can ask for a card. Preserve structured chat commands and references.
 export function shouldStartPartnerCreation(draft: AgentDraft): boolean {
   return !draft.command && !draft.replyTo && !draft.task && !draft.skills?.length
     && !draft.contextRefs?.length && !draft.attachments.length

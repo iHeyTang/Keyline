@@ -11,6 +11,9 @@ export function isExplicitPartnerCreationRequest(text: string): boolean {
   if (/^(?:please\s+)?(?:create|make|add)\s+(?:me\s+)?(?:an?\s+|one\s+|new\s+).{0,80}\b(?:agent|partner|assistant)\b/i.test(request)) return true;
   if (/(?:现有|已有|当前|现在的|原来的|发给|发送给|分享给|交给|分配给|给到|关于|怎么|如何)/u.test(request)) return false;
   if (/(?:页面|界面|按钮|流程|功能|交互|入口|方案|教程|文档|示例|需求|代码|脚本|报错|怎么|如何|什么原因|是否|可行|设计图|提示词模板)[？?]?$/u.test(request)) return false;
+  // A brief may describe the new partner after its engine, without the verb “创建”.
+  if (/^(?:用|使用|选用).{1,40}(?:作为|当作|做|当)(?:执行)?引擎(?:吧|呀|啊)?$/iu.test(request)
+    && /[，,]\s*一[个位名只][^，。！？!?\n]{1,80}的(?:伙伴|助手|智能体|助理)(?:$|[，,。])/u.test(command)) return true;
   return /^(?:(?:请|麻烦|现在|你|先|帮我|给我|替我|为我|我要|我想|我需要|再|可以|能否|能不能|在\s*Keyline\s*(?:里|中)?|用\s*[a-z][\w .-]{0,25})\s*){0,6}(?:创建|新建|新增|添加|建|做|招募|招)(?:一?[个名位只]|一下|新)?[^。！？!?\n]{0,100}?(?:伙伴|助手|智能体|助理|agent)(?:$|[吧呀啊呢吗？?，,。：: \t、]|来|负责|用|帮|叫|处理|专门|为我)/iu.test(request);
 }
 
@@ -108,7 +111,7 @@ function engineIntent(brief: string, providers: readonly RuntimeProviderRecord[]
 function requestedModel(brief: string): string | undefined {
   for (const part of clauses(brief)) {
     if (GENERATION.test(part) || /不(?:用|使用|要用)|默认模型|模型默认|default model/i.test(part)) continue;
-    const marked = part.match(/(?:模型(?:名称|名|型号|版本|ID)?|型号|\bmodel(?:\s*id)?)\s*(?:用|选|指定|设置|切换|选择|采用|使用|设|改)?\s*(?:为|是|成|[:：=])?\s*[「“"']?\s*([a-z][a-z0-9_/.-]+(?:\s+v?\d[\w.-]*)?(?:\s+(?:pro|flash|lite|mini|max))?)/i);
+    const marked = part.match(/(?:模型(?:名称|名|型号|版本|ID)?|型号|\bmodel(?:\s*id)?)\s*(?:用|选|指定|设置|切换|选择|采用|使用|设|改|换)?\s*(?:为|是|成|[:：=])?\s*[「“"']?\s*([a-z][a-z0-9_/.-]+(?:\s+v?\d[\w.-]*)?(?:\s+(?:pro|flash|lite|mini|max))?)/i);
     const version = part.match(/(?:用|使用|选|指定|keyline\s*(?:AI)?(?:\s*(?:自带|内置)?\s*的)?|[+＋]|\busing|\bwith)\s*([a-z][a-z0-9]*[-_][a-z0-9][\w./-]*|(?:deepseek|claude|gemini|gpt)\s+(?:v?\d[\w.-]*(?:\s+(?:pro|flash|lite|mini|max))?|flash|pro))(?=$|\s|[^a-z0-9_.-])/i);
     const name = (version?.[1] ?? marked?.[1])?.replace(/\.$/, "").trim();
     if (name && !ENGINE_ALIASES.has(name.toLowerCase()) && !/^(?:default|auto|ai|cli)$/i.test(name)) return name;

@@ -6,10 +6,13 @@ import { Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
   Artifact,
+  BackgroundTask,
   MatterLedgerPatchInput,
   MatterSummary,
   MatterWorkingLedger,
+  PartnerCreationAction,
   QuickAction,
+  RuntimeProviderRecord,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import {
@@ -21,6 +24,7 @@ import {
   type AgentSnippetCardData,
   type ConnectorQrSnippetCard,
   type MicroToolSnippetCard,
+  type PartnerCreationSnippetCard,
   type PartnerSnippetCard,
   type PlaybookSnippetCard,
   type ScheduleSnippetCard,
@@ -32,6 +36,7 @@ import {
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { tr, useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { PartnerCreationCard } from "./PartnerCreationCard";
 import {
   StreamCard,
   StreamCardAction,
@@ -56,6 +61,15 @@ export interface InlineToolSidebarRequest {
 export interface KeylineMarkdownWorkspaceState {
   agents: AgentProfile[];
   matters: MatterSummary[];
+  partnerCreation?: {
+    providers: RuntimeProviderRecord[];
+    referenceTasks?: BackgroundTask[];
+    onAction: (action: PartnerCreationAction) => Promise<MatterSummary>;
+    onStartChat: (agentId: string) => void;
+    onOpenTask: (taskId: string) => void;
+    onOpenSettings: () => void;
+    onDiscoverRuntimes: () => Promise<void>;
+  };
   tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
   onOpenToolInSidebar?: (request: InlineToolSidebarRequest) => void;
@@ -71,14 +85,15 @@ const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceSt
 export function KeylineMarkdownWorkspaceProvider({
   agents,
   matters,
+  partnerCreation,
   tools,
   busyByAgent,
   onOpenToolInSidebar,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ agents, matters, tools, busyByAgent, onOpenToolInSidebar }),
-    [agents, matters, tools, busyByAgent, onOpenToolInSidebar],
+    () => ({ agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar }),
+    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>
@@ -435,6 +450,33 @@ function PartnerCardView({
       </StreamCardFooter>
     </StreamCard>
   );
+}
+
+function PartnerCreationCardView({ card }: { card: PartnerCreationSnippetCard }) {
+  const { tr } = useI18n();
+  const { matters, partnerCreation } = useKeylineMarkdownWorkspace();
+  const { matterId } = useMatterReplyInteraction();
+  const matter = matters.find((item) => item.task.id === card.taskId);
+  // Older chat pages can refer to tasks outside the current matter list.
+  const task = matter?.task ?? partnerCreation?.referenceTasks?.find((item) => item.id === card.taskId);
+  if (!task?.partnerCreation) return null;
+  if (task.partnerCreation.replyRunId && card.runId !== task.partnerCreation.replyRunId) {
+    return <span className="agent-snippet-done-note">{tr("伙伴名片已更新", "Partner card updated")}</span>;
+  }
+  // A reference copied into another task or a chat is only a link back to the original.
+  if (!matter || matterId !== task.id || !partnerCreation) {
+    return (
+      <PartnerCreationCard
+        key="reference"
+        compact
+        task={task}
+        providers={partnerCreation?.providers}
+        onOpenTask={partnerCreation?.onOpenTask}
+        onStartChat={matter ? partnerCreation?.onStartChat : undefined}
+      />
+    );
+  }
+  return <PartnerCreationCard task={task} {...partnerCreation} />;
 }
 
 function TaskCardView({
@@ -1786,6 +1828,9 @@ export const AgentSnippetBlock = memo(function AgentSnippetBlock({
         }
         if (card.type === "partner") {
           return <PartnerCardView key={`partner-${card.agentId ?? card.slug ?? card.name ?? idx}`} card={card} onOpenLink={onOpenLink} />;
+        }
+        if (card.type === "partner_creation") {
+          return <PartnerCreationCardView key={`partner_creation-${card.taskId}-${card.runId ?? idx}-${idx}`} card={card} />;
         }
         if (card.type === "task") {
           return <TaskCardView key={`task-${card.taskId}-${idx}`} card={card} onOpenLink={onOpenLink} />;

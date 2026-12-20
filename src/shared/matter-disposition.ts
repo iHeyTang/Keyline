@@ -91,7 +91,7 @@ export function canMarkMatterComplete(state: MatterInteractionState): boolean {
 // After confirmation, the card is a receipt. Subsequent turns use the ordinary task controls.
 export function isPartnerSetupPending(matter: MatterSummary): boolean {
   const creation = matter.task.partnerCreation;
-  return Boolean(creation && creation.phase !== "saved");
+  return Boolean(creation && !creation.replyRunId && creation.phase !== "saved");
 }
 
 /**
@@ -511,26 +511,6 @@ export function resolveMatterSidebarStatus(
 ): MatterSidebarStatusPresentation {
   const state = resolveMatterInteractionState(matter, ctx);
   const iconKind = resolveMatterStatusIconKind(matter, ctx);
-
-  const setup = matter.task.partnerCreation;
-  if (setup && isPartnerSetupPending(matter)) {
-    const statusLabel = {
-      analyzing: tr("识别要求", "Reading request"),
-      checking_engine: tr("核对引擎", "Checking engine"),
-      generating: tr("生成设定", "Generating profile"),
-      checking_draft: tr("核对配置", "Checking setup"),
-      blocked: tr("待处理", "Needs attention"),
-      failed: tr("生成失败", "Generation failed"),
-      draft: tr("待确认", "Confirm draft"),
-      saving: tr("保存中", "Saving"),
-      saved: tr("已创建", "Created"),
-      cancelled: tr("已取消", "Cancelled"),
-    }[setup.phase] ?? phaseLabel;
-    const terminal = setup.phase === "cancelled";
-    const tone = state === "in_progress" ? "busy" : "warn";
-    const statusTone = terminal ? "muted" : tone;
-    return { iconKind, iconTone: statusTone, statusLabel, statusTone, railTag: terminal ? null : { label: statusLabel, tone } };
-  }
 
   if (state === "closed") {
     if (matter.matterPhase === "cancelled") {

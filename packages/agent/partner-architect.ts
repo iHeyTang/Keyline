@@ -331,17 +331,22 @@ export function buildPartnerArchitectPrompt(
   brief: string,
   installedSkills: readonly ArchitectSkillCandidate[],
   existingPalette: readonly PartnerPaletteUsage[] = [],
+  format: "json" | "keyline-card" = "json",
 ): string {
   const skillLines = installedSkills.slice(0, 40).map((s) =>
     `- id: "${s.id}" | name: "${s.name}" | desc: ${s.description.slice(0, 120)}`,
   ).join("\n");
   return [
-    "你是 Keyline 伙伴配置与形象设计师。请根据用户的一句话需求，完整设计新伙伴的职责设定与 Mofli 视觉形象，返回严格的 JSON 对象（不要输出任何 Markdown 代码围栏或额外说明）。",
+    ...(format === "json" ? [
+      "你是 Keyline 伙伴配置与形象设计师。请根据用户的一句话需求，完整设计新伙伴的职责设定与 Mofli 视觉形象，返回严格的 JSON 对象（不要输出任何 Markdown 代码围栏或额外说明）。",
+    ] : []),
     "如用户指定了名字，请原样保留。委托你起名时，请结合职责取一个独特、有趣的中文昵称，避免与已有伙伴重名，禁用「专属伙伴」「新伙伴」等占位名。",
     "把用户的实际工作提炼成中文头衔、职责和工作方式，避免照抄原句。引擎、型号、命名要求由宿主单独处理，不要把这些配置指令写进职责或系统提示词。",
     "严格保留用户的任务边界与偏好，禁止臆造目录或能力。仅匹配必要技能，不需要附加技能时返回空数组。仅设计伙伴，不执行任务或开启定时任务。",
     "JSON 字段如下：",
+    ...(format === "keyline-card" ? ["```keyline-card"] : []),
     '{',
+    ...(format === "keyline-card" ? ['  "type": "partner_creation",'] : []),
     '  "name": "简洁中文伙伴名称（2-12字）",',
     '  "roleTitle": "简短中文角色（2-12字）",',
     '  "description": "一句话职责简介（12-56字）",',
@@ -360,6 +365,7 @@ export function buildPartnerArchitectPrompt(
     '  "ruleKeywords": ["2-5个简短关键词"],',
     '  "ruleActionLabel": "右键菜单动作短标签（4-8字，如 交给代码审查）"',
     '}',
+    ...(format === "keyline-card" ? ["```"] : []),
     "",
     formatMofliAppearanceGuidance(existingPalette),
     "",
