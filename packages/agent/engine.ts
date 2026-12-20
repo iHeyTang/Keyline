@@ -4196,7 +4196,8 @@ export class AgentEngine {
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
           snapshot: hasActiveChannel
-            ? this.snapshot(undefined, activeChannel)
+            ? this.snapshot(hasRequestedChannel && typeof args.beforeRunId === "string" && args.beforeRunId.trim()
+              ? args.beforeRunId.trim() : undefined, activeChannel)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
         };
       }

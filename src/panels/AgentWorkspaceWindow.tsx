@@ -714,7 +714,9 @@ export function AgentWorkspaceWindow({
     if (!chatPage?.channelId || !beforeRunId) return;
     const request = ++historyRequest.current;
     try {
-      const older = await workspaceRpc<Snapshot>("snapshot", { channelId: chatPage.channelId, beforeRunId });
+      const { snapshot: older } = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
+        channelId: chatPage.channelId, orgId: bundle?.activeOrgId, beforeRunId,
+      });
       if (request !== historyRequest.current || older.channelId !== chatPage.channelId) return;
       setChatHistory({
         channelId: chatPage.channelId,
