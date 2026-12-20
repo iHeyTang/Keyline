@@ -6,6 +6,7 @@ import type {
 } from "../../packages/agent/plugins/capability-types.ts";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
+import { PluginIcon } from "../shared/PluginIcon";
 import { ConnectorQrCardView } from "./AgentSnippetCard";
 import type { ConnectorQrSnippetCard } from "./agent-snippets";
 import { CapabilityFrame } from "./CapabilityFrame";
@@ -49,6 +50,7 @@ function useCapabilityState(props: PanelProps, enabled = true) {
     const current = ++latest.current;
     try {
       const next = await capabilities.list({ taskId, channelId, agentId, includeLocalChannels:props.grantsOnly,
+        includeIcons: props.manage || props.grantsOnly,
         ...(viewSlug && viewId ? {panel:{slug:viewSlug,id:viewId}} : {}) });
       if (current === latest.current) {
         setSnapshot(next);
@@ -57,7 +59,7 @@ function useCapabilityState(props: PanelProps, enabled = true) {
     } catch (failure) {
       if (current === latest.current) { setSnapshot(undefined); setError(String(failure)); }
     }
-  }, [taskId, channelId, agentId, props.grantsOnly, viewSlug, viewId, enabled]);
+  }, [taskId, channelId, agentId, props.grantsOnly, props.manage, viewSlug, viewId, enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -151,7 +153,10 @@ export function CapabilityPanel(props: PanelProps) {
             plugin={plugin} snapshot={snapshot} run={run} reload={load} onDismissError={dismissError} />;
           if (props.view || props.flowBinding) return account;
           return <details key={plugin.slug} className="kl-cap-stack">
-            <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
+            <summary>
+              <PluginIcon className="kl-cap-plugin-icon" iconDataUrl={plugin.iconDataUrl} />
+              {plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}
+            </summary>
             {account}
           </details>;
         })}

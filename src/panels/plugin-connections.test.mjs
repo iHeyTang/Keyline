@@ -46,15 +46,33 @@ test("legacy and declared QR cards only invoke the plugin's fixed authorization 
   }
 });
 
-test("both plugin settings views render credentials and the Lark selector", async () => {
+async function loadComponents(path) {
   const {outputFiles} = await build({
-    entryPoints: [new URL("../plugins/connectors.ts",import.meta.url).pathname],
+    entryPoints: [new URL(path,import.meta.url).pathname],
     bundle:true, write:false, format:"cjs", platform:"node", jsx:"automatic", external:["react","react-dom"],
     loader:{".css":"empty",".svg":"empty",".png":"empty"}, logLevel:"silent", define:{"import.meta.env.DEV":"false"},
   });
   const module = {exports:{}};
   new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
-  const plugin = module.exports.connectorPlugin("feishu");
+  return module.exports;
+}
+
+test("MCP account tiles prefer the installed image before and after authorization", async () => {
+  const { StandaloneAccountItem } = await loadComponents("../settings/StandaloneAccounts.tsx");
+  const icon = "data:image/svg+xml;base64,PHN2Zy8+";
+  for (const connected of [true, false]) {
+    const render = iconDataUrl => renderToStaticMarkup(React.createElement(StandaloneAccountItem, {
+      item: { plugin: { slug: "demo", name: "Demo", iconDataUrl }, account: { title: "Demo" }, identity: { connected } },
+      onOpen() {},
+    }));
+    assert.ok(render(icon).includes(`src="${icon}"`));
+    assert.match(render(undefined), /src="data:image\/svg\+xml;utf8,/);
+    assert.doesNotMatch(render("https://example.org/icon.png"), /example\.org/);
+  }
+});
+
+test("both plugin settings views render credentials and the Lark selector", async () => {
+  const plugin = (await loadComponents("../plugins/connectors.ts")).connectorPlugin("feishu");
   for (const scope of ["settings","partner"]) {
     const render = (component, props) => renderToStaticMarkup(React.createElement(component, {scope,onChange:()=>{},...props}));
     const fields = model.read({externalAppId:"cli_test",config:{domain:"https://open.larksuite.com"}});

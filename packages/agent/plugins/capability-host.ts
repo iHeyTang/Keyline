@@ -253,23 +253,25 @@ export class CapabilityHost {
     ])).digest("hex").slice(0,32);
   }
 
-  private sites(s:CapabilityScope):CapabilitySite[] {
+  private sites(s:CapabilityScope, includeIcons = false):CapabilitySite[] {
     if (!s.agentId || !(s.taskId || s.channelId) || !this.safeScope(s)) return [];
     const sites:CapabilitySite[] = [];
     for (const binding of this.bindings()) {
       const {webApps,identities} = binding.plugin;
+      const iconDataUrl = includeIcons && webApps.length ? this.deps.registry.capabilityIcon(binding.plugin.slug) : undefined;
       for (const app of webApps) {
         const homeUrl = app.homeUrl;
         if (!homeUrl || !matchesWebApp(app,homeUrl)) continue;
+        const label = {title:app.title,...(iconDataUrl ? {iconDataUrl} : {})};
         const accounts = identities.filter(i => i.account === app.account && i.connected);
         for (const i of accounts) {
           const entry = i.homeUrl && matchesWebApp(app,i.homeUrl) ? i.homeUrl : homeUrl;
-          sites.push({key:this.siteKey(binding,app,i.endpointId),title:app.title,homeUrl:entry,accountLabel:i.title});
+          sites.push({key:this.siteKey(binding,app,i.endpointId),...label,homeUrl:entry,accountLabel:i.title});
         }
         if (!accounts.length && !webApps.some(other => other.homeUrl === homeUrl &&
             identities.some(i => i.connected && i.account === other.account)) &&
             webApps.find(other => other.homeUrl === homeUrl) === app) {
-          sites.push({key:this.siteKey(binding,app),title:app.title,homeUrl});
+          sites.push({key:this.siteKey(binding,app),...label,homeUrl});
         }
       }
     }
@@ -577,13 +579,16 @@ export class CapabilityHost {
           (target, platform) => this.authorizeFlow(target, platform), orgId);
       }
       case "plugin_capability_list": {
-        if (args.sitesOnly === true) return this.sites(s);
+        const includeIcons = args.includeIcons === true;
+        if (args.sitesOnly === true) return this.sites(s, includeIcons);
         await this.rescan();
         const snapshot = this.runtime.list(s);
         if (isRecord(args.panel)) {
           snapshot.panel = this.panel(id(args.panel.slug), id(args.panel.id), s);
         }
         snapshot.plugins = snapshot.plugins.map(plugin => {
+          const iconDataUrl = includeIcons ? this.deps.registry.capabilityIcon(plugin.slug) : undefined;
+          if (iconDataUrl) plugin = {...plugin,iconDataUrl};
           const sources = this.sources(plugin.slug);
           const pendingActions = s.agentId ? this.runtime.pendingActions(plugin.slug,s.agentId) : [];
           if (pendingActions.length) plugin = {...plugin,pendingActions};

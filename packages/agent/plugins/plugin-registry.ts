@@ -1688,6 +1688,8 @@ export class KeylinePluginRegistry {
   private readonly hosts = new Map<string, PluginProcessHost>();
   private readonly connectorAdapters = new Map<string, ExternalConnectorPluginAdapter[]>();
   private readonly manifests = new Map<string, KeylinePluginManifest>();
+  // Importing a new package replaces the manifest even for a same-version update.
+  private readonly capabilityIcons = new WeakMap<KeylinePluginManifest, string>();
   private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<PluginSidecarInstallJob>>();
   private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
   private readonly islandStates = new Map<string, IslandWidgetRuntimeState>();
@@ -2015,6 +2017,16 @@ export class KeylinePluginRegistry {
     const connectors = manifest.contributes.connectors ?? [];
     if (connectors.length === 0) return [];
     return connectors.map((c) => this.resolveConnectorPlatform(slug, c, connectors.length));
+  }
+
+  capabilityIcon(slug: string): string | undefined {
+    const manifest = this.manifests.get(slug);
+    if (!manifest?.icon || !this.state.get(slug)?.enabled) return undefined;
+    const cached = this.capabilityIcons.get(manifest);
+    if (cached) return cached;
+    const icon = this.readInstalledIconDataUrl(slug, manifest);
+    if (icon) this.capabilityIcons.set(manifest, icon);
+    return icon;
   }
 
   capabilityManifests() {

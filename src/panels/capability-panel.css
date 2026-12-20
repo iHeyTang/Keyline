@@ -34,6 +34,13 @@
   color: var(--keyline-text-secondary);
 }
 .kl-cap strong { font-weight: 550; }
+.kl-cap-plugin-icon {
+  width: 18px;
+  height: 18px;
+  margin-inline-end: 6px;
+  object-fit: contain;
+  vertical-align: middle;
+}
 .kl-cap [role="alert"], .kl-cap [data-status="failed"] { color: var(--keyline-status-error); }
 .kl-cap [role="status"], .kl-cap [data-status="pending"] { color: var(--keyline-accent); }
 .kl-cap-row, .kl-cap-check, .kl-cap-tabs {

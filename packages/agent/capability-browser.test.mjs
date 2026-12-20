@@ -88,6 +88,21 @@ function fixture(t, webApps = [site]) {
   return { scope, engine, store, endpoints, pages, reveals, external, target, call, sites, open, invoke, mcp };
 }
 
+test("desktop account and website icons are opt-in and do not change site identity", async t => {
+  const { call, engine, endpoints, sites } = fixture(t);
+  const icon = "data:image/png;base64,Ym9hcmQ=";
+  t.mock.method(engine.plugins, "capabilityIcon", slug => slug === "test-board" ? icon : undefined);
+  const plugin = async args => (await call("list", args)).plugins.find(p => p.slug === "test-board");
+  const cards = async () => (await call("list", { sitesOnly: true, includeIcons: true }))
+    .filter(item => item.homeUrl === homeUrl);
+  assert.equal((await plugin({ includeIcons: true })).iconDataUrl, icon);
+  assert.equal((await plugin({})).iconDataUrl, undefined);
+  assert.deepEqual(await cards(), (await sites()).map(item => ({ ...item, iconDataUrl: icon })));
+  endpoints.length = 0;
+  assert.equal((await cards())[0].iconDataUrl, icon);
+  assert.equal((await sites())[0].iconDataUrl, undefined);
+});
+
 test("site shortcuts reuse a human tab per account and conversation and expire after an account switch", async t => {
   const { sites, scope, endpoints, open, external, pages } = fixture(t);
   const [first, second] = await sites();

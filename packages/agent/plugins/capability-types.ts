@@ -79,6 +79,7 @@ export interface CapabilityWebApp {
 export interface CapabilitySite {
   key: string;
   title: string;
+  iconDataUrl?: string;
   homeUrl: string;
   accountLabel?: string;
 }
@@ -115,6 +116,7 @@ export interface CapabilityIdentity {
   error?: string;
 }
 export interface CapabilityPlugin extends CapabilityDeclarations {
+  iconDataUrl?: string;
   replacesLegacyAccess?: boolean;
   pendingActions?: string[];
   pendingGrants?: CapabilityGrant[];

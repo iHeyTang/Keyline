@@ -34,7 +34,7 @@ type FlowStatus = { enabled: boolean; id?: string; filters?:Record<string,string
 export const capabilities = {
   skill: (slug:string,skillId:string,agentId:string,enabled:boolean) =>
     call("plugin_capability_skill",{slug,skillId,agentId,enabled}),
-  list: (scope: ConversationScope & {includeLocalChannels?:boolean; panel?:{slug:string;id:string}}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
+  list: (scope: ConversationScope & {includeLocalChannels?:boolean; includeIcons?:boolean; panel?:{slug:string;id:string}}) => call<CapabilitySnapshot>("plugin_capability_list", scope),
   dismissReminders: (slug:string, agentId:string) => call("plugin_capability_dismiss_reminders",{slug,agentId}),
   grant: (grant: CapabilityGrant, enabled: boolean) =>
     call("plugin_capability_grant", { ...grant, enabled }),
@@ -44,7 +44,7 @@ export const capabilities = {
   refresh: (id: string) => call<CapabilityReceipt>("plugin_capability_refresh", { id }),
   auth: (slug: string, account: string, disconnect = false) =>
     call<{ url?: string }>("plugin_capability_auth", { slug, account, disconnect }),
-  sites: (scope:ConversationScope) => call<CapabilitySite[]>("plugin_capability_list",{...scope,sitesOnly:true}),
+  sites: (scope:ConversationScope) => call<CapabilitySite[]>("plugin_capability_list",{...scope,sitesOnly:true,includeIcons:true}),
   openSite: (scope:ConversationScope,siteKey:string,startTabId?:string) =>
     call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey,startTabId}),
   open: (scope: ConversationScope, id: string, artifact=false, linkId?:string) =>
