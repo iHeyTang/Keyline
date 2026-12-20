@@ -183,6 +183,61 @@ test("an unavailable requested model remains explicit through a retry; only chan
   assert.equal(refined.partnerCreation.generatorName, "另一生成引擎");
 });
 
+test("the task thread retains each accepted refinement exactly once across retries, confirmation and reopening", async t => {
+  const { engine, start, wait, action, close, dir } = setup(t);
+  const first = await wait(start(), "draft");
+  const changeEngine = { instruction: "改用 Keyline AI，模型 sample-alternative" };
+  const next = await action(first, "refine", changeEngine);
+  await assert.rejects(action(first, "refine", changeEngine), /已更新/);
+  assert.equal(next.partnerCreation.instruction, undefined);
+  assert.deepEqual(next.partnerCreation.instructions.map(item => item.text), [changeEngine.instruction]);
+  const edit = { instruction: "名字换一个，其他不动" };
+  const check = engine.partnerCreation.host.checkRuntime;
+  engine.partnerCreation.host.checkRuntime = async () => { throw new Error("offline"); };
+  const blocked = await wait(await action(next, "refine", edit), "blocked");
+  const history = blocked.partnerCreation.instructions;
+  assert.deepEqual(history.map(item => item.text), [changeEngine.instruction, edit.instruction]);
+  assert.ok(history.every(item => item.id && item.at >= first.createdAt));
+  assert.notEqual(history[0].id, history[1].id);
+  engine.partnerCreation.host.checkRuntime = check;
+  const retried = await wait(await action(blocked, "retry"), "draft");
+  assert.equal(retried.partnerCreation.instruction, undefined);
+  assert.deepEqual(retried.partnerCreation.instructions, history);
+  const saved = await action(retried, "confirm");
+  assert.equal(saved.partnerCreation.phase, "saved");
+  assert.deepEqual(saved.partnerCreation.instructions, history);
+  close();
+  const reopened = new AgentStore(dir);
+  try {
+    const restored = reopened.getMatterXray(first.id).matter.task;
+    assert.equal(restored.text, brief);
+    assert.deepEqual(restored.partnerCreation.instructions, history);
+  } finally { reopened.close(); }
+});
+
+test("a failed or stalled runtime check during confirmation returns to a retryable card without writing", async t => {
+  const { engine, start, wait, action, store, orgId } = setup(t);
+  const draft = await wait(start(), "draft");
+  const host = engine.partnerCreation.host;
+  const check = host.checkRuntime;
+  host.checkRuntime = async () => { throw new Error("offline"); };
+  const blocked = await action(draft, "confirm");
+  assert.equal(blocked.partnerCreation.phase, "blocked");
+  assert.match(blocked.partnerCreation.issue, /重试/);
+  assert.deepEqual(blocked.partnerCreation.draft, draft.partnerCreation.draft);
+  host.checkRuntime = check;
+  const ready = await action(blocked, "retry");
+  host.timeoutMs = 25;
+  host.checkRuntime = () => new Promise(() => {});
+  const waiting = action(ready, "confirm");
+  const expired = await wait(ready, "blocked");
+  await waiting;
+  assert.equal(store.workspace.listAgents(false, orgId).length, 0);
+  host.checkRuntime = check;
+  const saved = await action(await action(expired, "retry"), "confirm");
+  assert.equal(saved.partnerCreation.phase, "saved");
+});
+
 test("save and verified receipt are atomic even if the persisted runtime differs", async t => {
   const { start, wait, action, store, orgId } = setup(t);
   const draft = await wait(start(), "draft");

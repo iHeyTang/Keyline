@@ -19,6 +19,7 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
 > & {
   requestId: string;
   attachments?: string[];
+  startPartnerContinuation?: boolean;
 };
 
 export type ScheduleInput = TaskScheduleInput;
@@ -237,6 +238,10 @@ function taskFromRow({
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
   const partnerCreation = parseJsonObject<PartnerCreationState>(partnerCreationJson);
+  // Older saved receipts still carry the host-only placeholder in owner_agent_id.
+  if (partnerCreation?.phase === "saved" && partnerCreation.savedAgentId && (!ownerAgentId || ownerAgentId === "system:partner-creation")) {
+    ownerAgentId = partnerCreation.savedAgentId;
+  }
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
@@ -662,8 +667,18 @@ export class BackgroundStore {
       ).get(resolvedRootTaskId) as { executionSafetyMode: ExecutionSafetyMode | null } | undefined;
       if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
     }
-    if (resolvedRootTaskId && this.db.prepare("SELECT 1 FROM background_tasks WHERE id = ? AND partner_creation_json IS NOT NULL").get(resolvedRootTaskId)) {
-      throw new Error("创建伙伴由 Keyline 处理，请在伙伴名片中操作。");
+    if (resolvedRootTaskId) {
+      const root = this.db.prepare("SELECT partner_creation_json AS state FROM background_tasks WHERE id = ? AND partner_creation_json IS NOT NULL")
+        .get(resolvedRootTaskId) as { state: string } | undefined;
+      if (root) {
+        const creation = parseJsonObject<PartnerCreationState>(root.state);
+        // Recovery and automatic wakeups must never initiate the first turn after confirmation.
+        const firstTurn = input.startPartnerContinuation && taskKind === "followup" && parentTaskId === resolvedRootTaskId
+          && assigneeAgentId === creation?.savedAgentId;
+        if (creation?.phase !== "saved" || !creation.savedAgentId || (!firstTurn && !this.hasPartnerContinuation(resolvedRootTaskId))) {
+          throw new Error("创建伙伴由 Keyline 处理，请在伙伴名片中操作。");
+        }
+      }
     }
     if (!resolvedOrgId && channelId) {
       const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
@@ -732,10 +747,11 @@ export class BackgroundStore {
       draft: `「${draft?.name}」等待确认创建`, saved: `已创建伙伴「${draft?.name}」`, cancelled: "已取消创建伙伴",
     };
     this.db.prepare(`UPDATE background_tasks SET
-      partner_creation_json = ?, status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
+      partner_creation_json = ?, owner_agent_id = COALESCE(?, owner_agent_id), status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
       progress_done = ?, updated_at = ?, last_delivered_at = ?, closed_at = ?, finished_at = ?
       WHERE id = ?`).run(
-      JSON.stringify(state), phase === "cancelled" ? "stopped" : waiting || terminal ? "completed" : "running",
+      JSON.stringify(state), phase === "saved" ? state.savedAgentId ?? null : null,
+      phase === "cancelled" ? "stopped" : waiting || terminal ? "completed" : "running",
       phase === "cancelled" ? "cancelled" : terminal ? "completed" : waiting ? "needs_boss" : "running",
       terminal ? "closed" : waiting ? "needs_action" : "in_progress", state.issue || labels[phase],
       Number(phase === "saved"), at, waiting || terminal ? at : null, terminal ? at : null, waiting || terminal ? at : null, id,
@@ -853,6 +869,10 @@ export class BackgroundStore {
       WHERE root_task_id = ? AND id != ? AND ${kindFilter}
       ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
     return rows.map(taskFromRow);
+  }
+
+  hasPartnerContinuation(rootTaskId: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM background_tasks WHERE root_task_id = ? AND task_kind = 'followup' LIMIT 1").get(rootTaskId));
   }
 
   listFollowupsForMatter(rootTaskId: string): BackgroundTask[] {
@@ -1226,7 +1246,8 @@ export class BackgroundStore {
       sets.push("error = ?");
       params.push(patch.error);
     }
-    if (patch.finishedAt !== undefined) {
+    // The root completion timestamp anchors the original receipt in the conversation.
+    if (patch.finishedAt !== undefined && existing.partnerCreation?.phase !== "saved") {
       sets.push("finished_at = ?");
       params.push(patch.finishedAt);
     }

@@ -63,7 +63,8 @@ test("progress and terminal phases never expose an editable card or a confirm ac
   for (const phase of ["analyzing", "checking_engine", "generating", "checking_draft"]) {
     const html = render(phase, { goal: "处理简单任务", draft });
     assert.equal(html.match(/aria-current="step"/g)?.length, 1);
-    assert.match(html, /pc-clock/);
+    assert.match(html, /<details class="pc-history"><summary><span role="status">[^<]+<\/span><span class="pc-clock">/);
+    assert.doesNotMatch(html, /pc-byline|pc-refine|<textarea/);
     assert.match(html, /取消任务|Cancel task/);
     assert.doesNotMatch(html, noConfirm);
   }
@@ -84,7 +85,9 @@ test("only the editable task card confirms, with the explicitly requested runtim
   const state = { draft, finishedAt: 7000, generatorName: "测试生成器", isFirstPartner: true };
   const full = render("draft", state);
   assert.match(full, noConfirm);
-  assert.match(full, /<textarea/);
+  assert.match(full, /^<section class="kl-sc pc-card"/);
+  assert.match(full, /<details class="pc-history"><summary>/);
+  assert.doesNotMatch(full, /pc-byline|pc-flow|pc-refine|<textarea/);
   assert.match(full, /编辑伙伴名称|Edit partner name/);
   assert.match(full, /aria-haspopup="dialog"/);
   assert.doesNotMatch(full, /<select|Codex/);
@@ -107,7 +110,8 @@ test("runtime blocks keep the user's selection, and local generation is opt-in o
   });
   assert.match(blocked, /请登录后重试/);
   assert.match(blocked, /Keyline AI/);
-  assert.match(blocked, /重新检查|Check again/);
+  assert.match(blocked, /登录 Keyline|Sign in to Keyline/);
+  assert.doesNotMatch(blocked, /重新检查|Check again/);
   assert.doesNotMatch(blocked, /Codex|使用基础草稿|Use local draft/);
   assert.doesNotMatch(blocked, noConfirm);
   const failed = render("failed", { issue: "生成超时", canUseLocal: true });
@@ -116,6 +120,15 @@ test("runtime blocks keep the user's selection, and local generation is opt-in o
   assert.match(failed, /使用基础草稿|Use local draft/);
   assert.doesNotMatch(render("failed", { canUseLocal: false }), /使用基础草稿|Use local draft/);
   assert.match(render("draft", { draft: { ...draft, usedAi: false } }), /本地基础草稿|local draft/);
+});
+
+test("an unavailable Keyline connection presents one issue and one retry action", () => {
+  const outage = render("blocked", { issue: "暂时无法连接云端" }, {
+    providers: [codex, { ...KEYLINE_RUNTIME, available: false }],
+  });
+  assert.equal(outage.match(/暂时无法连接云端/g)?.length, 1);
+  assert.equal(outage.match(/重新检查|Check again/g)?.length, 1);
+  assert.doesNotMatch(outage, /登录 Keyline|Sign in to Keyline/);
 });
 
 test("distinguish the draft generator from the partner runtime and disclose directory access", () => {
@@ -129,5 +142,7 @@ test("distinguish the draft generator from the partner runtime and disclose dire
   assert.match(receipt, /直接修改原目录|Edit original folder directly/);
   assert.match(receipt, /~\/Projects\/app/);
   assert.match(receipt, /assigned-model/);
-  assert.match(render("saved", { draft, savedAgentId: "p" }, { compact: true }), /· 创建伙伴|· Partner creation/);
+  const compact = render("saved", { draft, savedAgentId: "p" }, { compact: true });
+  assert.match(compact, /Keyline AI/);
+  assert.doesNotMatch(compact, /pc-byline|pc-refine|<textarea/);
 });
