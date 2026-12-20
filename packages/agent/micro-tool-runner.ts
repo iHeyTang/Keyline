@@ -243,6 +243,7 @@ const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
 const ALLOWED_TRIGGER_INTENTS = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
 
 const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = {
+  pick_data_source: "keyline:sources:read",
   host_clipboard_read: "clipboard:read",
   host_sample_color: "system:color-sampler",
   host_decode_qr: "system:qr-decode",
@@ -1872,6 +1873,11 @@ function __createHostKeyline(methods) {
     ...plugins,
     call: invoke,
     capabilities: () => invoke("keyline.capabilities", {}),
+    sources: Object.freeze({
+      read: (opts) => invoke("keyline.sources.read", wrapId(opts, "id")),
+      keep: (opts) => invoke("keyline.sources.keep", wrapId(opts, "id")),
+      revoke: (opts) => invoke("keyline.sources.revoke", wrapId(opts, "id")),
+    }),
     search: (queryOrOpts) => invoke("keyline.search", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
     tasks: Object.freeze({
       list: (opts) => invoke("keyline.tasks.list", opts),
@@ -2856,6 +2862,7 @@ export interface A2UISessionUpdateEvent {
 
 interface LiveA2UISession {
   id: string;
+  sourceOrgId?: string | null;
   toolId: string;
   slug: string;
   declaredPermissions: Set<string>;
@@ -2878,6 +2885,7 @@ export class MicroToolA2UISessionManager {
   private readonly secretStore?: MicroToolSecretStore;
   private readonly onSessionUpdate?: (event: A2UISessionUpdateEvent) => void;
   private readonly hostApiBridge?: MicroToolHostApiBridge;
+  private readonly onSessionClose?: (sessionId: string) => void;
   private reqCounter = 0;
 
   constructor(
@@ -2886,12 +2894,14 @@ export class MicroToolA2UISessionManager {
     secretStore?: MicroToolSecretStore,
     onSessionUpdate?: (event: A2UISessionUpdateEvent) => void,
     hostApiBridge?: MicroToolHostApiBridge,
+    onSessionClose?: (sessionId: string) => void,
   ) {
     this.nodePath = nodePath;
     this.rootDataDir = rootDataDir;
     this.secretStore = secretStore;
     this.onSessionUpdate = onSessionUpdate;
     this.hostApiBridge = hostApiBridge;
+    this.onSessionClose = onSessionClose;
   }
 
   private pruneIdle() {
@@ -2941,6 +2951,7 @@ export class MicroToolA2UISessionManager {
       secretStore?: MicroToolSecretStore;
       hostApiBridge?: MicroToolHostApiBridge;
       onUpdate?: (event: A2UISessionUpdateEvent) => void;
+      sourceOrgId?: string | null;
       manifestOverride?: MicroToolManifest;
     } = {},
   ): Promise<A2UIResponse> {
@@ -3017,6 +3028,7 @@ export class MicroToolA2UISessionManager {
     const sessionId = randomUUID();
     const session: LiveA2UISession = {
       id: sessionId,
+      sourceOrgId: options.sourceOrgId,
       toolId: tool.id,
       slug: tool.slug,
       declaredPermissions,
@@ -3032,6 +3044,7 @@ export class MicroToolA2UISessionManager {
       if (session.closed) return;
       session.closed = true;
       this.sessions.delete(sessionId);
+      this.onSessionClose?.(sessionId);
       for (const entry of session.pending.values()) {
         clearTimeout(entry.timer);
         entry.reject(new Error(reason));
@@ -3094,6 +3107,7 @@ export class MicroToolA2UISessionManager {
                 throw new Error("当前运行环境未挂载 Keyline 本体宿主接口。");
               }
               res = await bridge({
+                sourceOrgId: options.sourceOrgId,
                 method: methodName,
                 params: isPlainObject(msg.params) ? msg.params : {},
                 tool,
@@ -3186,6 +3200,14 @@ export class MicroToolA2UISessionManager {
     };
   }
 
+  assertSourcePickerSession(id: string, toolId: string, orgId: string | null) {
+    const session = this.sessions.get(id);
+    if (!session || session.closed || session.toolId !== toolId || session.sourceOrgId !== orgId ||
+        !session.declaredPermissions.has("keyline:sources:read")) {
+      throw new Error("当前工具、授权或工作区已变更，请重新打开工具选择。");
+    }
+  }
+
   async dispatchAction(sessionId: string, action: A2UIUserAction): Promise<A2UIResponse> {
     const session = this.sessions.get(sessionId);
     if (!session || session.closed) {
@@ -3211,6 +3233,7 @@ export class MicroToolA2UISessionManager {
     if (!session) return;
     session.closed = true;
     this.sessions.delete(sessionId);
+    this.onSessionClose?.(sessionId);
     for (const entry of session.pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(new Error("小工具交互会话已关闭。"));

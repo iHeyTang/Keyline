@@ -84,3 +84,19 @@ test("A tool can prefill its own paused pack rule without overwriting a differen
   const active = { ...saved, enabled: true };
   assert.deepEqual(options([rule, active]), { active, choices: [] });
 });
+
+test("a tool with mutually exclusive inputs only submits the selected source, retaining drafts on switch", () => {
+  const tool = { id: "store", enabled: true, inputSchema: {
+    type: "object", properties: { snapshot: { type: "string" }, source: { type: "string" } },
+    oneOf: [{ required: ["source"] }, { required: ["snapshot"] }],
+  } };
+  const draft = initialToolDraft(tool, '{"snapshot":"昨天"}');
+  const model = () => scheduleEditorState({ text: "", toolId: tool.id, tool, draft, variables: {} });
+  assert.equal(model().fields[0].name, "snapshot");
+  draft.inputField = "source";
+  assert.equal(model().issues[0].target, "sched-input-0");
+  draft.values.source = "每日订货";
+  assert.deepEqual(JSON.parse(model().input), { source: "每日订货" });
+  draft.inputField = "snapshot";
+  assert.deepEqual(JSON.parse(model().input), { snapshot: "昨天" });
+});

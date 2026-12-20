@@ -69,7 +69,7 @@ export function extractSchemaFields(schema?: Record<string, unknown> | null): Sc
       kind = "json";
     } else if (
       type === "string"
-      && ((maxLength !== undefined && maxLength >= 256) || MULTILINE_HINT.test(`${name} ${description}`))
+      && ((maxLength !== undefined && maxLength >= 256) || (maxLength === undefined && MULTILINE_HINT.test(`${name} ${description}`)))
     ) {
       kind = "textarea";
     }

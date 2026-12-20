@@ -20,6 +20,7 @@ import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { analyzeAutomationOptimizationInsights } from "../../packages/agent/automation-insights.ts";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
+import { AutomationDeliveryStatus, type DeliveryControls } from "./AutomationDeliveryStatus";
 import { AutomationNLComposer } from "./AutomationNLComposer";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
@@ -118,6 +119,7 @@ function getRuleTitle(rule: UnifiedAutomationRule): string {
 }
 
 export interface AutomationCenterViewProps {
+  deliveryControls?: DeliveryControls;
   viewMode: AutomationStageViewMode;
   onViewModeChange: (mode: AutomationStageViewMode) => void;
   selectedRuleKey: string | null;
@@ -166,6 +168,7 @@ export interface AutomationCenterViewProps {
 }
 
 export function AutomationCenterView({
+  deliveryControls,
   viewMode,
   onViewModeChange,
   selectedRuleKey,
@@ -213,6 +216,8 @@ export function AutomationCenterView({
   hideRuleFilterBar = false,
 }: AutomationCenterViewProps) {
   const { tr, locale, isEn } = useI18n();
+  const [attentionOnly, setAttentionOnly] = useState(false);
+  useEffect(() => setAttentionOnly(false), [selectedRuleKey, effectiveProjectFilter, viewMode]);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
@@ -501,7 +506,7 @@ export function AutomationCenterView({
   };
 
   const activeTriggeredCount = useMemo(
-    () => triggeredMatters.filter((m) => resolveMatterInteractionState(m) !== "closed").length,
+    () => triggeredMatters.filter((m) => resolveMatterInteractionState(m) === "in_progress").length,
     [triggeredMatters],
   );
 
@@ -553,9 +558,11 @@ export function AutomationCenterView({
         : "",
     ].filter(Boolean);
 
+    const delivery = matter.automationDelivery;
+    const needsAction = delivery?.status === "failed" || delivery?.status === "unknown";
     return (
+      <div className="pp-auto-task-item" key={matter.task.id}>
       <button
-        key={matter.task.id}
         type="button"
         className="pp-auto-task-row"
         data-unseen={needsAttentionBold || undefined}
@@ -572,6 +579,7 @@ export function AutomationCenterView({
             {statusTag && (
               <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
             )}
+            {delivery && !needsAction && <AutomationDeliveryStatus receipt={delivery} />}
             {sourceBadgeLabel && (
               <span className="pp-auto-badge pp-auto-badge-source">{sourceBadgeLabel}</span>
             )}
@@ -599,6 +607,9 @@ export function AutomationCenterView({
           <ChevronRightGlyph />
         </span>
       </button>
+      {delivery && needsAction && <AutomationDeliveryStatus {...deliveryControls} receipt={delivery}
+        onEdit={matchedRule ? describeRuleSummary(matchedRule).onEdit : undefined} />}
+      </div>
     );
   };
 
@@ -611,6 +622,13 @@ export function AutomationCenterView({
   }] : [];
 
   if (viewMode === "tasks") {
+    const pending = triggeredMatters.filter(m => m.automationDelivery?.status === "failed" || m.automationDelivery?.status === "unknown" || m.task.status === "failed");
+    const showPending = attentionOnly && pending.length > 0;
+    let failures = 0;
+    for (const m of triggeredMatters) {
+      if (!focusedRule || (m.task.status !== "failed" && m.automationDelivery?.status !== "failed")) break;
+      failures++;
+    }
     const focusedSummary = focusedRule ? describeRuleSummary(focusedRule) : null;
     const needsSetup = focusedRule?.kind === "signal_flow"
       ? focusedRule.flow.filter.packBinding?.pending : focusedRule?.kind === "schedule" && Boolean(focusedRule.schedule.setupRequired?.length);
@@ -904,6 +922,12 @@ export function AutomationCenterView({
                 )}
               </div>
               <div className="pp-auto-section-trail">
+                {pending.length > 0 && <button type="button" className="pp-text-link pp-auto-section-link"
+                  aria-pressed={showPending} onClick={() => setAttentionOnly(!showPending)}>
+                  {showPending ? tr("返回全部记录", "Show all runs")
+                    : failures >= 2 ? tr("连续 {count} 次失败 · 查看待处理", "{count} consecutive failures · Review", { count: failures })
+                    : tr("待处理 {count} 条", "Needs attention ({count})", { count: pending.length })}
+                </button>}
                 {focusedRule && unifiedRules.length > 1 && (
                   <button
                     type="button"
@@ -927,7 +951,7 @@ export function AutomationCenterView({
 
             {triggeredMatters.length > 0 ? (
               <div className="pp-auto-task-list">
-                {triggeredMatters.map(renderTriggeredTaskRow)}
+                {(showPending ? pending : triggeredMatters).map(renderTriggeredTaskRow)}
               </div>
             ) : loadingTriggeredMatters ? (
               <div className="pp-auto-empty-card" data-compact="true">

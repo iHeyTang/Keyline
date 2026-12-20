@@ -125,7 +125,7 @@ if (daemonMode) {
     version: KEYLINE_APP_VERSION,
     handleRpc: (method, args) => {
       if (!agent) throw new Error("Agent 引擎尚未就绪。");
-      return agent.handle(method, args);
+      return agent.handleDesktopRpc(method, args);
     },
     onHostConnected: () => {
       agent?.onHostReconnected();
@@ -220,7 +220,7 @@ if (daemonMode) {
     if ((typeof id !== "string" && typeof id !== "number") || typeof method !== "string") return;
     try {
       const args = packet.args && typeof packet.args === "object" ? packet.args as Record<string, unknown> : {};
-      const result = agent.handle(method, args);
+      const result = agent.handleDesktopRpc(method, args);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
         void (result as Promise<unknown>).then(
           (resolved) => write({ id, ok: true, result: resolved }),

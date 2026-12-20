@@ -1,3 +1,4 @@
+import { extractTableBytes } from "../shared/tool-table-import.ts";
 import { fileDropExtensions, readTextDrop, type TextDropFile } from "../shared/tool-file-batch.ts";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -642,6 +643,7 @@ function A2UIFileDropView({
   multiple,
   maxFiles,
   maxBytes,
+  extractTables,
   extensions,
   label,
   hint,
@@ -663,6 +665,7 @@ function A2UIFileDropView({
   multiple?: boolean;
   maxFiles?: number;
   maxBytes?: number;
+  extractTables?: boolean;
   extensions?: string[];
   onFileData: (payload: { name: string; mime: string; base64?: string; text?: string } | { files: TextDropFile[] }) => void;
 }) {
@@ -730,7 +733,9 @@ function A2UIFileDropView({
     const id = ++readId.current;
     setReading(true);
     try {
-      const contents = await readTextDrop(files, { maxFiles, maxBytes, extensions });
+      const contents = await readTextDrop(files, {
+        maxFiles, maxBytes, extensions, extract: extractTables ? extractTableBytes : undefined,
+      });
       if (id === readId.current) onFileData({ files: contents });
     } catch (error) {
       if (id === readId.current) setFileError(error instanceof Error ? error.message : String(error));
@@ -2091,6 +2096,7 @@ export function KeylineA2UIRenderer({
             multiple={comp.multiple}
             maxFiles={comp.maxFiles}
             maxBytes={comp.maxBytes}
+            extractTables={comp.extractTables}
             extensions={comp.extensions}
             clearLabel={coerceA2UIText(comp.clearLabel)}
             onClear={comp.clearAction ? () => triggerAction(comp.id, comp.clearAction!, dm) : undefined}

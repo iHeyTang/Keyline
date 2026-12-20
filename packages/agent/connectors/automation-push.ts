@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
+import { connectorPrincipal } from "./connector-inbox.ts";
 import type { ConnectorManager } from "./connector-manager.ts";
 import type { ConnectorStore } from "./connector-store.ts";
 import type { OutboundTarget, PartnerBinding } from "./types.ts";
 
-interface AutomationPush {
+export interface AutomationPush {
   bindingId: string;
   explicitChatId?: string;
   header: string;
@@ -72,7 +74,48 @@ function resolvePush(manager: ConnectorManager, store: ConnectorStore, params: A
     ...(confirmed ? { replyContext: manager.buildProactiveReplyContext(endpoint.platform, owner?.metadata) } : {}) });
 }
 
-export async function sendAutomationSummary(manager: ConnectorManager, store: ConnectorStore, params: AutomationPush) {
+/** Fingerprint the actual recipient, even while disabled. Never persist secrets, URLs or reply contexts in receipts. */
+export function inspectAutomationPush(manager: ConnectorManager, store: ConnectorStore, params: AutomationPush): {
+  targetHash?: string; agentId?: string; destination?: string; reason?: string; action?: "check_target" | "reconnect";
+} {
+  const ref = params.bindingId.trim();
+  let binding = store.getBinding(ref);
+  const endpoint = store.getEndpoint(binding?.endpointId ?? ref);
+  if (!endpoint) return { reason: "原连接已移除，请检查规则的通知目标。", action: "check_target" as const };
+  const destination = endpoint.label;
+  if (!binding) {
+    const bindings = store.listBindingsForEndpoint(endpoint.id);
+    if (bindings.length > 1) return { destination, reason: "此连接有多个伙伴，请在规则中重新选择。", action: "check_target" as const };
+    binding = bindings[0];
+  }
+  const plugin = manager.tryGetPlugin(endpoint.platform);
+  const selected = resolvePush(manager, store, params);
+  const cfg = endpoint.config;
+  const owners = new Set([...(cfg.ownerOpenIds ?? []), ...(cfg.ownerCanonicalIds ?? []), ...(binding?.scope.ownerCanonicalIds ?? [])]);
+  const links = plugin?.defaultPushTarget ? [] : store.listChannelLinksForEndpoint(endpoint.id)
+    .filter(link => !binding || link.agentId === binding.agentId);
+  const chat = selected?.target.externalChatId ?? (params.explicitChatId?.trim() || plugin?.defaultPushTarget ||
+    manager.resolveOwnerDmForEndpoint(endpoint, links, binding?.agentId)?.externalChatId ||
+    cfg.ownerDmChatId || (owners.size === 1 ? [...owners][0] : undefined));
+  const link = links.find(item => item.externalChatId === chat && !item.externalThreadId);
+  const source = selected?.target.sourceKind ?? link?.sourceKind ?? (plugin?.defaultPushTarget ? undefined : "owner_dm");
+  const targetHash = chat ? createHash("sha256").update(JSON.stringify([
+    connectorPrincipal(endpoint), endpoint.createdAt, endpoint.credentialKey, endpoint.identityKind,
+    binding?.id, binding?.agentId, binding?.createdAt, ref, params.explicitChatId, chat, source,
+    cfg.domain, cfg.webhookUrl, cfg.emailUsername, cfg.smtpHost, cfg.robotCode, cfg.slackApiBase, cfg.telegramApiBase,
+  ])).digest("hex") : undefined;
+  const title = link?.externalTitle?.trim() || (cfg.ownerDmChatId === chat && cfg.ownerDmTitle?.trim());
+  const result = { destination: title ? (destination + " · " + title).slice(0, 140) : destination, targetHash, agentId: binding?.agentId };
+  if (!endpoint.enabled || !plugin?.send || (plugin.accountOnly && endpoint.status !== "connected") || !store.matchesChatOrigin(endpoint))
+    return { ...result, reason: "通知连接已停用或不可用，请恢复原连接。", action: "reconnect" as const };
+  if (!selected)
+    return { ...result, reason: "通知目标无效或没有发送权限，请检查原会话和伙伴授权。", action: "check_target" as const };
+  return result;
+}
+
+export async function sendAutomationSummary(
+  manager: ConnectorManager, store: ConnectorStore, params: AutomationPush, beforeSubmit?: () => void,
+) {
   const selected = resolvePush(manager, store, params);
   if (!selected) return;
   const body = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
@@ -80,5 +123,6 @@ export async function sendAutomationSummary(manager: ConnectorManager, store: Co
     if (selected.binding) manager.assertActiveBinding(selected.binding);
     if (JSON.stringify(resolvePush(manager, store, params)) !== JSON.stringify(selected))
       throw new Error("自动化推送目标或权限发生变化，请重新确认。");
+    beforeSubmit?.();
   });
 }

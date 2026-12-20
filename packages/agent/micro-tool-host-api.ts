@@ -45,6 +45,8 @@ export const MICRO_TOOL_PERMISSION_META: Record<string, MicroToolPermissionMeta>
   "keyline:memory:write": { label: "更新与删除 Keyline 统一记忆", elevated: true, category: "keyline" },
   "keyline:automations:read": { label: "读取 Keyline 定时任务与监听器", elevated: false, category: "keyline" },
   "keyline:automations:write": { label: "管理或触发 Keyline 定时任务与监听器", elevated: true, category: "keyline" },
+  "keyline:bitable:read": { label: "列出飞书账号并只读访问已授权的多维表格记录", elevated: false, category: "keyline" },
+  "keyline:sources:read": { label: "持续读取你在系统面板选定的报表文件或目录中的最新报表", elevated: false, category: "keyline" },
   "keyline:connectors:read": { label: "读取已授权连接器（飞书 / GitHub / Apple 日历与提醒）", elevated: false, category: "keyline" },
   "keyline:connectors:write": { label: "通过已授权连接器写入外部内容（GitHub / Apple / 渠道消息）", elevated: true, category: "keyline" },
   "keyline:tools:call": { label: "调用其他 Keyline 小工具", elevated: true, category: "keyline" },
@@ -96,6 +98,26 @@ const coreHostMethods: readonly MicroToolHostMethodSpec[] = [
     description: "查询当前小工具已获授权的本体权限与可调用方法清单",
   },
 
+  {
+    method: "keyline.sources.read",
+    permission: "keyline:sources:read",
+    kind: "read",
+    description: "按本机授权标识读取当前工具在此工作区选定的报表。文件夹只读最新一份，不接受任意路径。",
+  },
+  {
+    method: "keyline.sources.keep",
+    permission: "keyline:sources:read",
+    kind: "write",
+    auditCategory: "file_write",
+    description: "为本工具保存系统选择器已授权的报表来源",
+  },
+  {
+    method: "keyline.sources.revoke",
+    permission: "keyline:sources:read",
+    kind: "write",
+    auditCategory: "file_write",
+    description: "取消本工具的一项报表读取授权，保留原件",
+  },
   // Tasks & Inbox (read)
   {
     method: "keyline.tasks.list",
@@ -564,6 +586,8 @@ export interface MicroToolHostApiCall {
   params: Record<string, unknown>;
   tool: Pick<ToolRegistryRecord, "id" | "slug" | "title">;
   declaredPermissions: ReadonlySet<string>;
+  /** Supplied by the host, never by the tool input. */
+  sourceOrgId?: string | null;
   projectContext?: MicroToolProjectContext;
   callStack?: string[];
 }
@@ -606,6 +630,7 @@ export interface MicroToolHostApiRuntimeDeps extends BundledMicroToolServices {
     base64: string;
   };
   listSchedules: () => unknown[];
+  reportSource?: (toolId: string, orgId: string | null, id: string, mode: "read" | "keep" | "revoke") => unknown;
   runTool?: (params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -784,7 +809,7 @@ export function createMicroToolHostApiBridge(
     }
 
     // 1. Permission gate
-    if (spec.permission && !call.declaredPermissions.has(spec.permission)) {
+    if (spec.permission && !call.declaredPermissions.has(spec.permission) && !allowsBitableRead(call.declaredPermissions, method)) {
       emitAudit({ ...call, method }, spec, "denied", { reason: "missing_permission" });
       throw new Error(
         `此小工具未声明 ${spec.permission} 权限，禁止调用 ${method}。请在 manifest.json 的 permissions 中添加 "${spec.permission}"。`,
@@ -812,6 +837,23 @@ export function createMicroToolHostApiBridge(
   };
 }
 
+function allowsBitableRead(permissions: ReadonlySet<string>, method: string) {
+  return permissions.has("keyline:bitable:read")
+    && (method === "keyline.feishu.bitableRecords" || method === "keyline.connectors.list");
+}
+
+async function bitableAccounts(deps: MicroToolHostApiRuntimeDeps, orgId: string | null) {
+  const raw = await deps.callEngine("connectors_list", {});
+  const local = new Set(deps.listAgents(false).filter(a => (a.orgId ?? null) === orgId).map(a => a.id));
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap(r => {
+    const item = sanitizeConnectorRecord(r);
+    if (item?.platform !== "feishu" || !item.enabled || !local.has(String(item.agentId)) ||
+      typeof item.endpointId !== "string" || (isPlainObject(r.endpoint) && r.endpoint.enabled === false)) return [];
+    return [{ endpointId: item.endpointId, label: item.label, enabled: true, platform: "feishu" }];
+  });
+}
+
 async function dispatchHostMethod(
   deps: MicroToolHostApiRuntimeDeps,
   call: MicroToolHostApiCall,
@@ -819,6 +861,17 @@ async function dispatchHostMethod(
 ): Promise<unknown> {
   const { method, params, projectContext, declaredPermissions } = call;
 
+  const orgId = call.sourceOrgId === undefined ? deps.getActiveOrgId() ?? null : call.sourceOrgId;
+  if ((method.startsWith("keyline.feishu.") || allowsBitableRead(declaredPermissions, method)) && call.sourceOrgId !== undefined && orgId !== (deps.getActiveOrgId() ?? null)) {
+    throw new Error("飞书连接所属工作区已切换。请回到原工作区检查授权后再试。");
+  }
+  if (allowsBitableRead(declaredPermissions, method) && !declaredPermissions.has("keyline:connectors:read")) {
+    const connectors = await bitableAccounts(deps, orgId);
+    if (method === "keyline.connectors.list") return { connectors };
+    if (!connectors.some(c => c.endpointId === params.endpointId)) {
+      throw new Error("当前工作区未连接此飞书账号，请检查连接后重试。");
+    }
+  }
   const handle = bundledMicroToolHandler(method);
   if (handle) return handle({ ...deps, ...deps.providerServices?.() },method,params,{trimmedString,isPlainObject});
 
@@ -826,7 +879,7 @@ async function dispatchHostMethod(
     /* ---------- Introspection ---------- */
     case "keyline.capabilities": {
       const availableMethods = MICRO_TOOL_HOST_API_SPECS
-        .filter((s) => !s.permission || declaredPermissions.has(s.permission))
+        .filter((s) => !s.permission || declaredPermissions.has(s.permission) || allowsBitableRead(declaredPermissions, s.method))
         .filter((s) => !(readOnlyMode && s.kind === "write"))
         .map((s) => ({
           method: s.method,
@@ -836,10 +889,18 @@ async function dispatchHostMethod(
         }));
       return {
         permissions: [...declaredPermissions],
+        ...(declaredPermissions.has("keyline:sources:read") ? { orgId } : {}),
         readOnlyMode,
         project: projectContext ?? null,
         methods: availableMethods,
       };
+    }
+
+    case "keyline.sources.read":
+    case "keyline.sources.keep":
+    case "keyline.sources.revoke": {
+      if (!deps.reportSource || typeof params.id !== "string" || !params.id) throw new Error("请从工具中选择报表来源。");
+      return deps.reportSource(call.tool.id, orgId, params.id, method === "keyline.sources.revoke" ? "revoke" : method === "keyline.sources.keep" ? "keep" : "read");
     }
 
     /* ---------- Tasks (read) ---------- */

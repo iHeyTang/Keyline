@@ -291,6 +291,31 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
   assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
 
+test("v20 adds empty local delivery receipts without inferring acceptance from v19 result hashes", t => {
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const { id } = old.createSchedule({
+    requestId: "legacy", title: "旧规则", text: "检查库存", startsAt: Date.now() + 3600000,
+    cadence: "daily", timeZone: "Asia/Shanghai", notifyConnectorBindingId: "old-binding",
+  });
+  old.background.recordScheduleResultFingerprint(id, "not-a-receipt", false, Date.now());
+  const before = old.background.schedule(id);
+  old.db.exec(`
+    DROP TABLE automation_deliveries;
+    DELETE FROM schema_migrations WHERE version > 19;
+    UPDATE schema_meta SET value='19' WHERE key='schema_version';
+    PRAGMA user_version=19;
+  `);
+  old.close();
+  const migrated = new AgentStore(dir);
+  t.after(() => migrated.close());
+  assert.ok(migrated.migrationReport.backupPath);
+  assert.ok(migrated.migrationReport.appliedVersions.includes(20));
+  assert.deepEqual(migrated.background.schedule(id), before);
+  assert.deepEqual(migrated.db.prepare("SELECT * FROM automation_deliveries").all(), []);
+  assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
 test("v19 keeps v18 paused schedules and change baselines intact", (t) => {
   const dir = makeTempDir(t);
   const old = new AgentStore(dir);

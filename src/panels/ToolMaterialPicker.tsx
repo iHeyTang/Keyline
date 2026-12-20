@@ -100,7 +100,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
         const keylineMaterials = await prepareToolMaterials(input, originals, item => readMaterial(item, signal), bytesToBase64);
         signal.throwIfAborted();
         await openPinnedToolWindow({
-          toolId: tool.id, title: tool.title, initialInput: { keylineMaterials },
+          toolId: tool.id, title: tool.title, initialInput: { keylineMaterials, ...(input.extractTables ? { keylineExtractTables: true } : {}) },
           returnScope, returnOrgId,
         });
       }

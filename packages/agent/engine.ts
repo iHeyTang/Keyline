@@ -30,7 +30,7 @@ import {
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
-import { sendAutomationSummary } from "./connectors/automation-push.ts";
+import type { AutomationDeliveries } from "./automation-deliveries.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
@@ -123,6 +123,7 @@ import {
   type MicroToolHostApiBridge,
   type MicroToolSecretStore,
 } from "./micro-tool-runner.ts";
+import { grantReportSource, closeReportPreview, accessReportSource, revokeToolReportSources } from "./report-sources.ts";
 import { createMicroToolHostApiBridge, type MicroToolHostApiRuntimeDeps } from "./micro-tool-host-api.ts";
 import { draftVibeMicroTool, publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import {
@@ -673,6 +674,7 @@ export class AgentEngine {
   readonly asyncWakeups: AsyncWakeupManager;
   private readonly mcp: LocalMcpBridge;
   readonly connectors: ConnectorManager;
+  private readonly deliveries: AutomationDeliveries;
   readonly plugins: KeylinePluginRegistry;
   readonly capabilities: CapabilityHost;
   private readonly workspaceSessions = new Map<string, {
@@ -880,6 +882,7 @@ export class AgentEngine {
         this.emitCustomEvent?.("a2ui-session-update", event);
       },
       this.microToolHostBridge,
+      sessionId => closeReportPreview(store.workspace, sessionId),
     );
     this.runtimeLifecycle = new RuntimeLifecycleService({
       dataDir: store.dataDir,
@@ -2232,6 +2235,12 @@ export class AgentEngine {
         workStatus: this.getRuntimeWorkStatus(),
       }),
     });
+    this.deliveries = this.store.createAutomationDeliveries({
+      manager: this.connectors,
+      summaryTarget: (requestId, title) => [...this.providerRuntimes.values()]
+        .map(runtime => runtime.summaryTarget(requestId, title)).find(Boolean),
+      changed: () => { if (!this.closed) this.publish(this.snapshot()); },
+    });
     this.stagedUpdate = this.loadStagedUpdateFromDisk();
     this.scheduleMemoryJobs();
     setImmediate(() => {
@@ -2589,6 +2598,18 @@ export class AgentEngine {
       return messages.filter(({ id }) => id !== active.assistantId);
     }
     return messages;
+  }
+
+  // Reserved for the native desktop transport. Generic engine RPCs (including
+  // the CLI and tool calls) cannot submit a path on the picker’s behalf.
+  handleDesktopRpc(method: string, args: Record<string, unknown>) {
+    if (method !== "tool_source_from_picker") return this.handle(method, args);
+    const toolId = validation(args.toolId, "工具标识", 120);
+    const sessionId = validation(args.sessionId, "会话标识", 120);
+    const orgId = this.store.workspace.getActiveOrganizationId() ?? null;
+    this.a2uiSessions.assertSourcePickerSession(sessionId, toolId, orgId);
+    if (args.kind !== "file" && args.kind !== "folder") throw new Error("请选择文件或文件夹。");
+    return grantReportSource(this.store.workspace, toolId, orgId, args.kind, validation(args.path, "报表", 8192), sessionId);
   }
 
   handle(method: string, args: Record<string, unknown>) {
@@ -4341,6 +4362,7 @@ export class AgentEngine {
         }
         const res = this.store.workspace.deleteTool(id);
         if (res.deleted && existing && existing.sourceKind !== "builtin") {
+          revokeToolReportSources(this.store.workspace, existing.id);
           recordSyncTombstone(this.store, "tool", existing.slug);
           recordSyncTombstone(this.store, "tool", existing.id);
           this.markWorkspaceSyncDirty();
@@ -4445,6 +4467,7 @@ export class AgentEngine {
           throw new Error("请从小工具设置中确认要清空的本地数据。");
         }
         this.a2uiSessions.closeSessionsForTool(tool.id);
+        revokeToolReportSources(this.store.workspace, tool.id);
         return clearToolDataDir(join(this.store.dataDir, "micro-tools-data"), tool.id, tool.slug);
       }
       case "tool_data_resolve_dir": {
@@ -4589,6 +4612,8 @@ export class AgentEngine {
         const embedId = validation(args.embedId, "工具小窗标识", 120).trim();
         return this.store.workspace.getToolEmbed(embedId) ?? null;
       }
+      case "tool_extract_table":
+        return import("./table-workbook.ts").then(m => m.extractToolTables(args));
       case "tool_a2ui_init": {
         const toolId = validation(args.toolId, "工具标识", 120).trim();
         const pluginTool = this.plugins.findPluginMicroTool(toolId);
@@ -4618,6 +4643,7 @@ export class AgentEngine {
             }
           : undefined;
         return this.a2uiSessions.initSession(tool, initialInput, {
+          sourceOrgId: this.store.workspace.getActiveOrganizationId() ?? null,
           ...(manifestOverride ? { manifestOverride } : {}),
           presentation,
         }).then((res) => {
@@ -5873,6 +5899,15 @@ export class AgentEngine {
         const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 16;
         return this.store.scheduleHistory(scheduleId, limit);
       }
+      case "automation_delivery_get":
+      case "automation_delivery_retry":
+      case "automation_delivery_confirm": {
+        const taskId = validation(args.taskId, "任务标识", 120);
+        const orgId = typeof args.orgId === "string" ? args.orgId.trim() : undefined;
+        if (method === "automation_delivery_retry") return this.deliveries.retry(taskId, orgId, args.updatedAt);
+        if (method === "automation_delivery_confirm") return this.deliveries.confirm(taskId, orgId, args.updatedAt, args.received);
+        return this.deliveries.get(taskId, orgId);
+      }
       case "automation_tasks_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -5897,9 +5932,12 @@ export class AgentEngine {
           ...(ruleId ? { ruleId } : {}),
           limit,
         });
-        return list.map((m) => (
-          this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
-        ));
+        const receipts = this.deliveries.list(list.map(m => m.task));
+        return list.map(m => ({
+          ...m,
+          ...(this.curatingOverviewMatterIds.has(m.task.id) ? { overviewCurating: true } : {}),
+          ...(receipts.has(m.task.id) ? { automationDelivery: receipts.get(m.task.id) } : {}),
+        }));
       }
       case "watcher_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
@@ -13423,6 +13461,7 @@ export class AgentEngine {
           ?? (task.rootTaskId && task.rootTaskId !== task.id
             ? this.store.background.findTask(task.rootTaskId)?.executionSafetyMode
             : undefined);
+        this.deliveries.begin(task);
         this.startExternalRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
           text: scheduledText,
@@ -16536,6 +16575,7 @@ export class AgentEngine {
     return {
       callEngine: (method, args) => this.handle(method, args),
       getActiveOrgId: () => this.store.workspace.getActiveOrganizationId() ?? undefined,
+      reportSource: (toolId, orgId, id, mode) => accessReportSource(this.store.workspace, toolId, orgId, id, mode),
       listProjects: (includeArchived = false) => {
         const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
         return this.store.workspace.listProjects(includeArchived, orgId).map((p) => (
@@ -16633,6 +16673,7 @@ export class AgentEngine {
   }
 
   private async executeRegisteredTool(params: {
+    sourceOrgId?: string | null;
     toolId: string;
     input: Record<string, unknown>;
     actor: "human" | "agent";
@@ -16677,7 +16718,7 @@ export class AgentEngine {
           actor: params.actor,
           rootDataDir: join(this.store.dataDir, "micro-tools-data"),
           secretStore: this.toolSecretStore,
-          hostApiBridge: this.microToolHostBridge,
+          hostApiBridge: call => this.microToolHostBridge({ ...call, sourceOrgId: params.sourceOrgId }),
           callStack: params.callStack ?? [tool.id],
           ...(manifestOverride ? { manifestOverride } : {}),
         });
@@ -17614,6 +17655,7 @@ export class AgentEngine {
     channelId: string,
     agent: AgentProfile,
   ) {
+    this.deliveries.begin(task);
     const tokens = formatDateTokens(schedule.useSavedPrompt ? new Date(task.createdAt) : undefined);
     let toolOutputText = "";
     let toolRawOutput: unknown = undefined;
@@ -17637,12 +17679,12 @@ export class AgentEngine {
           toolId: schedule.toolId,
           input: { ...parsedInput, date: tokens.date, time: tokens.time },
           actor: "agent",
-          ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
+          sourceOrgId: schedule.orgId ?? this.store.workspace.getActiveOrganizationId() ?? null,
         });
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
-        const msg = `定时小工具执行失败：${errorMessage(err)}`;
+        const msg = `定时小工具执行失败：${errorMessage(err).replace(/^小工具执行失败[：:]\s*/, "")}`;
         this.store.failQueuedBackgroundTask(task.id, msg);
         this.handleAutomationTaskFinished(task.id, "failed", msg);
         this.publish(this.snapshot(undefined, channelId));
@@ -17660,17 +17702,30 @@ export class AgentEngine {
 
     // Two-stage 0-token gate: skip waking LLM agent when pre-filter micro-tool finds no change / empty output.
     let scheduleOutput: ActiveRun["scheduleOutput"];
-    if (schedule.toolId && rawPrompt) {
+    if (schedule.toolId) {
+      const record = toolRawOutput && typeof toolRawOutput === "object" ? toolRawOutput as Record<string, unknown> : undefined;
+      const hasKey = typeof record?.changeKey === "string" && Boolean(record.changeKey.trim());
+      const skip = hasKey && record?.skip === true;
+      const mode = schedule.toolGateMode ?? (!rawPrompt && hasKey ? "on_change" : "always");
       const gate = evaluateTwoStageGate({
-        mode: schedule.toolGateMode ?? "always",
+        mode,
         toolOutputText,
         rawOutput: toolRawOutput,
         previousHash: schedule.lastToolOutputHash,
       });
       const now = Date.now();
-      if (!gate.shouldWakeAgent) {
-        this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, true, now);
-        const skipSummary = gate.skipReason || "本地预筛未命中触发条件，已跳过大模型调用（0 Token）。";
+      if (skip || !gate.shouldWakeAgent) {
+        let current = false;
+        try {
+          current = this.store.background.schedule(schedule.id).updatedAt === schedule.updatedAt;
+          if (current) this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, true, now);
+        } catch { /* The rule may have been removed while the tool was running. */ }
+        let deliveryNote: string | undefined;
+        try {
+          deliveryNote = this.deliveries.skipped(task, gate.hash, current && !skip && mode === "on_change" &&
+            schedule.lastToolOutputHash === gate.hash);
+        } catch { /* A pending notification must not interrupt the main run. */ }
+        const skipSummary = deliveryNote || gate.skipReason || "本地预筛未命中触发条件，已跳过大模型调用（0 Token）。";
         this.store.background.updateMatterMeta(task.id, {
           status: "completed",
           matterPhase: "completed",
@@ -17694,7 +17749,7 @@ export class AgentEngine {
         bossSummary: boundText(summary, 320),
         finishedAt: now,
       }, now);
-      this.handleAutomationTaskFinished(task.id, "completed", summary);
+      this.handleAutomationTaskFinished(task.id, "completed", summary, scheduleOutput);
       this.publish(this.snapshot(undefined, channelId));
       return;
     }
@@ -17834,6 +17889,7 @@ export class AgentEngine {
   private async handleWatcherNewFile(event: DetectedWatcherFile) {
     if (this.closed) return;
     const { watcher, filePath, fileName, relativePath } = event;
+    const rememberTarget = this.deliveries.captureWatcher(watcher);
     const tokens = formatDateTokens();
     const playbook = watcher.playbookId
       ? this.store.workspace.listQuickActions().find((q) => q.id === watcher.playbookId)
@@ -17856,7 +17912,7 @@ export class AgentEngine {
             size: event.size,
           },
           actor: "agent",
-          ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
+          sourceOrgId: watcher.orgId ?? this.store.workspace.getActiveOrganizationId() ?? null,
         });
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
@@ -17918,6 +17974,7 @@ export class AgentEngine {
           bossSummary: boundText(summary, 320),
           finishedAt: now,
         }, now);
+        rememberTarget(task);
         this.handleAutomationTaskFinished(task.id, "completed", summary);
         this.publish(this.snapshot(undefined, task.channelId ?? channelId));
       } catch { /* ignore */ }
@@ -17988,6 +18045,7 @@ export class AgentEngine {
         ownerAgentId: targetAgentId,
         ...(attachments.length > 0 ? { attachments } : {}),
       });
+      rememberTarget(task);
       this.publish(this.snapshot(undefined, task.channelId ?? channelId));
       setImmediate(() => {
         if (!this.closed) this.tickBackground();
@@ -17998,93 +18056,11 @@ export class AgentEngine {
   }
 
   private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string, output?: ActiveRun["scheduleOutput"]) {
-    let task: ReturnType<AgentStore["background"]["task"]> | undefined;
     try {
-      task = this.store.background.task(taskId);
+      this.deliveries.finished(taskId, status, finalText, output);
     } catch {
-      return;
+      // A missing rule or local receipt failure must not interrupt task completion.
     }
-    if (!task) return;
-
-    // 1. Scheduled task: change detection + optional connector push
-    if (task.scheduleId) {
-      let schedule;
-      try {
-        schedule = this.store.background.schedule(task.scheduleId);
-      } catch {
-        schedule = undefined;
-      }
-      if (schedule) {
-        if (status === "completed") {
-          if (output && schedule.updatedAt === output.updatedAt) {
-            this.store.background.recordScheduleToolOutputHash(schedule.id, output.hash, false, Date.now());
-          }
-          const normalized = finalText.replace(/\s+/g, " ").trim();
-          const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
-          const isUnchanged = Boolean(schedule.onlyNotifyOnChange && schedule.lastResultHash && schedule.lastResultHash === hash);
-          this.store.background.recordScheduleResultFingerprint(schedule.id, hash, isUnchanged, Date.now());
-          if (isUnchanged) {
-            try {
-              this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
-            } catch { /* ignore */ }
-            this.publish(this.snapshot(undefined, task.channelId));
-            return;
-          }
-          if (schedule.notifyConnectorBindingId) {
-            this.pushAutomationSummaryToConnector({
-              bindingId: schedule.notifyConnectorBindingId,
-              explicitChatId: schedule.notifyExternalChatId,
-              header: `【定时任务汇报】${schedule.title}`,
-              body: finalText,
-            });
-          }
-        } else if (status === "failed" && schedule.notifyConnectorBindingId) {
-          this.pushAutomationSummaryToConnector({
-            bindingId: schedule.notifyConnectorBindingId,
-            explicitChatId: schedule.notifyExternalChatId,
-            header: `【定时任务异常】${schedule.title}`,
-            body: task.error || finalText || "执行失败，请在 Keyline 工作台查看详情。",
-          });
-        }
-      }
-      return;
-    }
-
-    // 2. Folder Watcher task: optional external IM/Webhook push
-    const reqId = this.store.background.taskRequestId(task.id);
-    const watcherMatch = reqId?.match(/^watcher:(watch:[^:]+):/);
-    if (watcherMatch && status === "completed") {
-      const watcherId = watcherMatch[1];
-      let watcher;
-      try {
-        watcher = this.store.background.watcher(watcherId);
-      } catch {
-        watcher = undefined;
-      }
-      if (watcher?.notifyConnectorBindingId) {
-        this.pushAutomationSummaryToConnector({
-          bindingId: watcher.notifyConnectorBindingId,
-          explicitChatId: watcher.notifyExternalChatId,
-          header: `【文件夹监听完成】${task.title}`,
-          body: finalText,
-        });
-      }
-      return;
-    }
-
-    const notification = status === "completed" && [...this.providerRuntimes.values()].map(r=>r.summaryTarget(reqId ?? undefined, task.title)).find(Boolean);
-    if (notification) this.pushAutomationSummaryToConnector({ ...notification, body: finalText });
-  }
-
-  private pushAutomationSummaryToConnector(params: {
-    bindingId: string;
-    explicitChatId?: string;
-    header: string;
-    body: string;
-  }) {
-    void sendAutomationSummary(this.connectors, this.store.connectors, params).catch(() => {
-      // Best-effort external push; never crashes background runner
-    });
   }
 
   private async saveMcpServerWithSecrets(input: McpServerInput): Promise<McpServerRecord> {
