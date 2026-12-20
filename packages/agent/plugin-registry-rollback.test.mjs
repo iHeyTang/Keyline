@@ -52,8 +52,27 @@ function fixture(t) {
     }
     writeFileSync(registryFile, JSON.stringify(doc));
   }
-  return { open, pack, legacyWrite, registryFile, metadata: join(dataDir, "plugins", ".registry-metadata.json") };
+  return { open, pack, source, legacyWrite, registryFile, metadata: join(dataDir, "plugins", ".registry-metadata.json") };
 }
+
+test("installed capability icons track the package across same-version replacement and disable", async t => {
+  const { open, pack, source } = fixture(t);
+  const registry = open();
+  for (const fill of ["red", "blue"]) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><circle r="1" fill="${fill}" /></svg>`;
+    writeFileSync(join(source, "icon.svg"), svg);
+    const input = pack({ ...manifest, icon: "icon.svg" });
+    await registry.importPlugin(input);
+    const expected = "data:image/svg+xml;base64," + Buffer.from(svg).toString("base64");
+    assert.equal(registry.capabilityIcon(slug), expected);
+    assert.equal(registry.capabilityIcon(slug), registry.getPlugin(slug).iconDataUrl);
+    await registry.togglePlugin(slug, false);
+    assert.equal(registry.capabilityIcon(slug), undefined);
+    await registry.togglePlugin(slug, true);
+  }
+  await registry.importPlugin(pack());
+  assert.equal(registry.capabilityIcon(slug), undefined);
+});
 
 test("rewriting a registry on a legacy host preserves the signed publisher, skill and panel after switching back", async t => {
   const { open, pack, legacyWrite } = fixture(t);

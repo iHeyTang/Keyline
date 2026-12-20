@@ -2,6 +2,7 @@ import { useRef, type ReactNode } from "react";
 import type { CapabilitySnapshot } from "../../packages/agent/plugins/capability-types.ts";
 import { Modal } from "../../packages/ui/index.js";
 import { makeExtensionMonogramSvg, ModalTitleWithClose } from "../shared/connector-extension-ui";
+import { PluginIcon } from "../shared/PluginIcon";
 import { useI18n } from "../shared/i18n";
 
 export function standaloneAccounts(snapshot?: CapabilitySnapshot) {
@@ -23,7 +24,8 @@ export function StandaloneAccountItem({ item, onOpen }: {
   const { tr } = useI18n();
   const { plugin, account, identity } = item;
   const target = "plugin-account:" + plugin.slug;
-  const icon = <img className="pp-conn-brand-img" src={makeExtensionMonogramSvg(plugin.name)} alt="" draggable={false} />;
+  const icon = <PluginIcon className="pp-conn-brand-img" iconDataUrl={plugin.iconDataUrl}
+    fallback={makeExtensionMonogramSvg(plugin.name)} />;
   const accountName = identity?.title || account.title;
 
   if (identity?.connected) {

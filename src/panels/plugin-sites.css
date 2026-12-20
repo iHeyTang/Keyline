@@ -24,11 +24,21 @@
   border-radius: 10px;
 }
 .eb-website button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex: 1;
   text-align: left;
   min-width: 0;
   padding: 11px 0 11px 13px;
 }
+.eb-website-icon {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  object-fit: contain;
+}
+.eb-website button:first-child > span { min-width: 0; }
 .eb-website strong, .eb-website small {
   display: block;
   overflow: hidden;

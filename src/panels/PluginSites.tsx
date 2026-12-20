@@ -5,6 +5,7 @@ import type { CapabilitySite } from "../../packages/agent/plugins/capability-typ
 import type { BrowserConversationScope } from "../shared/browser-library";
 import { browserScopeId } from "../shared/browser-collaboration";
 import { useI18n } from "../shared/i18n";
+import { PluginIcon } from "../shared/PluginIcon";
 import { capabilities } from "./capability-rpc";
 import "./plugin-sites.css";
 
@@ -82,8 +83,11 @@ function SiteList({scope,startTabId,onPluginOpened,storageKey}:PluginSitesProps 
         return <div className="eb-website" key={site.key} data-pinned={active}>
           <button type="button" disabled={busy} onClick={()=>void open(site)}
             title={[site.accountLabel,site.homeUrl].filter(Boolean).join(" · ")}>
-            <strong>{site.title}</strong>
-            <small>{disambiguate && site.accountLabel || host}</small>
+            <PluginIcon className="eb-website-icon" iconDataUrl={site.iconDataUrl} />
+            <span>
+              <strong>{site.title}</strong>
+              <small>{disambiguate && site.accountLabel || host}</small>
+            </span>
           </button>
           <button type="button" aria-pressed={active} title={label} aria-label={label+" "+site.title} onClick={()=>pin(site.key)}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill={active ? "currentColor" : "none"}
