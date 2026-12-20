@@ -1,5 +1,5 @@
 import { MAX_TOOL_FILES, MAX_TOOL_INPUT_BYTES, type MaterialInput } from "../../packages/agent/material-input.ts";
-import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
+import type { MatterSummary, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import type { InstallKpackResult, KpackInstallPreview } from "../../packages/agent/template-pack.ts";
 import type { WorkspaceBundle } from "../panels/workspace-window-helpers.tsx";
 import { materialLimitError } from "./tool-materials.ts";
@@ -38,6 +38,21 @@ export type ContinuationDestination = {
 };
 
 type SourceWorkspace = Pick<WorkspaceBundle, "activeOrgId" | "channels" | "matters">;
+
+/** Workspace bundles contain only the most recent tasks. Resolve an older
+ * destination by exact ID, never by title, and only in its original organization. */
+export async function includeReturnTask(
+  request: Pick<InstallContinuation, "returnScope" | "returnOrgId">,
+  workspace: SourceWorkspace,
+  read: (taskId: string) => Promise<MatterSummary | undefined>,
+): Promise<SourceWorkspace> {
+  const taskId = toolReturnRoute(request.returnScope, request.returnOrgId)?.taskId;
+  if (!taskId || !request.returnOrgId || request.returnOrgId !== workspace.activeOrgId
+      || workspace.matters?.some(m => m.task.id === taskId)) return workspace;
+  const matter = await read(taskId).catch(() => undefined);
+  if (!matter || matter.task.id !== taskId || matter.task.orgId !== request.returnOrgId) return workspace;
+  return { ...workspace, matters: [...(workspace.matters ?? []), matter] };
+}
 
 export function checkContinuationSource(request: InstallContinuation, workspace: SourceWorkspace) {
   if (!request.returnOrgId || request.returnOrgId !== workspace.activeOrgId) {

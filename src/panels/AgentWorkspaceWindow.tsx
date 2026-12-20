@@ -156,7 +156,7 @@ import {
 } from "../shared/quick-start-guide";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import {
-  checkContinuationSource, checkInstallRequest, partnerContinuationAttachments, toolContinuationLaunch,
+  checkContinuationSource, checkInstallRequest, includeReturnTask, partnerContinuationAttachments, toolContinuationLaunch,
   type ContinuationDestination, type InstallContinuation,
 } from "../shared/install-continuation";
 import { MicroToolRunnerModal } from "./MicroToolModals";
@@ -381,6 +381,10 @@ function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, 
     };
   }, [enabled, agentId, channelId, executionSafetyMode, draftProjectId, key]);
   return enabled && catalog?.key === key ? catalog.items : [];
+}
+
+async function readReturnTask(taskId: string) {
+  return (await workspaceRpc<MatterXray>("matter_xray", { taskId }))?.matter;
 }
 
 export function AgentWorkspaceWindow({
@@ -2155,11 +2159,20 @@ export function AgentWorkspaceWindow({
         const request = target.installContinuation;
         const contextHandoffId = request.origin === "context" ? target.toolHandoffId : undefined;
         try {
-          checkInstallRequest(request, bundle);
+          const source = await includeReturnTask(request, bundle, readReturnTask);
+          // A slower lookup must not replace a newer handoff.
+          if (target.toolHandoffId && recentToolHandoffs.current.at(-1) !== target.toolHandoffId) {
+            if (contextHandoffId) void invoke("finish_context_installation", { handoffId: contextHandoffId, resume: false }).catch(() => {});
+            return;
+          }
+          checkInstallRequest(request, source);
+          if (request.returnOrgId !== continuationOrg.current) {
+            throw new Error(tr("请切回原工作区后重试。", "Switch back to the original workspace to retry."));
+          }
         } catch (failure) {
           if (contextHandoffId) {
             void invoke("finish_context_installation", {
-              handoffId: contextHandoffId, resume: request.returnOrgId === bundle.activeOrgId,
+              handoffId: contextHandoffId, resume: request.returnOrgId === continuationOrg.current,
             }).catch(() => {});
           }
           throw failure;
@@ -2195,7 +2208,10 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (target.toolReturn) {
-        if (!validToolReturn(target, bundle)) {
+        const source = target.taskId && target.returnOrgId
+          ? await includeReturnTask({ returnScope: "task:" + target.taskId, returnOrgId: target.returnOrgId }, bundle, readReturnTask)
+          : bundle;
+        if (!validToolReturn(target, source) || continuationOrg.current !== source.activeOrgId) {
           setError(tr("找不到原任务或对话。请切回原工作区后从工具重试。", "Return to the original workspace and try again from the tool."));
           return;
         }
@@ -5987,8 +6003,12 @@ export function AgentWorkspaceWindow({
   const continueInstallation = async (request: InstallContinuation, destination: ContinuationDestination) => {
     const current = await loadBundle();
     if (!current) throw new Error(tr("未能刷新工作区，请重试。", "Unable to refresh the workspace. Try again."));
+    const source = await includeReturnTask(request, current, readReturnTask);
     if (currentContinuation.current !== request || !workspaceMountedRef.current) return;
-    checkContinuationSource(request, current);
+    checkContinuationSource(request, source);
+    if (request.returnOrgId !== continuationOrg.current) {
+      throw new Error(tr("请切回原工作区后重试。", "Switch back to the original workspace to retry."));
+    }
     if (destination.kind === "tool") {
       const launch = toolContinuationLaunch(request, destination, current.tools ?? []);
       const chat = sectionRef.current === "chat" && !partnerConfigOpenRef.current && continuationChannel.current

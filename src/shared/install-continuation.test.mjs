@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  checkInstallRequest, checkContinuationSource, continuationChoices, defaultContinuationChoice, installedDestination,
+  checkInstallRequest, checkContinuationSource, includeReturnTask, continuationChoices, defaultContinuationChoice, installedDestination,
   toolContinuationLaunch, partnerContinuationAttachments,
 } from "./install-continuation.ts";
 import { addAgentDraftInput, emptyAgentDraft } from "../panels/agent-draft.ts";
@@ -90,4 +90,19 @@ test("explicit Partner choice uses the package key after copy and only appends a
   assert.equal(before.attachments.length,0);
   assert.equal(draft.text,"旧草稿\n\n" + request.question);
   assert.deepEqual(await Promise.all(draft.attachments.map(a=>a.file.text())),["甲,11","Hello","丙,8"]);
+});
+
+test("older tasks outside the recent list require an exact, current same-organization record", async () => {
+  const older = {...request,returnScope:"task:m0"};
+  let reads = 0;
+  const read = async id => { reads++; return {task:{id,orgId:"org-a"}}; };
+  assert.equal(await includeReturnTask(request,workspace,read),workspace);
+  assert.equal(await includeReturnTask({...older,returnOrgId:"org-b"},workspace,read),workspace);
+  assert.equal(reads,0);
+  checkContinuationSource(older,await includeReturnTask(older,workspace,read));
+  assert.equal(reads,1);
+  for (const task of [{id:"m0",orgId:"org-b"},{id:"m0"},{id:"m2",orgId:"org-a"}]) {
+    const checked = await includeReturnTask(older,workspace,async () => ({task}));
+    assert.throws(() => checkContinuationSource(older,checked));
+  }
 });
