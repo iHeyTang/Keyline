@@ -414,9 +414,9 @@ export interface InstallKpackResult {
   templateSlug: string;
   templateTitle: string;
   created: {
-    partners: Array<{ id: string; slug: string; name: string }>;
+    partners: Array<{ id: string; slug: string; name: string; packageKey?: string }>;
     playbooks: Array<{ id: string; title: string }>;
-    tools: Array<{ id: string; slug: string; title: string }>;
+    tools: Array<{ id: string; slug: string; title: string; packageKey?: string }>;
     skills: Array<{ id: string; name: string }>;
     automations: Array<{ id: string; title: string; event?: true; setupRequired?: ScheduleSetupField[] }>;
     plugins: Array<{ slug: string; name: string; version: string; hasConnectors?: boolean }>;
@@ -2469,7 +2469,7 @@ export async function installKpackArchive(
       usedToolNames.add(saved.title.trim().toLowerCase());
       installedToolIdMap.set(toolRef.slug, saved.id);
       existingTools.set(saved.slug.toLowerCase(), saved);
-      created.tools.push({ id: saved.id, slug: saved.slug, title: saved.title });
+      created.tools.push({ id: saved.id, slug: saved.slug, title: saved.title, packageKey: toolRef.slug });
     } catch (err) {
       warnings.push(`安装小工具「${toolRef.title}」失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -2556,7 +2556,7 @@ export async function installKpackArchive(
       extensionIds: mappedToolIds,
     });
     installedPartnerIdMap.set(p.localKey, saved.id);
-    created.partners.push({ id: saved.id, slug: saved.slug, name: saved.name });
+    created.partners.push({ id: saved.id, slug: saved.slug, name: saved.name, packageKey: p.localKey });
   }
 
   // 4. Install Playbooks (rewiring preferredPartnerKey -> installed agentId)

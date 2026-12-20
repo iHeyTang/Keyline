@@ -155,6 +155,10 @@ import {
   type QuickStartStepId,
 } from "../shared/quick-start-guide";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
+import {
+  checkContinuationSource, checkInstallRequest, partnerContinuationAttachments, toolContinuationLaunch,
+  type ContinuationDestination, type InstallContinuation,
+} from "../shared/install-continuation";
 import { MicroToolRunnerModal } from "./MicroToolModals";
 import {
   PlaybookEditorModal,
@@ -429,6 +433,8 @@ export function AgentWorkspaceWindow({
   const [taskSidebarExtensionId, setTaskSidebarExtensionId] = useState("overview");
   const [companionToolRequest, setCompanionToolRequest] = useState<{
     toolId: string;
+    returnScope?: string;
+    returnOrgId?: string;
     initialInput?: Record<string, unknown>;
     toggle?: boolean;
     nonce: number;
@@ -518,6 +524,26 @@ export function AgentWorkspaceWindow({
   const accountAuthRef = useRef(accountAuthModal);
   accountAuthRef.current = accountAuthModal;
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
+  const currentContinuation = useRef<InstallContinuation | undefined>(undefined);
+  currentContinuation.current = marketplaceInspectTarget?.continuation;
+  const continuationChannel = useRef(activeChatChannelIdForDraft);
+  continuationChannel.current = activeChatChannelIdForDraft;
+  const continuationOrg = useRef(bundle?.activeOrgId);
+  continuationOrg.current = bundle?.activeOrgId;
+  const suspendedContext = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    // Retire a hidden context if a different package/deep link replaces this preview.
+    const previous = suspendedContext.current;
+    const next = marketplaceInspectTarget?.contextHandoffId;
+    if (previous && previous !== next) {
+      void invoke("finish_context_installation", { handoffId: previous, resume: false }).catch(() => {});
+    }
+    suspendedContext.current = next;
+    if (marketplaceInspectTarget?.continuation && marketplaceInspectTarget.continuation.returnOrgId !== bundle?.activeOrgId) {
+      setMarketplaceInspectTarget(null);
+      setError(tr("工作区已变化，未带入其他工作区的内容。", "Workspace changed. No data was brought into this workspace."));
+    }
+  }, [marketplaceInspectTarget, bundle?.activeOrgId]);
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
   const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
@@ -2125,6 +2151,25 @@ export function AgentWorkspaceWindow({
     const { target, merge } = pendingTarget;
     setPendingTarget(null);
     void (async () => {
+      if (target.installContinuation) {
+        const request = target.installContinuation;
+        const contextHandoffId = request.origin === "context" ? target.toolHandoffId : undefined;
+        try {
+          checkInstallRequest(request, bundle);
+        } catch (failure) {
+          if (contextHandoffId) {
+            void invoke("finish_context_installation", {
+              handoffId: contextHandoffId, resume: request.returnOrgId === bundle.activeOrgId,
+            }).catch(() => {});
+          }
+          throw failure;
+        }
+        const { slug, spaceId, expectedTemplateId, archiveBase64, filename } = request;
+        // Keep the current conversation, task and unsent draft mounted underneath.
+        setMarketplaceInspectTarget({ slug, spaceId, expectedTemplateId, archiveBase64, filename,
+          continuation: request, contextHandoffId });
+        return;
+      }
       if (target.internalUrl) {
         openExternalLinkImplRef.current(target.internalUrl);
         return;
@@ -2899,6 +2944,8 @@ export function AgentWorkspaceWindow({
         ? {
             toolId,
             ...(hasInitialInput ? { initialInput: opts?.initialInput } : {}),
+            returnScope: opts?.returnScope,
+            returnOrgId: opts?.returnOrgId,
             nonce: opts?.nonce ?? Date.now(),
           }
         : null,
@@ -3353,16 +3400,23 @@ export function AgentWorkspaceWindow({
     openExternalLinkImplRef.current(url);
   }, []);
 
-  const openToolInSidebarImplRef = useRef<(request: InlineToolSidebarRequest) => void>(() => {});
-  openToolInSidebarImplRef.current = (request: InlineToolSidebarRequest) => {
+  const openToolInSidebarImplRef = useRef<(request: InlineToolSidebarRequest, verified?: ToolRegistryRecord) => void>(() => {});
+  openToolInSidebarImplRef.current = (request, verified) => {
     const targetId = request.toolId.trim();
     if (!targetId) return;
     const hasInitialInput = Boolean(request.initialInput && Object.keys(request.initialInput).length > 0);
     const dispatchToolDestination = (
       destination: ReturnType<typeof resolveToolInternalLinkDestination>,
     ) => {
+      if (request.returnScope && (request.returnOrgId !== bundle?.activeOrgId
+        || !(destination.kind === "partner_sidebar" && request.returnScope === "channel:" + currentChannel?.id
+          || destination.kind === "matter_sidebar" && request.returnScope === "task:" + mountedMatterIdRef.current))) {
+        throw new Error(tr("原任务或工作区已切换，请返回后重试。", "Return to the original conversation and retry."));
+      }
       if (destination.kind === "partner_sidebar") {
         openToolInPartnerSidebar(destination.toolId, {
+          returnScope: request.returnScope,
+          returnOrgId: request.returnOrgId,
           ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
           nonce: Date.now(),
         });
@@ -3371,6 +3425,8 @@ export function AgentWorkspaceWindow({
       if (destination.kind === "matter_sidebar") {
         setCompanionToolRequest({
           toolId: destination.toolId,
+          returnScope: request.returnScope,
+          returnOrgId: request.returnOrgId,
           ...(hasInitialInput ? { initialInput: request.initialInput } : {}),
           toggle: false,
           nonce: Date.now(),
@@ -3387,9 +3443,12 @@ export function AgentWorkspaceWindow({
       }
     };
 
-    const matchedTool = (bundle?.tools ?? []).find(
+    const matchedTool = verified ?? (bundle?.tools ?? []).find(
       (t) => t.id === targetId || t.slug === targetId,
     );
+    if (request.returnScope && !matchedTool?.enabled) {
+      throw new Error(tr("工具当前不可用，请重新选择。", "Tool unavailable. Choose again."));
+    }
     if (matchedTool) {
       dispatchToolDestination(resolveToolInternalLinkDestination({
         toolId: targetId,
@@ -5907,6 +5966,60 @@ export function AgentWorkspaceWindow({
     // An install can finish before the new workspace snapshot is rendered.
     if (marketplaceInspectTarget) void loadBundle().then(navigate);
     else navigate(bundle);
+  };
+
+  const returnToInstallDraft = () => {
+    const request = marketplaceInspectTarget?.continuation;
+    const resume = Boolean(request && request.returnOrgId === continuationOrg.current);
+    const handoffId = suspendedContext.current;
+    suspendedContext.current = undefined;
+    setMarketplaceInspectTarget(null);
+    if (handoffId) {
+      void invoke<boolean>("finish_context_installation", { handoffId, resume }).then(restored => {
+        if (!restored && resume) setError(tr("随境内容已更新，请重新选择。", "The context changed. Select it again."));
+      }).catch(failure => setError(errorText(failure)));
+    } else if (resume && request?.origin === "launcher") {
+      void invoke("trigger_launcher_open").catch(failure => setError(errorText(failure)));
+    }
+    if (!resume) setError(tr("工作区已变化，未带入其他工作区的内容。", "Workspace changed. No data was brought into this workspace."));
+  };
+
+  const continueInstallation = async (request: InstallContinuation, destination: ContinuationDestination) => {
+    const current = await loadBundle();
+    if (!current) throw new Error(tr("未能刷新工作区，请重试。", "Unable to refresh the workspace. Try again."));
+    if (currentContinuation.current !== request || !workspaceMountedRef.current) return;
+    checkContinuationSource(request, current);
+    if (destination.kind === "tool") {
+      const launch = toolContinuationLaunch(request, destination, current.tools ?? []);
+      const chat = sectionRef.current === "chat" && !partnerConfigOpenRef.current && continuationChannel.current
+        && request.returnScope === "channel:" + continuationChannel.current;
+      const task = (sectionRef.current === "tasks" || sectionRef.current === "automations")
+        && mountedMatterIdRef.current && request.returnScope === "task:" + mountedMatterIdRef.current;
+      if (chat || task) {
+        // Use the freshly checked tool even if React has not rendered the post-install bundle yet.
+        openToolInSidebarImplRef.current(launch, current.tools?.find(t => t.id === launch.toolId));
+      } else {
+        await openPinnedToolWindow(launch);
+      }
+      return;
+    }
+    const partner = current.agents.find(a => !a.archived && a.id === destination.id && a.slug === destination.slug
+      && (!a.orgId || a.orgId === request.returnOrgId));
+    if (!partner) throw new Error(tr("原工作区找不到这位伙伴，请检查后重试。", "Partner unavailable in the original workspace."));
+    const channel = await ensureDirectChannel(partner);
+    if (currentContinuation.current !== request || !workspaceMountedRef.current) return;
+    if (continuationOrg.current !== request.returnOrgId) {
+      throw new Error(tr("请切回原工作区后重试。", "Return to the original workspace and try again."));
+    }
+    if (composerDraftCache.get(partnerDraftKey(channel)).attachments.length + request.materials.length > 6) {
+      throw new Error(tr("伙伴草稿最多保留 6 个附件，请先移除部分附件。", "The draft supports 6 attachments. Remove some files first."));
+    }
+    const attachments = partnerContinuationAttachments(request);
+    updateChatDraftForChannel(channel, draft => addAgentDraftInput(draft, request.question, attachments));
+    setSection("chat");
+    setPartnerConfigMode(null);
+    requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    showDotWhisper(tr("已带入伙伴草稿，确认后发送", "Added to the Partner draft. Review before sending."));
   };
 
   const startInstalledResource = async ({ kind, id }: ResourceTarget, example = false) => {
@@ -8460,6 +8573,7 @@ export function AgentWorkspaceWindow({
                 composer={composerRef}
                 draftStore={chatDraftStore}
                 returnOrgId={activeOrgId ?? undefined}
+                currentAgentId={primaryAgent?.id}
                 browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
                 leadingAction={currentChannel && primaryAgent ? (
                   <ExecutionSafetyModePicker
@@ -9865,11 +9979,15 @@ export function AgentWorkspaceWindow({
       />
       <TemplateRemixModal
         target={marketplaceInspectTarget}
+        onContinue={continueInstallation}
+        onReturnToDraft={returnToInstallDraft}
+        installedTools={bundle?.tools}
+        installedPartners={bundle?.agents}
         providers={bundle?.providers ?? []}
         activeOrgId={activeOrgId}
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         onClose={() => setMarketplaceInspectTarget(null)}
-        onOpenRelatedSlug={(slug) => setMarketplaceInspectTarget({ slug })}
+        onOpenRelatedSlug={marketplaceInspectTarget?.continuation ? undefined : (slug) => setMarketplaceInspectTarget({ slug })}
         onInstalled={() => {
           setMarketplaceRefreshSeq((n) => n + 1);
           void loadBundle();

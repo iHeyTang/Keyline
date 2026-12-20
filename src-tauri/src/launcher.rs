@@ -1519,6 +1519,7 @@ struct OpenContext {
     inherits_launcher_focus: bool,
     point: PhysicalPosition<i32>,
     handing_off: bool,
+    install_handoff: Option<String>,
 }
 
 #[derive(Default)]
@@ -1778,6 +1779,106 @@ pub(crate) fn active_context_for_id(
         .filter(|context| !context.handing_off && context.id == context_id)
         .map(|context| context.snapshot.clone());
     snapshot
+}
+
+fn context_install_id(target: &Value) -> Option<&str> {
+    let continuation = target.get("installContinuation")?;
+    if continuation.get("origin")?.as_str()? != "context"
+        || continuation.get("returnOrgId")?.as_str()?.trim().is_empty()
+    {
+        return None;
+    }
+    let id = target.get("toolHandoffId")?.as_str()?;
+    uuid::Uuid::parse_str(id).ok()?;
+    Some(id)
+}
+
+// A newer capture replaces the old snapshot. An old receipt must neither
+// restore that newer draft nor clear it. Only the matching handoff can finish.
+fn resolve_context_installation(
+    panel: &WebviewWindow,
+    handoff_id: &str,
+    resume: bool,
+) -> tauri::Result<bool> {
+    let state = panel.state::<ContextPanel>();
+    {
+        let mut slot = state.0.lock().unwrap();
+        let Some(open) = slot.as_mut().filter(|ctx| ctx.install_handoff.as_deref() == Some(handoff_id)) else {
+            return Ok(false);
+        };
+        if resume {
+            open.install_handoff = None;
+            open.handing_off = false;
+        } else {
+            slot.take();
+        }
+    }
+    if resume {
+        // Keep the original WebView state. Emitting context-opened here would
+        // reset the question, project, exclusions and current text selection.
+        #[cfg(target_os = "macos")]
+        platform::focus_interactive_window(panel)?;
+        #[cfg(not(target_os = "macos"))]
+        panel.show().and_then(|_| panel.set_focus())?;
+    } else {
+        panel.emit_to("context", "context-closed", ())?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn open_context_installation(
+    window: WebviewWindow,
+    context_id: String,
+    target: Value,
+) -> Result<(), String> {
+    let stale = crate::i18n::tr("随境内容已变更，请重新选择。", "The context changed. Select it again.");
+    if window.label() != "context" {
+        return Err(stale.into());
+    }
+    let handoff_id = context_install_id(&target).ok_or(stale)?.to_owned();
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let panel = window.clone();
+    window.run_on_main_thread(move || {
+        let open = || -> Result<(), String> {
+            if !context_is_current(&panel, &context_id) || !panel.is_visible().unwrap_or(false) {
+                return Err(stale.into());
+            }
+            {
+                let state = panel.state::<ContextPanel>();
+                let mut slot = state.0.lock().unwrap();
+                let ctx = slot.as_mut().filter(|c| c.id == context_id && !c.handing_off).ok_or(stale)?;
+                ctx.handing_off = true;
+                ctx.install_handoff = Some(handoff_id.clone());
+            }
+            if let Err(error) = panel.hide().and_then(|_| show_agent_workspace_window(panel.app_handle(), Some(target))) {
+                let _ = resolve_context_installation(&panel, &handoff_id, true);
+                return Err(error.to_string());
+            }
+            Ok(())
+        };
+        let _ = send.try_send(open());
+    }).map_err(|error| error.to_string())?;
+    receive.recv().await.ok_or(stale)?
+}
+
+#[tauri::command]
+async fn finish_context_installation(
+    window: WebviewWindow,
+    handoff_id: String,
+    resume: bool,
+) -> Result<bool, String> {
+    if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
+        return Ok(false);
+    }
+    let Some(panel) = window.app_handle().get_webview_window("context") else {
+        return Ok(false);
+    };
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    window.run_on_main_thread(move || {
+        let _ = send.try_send(resolve_context_installation(&panel, &handoff_id, resume));
+    }).map_err(|error| error.to_string())?;
+    receive.recv().await.unwrap_or(Ok(false)).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -2798,6 +2899,7 @@ fn show_context_window(
         inherits_launcher_focus,
         point,
         handing_off: false,
+        install_handoff: None,
     });
     if let Err(error) = open_panel(&window, true) {
         app.state::<ContextPanel>().0.lock().unwrap().take();
@@ -4479,6 +4581,8 @@ pub fn run() {
             context_snapshot,
             context_image,
             open_context_in_launcher,
+            open_context_installation,
+            finish_context_installation,
             take_context_handoff,
             pinned::open_pinned_tool,
             pinned::open_pinned_screenshot,
@@ -5116,6 +5220,24 @@ mod tests {
         DYNAMIC_ISLAND_MAX_HOVER_DELAY_MS, DYNAMIC_ISLAND_MIN_EXPANDED_WIDTH,
         DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS,
     };
+
+    #[test]
+    fn context_install_handoff_requires_a_scoped_context_request() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut target = serde_json::json!({
+            "toolHandoffId": id,
+            "installContinuation": { "origin": "context", "returnOrgId": "org:1" }
+        });
+        assert_eq!(super::context_install_id(&target), Some(id.as_str()));
+        target["toolHandoffId"] = serde_json::json!("");
+        assert!(super::context_install_id(&target).is_none());
+        target["toolHandoffId"] = serde_json::json!(id);
+        target["installContinuation"]["origin"] = serde_json::json!("launcher");
+        assert!(super::context_install_id(&target).is_none());
+        target["installContinuation"]["origin"] = serde_json::json!("context");
+        target["installContinuation"]["returnOrgId"] = serde_json::json!("");
+        assert!(super::context_install_id(&target).is_none());
+    }
 
     #[test]
     fn parses_keyline_deep_link_urls() {

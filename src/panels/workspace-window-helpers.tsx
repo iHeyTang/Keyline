@@ -106,6 +106,7 @@ export interface WorkspaceOpenTarget {
   browserTabId?: string;
   draftText?: string;
   toolHandoffId?: string;
+  installContinuation?: import("../shared/install-continuation.ts").InstallContinuation;
   toolReturn?: boolean;
   toolSchedule?: { toolId: string; input: Record<string, unknown> };
   returnOrgId?: string;
