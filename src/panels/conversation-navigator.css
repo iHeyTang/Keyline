@@ -1,0 +1,118 @@
+.conversation-nav {
+  --turn-rail-width: 32px;
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  color: var(--keyline-text-primary);
+  user-select: none;
+}
+
+.conversation-nav-marks {
+  position: relative;
+  width: var(--turn-rail-width);
+  max-height: calc(100% - 36px);
+  overflow: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+
+.conversation-nav-marks::-webkit-scrollbar { display: none; }
+
+.conversation-nav-marks button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 13px;
+  border: 0;
+  padding: 0 0 0 25%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.conversation-nav-marks button:focus-visible {
+  outline: 1px solid var(--pp-ink-faint);
+  outline-offset: -1px;
+  border-radius: 4px;
+}
+
+.conversation-nav-marks .conversation-nav-earlier {
+  height: 19px;
+  color: var(--keyline-text-secondary);
+  font-size: var(--keyline-font-size-body);
+}
+.conversation-nav-marks .conversation-nav-earlier:hover { color: inherit; }
+
+.conversation-nav-marks [data-turn-index]::after {
+  content: "";
+  width: 30%;
+  height: 2px;
+  background: currentColor;
+  opacity: 0.2;
+  border-radius: 1px;
+  transition: width 130ms ease-out, opacity 130ms ease-out;
+}
+
+.conversation-nav-marks [aria-current]::after { width: 54%; opacity: 0.85; }
+.conversation-nav-marks [data-distance="3"]::after { width: 42%; }
+.conversation-nav-marks [data-distance="2"]::after { width: 58%; }
+.conversation-nav-marks [data-distance="1"]::after { width: 76%; }
+.conversation-nav-marks [data-distance="0"]::after { width: 96%; opacity: 1; }
+
+.conversation-nav-preview {
+  position: absolute;
+  inset-inline-start: calc(var(--turn-rail-width) + 6px);
+  transform: translateY(-50%);
+  box-sizing: border-box;
+  width: min(310px, calc(100% - var(--turn-rail-width) - 18px));
+  max-height: calc(100% - 12px);
+  overflow: hidden;
+  padding: 10px 12px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: var(--keyline-radius-overlay);
+  background: var(--pp-surface-strong);
+  box-shadow: var(--keyline-shadow-popover);
+  font-size: var(--keyline-font-size-body);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.conversation-nav-preview > :is(strong, span) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.conversation-nav-preview strong { font-weight: 600; }
+.conversation-nav-preview > span {
+  margin-top: 5px;
+  -webkit-line-clamp: 3;
+  color: color-mix(in srgb, var(--keyline-text-primary) 80%, transparent);
+}
+
+.conversation-nav-preview footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--keyline-text-secondary);
+  font-size: var(--keyline-font-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Compact panes have only a 12px gutter. Reserve space only while the rail exists. */
+:is([data-compact-stream="true"], .pp-xray-embedded) .conversation-nav {
+  --turn-rail-width: 20px;
+}
+.pp-chat-main[data-compact-stream="true"] .agent-conversation:has(> .conversation-nav) .agent-history-inner,
+:is(.pp-task-thread-col[data-compact-stream="true"], .pp-xray-embedded) .pp-task-thread-viewport:has(> .conversation-nav) .pp-task-thread-stream {
+  padding-inline-start: 24px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-nav-marks [data-turn-index]::after { transition: none; }
+}
