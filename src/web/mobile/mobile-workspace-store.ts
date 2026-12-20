@@ -42,7 +42,7 @@ interface WorkspaceBundlePayload {
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
-export function useMobileWorkspace() {
+export function useMobileWorkspace({ silentInitialSync = false } = {}) {
   const { tr } = useI18n();
   const bridge = useSyncExternalStore(cloudBridge.subscribeState, cloudBridge.getSnapshot);
 
@@ -114,7 +114,8 @@ export function useMobileWorkspace() {
   }, [applyBundle, showToast, tr]);
 
   useEffect(() => {
-    void refreshWorkspace({ silent: false });
+    // Account benefits do not require an online workstation.
+    void refreshWorkspace({ silent: silentInitialSync });
     const scheduleRefresh = () => {
       if (debounceRefreshRef.current !== null) return;
       debounceRefreshRef.current = window.setTimeout(() => {
@@ -132,7 +133,7 @@ export function useMobileWorkspace() {
         debounceRefreshRef.current = null;
       }
     };
-  }, [refreshWorkspace, bridge.session?.user.id]);
+  }, [refreshWorkspace, bridge.session?.user.id, silentInitialSync]);
 
   const pendingApprovals = useMemo(
     () => mergePendingApprovals(bundleApprovals, bridge.pendingApprovals),

@@ -2527,3 +2527,34 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   background: var(--m-surface-control);
   font-weight: 620;
 }
+
+/* Shared entitlement content in a mobile page, independent of the desktop settings layout. */
+.m-services .service-settings { font-size: 15px; line-height: 1.5; }
+.m-services .service-account { font-size: 14px; margin-inline: 0; }
+.m-services .service-account > span { min-width: 0; }
+.m-services .service-account .service-guide { padding-block: 10px; margin-right: auto; }
+.m-services .settings-group { padding: 0; background: var(--m-surface-subtle); border-radius: 14px; }
+.m-services .settings-section + .settings-section { margin-top: 20px; }
+.m-services .settings-section-heading h2 {
+  margin: 0 4px 6px;
+  color: var(--m-text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.m-services .settings-row {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 12px 0;
+  margin: 0 14px;
+}
+.m-services .settings-row + .settings-row { border-top: 1px solid var(--m-hairline); }
+.m-services .settings-row-control { display: flex; flex-wrap: wrap; text-align: left; justify-content: flex-start; font-size: 14px; }
+.m-services .settings-row-description, .m-services .settings-note { color: var(--m-text-2); font-size: 13px; line-height: 1.5; }
+.m-services .settings-note { margin: 0; }
+.m-services .service-price { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; white-space: normal; }
+.m-services .service-price strong, .m-services .service-catalog h3 { font-size: 15px; }
+.m-services .service-meter { width: 100%; }
+.m-services .service-meter meter { flex: 1; }
+.m-services .service-meter strong { text-align: right; }
+.m-services .keyline-button { min-height: 40px; padding-inline: 14px; background: var(--m-surface-control); border: 0; border-radius: 22px; color: var(--m-text); font: inherit; font-size: 14px; }

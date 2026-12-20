@@ -5,7 +5,7 @@ import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
 import { ChevronRightIcon, MobileBottomSheet, MobileNavBar, MobileUserAvatar } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-export type MobileMePage = "appearance" | "devices";
+export type MobileMePage = "appearance" | "devices" | "services";
 
 export function MobileMeTab({
   store,
@@ -65,6 +65,12 @@ export function MobileMeTab({
             </span>
             <span className="m-cell-value">
               {store.activeOrg?.name || (store.loading ? tr("正在同步…", "Syncing…") : tr("默认工作空间", "Default Workspace"))}
+            </span>
+            <ChevronRightIcon />
+          </button>
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage("services")}>
+            <span className="m-cell-body">
+              <span className="m-cell-title">{tr("增值服务", "Add-on Services")}</span>
             </span>
             <ChevronRightIcon />
           </button>

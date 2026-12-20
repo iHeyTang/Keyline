@@ -365,16 +365,17 @@ function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, 
 export function AgentWorkspaceWindow({
   initialChannelId,
   initialAgentId,
+  initialSettingsPage,
   draft: controlledDraft,
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
   const { tr, locale } = useI18n();
-  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
+  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: "general" });
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
@@ -6460,6 +6461,10 @@ export function AgentWorkspaceWindow({
                 onCloudStatusChange={setCloudStatus}
                 onOpenAccountSettings={() => {
                   setSettingsPage("account");
+                  setSection("settings");
+                }}
+                onOpenServices={() => {
+                  setSettingsPage("services");
                   setSection("settings");
                 }}
                 onOpenCloudSyncSettings={() => {

@@ -19,6 +19,8 @@
 }
 
 .service-account > span { margin-right: auto; }
+.service-guide { color: var(--keyline-accent); padding: 6px 4px; text-decoration: none; }
+.service-guide:hover { text-decoration: underline; }
 .service-fallback.settings-group { padding: 14px; }
 .service-fallback p { margin: 0 auto 0 0; flex: 1 1 240px; }
 
