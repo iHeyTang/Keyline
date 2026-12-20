@@ -251,8 +251,9 @@ export function TemplateRemixModal({
           new Set(
             pluginList
               .filter((pl) => {
-                if (isStandalone) return true;
                 const pp = res.preview.pluginPreviews?.[pl.slug];
+                if (!pp) return false;
+                if (isStandalone) return true;
                 const state = resolvePluginVersionState(pp?.version || pl.version, pp?.existingVersion);
                 return state === "not_installed" || state === "upgrade";
               })
@@ -849,6 +850,7 @@ export function TemplateRemixModal({
                               <label className="kl-pd-asset-row-main">
                                 <input
                                   type="checkbox"
+                                  disabled={!pp}
                                   checked={selectedPlugins.has(pl.slug)}
                                   onChange={() => toggleInSet(setSelectedPlugins, pl.slug)}
                                 />
@@ -857,6 +859,9 @@ export function TemplateRemixModal({
                                     <span className="kl-market-chip">{tr("能力插件", "Plugin")}</span>
                                     <strong>{pp?.name || pl.name}</strong>
                                     <span style={{ opacity: 0.65 }}>v{pp?.version || pl.version}</span>
+                                    {!pp && <span className="kl-market-badge" data-tone="warn">
+                                      {tr("预检失败，无法安装", "Preflight failed. Cannot install.")}
+                                    </span>}
                                     {pVersionState === "upgrade" && (
                                       <span className="kl-market-badge" data-tone="warn">
                                         {tr("将从 v{version} 更新", "Update from v{version}", { version: pp?.existingVersion })}

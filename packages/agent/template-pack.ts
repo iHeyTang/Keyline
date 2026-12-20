@@ -28,6 +28,7 @@ import {
   KEYLINE_PLUGIN_MANIFEST_FILE,
   type KeylinePluginImportPreview,
   type KeylinePluginManifest,
+  type KeylinePluginOs,
 } from "./plugins/types.ts";
 import type {
   AgentAvatar,
@@ -168,7 +169,31 @@ export interface KpackAutomationDraftEntry {
   preferredPartnerKey?: string;
 }
 
+export interface KpackCompatibility {
+  pluginSchema: KeylinePluginManifest["schemaVersion"];
+  os?: KeylinePluginOs[];
+  startOnEnable?: true;
+}
+
+// A bundle must work on one host with every included plugin enabled.
+function pluginRequirements(previews: KeylinePluginImportPreview[]): KpackCompatibility {
+  const requirements: KpackCompatibility = { pluginSchema: 1 };
+  for (const preview of previews) {
+    if (preview.pluginSchema && preview.pluginSchema > requirements.pluginSchema) {
+      requirements.pluginSchema = preview.pluginSchema;
+    }
+    if (preview.startOnEnable) requirements.startOnEnable = true;
+    if (preview.os?.length) {
+      const supported = preview.os;
+      requirements.os = requirements.os?.filter(os => supported.includes(os)) ?? [...supported];
+      if (!requirements.os.length) throw new Error("选中的插件没有共同支持的操作系统，请分开打包。");
+    }
+  }
+  return requirements;
+}
+
 export interface KpackManifestV1 {
+  compatibility?: KpackCompatibility;
   format: typeof KPACK_FORMAT_V1;
   schemaVersion?: number;
   minAppVersion?: string;
@@ -705,9 +730,10 @@ function mapPluginCategoryToKpackCategory(raw?: string): KpackCategory {
 function inspectPluginArchiveBuffer(
   archiveBuf: Buffer,
   pluginRegistry?: KeylinePluginRegistry,
+  purpose: "install" | "publish" = "install",
 ): KeylinePluginImportPreview {
   if (pluginRegistry) {
-    return pluginRegistry.inspectImport({ archiveBuffer: archiveBuf });
+    return pluginRegistry.inspectImport({ archiveBuffer: archiveBuf }, purpose);
   }
   if (!isZipBuffer(archiveBuf)) {
     throw new Error("无效的 .kplugin 文件：不是合法的 ZIP 归档格式。");
@@ -743,6 +769,8 @@ function inspectPluginArchiveBuffer(
   const totalBytes = entries.reduce((acc, e) => acc + e.data.byteLength, 0);
   return {
     format: "kplugin-zip-v1",
+    pluginSchema: manifest.schemaVersion,
+    ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
     slug: manifest.slug,
     name: manifest.name,
     shortName: manifest.shortName?.trim() || manifest.name,
@@ -840,7 +868,7 @@ function resolvePluginsForPack(
   if (typeof input.pluginArchiveBase64 === "string" && input.pluginArchiveBase64.trim()) {
     const cleaned = input.pluginArchiveBase64.replace(/^data:[^;]+;base64,/, "").trim();
     const archiveBuf = Buffer.from(cleaned, "base64");
-    const preview = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry);
+    const preview = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry, "publish");
     seen.add(preview.slug.toLowerCase());
     items.push({ slug: preview.slug, archiveBuf, preview });
   }
@@ -854,7 +882,7 @@ function resolvePluginsForPack(
     }
     try {
       const exported = pluginRegistry.exportPluginArchive(slug);
-      const preview = inspectPluginArchiveBuffer(exported.archive, pluginRegistry);
+      const preview = inspectPluginArchiveBuffer(exported.archive, pluginRegistry, "publish");
       seen.add(preview.slug.toLowerCase());
       items.push({ slug: preview.slug, archiveBuf: exported.archive, preview });
     } catch (err) {
@@ -1188,6 +1216,7 @@ export function exportKpackArchive(
       id: randomUUID(),
       slug,
       kind: "plugin",
+      compatibility: pluginRequirements([p]),
       title,
       summary: cleanSummary.text,
       ...(cleanDescription.text ? { description: cleanDescription.text } : {}),
@@ -1452,6 +1481,7 @@ export function exportKpackArchive(
 
   const manifest: KpackManifestV1 = {
     format: KPACK_FORMAT_V1,
+    ...(resolvedPlugins.length ? { compatibility: pluginRequirements(resolvedPlugins.map(item => item.preview)) } : {}),
     id: randomUUID(),
     slug,
     kind,
@@ -1621,6 +1651,7 @@ export function inspectKpackArchive(
       id: p.slug,
       slug: p.slug,
       kind: "plugin",
+      compatibility: pluginRequirements([p]),
       title: p.name,
       summary: p.tagline,
       category: mapPluginCategoryToKpackCategory(p.category),
@@ -1721,6 +1752,7 @@ export function inspectKpackArchive(
     }
     try {
       const preview = inspectPluginArchiveBuffer(pluginBuf, pluginRegistry);
+      if (preview.slug !== pluginRef.slug) throw new Error("插件标识与套装清单不一致。");
       pluginPreviews[pluginRef.slug] = preview;
       if (preview.isUpgrade || Boolean(pluginRegistry?.getPlugin(pluginRef.slug))) {
         conflictPlugins.push(pluginRef.slug);
@@ -1905,6 +1937,19 @@ export async function installKpackArchive(
   };
   const skipped: string[] = [];
   const warnings: string[] = [];
+
+  // Check every requested archive before applying the first one. A valid outer
+  // checksum does not imply that the contained plugins can run on this host.
+  if (pluginRegistry) {
+    for (const ref of manifest.contents.plugins ?? []) {
+      if (selectedPlugins && !selectedPlugins.has(ref.slug)) continue;
+      if (conflictMode === "skip" && pluginRegistry.getPlugin(ref.slug)) continue;
+      const bytes = ref.archivePath ? entryMap.get(ref.archivePath) : undefined;
+      if (!bytes) throw new Error(`能力插件「${ref.name}」归档缺失。`);
+      const preview = inspectPluginArchiveBuffer(bytes, pluginRegistry);
+      if (preview.slug !== ref.slug) throw new Error("插件标识与套装清单不一致。");
+    }
+  }
 
   // 0. Install embedded .kplugin Capability Plugins (if any)
   for (const pluginRef of manifest.contents.plugins ?? []) {
