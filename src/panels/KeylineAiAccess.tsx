@@ -64,24 +64,23 @@ export function KeylineAiAccess({
   });
 
   const detail = status?.detail;
-  const message = detail?.includes("云端版本") || detail?.includes("云端服务版本")
-    ? tr("云端版本暂不支持 AI", "Cloud update required")
+  const versionMismatch = detail === "云端版本暂不支持 AI" || detail?.includes("云端服务版本暂不支持「Keyline AI」");
+  const message = provider.available ? null
+    : busy || !status ? tr("正在检查服务…", "Checking access…")
+    : needsLogin ? tr("登录后查看模型和额度", "Sign in to view models and quota")
+    : versionMismatch ? null
     : detail === "云端未开通 AI" ? tr("云端未开通 AI", "AI is not enabled")
     : detail === "暂时无法连接云端" ? tr("暂时无法连接云端", "Cloud unavailable")
     : detail === "无法读取模型和额度" ? tr("无法读取模型和额度", "Models and quota unavailable")
     : detail || tr("服务暂不可用", "Service unavailable");
   return (
     <div className="kl-ai-access" data-compact={compact || undefined}>
-      <div className="kl-ai-access-copy">
-        {!compact && <span>{keylineAiDisclosure()}</span>}
-        {!provider.available && (
-          <span role="status">
-            {busy || !status ? tr("正在检查服务…", "Checking access…")
-              : needsLogin ? tr("登录后查看模型和额度", "Sign in to view models and quota")
-              : message}
-          </span>
-        )}
-      </div>
+      {(!compact || message) && (
+        <div className="kl-ai-access-copy">
+          {!compact && <span>{keylineAiDisclosure()}</span>}
+          {message && <span role="status">{message}</span>}
+        </div>
+      )}
       {!provider.available && status && (
         <Button
           type="button"
