@@ -978,6 +978,10 @@ export function AutomationCenterView({
                           "到点自动触发或手动运行后，每次拉起的任务与执行结果都会按时间汇总在这里。",
                           "Once triggered on schedule or run manually, each task and its results will appear here chronologically.",
                         )
+                      : focusedRule.kind === "signal_flow"
+                      ? !focusedRule.flow.seeded && "seedExisting" in focusedRule.flow.source && focusedRule.flow.source.seedExisting
+                        ? tr("首次检测只记录现有数据，不触发任务。之后符合条件的事件会显示在这里。", "The first check records existing items without starting tasks. Subsequent matching events will appear here.")
+                        : tr("符合条件的事件触发任务后，任务和执行结果会显示在这里。", "Tasks and results will appear here when matching events trigger this rule.")
                       : focusedRule.kind === "watcher"
                         ? tr(
                             "监听文件夹出现符合条件的新文件后，自动拉起的任务与处理结果会汇总在这里。",
@@ -1000,7 +1004,7 @@ export function AutomationCenterView({
                         </Button>
                       )}
                     </>
-                  ) : focusedRule.kind !== "schedule" && focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
+                  ) : focusedRule.kind !== "schedule" && focusedRule.kind !== "signal_flow" && focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
                     <Button variant="glass" size="small" onClick={focusedSummary.runAction.run}>
                       {focusedSummary.runAction.busy
                         ? focusedSummary.runAction.busyLabel

@@ -2,7 +2,8 @@ import { bindingFields, checkPortableBinding, remapBindingField } from "../../pa
 import { useProviderUis } from "../plugins/provider-ui";
 import { automationSource, automationSources } from "../plugins/automation.ts";
 import { AutomationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { formatSignalSourceKindLabel } from "./automation-view-model";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
@@ -67,6 +68,7 @@ export interface SignalFlowEditorModalProps {
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneExternalDraft?: (draft: AutomationDraft) => void;
   onSwitchToSchedule?: () => void;
+  onSetupSource?: (page: "plugins" | "connectors") => void;
   onOpenMatter?: (matterId: string) => void;
 }
 
@@ -102,6 +104,9 @@ function getFieldOps(t: typeof i18nTr): Array<{ value: SignalFieldOp; label: str
     { value: "contains", label: t("包含", "Contains") },
     { value: "not_contains", label: t("不包含", "Does not contain") },
     { value: "in", label: t("属于（逗号分隔）", "In (comma-separated)") },
+    { value: "not_in", label: t("不属于（逗号分隔）", "Not in (comma-separated)") },
+    { value: "gt", label: t("大于", "Greater than") },
+    { value: "lt", label: t("小于", "Less than") },
     { value: "not_empty", label: t("非空", "Is not empty") },
     { value: "empty", label: t("为空", "Is empty") },
     { value: "regex", label: t("正则匹配", "Matches regex") },
@@ -191,6 +196,7 @@ export function SignalFlowEditorModal({
   onAutomationApplied,
   onFineTuneExternalDraft,
   onSwitchToSchedule,
+  onSetupSource,
   onOpenMatter,
 }: SignalFlowEditorModalProps) {
   const { tr, isEn } = useI18n();
@@ -236,6 +242,9 @@ export function SignalFlowEditorModal({
   const [sourceToolId, setSourceToolId] = useState("");
   const [webUrl, setWebUrl] = useState("");
   const [folderPath, setFolderPath] = useState("");
+  const [pickingFolder, setPickingFolder] = useState(false);
+  const folderRequest = useRef(0);
+  const previewRequest = useRef(0);
   const [webhookSlug, setWebhookSlug] = useState("");
   const [webhookSecret, setWebhookSecret] = useState("");
 
@@ -353,7 +362,7 @@ export function SignalFlowEditorModal({
     setStagedTemplates(flow.effectPolicy?.stagedActionTemplates ? [...flow.effectPolicy.stagedActionTemplates] : []);
     setShowAdvanced(
       Boolean(
-        flow.filter?.packBinding?.pending
+        flow.filter?.packBinding?.needsAgent || flow.filter?.packBinding?.needsProject
         || flow.filter?.textPattern
         || flow.filter?.excludePattern
         || flow.filter?.aiTriageEnabled
@@ -661,13 +670,44 @@ export function SignalFlowEditorModal({
   };
 
   // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
-  const sourceKey = JSON.stringify([sourceKind, pluginSource, folderPath, webUrl, sourceToolId]);
+  const selectedEndpoint = sourceEditor?.active(pluginSource, endpoints);
+  const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId]);
   const previewKey = JSON.stringify([sourceKey, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
     projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction]);
   const sampleFields = inspectedFields.length ? inspectedFields
     : checkedKeys.source === sourceKey ? dryRunResult?.schemaHints?.fields ?? [] : [];
   const mappedFields = binding && sourceEditor?.spec.inspect ? bindingFields(fieldPredicates, stagedTemplates) : [];
-  const currentPreview = !binding || checkedKeys.preview === previewKey;
+  const currentPreview = checkedKeys.preview === previewKey;
+  const missingFields = inspectedFields.length ? mappedFields.filter(field => !inspectedFields.includes(field)) : [];
+  const sourceAvailable = sourceOptions.some(option => option.value === sourceKind);
+  const setupPage = !sourceAvailable ? "plugins" : (sourceEditor && !sourceEditor.available(endpoints).length ? "connectors" : null);
+  const unavailable = !!(binding && setupPage);
+  const errorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (manualError && binding) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [manualError, binding]);
+  useEffect(() => {
+    setPickingFolder(false);
+    setDryRunning(false);
+    return () => { folderRequest.current++; previewRequest.current++; };
+  }, [open, initialFlow, sourceKind]);
+  useEffect(() => { setManualError(null); }, [previewKey]);
+  const pickFolder = async () => {
+    if (pickingFolder) return;
+    const id = ++folderRequest.current;
+    setPickingFolder(true);
+    setManualError(null);
+    try {
+      const next = await invoke<string | null>("agent_pick_directory", {
+        title: tr("选择要监听的本地文件夹", "Choose a local folder to watch"),
+      });
+      if (id === folderRequest.current && next?.trim()) setFolderPath(next.trim());
+    } catch (err) {
+      if (id === folderRequest.current) setManualError(errorMessageText(err));
+    } finally {
+      if (id === folderRequest.current) setPickingFolder(false);
+    }
+  };
   const applyMapping = (field: string, to: string) => {
     if (field === to.trim()) return;
     try {
@@ -681,9 +721,18 @@ export function SignalFlowEditorModal({
   };
 
   // ---- Manual handlers ----
+  const sourceError = () => {
+    if (sourceKind === "folder" && !folderPath.trim()) return tr("请选择本机文件夹或输入绝对路径。", "Choose a local folder or enter its absolute path.");
+    if (sourceKind === "web_url" && !/^https?:\/\/[^\s]+$/i.test(webUrl.trim())) return tr("请输入以 http 或 https 开头的完整网址。", "Enter a full http or https URL.");
+    if (missingFields.length) return tr("请先选择与「{fields}」对应的本机列。", "Map these fields to local columns first: {fields}", {fields: missingFields.join(", ")});
+    return sourceEditor?.validate(pluginSource, endpoints);
+  };
+
   const handleManualDryRun = async () => {
-    const pluginError = sourceEditor?.validate(pluginSource, endpoints);
-    if (pluginError) return setManualError(pluginError);
+    if (dryRunning || saving || unavailable || pickingFolder) return;
+    const problem = sourceError();
+    if (problem) return setManualError(problem);
+    const request = ++previewRequest.current;
     setDryRunning(true);
     setManualError(null);
     setDryRunResult(null);
@@ -693,30 +742,21 @@ export function SignalFlowEditorModal({
         flow: input,
         limit: 5,
       });
+      if (request !== previewRequest.current) return;
       setCheckedKeys({source:sourceKey, preview:previewKey});
       setDryRunResult(res);
-      if (!res.ok && res.error) setManualError(res.error);
+      if (!res.ok) setManualError(res.error || tr("未能读取来源，请核对配置后重试。","Could not read the source. Check its settings and retry."));
     } catch (err) {
-      setManualError(errorMessageText(err));
+      if (request === previewRequest.current) setManualError(errorMessageText(err));
     } finally {
-      setDryRunning(false);
+      if (request === previewRequest.current) setDryRunning(false);
     }
   };
 
   const handleManualSave = async () => {
-    const pluginError = sourceEditor?.validate(pluginSource, endpoints);
-    if (pluginError) {
-      setManualError(pluginError);
-      return;
-    }
-    if (sourceKind === "web_url" && !webUrl.trim()) {
-      setManualError(tr("请填写要监测的网址。", "Please enter a webpage URL to monitor."));
-      return;
-    }
-    if (sourceKind === "folder" && !folderPath.trim()) {
-      setManualError(tr("请填写本地文件夹路径。", "Please enter a local folder path."));
-      return;
-    }
+    if (dryRunning || saving || unavailable || pickingFolder) return;
+    const problem = sourceError();
+    if (problem) return setManualError(problem);
     if (sourceKind === "micro_tool" && !sourceToolId) {
       setManualError(tr("请选择一个用于拉取数据的小工具。", "Please select a Micro-Tool to fetch data."));
       return;
@@ -731,8 +771,6 @@ export function SignalFlowEditorModal({
       const input = buildManualInput();
       if (binding) {
         checkPortableBinding(input);
-        const missing = inspectedFields.length ? mappedFields.filter(f => !inspectedFields.includes(f)) : [];
-        if (missing.length) throw new Error(tr("请映射本机表中缺少的字段：{fields}", "Map missing fields: {fields}", {fields: missing.join(", ")}));
         if ((sourceKind === "micro_tool" && !selectedSourceTool) || (targetKind === "run_micro_tool" && !selectedTargetTool)) {
           throw new Error(tr("请先启用或选择本机可用的小工具。", "Enable or select an available local tool first."));
         }
@@ -761,7 +799,7 @@ export function SignalFlowEditorModal({
     && !automationSource(nlDraft.signalFlow.source.kind)?.validate(nlDraft.signalFlow.source, endpoints),
   );
 
-  const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? sourceKind;
+  const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? formatSignalSourceKindLabel(sourceKind);
   const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
   const selectedProject = activeProjects.find((p) => p.id === projectId);
   const fieldProps: AutomationFieldsProps = {
@@ -800,7 +838,53 @@ export function SignalFlowEditorModal({
     return nlDraft.summary;
   }, [nlDraft]);
 
-  const modalTitle = isEditingExisting ? tr("编辑自动化", "Edit Automation") : tr("新建自动化", "New Automation");
+  const preview = dryRunResult && currentPreview && dryRunResult.ok ? (
+    <div className="pp-auto-dryrun-box">
+      {binding && seedExisting && !(isEditingExisting && initialFlow.seeded) && <div>
+        {tr("首次开启只记录现有数据，随后按规则触发。", "The first poll saves a baseline. Future events will trigger the rule.")}
+      </div>}
+      <div className="pp-auto-dryrun-summary" role="status">
+        {binding ? (
+          <>{tr("读取 {total} 条，命中 {matched} 条。预计触发 {count} 条。未建任务或回写。", "Read {total}, matched {matched}. Would trigger {count}. No tasks or writes.", {
+            total: dryRunResult.totalFetched, matched: dryRunResult.matchedCount, count: dryRunResult.wouldDispatchCount,
+          })}</>
+        ) : isEn ? (
+          <>
+            Dry run: fetched <strong>{dryRunResult.totalFetched}</strong> · matched <strong>{dryRunResult.matchedCount}</strong> · would trigger <strong>{dryRunResult.wouldDispatchCount}</strong> (no tasks created)
+          </>
+        ) : (
+          <>
+            试跑结果：读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
+          </>
+        )}
+      </div>
+      {binding && !dryRunResult.totalFetched && <div>{tr("暂未读到符合来源范围的数据。可添加一条样本再预检，也可先保存。", "No items found in this source. Add a sample and preview again, or save now.")}</div>}
+      {dryRunResult.samples.length > 0 && (
+        <div className="pp-auto-dryrun-samples">
+          {dryRunResult.samples.map((s, idx) => (
+            <div key={idx} className="pp-auto-dryrun-item">
+              <div className="pp-auto-dryrun-item-head">
+                <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
+                <span
+                  className="pp-auto-dryrun-item-status"
+                  data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
+                >
+                  {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
+                    ? tr("将触发（{target}）", "Will trigger ({target})", { target: s.resolvedTargetPreview || tr("任务", "Task") })
+                    : (s.skipReason || tr("跳过", "Skipped"))}
+                </span>
+              </div>
+              {s.signal.summary && (
+                <div className="pp-auto-dryrun-item-sub">{s.signal.summary.slice(0, 140)}</div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const modalTitle = binding?.pending ? tr("配置自动化", "Set up automation") : isEditingExisting ? tr("编辑自动化", "Edit Automation") : tr("新建自动化", "New Automation");
 
   const footerActions = mode === "ai" ? (
     nlDraft ? (
@@ -906,7 +990,7 @@ export function SignalFlowEditorModal({
         <button
           type="button"
           className="pp-onboard-primary-btn pp-org-save-btn"
-          disabled={saving || dryRunning || (binding?.pending && !sourceOptions.some(s => s.value === sourceKind))}
+          disabled={saving || dryRunning || pickingFolder}
           onClick={() => { void (needsPreview ? handleManualDryRun() : handleManualSave()); }}
         >
           {needsPreview ? (dryRunning ? tr("预检中…", "Previewing…") : tr("只读预检", "Read-only preview")) :
@@ -916,6 +1000,28 @@ export function SignalFlowEditorModal({
       </div>
     </div>
   );
+
+  if (open && unavailable && setupPage) {
+    const plugin = setupPage === "plugins";
+    return (
+      <Modal open className="pp-org-modal pp-auto-form-modal"
+        title={title || selectedSourceLabel}
+        onCancel={onClose}
+        actions={<div className="pp-org-modal-footer">
+          <Button variant="glass" onClick={onClose}>{tr("稍后配置", "Set up later")}</Button>
+          {onSetupSource && <Button variant="filled" onClick={() => { onClose(); onSetupSource(setupPage); }}>
+            {plugin ? tr("去管理插件", "Manage plugins") : tr("去配置连接", "Set up connection")}
+          </Button>}
+        </div>}>
+        <div className="pp-org-modal-form">
+          <div>{plugin
+            ? tr("请在设置的插件管理中安装或启用「{name}」所需插件。", "Install or enable the provider for {name} in plugin settings.", {name:selectedSourceLabel})
+            : tr("请先添加或启用一个「{name}」账号，才能读取本机表格字段。", "Add or enable a {name} connection to read its fields.", {name:sourceEditor?.name() || selectedSourceLabel})}</div>
+          <div className="pp-auto-readonly-note">{tr("设置后回到「自动化」打开这条规则，再绑定自己的来源。", "After setup, return to this rule under Automations and bind your source.")}</div>
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -1125,7 +1231,7 @@ export function SignalFlowEditorModal({
           className="pp-org-modal-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void handleManualSave();
+            void (needsPreview ? handleManualDryRun() : handleManualSave());
           }}
         >
           {/* 1. Name */}
@@ -1148,8 +1254,9 @@ export function SignalFlowEditorModal({
           <div className="pp-onboard-field">
             <div className="pp-auto-label-row">
               <label className="pp-onboard-label" htmlFor="auto-trigger-kind">
-                {tr("触发器", "Trigger")}
-                <span className="pp-onboard-optional">{tr("什么时候触发", "When to trigger")}</span>
+                {binding ? selectedSourceLabel : tr("触发器", "Trigger")}
+                <span className="pp-onboard-optional">{binding
+                  ? tr("本机来源", "Local source") : tr("什么时候触发", "When to trigger")}</span>
               </label>
               {!isEditingExisting && onSwitchToSchedule && (
                 <button
@@ -1165,28 +1272,8 @@ export function SignalFlowEditorModal({
               )}
             </div>
 
-            {binding?.pending && (
-              <div className="pp-auto-readonly-note">
-                {!sourceOptions.some(option => option.value === sourceKind)
-                  ? tr("请先安装并启用对应来源插件，再回来配置。", "Install and enable the source plugin before setup.")
-                  : sourceKind === "micro_tool"
-                  ? tr("请确认本机小工具和参数。预检会运行脚本，因此这里跳过预检。保存后仍需手动开启。", "Review the local tool and inputs. Script execution is excluded from preview. Enable manually after saving.")
-                  : tr("绑定本机来源后先预检，不建任务、不回写。保存后仍需手动开启。", "Preview the local source without creating tasks or writing back. Enable manually after saving.")}
-                {binding.needsProject && tr(" 请在更多设置中选择项目。", " Choose a project under More Settings.")}
-                {binding.needsAgent && !selectedAgent && tr(" 请在更多设置中选择伙伴。", " Choose a partner under More Settings.")}
-              </div>
-            )}
-            {binding && manualError && <div className="pp-auto-inline-error" role="alert">{manualError}</div>}
-            {binding && currentPreview && dryRunResult?.ok && (
-              <div className="pp-auto-readonly-note" role="status">
-                {tr("读取 {total} 条，命中 {matched} 条。未创建任务或回写。", "Read {total}, matched {matched}. No tasks created or data changed.",
-                  { total: dryRunResult.totalFetched, matched: dryRunResult.matchedCount })}
-                {seedExisting && tr(" 首次开启只记录现有数据。", " The first poll only records existing items.")}
-              </div>
-            )}
-            <CapsuleSelect
+            {!binding && <CapsuleSelect
               id="auto-trigger-kind"
-              disabled={!!binding}
               className="pp-onboard-select"
               variant="compact"
               selectedLabel={selectedSourceLabel}
@@ -1200,7 +1287,7 @@ export function SignalFlowEditorModal({
               {sourceOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
-            </CapsuleSelect>
+            </CapsuleSelect>}
 
             {sourceEditor && <AutomationFields key={sourceKind} editor={sourceEditor} {...fieldProps} />}
 
@@ -1237,18 +1324,34 @@ export function SignalFlowEditorModal({
                 className="pp-onboard-input"
                 value={webUrl}
                 placeholder="https://example.com/status"
+                id={binding ? "auto-trigger-kind" : undefined}
                 onChange={(e) => setWebUrl(e.target.value)}
               />
             )}
 
             {sourceKind === "folder" && (
-              <input
-                type="text"
-                className="pp-onboard-input"
-                value={folderPath}
-                placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
-                onChange={(e) => setFolderPath(e.target.value)}
-              />
+              <>
+                <div className="pp-auto-trigger-input-row">
+                  <input
+                    id={binding ? "auto-trigger-kind" : undefined}
+                    type="text"
+                    aria-label={tr("本地文件夹路径", "Local folder path")}
+                    className="pp-onboard-input"
+                    value={folderPath}
+                    placeholder={tr("本地文件夹绝对路径，例如 /Users/you/Downloads", "Absolute local folder path, e.g. /Users/you/Downloads")}
+                    disabled={pickingFolder}
+                    onChange={(e) => setFolderPath(e.target.value)}
+                  />
+                  {isTauri() && <Button type="button" variant="glass" size="small" disabled={saving || pickingFolder || dryRunning}
+                    onClick={() => void pickFolder()}>{tr("选择文件夹", "Choose folder")}</Button>}
+                </div>
+                {binding && initialFlow?.source.kind === "folder" && <small className="pp-onboard-optional">
+                  {initialFlow.source.extensions?.length
+                    ? tr("仅监听 {extensions} 文件", "Watch {extensions} files only", { extensions: initialFlow.source.extensions.join(", ").toUpperCase() })
+                    : tr("监听所有文件类型", "Watch all file types")}
+                  {initialFlow.source.recursive ? tr(" · 包含子文件夹", " · Includes subfolders") : tr(" · 不含子文件夹", " · Excludes subfolders")}
+                </small>}
+              </>
             )}
 
             {sourceKind === "micro_tool" && (
@@ -1303,18 +1406,28 @@ export function SignalFlowEditorModal({
             {mappedFields.length > 0 && (
               <div className="pp-onboard-field">
                 <div className="pp-onboard-label">{tr("字段映射 · 同步调整筛选和回写草稿", "Map fields in filters and draft updates")}</div>
-                <datalist id="event-local-fields">
-                  {sampleFields.map(field => <option key={field} value={field} />)}
-                </datalist>
-                {mappedFields.map(field => (
-                  <label key={field} className="pp-auto-modal-grid">
-                    <span>{field}{sampleFields.length && !sampleFields.includes(field)
-                      ? tr("（未找到，请映射）", " (not found, map field)") : ""}</span>
-                    <input className="pp-onboard-input" list="event-local-fields" defaultValue={field}
-                      onBlur={e => applyMapping(field, e.target.value)}
-                      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} />
-                  </label>
-                ))}
+                {!sampleFields.length && <small className="pp-onboard-optional">{tr("先探测表头，再选择本机对应的列。", "Inspect the header, then select the corresponding local columns.")}</small>}
+                {mappedFields.map(field => {
+                  const found = sampleFields.includes(field);
+                  const label = tr("「{name}」对应的本机列", "Local column for {name}", {name:field});
+                  return <div key={field} className="pp-auto-modal-grid">
+                    <span>{field}{sampleFields.length > 0 && !found
+                      ? tr("（未找到）", " (not found)") : ""}</span>
+                    {sampleFields.length > 0 ? (
+                      <CapsuleSelect className="pp-onboard-select" aria-label={label} variant="compact"
+                        selectedLabel={found ? field : tr("选择对应列", "Select column")}
+                        value={found ? field : ""}
+                        onChange={e => applyMapping(field, e.target.value)}>
+                        {!found && <option disabled value="">{tr("选择对应列", "Select column")}</option>}
+                        {sampleFields.map(name => <option key={name} value={name}>{name}</option>)}
+                      </CapsuleSelect>
+                    ) : (
+                      <input className="pp-onboard-input" aria-label={label} defaultValue={field}
+                        onBlur={e => { if (!e.target.value.trim()) e.target.value = field; else applyMapping(field, e.target.value); }}
+                        onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} />
+                    )}
+                  </div>;
+                })}
                 {stagedTemplates.map((t, i) => <div key={i} className="pp-auto-readonly-note">
                   {Object.entries(t.paramsTemplate.fields ?? {}).map(([name, value]) => name + " → " + String(value)).join(" · ")}
                 </div>)}
@@ -1324,6 +1437,17 @@ export function SignalFlowEditorModal({
               </div>
             )}
 
+            {binding && manualError && <div ref={errorRef} className="pp-auto-inline-error" role="alert">{manualError}</div>}
+            {binding?.pending && !preview && !manualError && (
+              <div className="pp-auto-readonly-note">
+                {sourceKind === "micro_tool"
+                  ? tr("请核对本机小工具和参数。预检会运行脚本，此处只保存配置。", "Review the local tool and inputs. Preview would execute code, so only setup is available.")
+                  : tr("先只读预检，不建任务、不回写。保存后仍需手动开启。", "Preview without creating tasks or writing back. Enable manually after saving.")}
+                {binding.needsProject && !selectedProject && tr(" 请在更多设置中选择项目。", " Choose a project under More Settings.")}
+                {binding.needsAgent && !selectedAgent && tr(" 请在更多设置中选择伙伴。", " Choose a partner under More Settings.")}
+              </div>
+            )}
+            {binding && !manualError && preview}
             {/* Lightweight optional field filters */}
             {fieldPredicates.length > 0 && (
               <div className="pp-auto-predicate-list">
@@ -1759,46 +1883,7 @@ export function SignalFlowEditorModal({
             <div className="pp-auto-inline-error" role="alert">{manualError}</div>
           )}
 
-          {dryRunResult && currentPreview && dryRunResult.ok && (
-            <div className="pp-auto-dryrun-box">
-              {binding && seedExisting && !(isEditingExisting && initialFlow.seeded) && <div className="pp-auto-readonly-note">
-                {tr("首次开启只记录现有数据，随后按规则触发。", "The first poll saves a baseline. Future events will trigger the rule.")}
-              </div>}
-              <div className="pp-auto-dryrun-summary">
-                {isEn ? (
-                  <>
-                    Dry run: fetched <strong>{dryRunResult.totalFetched}</strong> · matched <strong>{dryRunResult.matchedCount}</strong> · would trigger <strong>{dryRunResult.wouldDispatchCount}</strong> (no tasks created)
-                  </>
-                ) : (
-                  <>
-                    试跑结果：读取 <strong>{dryRunResult.totalFetched}</strong> 条 · 命中 <strong>{dryRunResult.matchedCount}</strong> 条 · 将触发 <strong>{dryRunResult.wouldDispatchCount}</strong> 条（未建任务）
-                  </>
-                )}
-              </div>
-              {dryRunResult.samples.length > 0 && (
-                <div className="pp-auto-dryrun-samples">
-                  {dryRunResult.samples.map((s, idx) => (
-                    <div key={idx} className="pp-auto-dryrun-item">
-                      <div className="pp-auto-dryrun-item-head">
-                        <span className="pp-auto-dryrun-item-title">{s.signal.title || s.signal.entityKey}</span>
-                        <span
-                          className="pp-auto-dryrun-item-status"
-                          data-matched={(s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")) || undefined}
-                        >
-                          {s.matched && (s.dedupAction === "new" || s.dedupAction === "update_linked")
-                            ? tr("将触发（{target}）", "Will trigger ({target})", { target: s.resolvedTargetPreview || tr("任务", "Task") })
-                            : (s.skipReason || tr("跳过", "Skipped"))}
-                        </span>
-                      </div>
-                      {s.signal.summary && (
-                        <div className="pp-auto-dryrun-item-sub">{s.signal.summary.slice(0, 140)}</div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+          {!binding && preview}
         </form>
       )}
     </Modal>
