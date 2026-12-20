@@ -416,21 +416,34 @@ export function SpaceMembersSection({
   );
 }
 
-export function JoinSpaceModal({
+export type JoinedTeam = { space: CloudSpaceSummary; alreadyMember: boolean };
+
+type InviteProps = {
+  open: boolean;
+  initialCode?: string;
+  cloudSignedIn: boolean;
+  onOpenCloudSignIn?: (onSuccess?: () => void) => void;
+  onJoined: (result: JoinedTeam) => void;
+};
+
+export function JoinSpaceModal(props: InviteProps & { onClose: () => void }) {
+  return <TeamInvite {...props} />;
+}
+
+export function InlineTeamInvite(props: Pick<InviteProps, "onJoined"> & { onBusyChange: (busy: boolean) => void }) {
+  return <TeamInvite {...props} open cloudSignedIn />;
+}
+
+function TeamInvite({
   open,
   initialCode = "",
   cloudSignedIn,
   onClose,
   onOpenCloudSignIn,
   onJoined,
-}: {
-  open: boolean;
-  initialCode?: string;
-  cloudSignedIn: boolean;
-  onClose: () => void;
-  onOpenCloudSignIn?: (onSuccess?: () => void) => void;
-  onJoined: (result: { space: CloudSpaceSummary; alreadyMember: boolean }) => void;
-}) {
+  onBusyChange,
+}: InviteProps & { onClose?: () => void; onBusyChange?: (busy: boolean) => void }) {
+  const inline = !onClose;
   const { tr } = useI18n();
   const codeRef = useRef<HTMLInputElement>(null);
   const [codeInput, setCodeInput] = useState(initialCode);
@@ -441,12 +454,14 @@ export function JoinSpaceModal({
 
   useEffect(() => {
     if (!open) return;
-    const frame = requestAnimationFrame(() => codeRef.current?.focus());
+    const frame = requestAnimationFrame(() => {
+      if (!inline || window.matchMedia("(pointer: fine)").matches) codeRef.current?.focus();
+    });
     setCodeInput(initialCode);
     setPreview(null);
     setError(null);
     return () => cancelAnimationFrame(frame);
-  }, [open, initialCode]);
+  }, [open, initialCode, inline]);
 
   useEffect(() => {
     if (!open) return;
@@ -488,19 +503,18 @@ export function JoinSpaceModal({
     const trimmed = codeInput.trim();
     if (!trimmed || joining) return;
     setJoining(true);
+    onBusyChange?.(true);
     setError(null);
     try {
-      const res = await workspaceRpc<{
-        space: CloudSpaceSummary;
-        alreadyMember: boolean;
-      }>("team_join", { code: trimmed });
+      const res = await workspaceRpc<JoinedTeam>("team_join", { code: trimmed });
       onJoined(res);
       if (!res.alreadyMember) sharingChanged();
-      onClose();
+      onClose?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setJoining(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -527,6 +541,77 @@ export function JoinSpaceModal({
             : tr("未找到对应的团队邀请，请检查邀请码。", "Invite not found. Please check the code.")
       : null;
 
+  const disabled = !preview?.valid || joining || previewLoading;
+  const submitLabel = joining ? tr("正在加入…", "Joining…")
+    : !cloudSignedIn ? tr("登录后加入团队", "Sign in & join team")
+    : inline && !preview?.valid ? tr("加入团队", "Join team")
+    : tr("确认加入团队", "Confirm and join");
+  const inputId = inline ? "kl-team-invite" : "kl-join-space-code";
+  const form = (
+    <form className={inline ? "kl-team-invite" : "pp-org-modal-form"} onSubmit={handleSubmit}>
+      <div className={inline ? undefined : "pp-onboard-field"}>
+        {!inline && (
+          <label className="pp-onboard-label" htmlFor={inputId}>
+            {tr("邀请链接或邀请码", "Invite link or code")}
+          </label>
+        )}
+        <input
+          id={inputId}
+          type="text"
+          className={inline ? undefined : "pp-onboard-input"}
+          ref={codeRef}
+          value={codeInput}
+          aria-label={tr("邀请码或邀请链接", "Invite code or link")}
+          aria-invalid={Boolean(invalidReason || error)}
+          placeholder={tr("输入邀请码或粘贴邀请链接", "Enter an invite code or paste a link")}
+          autoCapitalize="none"
+          autoComplete="off"
+          spellCheck={false}
+          disabled={joining}
+          onChange={(e) => {
+            setPreview(null);
+            setError(null);
+            setCodeInput(e.target.value);
+          }}
+        />
+      </div>
+      {previewLoading && (
+        <p className="kl-space-note" role="status">{tr("正在校验邀请信息…", "Checking invite…")}</p>
+      )}
+
+      {preview?.valid && preview.space && (
+        <div className="kl-join-preview-card" role="status">
+          <span
+            className="kl-join-preview-avatar"
+            style={{ background: preview.space.color || "#18191c" }}
+            aria-hidden="true"
+          >
+            {spaceMonogram(preview.space.name)}
+          </span>
+          <div className="kl-join-preview-copy">
+            <div className="kl-join-preview-name">{preview.space.name}</div>
+            {preview.space.mission && (
+              <div className="kl-join-preview-mission">{preview.space.mission}</div>
+            )}
+            <div className="kl-join-preview-meta">
+              {tr("{inviter} 邀请 · 当前 {count} 位成员", "Invited by {inviter} · {count} members", {
+                inviter: preview.inviterName || tr("团队成员", "A teammate"),
+                count: preview.space.memberCount,
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {invalidReason && <div className="kl-space-error" role="alert">{invalidReason}</div>}
+      {error && <div className="kl-space-error" role="alert">{error}</div>}
+      {inline && (
+        <button type="submit" className="kl-team-join" disabled={disabled}>{submitLabel}</button>
+      )}
+    </form>
+  );
+  if (inline) return form;
+
   return (
     <Modal
       open={open}
@@ -544,64 +629,13 @@ export function JoinSpaceModal({
           <Button variant="text" disabled={joining} onClick={onClose}>
             {tr("取消", "Cancel")}
           </Button>
-          <Button variant="filled" disabled={!preview?.valid || joining || previewLoading} onClick={() => handleSubmit()}>
-            {joining
-              ? tr("正在加入…", "Joining…")
-              : !cloudSignedIn
-                ? tr("登录后加入团队", "Sign in & join team")
-                : tr("确认加入团队", "Join team")}
+          <Button variant="filled" disabled={disabled} onClick={() => handleSubmit()}>
+            {submitLabel}
           </Button>
         </>
       )}
     >
-      <form className="pp-org-modal-form" onSubmit={handleSubmit}>
-        <div className="pp-onboard-field">
-          <label className="pp-onboard-label" htmlFor="kl-join-space-code">
-            {tr("邀请链接或邀请码", "Invite link or code")}
-          </label>
-          <input
-            id="kl-join-space-code"
-            type="text"
-            className="pp-onboard-input"
-            ref={codeRef}
-            value={codeInput}
-            placeholder={tr("例如：https://…/join/abc123 或直接输入邀请码", "e.g. https://…/join/abc123 or invite code")}
-            disabled={joining}
-            onChange={(e) => {setPreview(null); setCodeInput(e.target.value);}}
-          />
-        </div>
-
-        {previewLoading && (
-          <p className="kl-space-note">{tr("正在校验邀请信息…", "Checking invite…")}</p>
-        )}
-
-        {preview?.valid && preview.space && (
-          <div className="kl-join-preview-card">
-            <span
-              className="kl-join-preview-avatar"
-              style={{ background: preview.space.color || "#18191c" }}
-              aria-hidden="true"
-            >
-              {spaceMonogram(preview.space.name)}
-            </span>
-            <div className="kl-join-preview-copy">
-              <div className="kl-join-preview-name">{preview.space.name}</div>
-              {preview.space.mission && (
-                <div className="kl-join-preview-mission">{preview.space.mission}</div>
-              )}
-              <div className="kl-join-preview-meta">
-                {tr("{inviter} 邀请 · 当前 {count} 位成员", "Invited by {inviter} · {count} members", {
-                  inviter: preview.inviterName || tr("团队成员", "A teammate"),
-                  count: preview.space.memberCount,
-                })}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {invalidReason && <div className="kl-space-error">{invalidReason}</div>}
-        {error && <div className="kl-space-error" role="alert">{error}</div>}
-      </form>
+      {form}
     </Modal>
   );
 }

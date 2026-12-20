@@ -184,7 +184,7 @@ test("SidebarAccountDock hides cleanly when signed out and renders signed-in pop
   assert.match(windowSrc, /\{showSidebarAccountDock && \(\s*<div className="pp-sidebar-account-slot">/s);
   assert.match(
     windowSrc,
-    /section === "settings" && !servicesActive && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
+    /section === "settings" && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
   );
 
   // Signed-in popover and layout invariants remain intact
@@ -192,7 +192,11 @@ test("SidebarAccountDock hides cleanly when signed out and renders signed-in pop
   assert.match(src, /className="pp-account-dock-anchor"/);
   assert.match(src, /账号与我的设备/);
   assert.match(src, /备份与恢复/);
-  assert.doesNotMatch(src, /云同步设置|onOpenServices|增值服务/);
+  assert.doesNotMatch(src, /云同步设置|增值服务/);
+  assert.doesNotMatch(windowSrc, /<CloudNavigation|servicesActive/);
+  assert.match(windowSrc, /onOpenServices=.*setSettingsPage\("services"\)/);
+  assert.match(windowSrc, /onOpenResources=.*setSettingsPage\("services", "personal-files"\)/);
+  assert.match(src, /云服务与用量.*supportsPersonalSharing === true.*我的共享资源.*团队管理/s);
   assert.match(src, /刷新在线状态/);
   assert.match(src, /再次点击确认退出/);
   assert.match(windowSrc, /className="pp-sidebar-foot-utilities"/);

@@ -501,6 +501,7 @@ export class CloudWebBridge {
       latestSyncSeq: 0,
       devices,
       supportsDeviceRemarks: this.supportsDeviceRemarks,
+      supportsPersonalSharing: this.meta?.capabilities?.includes("personal_sharing.v1") === true,
       onlineWorkstationCount: onlineWorkstations.length,
       workstationId: workstation?.deviceId,
       remotePendingApprovals: pendingApprovals,

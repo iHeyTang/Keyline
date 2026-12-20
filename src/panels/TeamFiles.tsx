@@ -23,13 +23,25 @@ async function uploadBody(file: File) {
   return { data };
 }
 
-export function PersonalFiles() {
+export function PersonalFiles({ resourceRequest }: { resourceRequest?: object }) {
   const { tr } = useI18n();
-  const [open, setOpen] = useState(false);
+  const library = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(Boolean(resourceRequest));
+  useEffect(() => {
+    if (!resourceRequest) return;
+    setOpen(true);
+    // On desktop useSettingsJump handles scroll and focus for all settings links.
+    const element = library.current;
+    if (element?.closest(".m-scroll")) {
+      const frame = requestAnimationFrame(() => element.scrollIntoView({ block: "start" }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [resourceRequest]);
   return (
     <SettingsGroup>
-      <details className="kl-personal-library" onToggle={e => setOpen(e.currentTarget.open)}>
-        <summary>{tr("我的中转文件与私有资源", "My transfer files and private resources")}</summary>
+      <details ref={library} open={open} data-settings-target="personal-files"
+        className="kl-personal-library" onToggle={e => setOpen(e.currentTarget.open)}>
+        <summary>{tr("我的共享资源", "My Shared Resources")}</summary>
         {open && <>
           <TeamFiles onChange={sharingChanged} />
           <PersonalResources />

@@ -829,8 +829,9 @@ test("device remarks require capability support, preserve identity and presence,
 
   await service.refreshDevices();
   assert.equal(lastStatus.supportsDeviceRemarks, false);
+  assert.equal(lastStatus.supportsPersonalSharing, false);
   await assert.rejects(service.setDeviceRemark(deviceId, "家中"), /不支持设备备注/);
-  capabilities = ["device_remark.v1"];
+  capabilities = ["device_remark.v1", "personal_sharing.v1"];
   for (const invalid of [null, "x".repeat(33), "a\nb"]) {
     await assert.rejects(service.setDeviceRemark(deviceId, invalid), /32/);
   }
@@ -838,6 +839,7 @@ test("device remarks require capability support, preserve identity and presence,
   await service.setDeviceRemark(deviceId, " 家中 ");
   await service.setDeviceRemark("peer/pc", "公司");
   assert.equal(lastStatus.supportsDeviceRemarks, true);
+  assert.equal(lastStatus.supportsPersonalSharing, true);
   assert.deepEqual(requests, [
     [serverUrl + "/v1/devices/" + deviceId, { remark: "家中" }],
     [serverUrl + "/v1/devices/peer%2Fpc", { remark: "公司" }],

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { CloudSpaceSummary } from "../../../packages/agent/space-client.ts";
 import "../../../packages/ui/modal.css";
-import { JoinSpaceModal } from "../../panels/SpaceCollaborationModal.tsx";
+import { JoinSpaceModal, type JoinedTeam } from "../../panels/SpaceCollaborationModal.tsx";
 import { TeamHub } from "../../panels/TeamHub.tsx";
 import type { useTeamDirectory } from "../../panels/use-team-directory.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -27,6 +27,13 @@ export default function MobileTeamsPage({
   const openTeam = (space: CloudSpaceSummary) => {
     directory.add(space);
     onSelect(space.id);
+  };
+
+  const onTeamJoined = ({ space, alreadyMember }: JoinedTeam) => {
+    openTeam(space);
+    store.showToast(alreadyMember
+      ? tr("你已是该团队成员", "You’re already a member")
+      : tr("已加入团队", "Joined team"), "ok");
   };
 
   return (
@@ -65,6 +72,7 @@ export default function MobileTeamsPage({
               onRefresh={directory.refresh}
               onSelect={onSelect}
               onJoin={() => setJoining(true)}
+              onJoined={onTeamJoined}
               onCreated={openTeam}
               onServices={onServices}
             />
@@ -79,12 +87,7 @@ export default function MobileTeamsPage({
           setJoining(false);
           onDismissInvite();
         }}
-        onJoined={({ space, alreadyMember }) => {
-          openTeam(space);
-          store.showToast(alreadyMember
-            ? tr("你已是该团队成员", "You’re already a member")
-            : tr("已加入团队", "Joined team"), "ok");
-        }}
+        onJoined={onTeamJoined}
       />
     </section>
   );

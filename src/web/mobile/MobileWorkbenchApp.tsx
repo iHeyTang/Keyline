@@ -133,9 +133,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const openDevices = () => handleOpenMePage({ kind: "devices" });
   // A restored history entry may predate a change in server capabilities.
   const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
-  const serviceTitle = (target?: "personal-files") => target === "personal-files" && canShare
-    ? tr("我的共享资源", "My Shared Resources")
-    : tr("云服务与用量", "Cloud Services & Usage");
+  const serviceTitle = tr("云服务与用量", "Cloud Services & Usage");
   const tabLabel = {
     tasks: tr("任务", "Tasks"),
     partners: tr("伙伴", "Partners"),
@@ -227,7 +225,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           const current = index === pages.length - 1;
           const previous = pages[index - 1];
           const backLabel = previous?.kind === "chat" ? tr("对话", "Chat")
-            : previous?.kind === "services" ? serviceTitle(previous.target)
+            : previous?.kind === "services" ? serviceTitle
             : previous?.kind === "teams" ? tr("团队详情", "Team details")
             : tabLabel;
 
@@ -250,8 +248,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                 </Suspense>
               )}
               {page.kind === "services" && (
-                <section className="m-pushed-page m-services" aria-label={serviceTitle(page.target)}>
-                  <MobileNavBar title={serviceTitle(page.target)} left={
+                <section className="m-pushed-page m-services" aria-label={serviceTitle}>
+                  <MobileNavBar title={serviceTitle} left={
                     <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
                       <BackChevronIcon />
                       <span>{backLabel}</span>

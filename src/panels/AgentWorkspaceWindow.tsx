@@ -28,7 +28,6 @@ import {
   subscribeKeylineAccountAuthModal,
   type OpenAccountAuthOptions,
 } from "../shared/AccountAuthModal";
-import { CloudNavigation } from "./CloudNavigation";
 import { SidebarAccountDock } from "./SidebarAccountDock";
 import { shouldShowSidebarAccountDock } from "./sidebar-account-presentation";
 import {
@@ -219,7 +218,7 @@ import { MarketplaceWorkspaceView, teamResourceManager, useMarketplaceInventory 
 import { sharingChanged } from "./PersonalResources";
 import { TeamHub, useTeamDirectory } from "./TeamHub";
 import { consumeTeamInvite } from "../web/services-link";
-import { JoinSpaceModal } from "./SpaceCollaborationModal";
+import { JoinSpaceModal, type JoinedTeam } from "./SpaceCollaborationModal";
 import type { ResourceTarget } from "./marketplace-resources";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
@@ -5887,8 +5886,12 @@ export function AgentWorkspaceWindow({
     if (isTauri() && !hideSidebar) return nativeComputerMenu(cloudStatus, openRemoteDevice);
     return computerMenu;
   }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice]);
-  const servicesActive = section === "settings" && settingsPage === "services";
-  const settingsActive = section === "settings" && !servicesActive && (!showSidebarAccountDock || settingsPage !== "account");
+  const onTeamJoined = ({ space, alreadyMember }: JoinedTeam) => {
+    directory.add(space);
+    setTeamHub({ id: space.id });
+    if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
+  };
+  const settingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
   const hasSwitcher = Boolean(sidebarComputerMenu);
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
@@ -6429,10 +6432,6 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
-          <CloudNavigation
-            servicesActive={servicesActive}
-            onServices={() => { setSettingsPage("services"); setSection("settings"); }}
-          />
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
               content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
@@ -6491,6 +6490,8 @@ export function AgentWorkspaceWindow({
           {showSidebarAccountDock && (
             <div className="pp-sidebar-account-slot">
               <SidebarAccountDock
+                onOpenServices={() => { setSettingsPage("services"); setSection("settings"); }}
+                onOpenResources={() => { setSettingsPage("services", "personal-files"); setSection("settings"); }}
                 onOpenTeams={openTeams}
                 cloudStatus={cloudStatus}
                 isAccountSettingsActive={section === "settings" && settingsPage === "account"}
@@ -9392,24 +9393,23 @@ export function AgentWorkspaceWindow({
         />
       )}
       {teamHub !== null && teamAccount && (
-        <Modal key={teamAccount} open className="kl-team-modal" title={tr("团队管理", "Manage teams")}
-          onCancel={() => setTeamHub(null)}
-          actions={<Button variant="glass" onClick={() => setTeamHub(null)}>{tr("关闭", "Close")}</Button>}>
-          <TeamHub
-            teams={directory.teams} loading={directory.loading} error={directory.error}
-            current={teamHub.id} initialTab={teamHub.initialTab} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
-            onJoin={() => setJoinSpaceModal({ open: true })}
-            onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
-            onServices={(id) => {
-              setTeamHub(null);
-              setSettingsLocation({ page: "services", teamPlan: { account: teamAccount, id } });
-              setSection("settings");
-            }}
-            onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
-            renderManagement={isTauri() ? teamResourceManager(inventory, manageResource, cloudStatus?.serverUrl) : undefined}
-            onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
-          />
-        </Modal>
+        <TeamHub
+          key={teamAccount}
+          onClose={() => setTeamHub(null)}
+          onJoined={onTeamJoined}
+          teams={directory.teams} loading={directory.loading} error={directory.error}
+          current={teamHub.id} initialTab={teamHub.initialTab} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
+          onJoin={() => setJoinSpaceModal({ open: true })}
+          onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
+          onServices={(id) => {
+            setTeamHub(null);
+            setSettingsLocation({ page: "services", teamPlan: { account: teamAccount, id } });
+            setSection("settings");
+          }}
+          onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
+          renderManagement={isTauri() ? teamResourceManager(inventory, manageResource, cloudStatus?.serverUrl) : undefined}
+          onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
+        />
       )}
 
       <JoinSpaceModal
@@ -9418,11 +9418,7 @@ export function AgentWorkspaceWindow({
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         onClose={() => setJoinSpaceModal({ open: false })}
         onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, nativeDialog: true, onSuccess })}
-        onJoined={({ space, alreadyMember }) => {
-          directory.add(space);
-          setTeamHub({ id: space.id });
-          if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
-        }}
+        onJoined={onTeamJoined}
       />
 
       {projectModal && (

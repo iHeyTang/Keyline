@@ -15,7 +15,6 @@ const result = await build({
     contents: `export { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./mobile/MobileComputerMenu";
                export { MobileMeTab } from "./mobile/MobileMeTab";
                export { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
-               export { CloudNavigation } from "../panels/CloudNavigation";
                export { TeamHub } from "../panels/TeamHub";
                export { SpaceMembersSection } from "../panels/SpaceCollaborationModal";
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
@@ -31,7 +30,7 @@ const result = await build({
     },
   }],
 });
-const { desktopComputerMenu, WorkstationBar, CloudNavigation, TeamHub, SpaceMembersSection, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
+const { desktopComputerMenu, WorkstationBar, TeamHub, SpaceMembersSection, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
   "data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64")
 );
 const home = { deviceId: "home", name: "家里 Mac mini", platform: "darwin", online: true };
@@ -112,12 +111,20 @@ test("native selection only opens other computers and keeps the local host selec
   assert.doesNotMatch(view, /Browser/);
 });
 
-test("the desktop and web sidebar only exposes cloud services, independent of membership", () => {
-  const footer = renderToStaticMarkup(React.createElement(CloudNavigation, { servicesActive: true }));
-  assert.match(footer, /云服务|Cloud services/);
-  assert.equal((footer.match(/aria-current="page"/g) ?? []).length, 1);
-  assert.equal((footer.match(/<button/g) ?? []).length, 1);
-  assert.doesNotMatch(footer, /团队|[Tt]eams/);
+test("an empty team directory accepts invitations inline with creation below, and keeps retries separate", () => {
+  const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams: [], current: "", ...props }));
+  const dialog = view({ onClose() {} });
+  assert.match(dialog, /kl-team-compact/);
+  assert.match(dialog, /class="kl-team-close"/);
+  assert.match(dialog, /id="kl-team-invite".*?class="kl-team-join" disabled="".*?class="kl-team-create"/);
+  assert.doesNotMatch(dialog, /<footer|刷新团队|Refresh teams|No teams yet|还没有团队/);
+  const mobile = view({});
+  assert.match(mobile, /id="kl-team-invite"/);
+  assert.doesNotMatch(mobile, /<dialog|kl-team-close/);
+  assert.doesNotMatch(view({ loading: true }), /kl-team-invite|kl-team-create/);
+  const error = view({ error: "offline" });
+  assert.match(error, /role="alert".*offline.*(重试|Retry)/);
+  assert.doesNotMatch(error, /kl-team-invite/);
 });
 
 test("team management opens on membership and always offers shared files before quota loads", () => {
@@ -226,15 +233,18 @@ test("mobile roots identify the current computer even when it is the only one", 
 });
 
 test("mobile Me offers team management before joining a team and shows the count after joining", () => {
-  const me = teamCount => renderMobile(MobileMeTab, { workstations: [] }, "me", {
+  const me = (teamCount, capabilities) => renderMobile(MobileMeTab, { workstations: [], bridge: { ...snapshot, meta: { capabilities } } }, "me", {
     teamCount, installGuide: { isStandalone: true },
   });
   const personal = me(0);
-  assert.match(personal, /云服务|Cloud services/);
+  assert.match(personal, /云服务与用量|Cloud Services &amp; Usage/);
+  assert.doesNotMatch(personal, /我的共享资源|My Shared Resources/);
+  assert.doesNotMatch(me(0, ["team_relay.v1"]), /我的共享资源|My Shared Resources/);
+  assert.match(me(0, ["personal_sharing.v1"]), /(?:云服务与用量|Cloud Services &amp; Usage).*?(?:我的共享资源|My Shared Resources).*?(?:团队管理|Manage teams)/);
   assert.match(personal, /设备管理|Devices/);
   assert.match(personal, /团队管理|Manage teams/);
   assert.doesNotMatch(personal, /增值服务|Add-on Services|m-cell-value">0</);
-  assert.match(me(2), /(?:云服务|Cloud services).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
+  assert.match(me(2), /(?:云服务与用量|Cloud Services &amp; Usage).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
 });
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {

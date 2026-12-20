@@ -3389,6 +3389,7 @@ export function SettingsView({
                   <ServiceSettings
                     key={planTeamId ? "team:" + planTeamId : "all:" + serviceTeamIds}
                     teamId={planTeamId}
+                    resourceRequest={location.target === "personal-files" ? location : undefined}
                     onOpenTeams={onOpenTeams}
                     onBackToTeam={onBackToTeam}
                   />
