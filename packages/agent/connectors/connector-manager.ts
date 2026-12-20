@@ -522,14 +522,26 @@ export class ConnectorManager {
         (merged as Record<string, string>)[k] = v.trim();
       }
     }
-    this.memorySecrets.set(credentialKey, merged);
     if (this.deps.hostSecretSet) {
       try {
         await this.deps.hostSecretSet(credentialKey, JSON.stringify(merged));
       } catch {
-        // Keep memorySecrets fallback active
+        throw new Error("无法保存连接凭据，请检查系统钥匙串权限后重试。");
       }
     }
+    // Legacy headless hosts have no secret store. Never cache a rejected write.
+    this.memorySecrets.set(credentialKey, merged);
+  }
+
+  private async persistEndpointSecrets(input: PlatformEndpointUpsertInput): Promise<string | undefined> {
+    if (!input.secrets || !Object.values(input.secrets).some(v => typeof v === "string" && v.trim())) {
+      return input.endpointId;
+    }
+    const id = input.endpointId?.trim() || `ep:${input.platform}:${randomUUID().slice(0, 8)}`;
+    const previous = this.store.getEndpoint(id);
+    if (previous && previous.platform !== input.platform) throw new Error("不能跨平台替换已有账号。");
+    await this.saveSecrets(previous?.credentialKey ?? `connector:${id}`, input.secrets);
+    return id;
   }
 
   private async deleteSecrets(credentialKey: string): Promise<void> {
@@ -764,12 +776,11 @@ export class ConnectorManager {
       if (!updated) throw new Error("原连接已移除。");
       return { ...updated, hasSecret: await this.hasStoredSecrets(updated) };
     }
-    const saved = this.store.upsertEndpoint(input);
+    // Publish the new configuration only after the host has accepted its credentials.
+    const endpointId = await this.persistEndpointSecrets(input);
+    const saved = this.store.upsertEndpoint({ ...input, endpointId });
     if (saved.enabled && this.plugins.get(saved.platform)?.accountOnly) {
       this.store.updateEndpointStatus(saved.id, "connecting");
-    }
-    if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
-      await this.saveSecrets(saved.credentialKey, input.secrets);
     }
     let refreshed = this.store.getEndpoint(saved.id) ?? saved;
     if (refreshed.enabled) {
@@ -899,12 +910,11 @@ export class ConnectorManager {
       throw new Error("连接绑定失效，请重新选择账号。");
     }
     await this.checkEndpointChange({...input, endpointId:input.endpointId ?? binding?.endpointId});
-    const saved = this.store.upsertPartnerConnector(input);
+    const { requestedEndpointId } = this.store.validateBindingTarget(input);
+    const endpointId = await this.persistEndpointSecrets({ ...input, endpointId: requestedEndpointId });
+    const saved = this.store.upsertPartnerConnector({ ...input, endpointId });
     if (saved.endpoint.enabled && this.plugins.get(saved.endpoint.platform)?.accountOnly) {
       this.store.updateEndpointStatus(saved.endpoint.id, "connecting");
-    }
-    if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
-      await this.saveSecrets(saved.endpoint.credentialKey, input.secrets);
     }
     const refreshed = this.store.getEndpoint(saved.endpoint.id) ?? saved.endpoint;
     const hasSecret = await this.hasStoredSecrets(refreshed);

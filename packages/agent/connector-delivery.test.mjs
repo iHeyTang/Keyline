@@ -321,3 +321,41 @@ test("automation requires an authorized main channel and never widens a thread t
   await push();
   assert.equal(sends.length, 1);
 });
+
+test("host credential refusal never publishes new endpoints, bindings or rejected in-memory credentials", async t => {
+  const { deps, manager, store, endpoint, binding, input } = fixture(t);
+  deps.hostSecretSet = async () => { throw new Error("denied"); };
+  const replacement = { ...input, externalAppId: "new", secrets: { token: "rejected" } };
+  await assert.rejects(manager.upsertEndpoint(replacement), /钥匙串/);
+  await assert.rejects(manager.upsertPartnerConnector(replacement), /钥匙串/);
+  await assert.rejects(manager.upsertEndpoint({ ...replacement, endpointId: endpoint.id }), /钥匙串/);
+  await assert.rejects(manager.upsertPartnerConnector({ ...replacement, bindingId: binding.id }), /钥匙串/);
+  assert.equal(store.listEndpoints().length, 1);
+  assert.equal(store.listPartnerConnectors().length, 1);
+  assert.equal(store.getEndpoint(endpoint.id).externalAppId, "A");
+  assert.equal(manager.memorySecrets.size, 0);
+  delete deps.hostSecretSet;
+  const saved = await manager.upsertEndpoint({ ...input, enabled: false, secrets: { token: "memory" } });
+  assert.equal(saved.hasSecret, true);
+  assert.equal(manager.memorySecrets.get(saved.credentialKey).token, "memory");
+});
+
+test("an authenticated replacement cannot take over GitHub when the host rejects persistence", async t => {
+  const { deps, manager, store } = fixture(t);
+  const saved = new Map();
+  deps.hostSecretGet = async key => saved.get(key);
+  deps.hostSecretSet = async (key, value) => { saved.set(key, value); };
+  deps.fetchImpl = async (url, init) => {
+    const other = new Headers(init.headers).get("authorization").includes("replacement");
+    return Response.json({ id: other ? 202 : 101, login: other ? "second" : "first" });
+  };
+  const account = { platform: "github", label: "Fixture", enabled: true, config: { githubApiBaseUrl: "https://github.invalid" } };
+  const ep = await manager.upsertEndpoint({ ...account, secrets: { githubToken: "original" } });
+  deps.hostSecretSet = async () => { throw new Error("denied"); };
+  const update = await manager.upsertEndpoint({ ...account, endpointId: ep.id, secrets: { githubToken: "replacement" } });
+  assert.equal(update.status, "error");
+  assert.match(update.lastError, /钥匙串/);
+  assert.equal(store.getEndpoint(ep.id).externalActorId, "101");
+  assert.equal(manager.memorySecrets.get(ep.credentialKey).githubToken, "original");
+  await assert.rejects(manager.commentGitHubIssue({ endpointId: ep.id, repo: "a/b", issueNumber: 1, body: "test" }), /身份/);
+});

@@ -505,7 +505,7 @@ export class ConnectorStore {
     this.db.prepare("DELETE FROM external_posted_ids WHERE created_at < ?").run(now - maxAgeMs);
   }
 
-  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
+  validateBindingTarget(input: PartnerConnectorUpsertInput) {
     const existingBinding = input.bindingId ? this.getBinding(input.bindingId) : undefined;
     const requestedEndpointId = input.endpointId?.trim() || existingBinding?.endpointId;
     const existingEndpoint = requestedEndpointId ? this.getEndpoint(requestedEndpointId) : undefined;
@@ -519,6 +519,11 @@ export class ConnectorStore {
       throw new Error("该机器人当前已绑定其他伙伴，请先确认转绑或选择其他连接。");
     }
 
+    return { existingBinding, requestedEndpointId, existingEndpoint, exclusive };
+  }
+
+  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
+    const { existingBinding, requestedEndpointId, existingEndpoint, exclusive } = this.validateBindingTarget(input);
     // When binding to an existing endpoint without specifying label/enabled, preserve software-level endpoint settings
     const endpoint = this.upsertEndpoint({
       ...(requestedEndpointId ? { endpointId: requestedEndpointId } : {}),
