@@ -87,24 +87,6 @@
   background: var(--keyline-surface-border);
 }
 
-.tools-ws-banner {
-  flex-shrink: 0;
-  margin: 10px 20px 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  font-size: var(--keyline-font-size-label);
-}
-
-.tools-ws-banner[data-tone="ok"] {
-  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
-  color: var(--keyline-text-primary);
-}
-
-.tools-ws-banner[data-tone="error"] {
-  background: color-mix(in srgb, var(--keyline-status-destructive) 10%, transparent);
-  color: var(--keyline-status-destructive);
-}
-
 .tools-ws-stage-body {
   flex: 1;
   min-width: 0;

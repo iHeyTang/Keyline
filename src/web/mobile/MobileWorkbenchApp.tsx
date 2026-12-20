@@ -20,7 +20,6 @@ import {
   MobileBottomSheet,
   MobileConnectionBanner,
   MobileTabBar,
-  MobileToastHost,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import { useMobileNavigation } from "./mobile-navigation.ts";
@@ -248,9 +247,6 @@ export function MobileWorkbenchApp() {
 
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />
-
-      {/* Global Floating Toast */}
-      <MobileToastHost toast={store.toast} onDismiss={store.dismissToast} />
     </div>
   );
 }

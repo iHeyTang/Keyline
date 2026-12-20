@@ -14,6 +14,7 @@ import type {
   Snapshot,
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
+import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   cloudBridge,
@@ -41,12 +42,6 @@ interface WorkspaceBundlePayload {
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
-export interface MobileToastMessage {
-  id: number;
-  text: string;
-  tone: "info" | "ok" | "error";
-}
-
 export function useMobileWorkspace() {
   const { tr } = useI18n();
   const bridge = useSyncExternalStore(cloudBridge.subscribeState, cloudBridge.getSnapshot);
@@ -66,28 +61,16 @@ export function useMobileWorkspace() {
   const [activeAsyncCommands, setActiveAsyncCommands] = useState<ActiveAsyncCommandSummary[]>([]);
   const [activeWakeupWatches, setActiveWakeupWatches] = useState<ActiveWakeupWatchSummary[]>([]);
   const [activeRunCountsByAgent, setActiveRunCountsByAgent] = useState<Record<string, number>>({});
-  const [toast, setToast] = useState<MobileToastMessage | null>(null);
+  const showNotice = useNotice();
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
 
-  const toastTimerRef = useRef<number | null>(null);
   const debounceRefreshRef = useRef<number | null>(null);
   const activeOrgIdRef = useRef<string | null>(null);
   activeOrgIdRef.current = activeOrgId;
 
   const showToast = useCallback((text: string, tone: "info" | "ok" | "error" = "info") => {
-    const id = Date.now() + Math.random();
-    setToast({ id, text, tone });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, tone === "error" ? 4200 : 2800);
-  }, []);
-
-  const dismissToast = useCallback(() => {
-    setToast(null);
-  }, []);
+    showNotice(text, { tone: tone === "ok" ? "success" : tone });
+  }, [showNotice]);
 
   const applyBundle = useCallback((bundle: WorkspaceBundlePayload | null | undefined) => {
     if (!bundle || typeof bundle !== "object") return;
@@ -147,10 +130,6 @@ export function useMobileWorkspace() {
       if (debounceRefreshRef.current !== null) {
         window.clearTimeout(debounceRefreshRef.current);
         debounceRefreshRef.current = null;
-      }
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-        toastTimerRef.current = null;
       }
     };
   }, [refreshWorkspace, bridge.session?.user.id]);
@@ -425,9 +404,7 @@ export function useMobileWorkspace() {
     workstations,
     onlineWorkstations,
     otherDevices,
-    toast,
     showToast,
-    dismissToast,
     refreshWorkspace,
     switchOrganization,
     uploadFiles,

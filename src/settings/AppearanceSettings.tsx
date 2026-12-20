@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { Modal } from "../../packages/ui/index.js";
 import "../../packages/ui/modal.css";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { useThemeSettings } from "../shared/theme-runtime";
 import {
@@ -454,9 +455,8 @@ export function AppearanceSettings() {
     return tag;
   }, [tr]);
 
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
-  const noticeTimerRef = useRef<number | null>(null);
 
   // Theme Editor Modal state
   const [editingTheme, setEditingTheme] = useState<ThemeDefinition | null>(null);
@@ -464,7 +464,6 @@ export function AppearanceSettings() {
   const [starterBaseId, setStarterBaseId] = useState<string>(DEFAULT_THEME_ID);
   const [editorMode, setEditorMode] = useState<ResolvedAppearance>(resolvedAppearance);
   const [editorError, setEditorError] = useState("");
-  const [copiedInModal, setCopiedInModal] = useState(false);
 
   // Import / Export Modal state
   const [importOpen, setImportOpen] = useState(false);
@@ -474,24 +473,9 @@ export function AppearanceSettings() {
 
   const persistedActiveTheme = useMemo(() => findActiveTheme(settings), [settings]);
 
-  const flashNotice = useCallback((message: string, durationMs = 2200) => {
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-    setNotice(message);
-    if (message) {
-      noticeTimerRef.current = window.setTimeout(() => {
-        noticeTimerRef.current = null;
-        setNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
-
   // Revert any live preview if component unmounts without saving.
   useEffect(() => {
     return () => {
-      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       previewSettings(null);
     };
   }, [previewSettings]);
@@ -521,7 +505,6 @@ export function AppearanceSettings() {
     const source = baseTheme ?? persistedActiveTheme;
     setError("");
     setEditorError("");
-    setCopiedInModal(false);
     setImportOpen(false);
     setExportTheme(null);
     const cloned = cloneThemeForCustomization(source, allThemes);
@@ -534,7 +517,6 @@ export function AppearanceSettings() {
   const openEditThemeModal = useCallback((theme: ThemeDefinition) => {
     setError("");
     setEditorError("");
-    setCopiedInModal(false);
     setImportOpen(false);
     setExportTheme(null);
     setEditingTheme({
@@ -550,7 +532,6 @@ export function AppearanceSettings() {
     setEditingTheme(null);
     setEditingIsNew(false);
     setEditorError("");
-    setCopiedInModal(false);
     previewSettings(null);
   }, [previewSettings]);
 
@@ -591,8 +572,8 @@ export function AppearanceSettings() {
     });
     setEditingTheme(null);
     setEditingIsNew(false);
-    flashNotice(tr("已保存并应用「{name}」", "Saved and applied “{name}”", { name: savedTheme.name }));
-  }, [editingTheme, flashNotice, saveSettings, settings, tr]);
+    showNotice(tr("已保存并应用「{name}」", "Saved and applied “{name}”", { name: savedTheme.name }));
+  }, [editingTheme, showNotice, saveSettings, settings, tr]);
 
   const handleDeleteCustomTheme = useCallback(async (theme: ThemeDefinition) => {
     const nextCustom = settings.customThemes.filter((t) => t.id !== theme.id);
@@ -605,8 +586,8 @@ export function AppearanceSettings() {
       activeThemeId: nextActiveId,
       customThemes: nextCustom,
     });
-    flashNotice(tr("已删除「{name}」", "Deleted “{name}”", { name: theme.name }));
-  }, [exportTheme?.id, flashNotice, saveSettings, settings, tr]);
+    showNotice(tr("已删除「{name}」", "Deleted “{name}”", { name: theme.name }));
+  }, [exportTheme?.id, showNotice, saveSettings, settings, tr]);
 
   const handleDuplicateCustomTheme = useCallback(async (theme: ThemeDefinition) => {
     if (settings.customThemes.length >= MAX_CUSTOM_THEMES) {
@@ -619,8 +600,8 @@ export function AppearanceSettings() {
       activeThemeId: copy.id,
       customThemes: [...settings.customThemes, copy],
     });
-    flashNotice(tr("已复制为「{name}」", "Duplicated as “{name}”", { name: copy.name }));
-  }, [allThemes, flashNotice, saveSettings, settings, tr]);
+    showNotice(tr("已复制为「{name}」", "Duplicated as “{name}”", { name: copy.name }));
+  }, [allThemes, showNotice, saveSettings, settings, tr]);
 
   const handleImportFileChange = useCallback((event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -661,22 +642,22 @@ export function AppearanceSettings() {
     });
     setImportOpen(false);
     setImportText("");
-    flashNotice(tr("已导入并应用「{name}」", "Imported and applied “{name}”", { name: imported.name }));
-  }, [flashNotice, parsedImport, saveSettings, settings, tr]);
+    showNotice(tr("已导入并应用「{name}」", "Imported and applied “{name}”", { name: imported.name }));
+  }, [showNotice, parsedImport, saveSettings, settings, tr]);
 
   const exportJson = useMemo(() => (exportTheme ? serializeThemeExport(exportTheme) : ""), [exportTheme, locale]);
 
   const handleCopyExportJson = useCallback(async (theme: ThemeDefinition) => {
     await copyTextToClipboard(serializeThemeExport(theme));
-    flashNotice(tr("已复制「{name}」主题 JSON", "Copied theme JSON for “{name}”", { name: theme.name }));
-  }, [flashNotice, tr]);
+    showNotice(tr("已复制「{name}」主题 JSON", "Copied theme JSON for “{name}”", { name: theme.name }));
+  }, [showNotice, tr]);
 
   const handleDownloadExportJson = useCallback((theme: ThemeDefinition) => {
     const json = serializeThemeExport(theme);
     const safeName = theme.id.replace(/[^a-z0-9_-]+/gi, "-") || "keyline-theme";
     downloadJsonFile(`${safeName}.keyline-theme.json`, json);
-    flashNotice(tr("已导出 {filename}", "Exported {filename}", { filename: `${safeName}.keyline-theme.json` }));
-  }, [flashNotice, tr]);
+    showNotice(tr("已导出 {filename}", "Exported {filename}", { filename: `${safeName}.keyline-theme.json` }));
+  }, [showNotice, tr]);
 
   const updateEditorPalette = useCallback((patch: Partial<ThemePalette>) => {
     setEditingTheme((prev) => {
@@ -726,7 +707,6 @@ export function AppearanceSettings() {
           "独立切换浅色与深色模式、选用多套内置配色，或打造并导入导出你的专属自定义主题。",
           "Switch light and dark modes, choose built-in color schemes, or craft and share your own custom themes.",
         )}
-        actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
       />
 
       {error && (
@@ -736,10 +716,7 @@ export function AppearanceSettings() {
       )}
 
       {/* 1. Appearance Mode */}
-      <SettingsGroup
-        title={tr("外观模式", "Appearance Mode")}
-        actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
-      >
+      <SettingsGroup title={tr("外观模式", "Appearance Mode")}>
         <div className="kl-appearance-mode-grid" role="group" aria-label={tr("外观模式选择", "Appearance mode selection")}>
           {modeOptions.map((item) => {
             const selected = settings.appearanceMode === item.mode;
@@ -752,7 +729,7 @@ export function AppearanceSettings() {
                 onClick={() => {
                   setError("");
                   void setAppearanceMode(item.mode).then(() => {
-                    flashNotice(tr("外观已切换为「{label}」", "Switched appearance to “{label}”", { label: item.label }), 1800);
+                    showNotice(tr("外观已切换为「{label}」", "Switched appearance to “{label}”", { label: item.label }));
                   });
                 }}
               >
@@ -809,7 +786,7 @@ export function AppearanceSettings() {
                   onClick={() => {
                     setError("");
                     void setActiveThemeId(theme.id).then(() => {
-                      flashNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }), 1800);
+                      showNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }));
                     });
                   }}
                 >
@@ -900,7 +877,7 @@ export function AppearanceSettings() {
                     onClick={() => {
                       setError("");
                       void setActiveThemeId(theme.id).then(() => {
-                        flashNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }), 1800);
+                        showNotice(tr("已切换主题「{name}」", "Switched to theme “{name}”", { name: theme.name }));
                       });
                     }}
                   >
@@ -972,14 +949,9 @@ export function AppearanceSettings() {
               <button
                 type="button"
                 className="kl-btn-ghost"
-                onClick={() => {
-                  void copyTextToClipboard(serializeThemeExport(editingTheme)).then(() => {
-                    setCopiedInModal(true);
-                    window.setTimeout(() => setCopiedInModal(false), 1800);
-                  });
-                }}
+                onClick={() => { void handleCopyExportJson(editingTheme); }}
               >
-                {copiedInModal ? tr("已复制 JSON ✓", "Copied JSON ✓") : tr("复制 JSON", "Copy JSON")}
+                {tr("复制 JSON", "Copy JSON")}
               </button>
               <div className="kl-modal-footer-right">
                 <button type="button" className="kl-btn-secondary" onClick={closeEditorModal}>

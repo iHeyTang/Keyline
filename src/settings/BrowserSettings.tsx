@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "../../packages/ui/index.js";
 import type { BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
 import {
@@ -23,6 +23,7 @@ import {
   type BrowserSearchEngine,
   type BrowserSearchEngineOption,
 } from "../shared/browser-library";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { requestBrowserFavicons } from "../shared/browser-favicons";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -53,23 +54,8 @@ export function BrowserSettings() {
   const [quickUrl, setQuickUrl] = useState("");
   const [quickLabel, setQuickLabel] = useState("");
   const [quickError, setQuickError] = useState("");
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
-  const noticeTimerRef = useRef<number | null>(null);
-
-  const showNotice = useCallback((message: string, durationMs = 2000) => {
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-    setNotice(message);
-    if (message) {
-      noticeTimerRef.current = window.setTimeout(() => {
-        noticeTimerRef.current = null;
-        setNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
 
   useEffect(() => subscribeBrowserLibrary(setLibrary), []);
 
@@ -100,9 +86,6 @@ export function BrowserSettings() {
     return () => {
       mounted = false;
       unlisten?.();
-      if (noticeTimerRef.current !== null) {
-        window.clearTimeout(noticeTimerRef.current);
-      }
     };
   }, []);
 
@@ -182,10 +165,7 @@ export function BrowserSettings() {
 
       <BrowserLinkSettings />
 
-      <SettingsGroup
-        title={tr("浏览与界面", "Browsing & Interface")}
-        actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
-      >
+      <SettingsGroup title={tr("浏览与界面", "Browsing & Interface")}>
         <SettingsRow
           label={tr("默认搜索引擎", "Default Search Engine")}
           htmlFor="settings-browser-search-engine"
@@ -529,7 +509,6 @@ export function BrowserSettings() {
               "Imported {bookmarks} bookmarks and {history} history items",
               { bookmarks: summary.bookmarksAdded, history: summary.historyAdded },
             ),
-            2600,
           );
         }}
       />

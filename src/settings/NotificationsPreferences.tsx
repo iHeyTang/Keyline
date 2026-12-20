@@ -19,6 +19,7 @@ import {
   formatNotificationTestReport,
   type NativeNotificationDeliveryReport,
 } from "../shared/desktop-notifications";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -120,45 +121,14 @@ export function NotificationsPreferences({
   const [islandSettings, setIslandSettings] = useState<DynamicIslandSettingsRecord>(() => defaultDynamicIslandSettings());
   const [permStatus, setPermStatus] = useState<SystemPermissionStatus | null>(null);
   const [testing, setTesting] = useState(false);
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
 
   const [remoteSnap, setRemoteSnap] = useState<RemoteApprovalSettingsSnapshot | null>(null);
   const [remoteBusy, setRemoteBusy] = useState(false);
-  const [remoteNotice, setRemoteNotice] = useState("");
   const [remoteError, setRemoteError] = useState("");
   const [delayDraft, setDelayDraft] = useState<string | undefined>(undefined);
   const mountedRef = useRef(true);
-  const noticeTimerRef = useRef<number | null>(null);
-  const remoteNoticeTimerRef = useRef<number | null>(null);
-
-  const showNotice = useCallback((message: string, durationMs = 2200) => {
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-    setNotice(message);
-    if (message) {
-      noticeTimerRef.current = window.setTimeout(() => {
-        noticeTimerRef.current = null;
-        setNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
-
-  const showRemoteNotice = useCallback((message: string, durationMs = 2000) => {
-    if (remoteNoticeTimerRef.current !== null) {
-      window.clearTimeout(remoteNoticeTimerRef.current);
-      remoteNoticeTimerRef.current = null;
-    }
-    setRemoteNotice(message);
-    if (message) {
-      remoteNoticeTimerRef.current = window.setTimeout(() => {
-        remoteNoticeTimerRef.current = null;
-        setRemoteNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
 
   const refreshPerm = useCallback(() => {
     void fetchSystemPermissions()
@@ -249,8 +219,6 @@ export function NotificationsPreferences({
     return () => {
       mountedRef.current = false;
       window.removeEventListener("focus", handleFocus);
-      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-      if (remoteNoticeTimerRef.current !== null) window.clearTimeout(remoteNoticeTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
   }, [refreshPerm]);
@@ -288,7 +256,7 @@ export function NotificationsPreferences({
         setRemoteSnap(updated);
         setDelayDraft(undefined);
       }
-      showRemoteNotice(savedMessage, 2000);
+      showNotice(savedMessage);
     } catch (failure) {
       setRemoteError(typeof failure === "string" ? failure : tr("保存手机审批设置失败。", "Failed to save mobile approval settings."));
     } finally {
@@ -410,10 +378,7 @@ export function NotificationsPreferences({
         )}
       />
 
-      <SettingsGroup
-        title={tr("桌面与系统提醒", "Desktop & System Alerts")}
-        actions={notice ? <span className="settings-saved" role="status">{notice}</span> : undefined}
-      >
+      <SettingsGroup title={tr("桌面与系统提醒", "Desktop & System Alerts")}>
         <SettingsRow
           label={tr("桌面浮层主提醒通道", "Desktop Overlay Alert Routing")}
           htmlFor="settings-overlay-priority"
@@ -438,7 +403,7 @@ export function NotificationsPreferences({
                     if (mountedRef.current && saved?.overlayPriority) {
                       setOverlayPriority(saved.overlayPriority);
                     }
-                    showNotice(tr("提醒路由已保存", "Alert routing saved"), 1800);
+                    showNotice(tr("提醒路由已保存", "Alert routing saved"));
                   })
                   .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存提醒路由失败。", "Failed to save alert routing.")));
               }}
@@ -487,7 +452,6 @@ export function NotificationsPreferences({
                     if (mountedRef.current && saved) setIslandSettings(saved);
                     showNotice(
                       nextVal ? tr("已开启灵动岛提醒", "Dynamic Island alerts enabled") : tr("已关闭灵动岛提醒", "Dynamic Island alerts disabled"),
-                      1800,
                     );
                   })
                   .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存灵动岛提醒设置失败。", "Failed to save Dynamic Island alert settings.")));
@@ -539,7 +503,6 @@ export function NotificationsPreferences({
                     if (mountedRef.current && saved) setPetSettings(saved);
                     showNotice(
                       nextVal ? tr("已开启桌宠气泡", "Desktop Pet bubbles enabled") : tr("已改为系统通知", "Switched to system notifications"),
-                      1800,
                     );
                   })
                   .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存桌宠气泡设置失败。", "Failed to save Desktop Pet bubble settings.")));
@@ -572,7 +535,7 @@ export function NotificationsPreferences({
                           setPermStatus("denied");
                         }
                         if (feedback.notice) {
-                          showNotice(feedback.notice, 2200);
+                          showNotice(feedback.notice);
                         } else {
                           showNotice("");
                         }
@@ -600,7 +563,7 @@ export function NotificationsPreferences({
                     void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
                       .then((saved) => {
                         if (saved) setEnabled(saved.enabled);
-                        showNotice(next ? tr("已开启", "Enabled") : tr("已关闭", "Disabled"), 1800);
+                        showNotice(next ? tr("已开启", "Enabled") : tr("已关闭", "Disabled"));
                         if (next) refreshPerm();
                       })
                       .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存通知设置失败。", "Failed to save notification settings.")));
@@ -649,10 +612,7 @@ export function NotificationsPreferences({
       </SettingsGroup>
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
 
-      <SettingsGroup
-        title={tr("手机远程拍板", "Mobile Remote Approval")}
-        actions={remoteNotice ? <span className="settings-saved" role="status">{remoteNotice}</span> : undefined}
-      >
+      <SettingsGroup title={tr("手机远程拍板", "Mobile Remote Approval")}>
         <SettingsRow
           label={tr("超时转发渠道", "Timeout Forwarding Channel")}
           htmlFor="settings-remote-approval-channel"

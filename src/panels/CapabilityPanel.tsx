@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CapabilityAccount, CapabilityIdentity, CapabilityPlugin, CapabilityReceipt, CapabilitySnapshot,
 } from "../../packages/agent/plugins/capability-types.ts";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { ConnectorQrCardView } from "./AgentSnippetCard";
 import type { ConnectorQrSnippetCard } from "./agent-snippets";
@@ -40,6 +41,7 @@ export function CapabilityPanel(props: PanelProps) {
   const [snapshot, setSnapshot] = useState<CapabilitySnapshot>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const showNotice = useNotice();
   const latest = useRef(0);
   const lock = useRef(false);
   const load = useCallback(async () => {
@@ -78,16 +80,21 @@ export function CapabilityPanel(props: PanelProps) {
     return () => window.clearInterval(timer);
   }, [load, authenticating, working, props.grantsOnly, props.manage]);
 
+  const dismissError = () => {
+    setError("");
+    showNotice("");
+  };
+
   const run: Operation = async (callback) => {
     if (lock.current) return;
     lock.current = true;
     latest.current++;
     setBusy(true);
-    setError("");
+    dismissError();
     try {
       await callback();
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure));
+      showNotice(failure instanceof Error ? failure.message : String(failure), { tone: "error" });
     } finally {
       await load();
       setBusy(false);
@@ -104,7 +111,7 @@ export function CapabilityPanel(props: PanelProps) {
         {snapshot && !plugins.length && <p>{tr("暂无可用插件。", "No plugins available.")}</p>}
         {snapshot && plugins.map(plugin => {
           const account = <PluginAccounts key={plugin.slug + "@" + plugin.version} {...props}
-            plugin={plugin} snapshot={snapshot} run={run} reload={load} onDismissError={() => setError("")} />;
+            plugin={plugin} snapshot={snapshot} run={run} reload={load} onDismissError={dismissError} />;
           if (props.view || props.flowBinding) return account;
           return <details key={plugin.slug} className="kl-cap-stack">
             <summary>{plugin.name} · {plugin.identities.filter(i => i.connected).length} {tr("已连接", "connected")}</summary>
@@ -323,7 +330,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
   const [selected, setSelected] = useState("");
   const [choices, setChoices] = useState<Map<string, { receiptId: string; item: ResourceChoice }>>(new Map());
   const [focus, setFocus] = useState<string>();
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -348,14 +355,14 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
   const showReceipt = (send: () => Promise<CapabilityReceipt>) => run(async () => {
     const saved = await send();
     setFocus(saved.id);
-    setNotice("");
+    showNotice("");
   });
 
   const cite = async (id: string, partId?:string) => {
     const ref = await capabilities.reference(scope, id, partId);
     if (mounted.current) {
       props.onReference?.(capabilityCitation(plugin.name, ref));
-      setNotice(tr("已引用到草稿，请核对后再发送。", "Added to draft. Review before sending."));
+      showNotice(tr("已引用到草稿，请核对后再发送。", "Added to draft. Review before sending."));
     }
   };
   const open = async (id: string, artifact=false, linkId?:string) => {
@@ -374,21 +381,20 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
             <button type="button" key={id} aria-pressed={section === id} onClick={() => {
               setSection(id);
               props.onDismissError();
-              setNotice("");
+              showNotice("");
               if (id === "history" || id === "use") setFocus(undefined);
             }}>{label}</button>
           ))}
         </div>
       )}
-      {notice && <small role="status">{notice}</small>}
       {(fallback || (!panel && sections.some(view => view.panelEntry) && identity.connected)) && section === "use" && <p role="alert">{tr("面板加载失败，已切换到基础操作。","Panel failed to load. Using basic actions.")}</p>}
       {custom && (
         <CapabilityFrame html={panel.html} title={sections[0].title} account={account}
           active={section === "use" && !receipt} actions={actions.map(a => a.id)} receipts={receipts}
           onFailure={() => setFallback(true)}
-          onReview={id => { setSection("use"); setFocus(id); setNotice(""); }}
+          onReview={id => { setSection("use"); setFocus(id); showNotice(""); }}
           run={async (actionId,input) => {
-            setNotice("");
+            showNotice("");
             const saved = await capabilities.run(scope,target,actionId,input,crypto.randomUUID(),{id:panel.viewId,revision});
             if (mounted.current) {
               if (saved.status === "pending" || saved.status === "unknown") await props.reload();
@@ -405,7 +411,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
           grants={snapshot.grants}
           onChange={(grant, enabled) => run(async () => {
             await capabilities.grant(grant, enabled);
-            setNotice(enabled ? tr("已授权", "Access granted") : tr("已撤销", "Access revoked"));
+            showNotice(enabled ? tr("已授权", "Access granted") : tr("已撤销", "Access revoked"));
           })} />
       )}
       {section === "events" && events.map(event => (
@@ -422,7 +428,7 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
       {(section === "history" || section === "use") && (receipt ? (
         <CapabilityResult key={receipt.id} receipt={receipt} action={receiptAction} identity={identity}
           webApp={plugin.webApps.find((app) => app.account === account && matchesWebApp(app,receipt.result?.url))}
-          onBack={() => { setFocus(undefined); setNotice(""); }}
+          onBack={() => { setFocus(undefined); showNotice(""); }}
           onDecide={(approve,subject) => showReceipt(() => capabilities.decide(receipt.id, approve,subject))}
           onRefresh={() => showReceipt(() => capabilities.refresh(receipt.id))}
           onReference={agentId && props.onReference ? (partId) => run(() => cite(receipt.id,partId)) : undefined}

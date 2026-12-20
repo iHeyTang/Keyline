@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   classifyInlineA2UIAction,
   formatA2UIActionPreview,
@@ -15,6 +15,7 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { InlineA2UIToolWindow } from "./InlineA2UIToolWindow";
@@ -105,8 +106,6 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   const [sending, setSending] = useState(false);
   const [closedLocally, setClosedLocally] = useState(false);
   const [shelvedLocally, setShelvedLocally] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: "ok" | "info" | "warn"; text: string } | null>(null);
-  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialDmKey = useMemo(() => {
     try {
       return JSON.stringify(surface.dataModel);
@@ -131,18 +130,10 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     }
   }, [interaction.matterWaiting]);
 
-  useEffect(() => () => {
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-  }, []);
-
+  const showNotice = useNotice();
   const flashFeedback = useCallback((text: string, tone: "ok" | "info" | "warn" = "ok") => {
-    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-    setFeedback({ tone, text });
-    feedbackTimerRef.current = setTimeout(() => {
-      feedbackTimerRef.current = null;
-      setFeedback(null);
-    }, 2400);
-  }, []);
+    showNotice(text, { tone: tone === "ok" ? "success" : tone });
+  }, [showNotice]);
 
   const liveSurface = useMemo<A2UISurfaceState>(
     () => ({ ...surface, dataModel }),
@@ -525,7 +516,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
 
     if (name === "toast") {
       const text = typeof ctx.text === "string" ? ctx.text.trim() : "";
-      if (text) flashFeedback(text, "info");
+      if (text) flashFeedback(tr("卡片 · {text}", "Card · {text}", { text }), "info");
       return;
     }
 
@@ -641,11 +632,6 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           )}
           inline
         />
-        {feedback && (
-          <div className="a2ui-inline-feedback" data-tone={feedback.tone} role="status">
-            {feedback.text}
-          </div>
-        )}
       </div>
     </A2UIErrorBoundary>
   );

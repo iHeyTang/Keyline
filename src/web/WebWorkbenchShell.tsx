@@ -1,5 +1,6 @@
 import { lazy, Suspense, useSyncExternalStore } from "react";
 import { WindowErrorBoundary } from "../app/WindowErrorBoundary";
+import { NoticeProvider } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { useMobileWebViewport } from "../shared/mobile-web";
 import { cloudBridge } from "./cloud-bridge";
@@ -43,11 +44,13 @@ export function WebWorkbenchShell() {
             </div>
           }
         >
-          {isMobileWeb ? (
-            <MobileWorkbenchApp key={snap.session.user.id} />
-          ) : (
-            <DesktopWebWorkbench userId={snap.session.user.id} />
-          )}
+          <NoticeProvider>
+            {isMobileWeb ? (
+              <MobileWorkbenchApp key={snap.session.user.id} />
+            ) : (
+              <DesktopWebWorkbench userId={snap.session.user.id} />
+            )}
+          </NoticeProvider>
         </Suspense>
       </WindowErrorBoundary>
     </div>

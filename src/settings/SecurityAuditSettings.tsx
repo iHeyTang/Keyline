@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr as translate, useI18n } from "../shared/i18n";
 import {
   SettingsGroup,
@@ -320,8 +321,8 @@ export function SecurityAuditSettings() {
   const [busy, setBusy] = useState(false);
   const [curatingPolicy, setCuratingPolicy] = useState(false);
   const [confirmClearPolicies, setConfirmClearPolicies] = useState(false);
-  const [notice, setNotice] = useState<{ text: string; jumpTab?: SecurityTabId; jumpLabel?: string } | null>(null);
-  const [error, setError] = useState("");
+  const showNotice = useNotice();
+  const setError = useNotice("error");
 
   const loadAll = useCallback(async () => {
     setBusy(true);
@@ -351,7 +352,7 @@ export function SecurityAuditSettings() {
     } finally {
       setBusy(false);
     }
-  }, [categoryFilter, riskFilter, query]);
+  }, [categoryFilter, riskFilter, query, setError]);
 
   useEffect(() => {
     void loadAll();
@@ -362,9 +363,7 @@ export function SecurityAuditSettings() {
     try {
       const next = await workspaceRpc<OsSandboxSettingsView>("os_sandbox_settings_update", { settings: patch });
       setSandbox(next);
-      setNotice({
-        text: tr("内核级硬沙箱策略已更新并写入审计日志。", "Kernel sandbox policy updated and recorded in the audit log."),
-      });
+      showNotice(tr("内核级硬沙箱策略已更新并写入审计日志。", "Kernel sandbox policy updated and recorded in the audit log."));
       void loadAll();
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("更新沙箱策略失败。", "Failed to update sandbox policy."));
@@ -392,9 +391,7 @@ export function SecurityAuditSettings() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setNotice({
-        text: tr("已导出审计日志 {filename}。", "Exported audit log {filename}.", { filename: res.filename }),
-      });
+      showNotice(tr("已导出审计日志 {filename}。", "Exported audit log {filename}.", { filename: res.filename }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("导出审计日志失败。", "Failed to export audit log."));
     } finally {
@@ -404,18 +401,21 @@ export function SecurityAuditSettings() {
 
   const handleClearOld = async () => {
     setBusy(true);
+    setError("");
     try {
       const res = await workspaceRpc<{ removed: number }>("audit_trail_clear", { olderThanDays: 30 });
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已清理 30 天前的 {count} 条历史审计记录。",
           res.removed === 1
             ? "Cleared {count} audit entry older than 30 days."
             : "Cleared {count} audit entries older than 30 days.",
           { count: res.removed },
         ),
-      });
+      );
       await loadAll();
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("清理审计记录失败。", "Failed to clear audit entries."));
     } finally {
       setBusy(false);
     }
@@ -430,13 +430,13 @@ export function SecurityAuditSettings() {
         { id: grant.id },
       );
       setMcpGrants(res.grants ?? []);
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已撤销 MCP 服务「{serverName}」的始终允许授权。",
           "Revoked Always Allow grant for MCP server \"{serverName}\".",
           { serverName: grant.serverName },
         ),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("撤销 MCP 授权失败。", "Failed to revoke MCP grant."));
     } finally {
@@ -452,15 +452,15 @@ export function SecurityAuditSettings() {
         "mcp_elicitation_grants_clear",
       );
       setMcpGrants(res.grants ?? []);
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已清空 {count} 条 MCP 始终允许授权（同时已重置当前会话放行缓存）。",
           res.removed === 1
             ? "Cleared {count} MCP Always Allow grant (session allow cache reset)."
             : "Cleared {count} MCP Always Allow grants (session allow cache reset).",
           { count: res.removed },
         ),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("清空 MCP 授权失败。", "Failed to clear MCP grants."));
     } finally {
@@ -477,13 +477,13 @@ export function SecurityAuditSettings() {
         { id: grant.id },
       );
       setCommandGrants(res.grants ?? []);
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已撤销命令规则「{label}」的始终允许授权。",
           "Revoked Always Allow grant for command rule \"{label}\".",
           { label: grant.label },
         ),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("撤销命令授权失败。", "Failed to revoke command grant."));
     } finally {
@@ -499,15 +499,15 @@ export function SecurityAuditSettings() {
         "runtime_command_grants_clear",
       );
       setCommandGrants(res.grants ?? []);
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已清空 {count} 条命令/外发始终允许授权（同时已重置当前会话放行缓存）。",
           res.removed === 1
             ? "Cleared {count} command/outbound Always Allow grant (session allow cache reset)."
             : "Cleared {count} command/outbound Always Allow grants (session allow cache reset).",
           { count: res.removed },
         ),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("清空命令授权失败。", "Failed to clear command grants."));
     } finally {
@@ -521,11 +521,11 @@ export function SecurityAuditSettings() {
     try {
       const next = await workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_policy_set_mode", { mode });
       setAdaptivePolicy(next);
-      setNotice({
-        text: tr("已切换「帮我批准」动态学习模式为：{label}。", "Adaptive learning mode switched to: {label}.", {
+      showNotice(
+        tr("已切换「帮我批准」动态学习模式为：{label}。", "Adaptive learning mode switched to: {label}.", {
           label: getAdaptiveModeLabel(mode, tr),
         }),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("更新动态学习模式失败。", "Failed to update learning mode."));
     } finally {
@@ -541,14 +541,14 @@ export function SecurityAuditSettings() {
         AdaptiveApprovalPolicyView & { addedCount?: number; updatedCount?: number; retiredCount?: number }
       >("adaptive_approval_policy_curate_now");
       setAdaptivePolicy(next);
-      setNotice({
-        text: next.lastCuratedSummary
+      showNotice(
+        next.lastCuratedSummary
           || tr(
             "动态审批策略整理完成（新增 {added} 条、更新 {updated} 条）。",
             "Adaptive approval curation finished ({added} added, {updated} updated).",
             { added: next.addedCount ?? 0, updated: next.updatedCount ?? 0 },
           ),
-      });
+      );
       void loadAll();
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("整理近期审批历史失败。", "Failed to analyze recent approval history."));
@@ -569,11 +569,11 @@ export function SecurityAuditSettings() {
         ...patch,
       });
       setAdaptivePolicy(next);
-      setNotice({
-        text: tr("已更新动态策略「{scenario}」。", "Updated adaptive policy \"{scenario}\".", {
-          scenario: rule.scenario.slice(0, 36),
+      showNotice(
+        tr("已更新动态策略「{scenario}」。", "Updated adaptive policy \"{scenario}\".", {
+          scenario: rule.scenario.replace(/[。.]+$/, ""),
         }),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("更新动态审批策略失败。", "Failed to update adaptive policy."));
     } finally {
@@ -587,7 +587,7 @@ export function SecurityAuditSettings() {
     try {
       const next = await workspaceRpc<AdaptiveApprovalPolicyView>("adaptive_approval_rule_delete", { id: rule.id });
       setAdaptivePolicy(next);
-      setNotice({ text: tr("已删除动态策略。", "Deleted adaptive policy.") });
+      showNotice(tr("已删除动态策略。", "Deleted adaptive policy."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("删除动态审批策略失败。", "Failed to delete adaptive policy."));
     } finally {
@@ -602,11 +602,11 @@ export function SecurityAuditSettings() {
       const next = await workspaceRpc<AdaptiveApprovalPolicyView & { removed: number }>("adaptive_approval_policy_clear");
       setAdaptivePolicy(next);
       setConfirmClearPolicies(false);
-      setNotice({
-        text: tr("已清空 {count} 条动态审批策略。", "Cleared {count} adaptive approval policies.", {
+      showNotice(
+        tr("已清空 {count} 条动态审批策略。", "Cleared {count} adaptive approval policies.", {
           count: next.removed ?? 0,
         }),
-      });
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("清空动态审批策略失败。", "Failed to clear adaptive policies."));
     } finally {
@@ -623,14 +623,13 @@ export function SecurityAuditSettings() {
         { auditEventId: ev.id },
       );
       setAdaptivePolicy(next);
-      setNotice({
-        text: tr(
+      showNotice(
+        tr(
           "已生成收敛规则：后续遇到同类操作将弹窗请确认。",
           "Created tightening policy: similar operations will require confirmation next time.",
         ),
-        jumpTab: "approvals",
-        jumpLabel: tr("查看动态策略 →", "View Policies →"),
-      });
+        { action: { label: tr("查看动态策略 →", "View Policies →"), onClick: () => setActiveTab("approvals") } },
+      );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("生成收敛规则失败。", "Failed to create tightening policy."));
     } finally {
@@ -707,40 +706,6 @@ export function SecurityAuditSettings() {
           {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
         </Button>
       </div>
-
-      {error && (
-        <div className="sec-banner is-error" role="alert">
-          <span className="sec-banner-text">{error}</span>
-          <div className="sec-banner-actions">
-            <Button variant="text" size="small" onClick={() => setError("")}>
-              {tr("关闭", "Dismiss")}
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {notice && (
-        <div className="sec-banner is-notice" role="status">
-          <span className="sec-banner-text">{notice.text}</span>
-          <div className="sec-banner-actions">
-            {notice.jumpTab && notice.jumpLabel && activeTab !== notice.jumpTab && (
-              <Button
-                variant="capsule"
-                size="small"
-                onClick={() => {
-                  setActiveTab(notice.jumpTab!);
-                  setNotice(null);
-                }}
-              >
-                {notice.jumpLabel}
-              </Button>
-            )}
-            <Button variant="text" size="small" onClick={() => setNotice(null)}>
-              {tr("关闭", "Dismiss")}
-            </Button>
-          </div>
-        </div>
-      )}
 
       {/* ==================== TAB 1: APPROVALS & GRANTS ==================== */}
       {activeTab === "approvals" && (

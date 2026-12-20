@@ -1719,39 +1719,6 @@
   border-color: color-mix(in srgb, var(--keyline-text-primary) 14%, transparent);
 }
 
-/* ---------- Floating Toast inside ToolPanelHost ---------- */
-
-.a2ui-toast {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  z-index: 20;
-  padding: 6px 14px;
-  border-radius: var(--keyline-radius-pill);
-  font-size: 12px;
-  font-weight: var(--keyline-font-weight-medium);
-  background: var(--keyline-surface-dialog);
-  color: var(--keyline-text-primary);
-  border: 1px solid var(--keyline-dialog-border);
-  box-shadow: var(--keyline-shadow-popover);
-  pointer-events: none;
-  animation: a2uiToastIn 150ms ease-out;
-}
-
-.a2ui-toast[data-tone="ok"] {
-  color: var(--keyline-status-success);
-}
-
-.a2ui-toast[data-tone="error"] {
-  color: var(--keyline-status-destructive);
-}
-
-@keyframes a2uiToastIn {
-  from { opacity: 0; transform: translate(-50%, 6px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
-}
-
 /* ---------- Pinned Tool Standalone Window Chrome ---------- */
 
 :root[data-window="pinned-tool"] {
@@ -2501,21 +2468,6 @@
 .a2ui-root.a2ui-inline-host .keyline-button[data-variant="text"]:hover:not(:disabled) {
   background: var(--keyline-state-hover);
   color: var(--keyline-text-primary);
-}
-
-.a2ui-inline-feedback {
-  margin-top: 6px;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--keyline-text-secondary);
-}
-
-.a2ui-inline-feedback[data-tone="ok"] {
-  color: var(--keyline-status-success, #16a34a);
-}
-
-.a2ui-inline-feedback[data-tone="warn"] {
-  color: var(--keyline-status-warning, #d97706);
 }
 
 /* Historical (superseded) receipt cards: keep read-only links calm & clickable, clearly dim locked actions */

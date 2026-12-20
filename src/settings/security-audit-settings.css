@@ -62,42 +62,6 @@
   color: #b45309;
 }
 
-/* Status & feedback banners (pinned near top of page) */
-.sec-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  font-size: 12.5px;
-  line-height: 1.45;
-}
-
-.sec-banner.is-notice {
-  background: color-mix(in srgb, var(--settings-accent) 9%, var(--pp-surface-subtle, var(--keyline-card-fill)));
-  border: 1px solid color-mix(in srgb, var(--settings-accent) 22%, transparent);
-  color: var(--settings-ink);
-}
-
-.sec-banner.is-error {
-  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 9%, var(--pp-surface-subtle, var(--keyline-card-fill)));
-  border: 1px solid color-mix(in srgb, var(--keyline-status-error, #ef4444) 24%, transparent);
-  color: var(--keyline-status-error, #dc2626);
-}
-
-.sec-banner-text {
-  min-width: 0;
-  flex: 1;
-}
-
-.sec-banner-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
 /* Sandbox Hero Status Card (matches SystemPermissionsPreferences) */
 .sec-hero-card {
   display: flex;

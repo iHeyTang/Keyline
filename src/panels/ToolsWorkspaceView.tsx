@@ -36,6 +36,7 @@ import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaFor
 import { ToolSettingsModal } from "./ToolSettingsModal";
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
+import { useNotice } from "../shared/FloatingNotice";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
 import "./tools-workspace.css";
 
@@ -287,8 +288,8 @@ export function ToolsWorkspaceView({
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState("");
   const [sessionResetNonce, setSessionResetNonce] = useState(0);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const setError = useNotice("error");
+  const showNotice = useNotice();
   const [schemaRunning, setSchemaRunning] = useState(false);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
@@ -452,11 +453,6 @@ export function ToolsWorkspaceView({
       void loadToolDataInfo(selectedTool);
     }
   }, [loadToolDataInfo, settingsModalOpen, selectedTool]);
-
-  const showNotice = useCallback((text: string) => {
-    setNotice(text);
-    window.setTimeout(() => setNotice((prev) => (prev === text ? "" : prev)), 2400);
-  }, []);
 
   const selectTool = useCallback((toolId: string, initialInput?: Record<string, unknown>) => {
     setShortcutsActive(false);
@@ -1101,9 +1097,6 @@ export function ToolsWorkspaceView({
             />
           ) : selectedTool ? (
             <>
-              {notice && <div className="tools-ws-banner" data-tone="ok" role="status">{notice}</div>}
-              {error && <div className="tools-ws-banner" data-tone="error" role="alert">{error}</div>}
-
               <div className="tools-ws-stage-body">
                 {!selectedTool.enabled ? (
                   <div className="tools-ws-empty-stage">
