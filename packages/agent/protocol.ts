@@ -1,4 +1,5 @@
 import type { ConnectorPlatform, ConnectorSourceKind, ConnectorTrustScope } from "./connectors/types.ts";
+import type { PartnerArchitectDraft } from "./partner-architect.ts";
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
@@ -2161,7 +2162,39 @@ export interface Snapshot {
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
 
+/** The host owns this matter. Its draft never doubles as an executable work request. */
+export interface PartnerCreationState {
+  phase: "analyzing" | "checking_engine" | "generating" | "checking_draft" | "blocked" | "failed" | "draft" | "saving" | "saved" | "cancelled";
+  revision: number;
+  startedAt: number;
+  finishedAt?: number;
+  runtimeProviderId?: string;
+  model?: string;
+  pinProviderSlot?: boolean;
+  runtimeSource?: "explicit" | "manual" | "recommended";
+  generatorName?: string;
+  goal?: string;
+  issue?: string;
+  canUseLocal?: boolean;
+  draft?: PartnerArchitectDraft;
+  savedAgentId?: string;
+  isFirstPartner: boolean;
+  instruction?: string;
+}
+
+export interface PartnerCreationAction {
+  taskId: string;
+  revision: number;
+  action: "retry" | "cancel" | "use_local" | "update" | "confirm" | "refine";
+  draft?: Partial<PartnerArchitectDraft>;
+  runtimeProviderId?: string;
+  model?: string;
+  pinProviderSlot?: boolean;
+  instruction?: string;
+}
+
 export interface BackgroundTask {
+  partnerCreation?: PartnerCreationState;
   id: string;
   orgId?: string;
   projectId?: string;

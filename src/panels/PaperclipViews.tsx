@@ -1516,6 +1516,9 @@ export const TasksView = memo(function TasksView({
     const statusTag = sidebarStatus.railTag;
 
     const subtitleText = (() => {
+      if (matter.task.partnerCreation) {
+        return matter.task.partnerCreation.draft?.roleTitle || matter.task.partnerCreation.goal || "Keyline";
+      }
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
@@ -1688,7 +1691,7 @@ export const TasksView = memo(function TasksView({
               )}
             />
           )}
-          {canShelveMatter(state) && onSetMatterDisposition && (
+          {!matter.task.partnerCreation && canShelveMatter(state) && onSetMatterDisposition && (
             <Tooltip content={tr("搁置任务", "Shelve task")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1712,7 +1715,7 @@ export const TasksView = memo(function TasksView({
               </button>
             )} />
           )}
-          {state === "waiting" && onSetMatterDisposition && (
+          {!matter.task.partnerCreation && state === "waiting" && onSetMatterDisposition && (
             <Tooltip content={tr("恢复处理", "Resume task")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1735,7 +1738,7 @@ export const TasksView = memo(function TasksView({
               </button>
             )} />
           )}
-          {canMarkMatterComplete(state) && onSetMatterDisposition && (
+          {!matter.task.partnerCreation && canMarkMatterComplete(state) && onSetMatterDisposition && (
             <Tooltip content={tr("标记完成", "Mark complete")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -1758,7 +1761,7 @@ export const TasksView = memo(function TasksView({
               </button>
             )} />
           )}
-          {state === "closed" && onSetMatterDisposition && (
+          {!matter.task.partnerCreation && state === "closed" && onSetMatterDisposition && (
             <Tooltip content={tr("重新打开", "Reopen")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
@@ -2773,8 +2776,8 @@ export const TasksView = memo(function TasksView({
         const showMoveSection = Boolean(
           onMoveMatterToProject && (activeProjects.length > 0 || ctxMatter.task.projectId || canCreateProjectFromPicker),
         );
-        const canCloseCtx = canMarkMatterComplete(ctxState);
-        const canShelveCtx = canShelveMatter(ctxState);
+        const canCloseCtx = !ctxMatter.task.partnerCreation && canMarkMatterComplete(ctxState);
+        const canShelveCtx = !ctxMatter.task.partnerCreation && canShelveMatter(ctxState);
         const leadingActions = (
           <>
             {onRenameMatter && (
@@ -2885,7 +2888,7 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
               </button>
             )}
-            {ctxState === "closed" && onSetMatterDisposition && (
+            {!ctxMatter.task.partnerCreation && ctxState === "closed" && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"

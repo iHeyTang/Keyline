@@ -291,6 +291,25 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
   assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
 
+test("v18 adds durable partner creation to v17 without changing existing matter state", t => {
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const task = old.createBackgroundTask({ requestId: "v17-demo", title: "保留", text: "历史事项" });
+  old.db.exec(`
+    ALTER TABLE background_tasks DROP COLUMN partner_creation_json;
+    DELETE FROM schema_migrations WHERE version > 17;
+    UPDATE schema_meta SET value='17' WHERE key='schema_version';
+    PRAGMA user_version=17;
+  `);
+  old.close();
+  const migrated = new AgentStore(dir);
+  t.after(() => migrated.close());
+  assert.ok(migrated.migrationReport.backupPath);
+  assert.ok(migrated.migrationReport.appliedVersions.includes(18));
+  assert.deepEqual(migrated.background.task(task.id), task);
+  assert.equal(migrated.db.prepare("PRAGMA foreign_key_check").all().length, 0);
+});
+
 test("v17 backs up an older endpoint table, keeps original account across restarts and refuses swapped actors", t => {
   const dir = makeTempDir(t);
   const old = new AgentStore(dir);

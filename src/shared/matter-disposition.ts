@@ -506,6 +506,26 @@ export function resolveMatterSidebarStatus(
   const state = resolveMatterInteractionState(matter, ctx);
   const iconKind = resolveMatterStatusIconKind(matter, ctx);
 
+  const setup = matter.task.partnerCreation;
+  if (setup) {
+    const statusLabel = {
+      analyzing: tr("识别要求", "Reading request"),
+      checking_engine: tr("核对引擎", "Checking engine"),
+      generating: tr("生成设定", "Generating profile"),
+      checking_draft: tr("核对配置", "Checking setup"),
+      blocked: tr("待处理", "Needs attention"),
+      failed: tr("生成失败", "Generation failed"),
+      draft: tr("待确认", "Confirm draft"),
+      saving: tr("保存中", "Saving"),
+      saved: tr("已创建", "Created"),
+      cancelled: tr("已取消", "Cancelled"),
+    }[setup.phase] ?? phaseLabel;
+    const terminal = setup.phase === "saved" || setup.phase === "cancelled";
+    const tone = state === "in_progress" ? "busy" : "warn";
+    const statusTone = terminal ? (setup.phase === "saved" ? "done" : "muted") : tone;
+    return { iconKind, iconTone: statusTone, statusLabel, statusTone, railTag: terminal ? null : { label: statusLabel, tone } };
+  }
+
   if (state === "closed") {
     if (matter.matterPhase === "cancelled") {
       return {
