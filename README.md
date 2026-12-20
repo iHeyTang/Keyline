@@ -117,10 +117,14 @@ node scripts/keyline-cli.mjs run daily-brief --param topic=研发进展
 node scripts/keyline-cli.mjs open tasks
 ```
 
+### 桌面安装引导
+
+macOS 使用独立原生安装助手，Windows 在首次交互安装时启动 WebView2 引导。两端共用 `installer/ui/`，安装进度由各自的宿主报告。构建、测试及分发入口见[安装引导说明](installer/README.md)。
+
 ### 正式打包
 
 ```sh
-# macOS 当前架构 .app
+# macOS 本体 .app（本地临时签名，不作为正式安装助手的输入）
 APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
 
 # macOS 通用二进制（Apple Silicon + Intel）

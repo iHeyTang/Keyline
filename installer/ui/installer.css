@@ -1,0 +1,193 @@
+:root {
+  color-scheme: light dark;
+  --surface: #fff;
+  --ink: #141415;
+  --quiet: #636367;
+  --line: #d7d7d9;
+  --control: #f3f3f4;
+  --hover: #303032;
+  --dots: #17171b21;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #1c1c1e;
+    --ink: #f7f7f7;
+    --quiet: #a5a5aa;
+    --line: #37373a;
+    --control: #29292c;
+    --hover: #dededf;
+    --dots: #ffffff1b;
+  }
+}
+
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  overflow: hidden;
+}
+p, h1, h2 { margin: 0 }
+button, input { font: inherit; color: inherit }
+button {
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background .15s, color .15s;
+}
+button:disabled { cursor: default }
+button:focus-visible, input:focus-visible { outline: 2px solid #408dfd; outline-offset: 2px }
+button > * { pointer-events: none }
+svg, img { display: block }
+svg:not(.icon svg) { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round }
+main { position: absolute; inset: 0; isolation: isolate }
+main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(circle, var(--dots) .8px, transparent 1.05px) center / 14px 14px;
+  --fade: radial-gradient(ellipse 44% 43% at 50% 32%, #000 6%, transparent 96%);
+  -webkit-mask-image: var(--fade);
+  mask-image: var(--fade);
+}
+[data-platform=mac] main::before { --fade: radial-gradient(ellipse 48% 47% at 50% 43%, #000 5%, transparent 95%) }
+
+[data-platform=mac] .windows, [data-platform=windows] .mac,
+[data-platform=mac] body:not([data-state=done]) #brand,
+body:not([data-state=ready]) :is(#hint, .split),
+body:not([data-state=running]) :is(#meter, #progress),
+body:not([data-state=done]) #open,
+[data-state=done] #transfer,
+[hidden] { display: none !important }
+
+header { position: absolute; z-index: 5; inset: 0 0 auto; display: flex; height: 34px }
+#drag { flex: 1 }
+header button { width: 46px }
+header svg { height: 12px; width: 12px; stroke-width: 1.05 }
+header button:focus-visible { outline-offset: -3px }
+header button:enabled:hover { background: var(--line) }
+#close:enabled:hover { background: #c42b1c; color: white }
+#close:disabled { opacity: .4 }
+
+.icon {
+  display: block;
+  width: 84px;
+  height: 84px;
+  border-radius: 23%;
+  overflow: hidden;
+  box-shadow: 0 1px 2px #0001, 0 6px 12px -3px #0002, 0 0 0 .5px #13131717;
+}
+.icon svg { width: 100%; height: 100% }
+.icon .eye { transform-box: fill-box; transform-origin: 50% 50% }
+@keyframes blink { 0%, 100% { transform: scaleY(1) } 48% { transform: scaleY(.09) } }
+[data-state=done] .eye { animation: blink .23s ease-in-out .34s }
+#source:enabled:hover .eye, main:has(#install:hover) #brand .eye { animation: blink .23s ease-in-out }
+#transfer {
+  position: absolute;
+  top: calc(50% - 71px);
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(4px, 5vw, 27px);
+}
+#transfer button {
+  width: min(124px, 29vw);
+  flex-direction: column;
+  gap: 9px;
+  font-weight: 500;
+  line-height: 20px;
+  letter-spacing: -.01em;
+  border-radius: 16px;
+}
+.art { display: grid; place-items: center; height: 96px }
+.art > *, .arrow { transition: transform .21s ease, opacity .18s }
+#source:enabled { touch-action: none; cursor: grab }
+#source:enabled:hover .icon, #source:focus-visible .icon { transform: translateY(-3px) }
+#source:enabled:active { cursor: grabbing }
+.arrow { height: 96px; width: min(14vw, 74px); color: var(--quiet); stroke-width: 1.65 }
+#transfer:has(#source:enabled:hover) .arrow { color: var(--ink); transform: translateX(4px) }
+#line { stroke: var(--ink); stroke-width: 2.5; stroke-dasharray: 100; stroke-dashoffset: 100 }
+[data-state=running] #source .icon { opacity: .8 }
+#transfer.dragging #source .icon { opacity: .28; transform: none }
+#transfer.over #folder img { transform: scale(1.13) }
+.fly {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -50%) scale(.9) rotate(-4deg);
+  box-shadow: 0 9px 14px #0002;
+}
+.fly.drop { transition: transform .22s ease-in, opacity .22s; opacity: 0; transform: translate(-50%, -50%) scale(.26) }
+#hint { position: absolute; bottom: calc(50% - 115px); width: 100%; text-align: center; line-height: 21px; color: var(--quiet) }
+
+#brand, .actions { position: absolute; width: 100%; display: flex; flex-direction: column; align-items: center }
+#brand { top: calc(50% - 101px) }
+#word { margin-top: 14px; font-size: 28px; line-height: 36px; letter-spacing: -.035em; font-weight: 610 }
+[data-state=done] #word { font-size: 19px; font-weight: 550; letter-spacing: 0 }
+.actions { bottom: calc(50% - 109px) }
+.primary, .split {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 166px;
+  height: 40px;
+  background: var(--ink);
+  color: var(--surface);
+  border-radius: 9px;
+  font-weight: 500;
+}
+.split button { height: 100%; flex: 1; border-radius: 9px 0 0 9px }
+.split button:focus-visible { outline-offset: -3px }
+.split #more { position: relative; flex: none; width: 39px; border-radius: 0 9px 9px 0 }
+#more::before { content: ""; position: absolute; left: 0; height: 16px; border-left: 1px solid currentColor; opacity: .19 }
+#more svg { width: 15px; height: 15px; stroke-width: 1.7 }
+.primary:enabled:hover, .split button:enabled:hover { background: var(--hover) }
+
+@keyframes reveal { from { opacity: .52; transform: translateY(3px) } to { opacity: 1; transform: none } }
+[data-state=done] :is(#word, #open), #meter { animation: reveal .25s ease-out both }
+#meter { position: relative; width: min(50%, 264px); height: 40px; display: grid; justify-items: center }
+.caption { width: 100%; display: flex; align-items: center; justify-content: space-between }
+#phase.settle { animation: reveal .18s ease-out both }
+#percent { font-variant-numeric: tabular-nums; color: var(--quiet) }
+.rail { width: 100%; height: 4px; margin-top: 11px; border-radius: 6px; background: var(--line); overflow: hidden }
+#fill { height: 100%; width: 0; background: var(--ink); border-radius: 6px }
+#cancel { position: absolute; top: calc(100% + 5px); font-size: 12px; min-width: 46px; border-radius: 6px; height: 28px; color: var(--quiet) }
+#cancel:hover, footer button:not(.primary):hover, #browse:hover { background: var(--control) }
+[data-platform=mac] [data-state=running] .actions { bottom: calc(50% - 115px) }
+[data-platform=mac] #meter { height: 21px; line-height: 21px }
+[data-platform=mac] .caption { gap: 10px; justify-content: center }
+[data-platform=mac] #phase { width: 6em; text-align: right }
+[data-platform=mac] #percent { width: 2.8em }
+
+dialog { width: min(384px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); box-shadow: 0 15px 46px #0002 }
+dialog::backdrop { background: #05050752 }
+dialog h2 { font-size: 19px; font-weight: 600; letter-spacing: -.02em; margin-bottom: 18px }
+dialog label, #message { font-size: 13px }
+#message { user-select: text; -webkit-user-select: text; overflow-wrap: anywhere; max-height: 105px; overflow: auto }
+.path, .choice, footer { display: flex; gap: 8px; align-items: center }
+.path { margin-top: 7px }
+#dir { flex: 1; min-width: 0; background: transparent; border: 1px solid var(--line); font-size: 13px; height: 36px; border-radius: 8px; padding: 0 10px; user-select: text }
+#browse { padding: 7px; border-radius: 6px; font-size: 13px }
+.choice { margin: 15px 0 24px }
+.choice input { width: 15px; height: 15px; margin: 0; accent-color: var(--ink) }
+footer { justify-content: flex-end; margin-top: 20px }
+footer button, footer button.primary { min-width: 72px; height: 34px; border-radius: 8px; font-size: 13px }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important }
+}
+@media (forced-colors: active) {
+  .split button, .primary { border: 1px solid ButtonText }
+  .rail { border: 1px solid CanvasText }
+  #fill { background: Highlight !important; forced-color-adjust: none }
+}

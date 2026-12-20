@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN" data-platform="{{platform}}">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-{{digest}}'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>安装 Keyline</title>
+  <style>{{css}}</style>
+</head>
+<body data-state="ready">
+  <header class="windows">
+    <div id="drag"></div>
+    <button id="minimize" aria-label="最小化"><svg viewBox="0 0 12 12"><path d="M1 6.5h10"/></svg></button>
+    <button id="close" aria-label="关闭"><svg viewBox="0 0 12 12"><path d="M1 1l10 10M1 11L11 1"/></svg></button>
+  </header>
+
+  <main aria-label="安装 Keyline">
+    <section class="mac" id="transfer">
+      <button id="source" aria-label="将 Keyline 拖入应用程序，或按回车开始">
+        <span class="art"><span class="icon">{{icon}}</span></span>
+        Keyline
+      </button>
+      <svg class="arrow" viewBox="0 0 74 24" aria-hidden="true">
+        <path d="M4 12H69M59 2L69 12L59 22"/>
+        <path id="line" pathLength="100" d="M4 12H69"/>
+      </svg>
+      <button id="folder" aria-label="安装到应用程序">
+        <span class="art"><img width="104" height="104" src="{{folder}}" alt="" draggable="false"></span>
+        应用程序
+      </button>
+    </section>
+    <p id="hint" class="mac">将 Keyline 拖入「应用程序」</p>
+
+    <section id="brand">
+      <span class="icon">{{icon}}</span>
+      <h1 id="word">Keyline</h1>
+    </section>
+    <section class="actions">
+      <div class="split windows">
+        <button id="install">立即安装</button>
+        <button id="more" aria-haspopup="dialog" aria-label="安装选项" title="安装选项">
+          <svg viewBox="0 0 16 16"><path d="M4 6L8 10L12 6"/></svg>
+        </button>
+      </div>
+      <div id="meter">
+        <div class="caption"><span id="phase"></span><span id="percent"></span></div>
+        <div class="rail windows"><div id="fill"></div></div>
+        <button id="cancel">取消</button>
+      </div>
+      <button class="primary" id="open">打开 Keyline</button>
+    </section>
+    <span class="sr" role="progressbar" aria-label="Keyline 安装进度" aria-valuenow="0" id="progress"></span>
+    <span class="sr" role="status" id="status"></span>
+  </main>
+
+  <dialog id="settings" aria-labelledby="options">
+    <form method="dialog">
+      <h2 id="options">安装选项</h2>
+      <label for="dir">安装位置</label>
+      <div class="path"><input id="dir" required autocomplete="off" spellcheck="false">
+        <button type="button" id="browse">浏览…</button>
+      </div>
+      <label class="choice"><input id="shortcut" type="checkbox">创建桌面快捷方式</label>
+      <footer><button id="dismiss" type="button">取消</button><button class="primary" type="submit">确定</button></footer>
+    </form>
+  </dialog>
+  <dialog id="error" aria-labelledby="errorTitle" aria-describedby="message">
+    <h2 id="errorTitle">暂时无法继续</h2>
+    <p id="message"></p>
+    <footer><button class="primary" id="ok">知道了</button></footer>
+  </dialog>
+  <script>{{script}}</script>
+</body>
+</html>
