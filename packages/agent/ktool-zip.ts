@@ -27,6 +27,8 @@ export interface ZipReadLimits {
   maxFiles?: number;
   maxTotalBytes?: number;
   maxSingleFileBytes?: number;
+  /** Only accept contiguous, canonical Keyline entries for byte-preserving republication. */
+  requireExportLayout?: boolean;
 }
 
 export interface KtoolChecksumsV1 {
@@ -303,6 +305,7 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
   const seenNames = new Set<string>();
   let declaredUncompressedBytes = 0;
   let cursor = cdOffset;
+  let expectedLocalOffset = 0;
 
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > cdOffset + cdSize) {
@@ -312,6 +315,7 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
       throw new Error(".ktool 压缩包中央目录签名无效。");
     }
 
+    const centralHeader = cursor;
     const versionMadeBy = buffer.readUInt16LE(cursor + 4);
     const gpFlags = buffer.readUInt16LE(cursor + 8);
     const method = buffer.readUInt16LE(cursor + 10);
@@ -391,6 +395,22 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
       throw new Error(`.ktool 包文件数据越界（${normalizedName}）。`);
     }
 
+    if (limits.requireExportLayout) {
+      // Prevent forwarding ignored fields, untracked bytes or an alternate local entry name.
+      if (localHeaderOffset !== expectedLocalOffset || extraLen || commentLen || localExtraLen ||
+          localNameLen !== nameLen || rawName !== normalizedName || gpFlags !== GP_FLAG_UTF8 ||
+          rawName.split("/").some(part => !part || part === "." || part === "..") ||
+          rawName.includes("\\") || rawName.includes("\0") || fileTypeBits !== 0o100000 ||
+          versionMadeBy !== ((3 << 8) | 20) || buffer.readUInt16LE(centralHeader + 6) !== 20 ||
+          buffer.readUInt32LE(centralHeader + 34) || (unixFullMode & 0o7000) || (externalAttr & 0xffff) ||
+          !buffer.subarray(localHeaderOffset + 30, dataStart).equals(Buffer.from(rawName, "utf8")) ||
+          !buffer.subarray(localHeaderOffset + 4, localHeaderOffset + 26).equals(
+            buffer.subarray(centralHeader + 6, centralHeader + 28))) {
+        throw new Error("只支持原始导出的 Keyline 压缩包，请重新导出。");
+      }
+      expectedLocalOffset = dataEnd;
+    }
+
     descriptors.push({
       normalizedName,
       method,
@@ -401,6 +421,11 @@ function parseZipDirectory(buffer: Buffer, limits: ZipReadLimits): {
     });
   }
 
+  if (limits.requireExportLayout && (descriptors.length !== totalEntries || expectedLocalOffset !== cdOffset ||
+      buffer.readUInt16LE(eocdOffset + 8) !== totalEntries || buffer.readUInt16LE(eocdOffset + 20) ||
+      cursor !== eocdOffset || cdOffset + cdSize !== eocdOffset || eocdOffset + 22 !== buffer.length)) {
+    throw new Error("归档包含多余内容，请重新导出。");
+  }
   return { descriptors, maxTotalBytes, maxSingleFileBytes };
 }
 

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { AgentEngine } from "./engine.ts";
+import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
 import { packKeylinePluginDir } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
@@ -606,4 +607,80 @@ test("Cross-platform publishing checks archive and keeps local install gates; bu
   await assert.rejects(installKpackArchive(store,bundle.archiveBase64,{},engine.plugins),/仅支持/);
   assert.equal(engine.plugins.getPlugin("test-common").enabled,false);
   await assert.rejects(async()=>mix(["test-local"]),/共同支持/);
+});
+
+test("Prebuilt marketplace packs are revalidated offline and preserve reviewed bytes", async t => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => { engine.close(); store.close(); });
+  seedTestTeam(store.workspace);
+  const tool = createSampleCustomMicroTool(store, dir);
+  engine.cloudService.init = async () => {};
+  engine.cloudService.isSignedIn = () => true;
+  const requests = [];
+  engine.marketplaceClient.publishTemplate = async payload => {
+    requests.push(payload);
+    return { template: { slug: payload.slug }, updatedExisting: false };
+  };
+  const spec = { kind: "tool", title: "Sample", slug: "sample-tool", version: "1.0.0", toolIds: [tool.id] };
+  const pack = exportKpackArchive(store, spec, engine.plugins);
+  const pkg = join(dir, "sample-plugin");
+  mkdirSync(pkg);
+  writeFileSync(join(pkg, "manifest.json"), JSON.stringify({
+    schemaVersion: 1, kind: "plugin", slug: "sample-plugin", name: "Sample Plugin", author: "Test",
+    version: "1.0.0", category: "product", tagline: "Sample", riskLevel: "standard",
+    runtime: { mode: "daemon", transport: "stdio", entry: "bridge.mjs", permissions: [] }, contributes: {},
+  }));
+  writeFileSync(join(pkg, "bridge.mjs"), 'throw new Error("Should not execute");');
+  const pluginArchiveBase64 = packKeylinePluginDir(pkg).archive.toString("base64");
+  const bundle = exportKpackArchive(store, { ...spec, kind: "bundle", slug: "sample-bundle", pluginArchiveBase64 }, engine.plugins);
+  function publish(source, buffer = Buffer.from(source.archiveBase64, "base64"), extra = {}) {
+    const { title, slug, version, kind } = source.manifest;
+    return engine.handle("marketplace_publish", {
+      title, slug, version, kind, visibility: "public", archiveSha256: sha256Hex(buffer),
+      archiveBase64: buffer.toString("base64"), ...extra,
+    });
+  }
+  for (const source of [pack, bundle]) {
+    await publish(source);
+    assert.equal(requests.at(-1).archiveBase64, source.archiveBase64);
+    assert.deepEqual(requests.at(-1).manifest, source.manifest);
+  }
+  assert.equal(engine.plugins.getPlugin("sample-plugin"), null);
+  function tamper(change, source = pack) {
+    const entries = extractZipArchive(Buffer.from(source.archiveBase64, "base64")).filter(e => e.name !== "checksums.json");
+    change(entries);
+    const data = Buffer.from(JSON.stringify(buildChecksumsDocument(entries), null, 2));
+    return createZipArchive([...entries, { name: "checksums.json", data }]);
+  }
+  for (const extra of [{ slug: "other" }, { pluginArchiveBase64 }, { visibility: "space" }, { archiveSha256: "0".repeat(64) }]) {
+    await assert.rejects(publish(pack, undefined, extra));
+  }
+  for (const suffix of [".ktool", ".kplugin"]) {
+    const unsigned = tamper(entries => {
+      const item = entries.find(e => e.name.endsWith(suffix));
+      item.data = createZipArchive(extractZipArchive(item.data).filter(e => e.name !== "checksums.json"));
+    }, bundle);
+    await assert.rejects(publish(bundle, unsigned), /校验清单/);
+  }
+  for (const change of [
+    m => { m.summary = "Workspace /Users/alice/work"; },
+    m => { m.contents.tools[0].archivePath = "../sample.ktool"; },
+    m => { m.securitySummary = {}; },
+    m => { m.contents.skills = [{ id: "unknown" }]; },
+  ]) {
+    await assert.rejects(publish(pack, tamper(entries => {
+      const file = entries.find(e => e.name === "manifest.json");
+      const m = JSON.parse(file.data);
+      change(m);
+      file.data = Buffer.from(JSON.stringify(m, null, 2));
+    })));
+  }
+  const extras = tamper(entries => entries.push({ name: "other", data: Buffer.from("unrelated") }));
+  await assert.rejects(publish(pack, extras), /未声明/);
+  const renamed = Buffer.from(pack.archiveBase64, "base64");
+  renamed[30] = 0x78;
+  await assert.rejects(publish(pack, renamed), /原始导出/);
+  assert.equal(requests.length, 2);
 });

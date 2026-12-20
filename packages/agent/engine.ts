@@ -142,6 +142,7 @@ import {
   type MarketplaceVisibilityMode,
   type SpaceTemplateUpdateAvailable,
 } from "./template-marketplace-client.ts";
+import { prepareMarketplaceArchive } from "./marketplace-archive.ts";
 import { SpaceCloudClient } from "./space-client.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import {
@@ -7039,6 +7040,7 @@ export class AgentEngine {
             ? validation(args.pluginArchiveBase64, ".kplugin 文件内容", 48 * 1024 * 1024)
             : undefined;
         return (async () => {
+          const prebuilt = args.archiveBase64 !== undefined ? await prepareMarketplaceArchive(args) : undefined;
           await this.cloudService.init().catch(() => {});
           if (!this.cloudService.isSignedIn()) {
             throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择导出离线包）。");
@@ -7058,7 +7060,7 @@ export class AgentEngine {
             args.remixedFrom && typeof args.remixedFrom === "object"
               ? (args.remixedFrom as KpackRemixedFromRef)
               : undefined;
-          const exported = exportKpackArchive(
+          const exported = prebuilt ?? exportKpackArchive(
             this.store,
             {
               title,
