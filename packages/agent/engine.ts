@@ -6766,6 +6766,16 @@ export class AgentEngine {
       case "team_list":
       case "team_create":
       case "team_join":
+      case "personal_files":
+      case "personal_file_upload":
+      case "personal_file_download":
+      case "personal_file_remove":
+      case "personal_file_share":
+      case "personal_resources":
+      case "personal_resource_download":
+      case "personal_resource_remove":
+      case "personal_resource_share":
+      case "personal_resource_unshare":
       case "team_files":
       case "team_file_upload":
       case "team_file_download":
@@ -6781,7 +6791,14 @@ export class AgentEngine {
             return { space: await this.spaceClient.createSpace({ name }) };
           }
           if (method === "team_join") return this.spaceClient.acceptInvite(normalizeTeamCode(validation(args.code, "邀请码", 1024)));
-          this.cloudService.assertCapability("team_relay.v1", "团队文件中转");
+          if (method.startsWith("personal_") || method === "team_file_upload" || method === "team_file_remove") {
+            if (!this.cloudService.getServerCompatibility()?.capabilities?.includes("personal_sharing.v1")) {
+              if (method === "personal_resources") return { unsupported: true, items: [] };
+              throw new Error("当前云端尚未确认支持个人资源分享，请升级云端或刷新后重试。");
+            }
+          } else {
+            this.cloudService.assertCapability("team_relay.v1", "共享文件");
+          }
           return teamFilesRpc(method, args, (path, init) => {
             if (this.cloudService.getStatusSnapshot().user?.id !== account || this.spaceClient.getServerUrl() !== server) {
               throw new Error("登录账号已切换，请重新选择团队。");
@@ -6822,7 +6839,7 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (!this.cloudService.isSignedIn()) {
-            throw new Error("查看空间成员信息需要先登录 Keyline 云账号。");
+            throw new Error("查看团队成员信息需要先登录 Keyline 云账号。");
           }
           const detail = await this.spaceClient.getSpaceDetail(spaceId);
           const localOrg = this.store.workspace.findOrganizationByCloudSpace(detail.id, this.spaceClient.getServerUrl());
@@ -6990,7 +7007,7 @@ export class AgentEngine {
         return (async () => {
           await this.cloudService.init().catch(() => {});
           if (!this.cloudService.isSignedIn()) {
-            throw new Error("加入协作空间需要先登录 Keyline 云账号。");
+            throw new Error("加入团队需要先登录 Keyline 云账号。");
           }
           const accepted = await this.spaceClient.acceptInvite(code);
           const org = this.store.workspace.upsertCloudSpaceOrganization({

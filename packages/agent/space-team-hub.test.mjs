@@ -665,7 +665,7 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
       calls.push(init.method + " " + path);
       if (path.includes("?page=")) return json({ items: [], page: 1, total: 0, teamUsedBytes: 0 });
       if (path === "/presign-upload") {
-        assert.deepEqual(JSON.parse(init.body), { filename: "sample.bin", mimeType: contentType, sizeBytes: bytes.length });
+        assert.deepEqual(JSON.parse(init.body), { ownership: "personal", filename: "sample.bin", mimeType: contentType, sizeBytes: bytes.length });
         return json({ attachmentId, uploadUrl, headers: { "content-type": contentType, "if-none-match": "*" } });
       }
       if (path === "/" + attachmentId + "/complete") return json({ item: { attachmentId } });
@@ -691,6 +691,11 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
   await assert.rejects(engine.handle("team_files", { spaceId }), /不支持/);
   assert.deepEqual(calls, []);
   capabilities.push("team_relay.v1");
+  await engine.handle("cloud_status_get", { refreshMeta: true });
+  await assert.rejects(engine.handle("team_file_remove", { spaceId, attachmentId }), /个人资源分享/);
+  await assert.rejects(engine.handle("personal_resource_unshare", { spaceId, slug: "draft" }), /个人资源分享/);
+  assert.deepEqual(calls, []);
+  capabilities.push("personal_sharing.v1");
   await engine.handle("cloud_status_get", { refreshMeta: true });
   assert.equal((await engine.handle("team_files", { spaceId })).teamUsedBytes, 0);
   const uploaded = await engine.handle("team_file_upload", {

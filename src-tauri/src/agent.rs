@@ -694,6 +694,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_snapshot_create"
         | "workspace_snapshot_restore"
         | "workspace_sync_run"
+        | "personal_file_upload"
+        | "personal_resource_download"
         | "team_file_upload"
         | "cloud_remote_workspace"
         | "cloud_workstation_dispatch" => LONG_RPC_TIMEOUT,
@@ -2464,6 +2466,16 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "team_list",
     "team_create",
     "team_join",
+    "personal_files",
+    "personal_file_upload",
+    "personal_file_download",
+    "personal_file_remove",
+    "personal_file_share",
+    "personal_resources",
+    "personal_resource_download",
+    "personal_resource_remove",
+    "personal_resource_share",
+    "personal_resource_unshare",
     "team_files",
     "team_file_upload",
     "team_file_download",

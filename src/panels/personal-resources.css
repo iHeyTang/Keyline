@@ -1,0 +1,28 @@
+.kl-personal-resources {
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+.kl-resource-access {
+  order: 1;
+  flex: 1 0 100%;
+  min-width: 0;
+  padding: 8px 12px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  border-radius: 9px;
+  box-sizing: border-box;
+}
+.kl-personal-library > .kl-team-body { padding: 12px 16px; }
+.kl-personal-library .kl-personal-resources { border: none; margin: 0; }
+.kl-personal-library .kl-team-body + .kl-team-body { border-top: 1px solid var(--keyline-surface-border); }
+.kl-personal-library summary { cursor: pointer; font-weight: 550; padding: 12px 16px; font-size: 14px; }
+@media (max-width: 680px) {
+  :where(.kl-personal-library, .kl-personal-resources) .kl-team-body,
+  .kl-personal-resources { font-size: 15px; }
+  .kl-personal-library .kl-team-row .kl-team-copy { flex-basis: 100%; }
+  .kl-personal-library .kl-resource-access .kl-team-copy { flex-basis: 110px; }
+  .kl-personal-library .kl-team-row { justify-content: flex-start; }
+  .kl-personal-library .keyline-button { min-height: 42px; }
+  .kl-personal-library summary { font-size: 16px; }
+}
