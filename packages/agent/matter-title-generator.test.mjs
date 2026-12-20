@@ -14,6 +14,7 @@ import {
   sanitizeGeneratedMatterTitle,
 } from "./matter-title-generator.ts";
 import { AgentStore } from "./store.ts";
+import { resolveTaskDestination, taskDispatchRequest } from "../../src/shared/task-dispatch.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -354,8 +355,15 @@ test("UI surfaces wire autoGenerateTitle toggle, free-form autoTitle flags, and 
   assert.match(xraySrc, /pp-shell-title-editable/);
   assert.match(xraySrc, /onRenameMatter/);
 
+  const launcherSrc = readFileSync(join(REPO_ROOT, "src/panels/Launcher.tsx"), "utf8");
+  assert.match(launcherSrc, /const rpc = taskDispatchRequest\(route,/);
+  assert.match(launcherSrc, /"agent_workspace_rpc", rpc\)/);
+  const destination = resolveTaskDestination({ projects: [], agents: [], selection: {} });
+  const request = taskDispatchRequest(destination, { title: "简短标题", text: "核对今日的库存数据", attachments: [] });
+  assert.equal(request.method, "matter_create");
+  assert.equal(request.args.autoTitle, true);
+
   for (const rel of [
-    "src/panels/Launcher.tsx",
     "src/panels/ContextPanel.tsx",
     "src/panels/DesktopPetWindow.tsx",
     "src/panels/ScreenshotOverlay.tsx",
