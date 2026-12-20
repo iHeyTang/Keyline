@@ -352,7 +352,7 @@ export function MobileMatterDetail({
             <>
               <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
-                {store.workstations.length > 1 ? `${store.computerLabel} · ` : ""}
+                {store.computerLabel && `${store.computerLabel} · `}
                 {sidebarStatus.statusLabel}
                 {owner ? ` · ${owner.name}` : ""}
               </span>

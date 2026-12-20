@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { BackupV2Counts, FullBackupInspection } from "../../packages/agent/workspace-backup-v2.ts";
 import type { LocalSnapshotSummary, WorkspaceBackupSyncConfig } from "../../packages/agent/workspace-sync.ts";
 import { Button } from "../../packages/ui/index.js";
-import { otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { deviceDisplayName, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { isWebShellDocument } from "../shared/mobile-web";
 import { getProviderTitle, type SyncStatus } from "./sync-provider";
 import type { SettingsLocation } from "./settings-navigation";
@@ -654,7 +654,7 @@ function WebBackupPreferences(props: BackupPageProps) {
     <SettingsGroup>
       <SettingsRow
         label={device
-          ? tr("「{name}」已离线", "“{name}” is offline", {name: device.name || device.deviceId})
+          ? tr("「{name}」已离线", "“{name}” is offline", {name: deviceDisplayName(device) || device.deviceId})
           : tr("请先选择一台在线电脑", "Select an online computer first")}
         description={tr(
           "备份和同步设置保存在各台电脑上。请打开目标电脑上的 Keyline，或直接在该电脑的「设置 → 备份与恢复」中操作。",
@@ -670,7 +670,7 @@ function WebBackupPreferences(props: BackupPageProps) {
 function DeviceBackupPreferences({ location, onOpenAccount, device }: BackupPageProps & { device?: CloudDeviceView }) {
   const { tr } = useI18n();
   const targetDeviceId = device?.deviceId;
-  const remoteName = device && (device.name || device.deviceId);
+  const remoteName = device && (deviceDisplayName(device) || device.deviceId);
   const backupRpc = useCallback(<T,>(method: string, args: Record<string, unknown> = {}) => {
     const scoped = targetDeviceId && method.startsWith("workspace_") ? { ...args, targetDeviceId } : args;
     return workspaceRpc<T>(method, scoped);

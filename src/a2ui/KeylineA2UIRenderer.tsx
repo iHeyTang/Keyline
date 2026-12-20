@@ -14,6 +14,7 @@ import {
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
   Button,
   CapsuleSelect,
@@ -127,12 +128,7 @@ function renderActionKindGlyph(kind: A2UIInlineActionKind | "muted", size = 11.5
         </svg>
       );
     case "wait":
-      return (
-        <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.6" />
-          <path d="M8 5.1v3.1l2.1 1.2" />
-        </svg>
-      );
+      return <PauseCircleGlyph className="a2ui-btn-glyph" size={size} />;
     case "new_task":
       return (
         <svg className="a2ui-btn-glyph" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

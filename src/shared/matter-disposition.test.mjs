@@ -239,7 +239,7 @@ test("resolveMatterStatusIconKind maps each task rail state to one unambiguous i
   assert.equal(resolveMatterStatusIconKind(makeMatter("waiting", {
     disposition: "waiting",
     matterPhase: "completed",
-  })), "waiting");
+  })), "shelved");
 
   assert.equal(resolveMatterStatusIconKind(makeMatter("closed", {
     disposition: "closed",
@@ -312,9 +312,10 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.deepEqual(interrupted.railTag, { label: "已中断", tone: "warn" });
 
   const waiting = resolveMatterSidebarStatus(
-    makeMatter("waiting", { disposition: "waiting", matterPhase: "completed" }),
+    makeMatter("waiting", { disposition: "waiting", matterPhase: "completed", waitingMeta: { setAt: 2000, wakeAt: 5000 } }),
     "已完成",
   );
+  assert.equal(waiting.iconKind, "shelved", "an optional reminder must not replace the pause icon with a clock");
   assert.equal(waiting.iconTone, "muted");
   assert.deepEqual(waiting.railTag, { label: "已搁置", tone: "muted" });
   assert.equal(waiting.statusLabel, "已搁置");
@@ -370,6 +371,9 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.match(glyphSrc, /if \(kind === "closed"\)[\s\S]*?data-tone="done"/);
   assert.match(glyphSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
   assert.match(glyphSrc, /if \(kind === "seen_pending"\)[\s\S]*?data-tone="purple"/);
+  assert.match(glyphSrc, /if \(kind === "shelved".*\)\s*\{\s*return <PauseCircleGlyph/);
+  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id, "shelve"[^<]*<PauseCircleGlyph/);
+  assert.match(xraySrc, /composerStateTone === "waiting" \? \(\s*<PauseCircleGlyph/);
   assert.match(partnerTasksSrc, /resolveMatterSidebarStatus/);
   assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
   assert.match(xraySrc, /<SubtaskStatusGlyph status=/);

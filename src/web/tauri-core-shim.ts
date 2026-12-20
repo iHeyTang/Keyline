@@ -271,6 +271,13 @@ export async function invoke<T = unknown>(
       await cloudBridge.logout();
       return cloudBridge.buildCloudStatusSnapshot() as T;
     }
+    if (method === "cloud_device_remark") {
+      if (typeof rpcArgs.deviceId !== "string" || typeof rpcArgs.remark !== "string") {
+        throw new Error(tr("设备备注参数无效。", "Invalid device label."));
+      }
+      await cloudBridge.setDeviceRemark(rpcArgs.deviceId, rpcArgs.remark);
+      return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
+    }
     if (method === "cloud_device_kick") {
       const deviceId = typeof rpcArgs.deviceId === "string" ? rpcArgs.deviceId : "";
       if (deviceId) await cloudBridge.kickDevice(deviceId);

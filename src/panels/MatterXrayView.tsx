@@ -124,6 +124,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
+import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
   MATTER_PHASE_META, MatterStatusGlyph, type CliLogEntry,
 } from "./PaperclipViews";
@@ -3765,10 +3766,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               <div className="pp-composer-state-main">
                 <span className="pp-composer-state-badge" data-tone={composerStateTone}>
                   {composerStateTone === "waiting" ? (
-                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <circle cx="8" cy="8" r="5.6" />
-                      <path d="M8 5v3.1l2.1 1.2" />
-                    </svg>
+                    <PauseCircleGlyph size={11.5} />
                   ) : composerStateTone === "closed" ? (
                     <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <circle cx="8" cy="8" r="5.8" />
@@ -3867,10 +3865,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     disabled={instructing}
                     onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
                   >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <circle cx="8" cy="8" r="5.6" />
-                      <path d="M8 5v3.1l2.1 1.2" />
-                    </svg>
+                    <PauseCircleGlyph size={12} />
                     <span>{tr("搁置", "Shelve")}</span>
                   </button>
                 )}

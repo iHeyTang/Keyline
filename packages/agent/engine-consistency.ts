@@ -133,7 +133,7 @@ export function evaluatePartnerEngineConsistency(params: {
     if (matched) {
       matchingRemoteDevices.push({
         deviceId: dev.deviceId,
-        deviceName: dev.name,
+        deviceName: dev.remark?.trim() || dev.name,
         platform: dev.platform,
         engineId: matched.id,
         engineName: matched.name || primaryName,

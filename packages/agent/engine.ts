@@ -458,6 +458,7 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "cloud_auth_oauth_complete",
   "cloud_server_url_set",
   "cloud_projection_set",
+  "cloud_device_remark",
   "browser_viewport_sync",
   "browser_chrome_import",
   "browser_chrome_list_profiles",
@@ -6662,6 +6663,11 @@ export class AgentEngine {
           }
           return { devices, status: this.cloudService.getStatusSnapshot() };
         })();
+      }
+      case "cloud_device_remark": {
+        const deviceId = validation(args.deviceId, "设备标识", 64);
+        return this.cloudService.setDeviceRemark(deviceId, args.remark)
+          .then(() => ({ status: this.cloudService.getStatusSnapshot() }));
       }
       case "cloud_device_kick": {
         const targetDeviceId = validation(args.deviceId, "设备标识", 64);

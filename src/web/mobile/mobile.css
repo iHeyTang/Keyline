@@ -253,6 +253,11 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   padding: 0 4px;
 }
 
+/* Keep a centered title clear of both 44px actions, even with long attention counts. */
+.m-navbar:has(.m-navbar-right > button + button) .m-navbar-center {
+  max-width: min(56vw, 250px, calc(100vw - 16px - 4 * var(--m-navbar-h)));
+}
+
 .m-navbar-title {
   margin: 0;
   font-size: var(--m-font-title);
@@ -416,6 +421,25 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-computer-copy { flex: 1; min-width: 0; }
 .m-computer-copy strong { display: block; font-weight: 600; margin-bottom: 3px; }
 .m-computer-copy > span { font-size: var(--m-font-summary); color: var(--m-text-2); }
+.m-computer-copy .m-device-original,
+.m-cell-sub.m-device-original { display: block; white-space: normal; overflow-wrap: anywhere; }
+.m-computer-copy .m-device-original { margin-bottom: 3px; }
+
+.m-device-actions,
+.m-device-remark-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.m-device-actions { flex-wrap: wrap; row-gap: 0; }
+.m-device-actions .m-text-link-btn { min-height: 44px; color: var(--m-accent); }
+.m-device-actions .m-remark-btn { margin-inline-start: auto; }
+.m-device-remark { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.m-device-remark [role="alert"] { color: var(--m-danger); }
+.m-device-remark-hint { font-size: var(--m-font-meta); color: var(--m-text-2); }
+.m-device-remark-hint > span:last-child { flex: none; }
 .m-computer-copy .m-live-dot { margin: 0 5px 1px 0; }
 .m-computer-org { flex: 1; text-align: start; overflow-wrap: anywhere; }
 

@@ -270,7 +270,7 @@ export function MobilePartnerChat({
               }`}
             />
             <span>
-              {store.workstations.length > 1 && (isRunning || !store.workstationOnline) ? `${store.computerLabel} · ` : ""}
+              {isRunning || !store.workstationOnline ? `${store.computerLabel} · ` : ""}
               {isRunning
                 ? formatLiveChatPhaseLabel(activeChatRun?.phase ?? activeRuns[0]?.phase)
                 : store.workstationOnline ? store.workstationName : tr("离线排队", "Queue Mode")}

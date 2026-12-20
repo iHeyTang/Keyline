@@ -7,6 +7,7 @@ import { KeylineAiAccess } from "./KeylineAiAccess";
 import type { WorkspaceComputerMenu } from "./workspace-window-helpers";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
+import { deviceDisplayName } from "../shared/cloud-presentation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useI18n, tr, type ResolvedLocale } from "../shared/i18n";
 import {
@@ -1439,10 +1440,12 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
       <div className="pp-org-popover-list">
         {menu.options.map(device => {
           const selected = device.deviceId === menu.activeId;
-          const duplicate = menu.options.some(other => other.deviceId !== device.deviceId && other.name === device.name);
+          const displayName = deviceDisplayName(device);
+          const duplicate = menu.options.some(other => other.deviceId !== device.deviceId && deviceDisplayName(other) === displayName);
           const status = [
             device.online ? tr("在线", "Online") : tr("离线", "Offline"),
             duplicate && device.deviceId.slice(-4),
+            device.remark && device.name,
             !device.online && device.lastSeenAt > 0 && tr("最后在线 {time}", "Last online {time}", {
               time: formatDateTime(device.lastSeenAt, { dateStyle: "short", timeStyle: "short" }),
             }),
@@ -1452,7 +1455,7 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
             <button
               type="button" key={device.deviceId} role="menuitemradio"
               className="pp-org-popover-item" data-computer-id={device.deviceId}
-              data-active={selected || undefined} aria-checked={selected} title={device.name}
+              data-active={selected || undefined} aria-checked={selected} title={device.remark ? `${displayName} · ${device.name}` : displayName}
               onClick={() => {
                 onClose();
                 if (!selected) menu.select(device.deviceId);
@@ -1460,7 +1463,7 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
             >
               <span className="kl-workstation-dot" data-online={device.online} aria-hidden="true" />
               <span className="pp-org-popover-copy">
-                <span className="pp-org-popover-name">{device.name}</span>
+                <span className="pp-org-popover-name">{displayName}</span>
                 <span className="pp-org-popover-meta">{status}</span>
               </span>
               {selected && <span className="pp-org-check" aria-hidden="true">✓</span>}
@@ -1498,7 +1501,9 @@ export function OrgSwitcher({
   const hasOtherRequests = computerMenu?.options.some(device =>
     device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
   const computerLabel = current
-    ? tr("切换电脑 · {name}", "Switch computer · {name}", { name: current.name })
+    ? computerMenu?.options.length === 1
+      ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
+      : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
     : tr("选择电脑", "Choose a computer");
   const wrapRef = useRef<HTMLDivElement | null>(null);
 

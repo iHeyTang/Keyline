@@ -784,6 +784,74 @@ test("Two Keyline AgentEngines sync via KeylineCloudSyncDriver, store tokens in 
   }
 });
 
+test("device remarks require capability support, preserve identity and presence, and clear independently", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-device-remark-"));
+  const store = new AgentStore(dir);
+  const serverUrl = "https://cloud.test";
+  const user = { id: "user-1", email: "user@example.invalid" };
+  const deviceId = getBackupSyncConfig(store).deviceId;
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { user, serverUrl });
+  const session = JSON.stringify({
+    deviceId, serverUrl, userId: user.id, expiresAt: Date.now() + 600000,
+    accessToken: "test-access", refreshToken: "test-refresh",
+  });
+  let capabilities = [];
+  const devices = [
+    { deviceId, name: "Mac Studio", isCurrentDevice: true, online: true },
+    { deviceId: "peer/pc", name: "Mac Studio", online: false },
+  ];
+  const requests = [];
+  let lastStatus;
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const service = new KeylineCloudService({
+    store,
+    secrets: { get: async () => session, set: async () => {}, delete: async () => {} },
+    callbacks: { onStateChanged: status => { lastStatus = status; } },
+    fetchImpl: async (url, init) => {
+      if (url === serverUrl + "/v1/meta/region") return Response.json({ ok: true, capabilities });
+      if (url === serverUrl + "/v1/auth/oauth/providers") return Response.json({ ok: true, providers: [] });
+      if (url === serverUrl + "/v1/devices") return Response.json({ ok: true, devices });
+      assert.equal(init.method, "PATCH");
+      assert.equal(init.headers["x-keyline-client-kind"], "desktop");
+      const body = JSON.parse(init.body);
+      requests.push([url, body]);
+      const id = decodeURIComponent(url.split("/").pop());
+      const device = devices.find(d => d.deviceId === id);
+      if (body.remark !== "ignored") device.remark = body.remark || undefined;
+      return Response.json({ ok: true, device: { deviceId: id, remark: device.remark } });
+    },
+  });
+  t.after(() => {
+    service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  await service.refreshDevices();
+  assert.equal(lastStatus.supportsDeviceRemarks, false);
+  await assert.rejects(service.setDeviceRemark(deviceId, "家中"), /不支持设备备注/);
+  capabilities = ["device_remark.v1"];
+  for (const invalid of [null, "x".repeat(33), "a\nb"]) {
+    await assert.rejects(service.setDeviceRemark(deviceId, invalid), /32/);
+  }
+  assert.equal(requests.length, 0);
+  await service.setDeviceRemark(deviceId, " 家中 ");
+  await service.setDeviceRemark("peer/pc", "公司");
+  assert.equal(lastStatus.supportsDeviceRemarks, true);
+  assert.deepEqual(requests, [
+    [serverUrl + "/v1/devices/" + deviceId, { remark: "家中" }],
+    [serverUrl + "/v1/devices/peer%2Fpc", { remark: "公司" }],
+  ]);
+  assert.deepEqual(lastStatus.devices, devices);
+  await assert.rejects(service.setDeviceRemark(deviceId, "ignored"), /未保存/);
+  assert.equal(lastStatus.devices[0].remark, "家中");
+  await service.setDeviceRemark(deviceId, "  ");
+  assert.equal(lastStatus.devices[0].remark, undefined);
+  assert.equal(lastStatus.devices[1].remark, "公司");
+  assert.equal(lastStatus.devices[0].name, "Mac Studio");
+  assert.equal(lastStatus.devices[0].isCurrentDevice, true);
+});
+
 test("sendEmailCode translates legacy INVITE_CODE_REQUIRED responses for both missing and wrong invite codes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-cloud-legacy-invite-"));
   const store = new AgentStore(dir);

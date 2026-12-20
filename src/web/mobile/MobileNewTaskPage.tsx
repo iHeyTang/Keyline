@@ -201,7 +201,7 @@ export function MobileNewTaskPage({
             {submitting && <span className="m-spinner is-sm" />}
             {store.workstationOnline
               ? tr("创建并派发", "Create & Dispatch")
-              : store.workstations.length > 1 && store.computerLabel.length <= 12
+              : store.computerLabel && store.computerLabel.length <= 12
                 ? tr("排队，等「{name}」上线", "Queue for {name}", { name: store.computerLabel })
                 : tr("排队，等待这台电脑上线", "Queue until this computer is online")}
           </button>

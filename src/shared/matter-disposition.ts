@@ -465,6 +465,7 @@ export type MatterStatusIconKind =
   | "interrupted"
   | "unseen_reply"
   | "seen_pending"
+  | "shelved"
   | "waiting"
   | "in_progress";
 
@@ -482,7 +483,8 @@ export function resolveMatterStatusIconKind(
     return matter.matterPhase === "cancelled" ? "cancelled" : "closed";
   }
   if (state === "waiting") {
-    return "waiting";
+    // The waiting disposition is a user pause. Keep the clock for queue receipts.
+    return "shelved";
   }
   if (state === "in_progress") {
     return "in_progress";

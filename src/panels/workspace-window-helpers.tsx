@@ -48,7 +48,7 @@ export interface WorkspaceComputerMenu {
   activeId?: string;
   shortName?: string;
   openInitially: boolean;
-  options: { deviceId: string; name: string; online: boolean; lastSeenAt: number }[];
+  options: { deviceId: string; name: string; remark?: string; online: boolean; lastSeenAt: number }[];
   approvalDeviceIds: ReadonlySet<string>;
   select: (id: string) => void;
 }

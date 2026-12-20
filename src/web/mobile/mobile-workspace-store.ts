@@ -16,6 +16,7 @@ import type {
 } from "../../../packages/agent/protocol.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
+import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import {
   cloudBridge,
   isDesktopWorkstationDevice,
@@ -158,7 +159,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   );
 
   const workstationOnline = !!bridge.workstation?.online;
-  const workstationName = bridge.workstation?.name ?? "";
+  const workstationName = bridge.workstation ? deviceDisplayName(bridge.workstation) : "";
   const queuedMessage = tr("已排队，等待「{name}」上线后执行", "Queued until {name} comes online", { name: workstationName });
   const availableOrganizations = useMemo(() => organizations.filter((o) => !o.archived), [organizations]);
   const activeOrg = useMemo(
@@ -376,8 +377,11 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const kickDevice = useCallback(async (dev: CloudDevice) => {
     await cloudBridge.kickDevice(dev.deviceId);
-    showToast(tr("已下线设备「{name}」", "Signed out “{name}”", { name: dev.name }), "ok");
+    showToast(tr("已下线设备「{name}」", "Signed out “{name}”", { name: deviceDisplayName(dev) }), "ok");
   }, [showToast, tr]);
+
+  const setDeviceRemark = useCallback((deviceId: string, remark: string) =>
+    cloudBridge.setDeviceRemark(deviceId, remark), []);
 
   const logout = useCallback(async () => {
     await cloudBridge.logout();
@@ -401,7 +405,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     canSwitchOrganization: workstationOnline && availableOrganizations.length > 1,
     workstationOnline,
     workstationName,
-    computerLabel: shortComputerName(workstationName, workstations),
+    computerLabel: bridge.workstation ? shortComputerName(bridge.workstation, workstations) : "",
+    supportsDeviceRemarks: cloudBridge.supportsDeviceRemarks,
+    setDeviceRemark,
     activeOrgId,
     activeOrg,
     projects,

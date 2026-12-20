@@ -757,6 +757,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "cloud_auth_oauth_complete"
         | "cloud_entitlements_get"
         | "cloud_devices_refresh"
+        | "cloud_device_remark"
         | "cloud_device_kick"
         | "matter_create"
         | "project_bootstrap_task"
@@ -2454,6 +2455,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "cloud_auth_oauth_complete",
     "cloud_auth_logout",
     "cloud_devices_refresh",
+    "cloud_device_remark",
     "cloud_device_kick",
     "cloud_workstation_dispatch",
     "cloud_workstation_stop",

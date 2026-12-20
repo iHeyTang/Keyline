@@ -1,4 +1,6 @@
 import {
+  deviceDisplayName,
+  deviceNameForId,
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
   pickOnlinePeerWorkstations,
@@ -43,7 +45,7 @@ export function describeSidebarAccountDock(
   const email = cloudStatus.user.email || "";
   const initial = (displayName || email || "K").slice(0, 1).toUpperCase() || "K";
   const regionLabel = formatCloudRegionLabel(cloudStatus.user.region);
-  const deviceName = cloudStatus.deviceName || tr("当前设备", "This device");
+  const deviceName = deviceNameForId(cloudStatus, cloudStatus.deviceId, cloudStatus.deviceName || tr("当前设备", "This device"));
   const onlinePeers = pickOnlinePeerWorkstations(cloudStatus.devices ?? []);
   const pendingApprovalCount = cloudStatus.remotePendingApprovals?.length ?? 0;
 
@@ -119,7 +121,7 @@ export function describeSidebarAccountDock(
     presenceTone,
     presenceLabel,
     onlinePeerCount: onlinePeers.length,
-    onlinePeerNames: onlinePeers.map((d) => d.name).filter(Boolean),
+    onlinePeerNames: onlinePeers.map(deviceDisplayName).filter(Boolean),
     pendingApprovalCount,
     subtitle,
     subtitleTone,

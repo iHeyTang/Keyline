@@ -1,7 +1,7 @@
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
-import { isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
+import { deviceDisplayName, isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
 
 export interface CloudUser {
@@ -40,6 +40,7 @@ export interface CloudMetaResponse {
 export interface CloudDevice {
   deviceId: string;
   name: string;
+  remark?: string;
   platform: string;
   arch: string;
   appVersion: string;
@@ -499,6 +500,7 @@ export class CloudWebBridge {
       wsStatus: this.wsStatus,
       latestSyncSeq: 0,
       devices,
+      supportsDeviceRemarks: this.supportsDeviceRemarks,
       onlineWorkstationCount: onlineWorkstations.length,
       workstationId: workstation?.deviceId,
       remotePendingApprovals: pendingApprovals,
@@ -731,7 +733,8 @@ export class CloudWebBridge {
         },
       });
     } catch (err) {
-      if (err instanceof CloudApiError && err.status === 401 && this.session) {
+      if (err instanceof CloudApiError && err.status === 401
+        && this.session?.user.id === active.user.id && this.session.deviceId === active.deviceId) {
         const refreshed = await this.ensureFreshSession({ forceRefresh: true });
         return rawRequest<T>(path, {
           ...init,
@@ -765,7 +768,7 @@ export class CloudWebBridge {
       throw new Error(tr("目标电脑已更改，请重新选择。", "The target computer changed. Select it again."));
     }
     if (!workstation.online && !OFFLINE_WORKSPACE_METHODS.has(method)) {
-      throw new Error(tr("请等「{name}」上线后再操作。", "Wait for {name} to come online.", { name: workstation.name }));
+      throw new Error(tr("请等「{name}」上线后再操作。", "Wait for {name} to come online.", { name: deviceDisplayName(workstation) }));
     }
     const scoped = { ...args, targetDeviceId: workstation.deviceId };
     if (method !== "snapshot") return this.requestWorkspaceRpc<T>(method, scoped);
@@ -890,6 +893,36 @@ export class CloudWebBridge {
       }
     }
     return this.buildCloudStatusSnapshot();
+  }
+
+  get supportsDeviceRemarks(): boolean {
+    return this.meta?.capabilities?.includes("device_remark.v1") === true;
+  }
+
+  async setDeviceRemark(deviceId: string, value: string): Promise<void> {
+    const session = this.session;
+    const device = this.devices.find(d => d.deviceId === deviceId);
+    if (!session || !device) throw new Error(tr("设备不可用。", "Device unavailable."));
+    if (!this.supportsDeviceRemarks) {
+      throw new Error(tr("当前云服务暂不支持设备备注。", "This cloud service does not support device labels yet."));
+    }
+    const remark = value.trim();
+    if (remark.length > 32 || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(remark)) {
+      throw new Error(tr("备注请使用一行，最多 32 个字符。", "Use a single line of up to 32 characters."));
+    }
+    const saved = await this.authedJson<{ ok: boolean; device: CloudDevice }>(`/v1/devices/${encodeURIComponent(deviceId)}`, {
+      method: "PATCH", body: JSON.stringify({ remark }), timeoutMs: 10_000,
+    });
+    if (this.session?.user.id !== session.user.id || this.session.deviceId !== session.deviceId) {
+      throw new Error(tr("账号已切换，请重新选择设备。", "Account changed. Please select the device again."));
+    }
+    if (!saved.ok || saved.device?.deviceId !== deviceId || (saved.device.remark ?? "") !== remark) {
+      throw new Error(tr("设备备注未保存，请刷新后重试。", "Device label was not saved. Refresh and try again."));
+    }
+    // Keep newer presence, selection and drafts intact even when the response arrives after a WS update.
+    this.deviceRequest++;
+    this.devices = this.devices.map(d => d.deviceId === deviceId ? { ...d, remark: saved.device.remark } : d);
+    this.emitState();
   }
 
   async kickDevice(deviceId: string): Promise<void> {

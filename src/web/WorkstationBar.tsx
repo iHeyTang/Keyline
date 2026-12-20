@@ -1,5 +1,6 @@
 import type { WorkspaceComputerMenu } from "../panels/workspace-window-helpers";
 import { useI18n } from "../shared/i18n";
+import { deviceDisplayName } from "../shared/cloud-presentation";
 import { cloudBridge, isDesktopWorkstationDevice, type CloudBridgeSnapshot } from "./cloud-bridge";
 import { shortComputerName } from "./workstation-presentation";
 
@@ -8,10 +9,10 @@ export function desktopComputerMenu(snapshot: CloudBridgeSnapshot, allowAutoOpen
   const { workstation, workstationState: state } = snapshot;
   if (state !== "choose" && state !== "selected" && state !== "unavailable") return;
   const options = snapshot.devices.filter(isDesktopWorkstationDevice);
-  if (!options.length || (workstation && options.length === 1)) return;
+  if (!options.length) return;
   return {
     activeId: workstation?.deviceId,
-    shortName: workstation ? shortComputerName(workstation.name, options) : undefined,
+    shortName: workstation ? shortComputerName(workstation, options) : undefined,
     openInitially: allowAutoOpen && state === "choose",
     options,
     approvalDeviceIds: snapshot.approvalDeviceIds,
@@ -33,7 +34,7 @@ export function WorkstationBar({ snapshot }: { snapshot: CloudBridgeSnapshot }) 
           ? tr("在电脑上登录同一账号即可连接。", "Sign in to Keyline on a computer with the same account.")
           : workstation && !workstation.online
             ? [
-                tr("{name} 离线", "{name} is offline", { name: workstation.name }),
+                tr("{name} 离线", "{name} is offline", { name: deviceDisplayName(workstation) }),
                 snapshot.offlineRecordsReady && (lastRecordAt
                   ? tr("上次记录 {time}", "Saved {time}", { time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }) })
                   : tr("暂无保存的记录", "No saved records")),
