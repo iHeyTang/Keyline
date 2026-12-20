@@ -65,6 +65,9 @@ describe("Unified Software Connections, Standalone Notifications & GitHub Watche
       report("connected");
       const saved = store.connectors.getEndpoint(endpoint.id);
       report("connected");
+      engine.connectors.stopEndpoint(endpoint.id);
+      report("error", "late callback from the stopped stream");
+      assert.equal(store.connectors.getEndpoint(endpoint.id).status, "connected");
       assert.deepEqual(changes.map(change => change.status), ["connecting", "reconnecting", "reconnecting", "connected"]);
       assert.equal(changes[2].lastError, "retrying");
       assert.deepEqual(changes.at(-1), { id: endpoint.id, status: "connected", lastError: undefined, updatedAt: saved.updatedAt });

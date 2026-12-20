@@ -562,7 +562,11 @@ export class ConnectorManager {
     return Object.values(secrets).some((v) => typeof v === "string" && v.trim().length > 0);
   }
 
-  private async buildPluginContext(endpoint: PlatformEndpoint, overrideSecrets?: ConnectorSecretPayload): Promise<ConnectorPluginContext> {
+  private async buildPluginContext(
+    endpoint: PlatformEndpoint,
+    overrideSecrets?: ConnectorSecretPayload,
+    signal?: AbortSignal,
+  ): Promise<ConnectorPluginContext> {
     const stored = await this.loadSecrets(endpoint.credentialKey);
     const merged: ConnectorSecretPayload = { ...stored };
     if (overrideSecrets) {
@@ -577,7 +581,9 @@ export class ConnectorManager {
       secrets: merged,
       getCursor: (cursorKey) => this.store.getCursor(endpoint.id, cursorKey),
       setCursor: (cursorKey, value) => this.store.setCursor(endpoint.id, cursorKey, value),
-      onStatus: (status, detail) => this.setEndpointStatus(endpoint.id, status, detail),
+      onStatus: (status, detail) => {
+        if (!signal?.aborted) this.setEndpointStatus(endpoint.id, status, detail);
+      },
       onChatDiscovered: (chat) => {
         void this.registerDiscoveredChat(endpoint.id, chat);
       },
@@ -1434,7 +1440,7 @@ export class ConnectorManager {
           }, 90_000);
           periodicSyncTimer.unref?.();
         }
-        const ctx = await this.buildPluginContext(endpoint);
+        const ctx = await this.buildPluginContext(endpoint, undefined, state.abort.signal);
         await this.checkPersonalAccount(plugin, ctx);
         if (state.abort.signal.aborted) break;
         await plugin.startStream!(ctx, async (event) => {
