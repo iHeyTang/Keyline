@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
+import { sendAutomationSummary } from "./connectors/automation-push.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./connectors/external-connector-adapter.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
@@ -270,4 +271,53 @@ test("GitHub refuses unverified replacement credentials and incomplete comment r
   manager.githubAccounts.deps.fetchImpl = deps.fetchImpl;
   await assert.rejects(post(), /评论 ID/);
   assert.deepEqual(calls, ["comment"]);
+});
+
+test("automation revalidates owners and legacy endpoint IDs at actual dispatch", async t => {
+  const { manager, store, incoming, endpoint, sends, binding, provider } = fixture(t, "require_approval");
+  const push = (explicitChatId, bindingId = binding.id) => sendAutomationSummary(manager, store,
+    { bindingId, explicitChatId, header: "summary", body: "ok" });
+  await manager.handleInboundEvent({ ...incoming, senderOpenId: "admin" });
+  sends.length = 0;
+  await push("unknown");
+  await push("unknown", endpoint.id);
+  assert.equal(sends.length, 0);
+  await push("room", endpoint.id);
+  assert.equal(sends.length, 1);
+  const inFlight = push("room");
+  store.patchEndpointConfig(endpoint.id, { ownerOpenIds: ["new"] });
+  await assert.rejects(inFlight, /推送目标/);
+  await push();
+  await push("room");
+  await push("room", endpoint.id);
+  assert.equal(sends.length, 1);
+  provider.defaultPushTarget = "default";
+  await push("other");
+  await push("default");
+  assert.equal(sends.length, 2);
+  store.setBindingEnabled(binding.id, false);
+  await push("default", endpoint.id);
+  assert.equal(sends.length, 2);
+});
+
+test("automation requires an authorized main channel and never widens a thread to a group", async t => {
+  const { manager, store, incoming, endpoint, sends, input, binding } = fixture(t, "require_approval");
+  const push = () => sendAutomationSummary(manager, store,
+    { bindingId: endpoint.id, explicitChatId: "room", header: "summary", body: "ok" });
+  const setGroup = (groupPolicy, allowChatIds) => store.upsertPartnerConnector({
+    ...input, bindingId: binding.id, scope: { groupPolicy, allowChatIds },
+  });
+  setGroup("allowlist", ["room"]);
+  await push();
+  await manager.handleInboundEvent({ ...incoming, sourceKind: "group", externalThreadId: "topic" });
+  await push();
+  assert.equal(sends.length, 0);
+  await manager.handleInboundEvent({ ...incoming, sourceKind: "group", externalEventId: "main" });
+  await push();
+  assert.equal(sends[0].target.sourceKind, "group");
+  setGroup("allowlist", ["other"]);
+  await push();
+  setGroup("disabled", ["room"]);
+  await push();
+  assert.equal(sends.length, 1);
 });

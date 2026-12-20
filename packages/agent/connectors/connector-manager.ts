@@ -1614,7 +1614,7 @@ export class ConnectorManager {
     return this.resolveIsOwnerForEndpoint(endpoint, event, binding);
   }
 
-  private resolveOwnerDmForEndpoint(
+  resolveOwnerDmForEndpoint(
     endpoint: PlatformEndpoint,
     links?: ExternalChannelLink[],
     preferredAgentId?: string,
@@ -1624,7 +1624,8 @@ export class ConnectorManager {
     if (sender && typeof sender === "object") {
       const binding = this.store.listBindingsForEndpoint(endpoint.id)
         .find(b => b.enabled && (!preferredAgentId || b.agentId === preferredAgentId));
-      if (!this.resolveIsOwnerForEndpoint(endpoint, sender, binding)) return undefined;
+      if (!this.resolveIsOwnerForEndpoint(endpoint, sender, binding) ||
+          !("externalChatId" in sender) || sender.externalChatId !== endpoint.config.ownerDmChatId) return undefined;
     }
     const endpointLinks = links ?? this.store.listChannelLinksForEndpoint(endpoint.id);
     const eligible = endpointLinks.filter(link => !sender || link.externalChatId === endpoint.config.ownerDmChatId);
@@ -1669,6 +1670,7 @@ export class ConnectorManager {
       ownerDmChatId: event.externalChatId,
       ownerDmTitle: title,
       ownerDmSender: {
+        externalChatId: event.externalChatId,
         senderOpenId: event.senderOpenId,
         senderCanonicalId: event.senderCanonicalId,
         senderUserId: event.senderUserId,

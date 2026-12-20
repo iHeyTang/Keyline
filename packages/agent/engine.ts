@@ -30,6 +30,7 @@ import {
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
+import { sendAutomationSummary } from "./connectors/automation-push.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
@@ -17809,49 +17810,7 @@ export class AgentEngine {
     header: string;
     body: string;
   }) {
-    const targetRef = params.bindingId.trim();
-    const record = this.store.connectors.listPartnerConnectors().find((item) => item.binding.id === targetRef);
-    const endpoint = record?.endpoint ?? this.store.connectors.getEndpoint(targetRef);
-    if (!endpoint?.enabled || (record && (!record.binding.enabled || record.binding.outboundPolicy === "read_only"))) return;
-    const plugin = this.connectors.tryGetPlugin(endpoint.platform);
-    if (!plugin || (!plugin.capabilities.outbound.canSendProactive && !plugin.capabilities.outbound.canReply)) return;
-    const links = record
-      ? this.store.connectors.listChannelLinksForAgent(record.binding.agentId, endpoint.platform).filter((l) => l.endpointId === endpoint.id)
-      : this.store.connectors.listChannelLinksForEndpoint(endpoint.id);
-    const explicitId = params.explicitChatId?.trim();
-    const possible = links.filter(l => !l.externalThreadId &&
-      (explicitId ? l.externalChatId === explicitId : l.sourceKind === "owner_dm"));
-    if (possible.length > 1) return;
-    const matchedLink = possible[0];
-    const owners = [...new Set([...(endpoint.config.ownerOpenIds ?? []), ...(endpoint.config.ownerCanonicalIds ?? [])])];
-    const externalChatId = explicitId || matchedLink?.externalChatId || endpoint.config.ownerDmChatId ||
-      plugin.defaultPushTarget || (owners.length === 1 ? owners[0] : undefined);
-    if (!externalChatId) return;
-    if (!plugin.capabilities.outbound.canSendProactive && endpoint.config.ownerDmChatId !== externalChatId) return;
-    if (record && !plugin.defaultPushTarget) {
-      const { scope } = record.binding;
-      const group = matchedLink?.sourceKind === "group" || matchedLink?.sourceKind === "forum_thread";
-      if (scope.muteChatIds?.includes(externalChatId)) return;
-      if (group && (scope.groupPolicy === "disabled" ||
-        (scope.groupPolicy === "allowlist" && !scope.allowChatIds?.includes(externalChatId)))) return;
-      if (!group && !scope.allowDm) return;
-      if (!matchedLink && !owners.includes(externalChatId) && externalChatId !== endpoint.config.ownerDmChatId &&
-          !scope.allowChatIds?.includes(externalChatId)) return;
-    }
-
-    const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
-    const text = `${params.header}\n\n${cleanBody}`;
-    void this.connectors.sendViaEndpoint(
-      endpoint.id,
-      {
-        externalChatId,
-        ...(matchedLink?.sourceKind ? { sourceKind: matchedLink.sourceKind } : { sourceKind: "owner_dm" }),
-        ...(matchedLink?.sourceKind === "owner_dm" || endpoint.config.ownerDmChatId === externalChatId
-          ? { replyContext: this.connectors.buildProactiveReplyContext(endpoint.platform,endpoint.config.ownerDmReplyContext) } : {}),
-      },
-      { text, format: "markdown" },
-      record ? () => this.connectors.assertActiveBinding(record.binding) : undefined,
-    ).catch(() => {
+    void sendAutomationSummary(this.connectors, this.store.connectors, params).catch(() => {
       // Best-effort external push; never crashes background runner
     });
   }
