@@ -54,6 +54,7 @@ function included(plan: ServicePlan) {
 export function servicesAdminUrl(serverUrl: string): string | undefined {
   try {
     const url = new URL(serverUrl);
+    if (url.origin === "https://keyline.iheytang.com") return "https://ai.keyline.iheytang.com/admin/services";
     if (url.protocol === "https:" || url.protocol === "http:") return url.origin + "/admin/services";
   } catch { /* Invalid configuration must never open an arbitrary link. */ }
 }
@@ -178,7 +179,7 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
     );
   }
   const { summary, serverUrl } = result;
-  const admin = summary.isAdmin && servicesAdminUrl(serverUrl);
+  const admin = summary.isAdmin === true && servicesAdminUrl(serverUrl);
   return (
     <div className="settings-page service-settings" aria-busy={busy}>
       <div className="service-account">
