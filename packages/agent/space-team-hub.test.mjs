@@ -519,3 +519,162 @@ test("Space Hub E2E: offline local space -> lazy cloud bind -> publish -> invite
   assert.equal(bobOrgAfterLeave.cloudSpaceDetached, true);
   assert.ok(bobStore.skills.list().some((s) => s.name === "stardust-review"));
 });
+
+test("team creation, joining, signing back in and explicit publishing leave both local workspaces independent", async t => {
+  const { mockFetch, baseUrl } = createMockSpaceCloudFetch();
+  const previous = process.env.KEYLINE_DISABLE_AUTO_SYNC;
+  process.env.KEYLINE_DISABLE_AUTO_SYNC = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
+    else process.env.KEYLINE_DISABLE_AUTO_SYNC = previous;
+  });
+  t.mock.method(globalThis, "fetch", mockFetch);
+  function desktop(user) {
+    const dir = mkdtempSync(join(tmpdir(), "kl-team-directory-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({}), () => {});
+    t.after(() => {
+      engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const login = () => engine.handle("cloud_auth_verify_code", {
+      serverUrl: baseUrl, email: user + "@keyline.test", code: "123456",
+    });
+    return { engine, store, login };
+  }
+  const alice = desktop("alice");
+  const bob = desktop("bob");
+  const local = alice.engine.handle("organization_upsert", { name: "我的本机空间" });
+  const active = alice.store.workspace.getActiveOrganizationId();
+  await assert.rejects(alice.engine.handle("team_list", {}), /登录/);
+  await alice.login();
+  const first = (await alice.engine.handle("team_create", { name: "  星尘团队  " })).space;
+  const second = (await alice.engine.handle("team_create", { name: "另一个团队" })).space;
+  assert.equal(first.name, "星尘团队");
+  assert.equal(first.myRole, "owner");
+  assert.deepEqual((await alice.engine.handle("team_list", {})).spaces.map(s => s.id), [first.id, second.id]);
+  const { invite } = await alice.engine.handle("space_invite_create", { spaceId: first.id });
+  await bob.login();
+  const preview = await bob.engine.handle("space_invite_preview", { code: invite.inviteUrl });
+  assert.equal(preview.invite.space.id, first.id);
+  const joined = await bob.engine.handle("team_join", { code: invite.deepLink });
+  assert.equal(joined.space.myRole, "member");
+  assert.equal(joined.space.id, first.id);
+  assert.equal(joined.alreadyMember, false);
+  assert.equal(joined.organization, undefined);
+  assert.equal((await bob.engine.handle("team_join", { code: invite.code })).alreadyMember, true);
+  assert.equal(bob.store.workspace.getActiveOrganizationId(), null);
+  assert.deepEqual(bob.store.workspace.listOrganizations(), []);
+  await bob.engine.handle("cloud_auth_logout", {});
+  await assert.rejects(bob.engine.handle("team_files", { spaceId: first.id }), /登录/);
+  await bob.login();
+  const synced = await bob.engine.handle("space_sync_memberships", {});
+  assert.equal(synced.spaces[0].id, first.id);
+  assert.deepEqual(synced.organizations, []);
+  assert.equal(bob.store.workspace.getActiveOrganizationId(), null);
+
+  const skill = alice.store.skills.import(
+    "---\nname: team-review\ndescription: 星尘团队内部清单\n---\n检查测试覆盖率。\n",
+    true,
+  );
+  const share = {
+    title: "团队检查清单", slug: "team-review", kind: "skill",
+    visibility: "space", requireTeam: true, skillIds: [skill.id], orgId: local.id,
+  };
+  await assert.rejects(alice.engine.handle("marketplace_publish", share), /团队/);
+  await assert.rejects(alice.engine.handle("marketplace_publish", {
+    ...share, visibility: "public", spaceId: first.id,
+  }), /团队/);
+  const published = await alice.engine.handle("marketplace_publish", { ...share, spaceId: first.id });
+  assert.equal(published.template.spaceId, first.id);
+  assert.equal(published.organization, undefined);
+  const catalog = await bob.engine.handle("marketplace_catalog_list", { spaceId: first.id });
+  assert.deepEqual(catalog.items.map(x => x.slug), ["team-review"]);
+  assert.deepEqual((await alice.engine.handle("marketplace_catalog_list", { spaceId: second.id })).items, []);
+  assert.equal((await alice.engine.handle("team_list", {})).spaces.length, 2);
+  await alice.engine.handle("space_sync_memberships", {});
+  assert.equal(alice.store.workspace.getActiveOrganizationId(), active);
+  assert.deepEqual(alice.store.workspace.listOrganizations().map(o => o.id), [local.id]);
+  assert.equal(alice.store.workspace.getOrganization(local.id).cloudSpaceId, undefined);
+  await bob.engine.handle("space_leave", { spaceId: first.id });
+  assert.deepEqual((await bob.engine.handle("team_list", {})).spaces, []);
+  assert.deepEqual(bob.store.workspace.listOrganizations(), []);
+});
+
+test("desktop team relay negotiates capabilities and uses scoped requests with the original file bytes", async t => {
+  const { mockFetch, baseUrl } = createMockSpaceCloudFetch();
+  const previous = process.env.KEYLINE_DISABLE_AUTO_SYNC;
+  process.env.KEYLINE_DISABLE_AUTO_SYNC = "1";
+  const dir = mkdtempSync(join(tmpdir(), "kl-team-files-"));
+  const capabilities = ["spaces.v1", "marketplace.v1"];
+  const calls = [];
+  const bytes = Buffer.from([0, 10, 13, 127, 128, 200, 255]);
+  const contentType = "application/octet-stream";
+  const uploadUrl = "https://object.example.invalid/upload";
+  const attachmentId = "team_0a-1b";
+  let base;
+  t.mock.method(globalThis, "fetch", async (input, init = {}) => {
+    const url = String(input);
+    const headers = new Headers(init.headers);
+    const json = body => Response.json({ ok: true, ...body });
+    if (url === baseUrl + "/v1/meta/region") return json({ capabilities });
+    if (url === uploadUrl) {
+      assert.equal(init.method, "PUT");
+      assert.equal(headers.has("authorization"), false);
+      assert.equal(headers.get("content-type"), contentType);
+      assert.equal(headers.get("if-none-match"), "*");
+      assert.deepEqual(Buffer.from(await init.body.arrayBuffer()), bytes);
+      calls.push("PUT");
+      return new Response(null, { status: 200 });
+    }
+    assert.equal(url.includes("/v1/attachments/"), false);
+    if (base && url.startsWith(base)) {
+      assert.equal(headers.get("authorization"), "Bearer tok-alice");
+      assert.ok(headers.get("x-keyline-protocol-version"));
+      const path = url.slice(base.length);
+      calls.push(init.method + " " + path);
+      if (path.includes("?page=")) return json({ items: [], page: 1, total: 0, teamUsedBytes: 0 });
+      if (path === "/presign-upload") {
+        assert.deepEqual(JSON.parse(init.body), { filename: "sample.bin", mimeType: contentType, sizeBytes: bytes.length });
+        return json({ attachmentId, uploadUrl, headers: { "content-type": contentType, "if-none-match": "*" } });
+      }
+      if (path === "/" + attachmentId + "/complete") return json({ item: { attachmentId } });
+      if (path === "/" + attachmentId + "/presign-download") return json({ downloadUrl: uploadUrl + "/read" });
+      if (init.method === "DELETE") return json({});
+    }
+    return mockFetch(input, init);
+  });
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
+    else process.env.KEYLINE_DISABLE_AUTO_SYNC = previous;
+  });
+  await engine.handle("cloud_auth_verify_code", { email: "alice@keyline.test", code: "123456", serverUrl: baseUrl });
+  const { space } = await engine.handle("team_create", { name: "Files" });
+  const spaceId = space.id;
+  base = baseUrl + "/v1/spaces/" + spaceId + "/attachments";
+  await engine.handle("cloud_status_get", { refreshMeta: true });
+  await assert.rejects(engine.handle("team_files", { spaceId }), /不支持/);
+  assert.deepEqual(calls, []);
+  capabilities.push("team_relay.v1");
+  await engine.handle("cloud_status_get", { refreshMeta: true });
+  assert.equal((await engine.handle("team_files", { spaceId })).teamUsedBytes, 0);
+  const uploaded = await engine.handle("team_file_upload", {
+    spaceId, filename: "sample.bin", mimeType: contentType, data: bytes.toString("base64"),
+  });
+  assert.equal(uploaded.item.attachmentId, attachmentId);
+  const signed = await engine.handle("team_file_download", { spaceId, attachmentId });
+  assert.equal(signed.downloadUrl, uploadUrl + "/read");
+  await engine.handle("team_file_remove", { spaceId, attachmentId });
+  assert.deepEqual(calls, [
+    "GET ?page=1&pageSize=30", "POST /presign-upload", "PUT",
+    "POST /" + attachmentId + "/complete", "POST /" + attachmentId + "/presign-download",
+    "DELETE /" + attachmentId,
+  ]);
+  assert.deepEqual(store.workspace.listOrganizations(), []);
+});
