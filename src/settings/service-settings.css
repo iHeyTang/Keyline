@@ -57,6 +57,7 @@
 .service-meter meter::-webkit-meter-bar { height: 5px; border: none; background: transparent; }
 .service-meter meter::-webkit-meter-optimum-value { border-radius: 8px; background: var(--keyline-accent); }
 
+.service-settings > .settings-group:has(.kl-personal-library) { margin: 10px 0 20px; }
 .service-empty { padding: 12px 14px; }
 .service-catalog { margin-top: 24px; }
 .service-catalog h3 { margin: 0 4px 6px; font-size: var(--keyline-font-size-reading); font-weight: 600; }

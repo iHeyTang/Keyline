@@ -46,9 +46,9 @@ const html = (result, props) => renderToStaticMarkup(React.createElement(Service
 const page = (overrides, props) => html({ state:"ready", serverUrl, summary:{...summary,...overrides} }, props);
 
 test("account navigation and sign-in, upgrade and retry states", () => {
-  for (const query of ["云服务", "Cloud services", "增值服务", "Add-on Services", "个人云服务", "AI 额度", "云服务与用量", "我的共享资源", "私有发布", "Personal cloud"]) {
+  for (const query of ["套餐与用量", "Plans & Usage", "云服务", "Cloud services", "增值服务", "Add-on Services", "个人云服务", "AI 额度", "云服务与用量", "我的共享资源", "私有发布", "Personal cloud"]) {
     assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
-    assert.equal(searchSettings(query, "en-US")[0].label, "Cloud services");
+    assert.equal(searchSettings(query, "en-US")[0].label, "Plans & Usage");
   }
   for (const query of ["席位", "团队管理", "Manage teams", "team seats"]) {
     assert.ok(!searchSettings(query, "zh-CN").some(hit => hit.page === "services"));

@@ -282,7 +282,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>}
         <div className="kl-start-links">
           {button(inviteLabel, onJoin)}
-          {web ? button(tr("云服务", "Cloud services"), () => onSettings("services")) : button(backupLabel, openBackup)}
+          {web ? button(tr("套餐与用量", "Plans & Usage"), () => onSettings("services")) : button(backupLabel, openBackup)}
           {web && onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams)}
         </div>
         {onResumeCreation && button(tr("继续创建伙伴", "Resume partner creation"), onResumeCreation)}

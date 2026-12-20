@@ -61,7 +61,7 @@ export function MobileMeTab({
         <div className="m-list-group">
           <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "services" })}>
             <span className="m-cell-body">
-              <span className="m-cell-title">{tr("云服务与用量", "Cloud Services & Usage")}</span>
+              <span className="m-cell-title">{tr("套餐与用量", "Plans & Usage")}</span>
             </span>
             <ChevronRightIcon />
           </button>

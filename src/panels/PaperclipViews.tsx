@@ -3377,7 +3377,7 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "services" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取套餐与用量…", "Loading plans and usage…")}</p>}>
                   <ServiceSettings
                     resourceRequest={location.target === "personal-files" ? location : undefined}
                   />

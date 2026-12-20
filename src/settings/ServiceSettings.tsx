@@ -199,13 +199,13 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
   const refresh = <Button variant="capsule" size="small" disabled={busy} onClick={onRefresh}>
     {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
   </Button>;
-  if (!result) return <p role="status" className="settings-note">{tr("正在读取云服务…", "Loading cloud services…")}</p>;
+  if (!result) return <p role="status" className="settings-note">{tr("正在读取套餐与用量…", "Loading plans and usage…")}</p>;
   if (result.state !== "ready") {
     const messages = {
       signedOut: tr("登录 Keyline 账号，查看 AI 额度和个人云服务。", "Sign in to Keyline to view your AI allowance and personal cloud services."),
-      unsupported: tr("当前版本暂不支持查看云服务用量和套餐，请在云端升级后刷新。", "This server does not support cloud usage and plans yet. Refresh after the server is upgraded."),
+      unsupported: tr("当前版本暂不支持查看套餐与用量，请在云端升级后刷新。", "This server does not support cloud usage and plans yet. Refresh after the server is upgraded."),
       upgrade: tr("请更新 Keyline 客户端后重试。", "Update Keyline and try again."),
-      error: tr("暂时无法读取云服务，请检查网络后刷新。", "Could not load cloud services. Check your connection and refresh."),
+      error: tr("暂时无法读取套餐与用量，请检查网络后刷新。", "Could not load plans and usage. Check your connection and refresh."),
     };
     return (
       <div className="settings-page service-settings">
@@ -292,7 +292,7 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
   }, [result, refresh]);
 
   return <ServiceOverview {...navigation} result={result} busy={busy} onRefresh={refresh} onLogin={() => openKeylineAccountAuthModal({
-    contextHint: tr("登录后查看当前账号的云服务。", "Sign in to view your cloud services."),
+    contextHint: tr("登录后查看个人套餐与用量。", "Sign in to view your plans and usage."),
     onSuccess: accountChanged,
   })} />;
 }
