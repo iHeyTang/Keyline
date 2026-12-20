@@ -99,6 +99,18 @@ export class ConnectorStore {
         UNIQUE(endpoint_id, external_chat_id, external_thread_id)
       ) STRICT;
 
+      -- Bind each IM conversation set to its original account. Legacy rows
+      -- acquire this guard on open without changing their channel or event IDs.
+      CREATE TABLE IF NOT EXISTS connector_chat_origins (
+        endpoint_id TEXT PRIMARY KEY REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+        app_id TEXT,
+        actor_id TEXT
+      ) STRICT;
+      INSERT OR IGNORE INTO connector_chat_origins(endpoint_id, app_id, actor_id)
+        SELECT e.id, e.external_app_id, e.external_actor_id FROM platform_endpoints e
+        WHERE EXISTS (SELECT 1 FROM external_channel_links l WHERE l.endpoint_id = e.id)
+          OR CASE WHEN json_valid(e.config_json) THEN json_extract(e.config_json, '$.ownerDmChatId') IS NOT NULL ELSE 0 END;
+
       CREATE TABLE IF NOT EXISTS external_actor_aliases (
         id TEXT PRIMARY KEY,
         platform TEXT NOT NULL,
@@ -706,6 +718,24 @@ export class ConnectorStore {
     };
   }
 
+  matchesChatOrigin(endpoint: PlatformEndpoint): boolean {
+    if (!isImChatPlatform(endpoint.platform)) return true;
+    const origin = this.db.prepare("SELECT app_id, actor_id FROM connector_chat_origins WHERE endpoint_id = ?")
+      .get(endpoint.id) as { app_id?: string; actor_id?: string } | undefined;
+    return (!origin?.app_id || origin.app_id === endpoint.externalAppId) &&
+      (!origin?.actor_id || origin.actor_id === endpoint.externalActorId);
+  }
+
+  rememberChatOrigin(endpoint: PlatformEndpoint) {
+    if (!isImChatPlatform(endpoint.platform)) return;
+    if (!this.matchesChatOrigin(endpoint)) throw new Error("会话原账号身份已变更，请为新账号添加独立连接。");
+    this.db.prepare(`
+      INSERT INTO connector_chat_origins(endpoint_id, app_id, actor_id) VALUES (?, ?, ?)
+      ON CONFLICT(endpoint_id) DO UPDATE SET
+        app_id = COALESCE(app_id, excluded.app_id), actor_id = COALESCE(actor_id, excluded.actor_id)
+    `).run(endpoint.id, endpoint.externalAppId ?? null, endpoint.externalActorId ?? null);
+  }
+
   findChannelLinkByChannelId(channelId: string): ExternalChannelLink | undefined {
     const row = this.db.prepare("SELECT * FROM external_channel_links WHERE channel_id = ?")
       .get(channelId) as Record<string, unknown> | undefined;
@@ -782,6 +812,8 @@ export class ConnectorStore {
     metadata?: Record<string, unknown>;
     lastMessageAt?: number;
   }, now = Date.now()): ExternalChannelLink {
+    const endpoint = this.getEndpoint(input.endpointId);
+    if (endpoint) this.rememberChatOrigin(endpoint);
     const threadKey = input.externalThreadId?.trim() ?? "";
     const existing = this.findChannelLinkByExternal(input.endpointId, input.externalChatId, threadKey);
     const id = existing?.id ?? `extlink:${randomUUID().slice(0, 10)}`;

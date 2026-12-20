@@ -100,6 +100,47 @@ test("actor aliases do not confer ownership across accounts or restore removed o
   assert.deepEqual(store.getEndpoint(second.endpoint.id).config.ownerOpenIds, ["other"]);
 });
 
+test("a replaced IM account cannot reuse the original conversation or owner approval target", async t => {
+  const { manager, store, incoming, endpoint, sends, turns, agent, observations } = fixture(t, "read_only");
+  await manager.handleInboundEvent({ ...incoming, senderOpenId: "admin" });
+  const [link] = store.listChannelLinksForEndpoint(endpoint.id);
+  store.updateEndpointIdentity(endpoint.id, { externalAppId: "B" });
+  await assert.rejects(manager.sendManualMessageToChannel({ channelId: link.channelId, text: "late" }), /身份已变更/);
+  await manager.notifyApprovalCreated({ id: "new", title: "Check", agentId: agent.id, channelId: "general",
+    status: "pending", createdAt: Date.now() });
+  await manager.handleInboundEvent({ ...incoming, externalEventId: "other-account" });
+  assert.equal(sends.length, 0);
+  assert.equal(observations.length, 1);
+  assert.equal(turns.length, 1);
+});
+
+test("removing an owner also removes their previously discovered forwarding destination", async t => {
+  const { manager, store, incoming, endpoint, sends, agent } = fixture(t, "read_only");
+  await manager.handleInboundEvent({ ...incoming, senderOpenId: "admin" });
+  store.patchEndpointConfig(endpoint.id, { ownerOpenIds: ["replacement"] });
+  await manager.notifyApprovalCreated({ id: "new", title: "Check", agentId: agent.id, channelId: "general",
+    status: "pending", createdAt: Date.now() });
+  assert.equal(sends.length, 0);
+  await manager.handleInboundEvent({ ...incoming, externalEventId: "new", senderOpenId: "replacement", externalChatId: "new-room" });
+  await manager.notifyApprovalCreated({ id: "next", title: "Check", agentId: agent.id, channelId: "general",
+    status: "pending", createdAt: Date.now() });
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].target.externalChatId, "new-room");
+});
+
+test("independent non-chat bindings stay attached to the same software account", t => {
+  const { manager, store, db, input, agent, provider } = fixture(t);
+  for (const role of ["account_bridge", "feed"]) {
+    const platform = "ext:shared-" + role.replace("_", "-");
+    manager.registerPlugin({ ...provider, platform, capabilities: { ...provider.capabilities, role } },
+      { platform, name: role, shortName: role, role, isBuiltin: false, supportsGroups: false });
+    const second = db.workspace.upsertAgent({ name: role, orgId: agent.orgId, description: "test" });
+    const { endpoint } = store.upsertPartnerConnector({ ...input, platform });
+    store.upsertPartnerConnector({ ...input, platform, agentId: second.id, endpointId: endpoint.id });
+    assert.deepEqual(store.listBindingsForEndpoint(endpoint.id).map(b => b.agentId).sort(), [agent.id, second.id].sort());
+  }
+});
+
 for (const phase of ["turn", "approval", "changeAccount", "unknownSend"]) {
   test("poll retries the failed phase without replaying earlier effects: " + phase, async t => {
     const { manager, provider, incoming, store, deps, endpoint, turns, observations, approvals, sends } =
@@ -144,7 +185,8 @@ test("card decisions must match the active owner, original message, account and 
   const cb = { endpointId: endpoint.id, platform: endpoint.platform, externalMessageId: "m-out",
     externalChatId: "room", operatorOpenId: "admin", timestamp: Date.now(),
     actionValue: { kl_action: "approval_resolve", approval_id: request.id, status: "approved" } };
-  for (const change of [{ externalChatId: "other" }, { externalMessageId: "other" }, { operatorOpenId: "stranger" }])
+  for (const change of [{ externalChatId: "other" }, { externalMessageId: "other" }, { operatorOpenId: "stranger" },
+    { externalMessageId: undefined }, { externalChatId: undefined }, { externalThreadId: "other" }])
     await manager.handleCardAction({ ...cb, ...change });
   deps.getRemoteApprovalSettings = () => ({ mode: "disabled" });
   await manager.handleCardAction(cb);
@@ -153,7 +195,7 @@ test("card decisions must match the active owner, original message, account and 
   await manager.handleCardAction(cb);
   assert.equal(decisions.length, 0);
   store.updateEndpointIdentity(endpoint.id, { externalAppId: "A" });
-  await manager.handleCardAction(cb);
+  await Promise.all([manager.handleCardAction(cb), manager.handleCardAction(cb)]);
   await manager.handleCardAction(cb);
   assert.equal(decisions.length, 1);
 });
