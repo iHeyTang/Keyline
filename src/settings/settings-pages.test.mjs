@@ -13,6 +13,7 @@ const { outputFiles } = await build({
       'export { NotificationsPreferences } from "./NotificationsPreferences";',
       'export { GeneralPreferences } from "./GeneralPreferences";',
       'export { ShortcutPreferences } from "./ShortcutPreferences";',
+      'export { AccountSettings } from "./AccountSettings";',
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
@@ -25,7 +26,7 @@ const { outputFiles } = await build({
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
-const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences } = module.exports;
+const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings } = module.exports;
 
 test("general settings exposes startup, send behavior, language, updates, and logs before native status arrives", () => {
   const general = renderToStaticMarkup(createElement(GeneralPreferences));
@@ -41,7 +42,7 @@ test("general settings exposes startup, send behavior, language, updates, and lo
   assert.match(general, />检查更新<|>Check for Updates</);
   assert.match(general, />导出日志包<|>Export Logs</);
   assert.doesNotMatch(general, /id="settings-update-feed"/);
-  for (const target of ["backup-manual", "backup-auto"]) {
+  for (const target of ["backup-manual", "backup-auto", "backup-sync"]) {
     const attribute = `data-settings-target="${target}"`;
     assert.equal(backup.split(attribute).length - 1, 1, target);
     assert.ok(!general.includes(attribute), target);
@@ -71,5 +72,34 @@ test("notifications provides one test action and unique destinations for all ale
   }
   for (const control of ["overlay-priority", "island-alerts-enabled", "pet-bubble-notifications", "notifications-enabled", "remote-approval-channel"]) {
     assert.ok(html.includes(`id="settings-${control}"`), control);
+  }
+});
+
+test("account promotes access to the original device and backup keeps sync behind explicit navigation", () => {
+  const guest = renderToStaticMarkup(createElement(AccountSettings));
+  assert.match(guest, /我的设备|My Devices/);
+  assert.doesNotMatch(guest, /云同步|Cloud Sync|双向同步|two-way sync/i);
+  const page = target => renderToStaticMarkup(createElement(BackupAndDeeplinkPreferences, {location: {page: "backup", target}}));
+  const backup = page();
+  assert.ok(backup.indexOf("backup-manual") < backup.indexOf("backup-auto"));
+  assert.ok(backup.indexOf("backup-auto") < backup.indexOf("backup-sync"));
+  assert.match(backup, /导出备份|Export Backup/);
+  assert.match(backup, /选择备份文件|Choose Backup File/);
+  assert.match(backup, /执行引擎|runtimes/);
+  assert.match(backup, /aria-expanded="false"/);
+  assert.doesNotMatch(backup, /iCloud|Dropbox|WebDAV|workspace_sync_/);
+  assert.match(page("backup-sync"), /aria-expanded="true"/);
+});
+
+test("browser backups wait for an explicitly selected, online computer", () => {
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { documentElement: { dataset: { webShell: "true" } } };
+    const html = renderToStaticMarkup(createElement(BackupAndDeeplinkPreferences, {location: {page: "backup", target: "backup-sync"}}));
+    assert.match(html, /正在确认目标电脑|Checking the selected computer/);
+    assert.doesNotMatch(html, /type="file"|type="password"|<button/);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
   }
 });

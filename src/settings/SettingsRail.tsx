@@ -273,13 +273,6 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M3 13V8.5M8 13V3.5M13 13V6.5" />
         </svg>
       );
-    case "sync":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M4.5 11.8h7.1a2.6 2.6 0 0 0 .35-5.18A4 4 0 0 0 4.3 5.9a2.4 2.4 0 0 0 .2 5.9Z" />
-          <path d="M6.4 9.5 8 7.9l1.6 1.6M8 7.9v3.6" />
-        </svg>
-      );
     case "backup":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

@@ -90,7 +90,7 @@ import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiVie
 import { GeneralPreferences } from "../settings/GeneralPreferences";
 import { useI18n, tr } from "../shared/i18n";
 import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
-import { getSettingsGroups, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
+import { getSettingsGroups, resolveSettingsLocation, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
 
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
@@ -112,9 +112,6 @@ const DynamicIslandSettings = lazy(() =>
 );
 const UsageAnalyticsPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ UsageAnalyticsPreferences }) => ({ default: UsageAnalyticsPreferences })),
-);
-const CloudSyncPreferences = lazy(() =>
-  import("../settings/CloudSyncSettings").then(({ CloudSyncPreferences }) => ({ default: CloudSyncPreferences })),
 );
 const BackupAndDeeplinkPreferences = lazy(() =>
   import("../settings/UsageBackupSettings").then(({ BackupAndDeeplinkPreferences }) => ({ default: BackupAndDeeplinkPreferences })),
@@ -3282,7 +3279,7 @@ export function TeamOrgView({
    ============================================================================ */
 
 export function SettingsView({
-  location,
+  location: requestedLocation,
   partnerConnections,
   onChangePage,
   backLabel,
@@ -3311,6 +3308,7 @@ export function SettingsView({
   onOpenMarketplace?: (kind?: string) => void;
 }) {
   const { locale, tr } = useI18n();
+  const location = useMemo(() => resolveSettingsLocation(requestedLocation), [requestedLocation]);
   const categories = useWindowsCategories(location.page);
   const scroll = useSettingsJump(location);
   const items = useMemo(() => getSettingsGroups(locale).flatMap(group => group.items), [locale]);
@@ -3345,7 +3343,7 @@ export function SettingsView({
               {activePage === "general" && <GeneralPreferences />}
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
-                  <AccountSettings onOpenCloudSync={() => onChangePage("sync")} />
+                  <AccountSettings onOpenBackup={() => onChangePage("backup")} />
                 </Suspense>
               )}
               {activePage === "services" && (
@@ -3437,11 +3435,6 @@ export function SettingsView({
                   </Suspense>
                 </section>
               )}
-              {activePage === "sync" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取云同步设置…", "Loading Cloud Sync Settings…")}</p>}>
-                  <CloudSyncPreferences onOpenAccount={() => onChangePage("account")} />
-                </Suspense>
-              )}
               {activePage === "usage" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取用量统计…", "Loading Usage Analytics…")}</p>}>
                   <UsageAnalyticsPreferences />
@@ -3449,7 +3442,7 @@ export function SettingsView({
               )}
               {activePage === "backup" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与恢复…", "Loading Backup & Restore…")}</p>}>
-                  <BackupAndDeeplinkPreferences />
+                  <BackupAndDeeplinkPreferences location={location} onOpenAccount={() => onChangePage("account")} />
                 </Suspense>
               )}
             </div>

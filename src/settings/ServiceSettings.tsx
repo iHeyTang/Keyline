@@ -97,7 +97,7 @@ function Allowances({ summary }: { summary: ServiceSummary }) {
           label={tr("个人云 · 附件中转", "Personal cloud · File transfer")}
           description={cloud.storageMB === 0
             ? tr("当前未开通附件中转", "File transfer is disabled")
-            : tr("附件保留 {duration}", "Files retained for {duration}", { duration: days(cloud.retentionDays) })}
+            : tr("在自己的设备间中转附件，保留 {duration}。本机备份保存在电脑上。", "Transfer files between your devices. Files are kept for {duration}. Local backups stay on your computer.", { duration: days(cloud.retentionDays) })}
         >
           {capacity(cloud.usedBytes, cloud.storageMB === null ? null : cloud.storageMB * MiB, size)}
         </SettingsRow>

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSettingsGroups, searchSettings } from "./settings-navigation.ts";
+import { getSettingsGroups, resolveSettingsLocation, searchSettings } from "./settings-navigation.ts";
 
 test("settings navigation keeps every page in one group in both languages", () => {
   const expected = [
     ["general", "appearance", "shortcuts", "browser"],
-    ["account", "services", "sync", "backup"],
+    ["account", "services", "backup"],
     ["runtimes", "usage", "skills", "plugins", "connections"],
     ["context", "notifications", "dynamic-island", "desktop-pet"],
     ["permissions", "security"],
@@ -24,6 +24,10 @@ test("new and previous terms locate settings without changing the interface lang
     ["开机", "general", "startup"], [" AutoStart ", "general", "startup"],
     ["运行中", "general", "running-send"], ["排错日志", "general", "diagnostics"],
     ["检查更新", "general", "updates"], ["时光机", "backup", "backup-auto"],
+    ["换机", "backup", "backup-manual"], ["导入备份", "backup", "backup-manual"],
+    ["云同步", "backup", "backup-sync"], ["WebDAV", "backup", "backup-sync"],
+    ["Cloud Sync", "backup", "backup-sync"], ["双向同步", "backup", "backup-sync"],
+    ["我的设备", "account", undefined], ["近期记录", "account", undefined],
     ["模型", "runtimes", "assistant-model"], ["审批", "notifications", "mobile-approval"],
     ["远程拍板", "notifications", "mobile-approval"], ["桌宠提醒", "notifications", "pet-alerts"],
     ["灵动岛通知", "notifications", "island-alerts"], ["通知权限", "permissions", "permission-notifications"],
@@ -46,4 +50,11 @@ test("matching platforms keep separate destinations, including installed plugin 
   ];
   assert.deepEqual(searchSettings("微信", "en-US", {connections: catalog}).map(item => item.target), catalog.slice(0, 2).map(i => i[0]));
   assert.equal(searchSettings("EXAMPLE account", "zh-CN", {connections: catalog})[0].target, "plugin-account:example");
+});
+
+test("legacy sync links open the advanced section and ordinary backups stay collapsed", () => {
+  assert.deepEqual(resolveSettingsLocation({page: "sync"}), {page: "backup", target: "backup-sync"});
+  for (const location of [{page: "backup"}, {page: "backup", target: "backup-auto"}]) {
+    assert.equal(resolveSettingsLocation(location), location);
+  }
 });
