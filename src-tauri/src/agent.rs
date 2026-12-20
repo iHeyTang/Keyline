@@ -2245,6 +2245,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "connector_delete",
     "connector_test",
     "connector_qr_begin",
+    "connector_qr_image",
     "connector_qr_poll",
     "connector_qr_cancel",
     "connector_sync_now",
