@@ -21,7 +21,7 @@ const buildResult = await build({
     },
   }],
 });
-const { ServiceOverview, servicesAdminUrl } = await import("data:text/javascript;base64," +
+const { ServiceOverview } = await import("data:text/javascript;base64," +
   Buffer.from(buildResult.outputFiles[0].contents).toString("base64"));
 
 const serverUrl = "https://cloud.test:8443/path?example=1";
@@ -71,24 +71,15 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
 });
 
-test("official admin link opens the protected origin without forwarding any login parameters", () => {
-  const official = "https://keyline.iheytang.com";
-  const protectedUrl = "https://ai.keyline.iheytang.com/admin/services";
-  assert.equal(servicesAdminUrl(official), protectedUrl);
-  assert.equal(servicesAdminUrl(official + ":443/app?source=desktop#login"), protectedUrl);
-  const view = isAdmin => html({ state:"ready", serverUrl:official, summary:{...summary,isAdmin,adminUrl:protectedUrl} });
-  assert.match(view(true), /管理增值服务|Manage services/);
-  for (const value of [false, undefined, "false"]) assert.doesNotMatch(view(value), /管理增值服务|Manage services/);
-});
-
-test("self-hosted admin links stay on the actual HTTP origin and ignore server-supplied links", () => {
-  assert.equal(servicesAdminUrl(serverUrl), "https://cloud.test:8443/admin/services");
-  for (const origin of ["https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://localhost:8787"]) {
-    assert.equal(servicesAdminUrl(origin + "/app"), origin + "/admin/services");
+test("personal benefits never offer service administration, even for legacy admin replies", () => {
+  for (const origin of [serverUrl, "https://keyline.iheytang.com"]) {
+    const view = html({
+      state: "ready", serverUrl: origin, summary: { ...summary, isAdmin: true, adminUrl: "/admin/services" },
+    });
+    assert.match(view, /94.5%/);
+    assert.match(view, /刷新|Refresh/);
+    assert.doesNotMatch(view, /管理增值服务|Manage services|admin\/services/);
   }
-  assert.equal(servicesAdminUrl("file:///unexpected"), undefined);
-  assert.match(page({isAdmin:true,adminUrl:"https://wrong.invalid"}), /管理增值服务|Manage services/);
-  assert.doesNotMatch(page({adminUrl:"/admin/services"}), /管理增值服务|Manage services/);
 });
 
 test("entitlements gate missing sessions and capabilities, and reject stale account results", async () => {

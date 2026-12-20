@@ -456,7 +456,7 @@ test("web add-on services recheck the server capability and use the current brow
       if (path === "/v1/meta/region") return Response.json({ ok: true, capabilities });
       requests.push([path, init.headers.get("authorization"), init.headers.get("x-keyline-client-kind")]);
       return Response.json({
-        ok: true, account: user, isAdmin: false, plans: [], grants: [], teams: [],
+        ok: true, account: user, isAdmin: true, adminUrl: "/admin/services", plans: [], grants: [], teams: [],
         ai: { enabled: false, remainingPercent: 0, resetsAt: Date.now(), packRemainingPercent: null },
         cloud: { storageMB: null, usedBytes: 0, retentionDays: 1 },
       });
@@ -473,6 +473,8 @@ test("web add-on services recheck the server capability and use the current brow
     capabilities = ["entitlements.v1"];
     const result = await bridge.getEntitlements();
     assert.equal(result.state, "ready");
+    assert.equal(result.summary.isAdmin, false);
+    assert.equal("adminUrl" in result.summary, false);
     assert.equal(result.serverUrl, "https://cloud.test");
     assert.deepEqual(requests, [["/v1/entitlements", "Bearer test-access", "web"]]);
   } finally {
