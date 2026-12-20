@@ -52,3 +52,45 @@
 .tool-material-picker [role="alert"] { color: var(--danger, #d65036); overflow-wrap: anywhere; max-height: 54px; overflow: auto; }
 .tool-material-open { align-self: flex-start; max-width: 100%; color: var(--accent, #2477e5); font-size: 12px; }
 .tool-material-open:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+
+.capability-suggestion {
+  flex: none;
+  min-width: 0;
+  max-width: 100%;
+  width: 100%;
+  color: inherit;
+  -webkit-app-region: no-drag;
+}
+.capability-row, .capability-copy {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.capability-row { padding: 3px 0; font-size: 12px; line-height: 1.45; }
+.dispatch-bar .capability-row { padding: 3px 14px 6px; }
+.capability-copy { flex: 1; }
+.capability-copy strong, .capability-copy span {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.capability-copy strong { flex-shrink: 0; max-width: 60%; font-weight: 550; }
+.capability-copy span { opacity: .66; font-size: 11px; }
+.capability-row button {
+  appearance: none;
+  flex: none;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 6px;
+}
+.capability-row button[data-use] { color: var(--accent, #2477e5); font-weight: 550; }
+.capability-row button:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.capability-row button[aria-label] { font-size: 16px; padding: 1px 6px; }
+.tool-material-question { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tool-material-question span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

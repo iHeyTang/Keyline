@@ -69,6 +69,9 @@ test("materials and recommendation hints survive .ktool export, install, databas
     const listed = await engine.handle("tools_list", { enabledOnly: true });
     assert.deepEqual(listed.find(t => t.id === saved.id).recommendation, recommendation);
     assert.deepEqual(listed.find(t => t.id === saved.id).materialInput, materialInput);
+    await assert.rejects(async () => engine.handle("tool_a2ui_init", {
+      sourceOrgId: "different-workspace", toolId: saved.id, input: { keylineQuestion: "private" },
+    }), /工作区已切换/);
     const init = await engine.handle("tool_a2ui_init", { toolId: saved.id, input: {
       keylineMaterials: [{name: "一.csv", text: "a,b"}, {name: "two.tsv", text: "a\tb"}],
     } });

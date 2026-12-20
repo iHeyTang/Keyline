@@ -2499,6 +2499,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "space_invite_revoke",
     "space_invite_preview",
     "space_invite_accept",
+    "recommendation_catalog",
+    "official_kit_archive",
     "marketplace_catalog_list",
     "marketplace_template_detail",
     "marketplace_mine_list",
@@ -2764,6 +2766,7 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                 | "context_quick_run"
                 | "context_quick_abort"
                 | "matter_create"
+                | "recommendation_catalog"
                 | "tools_list"
                 | "tool_run"
         ))

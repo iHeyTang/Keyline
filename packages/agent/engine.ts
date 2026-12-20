@@ -1,3 +1,4 @@
+import { availableListings, officialKitArchive } from "./recommendation-catalog.ts";
 import { providers, providerUI } from "./connectors/provider-runtime.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -4616,6 +4617,9 @@ export class AgentEngine {
       case "tool_extract_table":
         return import("./table-workbook.ts").then(m => m.extractToolTables(args));
       case "tool_a2ui_init": {
+        if (args.sourceOrgId && args.sourceOrgId !== this.store.workspace.getActiveOrganizationId()) {
+          throw new Error("工作区已切换，请返回原工作区后重试。");
+        }
         const toolId = validation(args.toolId, "工具标识", 120).trim();
         const pluginTool = this.plugins.findPluginMicroTool(toolId);
         if (pluginTool && pluginTool.ui === "webview") {
@@ -7067,6 +7071,21 @@ export class AgentEngine {
             alreadyMember: accepted.alreadyMember,
             organization: org,
           };
+        })();
+      }
+      case "official_kit_archive":
+        return officialKitArchive(args.id);
+      case "recommendation_catalog": {
+        // Never send a prompt, a selection, a project name or a filename to the marketplace.
+        const org = this.store.workspace.getActiveOrganizationId();
+        if (!org || args.orgId !== org) return [];
+        return (async () => {
+          const publicItems = args.includePublic === true
+            ? await this.marketplaceClient.listCatalog({ sort: "popular", limit: 100 }).then(r => r.items, () => [])
+            : [];
+          if (this.store.workspace.getActiveOrganizationId() !== org) return [];
+          return availableListings(this.listAllRegisteredTools({}), this.store.workspace.listAgents(false, org),
+            listInstalledTemplates(this.store), publicItems);
         })();
       }
       case "marketplace_catalog_list": {

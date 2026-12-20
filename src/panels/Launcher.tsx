@@ -87,6 +87,8 @@ import {
   type SystemPermissionKind,
 } from "../shared/system-permissions";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { DesktopReferences } from "./DesktopReferences";
+import { CapabilitySuggestion } from "./CapabilitySuggestion";
 import { ToolMaterialPicker } from "./ToolMaterialPicker";
 import { matchesMaterials, type MaterialItem } from "../shared/tool-materials";
 import { useI18n } from "../shared/i18n";
@@ -133,6 +135,7 @@ interface LauncherAttachment {
   textExcerpt?: string;
   truncated?: boolean;
   previewUrl?: string;
+  selectedText?: string;
   source: "screenshot" | "paste" | "drop";
 }
 
@@ -353,6 +356,7 @@ async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<L
     name: file.name || (isImage ? "image.png" : "file"),
     mime,
     size: file.size,
+    selectedText: (file as File & { selectedText?: string }).selectedText,
     base64,
     isImage,
     textExcerpt,
@@ -386,6 +390,11 @@ export function Launcher() {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
   const [materialPicker, setMaterialPicker] = useState<{ toolId?: string; pending?: MaterialItem[] }>();
+  const [referenceHeight, setReferenceHeight] = useState(0);
+  const [referenceSession, setReferenceSession] = useState(0);
+  const [suggestionHeight, setSuggestionHeight] = useState(0);
+  const [reviewing, setReviewing] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [materialHeight, setMaterialHeight] = useState(0);
   const attachmentState = useRef({ attachments, materialPicker });
   attachmentState.current = { attachments, materialPicker };
@@ -688,6 +697,7 @@ export function Launcher() {
       setDraftOrgId(undefined);
       setModeChosen(false);
       setFrontmostCtx(null);
+      setReferenceSession(n => n + 1);
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
       setQuickPeek(null);
@@ -1253,7 +1263,7 @@ export function Launcher() {
   const attachmentChips = useMemo<QuickChipSpec[]>(() => {
     if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
     const tool = materialTools[0];
-    const materialChips: QuickChipSpec[] = tool ? [{
+    const materialChips: QuickChipSpec[] = tool && !suggesting ? [{
       id: "tool-materials", kind: "material", actionId: materialTools.length === 1 ? tool.id : "",
       label: materialTools.length === 1 ? tool.title : tr("用工具打开…", "Open with…"),
     }] : [];
@@ -1274,7 +1284,7 @@ export function Launcher() {
       { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "peek" },
       { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "peek" },
     ];
-  }, [attachments, materialTools, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
+  }, [attachments, materialTools, suggesting, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -1437,14 +1447,14 @@ export function Launcher() {
     if (!isTauri()) return;
     const forceSync = resumeSyncNonce !== lastResumeSyncNonceRef.current;
     lastResumeSyncNonceRef.current = resumeSyncNonce;
-    const attachExtra = attachments.length === 0 || isCleanScreenshotMode
+    const attachExtra = reviewing || attachments.length === 0 || isCleanScreenshotMode
       ? 0
       : singleImageAttachment
         ? (peekOpen || previewAttachment ? 36 : SINGLE_IMAGE_EXTRA_HEIGHT)
         : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
-    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0) + (routeError ? 24 : 0);
+    const baseHeight = COMPACT_HEIGHT + referenceHeight + suggestionHeight + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0) + (routeError ? 24 : 0);
     let targetHeight = baseHeight;
     if (previewAttachment) {
       targetHeight = MAX_EXPANDED_HEIGHT;
@@ -1501,6 +1511,9 @@ export function Launcher() {
     attachments.length,
     materialPicker,
     materialHeight,
+    suggestionHeight,
+    reviewing,
+    referenceHeight,
     materialTools.length,
     feedback,
     hasDesktopHits,
@@ -1988,7 +2001,7 @@ export function Launcher() {
   };
 
   const dispatch = async (forceOpenDesk = false) => {
-    if (busy || materialPicker) return;
+    if (busy || materialPicker || reviewing) return;
     if (pendingPlaybookVars) {
       handlePlaybookVarsSubmit();
       return;
@@ -2566,7 +2579,7 @@ export function Launcher() {
                 className="dispatch-send-btn"
                 data-ready={!isEmptyInput || undefined}
                 data-continuing={(!quickPeek && !isEmptyInput && continuingTask) || undefined}
-                disabled={busy || !!materialPicker || Boolean(!quickPeek && routeError)}
+                disabled={busy || reviewing || !!materialPicker || Boolean(!quickPeek && routeError)}
                 aria-label={
                   isEmptyInput
                     ? tr("打开指挥台", "Open Workspace")
@@ -2593,6 +2606,38 @@ export function Launcher() {
           />
         </div>
       </div>}
+
+      {!materialPicker && !pendingPlaybookVars && !quickPeek && !previewAttachment && !pickerOpen && !playbooksDrawerOpen
+        && !isCleanScreenshotMode && !draftOrgChanged && !instantLocalResult && <>
+        {!localDrawerOpen && !reviewing && <DesktopReferences key={referenceSession} launcher context={frontmostCtx} existing={attachments}
+          remaining={MAX_ATTACHMENTS - attachments.length} disabled={busy} onResize={setReferenceHeight}
+          onAttach={async (files, native) => {
+            const loaded = await Promise.all(files.map(file => fileToAttachment(file, "drop")));
+            appendAttachments(attachments, [...loaded, ...native.map(droppedToAttachment)]);
+            inputRef.current?.focus({ preventScroll: true });
+          }} />}
+        {overview && !busy && !localDrawerOpen && !slashMatch && !selectedTarget.agentId && !selectedTarget.channelId
+          && !mentionedAgentId && (attachments.length > 0 || text.trim().length > 1) && (
+          <CapabilitySuggestion
+            key={JSON.stringify([referenceSession, overview.activeOrgId, destination.taskId, ...attachments.map(a => a.id)])}
+            origin="launcher" projectId={taskRoute.project?.id}
+            question={text} items={attachments} tools={selectToolsForLauncher(overview.tools ?? [], {
+              appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
+            })}
+            agents={activeAgents} projectAgentId={taskRoute.project?.defaultAgentId ?? undefined}
+            appName={frontmostCtx?.appName} appId={frontmostCtx?.appId} url={frontmostCtx?.pageUrl ?? undefined}
+            returnOrgId={overview.activeOrgId ?? undefined}
+            returnScope={destination.taskId ? "task:" + destination.taskId : undefined}
+            onAgent={destination.taskId ? undefined : agent => {
+              setSelectedTarget({ agentId: agent.id, label: agent.name });
+              inputRef.current?.focus({ preventScroll: true });
+            }}
+            onResize={setSuggestionHeight} onVisible={setSuggesting} onReview={setReviewing}
+            onMore={materialTools.length > 1 ? () => setMaterialPicker({}) : undefined}
+            onClose={() => inputRef.current?.focus({ preventScroll: true })}
+          />
+        )}
+      </>}
 
       {/* 0-Token Instant Local Result Strip (Math / Timestamp / Color / JSON / Clipboard) */}
       {!materialPicker && instantLocalResult && (
@@ -2753,6 +2798,8 @@ export function Launcher() {
           items={materialItems}
           tools={materialTools}
           toolId={materialPicker.toolId}
+          question={text}
+          returnScope={destination.taskId ? "task:" + destination.taskId : undefined}
           returnOrgId={overview?.activeOrgId ?? undefined}
           onResize={setMaterialHeight}
           onCancel={closeMaterialPicker}
@@ -2776,7 +2823,7 @@ export function Launcher() {
         />
       )}
       {/* Unified Minimal Screenshot / Attachment Strip */}
-      {!materialPicker && attachments.length > 0 && (
+      {!materialPicker && !reviewing && attachments.length > 0 && (
         <div className="dispatch-attach-region" data-clean-shot={isCleanScreenshotMode || undefined}>
           {singleImageAttachment ? (
             <div className="dispatch-shot-strip">

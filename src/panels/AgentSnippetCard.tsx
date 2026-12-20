@@ -54,6 +54,8 @@ import { agentExternalUrl } from "./agent-links";
 import "./agent-snippet.css";
 
 export interface InlineToolSidebarRequest {
+  returnScope?: string;
+  returnOrgId?: string;
   toolId: string;
   initialInput?: Record<string, unknown>;
 }

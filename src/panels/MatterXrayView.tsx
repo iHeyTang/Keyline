@@ -616,6 +616,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   tools?: readonly ToolRegistryRecord[];
   companionToolRequest?: {
     toolId: string;
+    returnScope?: string;
+    returnOrgId?: string;
     initialInput?: Record<string, unknown>;
     toggle?: boolean;
     nonce: number;
@@ -1172,6 +1174,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           ? {
               toolId: requestedTool.id,
               ...(hasInitialInput ? { initialInput: companionToolRequest.initialInput } : {}),
+              returnScope: companionToolRequest.returnScope,
+              returnOrgId: companionToolRequest.returnOrgId,
               nonce: companionToolRequest.nonce,
             }
           : null,
@@ -3904,6 +3908,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           className="pp-matter-composer"
           browserScopeId={matterId ? "task:" + matterId : undefined}
           returnOrgId={matter?.task.orgId}
+          currentAgentId={owner?.id}
           composer={composerRef}
           draftStore={instructionDraftStore}
           stateTone={composerStateTone}

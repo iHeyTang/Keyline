@@ -49,6 +49,8 @@ import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage, type SystemPermissionKind } from "../shared/system-permissions";
 import { MAX_TOOL_FILES } from "../../packages/agent/material-input.ts";
+import { CapabilitySuggestion } from "./CapabilitySuggestion";
+import { recommendCapabilities } from "../shared/capability-recommendations";
 import { ToolMaterialPicker } from "./ToolMaterialPicker";
 import { matchesMaterials, type MaterialItem } from "../shared/tool-materials";
 import { tr, useI18n } from "../shared/i18n";
@@ -340,6 +342,7 @@ export function ContextPanel() {
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
+  const [reviewing, setReviewing] = useState(false);
   const [materialTool, setMaterialTool] = useState<string>();
   const [bgTaskComposer, setBgTaskComposer] = useState<BackgroundTaskComposerState | null>(null);
   const bgTaskDraft = useRef<BackgroundTaskComposerState | null>(null);
@@ -652,6 +655,9 @@ export function ContextPanel() {
     const hasFiles = Boolean(snapshot.selectedFiles?.length);
     const hasFolders = Boolean(snapshot.selectedFolders?.length);
     const textLower = (snapshot.selectedText ?? "").toLowerCase();
+    const ranking = recommendCapabilities({ question: "", tools: customTools, materials: toolMaterials,
+      appId: snapshot.appId, appName: snapshot.appName, url: snapshot.page?.url });
+    const scores = new Map(ranking.map(entry => [entry.id, entry.score]));
     return customTools.filter((tool) => {
       if (tool.contextRules?.enabled === false) return false;
       if (tool.contextRules?.resources?.length) {
@@ -672,7 +678,8 @@ export function ContextPanel() {
         return true;
       }
       return false;
-    }).sort((a, b) => Number(!!b.materialInput) - Number(!!a.materialInput));
+    }).sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0)
+      || Number(!!b.materialInput) - Number(!!a.materialInput));
   }, [detected.resources, microTools, snapshot, toolMaterials]);
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
@@ -813,6 +820,11 @@ export function ContextPanel() {
   });
   const { summary: materialSummary, count: materialCount, overflow: materialOverflow } =
     backgroundTaskSelection(materials, bgTaskComposer?.excluded ?? []);
+  const included = snapshot && bgTaskComposer ? selectTaskMaterials(snapshot, bgTaskComposer.excluded) : null;
+  const includedItems: MaterialItem[] = included ? [
+    ...toolMaterials.filter(item => item.id === included.selectedImage?.id || included.selectedFiles?.some(f => f.id === item.id)),
+    ...(included.selectedText?.trim() ? [{ id: "selection", name: tr("选中文本.txt", "selection.txt"), selectedText: included.selectedText }] : []),
+  ] : [];
   const inDetailView = Boolean(inlineRun || bgTaskComposer || materialTool);
 
   const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
@@ -1186,7 +1198,7 @@ export function ContextPanel() {
   }
 
   async function submitBackgroundTask() {
-    if (!snapshot || !bgTaskComposer || bgTaskComposer.submitting || destination.error || materialOverflow) return;
+    if (reviewing || !snapshot || !bgTaskComposer || bgTaskComposer.submitting || destination.error || materialOverflow) return;
     const payload = buildBackgroundTaskPayload({
       instruction: bgTaskComposer.instruction,
       snapshot,
@@ -1612,7 +1624,7 @@ export function ContextPanel() {
           </header>
 
           <div className="context-bg-body">
-            {materials.length > 1 && (
+            {!reviewing && materials.length > 1 && (
               <div className="context-bg-summary">
                 <span role="status">
                   {materialCount
@@ -1628,7 +1640,7 @@ export function ContextPanel() {
                 </button>
               </div>
             )}
-            {materials.length > 0 && (
+            {!reviewing && materials.length > 0 && (
               <div className="context-bg-materials" role="group" aria-label={tr("随任务发送的材料", "Included materials")}>
                 {materials.map((item) => (
                   <label key={item.key} className="context-bg-context" title={item.detail}>
@@ -1679,7 +1691,19 @@ export function ContextPanel() {
                 }
               }}
             />
-            {(destination.projects.length > 0 || destination.projectId) && (
+            {snapshot && !bgTaskComposer.submitting && !bgTaskComposer.ownerAgentId && !materialOverflow
+              && !included?.selectedFolders?.length && bgTaskComposer.instruction.trim().length > 1 &&
+              <CapabilitySuggestion
+                key={JSON.stringify([snapshot.contextId, activeOrgId, ...includedItems.map(i => i.id)])}
+                onReview={setReviewing} origin="context" contextId={snapshot.contextId} projectId={destination.project?.id}
+                question={bgTaskComposer.instruction} items={includedItems} returnOrgId={activeOrgId}
+                tools={selectToolsForContextPanel(microTools, { appId: snapshot.appId, appName: snapshot.appName, pageUrl: snapshot.page?.url })}
+                agents={activePartners} projectAgentId={destination.project?.defaultAgentId ?? undefined}
+                appName={snapshot.appName} appId={snapshot.appId} url={snapshot.page?.url ?? undefined}
+                onAgent={a => setBgTaskComposer(prev => prev && ({ ...prev, ownerAgentId: a.id, error: "" }))}
+                onClose={() => bgTaskInputRef.current?.focus({ preventScroll: true })}
+              />}
+            {!reviewing && (destination.projects.length > 0 || destination.projectId) && (
               <label className="context-bg-owner context-bg-project">
                 <span>{tr("项目", "Project")}</span>
                 <select
@@ -1701,7 +1725,7 @@ export function ContextPanel() {
             )}
           </div>
 
-          <footer className="context-inline-footer context-bg-footer">
+          {!reviewing && <footer className="context-inline-footer context-bg-footer">
             <label className="context-bg-owner">
               <span>{tr("交给", "Assign to")}</span>
               {activePartners.length > 1 ? (
@@ -1732,7 +1756,7 @@ export function ContextPanel() {
             >
               {bgTaskComposer.submitting ? tr("派发中…", "Dispatching…") : tr("派发任务 ↵", "Dispatch Task ↵")}
             </button>
-          </footer>
+          </footer>}
         </form>
       ) : inlineRun ? (
         <section className="context-inline-result" aria-label={tr("闪派快办：{label}", "Quick Dispatch: {label}", { label: inlineRun.action.label })}>

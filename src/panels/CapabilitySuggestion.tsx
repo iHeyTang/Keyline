@@ -1,0 +1,132 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useState, useEffect, useRef, useLayoutEffect } from "react";
+import type { AgentProfile, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
+import type { RecommendationListing } from "../../packages/agent/recommendation-catalog.ts";
+import { recommendCapabilities } from "../shared/capability-recommendations";
+import { useI18n } from "../shared/i18n";
+import type { MaterialItem } from "../shared/tool-materials";
+import type { InlineToolSidebarRequest } from "./AgentSnippetCard";
+import { ToolMaterialPicker, type PickerSelection } from "./ToolMaterialPicker";
+
+type Match = ReturnType<typeof recommendCapabilities>[number];
+type Options = {
+  question: string;
+  tools: readonly ToolRegistryRecord[];
+  items: readonly MaterialItem[];
+  agents?: readonly AgentProfile[];
+  projectAgentId?: string;
+  currentAgentId?: string;
+  appId?: string;
+  appName?: string;
+  url?: string;
+  returnOrgId?: string;
+  returnScope?: string;
+  contextId?: string;
+  origin?: "launcher" | "context";
+  projectId?: string;
+  onAgent?: (agent: AgentProfile) => void;
+  onTool?: (request: InlineToolSidebarRequest) => void;
+  onResize?: (height: number) => void;
+  onClose?: () => void;
+  onReview?: (reviewing: boolean) => void;
+  onVisible?: (shown: boolean) => void;
+  onMore?: () => void;
+};
+
+// A short-lived, per-window catalogue. Neither a draft nor its attachments
+// are sent to the directory. Network access never blocks installed tools.
+let publicCache: { orgId: string; expires: number; result: Promise<RecommendationListing[]> } | undefined;
+function getDirectory(orgId: string, includePublic: boolean) {
+  if (includePublic && publicCache?.orgId === orgId && Date.now() < publicCache.expires) return publicCache.result;
+  const result = invoke<RecommendationListing[]>("agent_workspace_rpc", {
+    method: "recommendation_catalog", args: { orgId, includePublic },
+  }).then(r => Array.isArray(r) ? r : []).catch(() => []);
+  if (includePublic) publicCache = { orgId, expires: Date.now() + 90_000, result };
+  return result;
+}
+
+export function CapabilitySuggestion(props: Options) {
+  const { question, tools, items, agents, projectAgentId, currentAgentId, appName, appId, url, returnOrgId,
+    returnScope, onAgent, onTool, onResize, onClose, onVisible, onReview, onMore } = props;
+  const { tr } = useI18n();
+  const [directory, setDirectory] = useState<{ org: string; entries: RecommendationListing[] }>();
+  const [dismissed, setDismissed] = useState("");
+  const [selected, setSelected] = useState<{ target: Match; question: string }>();
+  const review = selected?.question === question ? selected.target : undefined;
+  const recent = useRef<{ id: string; selection: PickerSelection } | null>(null);
+  const node = useRef<HTMLDivElement>(null);
+  const query = question.trim();
+  const input = { question: query, tools, materials: items, agents: onAgent ? agents : undefined,
+    projectAgentId, currentAgentId, appName, appId, url };
+  const best = recommendCapabilities(input)[0];
+  const lookup = Boolean(!best && query.length >= 2 && !/(?:^[/@]|\s@)/.test(query) && returnOrgId);
+  const hasLocal = directory?.org === returnOrgId && directory?.entries.some(t => t.localKitId);
+  const catalogMatch = directory && directory.org === returnOrgId && !best
+    ? recommendCapabilities({ ...input, catalog: directory.entries })[0] : undefined;
+  const match = best ?? catalogMatch;
+  useEffect(() => {
+    if (!lookup || !returnOrgId || !isTauri() || catalogMatch) return;
+    let active = true;
+    const load = async () => {
+      const local = hasLocal && directory ? directory.entries : await getDirectory(returnOrgId, false);
+      if (!active) return;
+      if (!hasLocal && local.length) setDirectory({ org: returnOrgId, entries: local });
+      if (recommendCapabilities({ ...input, catalog: local }).length) return;
+      const all = await getDirectory(returnOrgId, true);
+      if (active && all.length) setDirectory({ org: returnOrgId, entries: all });
+    };
+    const timer = window.setTimeout(() => void load(), 360);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [returnOrgId, lookup, query, catalogMatch?.id]);
+  const visible = Boolean(review || (match && match.id !== dismissed));
+  useLayoutEffect(() => {
+    onVisible?.(visible);
+    const el = node.current;
+    if (!el || !onResize) return;
+    const observer = new ResizeObserver(() => onResize(el.offsetHeight));
+    observer.observe(el);
+    return () => { observer.disconnect(); onResize(0); };
+  }, [visible, onResize, onVisible]);
+  useLayoutEffect(() => {
+    if (selected && !review) setSelected(undefined);
+    onReview?.(Boolean(review));
+    return () => onReview?.(false);
+  }, [onReview, selected, review]);
+  useLayoutEffect(() => () => onVisible?.(false), [onVisible]);
+  if (!visible) return null;
+  const close = () => { setSelected(undefined); onClose?.(); };
+  const target = review ?? match!;
+  const installing = target.kind === "install";
+  const partner = target.kind === "agent";
+  const title = target.title;
+  const label = installing
+    ? tr("安装并继续", "Install & continue")
+    : partner ? tr("选择伙伴", "Select partner") : tr("使用工具", "Use tool");
+  return <div className="capability-suggestion" ref={node}>
+    {review ? (
+      <ToolMaterialPicker
+        initialSelection={recent.current?.id === target.id ? recent.current.selection : undefined}
+        remember={selection => { recent.current = { id: target.id, selection }; }}
+        items={items} question={question} shareQuestion contextId={props.contextId} origin={props.origin} projectId={props.projectId}
+        tools={review.kind === "tool" ? tools.filter(t => t.enabled && t.id === review.tool.id && t.version === review.tool.version) : []}
+        toolId={review.kind === "tool" ? review.tool.id : undefined}
+        listing={review.kind === "install" ? review.item : undefined}
+        onTool={onTool} returnOrgId={returnOrgId} returnScope={returnScope}
+        onCancel={close} onDone={() => { publicCache = undefined; close(); }}
+      />
+    ) : <div className="capability-row" role="group" aria-label={tr("处理建议", "Suggestion")}
+      onKeyDown={e => { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); }}>
+      <span className="capability-copy" title={target.reason}>
+        <strong>{title}</strong>
+        <span>{installing ? tr("官方提供 · 安装前可查看权限", "Official · Review access first") : target.reason}</span>
+      </span>
+      {onMore && <button type="button" onClick={onMore}>{tr("其他工具", "Other tools")}</button>}
+      <button type="button" data-use onClick={() => {
+        if (target.kind === "agent") onAgent?.(target.agent);
+        else setSelected({ target, question });
+      }}>{label}</button>
+      <button type="button" aria-label={tr("忽略建议", "Dismiss suggestion")}
+        onClick={() => { setDismissed(target.id); onClose?.(); }}>×</button>
+    </div>}
+  </div>;
+}

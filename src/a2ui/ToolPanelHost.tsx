@@ -106,6 +106,7 @@ export function ToolPanelHost({
     effect: Extract<A2UIEffect, { type: "open_new_task" }>;
     materials: (OriginalMaterial & { label: string })[];
     selected: number[];
+    includeQuestion?: boolean;
   } | null>(null);
   const [forwarding, setForwarding] = useState(false);
 
@@ -425,6 +426,7 @@ export function ToolPanelHost({
   }, [runEffects]);
 
   // Serialize initialInput so memoized callers don't unnecessarily re-init
+  const question = typeof initialInput?.keylineQuestion === "string" ? initialInput.keylineQuestion.trim() : "";
   const origin = toolReturnRoute(returnScope);
   const inputSignature = JSON.stringify({
     ...initialInput, keylineReturnAvailable: origin ? true : undefined,
@@ -499,6 +501,7 @@ export function ToolPanelHost({
             method: "tool_a2ui_init",
             args: {
               toolId,
+              ...(returnOrgId ? { sourceOrgId: returnOrgId } : {}),
               input: parsedInput,
               presentation,
               ...(presentation === "inline" ? { silentUsage: true } : {}),
@@ -563,7 +566,7 @@ export function ToolPanelHost({
         }).catch(() => {});
       }
     };
-  }, [applyResponse, controller, inputSignature, isPluginWebview, presentation, retryNonce, toolId]);
+  }, [applyResponse, controller, inputSignature, isPluginWebview, presentation, retryNonce, returnOrgId, toolId]);
 
   const handleUserAction = useCallback(async (action: A2UIUserAction) => {
     setBusy(true);
@@ -735,8 +738,17 @@ export function ToolPanelHost({
     );
   }
 
+  // Older tools may only understand the files. Keep the user's intent visible
+  // without ever treating it as a row of data or a request to run a command.
+  const showQuestion = question && surface && !Object.values(surface.components).some(c =>
+    (c.type === "Text" && typeof c.text === "string" && c.text.includes(question))
+    || (c.type === "CodeBlock" && typeof c.code === "string" && c.code.includes(question)));
   return (
     <div className="a2ui-root" data-presentation={presentation}>
+      {showQuestion && <details className="a2ui-original-question">
+        <summary>{tr("本次问题", "Your question")} · {question.slice(0, 90)}</summary>
+        <div>{question}</div>
+      </details>}
       {surface && (
         <A2UIErrorBoundary
           resetKey={surface}
@@ -782,7 +794,9 @@ export function ToolPanelHost({
               await invoke("agent_workspace_open", { target: {
                 toolHandoffId: crypto.randomUUID(),
                 toolNewTask: { projectId: effect.projectId }, agentId: effect.agentId,
-                draftText: effect.text ?? "", attachments, returnOrgId,
+                draftText: forward.includeQuestion && question && !effect.text?.includes(question)
+                  ? [question, effect.text].filter(Boolean).join("\n\n") : effect.text ?? "",
+                attachments, returnOrgId,
               } });
               setForward(null);
             } catch (error) {
@@ -794,6 +808,12 @@ export function ToolPanelHost({
             <div className="a2ui-secret-title">{tr("附上原始材料？", "Include original materials?")}</div>
             <p className="a2ui-secret-desc">{tr("分析结果会加入新任务草稿。可另选最多 6 份原件，确认后再发送。", "The result goes into a new task draft. Optionally attach up to six originals and review before sending.")}</p>
             <div style={{ maxHeight: "35vh", overflow: "auto" }}>
+              {question && !forward.effect.text?.includes(question) &&
+                <label className="a2ui-secret-label" style={{ justifyContent: "flex-start", overflowWrap: "anywhere" }}>
+                  <input type="checkbox" checked={!!forward.includeQuestion} disabled={forwarding}
+                    onChange={e => setForward({ ...forward, includeQuestion: e.target.checked })} />
+                  {tr("附上本次问题", "Include my question")} · {question}
+                </label>}
               {forward.materials.map((file, index) => {
                 const checked = forward.selected.includes(index);
                 return <label key={index} className="a2ui-secret-label" style={{ justifyContent: "flex-start", overflowWrap: "anywhere" }}>
