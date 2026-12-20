@@ -708,8 +708,8 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
     INSERT INTO tool_drafts (id, author_agent_id, title, staging_dir, manifest_json, status, approval_id, created_at, updated_at)
     VALUES ('draft:1', 'agent:lead', '示例工具', '/tmp/draft', '{}', 'awaiting_approval', 'appr:1', ${now}, ${now});
 
-    INSERT INTO platform_endpoints (id, platform, identity_kind, label, created_at, updated_at)
-    VALUES ('ep:1', 'feishu', 'bot', '飞书机器人', ${now}, ${now});
+    INSERT INTO platform_endpoints (id, platform, identity_kind, label, external_app_id, bot_open_id, created_at, updated_at)
+    VALUES ('ep:1', 'feishu', 'bot', '飞书机器人', 'app:legacy', 'old-bot', ${now}, ${now});
 
     INSERT INTO partner_bindings (id, agent_id, endpoint_id, created_at, updated_at)
     VALUES ('bind:1', 'agent:feishu', 'ep:1', ${now}, ${now});
@@ -748,6 +748,12 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
   const checkDb = new DatabaseSync(dbPath, { readOnly: true });
   t.after(() => checkDb.close());
   assert.deepEqual(checkDb.prepare("PRAGMA foreign_key_check").all(), []);
+  const endpoint = store.connectors.getEndpoint("ep:1");
+  assert.equal(endpoint.credentialKey, "connector:ep:1");
+  assert.equal(endpoint.externalActorId, "old-bot");
+  assert.equal(store.connectors.matchesChatOrigin(endpoint), true);
+  assert.equal(store.connectors.matchesChatOrigin({ ...endpoint, externalActorId: "different-bot" }), false);
+  assert.equal(store.connectors.matchesChatOrigin({ ...endpoint, externalAppId: "different-app" }), false);
   assert.equal(checkDb.prepare("SELECT COUNT(*) AS n FROM channel_sessions").get().n, 1);
   assert.equal(checkDb.prepare("SELECT id FROM channel_sessions").get().id, "sess:codex");
   assert.equal(checkDb.prepare("SELECT managed_agent_id FROM external_actor_aliases WHERE id = 'alias:1'").get().managed_agent_id, "agent:feishu");
