@@ -539,9 +539,11 @@ test("personal requests and events follow the selected computer, including when 
     assert.deepEqual(bridge.getSnapshot().approvalDeviceIds, new Set([mac.deviceId, laptop.deviceId]));
     assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [mac.deviceId]);
     await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    assert.equal(bridge.getSnapshot().offlineRecordsReady, true);
     assert.equal(bridge.getSnapshot().lastRecordAt, 12345);
     assert.equal(bridge.buildCloudStatusSnapshot().devices[0].online, false);
     bridge.selectWorkstation(laptop.deviceId);
+    assert.equal(bridge.getSnapshot().offlineRecordsReady, false);
     assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
     assert.equal(bridge.getSnapshot().workstation.online, false);
     assert.equal(bridge.buildCloudStatusSnapshot().workstationId, laptop.deviceId);
