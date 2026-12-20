@@ -121,7 +121,7 @@ export class PiTools {
     this.timer = timer;
   }
 
-  async load() {
+  async load(hasRecentFiles = false) {
     const { mcpEndpoint, prompt, quickMode } = this.request;
     if (!mcpEndpoint || quickMode) return;
     const { tools } = await rpc<{ tools: McpToolDescriptor[] }>(mcpEndpoint, this.signal, "tools/list");
@@ -132,10 +132,16 @@ export class PiTools {
     }
     // Keep the native, permission-filtered gateway available. Add direct matches
     // without sending every plugin's full schema on every model request.
-    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
+    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|纪要|简报|幻灯片|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
     const tabular = this.request.attachments.some(a => /\.(xlsx|csv|tsv|json)$/i.test(a.name))
       && /汇总|筛选|分组|统计|排序/.test(query) && !/ppt|docx|pdf|word|多表|图表/.test(query);
     const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
+    // With only inline source material the writer verifies its own output.
+    // Leave the reader discoverable for further inspection or recovery.
+    const inlineDraft = !hasRecentFiles && !this.request.attachments.length
+      && /生成|创建|制作|整理|写成|撰写|做成|create_document/.test(query)
+      && !/附件|读取|回读|查看|提取|检查内容|核对内容|对照|对比|修改|修订|read_document/.test(query)
+      && this.catalog.get("create_document")?.annotations && INTENTS.get("create_document")!.test(query);
     const ranked = [...this.catalog.values()].map(tool => ({
       tool, score: GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
     })).sort((a, b) => b.score - a.score);
@@ -145,8 +151,9 @@ export class PiTools {
       const size = Buffer.byteLength(JSON.stringify(tool));
       // analyze_data can export a verified workbook itself. Defer the general
       // writer and reader until the model explicitly asks for custom layout.
-      const defer = tabular && ["create_document", "read_document"].includes(tool.name)
-        && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations;
+      const defer = (inlineDraft && tool.name === "read_document") ||
+        (tabular && ["create_document", "read_document"].includes(tool.name)
+          && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations);
       const full = this.initial.length >= 7 || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
       if (defer || (GATEWAY.has(tool.name) ? canDeferGateway : full)) {
         deferred.push(tool.name);
