@@ -281,6 +281,12 @@ function Selection(props: ReviewProps & {
   const canCompare = Boolean(snapshot?.data && snapshot.toolId === tool?.id);
   const summary = !pickOnly && (snapshot?.summary || (latest ? task.summary : ""));
   const prior = snapshot && task.snapshots[task.snapshots.indexOf(snapshot) + 1];
+  const comparisonLabel = (version: WorkSnapshot) => {
+    if (snapshot && prior && displayDate(prior.savedAt,locale) === displayDate(snapshot.savedAt,locale)) {
+      return tr("第 {n} 次","Run {n}",{n:task.snapshots.length-task.snapshots.indexOf(version)});
+    }
+    return displayDate(version.savedAt,locale);
+  };
   const closed = task.status === "closed", cancelled = task.status === "cancelled";
   const [action, setAction] = useState<WorkChoice["action"]>(() => manual && !props.initialTaskId ? "reference"
     : tool && !cancelled ? "tool" : cancelled || !task.agentId || (closed && !items.length) ? "reference" : "continue");
@@ -454,8 +460,8 @@ function Selection(props: ReviewProps & {
         <button type="button" disabled={busy} className="wh-name" title={summary}
           onClick={() => preview([{name:task.title,text:summary}])}>{tr("上次结论","Previous")} · {summary.split("\n").find(line => line.trim())}</button>
         {prior?.summary && <button type="button" data-link disabled={busy}
-          onClick={() => preview([{name:displayDate(prior.savedAt,locale),text:prior.summary},
-            {name:displayDate(snapshot!.savedAt,locale),text:summary}])}>{tr("比较结论","Compare")}</button>}
+          onClick={() => preview([{name:comparisonLabel(prior),text:prior.summary},
+            {name:comparisonLabel(snapshot!),text:summary}])}>{tr("比较结论","Compare")}</button>}
       </div>}
       {items.length > 0 && <section><strong>{tr("本次材料 · {n}","Current files · {n}",{n:items.length})}</strong>{items.map(incoming)}</section>}
       {available.length > 0 && <section><strong>{tr("上次材料 · {n}","Previous files · {n}",{n:available.length})}</strong>{available.map(file)}</section>}

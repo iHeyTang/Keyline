@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { MAX_TOOL_FILES, MAX_TOOL_INPUT_BYTES } from "../../packages/agent/material-input.ts";
 import { WorkHistoryPanel } from "../panels/WorkHistoryPanel";
 import { useI18n } from "../shared/i18n";
@@ -17,10 +17,26 @@ export interface PickRequest {
 export function WorkFilePicker({request,onClose}:{request:PickRequest;onClose:()=>void}) {
   const {tr}=useI18n();
   const active=useRef<AbortController | null>(null);
-  useEffect(()=>()=>active.current?.abort(),[]);
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    return () => {
+      active.current?.abort();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({preventScroll:true});
+    };
+  }, []);
   const limit=Math.min(MAX_TOOL_FILES,request.limit ?? MAX_TOOL_FILES);
   const extensions=fileDropExtensions(request.extensions);
-  return <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true" aria-label={tr("引用历史材料","Use previous files")}>
+  return <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true"
+    onKeyDownCapture={event => {
+      if (event.key !== "Tab") return;
+      const controls = event.currentTarget.querySelectorAll<HTMLElement>("button:enabled, input:enabled, select:enabled");
+      const last = controls.length - 1;
+      if (last >= 0 && event.target === controls[event.shiftKey ? 0 : last]) {
+        event.preventDefault();
+        controls[event.shiftKey ? last : 0].focus();
+      }
+    }}
+    aria-label={tr("引用历史材料","Use previous files")}>
     <div className="a2ui-secret-sheet work-save">
       <strong className="a2ui-secret-title">{tr("引用历史材料","Use previous files")}</strong>
       <p className="a2ui-secret-desc">{tr("仅将勾选的文件交给当前工具，最多 {n} 份。","Share only checked files with the current tool, up to {n}.",{n:limit})}</p>
