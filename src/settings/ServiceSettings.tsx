@@ -18,6 +18,7 @@ const MiB = 1024 * 1024;
 type TeamUsage = ServiceSummary["teams"][number];
 
 type ServiceNavigation = {
+  resourceRequest?: object;
   teamId?: string;
   onOpenTeams?: () => void;
   onBackToTeam?: () => void;
@@ -229,7 +230,7 @@ function PlanGuide({ serverUrl }: { serverUrl: string }) {
   );
 }
 
-export function ServiceOverview({ result, busy, onRefresh, onLogin, teamId, onOpenTeams, onBackToTeam }: ServiceNavigation & {
+export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin, teamId, onOpenTeams, onBackToTeam }: ServiceNavigation & {
   result?: ServiceResult;
   busy: boolean;
   onRefresh: () => void;
@@ -284,7 +285,7 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin, teamId, onOp
             <>
               <PersonalUsage summary={summary} />
               {summary.cloud.usedHubItems !== undefined && (
-                <PersonalFiles key={result.serverUrl + "/" + summary.account.id} />
+                <PersonalFiles key={result.serverUrl + "/" + summary.account.id} resourceRequest={resourceRequest} />
               )}
               <TeamSeats teams={summary.teams} onOpenTeams={onOpenTeams} />
             </>

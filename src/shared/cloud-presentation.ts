@@ -89,6 +89,7 @@ export interface CloudStatusSnapshotView {
   workstationId?: string;
   projectionEnabled?: boolean;
   supportsDeviceRemarks?: boolean;
+  supportsPersonalSharing?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;

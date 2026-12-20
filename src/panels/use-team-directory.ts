@@ -16,7 +16,11 @@ export function useTeamDirectory(identity?: string) {
       set({ teams: [], loading: false, error: "" });
       return;
     }
-    set((prev) => ({ identity, teams: prev.identity === identity ? prev.teams : [], loading: true, error: "" }));
+    set((prev) => {
+      // Keep the invite input mounted when returning from another app with a copied code.
+      if (prev.identity === identity && !prev.loading && !prev.error && !prev.teams.length) return prev;
+      return { identity, teams: prev.identity === identity ? prev.teams : [], loading: true, error: "" };
+    });
     invoke<{ spaces: CloudSpaceSummary[] }>("agent_workspace_rpc", { method: "team_list", args: {} })
       .then((res) => {
         if (!ignore) set({ identity, teams: res.spaces, loading: false, error: "" });

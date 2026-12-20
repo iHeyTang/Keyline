@@ -13,7 +13,7 @@ import {
 } from "./MobileInstallGuide.tsx";
 import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
-import { MobileMeTab, type MobileMePage } from "./MobileMeTab.tsx";
+import { MobileMeTab } from "./MobileMeTab.tsx";
 import { MobileNewTaskPage } from "./MobileNewTaskPage.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.tsx";
@@ -24,7 +24,7 @@ import {
   MobileTabBar,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
-import { useMobileNavigation } from "./mobile-navigation.ts";
+import { personalFilesPage, useMobileNavigation, type MobileMePage } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
@@ -125,11 +125,15 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
 
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
-  const handleOpenMePage = (kind: MobileMePage) => {
-    if (kind === "teams") directory.refresh();
-    navigation.pushPage({ kind });
+  const handleOpenMePage = (page: MobileMePage) => {
+    if (page.kind === "teams") directory.refresh();
+    navigation.pushPage(page);
   };
-  const openTeams = () => handleOpenMePage("teams");
+  const openTeams = () => handleOpenMePage({ kind: "teams" });
+  const openDevices = () => handleOpenMePage({ kind: "devices" });
+  // A restored history entry may predate a change in server capabilities.
+  const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
+  const serviceTitle = tr("云服务与用量", "Cloud Services & Usage");
   const tabLabel = {
     tasks: tr("任务", "Tasks"),
     partners: tr("伙伴", "Partners"),
@@ -149,7 +153,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       store={store}
       chooseWorkspace={!!computerId && session.choosingWorkspaceOn === computerId}
       onSelect={handleSelectComputer}
-      onManage={() => handleOpenMePage("devices")}
+      onManage={openDevices}
     />
   );
 
@@ -172,8 +176,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               tab={activeTab}
               autoOpen={!cloudLanding && !hasPushedPage}
               onSelect={handleSelectComputer}
-              onManage={() => handleOpenMePage("devices")}
-              onServices={() => handleOpenMePage("services")}
+              onManage={openDevices}
+              onServices={() => handleOpenMePage({ kind: "services" })}
               onTeams={openTeams}
             />
           )}
@@ -221,7 +225,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           const current = index === pages.length - 1;
           const previous = pages[index - 1];
           const backLabel = previous?.kind === "chat" ? tr("对话", "Chat")
-            : previous?.kind === "services" ? tr("云服务", "Cloud services")
+            : previous?.kind === "services" ? serviceTitle
             : previous?.kind === "teams" ? tr("团队详情", "Team details")
             : tabLabel;
 
@@ -244,8 +248,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                 </Suspense>
               )}
               {page.kind === "services" && (
-                <section className="m-pushed-page m-services" aria-label={tr("云服务", "Cloud services")}>
-                  <MobileNavBar title={tr("云服务", "Cloud services")} left={
+                <section className="m-pushed-page m-services" aria-label={serviceTitle}>
+                  <MobileNavBar title={serviceTitle} left={
                     <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
                       <BackChevronIcon />
                       <span>{backLabel}</span>
@@ -254,7 +258,11 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                   <div className="m-scroll">
                     <div className="m-scroll-pad">
                       <Suspense fallback={<p role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
-                        {current && <ServiceSettings teamId={page.teamId} onOpenTeams={page.teamId ? undefined : openTeams} />}
+                        {current && <ServiceSettings
+                          teamId={page.teamId}
+                          resourceRequest={page.target === "personal-files" && canShare ? page : undefined}
+                          onOpenTeams={page.teamId ? undefined : openTeams}
+                        />}
                       </Suspense>
                     </div>
                   </div>

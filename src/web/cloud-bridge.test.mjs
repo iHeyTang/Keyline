@@ -647,9 +647,11 @@ test("device labels use account API, preserve newer presence and never switch th
     bridge.selectWorkstation(mac.deviceId);
     const assertCurrent = bridge.captureWorkstation();
     assert.equal(bridge.buildCloudStatusSnapshot().supportsDeviceRemarks, false);
+    assert.equal(bridge.buildCloudStatusSnapshot().supportsPersonalSharing, false);
     await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "旧版"));
-    bridge.meta.capabilities.push("device_remark.v1");
+    bridge.meta.capabilities.push("device_remark.v1", "personal_sharing.v1");
     assert.equal(bridge.buildCloudStatusSnapshot().supportsDeviceRemarks, true);
+    assert.equal(bridge.buildCloudStatusSnapshot().supportsPersonalSharing, true);
     await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "a".repeat(33)));
     await assert.rejects(bridge.setDeviceRemark(laptop.deviceId, "a\nb"));
     await assert.rejects(bridge.setDeviceRemark("absent", "abc"));
