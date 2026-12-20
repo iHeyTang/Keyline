@@ -62,7 +62,7 @@ async function fixture(t) {
     const call = (name, args = {}) => bridge.handleRpc(grant, "tools/call", { name, arguments: args });
     return { request, call, risk: request.resolvePluginToolRisk };
   }
-  return { bridge, registry, approvals, calls, control, launch };
+  return { store, bridge, registry, approvals, calls, control, launch };
 }
 
 test("legacy reads require owner approval in MCP and all adapters share the live classification", async t => {
@@ -121,4 +121,70 @@ test("legacy plugin authorization cannot survive a disable/re-enable or revoked 
   await assert.rejects(call(read), /撤销/);
   assert.equal(calls.length, 1);
   assert.equal(risk(read), undefined);
+});
+
+test("legacy extension policy is enforced on discovery, pending decisions and previously approved reads", async t => {
+  const { approvals, bridge, calls, control, launch } = await fixture(t);
+  const { request, call, risk } = await launch();
+  const change = (extensions, extensionIds) => bridge.refreshRunGrantAgent(request.runId, {
+    ...request.agent, extensionIds, mcpPolicy: { ...request.agent.mcpPolicy, extensions },
+  });
+  await call(read);
+  change(false, ["*"]);
+  assert.equal(risk(read), undefined);
+  await assert.rejects(call(read), /无权/);
+  change(true, []);
+  await assert.rejects(call(read), /无权/);
+  change(true, [slug]);
+  await call(read);
+  assert.equal(approvals.length, 2);
+  control.decide = async () => {
+    change(false, []);
+    change(true, [slug]);
+    return "approved";
+  };
+  await assert.rejects(call(read, { value: 1 }), /变化/);
+  assert.equal(calls.length, 2);
+});
+
+test("published workspace tools stay scoped without imposing their argument conventions on other extensions", async t => {
+  const { scopeLegacyWorkspaceTool } = await import("./plugins/legacy-workspace-scope.ts");
+  const tmp = mkdtempSync(join(tmpdir(), "legacy-workspace-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const a = join(tmp, "a"), b = join(tmp, "b");
+  mkdirSync(a);
+  mkdirSync(b);
+  const { symlinkSync } = await import("node:fs");
+  symlinkSync(b, join(a, "link"));
+  const scope = { cwd: a, taskId: "task" };
+  const legacy = (name, input = {}) => scopeLegacyWorkspaceTool("keyline-worktree-env", name, input, scope);
+  for (const rootDir of [b, join(a, "link")]) {
+    for (const name of ["worktree_list_repos", "worktree_create_group", "worktree_remove_group"]) {
+      assert.throws(() => legacy(name, { rootDir }), /工作区/);
+    }
+    assert.throws(() => legacy("worktree_env_status", { cwd: rootDir }), /工作区/);
+  }
+  assert.throws(() => legacy("worktree_remove_group", { rootDir: a, groupDir: b }), /工作区/);
+  assert.deepEqual(legacy("worktree_list_repos").result({ leases: [{cwd:a},{cwd:b}] }), {leases:[{cwd:a}]});
+  assert.equal(scopeLegacyWorkspaceTool("custom", "worktree_list_repos", { rootDir: b }, scope).args.rootDir, b);
+  const list = scopeLegacyWorkspaceTool("keyline-terminal", "terminal_list_panes", {}, scope);
+  assert.equal(list.args.workspaceKey, "task");
+  assert.deepEqual(list.result({panes:[{workspaceKey:"other"}]}).panes, []);
+  const screen = scopeLegacyWorkspaceTool("keyline-terminal", "terminal_read_screen", {paneId:"p"}, scope);
+  assert.throws(() => screen.result({pane:{paneId:"p",workspaceKey:"other"}}), /工作区/);
+  assert.throws(() => screen.result({pane:{paneId:"q",workspaceKey:"task"}}), /工作区/);
+});
+
+test("a settings change invalidates v1 access in a live run without waiting for a profile refresh", async t => {
+  const { store, launch, approvals, calls } = await fixture(t);
+  const { call, request, risk } = await launch();
+  await call(read);
+  const ts = Date.now() + 10;
+  store.workspace.setAgentExtensions(request.agentId, [], ts);
+  await assert.rejects(call(read), /无权/);
+  assert.equal(calls.length, 1);
+  assert.equal(risk(read), undefined);
+  store.workspace.setAgentExtensions(request.agentId, ["*"], ts + 1);
+  await call(read);
+  assert.equal(approvals.length, 2);
 });

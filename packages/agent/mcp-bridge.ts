@@ -35,6 +35,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
+import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
@@ -57,6 +58,7 @@ interface RunPluginTool {
   descriptor: McpToolDescriptor;
   capability: boolean;
   legacyInstallKey?: string;
+  legacyAgentRevision?: number;
   riskLevel: "read" | "write";
 }
 
@@ -171,6 +173,11 @@ export class LocalMcpBridge {
   refreshRunGrantAgent(runId: string, agent: AgentProfile) {
     for (const grant of this.grants.values()) {
       if (grant.runId === runId) {
+        // Invalidate both cached decisions and pending approvals when permissions change.
+        if (agent.mcpPolicy?.extensions !== grant.agent.mcpPolicy?.extensions ||
+            JSON.stringify(agent.extensionIds) !== JSON.stringify(grant.agent.extensionIds)) {
+          this.approvedLegacyReads.delete(grant);
+        }
         // A permission refresh must not replace a per-turn read-only override
         // with the persisted (possibly writable) partner profile.
         grant.agent = grant.agent.executionSafetyMode === "readonly"
@@ -307,6 +314,10 @@ export class LocalMcpBridge {
       if (name) counts.set(name,(counts.get(name) ?? 0)+1);
     }
     const out: RunPluginTool[] = [];
+    const persisted = listed.some(item => !item.capability) ? this.store.workspace.findAgent(grant.agentId) : undefined;
+    const allowsLegacy = (agent: AgentProfile, slug: string) => !agent.archived &&
+      agent.mcpPolicy?.extensions !== false && (!Array.isArray(agent.extensionIds) ||
+        agent.extensionIds.includes("*") || agent.extensionIds.includes(slug));
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
       if (!toolName || seen.has(toolName) || counts.get(toolName) !== 1) continue;
@@ -315,6 +326,9 @@ export class LocalMcpBridge {
       if (this.callbacks.browser && browserToolAccess(toolName)) continue;
       const riskLevel = item.tool.riskLevel === "read" ? "read" : "write";
       const capability = item.capability === true && (item.tool.riskLevel === "read" || item.tool.riskLevel === "write");
+      if (!capability) {
+        if (!persisted || !allowsLegacy(grant.agent, item.pluginSlug) || !allowsLegacy(persisted, item.pluginSlug)) continue;
+      }
       if (readonlyMode && (riskLevel === "write" || (!capability && !item.legacyInstallKey))) continue;
       seen.add(toolName);
       out.push({
@@ -322,6 +336,7 @@ export class LocalMcpBridge {
         pluginName: item.pluginName,
         capability,
         legacyInstallKey: item.legacyInstallKey,
+        legacyAgentRevision: capability ? undefined : persisted?.updatedAt,
         riskLevel,
         descriptor: {
           name: toolName,
@@ -350,7 +365,7 @@ export class LocalMcpBridge {
     const taskId = grant.rootTaskId ?? grant.taskId;
     const projectId = taskId ? this.store.background.findTask(taskId)?.projectId : undefined;
     const projectRoot = projectId ? this.store.workspace.getProject(projectId)?.defaultCwd : undefined;
-    return { cwd: grant.cwd ?? "", projectId, projectRoot };
+    return { cwd: grant.cwd ?? "", projectId, projectRoot, taskId: grant.taskId, rootTaskId: grant.rootTaskId };
   }
 
   private async approveLegacyTool(
@@ -360,12 +375,14 @@ export class LocalMcpBridge {
     ctx.assertActiveGrant(grant);
     const name = tool.descriptor.name;
     const workspace = this.legacyWorkspace(grant);
+    const prepare = () => scopeLegacyWorkspaceTool(tool.pluginSlug, name, args, workspace);
+    const prepared = prepare();
     const read = tool.riskLevel === "read";
     // An unsigned legacy plugin may declare anything. All adapters (including
     // Codex direct MCP) ask the owner here, before entering the plugin process.
     // Only identical reads of a verified installation share an approval.
     const key = createHash("sha256").update(JSON.stringify([
-      tool.legacyInstallKey, tool.pluginSlug, name, workspace, args,
+      tool.legacyInstallKey, tool.legacyAgentRevision, tool.pluginSlug, name, workspace, prepared.args,
     ])).digest("hex");
     let cache = this.approvedLegacyReads.get(grant);
     if (!cache) {
@@ -380,7 +397,7 @@ export class LocalMcpBridge {
       summary: reusable
         ? "旧版插件声明此操作为读取。仅在信任该插件时批准，本轮内相同参数的读取将复用授权。"
         : "旧版插件请求执行操作，本次批准仅适用于当前调用。",
-      detail: { pluginSlug: tool.pluginSlug, toolName: name, toolInput: args, ...workspace },
+      detail: { pluginSlug: tool.pluginSlug, toolName: name, toolInput: prepared.args, ...workspace },
     });
     if (reusable) cache.set(key, decision);
     try {
@@ -389,11 +406,13 @@ export class LocalMcpBridge {
       const live = this.pluginToolsForGrant(grant, new Set(this.catalogForGrant(grant).authorizedTools.keys()))
         .find(item => item.descriptor.name === name);
       if (!live || live.capability || live.pluginSlug !== tool.pluginSlug || live.riskLevel !== tool.riskLevel
-          || live.legacyInstallKey !== tool.legacyInstallKey
+          || this.approvedLegacyReads.get(grant) !== cache
+          || JSON.stringify(prepare().args) !== JSON.stringify(prepared.args)
+          || live.legacyAgentRevision !== tool.legacyAgentRevision || live.legacyInstallKey !== tool.legacyInstallKey
           || JSON.stringify(this.legacyWorkspace(grant)) !== JSON.stringify(workspace)) {
         throw new Error("插件或工作区已变化，请重新确认。");
       }
-      return workspace;
+      return { workspace, ...prepared };
     } catch (error) {
       cache.delete(key);
       throw error;
@@ -569,13 +588,13 @@ export class LocalMcpBridge {
             const pluginMatch = this.pluginToolsForGrant(grant, new Set<string>(catalog.authorizedTools.keys()))
               .find((p) => p.descriptor.name === name);
             if (pluginMatch && this.callbacks.callPluginAgentTool) {
-              const workspace = pluginMatch.capability ? {} : await this.approveLegacyTool(grant, pluginMatch, args);
+              const legacy = pluginMatch.capability ? undefined : await this.approveLegacyTool(grant, pluginMatch, args);
               const payload = await this.callbacks.callPluginAgentTool(
                 pluginMatch.pluginSlug,
                 pluginMatch.descriptor.name,
-                args,
+                legacy?.args ?? args,
                 {
-                  ...workspace,
+                  ...legacy?.workspace,
                   runId: grant.runId,
                   channelId: grant.channelId,
                   agentId: grant.agentId,
@@ -583,7 +602,7 @@ export class LocalMcpBridge {
                   ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
                 },
               );
-              return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+              return { content: [{ type: "text", text: JSON.stringify(legacy ? legacy.result(payload) : payload) }] };
             }
             if ((grant.externalTrustScope ?? "owner") === "owner" && (this.callbacks.listPluginAgentTools?.({
               agentId:grant.agentId,channelId:grant.channelId,taskId:grant.taskId,
