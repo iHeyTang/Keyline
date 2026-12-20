@@ -368,6 +368,8 @@ test("Stage 2 end-to-end: Keyline-Terminal bundles xterm.js safely, streams mono
     });
     const mcpEndpoint = await mcpBridge.issueToken({
       runId: "run-mcp-plugin",
+      rootTaskId: "ws-e2e",
+      cwd: tmp,
       channelId: "ch-1",
       agentId: ownerAgent.id,
       agent: ownerAgent,
@@ -403,7 +405,7 @@ test("Stage 2 end-to-end: Keyline-Terminal bundles xterm.js safely, streams mono
     const listed = await registry2.invokePluginRpc("keyline-terminal", "terminal.listPanes", { workspaceKey: "ws-e2e" });
     assert.equal(listed.panes.length, 1);
     assert.equal(listed.panes[0].alive, true);
-    const readRes = await registry2.callPluginAgentTool("keyline-terminal", "terminal_read_screen", { paneId: pane.paneId });
+    const readRes = await registry2.callPluginAgentTool("keyline-terminal", "terminal_read_screen", { paneId: pane.paneId }, { rootTaskId: "ws-e2e" });
     assert.match(readRes.output, /KEYLINE_E2E_5288/);
 
     await registry2.invokePluginRpc("keyline-terminal", "terminal.closePane", { paneId: pane.paneId });

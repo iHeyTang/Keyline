@@ -426,6 +426,16 @@ test("Pi trims large schemas on tabular tasks while keeping explicit tool discov
   assert.ok(Buffer.byteLength(JSON.stringify(r.requests[0].tools)) < Buffer.byteLength(JSON.stringify(tools)) * 0.65);
 });
 
+test("Pi exposes the granted desk handoff schema up front for reports only when instructed", async t => {
+  const tools = ["create_document", "matter_create", ...Array.from({ length: 8 }, (_, n) => "other_" + n)];
+  mcp(t, tools.map(name => descriptor(name, { annotations: { readOnlyHint: false } })));
+  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", systemContext: "正式交付调用 matter_create" };
+  const available = async params => (await run(params)).requests[0].tools.some(tool => tool.function.name === "matter_create");
+  assert.equal(await available(opts), true);
+  assert.equal(await available({ ...opts, systemContext: "执行已有任务" }), false);
+  assert.equal(await available({ ...opts, prompt: "看图识别" }), false);
+});
+
 test("Pi keeps inline documents grounded and defers the reader only when source files are absent", async t => {
   const tools = [descriptor("create_document", { annotations: { readOnlyHint: false } }),
     descriptor("read_document", { annotations: { readOnlyHint: true } })];
