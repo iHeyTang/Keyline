@@ -1640,6 +1640,8 @@ impl Client {
                     event_name,
                     payload.clone(),
                 );
+            }
+            if settings_receives_plugin_event(event_name) {
                 let _ = self.app.emit_to("settings", event_name, payload.clone());
             }
             let _ = self.app.emit_to("launcher", event_name, payload);
@@ -2700,6 +2702,12 @@ fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<V
     }
 
     (images, files, folders)
+}
+
+// The settings window also renders the live provider catalogue. Removing a
+// package must invalidate its open form even when the window retains focus.
+fn settings_receives_plugin_event(event: &str) -> bool {
+    matches!(event, "plugin-event" | "plugin-capabilities-changed")
 }
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
@@ -6776,6 +6784,17 @@ pub(crate) fn serve_artifact_protocol(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connector_settings_can_refresh_without_a_focus_change() {
+        assert!(settings_receives_plugin_event("plugin-event"));
+        assert!(settings_receives_plugin_event("plugin-capabilities-changed"));
+        assert!(!settings_receives_plugin_event("agent-update-state"));
+        for method in ["connector_platforms_list", "connector_provider_ui_list", "endpoints_list"] {
+            assert!(WORKSPACE_RPC_METHODS.contains(&method));
+            assert!(is_allowed_workspace_rpc_window("settings", method));
+        }
+    }
 
     #[test]
     fn byte_range_parser_handles_avfoundation_probes_suffixes_and_bounds() {
