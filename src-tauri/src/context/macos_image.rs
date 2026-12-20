@@ -171,13 +171,12 @@ pub(super) fn finder_hit_path(
         .find_map(|node| finder_item_path(reader, &node.element, window))
 }
 
-pub(super) fn finder_items(
+pub(super) fn finder_selection_paths(
     reader: &AxReader,
     path: &[AxNode],
     window: Option<&CfObject>,
     pid: i32,
-    hit: Option<PathBuf>,
-) -> (Vec<ContextFile>, Vec<ContextFolder>) {
+) -> Vec<PathBuf> {
     use super::pid_of;
     const LIMIT: usize = crate::context::MAX_MATERIAL_FILES;
 
@@ -213,11 +212,22 @@ pub(super) fn finder_items(
         }
     }
 
-    let mut paths = selected_elements
+    selected_elements
         .into_iter()
         .filter(|item| pid_of(item) == Some(pid))
         .filter_map(|item| finder_item_path(reader, &item, window))
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(super) fn finder_items(
+    reader: &AxReader,
+    path: &[AxNode],
+    window: Option<&CfObject>,
+    pid: i32,
+    hit: Option<PathBuf>,
+) -> (Vec<ContextFile>, Vec<ContextFolder>) {
+    const LIMIT: usize = crate::context::MAX_MATERIAL_FILES;
+    let mut paths = finder_selection_paths(reader, path, window, pid);
     if let Some(hit) = hit {
         if !paths.contains(&hit) {
             paths = vec![hit];

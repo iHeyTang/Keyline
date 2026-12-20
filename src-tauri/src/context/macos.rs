@@ -1050,6 +1050,62 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
     })
 }
 
+pub(super) fn desktop_references(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<super::DesktopReferences> {
+    extern "C" {
+        fn keyline_reference_app_pid() -> i32;
+    }
+    let pid = focus.unwrap_or_else(|| unsafe { keyline_reference_app_pid() });
+    if pid <= 0 || pid as u32 == std::process::id() {
+        return None;
+    }
+    let mut snapshot = super::DesktopReferences {
+        source: capture_frontmost(Some(pid))?,
+        needs_accessibility: unsafe { AXIsProcessTrusted() == 0 },
+        ..Default::default()
+    };
+    if snapshot.needs_accessibility {
+        return Some(snapshot);
+    }
+    let reader = AxReader {
+        deadline: Instant::now() + CAPTURE_BUDGET,
+    };
+    let app = CfObject::from_owned(unsafe { AXUIElementCreateApplication(pid) })?;
+    unsafe { AXUIElementSetMessagingTimeout(app.as_ptr(), 0.08) };
+    let window = reader
+        .element(&app, c"AXFocusedWindow")
+        .or_else(|| reader.element(&app, c"AXMainWindow"));
+    if snapshot.source.app_id == "com.apple.finder" {
+        // Finder's AXDocument is the folder containing the selection.
+        snapshot.source.document_path = None;
+    }
+    let Some(focused) = reader.element(&app, c"AXFocusedUIElement") else {
+        return Some(snapshot);
+    };
+    let path = reader.hierarchy(focused, pid);
+    if path.is_empty() || path.iter().any(|node| reader.secure(node)) || !reader.active() {
+        return Some(snapshot);
+    }
+    if snapshot.source.app_id == "com.apple.finder" {
+        snapshot.selected_paths = image::finder_selection_paths(&reader, &path, window.as_ref(), pid)
+            .into_iter()
+            .filter(|path| path.is_file())
+            .collect();
+    } else {
+        let region = region_for(&path[0].role, &snapshot.source.app_id);
+        snapshot.selected_text = captured_text(
+            &reader,
+            &path,
+            window.as_ref(),
+            pid,
+            region,
+            &snapshot.source.app_id,
+        );
+    }
+    Some(snapshot)
+}
+
 pub(super) fn capture_frontmost(
     focus: Option<crate::platform::FocusAnchor>,
 ) -> Option<super::FrontmostContext> {

@@ -1,0 +1,117 @@
+.desktop-references {
+  --reference-ink: var(--dl-ink, var(--keyline-text-primary, var(--glass-label)));
+  --reference-secondary: var(--dl-ink-secondary, var(--keyline-text-secondary, var(--glass-secondary)));
+  --reference-hover: var(--dl-hover-bg, var(--pp-row-hover, rgb(127 127 127 / 10%)));
+  flex: none;
+  color: var(--reference-secondary);
+  padding: 2px 4px 4px;
+  font: inherit;
+  font-size: 12px;
+}
+
+.desktop-references[data-launcher] {
+  padding: 0 15px 8px;
+}
+
+.desktop-references-row,
+.desktop-references :is(button, label) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.desktop-references-row {
+  gap: 3px;
+}
+
+.desktop-references :is(button, label) {
+  appearance: none;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.desktop-references :is(button, label):hover:not(:disabled) {
+  color: var(--reference-ink);
+  background: var(--reference-hover);
+}
+
+.desktop-references button:disabled {
+  cursor: default;
+  opacity: .6;
+}
+
+.desktop-references span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.desktop-references-row :is(button, svg),
+.desktop-references-choices b {
+  flex: none;
+}
+
+.desktop-references-row .desktop-references-source {
+  flex: 0 1 auto;
+  color: var(--reference-ink);
+}
+
+.desktop-references-row .desktop-references-close {
+  margin-left: auto;
+  font-size: 16px;
+}
+
+.desktop-references-choices {
+  max-height: 116px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.desktop-references-choices :is(button, label) {
+  width: 100%;
+}
+
+.desktop-references-choices b {
+  font-weight: 500;
+  color: var(--reference-ink);
+}
+
+.desktop-references-choices input {
+  margin: 0;
+  accent-color: var(--keyline-accent, var(--dl-live, Highlight));
+}
+
+.desktop-references-notice {
+  padding: 3px 7px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  max-height: 68px;
+  overflow-y: auto;
+}
+
+.desktop-references-notice button {
+  display: inline;
+  color: var(--reference-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.desktop-references-confirm {
+  justify-content: space-between;
+  padding: 3px 0 0 7px;
+}
+
+.desktop-references-confirm button:enabled {
+  color: var(--keyline-accent, var(--dl-live, Highlight));
+  font-weight: 500;
+}

@@ -94,6 +94,31 @@ pub(crate) fn capture_frontmost_context(
     }
 }
 
+/// Returned only to the requesting draft after the user opens desktop references.
+/// Paths identify candidates; opening a file still requires an explicit selection.
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopReferences {
+    pub(crate) source: FrontmostContext,
+    pub(crate) selected_text: Option<String>,
+    pub(crate) selected_paths: Vec<PathBuf>,
+    pub(crate) needs_accessibility: bool,
+}
+
+pub(crate) fn capture_desktop_references(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<DesktopReferences> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        native::desktop_references(focus)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = focus;
+        None
+    }
+}
+
 pub(crate) const MAX_MATERIAL_FILES: usize = 32;
 pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 

@@ -2806,3 +2806,24 @@
   color: var(--keyline-text-secondary);
   font-size: 11.5px;
 }
+
+.a2ui-original-question {
+  flex: none;
+  padding: 8px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+  border-bottom: 1px solid var(--a2ui-border-soft);
+}
+.a2ui-original-question summary {
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.a2ui-original-question div {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 20vh;
+  overflow-y: auto;
+}

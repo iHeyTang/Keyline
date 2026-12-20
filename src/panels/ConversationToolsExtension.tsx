@@ -48,6 +48,8 @@ function ToolSparkMiniGlyph() {
 }
 
 export interface ConversationSidebarToolHandoff {
+  returnScope?: string;
+  returnOrgId?: string;
   toolId: string;
   initialInput?: Record<string, unknown>;
   nonce?: number;
@@ -191,6 +193,8 @@ export function useConversationToolsExtension({
                   key={hostKey}
                   toolId={activeTool.id}
                   title={activeTool.title}
+                  returnScope={activeToolHandoff?.returnScope}
+                  returnOrgId={activeToolHandoff?.returnOrgId}
                   initialInput={activeToolHandoff?.initialInput}
                   onOpenTool={handleOpenToolFromA2UI}
                   onOpenLink={onOpenLink}
