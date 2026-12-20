@@ -116,7 +116,7 @@ test("describeSidebarAccountDock hides guest/incomplete states and formats onlin
   assert.equal(withPeers.signedIn, true);
   assert.equal(withPeers.onlinePeerCount, 1);
   assert.deepEqual(withPeers.onlinePeerNames, ["随身 MacBook Air"]);
-  assert.equal(withPeers.subtitle, "在线 · 1 台同事工位");
+  assert.equal(withPeers.subtitle, "在线 · 1 台其他电脑");
   assert.equal(withPeers.subtitleTone, "online");
 
   const withApprovals = describeSidebarAccountDock({

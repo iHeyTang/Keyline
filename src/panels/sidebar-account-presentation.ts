@@ -70,7 +70,7 @@ export function describeSidebarAccountDock(
     subtitleTone = "warn";
   } else if (presenceTone === "online" && onlinePeers.length > 0) {
     subtitle = tr(
-      "在线 · {count} 台同事工位",
+      "在线 · {count} 台其他电脑",
       onlinePeers.length === 1
         ? "Online · {count} peer workstation"
         : "Online · {count} peer workstations",
@@ -89,7 +89,7 @@ export function describeSidebarAccountDock(
   if (onlinePeers.length > 0) {
     tooltipParts.push(
       tr(
-        "{count} 台在线同事工位",
+        "{count} 台其他电脑在线",
         onlinePeers.length === 1
           ? "{count} online peer workstation"
           : "{count} online peer workstations",

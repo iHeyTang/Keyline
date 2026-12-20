@@ -83,12 +83,12 @@ export function MobileTasksTab({
     <>
       <MobileNavBar
         left={
-          store.activeOrg ? (
+          store.canSwitchOrganization && store.activeOrg ? (
             <button
               type="button"
               className="m-org-pill-btn"
               onClick={onOpenOrgSwitcher}
-              aria-label={tr("切换工作空间", "Switch workspace")}
+              aria-label={tr("切换个人工作区", "Switch personal workspace")}
             >
               <span className="m-org-dot" style={{ background: store.activeOrg.color || "var(--m-text)" }} />
               <span>{store.activeOrg.name}</span>

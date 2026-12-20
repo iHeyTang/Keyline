@@ -1984,7 +1984,7 @@ export function Launcher() {
         args: { orgId: nextOrg.id },
       });
       setSelectedTarget({});
-      setFeedback({ tone: "ok", text: tr("已切换组织：{name}", "Switched organization: {name}", { name: nextOrg.name }) });
+      setFeedback({ tone: "ok", text: tr("已切换到「{name}」", "Switched to {name}", { name: nextOrg.name }) });
       await refreshOverview();
     } catch {
       // ignore
@@ -3388,7 +3388,7 @@ export function Launcher() {
               <button
                 type="button"
                 className="dispatch-peek-ghost-btn"
-                title={tr("当前组织：{name}（点击切换下一个组织）", "Current organization: {name} (click to switch)", { name: activeOrg.name })}
+                title={tr("当前工作区「{name}」（点击切换）", "Current workspace · {name} (click to switch)", { name: activeOrg.name })}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { void handleCycleOrganization(); }}
               >

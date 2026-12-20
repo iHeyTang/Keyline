@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button, ConfirmModal } from "../../packages/ui/index.js";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
-import type { KeylinePluginRecord, Organization } from "../../packages/agent/protocol.ts";
+import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
 import type {
   InstalledTemplateRecord,
   KpackCategory,
@@ -27,7 +27,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-type MarketplaceTab = "discover" | "official" | "space" | "mine" | "installed";
+type MarketplaceTab = "discover" | "official" | "mine" | "installed";
 
 const KIND_FILTERS: readonly { id: string; zh: string; en: string }[] = [
   { id: "all", zh: "全部", en: "All" },
@@ -107,26 +107,24 @@ function summarizeCountsChips(counts: KpackCounts, tr: ReturnType<typeof useI18n
 
 export interface MarketplaceWorkspaceViewProps {
   cloudSignedIn: boolean;
-  activeOrg?: Organization | null;
+  onOpenTeams: () => void;
   refreshSeq: number;
   initialKind?: string;
   onConsumeInitialKind?: () => void;
   onOpenInspect: (target: TemplateInspectTarget) => void;
   onOpenShare: (initial?: TemplateShareInitialSelection) => void;
   onOpenCloudSignIn?: () => void;
-  onManageSpace?: (org: Organization) => void;
 }
 
 export function MarketplaceWorkspaceView({
   cloudSignedIn,
-  activeOrg,
+  onOpenTeams,
   refreshSeq,
   initialKind,
   onConsumeInitialKind,
   onOpenInspect,
   onOpenShare,
   onOpenCloudSignIn,
-  onManageSpace,
 }: MarketplaceWorkspaceViewProps) {
   const { tr, locale } = useI18n();
   const [tab, setTab] = useState<MarketplaceTab>("discover");
@@ -144,7 +142,6 @@ export function MarketplaceWorkspaceView({
 
   const [loading, setLoading] = useState(false);
   const [catalog, setCatalog] = useState<MarketplaceCatalogItem[]>([]);
-  const [spaceItems, setSpaceItems] = useState<MarketplaceCatalogItem[]>([]);
   const [mineItems, setMineItems] = useState<MarketplaceCatalogItem[]>([]);
   const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
   const [availableUpdates, setAvailableUpdates] = useState<SpaceTemplateUpdateAvailable[]>([]);
@@ -159,8 +156,6 @@ export function MarketplaceWorkspaceView({
   const [unpublishTarget, setUnpublishTarget] = useState<MarketplaceCatalogItem | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
 
-  const activeSpaceId = activeOrg?.cloudSpaceId && !activeOrg.cloudSpaceDetached ? activeOrg.cloudSpaceId : undefined;
-  const isSpaceAdmin = activeOrg?.cloudSpaceRole === "owner" || activeOrg?.cloudSpaceRole === "admin";
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -201,21 +196,6 @@ export function MarketplaceWorkspaceView({
             return next;
           });
         }
-      } else if (tab === "space") {
-        if (!cloudSignedIn || !activeSpaceId) {
-          setSpaceItems([]);
-        } else {
-          const res = await workspaceRpc<MarketplaceCatalogListResult>("marketplace_catalog_list", {
-            spaceId: activeSpaceId,
-            q: query.trim() || undefined,
-            kind: kindFilter,
-            category: categoryFilter,
-            sort: sortMode,
-          });
-          setSpaceItems(res.items ?? []);
-          setCloudReachable(res.cloudReachable !== false);
-          setCloudNotice(res.cloudError ?? null);
-        }
       } else if (tab === "mine") {
         const res = await workspaceRpc<{ signedIn: boolean; items: MarketplaceCatalogItem[] }>(
           "marketplace_mine_list",
@@ -254,7 +234,7 @@ export function MarketplaceWorkspaceView({
     } finally {
       setLoading(false);
     }
-  }, [tab, query, kindFilter, categoryFilter, sortMode, cloudSignedIn, activeSpaceId]);
+  }, [tab, query, kindFilter, categoryFilter, sortMode, cloudSignedIn]);
 
   // Background check for space template updates so badge stays fresh
   useEffect(() => {
@@ -273,7 +253,7 @@ export function MarketplaceWorkspaceView({
     return () => {
       cancelled = true;
     };
-  }, [cloudSignedIn, refreshSeq, activeSpaceId]);
+  }, [cloudSignedIn, refreshSeq]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -310,35 +290,8 @@ export function MarketplaceWorkspaceView({
         slug: item.slug,
         ...(item.spaceId ? { spaceId: item.spaceId } : {}),
       });
-      if (item.spaceId) {
-        setSpaceItems((prev) =>
-          prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
-        );
-      } else {
-        setCatalog((prev) =>
-          prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
-        );
-      }
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusySlug(null);
-    }
-  };
-
-  const handleToggleSpacePin = async (item: MarketplaceCatalogItem) => {
-    if (!item.spaceId) return;
-    setBusySlug(item.slug);
-    try {
-      const res = await workspaceRpc<{ template: MarketplaceCatalogItem }>("marketplace_update_published", {
-        slug: item.slug,
-        spaceId: item.spaceId,
-        spacePinned: !item.spacePinned,
-      });
-      setSpaceItems((prev) =>
-        prev
-          .map((m) => (m.slug === item.slug ? { ...m, ...res.template } : m))
-          .sort((a, b) => Number(Boolean(b.spacePinned)) - Number(Boolean(a.spacePinned))),
+      setCatalog((prev) =>
+        prev.map((c) => (c.slug === item.slug ? { ...c, starredByMe: res.starred, starCount: res.starCount } : c)),
       );
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -370,11 +323,7 @@ export function MarketplaceWorkspaceView({
         slug: item.slug,
         ...(item.spaceId ? { spaceId: item.spaceId } : {}),
       });
-      if (item.spaceId) {
-        setSpaceItems((prev) => prev.filter((m) => m.slug !== item.slug));
-      } else {
-        setMineItems((prev) => prev.filter((m) => m.slug !== item.slug));
-      }
+      setMineItems((prev) => prev.filter((m) => m.slug !== item.slug));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -420,11 +369,9 @@ export function MarketplaceWorkspaceView({
             <Button
               size="small"
               variant="filled"
-              onClick={() => onOpenShare(tab === "space" && activeOrg ? { defaultVisibility: "space" } : undefined)}
+              onClick={() => onOpenShare()}
             >
-              {tab === "space" && activeOrg
-                ? tr("+ 发布到本空间", "+ Publish to Space")
-                : tr("+ 打包分享 / 发布", "+ Package & Publish")}
+              {tr("+ 打包分享 / 发布", "+ Package & Publish")}
             </Button>
           </div>
         )}
@@ -448,16 +395,9 @@ export function MarketplaceWorkspaceView({
           >
             {tr("官方精选", "Official Picks")}
           </button>
-          {activeOrg && (
-            <button
-              type="button"
-              className="kl-market-tab"
-              data-active={tab === "space" ? "true" : "false"}
-              onClick={() => setTab("space")}
-            >
-              {tr("本空间 · {name}", "Space · {name}", { name: activeOrg.name })}
-            </button>
-          )}
+          <button type="button" className="kl-market-tab" onClick={onOpenTeams}>
+            {tr("团队资源", "Team resources")}
+          </button>
           <button
             type="button"
             className="kl-market-tab"
@@ -478,7 +418,7 @@ export function MarketplaceWorkspaceView({
           </button>
         </div>
 
-        {(tab === "discover" || tab === "official" || (tab === "space" && Boolean(activeSpaceId) && cloudSignedIn)) && (
+        {(tab === "discover" || tab === "official") && (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <select
               className="kl-market-select"
@@ -504,7 +444,7 @@ export function MarketplaceWorkspaceView({
         )}
       </div>
 
-      {(tab === "discover" || tab === "official" || (tab === "space" && Boolean(activeSpaceId) && cloudSignedIn)) && (
+      {(tab === "discover" || tab === "official") && (
         <div className="kl-market-filters">
           <input
             type="search"
@@ -690,208 +630,6 @@ export function MarketplaceWorkspaceView({
           )
         )}
 
-        {tab === "space" && activeOrg && (
-          !cloudSignedIn ? (
-            <div className="kl-market-empty">
-              <div className="kl-market-empty-title">
-                {tr("登录后浏览并发布「{name}」空间私有资料", "Sign in to browse & publish private resources for \"{name}\"", { name: activeOrg.name })}
-              </div>
-              <p style={{ margin: "6px 0 14px" }}>
-                {tr(
-                  "空间资料仅对当前空间成员可见，公开广场不会展示。未登录时公开广场和离线 .kpack 导入导出仍可正常使用。",
-                  "Space resources are private to members of this space and never appear on the public Marketplace.",
-                )}
-              </p>
-              {onOpenCloudSignIn && (
-                <Button variant="filled" onClick={onOpenCloudSignIn}>
-                  {tr("登录 Keyline 云账号", "Sign in to Keyline Cloud")}
-                </Button>
-              )}
-            </div>
-          ) : !activeSpaceId ? (
-            <div className="kl-market-empty">
-              <div className="kl-market-empty-title">
-                {tr("「{name}」尚未开启空间私有资料库", "\"{name}\" has no private Space Hub yet", { name: activeOrg.name })}
-              </div>
-              <p style={{ margin: "6px 0 14px" }}>
-                {tr(
-                  "向本空间发布第一个伙伴、技能或工具包，或直接邀请成员加入，系统会自动为该空间绑定云端私有资料库（本地对话与密钥永不上传）。",
-                  "Publish your first Partner, Skill, or Tool to this space—or invite teammates—to bind its private Space Hub automatically.",
-                )}
-              </p>
-              <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
-                <Button variant="filled" onClick={() => onOpenShare({ defaultVisibility: "space" })}>
-                  {tr("+ 发布第一个空间资料", "+ Publish First Space Resource")}
-                </Button>
-                {onManageSpace && (
-                  <Button variant="glass" onClick={() => onManageSpace(activeOrg)}>
-                    {tr("邀请成员协作…", "Invite Members…")}
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : loading && spaceItems.length === 0 ? (
-            <div className="kl-market-empty">{tr("正在加载空间私有资料库…", "Loading Space Hub…")}</div>
-          ) : spaceItems.length === 0 ? (
-            <div className="kl-market-empty">
-              <div className="kl-market-empty-title">
-                {tr("空间「{name}」还没有发布任何私有资料", "No private resources published in \"{name}\" yet", { name: activeOrg.name })}
-              </div>
-              <p style={{ margin: "6px 0 14px" }}>
-                {tr(
-                  "可以把团队常用的伙伴、规范 Skill、快捷指令、小工具或入职一键包发布到这里，成员可一键安装并在后续版本更新时收到提醒。",
-                  "Publish your team's Partners, Skills, Quick Actions, Micro-Tools, or onboarding bundles here so teammates can install and stay up to date.",
-                )}
-              </p>
-              <div style={{ display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>
-                <Button variant="filled" onClick={() => onOpenShare({ defaultVisibility: "space" })}>
-                  {tr("+ 发布到本空间", "+ Publish to This Space")}
-                </Button>
-                {onManageSpace && (
-                  <Button variant="glass" onClick={() => onManageSpace(activeOrg)}>
-                    {tr("管理空间成员与邀请", "Manage Space Members & Invites")}
-                  </Button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="kl-market-grid">
-              {spaceItems.map((item) => {
-                const chips = summarizeCountsChips(item.counts, tr);
-                const localPluginVer = item.kind === "plugin"
-                  ? installedPluginsBySlug[item.slug]?.manifest.version
-                  : undefined;
-                const pluginVersionState = item.kind === "plugin"
-                  ? resolvePluginVersionState(item.version, localPluginVer)
-                  : "not_installed";
-                return (
-                  <article key={`space:${item.id}`} className="kl-market-card">
-                    <div className="kl-market-card-head">
-                      <div
-                        className="kl-market-card-icon"
-                        data-has-image={item.icon?.startsWith("data:image/") ? "true" : "false"}
-                        aria-hidden="true"
-                      >
-                        {renderMarketplaceIcon(item.icon, item.kind)}
-                      </div>
-                      <div className="kl-market-card-head-main">
-                        <div className="kl-market-card-title-row">
-                          <span className="kl-market-card-title" title={item.title}>{item.title}</span>
-                        </div>
-                        <div className="kl-market-card-meta">
-                          <span className="kl-market-badge" data-tone="accent">
-                            {getKindLabel(item.kind, tr)}
-                          </span>
-                          {item.spacePinned && (
-                            <span className="kl-market-badge" data-tone="official">{tr("空间置顶", "Pinned")}</span>
-                          )}
-                          {pluginVersionState === "upgrade" && (
-                            <span className="kl-market-badge" data-tone="warn">{tr("有更新", "Update")}</span>
-                          )}
-                          {pluginVersionState === "up_to_date" && (
-                            <span className="kl-market-badge" data-tone="official">{tr("已是最新", "Up to Date")}</span>
-                          )}
-                          {pluginVersionState === "local_newer" && (
-                            <span className="kl-market-badge">
-                              {tr("本地 v{version}", "Local v{version}", { version: localPluginVer ?? "" })}
-                            </span>
-                          )}
-                          <span>@{item.updatedByName || item.authorName}</span>
-                          <span>v{item.version}</span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <p className="kl-market-card-summary">{item.summary}</p>
-
-                    <div className="kl-market-chips">
-                      {chips.map((c) => (
-                        <span key={c} className="kl-market-chip">{c}</span>
-                      ))}
-                      {(item.security.elevatedToolPermissions.length > 0
-                        || item.security.hasPluginDaemon
-                        || item.security.hasPluginSidecar
-                        || (item.security.pluginPermissions?.length ?? 0) > 0) && (
-                        <span className="kl-market-badge" data-tone="warn">{tr("需权限审查", "Permissions Review")}</span>
-                      )}
-                    </div>
-
-                    <div className="kl-market-card-footer">
-                      <div className="kl-market-stats">
-                        <span>↓ {item.installCount}</span>
-                        <button
-                          type="button"
-                          style={{
-                            border: 0,
-                            background: "transparent",
-                            color: item.starredByMe ? "var(--keyline-accent)" : "inherit",
-                            cursor: "pointer",
-                            padding: 0,
-                            fontSize: 11.5,
-                          }}
-                          disabled={busySlug === item.slug}
-                          onClick={() => void handleToggleStar(item)}
-                        >
-                          {item.starredByMe ? "★" : "☆"} {item.starCount}
-                        </button>
-                      </div>
-
-                      <div className="kl-market-card-actions">
-                        {isSpaceAdmin && (
-                          <Button
-                            size="small"
-                            variant="text"
-                            disabled={busySlug === item.slug}
-                            onClick={() => void handleToggleSpacePin(item)}
-                          >
-                            {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
-                          </Button>
-                        )}
-                        {item.canManage && (
-                          <Button
-                            size="small"
-                            variant="text"
-                            disabled={busySlug === item.slug}
-                            onClick={() => void handleDeletePublished(item)}
-                          >
-                            {tr("下架", "Remove")}
-                          </Button>
-                        )}
-                        <Button size="small" variant="text" onClick={() => void handleCopyShare(item)}>
-                          {copiedSlug === item.slug ? tr("已复制", "Copied") : tr("分享", "Share")}
-                        </Button>
-                        <Button
-                          size="small"
-                          variant={
-                            item.kind === "plugin" && (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
-                              ? "glass"
-                              : "filled"
-                          }
-                          onClick={() =>
-                            onOpenInspect({
-                              slug: item.slug,
-                              spaceId: activeSpaceId,
-                              spaceName: activeOrg.name,
-                            })
-                          }
-                        >
-                          {item.kind === "plugin"
-                            ? pluginVersionState === "upgrade"
-                              ? tr("查看 & 更新", "Inspect & Update")
-                              : (pluginVersionState === "up_to_date" || pluginVersionState === "local_newer")
-                                ? tr("查看详情", "View Details")
-                                : tr("查看 & 安装", "Inspect & Install")
-                            : tr("查看 & 安装", "Inspect & Install")}
-                        </Button>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )
-        )}
-
         {tab === "mine" && (
           !cloudSignedIn ? (
             <div className="kl-market-empty">
@@ -1056,9 +794,9 @@ export function MarketplaceWorkspaceView({
                         {rec.originScope === "space" && (
                           <span className="kl-market-badge" data-tone={isOriginDetached ? "warn" : "official"}>
                             {isOriginDetached
-                              ? tr("原空间已断开", "Space Disconnected")
+                              ? tr("已离开团队", "Team disconnected")
                               : tr("来自「{name}」", "From \"{name}\"", {
-                                  name: rec.originSpaceName || tr("团队空间", "Team Space"),
+                                  name: rec.originSpaceName || tr("团队", "Team"),
                                 })}
                           </span>
                         )}

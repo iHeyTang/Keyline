@@ -694,6 +694,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_snapshot_create"
         | "workspace_snapshot_restore"
         | "workspace_sync_run"
+        | "team_file_upload"
         | "cloud_workstation_dispatch" => LONG_RPC_TIMEOUT,
 
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
@@ -777,6 +778,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "channel_rewind_to_run"
         | "workspace_files_search"
         | "workspace_backup_export"
+        | "first_use_account"
+        | "first_use_begin"
         | "workspace_backup_restore"
         | "browser_tab_activate"
         | "browser_tab_keep"
@@ -2417,6 +2420,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "remote_approval_settings_update",
     "workspace_fulltext_search",
     "workspace_backup_export",
+    "first_use_account",
+    "first_use_begin",
     "workspace_backup_inspect",
     "workspace_backup_restore",
     "workspace_backup_export_v2",
@@ -2438,6 +2443,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_conflicts_list",
     "workspace_sync_conflict_resolve",
     "cloud_status_get",
+    "cloud_projection_set",
     "cloud_entitlements_get",
     "cloud_server_url_set",
     "cloud_auth_send_code",
@@ -2451,6 +2457,13 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "cloud_workstation_stop",
     "cloud_approval_resolve",
     "cloud_engine_consistency",
+    "team_list",
+    "team_create",
+    "team_join",
+    "team_files",
+    "team_file_upload",
+    "team_file_download",
+    "team_file_remove",
     "space_sync_memberships",
     "space_bind_cloud",
     "space_detail_get",

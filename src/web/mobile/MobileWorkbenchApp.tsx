@@ -30,6 +30,7 @@ import { isServicesLink } from "../services-link.ts";
 import "./mobile.css";
 
 const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
+const MobileTeamsPage = lazy(() => import("./MobileTeamsPage.tsx"));
 
 /**
  * Pure Mobile-First Keyline Cloud PWA Workbench.
@@ -39,8 +40,8 @@ const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
  */
 export function MobileWorkbenchApp() {
   const { tr } = useI18n();
-  const [servicesLanding] = useState(() => isServicesLink(window.location));
-  const store = useMobileWorkspace({ silentInitialSync: servicesLanding });
+  const [cloudLanding] = useState(() => isServicesLink(window.location) || new URLSearchParams(window.location.search).has("invite"));
+  const store = useMobileWorkspace({ silentInitialSync: cloudLanding });
   const installGuide = useMobilePwaInstallGuide();
   const navigation = useMobileNavigation(store.bridge.session?.user.id ?? "");
   const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
@@ -164,12 +165,25 @@ export function MobileWorkbenchApp() {
 
           return (
             <div key={page.key} hidden={!current}>
+              {page.kind === "teams" && (
+                <Suspense fallback={<p role="status">{tr("正在读取团队…", "Loading teams…")}</p>}>
+                  <MobileTeamsPage
+                    store={store}
+                    teamId={page.teamId}
+                    inviteCode={navigation.teamInvite}
+                    onDismissInvite={navigation.clearTeamInvite}
+                    onBack={navigation.goBack}
+                    onSelect={navigation.selectTeam}
+                    onServices={() => handleOpenMePage("services")}
+                  />
+                </Suspense>
+              )}
               {page.kind === "services" && (
                 <section className="m-pushed-page m-services" aria-label={tr("增值服务", "Add-on Services")}>
                   <MobileNavBar title={tr("增值服务", "Add-on Services")} left={
                     <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
                       <BackChevronIcon />
-                      <span>{tr("我的", "Me")}</span>
+                      <span>{pages[index - 1]?.kind === "teams" ? tr("团队", "Teams") : tr("我的", "Me")}</span>
                     </button>
                   } />
                   <div className="m-scroll">
@@ -229,43 +243,35 @@ export function MobileWorkbenchApp() {
 
       {/* Workspace / Organization Switcher Bottom Sheet */}
       <MobileBottomSheet
-        open={orgSheetOpen}
-        title={tr("切换工作空间", "Switch Workspace")}
+        open={orgSheetOpen && store.canSwitchOrganization}
+        title={tr("切换个人工作区", "Switch personal workspace")}
         onClose={() => setOrgSheetOpen(false)}
       >
-        {store.organizations.filter((o) => !o.archived).length === 0 ? (
-          <p style={{ margin: 0, fontSize: 14, color: "var(--m-text-2)" }}>
-            {tr("暂无可切换的工作空间。", "No workspaces available.")}
-          </p>
-        ) : (
-          store.organizations
-            .filter((o) => !o.archived)
-            .map((org) => {
-              const selected = org.id === store.activeOrg?.id;
-              return (
-                <button
-                  key={org.id}
-                  type="button"
-                  className={`m-action-item${selected ? " is-selected" : ""}`}
-                  onClick={() => {
-                    setOrgSheetOpen(false);
-                    if (!selected) void store.switchOrganization(org.id);
-                  }}
-                >
-                  <span style={{ display: "inline-flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                    <span
-                      className="m-org-dot"
-                      style={{ width: 9, height: 9, background: org.color || "var(--m-text)" }}
-                    />
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {org.name}
-                    </span>
-                  </span>
-                  {selected && <CheckIcon />}
-                </button>
-              );
-            })
-        )}
+        {store.availableOrganizations.map((org) => {
+          const selected = org.id === store.activeOrg?.id;
+          return (
+            <button
+              key={org.id}
+              type="button"
+              className={`m-action-item${selected ? " is-selected" : ""}`}
+              onClick={() => {
+                setOrgSheetOpen(false);
+                if (!selected) void store.switchOrganization(org.id);
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                <span
+                  className="m-org-dot"
+                  style={{ width: 9, height: 9, background: org.color || "var(--m-text)" }}
+                />
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {org.name}
+                </span>
+              </span>
+              {selected && <CheckIcon />}
+            </button>
+          );
+        })}
       </MobileBottomSheet>
 
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}

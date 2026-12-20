@@ -1,3 +1,4 @@
+import { normalizeTeamCode, teamFilesRpc } from "../../packages/agent/team-relay.ts";
 import { cloudBridge } from "./cloud-bridge.ts";
 import {
   applyLocaleSnapshot,
@@ -276,10 +277,43 @@ export async function invoke<T = unknown>(
       return { ok: true, status: cloudBridge.buildCloudStatusSnapshot() } as T;
     }
     // Direct browser-to-cloud Space & Space Hub calls (work even when desktops are offline)
-    if (method === "space_invite_preview") {
-      const code = encodeURIComponent(String(rpcArgs.code ?? "").trim());
+    if (method === "team_list") return cloudBridge.authedJson<T>("/v1/spaces");
+    if (method === "team_create") return cloudBridge.authedJson<T>("/v1/spaces", {
+      method: "POST", body: JSON.stringify({name: rpcArgs.name}),
+    });
+    if (method === "team_join" || method === "space_invite_preview") {
+      const code = normalizeTeamCode(String(rpcArgs.code ?? ""));
+      if (!code) throw new Error(tr("请检查团队邀请链接或邀请码。", "Check the team invitation link or code."));
+      if (method === "team_join") {
+        return cloudBridge.authedJson<T>(`/v1/spaces/invites/${code}/accept`, { method: "POST", body: "{}" });
+      }
       const res = await fetch(`/v1/spaces/invites/${code}/preview`);
       return (await res.json()) as T;
+    }
+    if (method === "team_files" || method.startsWith("team_file_")) {
+      const { session, meta } = cloudBridge.getSnapshot();
+      if (meta?.capabilities && !meta.capabilities.includes("team_relay.v1")) {
+        throw new Error(tr("当前云端暂不支持团队文件中转。", "Team transfer is unavailable on this server."));
+      }
+      return await teamFilesRpc(method, rpcArgs, (path, init) => {
+        if (!session || session.user.id !== cloudBridge.getSnapshot().session?.user.id) {
+          throw new Error(tr("请重新登录。", "Sign in again."));
+        }
+        return cloudBridge.authedJson(path, {method: init?.method, body: JSON.stringify(init?.body)});
+      }, () => {
+        if (!(rpcArgs.file instanceof Blob)) throw new Error(tr("请选择文件。", "Choose a file."));
+        return rpcArgs.file;
+      }) as T;
+    }
+    if (typeof rpcArgs.spaceId === "string") {
+      const teamUrl = "/v1/spaces/" + encodeURIComponent(rpcArgs.spaceId);
+      if (method === "space_leave") return cloudBridge.authedJson<T>(teamUrl + "/leave", {method:"POST",body:"{}"});
+      if (method === "space_invite_create") {
+        const data = await cloudBridge.authedJson<{invite: unknown}>(teamUrl + "/invites", {
+          method:"POST", body: JSON.stringify({role:rpcArgs.role ?? "member"}),
+        });
+        return {...data, spaceId:rpcArgs.spaceId} as T;
+      }
     }
     if (method === "space_detail_get" && typeof rpcArgs.spaceId === "string") {
       return cloudBridge.authedJson<T>(`/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}`);
@@ -314,6 +348,7 @@ export async function invoke<T = unknown>(
       if (typeof rpcArgs.kind === "string" && rpcArgs.kind !== "all") qs.set("kind", rpcArgs.kind);
       if (typeof rpcArgs.category === "string" && rpcArgs.category !== "all") qs.set("category", rpcArgs.category);
       if (typeof rpcArgs.sort === "string") qs.set("sort", rpcArgs.sort);
+      if (typeof rpcArgs.limit === "number") qs.set("limit", String(rpcArgs.limit));
       const res = await cloudBridge.authedJson<{ ok: boolean; items: Array<Record<string, unknown>>; total: number }>(
         `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId.trim())}/templates?${qs.toString()}`,
       );

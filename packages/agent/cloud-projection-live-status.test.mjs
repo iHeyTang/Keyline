@@ -17,6 +17,7 @@ test("scheduleCloudWorkspaceProjectionSync honors maxWait under continuous burst
     const pushes = [];
     // Stub cloudService to simulate a signed-in workstation without network
     engine.cloudService.isSignedIn = () => true;
+    engine.cloudService.projectionEnabled = () => true;
     engine.cloudService.pushWorkspaceProjection = async (payload) => {
       pushes.push({ at: Date.now(), payload });
       return {
@@ -64,6 +65,7 @@ test("pushCloudWorkspaceProjectionNow never poisons hashes on failure, retries c
   try {
     engine = new AgentEngine(store, async () => null, () => {});
     engine.cloudService.isSignedIn = () => true;
+    engine.cloudService.projectionEnabled = () => true;
 
     let attempts = 0;
     const succeededPayloads = [];
@@ -151,6 +153,7 @@ test("pushCloudWorkspaceProjectionNow skips unchanged dormant channels and inact
   try {
     engine = new AgentEngine(store, async () => null, () => {});
     engine.cloudService.isSignedIn = () => true;
+    engine.cloudService.projectionEnabled = () => true;
     engine.cloudService.pushWorkspaceProjection = async (payload) => ({
       ok: true,
       entitiesUpserted: Array.isArray(payload.entities) ? payload.entities.length : 0,

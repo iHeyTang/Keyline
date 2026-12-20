@@ -84,6 +84,7 @@ export interface CloudRemoteWorkstationRunView {
 export type CloudWsStatusView = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 export interface CloudStatusSnapshotView {
+  projectionEnabled?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;

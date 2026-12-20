@@ -1,0 +1,87 @@
+import { useState } from "react";
+import type { CloudSpaceSummary } from "../../../packages/agent/space-client.ts";
+import "../../../packages/ui/modal.css";
+import { JoinSpaceModal } from "../../panels/SpaceCollaborationModal.tsx";
+import { TeamHub, useTeamDirectory } from "../../panels/TeamHub.tsx";
+import { useI18n } from "../../shared/i18n.ts";
+import { BackChevronIcon, MobileNavBar } from "./MobilePrimitives.tsx";
+import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+
+export default function MobileTeamsPage({
+  store, teamId, inviteCode, onDismissInvite, onBack, onSelect, onServices,
+}: {
+  store: MobileWorkspaceStore;
+  teamId?: string;
+  inviteCode: string;
+  onDismissInvite: () => void;
+  onBack: () => void;
+  onSelect: (teamId: string) => void;
+  onServices: () => void;
+}) {
+  const { tr } = useI18n();
+  const directory = useTeamDirectory(store.bridge.session?.user.id);
+  const [joining, setJoining] = useState(false);
+  const openTeam = (space: CloudSpaceSummary) => {
+    directory.add(space);
+    onSelect(space.id);
+  };
+
+  return (
+    <section className="m-pushed-page m-teams" aria-label={tr("团队", "Teams")}>
+      <MobileNavBar
+        title={teamId ? tr("团队详情", "Team details") : tr("团队", "Teams")}
+        left={
+          <button type="button" className="m-nav-back-btn" onClick={onBack}>
+            <BackChevronIcon />
+            <span>{teamId ? tr("团队", "Teams") : tr("我的", "Me")}</span>
+          </button>
+        }
+      />
+      <div className="m-scroll" key={teamId}>
+        <div className="m-scroll-pad">
+          {teamId && !directory.teams.some((team) => team.id === teamId) ? (
+            <>
+              <p role="status">
+                {directory.loading
+                  ? tr("正在读取团队…", "Loading team…")
+                  : directory.error || tr("已无法访问这个团队。", "This team is no longer available.")}
+              </p>
+              {!directory.loading && (
+                <button type="button" className="m-btn m-btn-secondary" onClick={directory.refresh}>
+                  {tr("刷新", "Refresh")}
+                </button>
+              )}
+            </>
+          ) : (
+            <TeamHub
+              teams={directory.teams}
+              loading={directory.loading}
+              error={directory.error}
+              current={teamId ?? ""}
+              onRefresh={directory.refresh}
+              onSelect={onSelect}
+              onJoin={() => setJoining(true)}
+              onCreated={openTeam}
+              onServices={onServices}
+            />
+          )}
+        </div>
+      </div>
+      <JoinSpaceModal
+        open={joining || Boolean(inviteCode)}
+        initialCode={inviteCode}
+        cloudSignedIn
+        onClose={() => {
+          setJoining(false);
+          onDismissInvite();
+        }}
+        onJoined={({ space, alreadyMember }) => {
+          openTeam(space);
+          store.showToast(alreadyMember
+            ? tr("你已是该团队成员", "You’re already a member")
+            : tr("已加入团队", "Joined team"), "ok");
+        }}
+      />
+    </section>
+  );
+}

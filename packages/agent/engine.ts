@@ -143,6 +143,7 @@ import {
   type SpaceTemplateUpdateAvailable,
 } from "./template-marketplace-client.ts";
 import { prepareMarketplaceArchive } from "./marketplace-archive.ts";
+import { normalizeTeamCode, teamFilesRpc } from "./team-relay.ts";
 import { SpaceCloudClient } from "./space-client.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import {
@@ -328,6 +329,7 @@ import {
   exportDiagnosticBundle,
 } from "./diagnostics-updater.ts";
 import { LocalCliServer } from "./local-cli-server.ts";
+import { beginFirstUse, inspectFirstUseAccount } from "./first-use.ts";
 import {
   exportWorkspaceBackup,
   inspectWorkspaceBackup,
@@ -439,6 +441,8 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
 ]);
 
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
+  "first_use_account",
+  "first_use_begin",
   "secret_approval_submit",
   "tool_secret_set",
   "tool_secret_delete",
@@ -449,6 +453,7 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "cloud_auth_oauth_start",
   "cloud_auth_oauth_complete",
   "cloud_server_url_set",
+  "cloud_projection_set",
   "browser_viewport_sync",
   "browser_chrome_import",
   "browser_chrome_list_profiles",
@@ -6275,6 +6280,15 @@ export class AgentEngine {
           })),
         };
       }
+      case "first_use_account":
+        return this.cloudService.init().then(() =>
+          inspectFirstUseAccount(this.cloudService, () => this.spaceClient.listMySpaces()));
+      case "first_use_begin": {
+        const result = beginFirstUse(this.store, args, this.cloudService);
+        this.syncAgentPersistentSkills(this.store.workspace.getAgent(result.agentId));
+        this.publish(this.snapshot());
+        return result;
+      }
       case "workspace_backup_export": {
         const exported = exportWorkspaceBackup(this.store);
         return {
@@ -6347,6 +6361,8 @@ export class AgentEngine {
             base64,
             json: rawJson,
             conflictMode,
+            ...(args.firstUse === true
+              ? { syncOptions: { disableIncomingAutomations: true, preserveLocalPaths: true } } : {}),
             ...(passphrase ? { passphrase, secretCallbacks: this.backupSecretCallbacks() } : {}),
           });
           this.folderWatchers.sync();
@@ -6516,6 +6532,19 @@ export class AgentEngine {
       }
       case "cloud_entitlements_get":
         return this.cloudService.getEntitlements();
+      case "cloud_projection_set": {
+        if (typeof args.enabled !== "boolean") throw new Error("请选择是否启用云工作台自动上传。");
+        const status = this.cloudService.setProjectionEnabled(args.enabled, String(args.userId), String(args.serverUrl));
+        if (status.projectionEnabled) {
+          this.scheduleCloudWorkspaceProjectionSync(0, 0);
+        } else {
+          clearTimeout(this.cloudProjectionTimer);
+          this.cloudProjectionTimer = undefined;
+          this.cloudProjectionFirstPendingAt = 0;
+          this.cloudProjectionNeedsResync = false;
+        }
+        return status;
+      }
       case "cloud_status_get": {
         return (async () => {
           await this.cloudService.init();
@@ -6707,6 +6736,37 @@ export class AgentEngine {
           ),
         };
       }
+      // Team membership is independent of the local workspace. Older clients
+      // retain their existing binding RPCs and installation provenance.
+      case "team_list":
+      case "team_create":
+      case "team_join":
+      case "team_files":
+      case "team_file_upload":
+      case "team_file_download":
+      case "team_file_remove":
+        return (async () => {
+          await this.cloudService.init();
+          const account = this.cloudService.getStatusSnapshot().user?.id;
+          if (!account) throw new Error("请先登录 Keyline。");
+          const server = this.spaceClient.getServerUrl();
+          if (method === "team_list") return { spaces: await this.spaceClient.listMySpaces() };
+          if (method === "team_create") {
+            const name = validation(args.name, "团队名称", 80).trim();
+            return { space: await this.spaceClient.createSpace({ name }) };
+          }
+          if (method === "team_join") return this.spaceClient.acceptInvite(normalizeTeamCode(validation(args.code, "邀请码", 1024)));
+          this.cloudService.assertCapability("team_relay.v1", "团队文件中转");
+          return teamFilesRpc(method, args, (path, init) => {
+            if (this.cloudService.getStatusSnapshot().user?.id !== account || this.spaceClient.getServerUrl() !== server) {
+              throw new Error("登录账号已切换，请重新选择团队。");
+            }
+            return this.cloudService.authenticatedJson(path, init);
+          }, () => {
+            const data = Buffer.from(validation(args.data, "文件", 45 * 1024 * 1024), "base64");
+            return new Blob([new Uint8Array(data)], { type: String(args.mimeType || "application/octet-stream") });
+          });
+        })();
       case "space_sync_memberships": {
         return (async () => {
           await this.cloudService.init().catch(() => {});
@@ -6895,7 +6955,7 @@ export class AgentEngine {
         const code = validation(args.code, "邀请码", 512).trim();
         return (async () => {
           await this.cloudService.init().catch(() => {});
-          const invite = await this.spaceClient.previewInvite(code);
+          const invite = await this.spaceClient.previewInvite(normalizeTeamCode(code));
           return { invite };
         })();
       }
@@ -7104,6 +7164,9 @@ export class AgentEngine {
           if (!this.cloudService.isSignedIn()) {
             throw new Error("发布到云端并生成分享链接需要先登录 Keyline 账号（或选择导出离线包）。");
           }
+          if (args.requireTeam === true && (visibility !== "space" || !explicitSpaceId)) {
+            throw new Error("请先选择接收这次分享的团队。");
+          }
           let resolvedSpaceId = explicitSpaceId;
           let boundOrg = undefined;
           if (visibility === "space" && !resolvedSpaceId) {
@@ -7308,11 +7371,17 @@ export class AgentEngine {
             (typeof args.spaceName === "string" && args.spaceName.trim() ? args.spaceName.trim() : undefined)
             || matchingSpaceOrg?.name;
 
+          const teamProvider = spaceId && typeof args.teamProvider === "string" ? args.teamProvider.trim() : "";
+          if (teamProvider && !this.store.workspace.findProvider(teamProvider)?.available) {
+            throw new Error("所选执行引擎已不可用，请重新选择。");
+          }
           const installed = await installKpackArchive(
             this.store,
             archiveBuf,
             {
               orgId,
+              teamProvider,
+              personalName: args.locale === "en-US" ? "My Keyline" : "我的 Keyline",
               conflictMode,
               selectedPartnerKeys: toOptStrList(args.selectedPartnerKeys),
               selectedPlaybookKeys: toOptStrList(args.selectedPlaybookKeys),
@@ -12203,7 +12272,7 @@ export class AgentEngine {
   }
 
   private scheduleCloudWorkspaceProjectionSync(delayMs = 1500, maxWaitMs = 3500): void {
-    if (this.closed || !this.cloudService?.isSignedIn() || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
+    if (this.closed || !this.cloudService?.isSignedIn() || !this.cloudService.projectionEnabled() || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
       return;
     }
     if (this.cloudProjectionInFlight) {
@@ -12274,7 +12343,7 @@ export class AgentEngine {
   }
 
   private async pushCloudWorkspaceProjectionNow(): Promise<void> {
-    if (this.closed || this.cloudProjectionInFlight || !this.cloudService?.isSignedIn()) return;
+    if (this.closed || this.cloudProjectionInFlight || !this.cloudService?.isSignedIn() || !this.cloudService.projectionEnabled()) return;
     this.cloudProjectionFirstPendingAt = 0;
     this.cloudProjectionNeedsResync = false;
     this.cloudProjectionInFlight = true;
@@ -19998,10 +20067,13 @@ export class AgentEngine {
     const remoteIds = new Set(remoteSpaces.map((s) => s.id));
 
     for (const space of remoteSpaces) {
-      this.store.workspace.upsertCloudSpaceOrganization({
-        ...space,
-        serverUrl,
-        activate: false,
+      // Refresh legacy bindings only. A sign-in must never create a local
+      // organization, change the active workspace or skip first-use recovery.
+      const local = this.store.workspace.findOrganizationByCloudSpace(space.id, serverUrl);
+      if (!local) continue;
+      this.store.workspace.setOrganizationCloudSpaceBinding(local.id, {
+        cloudSpaceId: space.id, cloudServerUrl: serverUrl, role: space.myRole,
+        memberCount: space.memberCount, detached: false,
       });
     }
 

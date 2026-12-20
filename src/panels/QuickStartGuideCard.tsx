@@ -630,7 +630,7 @@ function ShortcutsReferencePanel({
     },
     {
       id: "org",
-      label: tr("切换组织", "Switch Organization"),
+      label: tr("打开云协作", "Open cloud collaboration"),
       renderKey: () => <KeyCombo combo={{ keys: [mod, shift, "O"] }} />,
     },
     {

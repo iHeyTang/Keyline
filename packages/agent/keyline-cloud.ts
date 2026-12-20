@@ -192,6 +192,8 @@ export interface CloudRemoteWorkstationRun {
 export type CloudWsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 export interface KeylineCloudPersistedState {
+  /** Explicit opt-in for this device, server and user. Never inferred from team membership. */
+  projectionUserId?: string | null;
   serverUrl: string;
   user: KeylineCloudUser | null;
   regionRouting: KeylineCloudRegionRouting | null;
@@ -199,6 +201,7 @@ export interface KeylineCloudPersistedState {
 }
 
 export interface KeylineCloudStatusSnapshot {
+  projectionEnabled: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -504,6 +507,8 @@ export class KeylineCloudService {
     return {
       serverUrl,
       user: saved?.user ?? null,
+      // Only the account already signed in before this upgrade keeps auto-upload.
+      projectionUserId: saved?.projectionUserId === undefined ? saved?.user?.id ?? null : saved.projectionUserId,
       regionRouting: saved?.regionRouting ?? null,
       latestSyncSeq: Number(saved?.latestSyncSeq) || 0,
     };
@@ -584,6 +589,7 @@ export class KeylineCloudService {
     const deviceName = syncCfg.deviceName || identity.deviceName;
     return {
       signedIn: Boolean(this.state.user),
+      projectionEnabled: this.projectionEnabled(),
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,
@@ -757,6 +763,7 @@ export class KeylineCloudService {
   ): Promise<KeylineCloudStatusSnapshot> {
     this.state = {
       serverUrl,
+      projectionUserId: serverUrl === this.state.serverUrl && this.state.projectionUserId === resp.user.id ? resp.user.id : null,
       user: resp.user,
       regionRouting: resp.regionRouting,
       latestSyncSeq: this.state.latestSyncSeq,
@@ -2203,6 +2210,20 @@ export class KeylineCloudService {
     });
   }
 
+  projectionEnabled(): boolean {
+    return Boolean(this.state.user && this.state.projectionUserId === this.state.user.id);
+  }
+
+  setProjectionEnabled(enabled: boolean, userId: string, serverUrl: string): KeylineCloudStatusSnapshot {
+    if (!this.isSignedIn() || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl) {
+      throw new Error("账号已切换，请重新检查。");
+    }
+    this.state.projectionUserId = enabled ? userId : null;
+    this.savePersistedState();
+    this.emitState();
+    return this.getStatusSnapshot();
+  }
+
   async pushWorkspaceProjection(payload: Record<string, unknown>): Promise<{
     ok: boolean;
     entitiesUpserted: number;
@@ -2210,6 +2231,7 @@ export class KeylineCloudService {
     xraysUpserted: number;
     pendingJobCount: number;
   }> {
+    if (!this.projectionEnabled()) throw new Error("本机已关闭云工作台自动上传。");
     return this.authenticatedJson("/v1/workspace/sync-push", {
       method: "POST",
       body: payload,

@@ -338,6 +338,9 @@ export interface KpackPartnerOverride {
 }
 
 export interface InstallKpackOptions {
+  /** Empty means configure after installing. Existing configurations are retained on updates. */
+  teamProvider?: string;
+  personalName?: string;
   orgId?: string;
   conflictMode?: KpackConflictMode;
   selectedPartnerKeys?: string[];
@@ -1925,7 +1928,7 @@ export async function installKpackArchive(
 
   const { manifest, entryMap } = parseKpackZip(archiveBuf);
 
-  const orgId = options.orgId || store.workspace.getActiveOrganizationId() || store.workspace.listOrganizations()[0]?.id;
+  let orgId = options.orgId || store.workspace.getActiveOrganizationId() || store.workspace.listOrganizations()[0]?.id;
   const selectedPartners = options.selectedPartnerKeys ? new Set(options.selectedPartnerKeys) : null;
   const selectedPlaybooks = options.selectedPlaybookKeys ? new Set(options.selectedPlaybookKeys) : null;
   const selectedTools = options.selectedToolSlugs ? new Set(options.selectedToolSlugs) : null;
@@ -2084,6 +2087,17 @@ export async function installKpackArchive(
     }
   }
 
+  // A team invitation is independent of local data. Only installing a partner or
+  // automation needs a personal context on a fresh machine.
+  if (!orgId && options.originSpaceId && (
+    manifest.contents.partners?.some(p => !selectedPartners || selectedPartners.has(p.localKey)) ||
+    manifest.contents.automations?.some(a => !selectedAutomations || selectedAutomations.has(a.localKey))
+  )) {
+    orgId = store.workspace.upsertOrganization({
+      name: options.personalName || "我的 Keyline", slug: "personal", activate: true,
+    }).id;
+  }
+
   // 3. Install Partners (rewiring skills & tools, respecting Remix overrides)
   const existingAgents = store.workspace.listAgents(false, orgId);
   const existingAgentSlugs = new Set(existingAgents.map((a) => a.slug.toLowerCase()));
@@ -2129,7 +2143,9 @@ export async function installKpackArchive(
         : desiredName;
     const finalSlug = isOverwrite ? existing!.slug : uniqueSlug(p.localKey, existingAgentSlugs);
 
-    const pickedProviderId = pickLocalRuntimeProviderId(store, p.preferredProviderPreset);
+    const pickedProviderId = options.originSpaceId
+      ? options.teamProvider
+      : pickLocalRuntimeProviderId(store, p.preferredProviderPreset);
     const saved = store.workspace.upsertAgent({
       ...(isOverwrite ? { id: existing!.id } : {}),
       ...(orgId ? { orgId } : {}),

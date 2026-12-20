@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { providerDisplayLabel } from "./runtime-provider-picker";
 import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
@@ -158,6 +160,7 @@ export interface TemplateInspectTarget {
 export interface TemplateRemixModalProps {
   target: TemplateInspectTarget | null;
   activeOrgId?: string | null;
+  providers?: RuntimeProviderRecord[];
   cloudSignedIn: boolean;
   onClose: () => void;
   onOpenRelatedSlug?: (slug: string) => void;
@@ -180,6 +183,7 @@ interface InspectRpcResponse {
 export function TemplateRemixModal({
   target,
   activeOrgId,
+  providers = [],
   cloudSignedIn,
   onClose,
   onOpenRelatedSlug,
@@ -201,6 +205,7 @@ export function TemplateRemixModal({
   const [editingPartnerKey, setEditingPartnerKey] = useState<string | null>(null);
   const [conflictMode, setConflictMode] = useState<KpackConflictMode>("rename_copy");
 
+  const [teamProvider, setTeamProvider] = useState("");
   const [installing, setInstalling] = useState(false);
   const [installResult, setInstallResult] = useState<InstallKpackResult | null>(null);
   const [starred, setStarred] = useState(false);
@@ -210,6 +215,7 @@ export function TemplateRemixModal({
   const [reportDone, setReportDone] = useState(false);
 
   useEffect(() => {
+    setTeamProvider("");
     if (!target) {
       setData(null);
       setError(null);
@@ -348,7 +354,7 @@ export function TemplateRemixModal({
         archiveBase64: data.archiveBase64,
         source: data.source,
         slug: data.detail?.slug || manifest?.slug,
-        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId } : {}),
+        ...(resolvedSpaceId ? { spaceId: resolvedSpaceId, teamProvider, locale: isEn ? "en-US" : "zh-CN" } : {}),
         ...(target.spaceName ? { spaceName: target.spaceName } : {}),
         ...(data.detail?.id ? { templateId: data.detail.id } : {}),
         ...(data.detail?.packSha256 ? { packSha256: data.detail.packSha256 } : {}),
@@ -590,6 +596,17 @@ export function TemplateRemixModal({
                   )}
                 </div>
 
+                {!installResult && (target.spaceId || data.detail?.spaceId) && selectedPartners.size > 0 && (
+                  <label className="kl-pack-field">
+                    {tr("选择自己的 AI，运行时使用个人额度", "Choose your AI. Runs use your own allowance.")}
+                    <select className="kl-pack-input" value={teamProvider} disabled={installing}
+                      onChange={e => setTeamProvider(e.target.value)}>
+                      <option value="">{tr("安装后再配置", "Set up after installation")}</option>
+                      {providers.filter(p => p.available).map(p =>
+                        <option key={p.id} value={p.id}>{providerDisplayLabel(p)}</option>)}
+                    </select>
+                  </label>
+                )}
                 {displaySummary && (
                   <p className="kl-pd-tagline">{displaySummary}</p>
                 )}

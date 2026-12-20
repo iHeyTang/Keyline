@@ -1098,14 +1098,14 @@ export function CloudSyncPreferences({
                       email: cloudStatus.user.email,
                       region: formatCloudRegionLabel(cloudStatus.user.region),
                     })
-                    : tr("免配第三方网盘，通过统一的 Keyline 账号接入秒级增量同步，并同步解锁同事工位与跨设备协作。", "No third-party drive setup needed. Use your Keyline account for fast incremental sync, remote workstations, and cross-device collaboration.")}
+                    : tr("通过 Keyline 账号在自己的设备间同步资料。云工作台自动上传和团队共享单独管理。", "Sync your data across your own devices. Automatic workbench uploads and team sharing are separate.")}
                 </span>
               </div>
             </button>
 
             {showKeylineCloudPanel && !cloudSignedIn && (
               <div className="sync-confirm-bar">
-                <span>{tr("开启 Keyline 官方云同步需要先登录统一的 Keyline 账号（同账号通用云同步、同事工位与未来移动端/组织协作）。", "Sign in to your Keyline account to enable Keyline Cloud Sync (one account for Cloud Sync, remote workstations, and future mobile/team collaboration).")}</span>
+                <span>{tr("登录 Keyline 后再选择是否开启双向同步。", "Sign in to Keyline to set up two-way sync.")}</span>
                 <div className="sync-inline-controls">
                   <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
                     {tr("登录 Keyline 账号", "Sign In to Keyline")}

@@ -221,7 +221,7 @@ export function SidebarAccountDock({
           <div className="pp-account-pop-peers">
             {view.onlinePeerCount > 2
               ? tr(
-                  "同事工位在线：{names} 等 {count} 台",
+                  "我的电脑在线 · {names} 等 {count} 台",
                   "Peer workstations online: {names} ({count} total)",
                   {
                     names: view.onlinePeerNames.slice(0, 2).join(isEn ? ", " : "、"),
@@ -229,7 +229,7 @@ export function SidebarAccountDock({
                   },
                 )
               : tr(
-                  "同事工位在线：{names}",
+                  "我的电脑在线 · {names}",
                   "Peer workstations online: {names}",
                   {
                     names: view.onlinePeerNames.slice(0, 2).join(isEn ? ", " : "、"),
