@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary, formatTasksAttentionCounts } from "../../shared/matter-disposition.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
@@ -56,25 +56,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     session.tab = activeTab;
   }, [activeTab, session]);
 
-  // Track visualViewport height so iOS/Android soft keyboards smoothly resize the app container
-  useEffect(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const syncViewportHeight = () => {
-      document.documentElement.style.setProperty("--m-vvh", `${Math.round(vv.height)}px`);
-    };
-    syncViewportHeight();
-    vv.addEventListener("resize", syncViewportHeight);
-    vv.addEventListener("scroll", syncViewportHeight);
-    return () => {
-      vv.removeEventListener("resize", syncViewportHeight);
-      vv.removeEventListener("scroll", syncViewportHeight);
-      document.documentElement.style.removeProperty("--m-vvh");
-    };
-  }, []);
-
   // Mark document for pure mobile PWA mode
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.dataset.webMobilePwa = "true";
     return () => {
       delete document.documentElement.dataset.webMobilePwa;
