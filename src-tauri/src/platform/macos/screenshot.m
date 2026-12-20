@@ -9,6 +9,25 @@
 #import <stdlib.h>
 #import <string.h>
 
+// Resolve the visible app behind the workspace on demand. This reads window
+// order only, without recording a screen image or maintaining a focus history.
+int32_t keyline_reference_app_pid(void) {
+    @autoreleasepool {
+        NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID));
+        for (NSDictionary *window in windows) {
+            pid_t pid = [window[(__bridge NSString *)kCGWindowOwnerPID] intValue];
+            if (pid <= 0 || pid == NSProcessInfo.processInfo.processIdentifier ||
+                [window[(__bridge NSString *)kCGWindowLayer] intValue] != 0 ||
+                [window[(__bridge NSString *)kCGWindowAlpha] doubleValue] <= 0) continue;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if (app && app.activationPolicy == NSApplicationActivationPolicyRegular) return pid;
+        }
+        return 0;
+    }
+}
+
 static NSLock *gShotLock = nil;
 static CGImageRef gCapturedImage = NULL;
 static double gCapturedLogicalW = 0.0;

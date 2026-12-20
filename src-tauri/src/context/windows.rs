@@ -666,6 +666,22 @@ fn explorer_items(
         if !selected_item {
             return None;
         }
+        let mut files = Vec::new();
+        let mut folders = Vec::new();
+        for path in explorer_selection_paths(window, deadline) {
+            if let Some(file) = ContextFile::open(&path) {
+                files.push(file);
+            } else if let Some(folder) = ContextFolder::open(&path) {
+                folders.push(folder);
+            }
+        }
+        Some((files, folders))
+    })()
+    .unwrap_or_default()
+}
+
+fn explorer_selection_paths(window: HWND, deadline: Instant) -> Vec<PathBuf> {
+    (|| unsafe {
         let shell: IShellWindows = CoCreateInstance(
             &ShellWindows,
             None,
@@ -685,8 +701,7 @@ fn explorer_items(
         let view: IFolderView2 = browser.QueryActiveShellView().ok()?.cast().ok()?;
         let selection = view.GetSelection(false).ok()?;
         let count = selection.GetCount().ok()?.min(crate::context::MAX_MATERIAL_FILES as u32);
-        let mut files = Vec::new();
-        let mut folders = Vec::new();
+        let mut paths = Vec::new();
         for index in 0..count {
             if Instant::now() >= deadline {
                 break;
@@ -702,14 +717,9 @@ fn explorer_items(
             let Ok(path_str) = path else {
                 continue;
             };
-            let pb = PathBuf::from(path_str);
-            if let Some(file) = ContextFile::open(&pb) {
-                files.push(file);
-            } else if let Some(folder) = ContextFolder::open(&pb) {
-                folders.push(folder);
-            }
+            paths.push(PathBuf::from(path_str));
         }
-        Some((files, folders))
+        Some(paths)
     })()
     .unwrap_or_default()
 }
@@ -909,6 +919,83 @@ pub(super) fn capture(point: Point, demand: &ContextDemand) -> ContextSnapshot {
         }
     }
     snapshot
+}
+
+pub(super) fn desktop_references(
+    focus: Option<crate::platform::FocusAnchor>,
+) -> Option<super::DesktopReferences> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindow, IsWindowVisible, GUITHREADINFO, GW_HWNDNEXT,
+    };
+    let anchor = focus.or_else(|| unsafe {
+        let mut window = GetForegroundWindow();
+        for _ in 0..64 {
+            if window.is_null() { break; }
+            let pid = window_pid(window);
+            if pid != 0 && pid != std::process::id() && IsWindowVisible(window) != 0
+                && window_context(window).and_then(|w| w.title).is_some()
+            {
+                return Some(crate::platform::FocusAnchor {
+                    hwnd: window as isize,
+                    process_id: pid,
+                });
+            }
+            window = GetWindow(window, GW_HWNDNEXT);
+        }
+        None
+    })?;
+    let window = anchor.hwnd as HWND;
+    if window.is_null() || window_pid(window) != anchor.process_id {
+        return None;
+    }
+    let mut snapshot = super::DesktopReferences {
+        source: capture_frontmost(Some(anchor))?,
+        ..Default::default()
+    };
+    let Some(_com) = Com::enter() else {
+        return Some(snapshot);
+    };
+    let deadline = Instant::now() + ENRICHMENT_BUDGET;
+    if snapshot.source.app_id == "explorer.exe" {
+        snapshot.selected_paths = explorer_selection_paths(window, deadline)
+            .into_iter()
+            .filter(|path| path.is_file())
+            .collect();
+        return Some(snapshot);
+    }
+    unsafe {
+        let thread = GetWindowThreadProcessId(window, ptr::null_mut());
+        let mut info = GUITHREADINFO::default();
+        info.cbSize = mem::size_of::<GUITHREADINFO>() as u32;
+        if thread == 0 || GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndFocus.is_null()
+            || GetAncestor(info.hwndFocus, GA_ROOT) != window
+        {
+            return Some(snapshot);
+        }
+        let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+        else {
+            return Some(snapshot);
+        };
+        if let Ok(options) = uia.cast::<IUIAutomation2>() {
+            let _ = options.SetConnectionTimeout(350);
+            let _ = options.SetTransactionTimeout(350);
+        }
+        if let Ok(hit) = uia.ElementFromHandle(AutomationWindow(info.hwndFocus)) {
+            if hit.CurrentIsPassword().is_ok_and(|value| !value.as_bool()) {
+                snapshot.selected_text = ui_selection(&hit);
+                if browser_app(&snapshot.source.app_id) {
+                    if let Some(cache) = ui_metadata_cache(&uia) {
+                        let control = hit.CurrentControlType().unwrap_or_default();
+                        let document = browser_document(
+                            &uia, &cache, &hit, control, AutomationWindow(window), deadline,
+                        );
+                        snapshot.source.page_url = document.and_then(|doc| ui_url(&doc, deadline));
+                    }
+                }
+            }
+        }
+    }
+    Some(snapshot)
 }
 
 pub(super) fn capture_frontmost(
