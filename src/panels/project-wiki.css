@@ -614,16 +614,6 @@
   color: var(--keyline-text-primary);
 }
 
-.pw-banner[data-tone="ok"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 10%, var(--pp-paper-bg));
-  color: var(--keyline-status-success, #22c55e);
-}
-
-.pw-banner[data-tone="err"] {
-  background: color-mix(in srgb, var(--keyline-status-error, #ef4444) 10%, var(--pp-paper-bg));
-  color: var(--keyline-status-error, #ef4444);
-}
-
 .pw-banner-actions {
   display: flex;
   align-items: center;

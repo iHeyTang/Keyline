@@ -28,6 +28,7 @@ import {
   formatExternalChannelBadge,
   type ExternalOriginScopeKind,
 } from "../shared/external-message-origin";
+import { useNotice } from "../shared/FloatingNotice";
 import { reconcileValue } from "../shared/structural-share";
 import { getIntlLocale, tr as trNow, useI18n } from "../shared/i18n";
 import {
@@ -524,27 +525,12 @@ export function AgentWorkspaceWindow({
   const [stopping, setStopping] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState("");
-  const [workspaceNotice, setWorkspaceNotice] = useState<{ text: string; tone: "success" | "info" | "warn" } | null>(null);
-  const workspaceNoticeTimerRef = useRef<number | null>(null);
-  const showWorkspaceNotice = useCallback((text: string, tone: "success" | "info" | "warn" = "success", durationMs = 4000) => {
-    if (workspaceNoticeTimerRef.current !== null) {
-      window.clearTimeout(workspaceNoticeTimerRef.current);
-      workspaceNoticeTimerRef.current = null;
-    }
-    setWorkspaceNotice({ text, tone });
-    if (durationMs > 0) {
-      workspaceNoticeTimerRef.current = window.setTimeout(() => {
-        workspaceNoticeTimerRef.current = null;
-        setWorkspaceNotice(null);
-      }, durationMs);
-    }
-  }, []);
-  useEffect(() => () => {
-    if (workspaceNoticeTimerRef.current !== null) {
-      window.clearTimeout(workspaceNoticeTimerRef.current);
-      workspaceNoticeTimerRef.current = null;
-    }
-  }, []);
+  const showWorkspaceNotice = useNotice();
+  const showWorkspaceError = useNotice("error");
+  const workspaceError = bundle && error && section !== "chat" ? error : "";
+  useEffect(() => {
+    showWorkspaceError(workspaceError, { onDismiss: () => setError("") });
+  }, [showWorkspaceError, workspaceError]);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
   const discoveringRef = useRef(false);
@@ -3385,8 +3371,6 @@ export function AgentWorkspaceWindow({
               "已发送回复，并已为该连接开启以后自动发送（后续外部消息将直接发送，可在「伙伴设置 → 外部连接」中改回审批）",
               "Reply sent and auto-send enabled for this connector (future messages will send automatically; switch back anytime in Partner Settings → Connections).",
             ),
-            "success",
-            5500,
           );
         } else {
           showWorkspaceNotice(
@@ -3394,21 +3378,17 @@ export function AgentWorkspaceWindow({
               "已发送本次回复，但未找到对应连接绑定，未能开启自动发送。",
               "Reply sent, but the connector binding was not found so auto-send could not be enabled.",
             ),
-            "warn",
-            5000,
+            { tone: "warn" },
           );
         }
       } else if (status === "approved" && (chosenOptionId === "approve_send" || Boolean(res?.delivery))) {
         showWorkspaceNotice(
           tr("已发送回复到外部会话", "Reply sent to external chat"),
-          "success",
-          3200,
         );
       } else if (status === "rejected" && res?.actionKind === "external_send") {
         showWorkspaceNotice(
           tr("已取消外发，回复仅保留在本地", "External send cancelled; reply kept locally"),
-          "info",
-          3000,
+          { tone: "info" },
         );
       }
       return { ok: true };
@@ -8331,33 +8311,6 @@ export function AgentWorkspaceWindow({
           );
         })()}
         </DeskHeaderProvider>
-        {bundle && error && section !== "chat" && (
-          <div className="pp-workspace-error-toast" role="alert">
-            <span className="pp-workspace-error-toast-text">{error}</span>
-            <button
-              type="button"
-              className="pp-workspace-error-toast-close"
-              aria-label={tr("关闭提示", "Dismiss notice")}
-              onClick={() => setError("")}
-            >
-              ×
-            </button>
-          </div>
-        )}
-        {bundle && workspaceNotice && !(error && section !== "chat") && (
-          <div className="pp-workspace-notice-toast" data-tone={workspaceNotice.tone} role="status" aria-live="polite">
-            <span className="pp-workspace-notice-toast-dot" aria-hidden="true" />
-            <span className="pp-workspace-error-toast-text">{workspaceNotice.text}</span>
-            <button
-              type="button"
-              className="pp-workspace-error-toast-close"
-              aria-label={tr("关闭提示", "Dismiss notice")}
-              onClick={() => setWorkspaceNotice(null)}
-            >
-              ×
-            </button>
-          </div>
-        )}
       </main>
       </div>
 

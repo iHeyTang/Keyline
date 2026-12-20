@@ -20,6 +20,7 @@ import type {
   MarketplaceTemplateDetail,
   MarketplaceVisibilityMode,
 } from "../../packages/agent/template-marketplace-client.ts";
+import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
 import { arrayBufferToBase64 } from "./MicroToolModals";
@@ -136,7 +137,7 @@ export function TemplateShareModal({
     updatedExisting: boolean;
   } | null>(null);
   const [copiedField, setCopiedField] = useState<"share" | "deep" | null>(null);
-  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const showNotice = useNotice();
 
   useEffect(() => {
     if (!open) return;
@@ -166,8 +167,8 @@ export function TemplateShareModal({
     setTouchedMeta(false);
     setPublishedResult(null);
     setError(null);
-    setExportNotice(null);
-  }, [open, initialSelection]);
+    showNotice(null);
+  }, [open, initialSelection, showNotice]);
 
   const totalSelected =
     selectedAgents.size
@@ -349,11 +350,11 @@ export function TemplateShareModal({
     }
     setBusy("export");
     setError(null);
-    setExportNotice(null);
+    showNotice(null);
     try {
       const exported = await workspaceRpc<ExportKpackResult>("marketplace_export_kpack", buildPayload());
       downloadKpackBase64(exported.filename, exported.archiveBase64);
-      setExportNotice(tr(
+      showNotice(tr(
         "已导出离线包 {filename}（已自动完成本地脱敏体检）。",
         "Exported offline package {filename} (local sanitization check completed).",
         { filename: exported.filename },
@@ -372,7 +373,7 @@ export function TemplateShareModal({
     }
     setBusy("publish");
     setError(null);
-    setExportNotice(null);
+    showNotice(null);
     try {
       const res = await workspaceRpc<{
         template: MarketplaceTemplateDetail;
@@ -514,12 +515,6 @@ export function TemplateShareModal({
               </Button>
             </div>
           </div>
-
-          {exportNotice && (
-            <div className="kl-market-banner" data-tone="ok">
-              <span>{exportNotice}</span>
-            </div>
-          )}
           </div>
         </div>
       ) : (
@@ -553,11 +548,6 @@ export function TemplateShareModal({
             {error && (
               <div className="kl-market-banner" data-tone="warn">
                 <span>{error}</span>
-              </div>
-            )}
-            {exportNotice && (
-              <div className="kl-market-banner" data-tone="ok">
-                <span>{exportNotice}</span>
               </div>
             )}
 

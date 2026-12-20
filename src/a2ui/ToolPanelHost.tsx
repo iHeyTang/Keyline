@@ -12,6 +12,7 @@ import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
 import { toolExportError } from "../shared/tool-export.ts";
 import { getSecretInputCopy } from "../shared/approval-presentation.ts";
+import { useNotice } from "../shared/FloatingNotice";
 import { tr as trCurrent, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { getBuiltinA2UIController } from "./builtin-controllers";
@@ -68,7 +69,6 @@ export function ToolPanelHost({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [retryNonce, setRetryNonce] = useState(0);
-  const [toast, setToast] = useState<{ tone: "ok" | "info" | "warn" | "error"; text: string } | null>(null);
   const platformCaps = usePlatformCapabilities();
   const toolSecretCopy = getSecretInputCopy("tool_secret", platformCaps.platform);
   const [secretPrompt, setSecretPrompt] = useState<PendingToolSecretPrompt | null>(null);
@@ -88,7 +88,6 @@ export function ToolPanelHost({
   onUsageChangedRef.current = onUsageChanged;
   const onSurfaceChangeRef = useRef(onSurfaceChange);
   onSurfaceChangeRef.current = onSurfaceChange;
-  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dispatchActionRef = useRef<((action: A2UIUserAction) => Promise<void>) | null>(null);
   const controller = getBuiltinA2UIController(toolId);
   const isPluginWebview = uiKind === "webview" || webviewFallback;
@@ -97,11 +96,10 @@ export function ToolPanelHost({
     onSurfaceChangeRef.current?.(surface);
   }, [surface]);
 
+  const showNotice = useNotice();
   const showToast = useCallback((text: string, tone: "ok" | "info" | "warn" | "error" = "ok") => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast({ tone, text });
-    toastTimerRef.current = setTimeout(() => setToast(null), 2200);
-  }, []);
+    showNotice(text, { tone: tone === "ok" ? "success" : tone });
+  }, [showNotice]);
 
   const handleOpenUrl = useCallback(async (rawUrl: string) => {
     const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
@@ -137,7 +135,7 @@ export function ToolPanelHost({
           }
         }
         if (eff.type === "toast") {
-          showToast(eff.text, eff.tone ?? "info");
+          showToast(trCurrent("小工具 · {text}", "Tool · {text}", { text: eff.text }), eff.tone ?? "info");
         } else if (eff.type === "copy_text") {
           try {
             await invoke("copy_text", { text: eff.text });
@@ -605,12 +603,6 @@ export function ToolPanelHost({
     return () => clearTimeout(timer);
   }, [loading, surface]);
 
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    };
-  }, []);
-
   const handleDataChange = useCallback((nextDataModel: Record<string, unknown>) => {
     setSurface((prev) => (prev ? { ...prev, dataModel: nextDataModel } : prev));
   }, []);
@@ -624,7 +616,7 @@ export function ToolPanelHost({
           toolSlug={pluginToolSlug}
           title={title}
           initialInput={initialInput}
-          onToast={(text, tone) => showToast(text, tone)}
+          onToast={(text, tone) => showToast(`${title || pluginSlug || tr("小工具", "Tool")} · ${text}`, tone)}
           onOpenTool={(nextToolId, nextInput, pinned) => {
             onOpenToolRef.current?.(nextToolId, nextInput, pinned);
           }}
@@ -632,11 +624,6 @@ export function ToolPanelHost({
             void handleOpenUrl(url);
           }}
         />
-        {toast && (
-          <div className="a2ui-toast" data-tone={toast.tone} role="status">
-            {toast.text}
-          </div>
-        )}
       </div>
     );
   }
@@ -779,11 +766,6 @@ export function ToolPanelHost({
               </Button>
             </div>
           </form>
-        </div>
-      )}
-      {toast && (
-        <div className="a2ui-toast" data-tone={toast.tone} role="status">
-          {toast.text}
         </div>
       )}
     </div>

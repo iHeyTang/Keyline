@@ -167,7 +167,7 @@ test("AgentWorkspaceWindow startup browser_status effect does not loop on openEm
 
   assert.match(
     source,
-    /bundle\s*&&\s*error\s*&&\s*section\s*!==\s*"chat"[\s\S]*?pp-workspace-error-toast/,
+    /bundle\s*&&\s*error\s*&&\s*section\s*!==\s*"chat"\s*\?\s*error\s*:\s*""[\s\S]*?showWorkspaceError\(workspaceError, \{ onDismiss: \(\) => setError\(""\)/,
     "AgentWorkspaceWindow should render a dismissible error toast when errors occur outside the chat composer",
   );
 

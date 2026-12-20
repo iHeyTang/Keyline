@@ -375,7 +375,7 @@ export function MobileUserAvatar({ name }: { name: string }) {
 }
 
 /* ============================================================================
-   Connection Banner & Floating Toast
+   Connection Banner
    ============================================================================ */
 
 export function MobileConnectionBanner({
@@ -423,26 +423,6 @@ export function MobileConnectionBanner({
   }
 
   return null;
-}
-
-export function MobileToastHost({
-  toast,
-  onDismiss,
-}: {
-  toast: { id: number; text: string; tone: "info" | "ok" | "error" } | null;
-  onDismiss: () => void;
-}) {
-  if (!toast) return null;
-  return (
-    <div className="m-toast-wrap" role={toast.tone === "error" ? "alert" : "status"}>
-      <div
-        className={`m-toast${toast.tone === "error" ? " is-error" : toast.tone === "ok" ? " is-ok" : ""}`}
-        onClick={onDismiss}
-      >
-        <span>{toast.text}</span>
-      </div>
-    </div>
-  );
 }
 
 /* ============================================================================

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
   formatCloudRegionLabel,
@@ -349,7 +350,7 @@ export function CloudSyncPreferences({
   const [enabling, setEnabling] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<SyncConnectionTestResult | null>(null);
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
 
   const [webdavPasswordInput, setWebdavPasswordInput] = useState("");
@@ -415,7 +416,7 @@ export function CloudSyncPreferences({
       onSuccess: (next) => {
         setCloudStatus(next);
         setShowKeylineCloudPanel(true);
-        setNotice(tr("已登录 Keyline 账号（{email}），现在可以一键开启官方云同步。", "Signed in to Keyline account ({email}). You can now enable Keyline Cloud Sync in one click.", {
+        showNotice(tr("已登录 Keyline 账号（{email}），现在可以一键开启官方云同步。", "Signed in to Keyline account ({email}). You can now enable Keyline Cloud Sync in one click.", {
           email: next.user?.email ?? "",
         }));
         void load();
@@ -427,7 +428,7 @@ export function CloudSyncPreferences({
     if (!config) return;
     if (providerId === "keyline_cloud") {
       setError("");
-      setNotice("");
+      showNotice("");
       setDraft(null);
       setTestResult(null);
       setShowKeylineCloudPanel(true);
@@ -438,7 +439,7 @@ export function CloudSyncPreferences({
     }
     if (draft?.provider === providerId) return;
     setError("");
-    setNotice("");
+    showNotice("");
     setTestResult(null);
     setShowKeylineCloudPanel(false);
     setDraft(buildDraftForProvider(providerId, config, env));
@@ -448,7 +449,7 @@ export function CloudSyncPreferences({
     if (!cloudStatus?.signedIn || enabling || busy) return;
     setEnabling(true);
     setError("");
-    setNotice("");
+    showNotice("");
     setTestResult(null);
     try {
       const check = await workspaceRpc<SyncConnectionTestResult>("workspace_sync_test_connection", {
@@ -471,9 +472,10 @@ export function CloudSyncPreferences({
       setConfirmDisable(false);
       const syncRes = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action: "both" });
       await load();
-      setNotice(syncRes.ok
+      showNotice(syncRes.ok
         ? tr("已开启 Keyline 官方云同步：{message}", "Keyline Cloud Sync enabled: {message}", { message: syncRes.message })
-        : tr("已开启 Keyline 官方云同步，首次同步提示：{message}", "Keyline Cloud Sync enabled. Initial sync note: {message}", { message: syncRes.message }));
+        : tr("已开启 Keyline 官方云同步，首次同步提示：{message}", "Keyline Cloud Sync enabled. Initial sync note: {message}", { message: syncRes.message }),
+        { tone: syncRes.ok ? "success" : "warn" });
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("开启 Keyline 官方云同步失败。", "Failed to enable Keyline Cloud Sync."));
     } finally {
@@ -565,7 +567,7 @@ export function CloudSyncPreferences({
 
     setEnabling(true);
     setError("");
-    setNotice("");
+    showNotice("");
     setTestResult(null);
     try {
       // 1. Verify connection BEFORE committing active provider
@@ -616,15 +618,15 @@ export function CloudSyncPreferences({
       await load();
       const providerTitle = getProviderTitle(draft.provider);
       if (syncRes.ok) {
-        setNotice(tr("已开启 {provider} 云同步：{message}", "{provider} Cloud Sync enabled: {message}", {
+        showNotice(tr("已开启 {provider} 云同步：{message}", "{provider} Cloud Sync enabled: {message}", {
           provider: providerTitle,
           message: syncRes.message,
         }));
       } else {
-        setNotice(tr("已开启 {provider} 云同步，首次同步提示：{message}", "{provider} Cloud Sync enabled. Initial sync note: {message}", {
+        showNotice(tr("已开启 {provider} 云同步，首次同步提示：{message}", "{provider} Cloud Sync enabled. Initial sync note: {message}", {
           provider: providerTitle,
           message: syncRes.message,
-        }));
+        }), { tone: "warn" });
       }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("开启云同步失败。", "Failed to enable Cloud Sync."));
@@ -637,7 +639,7 @@ export function CloudSyncPreferences({
     if (busy) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", {
         config: { provider: "none" },
@@ -647,7 +649,7 @@ export function CloudSyncPreferences({
       setSwitching(false);
       setConfirmDisable(false);
       setTestResult(null);
-      setNotice(tr("已关闭云同步（本机数据与云盘已有文件均完整保留）。", "Cloud Sync turned off (both local data and existing cloud files are preserved)."));
+      showNotice(tr("已关闭云同步（本机数据与云盘已有文件均完整保留）。", "Cloud Sync turned off (both local data and existing cloud files are preserved)."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("关闭云同步失败。", "Failed to turn off Cloud Sync."));
     } finally {
@@ -669,18 +671,18 @@ export function CloudSyncPreferences({
     }
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const next = await workspaceRpc<WorkspaceBackupSyncConfig>("workspace_sync_secret_set", { kind, value: raw.trim() });
       setConfig(next);
       if (kind === "webdav_password") {
         setWebdavPasswordInput("");
         setEditingWebdavPassword(false);
-        setNotice(tr("密码已安全存入系统钥匙串。", "Password securely saved to the system keychain."));
+        showNotice(tr("密码已安全存入系统钥匙串。", "Password securely saved to the system keychain."));
       } else {
         setVaultPassphraseInput("");
         setEditingVaultPassphrase(false);
-        setNotice(tr("加密口令已安全存入系统钥匙串。", "Encryption passphrase securely saved to the system keychain."));
+        showNotice(tr("加密口令已安全存入系统钥匙串。", "Encryption passphrase securely saved to the system keychain."));
       }
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("保存凭据到钥匙串失败。", "Failed to save credential to keychain."));
@@ -697,7 +699,7 @@ export function CloudSyncPreferences({
       setConfig(next);
       if (kind === "webdav_password") setEditingWebdavPassword(false);
       else setEditingVaultPassphrase(false);
-      setNotice(kind === "webdav_password"
+      showNotice(kind === "webdav_password"
         ? tr("已从钥匙串清除密码。", "Password removed from keychain.")
         : tr("已从钥匙串清除加密口令。", "Encryption passphrase removed from keychain."));
     } catch (failure) {
@@ -729,11 +731,11 @@ export function CloudSyncPreferences({
     if (busy) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{ ok: boolean; message: string }>("workspace_sync_run", { action });
       await load();
-      if (res.ok) setNotice(res.message);
+      if (res.ok) showNotice(res.message);
       else setError(res.message);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("同步失败。", "Sync failed."));
@@ -746,7 +748,7 @@ export function CloudSyncPreferences({
     if (busy) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{ ownerships: SyncExecutionOwnershipView[] }>("workspace_sync_claim_owner", {
         kind: item.kind,
@@ -754,7 +756,7 @@ export function CloudSyncPreferences({
         enableLocally: true,
       });
       setOwnerships(res.ownerships ?? []);
-      setNotice(tr("已将「{title}」切换为本机执行，下次同步后其他电脑将自动暂停。", "Switched \"{title}\" to run on this device. Other devices will pause it after the next sync.", {
+      showNotice(tr("已将「{title}」切换为本机执行，下次同步后其他电脑将自动暂停。", "Switched \"{title}\" to run on this device. Other devices will pause it after the next sync.", {
         title: item.title,
       }));
     } catch (failure) {
@@ -771,7 +773,7 @@ export function CloudSyncPreferences({
     if (resolvingConflictId) return;
     setResolvingConflictId(conflict.id);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{
         resolved: boolean;
@@ -782,7 +784,7 @@ export function CloudSyncPreferences({
         strategy,
       });
       setSyncConflicts(Array.isArray(res?.remainingConflicts) ? res.remainingConflicts : []);
-      setNotice(res?.message || tr("已解决「{name}」的同步冲突。", "Resolved sync conflict for \"{name}\".", {
+      showNotice(res?.message || tr("已解决「{name}」的同步冲突。", "Resolved sync conflict for \"{name}\".", {
         name: conflict.entityName,
       }));
       await load();
@@ -1935,7 +1937,6 @@ export function CloudSyncPreferences({
         </>
       )}
 
-      {notice && <p className="settings-note" role="status">{notice}</p>}
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </div>
   );

@@ -273,15 +273,6 @@
 }
 .settings-note, .settings-error { margin: 0; }
 .settings-error { margin-top: 12px; }
-.settings-saved {
-  color: var(--settings-positive);
-  font-size: var(--keyline-font-size-label);
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
-}
 .settings-control-wide { width: 100%; min-width: 0; }
 
 .settings-control {

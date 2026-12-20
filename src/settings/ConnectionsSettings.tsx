@@ -3,6 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CapabilityPanel } from "../panels/CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
 import { tr, useI18n } from "../shared/i18n";
 import type {
   ConnectorEndpointStatus,
@@ -177,8 +178,8 @@ export function ConnectionsSettings({
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
+  const showNotice = useNotice();
+  const setError = useNotice("error");
 
   const [skipSidecarInstall, setSkipSidecarInstall] = useState(false);
   const installSnapshot = useSyncExternalStore(
@@ -293,13 +294,6 @@ export function ConnectionsSettings({
     }
   }, [installSnapshot.completionSeq, installSnapshot.lastCompletedJob?.providerId, loadSummaries]);
 
-  const showToast = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => {
-      setNotice((curr) => (curr === msg ? "" : curr));
-    }, 2400);
-  }, []);
-
   // Keep latest form values in a ref so typing into alias / baseUrl never re-fires QR begin on each keystroke
   const qrLatestFormRef = useRef({
     label: form.label,
@@ -353,25 +347,25 @@ export function ConnectionsSettings({
     setSkipSidecarInstall(false);
     await loadSummaries();
     setQrNonce((n) => n + 1);
-    showToast(
+    showNotice(
       t("已安装 {cmd}，正在自动拉起服务…", "Installed {cmd}, starting service automatically…", {
         cmd: extMeta.sidecarInstall?.command ?? t("托管服务", "managed service"),
       }),
     );
-  }, [loadSummaries, showToast, t]);
+  }, [loadSummaries, showNotice, t]);
 
   const qrCallbacksRef = useRef({
     catalogByPlatform,
     getLabel,
     loadSummaries,
-    showToast,
+    showNotice,
     t,
   });
   qrCallbacksRef.current = {
     catalogByPlatform,
     getLabel,
     loadSummaries,
-    showToast,
+    showNotice,
     t,
   };
 
@@ -440,7 +434,7 @@ export function ConnectionsSettings({
                 setQrState({ phase: "success" });
                 const cbs = qrCallbacksRef.current;
                 await cbs.loadSummaries();
-                cbs.showToast(cbs.t("已接入 {platform}", "Connected {platform}", { platform: cbs.getLabel(platform) }));
+                cbs.showNotice(cbs.t("已接入 {platform}", "Connected {platform}", { platform: cbs.getLabel(platform) }));
                 if (!cancelled) {
                   timerId = window.setTimeout(() => {
                     if (!cancelled) setModalOpen(false);
@@ -588,7 +582,7 @@ export function ConnectionsSettings({
       await workspaceRpc("endpoint_upsert", payload as unknown as Record<string, unknown>);
       setModalOpen(false);
       await loadSummaries();
-      showToast(t("外部连接已保存", "Connection saved"));
+      showNotice(t("外部连接已保存", "Connection saved"));
     } catch (err) {
       setModalError(errorText(err));
     } finally {
@@ -599,7 +593,7 @@ export function ConnectionsSettings({
   const handleImported = async (saved: PlatformEndpoint) => {
     setModalOpen(false);
     await loadSummaries();
-    showToast(t("已导入 {label}", "Imported {label}", { label: saved.label }));
+    showNotice(t("已导入 {label}", "Imported {label}", { label: saved.label }));
   };
 
   const handleToggle = async (endpointId: string, enabled: boolean) => {
@@ -621,7 +615,8 @@ export function ConnectionsSettings({
     try {
       const res = await workspaceRpc<{ ok: boolean; message: string }>("endpoint_sync_now", { endpointId });
       await loadSummaries();
-      showToast(res?.message || t("已刷新连接", "Connection refreshed"));
+      if (res?.ok === false) setError(res.message || t("刷新连接失败", "Failed to refresh connection"));
+      else showNotice(res?.message || t("已刷新连接", "Connection refreshed"));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -638,7 +633,7 @@ export function ConnectionsSettings({
     try {
       await workspaceRpc("endpoint_delete", { endpointId: targetId });
       await loadSummaries();
-      showToast(t("已删除外部连接", "Connection deleted"));
+      showNotice(t("已删除外部连接", "Connection deleted"));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -653,9 +648,6 @@ export function ConnectionsSettings({
         title={t("外部连接", "Connections")}
         description={settingsDescription(t)}
       />
-
-      {notice && <p className="settings-saved" role="status" style={{ marginBottom: 10 }}>{notice}</p>}
-      {error && <p className="settings-error keyline-error-text" role="alert" style={{ marginBottom: 10 }}>{error}</p>}
 
       <div className="pp-conn-stack">
         {isTauri() && <details className="pp-set-card kl-cap-settings">

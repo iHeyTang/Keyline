@@ -1,0 +1,115 @@
+.kl-notice-stack {
+  position: fixed;
+  z-index: 1000;
+  --notice-top: calc(var(--pp-topbar-height, 42px) + 10px);
+  top: var(--notice-top);
+  inset-inline: 16px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 520px;
+  max-height: calc(100vh - var(--notice-top) - 16px);
+  pointer-events: none;
+}
+
+html[data-web-mobile-pwa="true"] .kl-notice-stack {
+  --notice-top: calc(env(safe-area-inset-top, 0px) + var(--m-navbar-h, 48px) + 8px);
+}
+
+.kl-notice {
+  box-sizing: border-box;
+  --notice-color: var(--keyline-status-success);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px 10px 8px 14px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--keyline-surface-dialog);
+  box-shadow: 0 0 0 1px var(--keyline-surface-border), var(--keyline-shadow-popover);
+  color: var(--keyline-text-primary);
+  font: 400 13px/1.5 var(--keyline-font-sans);
+  text-align: start;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+.kl-notice[data-tone="info"] { --notice-color: var(--keyline-status-info); }
+.kl-notice[data-tone="warn"] { --notice-color: var(--keyline-status-warning); }
+.kl-notice[data-tone="error"] { --notice-color: var(--keyline-status-error); }
+
+.kl-notice svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kl-notice-icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  color: color-mix(in srgb, var(--notice-color) 85%, var(--keyline-text-primary));
+}
+
+.kl-notice-text {
+  min-width: 0;
+  max-height: min(30vh, 12em);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.kl-notice button {
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  padding: 0 4px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.kl-notice .kl-notice-action {
+  color: var(--keyline-accent);
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.kl-notice-close { width: 24px; }
+.kl-notice button:hover { background: var(--keyline-state-hover); color: var(--keyline-text-primary); }
+.kl-notice button:focus-visible { outline: 2px solid var(--keyline-accent); }
+
+.kl-notice-progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--notice-color);
+  transform-origin: left;
+  animation: kl-notice-countdown linear forwards;
+}
+
+@keyframes kl-notice-countdown {
+  to { transform: scaleX(0); }
+}
+
+@media (pointer: coarse) {
+  .kl-notice { padding: 6px 6px 6px 12px; }
+  .kl-notice button { height: 36px; }
+  .kl-notice-close { width: 36px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kl-notice-progress { display: none; }
+}

@@ -4603,15 +4603,6 @@
   color: var(--keyline-text-secondary);
 }
 
-.pp-doc-feedback {
-  padding: 7px 14px;
-  background: color-mix(in srgb, var(--keyline-accent) 9%, transparent);
-  border-bottom: 1px solid var(--pp-hairline);
-  font-size: 12px;
-  color: var(--keyline-text-primary);
-  flex: none;
-}
-
 .pp-doc-sidebar-body {
   flex: 1;
   min-height: 0;

@@ -15,6 +15,7 @@ import {
   formatShortcutExtensionsChip,
 } from "../panels/automation-view-model";
 import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
+import { useNotice } from "../shared/FloatingNotice";
 import { tr as trCurrent, useI18n } from "../shared/i18n";
 import "./preferences.css";
 
@@ -117,9 +118,8 @@ export function ContextPreferences({
 
   const [routingSnap, setRoutingSnap] = useState<QuickActionRoutingSnapshot | null>(null);
   const [routingBusy, setRoutingBusy] = useState(false);
-  const [routingNotice, setRoutingNotice] = useState("");
+  const showNotice = useNotice();
   const [routingError, setRoutingError] = useState("");
-  const noticeTimerRef = useRef<number | null>(null);
 
   const [contentTab, setContentTab] = useState<"shortcuts" | "tools">("shortcuts");
   const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
@@ -172,18 +172,8 @@ export function ContextPreferences({
     return () => {
       current = false;
       window.removeEventListener("focus", refresh);
-      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     };
   }, [loadRoutingAndContent]);
-
-  const flashRoutingNotice = useCallback((message: string) => {
-    setRoutingNotice(message);
-    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
-    noticeTimerRef.current = window.setTimeout(() => {
-      setRoutingNotice("");
-      noticeTimerRef.current = null;
-    }, 1800);
-  }, []);
 
   const updateRouting = useCallback(async (patch: {
     defaultAgentId?: string | null;
@@ -198,13 +188,13 @@ export function ContextPreferences({
         args: patch,
       });
       setRoutingSnap(updated);
-      flashRoutingNotice(tr("已保存", "Saved"));
+      showNotice(tr("已保存", "Saved"));
     } catch (failure) {
       setRoutingError(errorMessage(failure));
     } finally {
       setRoutingBusy(false);
     }
-  }, [flashRoutingNotice, tr]);
+  }, [showNotice, tr]);
 
   const providersById = useMemo(
     () => new Map((routingSnap?.providers ?? []).map((p) => [p.id, p])),
@@ -327,16 +317,11 @@ export function ContextPreferences({
 
       <SettingsGroup
         title={tr("默认承接", "Default Routing")}
-        actions={
-          <div className="settings-inline-controls">
-            {routingNotice && <span className="settings-saved" role="status">{routingNotice}</span>}
-            {routingSnap && (
-              <span className="context-routing-org-badge" title={tr("当前生效组织", "Active organization")}>
-                {routingSnap.orgName}
-              </span>
-            )}
-          </div>
-        }
+        actions={routingSnap && (
+          <span className="context-routing-org-badge" title={tr("当前生效组织", "Active organization")}>
+            {routingSnap.orgName}
+          </span>
+        )}
       >
         {routingSnap ? (
           agents.length > 0 ? (

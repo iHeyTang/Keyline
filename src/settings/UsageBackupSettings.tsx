@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { UsageTrendChart } from "./UsageTrendChart";
@@ -394,7 +395,7 @@ export function BudgetRoutingGuardrailSection() {
   const { tr } = useI18n();
   const [state, setState] = useState<BudgetRoutingStateResponse | null>(null);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [budgetOpen, setBudgetOpen] = useState(false);
   const [dailyInput, setDailyInput] = useState("");
   const [weeklyInput, setWeeklyInput] = useState("");
@@ -418,11 +419,11 @@ export function BudgetRoutingGuardrailSection() {
 
   const savePatch = async (patch: Record<string, unknown>) => {
     setSaving(true);
-    setNotice("");
+    showNotice("");
     try {
       const updated = await workspaceRpc<BudgetRoutingStateResponse>("budget_routing_update", { policy: patch });
       setState(updated);
-      setNotice(tr("设置已保存。", "Settings saved."));
+      showNotice(tr("设置已保存。", "Settings saved."));
     } finally {
       setSaving(false);
     }
@@ -594,7 +595,6 @@ export function BudgetRoutingGuardrailSection() {
         )}
       </SettingsGroup>
 
-      {notice && <p className="settings-note" role="status">{notice}</p>}
     </>
   );
 }
@@ -683,7 +683,7 @@ function readBrowserLibraryForBackup(): Record<string, unknown> | null {
 export function BackupAndDeeplinkPreferences() {
   const { tr } = useI18n();
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
   const [includeToolData, setIncludeToolData] = useState(false);
   const [includeBrowserLibrary, setIncludeBrowserLibrary] = useState(true);
@@ -741,7 +741,7 @@ export function BackupAndDeeplinkPreferences() {
     }
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{
         filename: string;
@@ -764,7 +764,7 @@ export function BackupAndDeeplinkPreferences() {
       a.remove();
       URL.revokeObjectURL(url);
       setExportPassphrase("");
-      setNotice(
+      showNotice(
         tr(
           "已导出完整归档 {filename}（{size} · {counts}；{secretStatus}）。",
           "Exported full archive {filename} ({size} · {counts}; {secretStatus}).",
@@ -788,7 +788,7 @@ export function BackupAndDeeplinkPreferences() {
   const handleFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setError("");
-    setNotice("");
+    showNotice("");
     setRestorePassphrase("");
     try {
       const isJson = file.name.toLowerCase().endsWith(".json");
@@ -832,7 +832,7 @@ export function BackupAndDeeplinkPreferences() {
       const warnText = res.warnings.length
         ? tr("（注意：{warnings}）", " (Note: {warnings})", { warnings: res.warnings.join(tr("；", "; ")) })
         : "";
-      setNotice(
+      showNotice(
         tr(
           "恢复完成：新增 {restored}；跳过 {skipped} 项。{warn}",
           "Restore complete: added {restored}; skipped {skipped}.{warn}",
@@ -842,6 +842,7 @@ export function BackupAndDeeplinkPreferences() {
             warn: warnText,
           },
         ),
+        { tone: warnText ? "warn" : "success" },
       );
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("恢复备份失败。", "Failed to restore backup."));
@@ -860,7 +861,7 @@ export function BackupAndDeeplinkPreferences() {
         { reason: "manual", includeToolData },
       );
       setSnapshots(res.snapshots);
-      setNotice(
+      showNotice(
         tr(
           "已创建本地快照 {filename}（{size}）。",
           "Created local snapshot {filename} ({size}).",
@@ -883,7 +884,7 @@ export function BackupAndDeeplinkPreferences() {
         "workspace_snapshot_restore",
         { snapshotId, conflictMode: restoreConflictMode },
       );
-      setNotice(
+      showNotice(
         tr(
           "快照恢复完成：新增 {restored}（跳过 {skipped} 项）。",
           "Snapshot restored: added {restored} (skipped {skipped}).",
@@ -951,7 +952,7 @@ export function BackupAndDeeplinkPreferences() {
     if (busy) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{
         filename: string;
@@ -969,7 +970,7 @@ export function BackupAndDeeplinkPreferences() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      setNotice(
+      showNotice(
         tr(
           "已导出排错日志包：{filename}（{size} KB）。",
           "Exported diagnostic bundle: {filename} ({size} KB).",
@@ -1258,7 +1259,6 @@ export function BackupAndDeeplinkPreferences() {
         )}
       </SettingsGroup>
 
-      {notice && <p className="settings-note" role="status">{notice}</p>}
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>
   );

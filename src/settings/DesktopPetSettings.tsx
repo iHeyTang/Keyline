@@ -20,6 +20,7 @@ import {
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { fetchSystemPermissions } from "../shared/system-permissions";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import {
   defaultDesktopPetMofli,
@@ -49,7 +50,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [notificationPermDenied, setNotificationPermDenied] = useState(false);
   const [testingNotify, setTestingNotify] = useState(false);
-  const [statusNotice, setStatusNotice] = useState<string>("");
+  const showNotice = useNotice();
   const [error, setError] = useState<string>("");
   const mountedRef = useRef(true);
   const settingsRef = useRef(settings);
@@ -58,21 +59,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
   const sizeDraggingRef = useRef(false);
   const sizeThrottleTimerRef = useRef<number | null>(null);
   const pendingSizeRef = useRef<number | null>(null);
-  const statusNoticeTimerRef = useRef<number | null>(null);
-
-  const showStatusNotice = useCallback((message: string, durationMs = 1800) => {
-    if (statusNoticeTimerRef.current !== null) {
-      window.clearTimeout(statusNoticeTimerRef.current);
-      statusNoticeTimerRef.current = null;
-    }
-    setStatusNotice(message);
-    if (message) {
-      statusNoticeTimerRef.current = window.setTimeout(() => {
-        statusNoticeTimerRef.current = null;
-        setStatusNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
 
   const refreshNotifyPerm = useCallback(() => {
     void fetchSystemPermissions()
@@ -131,7 +117,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
     return () => {
       mountedRef.current = false;
       window.removeEventListener("focus", refreshNotifyPerm);
-      if (statusNoticeTimerRef.current !== null) window.clearTimeout(statusNoticeTimerRef.current);
       if (sizeThrottleTimerRef.current !== null) window.clearTimeout(sizeThrottleTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
@@ -161,12 +146,12 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       setSettings(saved);
       settingsRef.current = saved;
       setNameInput(saved.name || "Keyline");
-      showStatusNotice(resolvedNotice, 1800);
+      showNotice(resolvedNotice);
     } catch (failure) {
       if (!mountedRef.current || saveSeqRef.current !== seq) return;
       setError(typeof failure === "string" ? failure : tr("保存桌宠设置失败。", "Failed to save Desktop Pet settings."));
     }
-  }, [showStatusNotice, tr]);
+  }, [showNotice, tr]);
 
   const flushPendingSize = useCallback(() => {
     if (sizeThrottleTimerRef.current !== null) {
@@ -279,7 +264,6 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
       <div className="pp-set-section">
         <div className="pp-set-section-head">
           <h3>{tr("常驻与交互", "Presence & Interaction")}</h3>
-          {statusNotice && <span className="pp-set-hint">{statusNotice}</span>}
         </div>
         <div className="pp-set-card">
           <div className="pp-set-row">
@@ -401,9 +385,9 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                             setNotificationPermDenied(true);
                           }
                           if (feedback.notice) {
-                            showStatusNotice(feedback.notice, 2200);
+                            showNotice(feedback.notice);
                           } else {
-                            showStatusNotice("");
+                            showNotice("");
                           }
                           if (feedback.error) {
                             setError(feedback.error);
@@ -429,7 +413,7 @@ export function DesktopPetSettings({ onOpenNotifications }: { onOpenNotification
                       void invoke<{ enabled: boolean }>("desktop_notification_set_enabled", { enabled: next })
                         .then((saved) => {
                           if (saved) setNotificationsEnabled(saved.enabled);
-                          showStatusNotice(next ? tr("已开启系统通知", "System notifications enabled") : tr("已关闭系统通知", "System notifications disabled"), 1800);
+                          showNotice(next ? tr("已开启系统通知", "System notifications enabled") : tr("已关闭系统通知", "System notifications disabled"));
                           if (next) refreshNotifyPerm();
                         })
                         .catch((failure) => setError(typeof failure === "string" ? failure : tr("保存通知设置失败。", "Failed to save notification settings.")));

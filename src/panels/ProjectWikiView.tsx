@@ -26,6 +26,7 @@ import {
   writeWikiDocWidthMode,
   type WikiDocWidthMode,
 } from "./project-wiki-layout";
+import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import "./project-wiki.css";
 
@@ -364,7 +365,8 @@ export function ProjectWikiView({
   const [docWidthMode, setDocWidthMode] = useState<WikiDocWidthMode>(() => readWikiDocWidthMode());
   const [draftContent, setDraftContent] = useState("");
   const [saving, setSaving] = useState(false);
-  const [statusNote, setStatusNote] = useState<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  const showNotice = useNotice();
+  const showLoadError = useNotice("error");
   const [missingWikiTarget, setMissingWikiTarget] = useState<string | null>(null);
   const [pendingSwitchTarget, setPendingSwitchTarget] = useState<{ rootKey: string; relativePath: string } | null>(null);
 
@@ -409,12 +411,12 @@ export function ProjectWikiView({
       setTree(next);
       return next;
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("无法加载项目资料库", "Failed to load project library")) });
+      showLoadError(errorText(err, tr("无法加载项目资料库", "Failed to load project library")));
       return null;
     } finally {
       setTreeLoading(false);
     }
-  }, [project.id, tr]);
+  }, [project.id, showLoadError, tr]);
 
   const loadPendingProposals = useCallback(async () => {
     try {
@@ -484,27 +486,18 @@ export function ProjectWikiView({
       setHistoryRefreshKey((n) => n + 1);
       if (!res.protected) {
         setProtectionOpen(false);
-        setStatusNote({
-          tone: "ok",
-          text: tr("已解除文档防覆盖保护，后台可自动增量更新", "Protection disabled; background auto-curation enabled"),
-        });
+        showNotice(tr("已解除文档防覆盖保护，后台可自动增量更新", "Protection disabled; background auto-curation enabled"));
       } else if (nextLockedHeadings !== undefined) {
-        setStatusNote({
-          tone: "ok",
-          text: tr("已更新受保护小节列表", "Updated protected sections"),
-        });
+        showNotice(tr("已更新受保护小节列表", "Updated protected sections"));
       } else {
-        setStatusNote({
-          tone: "ok",
-          text: tr("已开启 L3 防覆盖保护，修改/删除原文需审批", "L3 protection enabled; edits or deletions require approval"),
-        });
+        showNotice(tr("已开启 L3 防覆盖保护，修改/删除原文需审批", "L3 protection enabled; edits or deletions require approval"));
       }
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("更新保护状态失败", "Failed to update protection")) });
+      showNotice(errorText(err, tr("更新保护状态失败", "Failed to update protection")), { tone: "error" });
     } finally {
       setUpdatingProtection(false);
     }
-  }, [doc, project.id, tr, updatingProtection]);
+  }, [doc, project.id, showNotice, tr, updatingProtection]);
 
   const handleResolveProposal = useCallback(async (actionId: string, decision: "approve" | "reject") => {
     setResolvingProposalId(actionId);
@@ -523,18 +516,17 @@ export function ProjectWikiView({
         setDoc(refreshed);
         setDraftContent(refreshed.content);
       }
-      setStatusNote({
-        tone: "ok",
-        text: decision === "approve"
+      showNotice(
+        decision === "approve"
           ? tr("已批准并合入该资料库修订提案", "Approved and merged revision proposal")
           : tr("已驳回该资料库修订提案", "Rejected revision proposal"),
-      });
+      );
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("处理提案失败", "Failed to resolve proposal")) });
+      showNotice(errorText(err, tr("处理提案失败", "Failed to resolve proposal")), { tone: "error" });
     } finally {
       setResolvingProposalId(null);
     }
-  }, [doc, loadTree, project.id, tr]);
+  }, [doc, loadTree, project.id, showNotice, tr]);
 
   const loadEntry = useCallback(async (
     rootKey: string,
@@ -570,11 +562,11 @@ export function ProjectWikiView({
         setViewMode("edit");
       }
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("无法读取该文档", "Failed to read document")) });
+      showLoadError(errorText(err, tr("无法读取该文档", "Failed to read document")));
     } finally {
       setDocLoading(false);
     }
-  }, [project.id, tr, tree]);
+  }, [project.id, showLoadError, tr, tree]);
 
   // Reset and load tree + AGENTS.md when project changes
   useEffect(() => {
@@ -582,7 +574,8 @@ export function ProjectWikiView({
     setActiveAsset(null);
     setDraftContent("");
     setViewMode("read");
-    setStatusNote(null);
+    showNotice("");
+    showLoadError("");
     setInlineAction(null);
     setConfirmDeletePath(null);
     setMissingWikiTarget(null);
@@ -640,12 +633,6 @@ export function ProjectWikiView({
     }
   }, [inlineAction?.kind, inlineAction?.kind === "rename" ? inlineAction.fromPath : ""]);
 
-  useEffect(() => {
-    if (!statusNote) return;
-    const timer = window.setTimeout(() => setStatusNote(null), 3200);
-    return () => window.clearTimeout(timer);
-  }, [statusNote]);
-
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!doc || doc.readonly || saving) return false;
     setSaving(true);
@@ -660,16 +647,16 @@ export function ProjectWikiView({
       });
       setDoc(saved);
       setDraftContent(saved.content);
-      setStatusNote({ tone: "ok", text: tr("已保存 {path}", "Saved {path}", { path: saved.relativePath }) });
+      showNotice(tr("已保存 {path}", "Saved {path}", { path: saved.relativePath }));
       void loadTree();
       return true;
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("保存失败", "Failed to save")) });
+      showNotice(errorText(err, tr("保存失败", "Failed to save")), { tone: "error" });
       return false;
     } finally {
       setSaving(false);
     }
-  }, [doc, draftContent, loadTree, project.id, saving, tr]);
+  }, [doc, draftContent, loadTree, project.id, saving, showNotice, tr]);
 
   // ⌘S / Ctrl+S shortcut to save current document
   useEffect(() => {
@@ -740,14 +727,14 @@ export function ProjectWikiView({
       } else if (!/\.[a-z0-9]{1,20}$/i.test(internal.relativePath) || /\.(?:md|markdown)$/i.test(internal.relativePath)) {
         setMissingWikiTarget(internal.relativePath);
       } else {
-        setStatusNote({
-          tone: "info",
-          text: tr(
+        showNotice(
+          tr(
             "项目资料库中未找到文件「{path}」",
             "File \"{path}\" not found in project library",
             { path: internal.relativePath },
           ),
-        });
+          { tone: "info" },
+        );
       }
       return;
     }
@@ -761,7 +748,7 @@ export function ProjectWikiView({
       }
     }
     onOpenLink(href);
-  }, [doc?.relativePath, onOpenLink, project.id, requestSelectDoc, resolveWikiLinkTarget, tr]);
+  }, [doc?.relativePath, onOpenLink, project.id, requestSelectDoc, resolveWikiLinkTarget, showNotice, tr]);
 
   const handleImportLocalFiles = useCallback(async () => {
     if (importingFiles) return;
@@ -776,18 +763,17 @@ export function ProjectWikiView({
       onProjectsChanged?.();
       const first = imported[0]!;
       await loadEntry("wiki", first.relativePath, { treeSnapshot: nextTree });
-      setStatusNote({
-        tone: "ok",
-        text: imported.length === 1
+      showNotice(
+        imported.length === 1
           ? tr("已导入 {path}", "Imported {path}", { path: first.relativePath })
           : tr("已导入 {count} 个文件到项目资料库", "Imported {count} files to project library", { count: imported.length }),
-      });
+      );
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("导入文件失败", "Failed to import files")) });
+      showNotice(errorText(err, tr("导入文件失败", "Failed to import files")), { tone: "error" });
     } finally {
       setImportingFiles(false);
     }
-  }, [importingFiles, loadEntry, loadTree, onProjectsChanged, project.id, tr]);
+  }, [importingFiles, loadEntry, loadTree, onProjectsChanged, project.id, showNotice, tr]);
 
   const defaultCreateDir = tree?.defaultCreatePrefix ?? "wiki";
 
@@ -815,11 +801,11 @@ export function ProjectWikiView({
       setDraftContent(created.content);
       setActiveSelection({ rootKey: "wiki", relativePath: created.relativePath });
       setViewMode("edit");
-      setStatusNote({ tone: "ok", text: tr("已创建 {path}", "Created {path}", { path: created.relativePath }) });
+      showNotice(tr("已创建 {path}", "Created {path}", { path: created.relativePath }));
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("创建文档失败", "Failed to create document")) });
+      showNotice(errorText(err, tr("创建文档失败", "Failed to create document")), { tone: "error" });
     }
-  }, [defaultCreateDir, loadTree, project.id, tr]);
+  }, [defaultCreateDir, loadTree, project.id, showNotice, tr]);
 
   const submitInlineAction = async () => {
     if (!inlineAction) return;
@@ -846,9 +832,9 @@ export function ProjectWikiView({
         });
         setInlineAction(null);
         await loadTree();
-        setStatusNote({ tone: "ok", text: tr("已创建文件夹 {path}", "Created folder {path}", { path: relPath }) });
+        showNotice(tr("已创建文件夹 {path}", "Created folder {path}", { path: relPath }));
       } catch (err) {
-        setStatusNote({ tone: "err", text: errorText(err, tr("创建文件夹失败", "Failed to create folder")) });
+        showNotice(errorText(err, tr("创建文件夹失败", "Failed to create folder")), { tone: "error" });
       }
       return;
     }
@@ -872,9 +858,9 @@ export function ProjectWikiView({
         if (activeSelection.rootKey === "wiki" && activeSelection.relativePath === fromPath) {
           await loadEntry("wiki", res.toPath, { treeSnapshot: nextTree });
         }
-        setStatusNote({ tone: "ok", text: tr("已重命名为 {path}", "Renamed to {path}", { path: res.toPath }) });
+        showNotice(tr("已重命名为 {path}", "Renamed to {path}", { path: res.toPath }));
       } catch (err) {
-        setStatusNote({ tone: "err", text: errorText(err, tr("重命名失败", "Failed to rename")) });
+        showNotice(errorText(err, tr("重命名失败", "Failed to rename")), { tone: "error" });
       }
     }
   };
@@ -893,9 +879,9 @@ export function ProjectWikiView({
       ) {
         await loadEntry("wiki", "AGENTS.md", { treeSnapshot: nextTree });
       }
-      setStatusNote({ tone: "ok", text: tr("已删除 {path}", "Deleted {path}", { path: relativePath }) });
+      showNotice(tr("已删除 {path}", "Deleted {path}", { path: relativePath }));
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("删除失败", "Failed to delete")) });
+      showNotice(errorText(err, tr("删除失败", "Failed to delete")), { tone: "error" });
     }
   };
 
@@ -914,9 +900,9 @@ export function ProjectWikiView({
       setDraftContent(res.document.content);
       setActiveSelection({ rootKey: "wiki", relativePath: res.document.relativePath });
       setViewMode("read");
-      setStatusNote({ tone: "ok", text: tr("已转存到 {path}", "Saved to {path}", { path: res.document.relativePath }) });
+      showNotice(tr("已转存到 {path}", "Saved to {path}", { path: res.document.relativePath }));
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("转存失败", "Failed to save to Wiki")) });
+      showNotice(errorText(err, tr("转存失败", "Failed to save to Wiki")), { tone: "error" });
     } finally {
       setPromotingDocId(null);
     }
@@ -931,7 +917,7 @@ export function ProjectWikiView({
         relativePath: relativePath ?? (doc ? doc.relativePath : undefined),
       });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("无法在访达中打开", "Failed to reveal in Finder")) });
+      showNotice(errorText(err, tr("无法在访达中打开", "Failed to reveal in Finder")), { tone: "error" });
     }
   };
 
@@ -945,7 +931,7 @@ export function ProjectWikiView({
         relativePath: doc.relativePath,
       });
     } catch (err) {
-      setStatusNote({ tone: "err", text: errorText(err, tr("无法在外部应用打开", "Failed to open in external app")) });
+      showNotice(errorText(err, tr("无法在外部应用打开", "Failed to open in external app")), { tone: "error" });
     }
   };
 
@@ -1662,12 +1648,6 @@ export function ProjectWikiView({
             )}
           </div>
         </div>
-
-        {statusNote && (
-          <div className="pw-banner" data-tone={statusNote.tone} role="status">
-            <span>{statusNote.text}</span>
-          </div>
-        )}
 
         {pendingSwitchTarget && (
           <div className="pw-banner" data-tone="info" role="alert">

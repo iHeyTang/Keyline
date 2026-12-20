@@ -21,6 +21,7 @@ import {
   type ReconciledIslandWidgetItem,
   type UnifiedIslandWidget,
 } from "../panels/dynamic-island-model";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { SettingsInfoTip } from "./controls";
 import "./dynamic-island-settings.css";
@@ -81,28 +82,13 @@ export function DynamicIslandSettings({
   const [visible, setVisible] = useState(false);
   const [busyToggle, setBusyToggle] = useState(false);
   const [pluginSnap, setPluginSnap] = useState<PluginIslandSnapshotResponse>({ widgets: [], alerts: [], updatedAt: 0 });
-  const [statusNotice, setStatusNotice] = useState("");
+  const showNotice = useNotice();
   const [error, setError] = useState("");
   const [dragKey, setDragKey] = useState<string | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const noticeTimerRef = useRef<number | null>(null);
-
-  const showNotice = useCallback((message: string, durationMs = 1800) => {
-    if (noticeTimerRef.current !== null) {
-      window.clearTimeout(noticeTimerRef.current);
-      noticeTimerRef.current = null;
-    }
-    setStatusNotice(message);
-    if (message) {
-      noticeTimerRef.current = window.setTimeout(() => {
-        noticeTimerRef.current = null;
-        setStatusNotice((curr) => (curr === message ? "" : curr));
-      }, durationMs);
-    }
-  }, []);
 
   const loadPluginWidgets = useCallback(async () => {
     if (!isTauri()) return;
@@ -163,7 +149,6 @@ export function DynamicIslandSettings({
 
     return () => {
       mountedRef.current = false;
-      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
       unlisteners.forEach((fn) => fn());
     };
   }, [loadPluginWidgets]);
@@ -297,7 +282,6 @@ export function DynamicIslandSettings({
       <div className="pp-set-section">
         <div className="pp-set-section-head">
           <h3>{tr("常驻与交互", "Presence & Interaction")}</h3>
-          {statusNotice && <span className="pp-set-hint">{statusNotice}</span>}
         </div>
         <div className="pp-set-card">
           <div className="pp-set-row">

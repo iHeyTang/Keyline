@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { capabilities, type FlowTarget, type SubscriptionState } from "./capability-rpc";
 import { safeCapabilityUrl } from "./capability-model";
@@ -17,7 +18,7 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
   const [confirm, setConfirm] = useState<"enable" | "disable">();
   const [waiting, setWaiting] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const latest = useRef(0);
 
   const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2]) => {
@@ -25,7 +26,7 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
     setWaiting(true);
     setConfirm(undefined);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op);
       if (request !== latest.current) return;
@@ -34,15 +35,18 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
         if (verificationToken) {
           // The one-time secret must not enter React state, DOM, logs or persistent storage.
           await copyTextToClipboard(verificationToken);
-          setNotice(tr("验证码已复制，请粘贴到服务商的订阅设置。", "Paste the copied code in the provider’s subscription settings."));
-        } else setNotice(tr("暂未收到验证码。", "No verification code yet."));
+          if (request !== latest.current) return;
+          showNotice(tr("验证码已复制，请粘贴到服务商的订阅设置。", "Paste the copied code in the provider’s subscription settings."));
+        } else showNotice(tr("暂未收到验证码。", "No verification code yet."), { tone: "info" });
       }
     } catch (failure) {
-      if (request === latest.current) setError(String(failure));
+      if (request !== latest.current) return;
+      if (op === "status") setError(String(failure));
+      else showNotice(String(failure), { tone: "error" });
     } finally {
       if (request === latest.current) setWaiting(false);
     }
-  }, [slug, endpointId, sourceId, tr]);
+  }, [slug, endpointId, sourceId, showNotice, tr]);
 
   useEffect(() => {
     void update("status");
@@ -76,7 +80,6 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
         </>
       )}
       {error && <p role="alert">{error}</p>}
-      {notice && <p role="status">{notice}</p>}
       {confirm ? (
         <>
           <p>{confirm === "enable"

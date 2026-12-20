@@ -11,6 +11,7 @@ import type {
 import { Button, ConfirmModal, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { SkillPackageModal, type SkillPackageInfo } from "./SkillPackageModal";
 import { CapabilityBoundaryButton } from "./CapabilityBoundaryButton";
+import { useNotice } from "./FloatingNotice";
 import { useI18n, tr } from "./i18n";
 import "../../packages/ui/modal.css";
 import "./skills-manager.css";
@@ -74,7 +75,7 @@ export function SkillsManagerPanel({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const showNotice = useNotice();
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const [inspectSkillId, setInspectSkillId] = useState<string | null>(null);
@@ -163,7 +164,7 @@ export function SkillsManagerPanel({
     if (busy) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       await fn();
     } catch (err) {
@@ -181,7 +182,7 @@ export function SkillsManagerPanel({
     if (checkingUpdates || busy) return;
     setCheckingUpdates(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await invoke<CheckUpdatesReply>("agent_skills_check_updates", {
         ids: ids ?? null,
@@ -191,15 +192,16 @@ export function SkillsManagerPanel({
       if (res.errors.length > 0) {
         setError(tr("检查更新失败：{error}", "Failed to check for updates: {error}", { error: res.errors[0]!.error }));
       } else if (res.outdatedIds.length > 0) {
-        setNotice(
+        showNotice(
           res.outdatedIds.length === 1
             ? tr("发现 {count} 个技能有新版本。", "1 skill has an update available.", { count: res.outdatedIds.length })
             : tr("发现 {count} 个技能有新版本。", "{count} skills have updates available.", { count: res.outdatedIds.length }),
+          { tone: "info" },
         );
       } else if (res.checkedCount > 0) {
-        setNotice(tr("所有关联仓库的技能均已是最新版本。", "All tracked skills are up to date."));
+        showNotice(tr("所有关联仓库的技能均已是最新版本。", "All tracked skills are up to date."));
       } else {
-        setNotice(tr("当前没有可追踪更新的技能。", "No skills are currently tracked for updates."));
+        showNotice(tr("当前没有可追踪更新的技能。", "No skills are currently tracked for updates."), { tone: "info" });
       }
     } catch (err) {
       setError(errorText(err));
@@ -212,7 +214,7 @@ export function SkillsManagerPanel({
     if (syncingId || busy) return;
     setSyncingId(id);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await invoke<SyncReply>("agent_skill_sync_upstream", {
         id,
@@ -229,7 +231,7 @@ export function SkillsManagerPanel({
       }
       upsertSkillInList(res);
       if (forceOverwriteLocal) setConfirmDialog(null);
-      setNotice(tr("已更新「{name}」。", "Updated \"{name}\".", { name: res.name }));
+      showNotice(tr("已更新「{name}」。", "Updated \"{name}\".", { name: res.name }));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -258,10 +260,11 @@ export function SkillsManagerPanel({
       }
       if (res.errors.length > 0) {
         setError(tr("部分更新失败：{error}", "Some updates failed: {error}", { error: res.errors[0]!.error }));
-      }
-      if (parts.length > 0) {
+      } else if (parts.length > 0) {
         const joined = parts.join(tr("，", ", "));
-        setNotice(isEn ? `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.` : `${joined}。`);
+        showNotice(isEn ? `${joined.charAt(0).toUpperCase()}${joined.slice(1)}.` : `${joined}。`, {
+          tone: res.skippedLocalModified.length > 0 ? "info" : "success",
+        });
       }
     });
   };
@@ -278,7 +281,7 @@ export function SkillsManagerPanel({
       if (res.updatedIds.length > 0) {
         parts.push(tr("刷新 {count} 个", "{count} refreshed", { count: res.updatedIds.length }));
       }
-      setNotice(
+      showNotice(
         parts.length
           ? tr("目录已同步：{summary}。", "Directory synced: {summary}.", { summary: parts.join(tr("，", ", ")) })
           : tr("已重新读取技能目录。", "Reloaded skills directory."),
@@ -351,7 +354,7 @@ export function SkillsManagerPanel({
     setConfirmDialog(null);
     setAddOpen(false);
     const sourceLabel = res.upstream?.kind === "skillhub" ? "SkillHub" : "GitHub";
-    setNotice(
+    showNotice(
       res.upstream
         ? tr(
           "已导入「{name}」（已自动识别 {source} 来源，后续可追踪更新）。",
@@ -384,7 +387,7 @@ export function SkillsManagerPanel({
     if (mode === "partner") onBindSkill?.(res.id);
     setConfirmDialog(null);
     setAddOpen(false);
-    setNotice(tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }));
+    showNotice(tr("已导入「{name}」。", "Imported \"{name}\".", { name: res.name }));
   };
 
   const handleFetchGitUrl = async () => {
@@ -507,7 +510,7 @@ export function SkillsManagerPanel({
       upsertSkillInList(saved);
       if (mode === "partner") onBindSkill?.(saved.id);
       setAddOpen(false);
-      setNotice(tr("已创建技能「{name}」。", "Created skill \"{name}\".", { name: saved.name }));
+      showNotice(tr("已创建技能「{name}」。", "Created skill \"{name}\".", { name: saved.name }));
     } catch (err) {
       setAddError(errorText(err));
     } finally {
@@ -806,7 +809,6 @@ export function SkillsManagerPanel({
       </div>
 
       {error && <p className="skm-error" role="alert">{error}</p>}
-      {notice && !error && <p className="skm-notice" role="status">{notice}</p>}
 
       <section className="skm-section">
         <div className="skm-section-head">
@@ -1251,7 +1253,7 @@ export function SkillsManagerPanel({
               });
               setConfirmDialog(null);
               if (inspectSkillId === id) setInspectSkillId(null);
-              setNotice(tr("已移除「{name}」。", "Removed \"{name}\".", { name }));
+              showNotice(tr("已移除「{name}」。", "Removed \"{name}\".", { name }));
             });
           }}
         />

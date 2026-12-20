@@ -12,6 +12,8 @@ import {
   StreamCardIcon,
   StreamCardPill,
 } from "../shared/StreamCard";
+import { copyTextToClipboard } from "../shared/clipboard-text";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n, tr as globalTr, getIntlLocale } from "../shared/i18n";
 
 export const DOC_STATUS_META: Record<MatterDocumentStatus, { readonly label: string; readonly tone: "ok" | "warn" | "busy" | "muted" }> = {
@@ -251,10 +253,9 @@ export function DocumentSidebar({
   const [revisions, setRevisions] = useState<MatterDocumentRevision[]>([]);
   const [loadingRevs, setLoadingRevs] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [pinBusy, setPinBusy] = useState(false);
   const [pinnedOverride, setPinnedOverride] = useState<Record<string, boolean>>({});
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const showNotice = useNotice();
   const isActiveDocPinned = activeDoc
     ? (pinnedOverride[activeDoc.id] ?? pinnedDocIds.includes(activeDoc.id))
     : false;
@@ -274,13 +275,13 @@ export function DocumentSidebar({
       const pathHint = res?.document?.relativePath
         ? tr("（{path}）", " ({path})", { path: res.document.relativePath })
         : "";
-      setFeedback(
+      showNotice(
         res?.updatedExisting
           ? tr("已同步更新项目 Wiki{pathHint}", "Synced update to Project Wiki{pathHint}", { pathHint })
           : tr("已归档到项目 Wiki{pathHint}，后续任务将自动索引", "Archived to Project Wiki{pathHint}; future tasks will index it automatically", { pathHint }),
       );
     } catch {
-      setFeedback(tr("归档到项目 Wiki 失败，请重试", "Failed to archive to Project Wiki. Please try again."));
+      showNotice(tr("归档到项目 Wiki 失败，请重试", "Failed to archive to Project Wiki. Please try again."), { tone: "error" });
     } finally {
       setPinBusy(false);
     }
@@ -297,7 +298,6 @@ export function DocumentSidebar({
       setEditKey(activeDoc.docKey);
       setEditContent(activeDoc.content);
       setEditSummary("");
-      setFeedback(null);
     }
   }, [activeDoc?.id, activeDoc?.currentRevision]);
 
@@ -328,14 +328,14 @@ export function DocumentSidebar({
     setEditKind(draft.kind);
     setEditContent(draft.content);
     setEditSummary(draft.summary);
-    setFeedback(null);
+    showNotice("");
     setMode("create");
   };
 
   const handleSave = async () => {
     if (saving || !editTitle.trim()) return;
     setSaving(true);
-    setFeedback(null);
+    showNotice("");
     try {
       const isCreate = mode === "create" || !activeDoc;
       const saved = await invoke<MatterDocument>("agent_workspace_rpc", {
@@ -355,9 +355,9 @@ export function DocumentSidebar({
       await onDocumentChanged(saved);
       onSelectDoc(saved.id);
       setMode("read");
-      setFeedback(tr("已保存 v{rev}", "Saved v{rev}", { rev: saved.currentRevision }));
+      showNotice(tr("已保存 v{rev}", "Saved v{rev}", { rev: saved.currentRevision }));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : tr("保存失败。", "Failed to save."));
+      showNotice(typeof err === "string" ? err : err instanceof Error ? err.message : tr("保存失败。", "Failed to save."), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -366,7 +366,7 @@ export function DocumentSidebar({
   const handleSetStatus = async (status: MatterDocumentStatus) => {
     if (!activeDoc || saving) return;
     setSaving(true);
-    setFeedback(null);
+    showNotice("");
     try {
       const updated = await invoke<MatterDocument>("agent_workspace_rpc", {
         method: "doc_set_status",
@@ -378,11 +378,11 @@ export function DocumentSidebar({
       });
       setReviewNote("");
       await onDocumentChanged(updated);
-      setFeedback(status === "approved"
+      showNotice(status === "approved"
         ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
         : tr("已退回修改并附带你的意见", "Changes requested with your feedback"));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : err instanceof Error ? err.message : tr("更新状态失败。", "Failed to update status."));
+      showNotice(typeof err === "string" ? err : err instanceof Error ? err.message : tr("更新状态失败。", "Failed to update status."), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -391,7 +391,7 @@ export function DocumentSidebar({
   const handleRestoreRevision = async (rev: MatterDocumentRevision) => {
     if (!activeDoc || saving) return;
     setSaving(true);
-    setFeedback(null);
+    showNotice("");
     try {
       const saved = await invoke<MatterDocument>("agent_workspace_rpc", {
         method: "doc_upsert",
@@ -407,9 +407,9 @@ export function DocumentSidebar({
       });
       await onDocumentChanged(saved);
       setMode("read");
-      setFeedback(tr("已恢复自 v{from}，生成 v{to}", "Restored from v{from} as v{to}", { from: rev.revision, to: saved.currentRevision }));
+      showNotice(tr("已恢复自 v{from}，生成 v{to}", "Restored from v{from} as v{to}", { from: rev.revision, to: saved.currentRevision }));
     } catch (err) {
-      setFeedback(typeof err === "string" ? err : tr("恢复版本失败。", "Failed to restore revision."));
+      showNotice(typeof err === "string" ? err : tr("恢复版本失败。", "Failed to restore revision."), { tone: "error" });
     } finally {
       setSaving(false);
     }
@@ -418,12 +418,11 @@ export function DocumentSidebar({
   const handleCopy = async () => {
     if (!activeDoc) return;
     try {
-      await invoke("copy_text", { text: activeDoc.content });
+      await copyTextToClipboard(activeDoc.content);
+      showNotice(tr("已复制到剪贴板", "Copied to clipboard"));
     } catch {
-      try { await navigator.clipboard.writeText(activeDoc.content); } catch { /* ignore */ }
+      showNotice(tr("复制失败，请重试。", "Copy failed. Please try again."), { tone: "error" });
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
   };
 
   const authorAgent = activeDoc?.authorAgentId ? agentsById.get(activeDoc.authorAgentId) : undefined;
@@ -442,6 +441,7 @@ export function DocumentSidebar({
                 selectedLabel={`${DOC_KIND_LABEL[activeDoc.kind]} · ${activeDoc.title}`}
                 value={activeDoc.id}
                 onChange={(e) => {
+                  showNotice("");
                   onSelectDoc(e.target.value);
                   setMode("read");
                 }}
@@ -503,16 +503,12 @@ export function DocumentSidebar({
                 </Button>
               )}
               <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
-                {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                {tr("复制", "Copy")}
               </Button>
             </div>
           </div>
         )}
       </header>
-
-      {feedback && (
-        <div className="pp-doc-feedback" role="status">{feedback}</div>
-      )}
 
       <div className="pp-doc-sidebar-body">
         {mode === "create" || mode === "edit" ? (

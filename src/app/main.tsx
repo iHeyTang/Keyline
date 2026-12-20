@@ -9,6 +9,7 @@ import "../../packages/ui/menu.css";
 import "../../packages/ui/tooltip.css";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
+import { NoticeProvider } from "../shared/FloatingNotice";
 import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { initThemeRuntime } from "../shared/theme-runtime";
@@ -152,12 +153,14 @@ if (isTauri()) {
 }
 createRoot(root).render(
   <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label}>
-    <Suspense fallback={null}>
-      {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
-        label === "agent-workspace" ? <AgentWorkspaceWindow /> :
-        label === "desktop-pet" ? <DesktopPetWindow /> :
-        label === "dynamic-island" ? <DynamicIslandWindow /> :
-        isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
-    </Suspense>
+    <NoticeProvider>
+      <Suspense fallback={null}>
+        {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
+          label === "agent-workspace" ? <AgentWorkspaceWindow /> :
+          label === "desktop-pet" ? <DesktopPetWindow /> :
+          label === "dynamic-island" ? <DynamicIslandWindow /> :
+          isTauri() ? <LauncherFrame><Launcher /></LauncherFrame> : <Launcher />}
+      </Suspense>
+    </NoticeProvider>
   </WindowErrorBoundary>,
 );

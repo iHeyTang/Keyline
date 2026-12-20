@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { SignalFlowDryRunResult } from "../../packages/agent/protocol.ts";
+import { useNotice } from "../shared/FloatingNotice";
 import { useI18n, tr } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 
@@ -66,31 +67,11 @@ export function AutomationNLComposer({
   const [dryRunning, setDryRunning] = useState(false);
   const [dryRunResult, setDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [successToast, setSuccessToast] = useState<string | null>(null);
+  const showNotice = useNotice();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
   const lastExternalRequestIdRef = useRef<number | null>(null);
   const ime = useImeCompositionGuard();
-
-  useEffect(() => {
-    return () => {
-      if (toastTimerRef.current !== null) {
-        window.clearTimeout(toastTimerRef.current);
-      }
-    };
-  }, []);
-
-  const showSuccessToast = (message: string) => {
-    setSuccessToast(message);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(() => {
-      setSuccessToast(null);
-      toastTimerRef.current = null;
-    }, 3600);
-  };
 
   const buildEffectiveDraft = (): AutomationDraft | null => {
     if (!draft) return null;
@@ -118,7 +99,7 @@ export function AutomationNLComposer({
     setDrafting(true);
     setError(null);
     setDryRunResult(null);
-    setSuccessToast(null);
+    showNotice("");
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
       const result = await workspaceRpc<AutomationDraft>("automation_draft_from_text", {
@@ -163,7 +144,7 @@ export function AutomationNLComposer({
         : effective.kind === "signal_flow"
           ? t("自动化规则", "automation rule")
           : t("文件夹监听", "folder watcher");
-      showSuccessToast(t("已启用{kind}「{title}」", 'Enabled {kind} "{title}"', { kind: kindText, title: effective.title }));
+      showNotice(t("已启用{kind}「{title}」", 'Enabled {kind} "{title}"', { kind: kindText, title: effective.title }));
       setDryRunResult(null);
       await Promise.resolve(onAutomationApplied({ kind: effective.kind, title: effective.title }));
     } catch (failure) {
@@ -326,15 +307,6 @@ export function AutomationNLComposer({
       {error && (
         <div className="pp-nl-auto-error" role="alert">
           {error}
-        </div>
-      )}
-
-      {successToast && (
-        <div className="pp-nl-auto-toast" role="status" aria-live="polite">
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3.2 8.4 6.4 11.6 12.8 4.8" />
-          </svg>
-          <span>{successToast}</span>
         </div>
       )}
 

@@ -470,12 +470,6 @@
   color: var(--keyline-status-error, #ef4444);
 }
 
-.skm-notice {
-  margin: 0;
-  font-size: 12px;
-  color: var(--keyline-accent);
-}
-
 /* Unified Add Skill Modal */
 .skm-add-modal {
   --keyline-modal-width: 520px;

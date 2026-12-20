@@ -25,6 +25,7 @@ import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
 import { resolvePluginVersionState } from "../panels/plugin-version-state";
 import { capabilityRiskLabel } from "../panels/capability-model";
+import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
   CalloutAlertIcon,
@@ -412,8 +413,8 @@ export function PluginsSettings({
   );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string>("");
+  const setError = useNotice("error");
+  const showNotice = useNotice();
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [draggingArchive, setDraggingArchive] = useState(false);
   const [pendingSource, setPendingSource] = useState<{ archiveBase64?: string; directoryPath?: string } | null>(null);
@@ -440,13 +441,6 @@ export function PluginsSettings({
     runtimeInstallManager.getSnapshot,
   );
   const installCompletionSeqRef = useRef(installSnapshot.completionSeq);
-
-  const showToast = useCallback((msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => {
-      setNotice((curr) => (curr === msg ? "" : curr));
-    }, 2600);
-  }, []);
 
   const loadPlugins = useCallback(async (opts?: { silent?: boolean }) => {
     if (opts?.silent) {
@@ -592,7 +586,7 @@ export function PluginsSettings({
       setImportPreview(null);
       setPendingSource(null);
       await loadPlugins({ silent: true });
-      showToast(translate(
+      showNotice(translate(
         "已安装能力插件「{name}」v{version}",
         "Installed plugin \"{name}\" v{version}",
         { name: installed.manifest.name, version: installed.manifest.version },
@@ -602,7 +596,7 @@ export function PluginsSettings({
     } finally {
       setInstalling(false);
     }
-  }, [installing, loadPlugins, pendingSource, importPreview, showToast]);
+  }, [installing, loadPlugins, pendingSource, importPreview, showNotice]);
 
   const handleToggle = useCallback(async (slug: string, enabled: boolean) => {
     setBusySlug(slug);
@@ -610,13 +604,13 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_toggle", { slug, enabled });
       await loadPlugins({ silent: true });
-      showToast(enabled ? translate("已启用能力插件", "Plugin enabled") : translate("已停用能力插件", "Plugin disabled"));
+      showNotice(enabled ? translate("已启用能力插件", "Plugin enabled") : translate("已停用能力插件", "Plugin disabled"));
     } catch (err) {
       setError(errorText(err));
     } finally {
       setBusySlug(null);
     }
-  }, [loadPlugins, showToast]);
+  }, [loadPlugins, showNotice]);
 
   const handleConfirmUninstall = useCallback(async () => {
     if (!confirmUninstallPlugin) return;
@@ -629,13 +623,13 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_uninstall", { slug: target.slug, purgeData });
       await loadPlugins({ silent: true });
-      showToast(translate("已卸载能力插件「{name}」", "Uninstalled plugin \"{name}\"", { name: target.manifest.name }));
+      showNotice(translate("已卸载能力插件「{name}」", "Uninstalled plugin \"{name}\"", { name: target.manifest.name }));
     } catch (err) {
       setError(errorText(err));
     } finally {
       setBusySlug(null);
     }
-  }, [confirmUninstallPlugin, loadPlugins, showToast, uninstallPurgeData]);
+  }, [confirmUninstallPlugin, loadPlugins, showNotice, uninstallPurgeData]);
 
   const handleCloseImportModal = useCallback(() => {
     if (installing) return;
@@ -728,28 +722,6 @@ export function PluginsSettings({
           <>通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境隔离与外部连接器，未安装时本体零冗余。</>
         )}
       </p>
-
-      {notice && (
-        <div className="kplugin-status-banner" data-tone="ok" role="status">
-          <CalloutAlertIcon tone="ok" />
-          <span>{notice}</span>
-        </div>
-      )}
-
-      {error && (
-        <div className="kplugin-status-banner" data-tone="error" role="alert">
-          <CalloutAlertIcon tone="error" />
-          <span className="kplugin-status-banner-copy">{error}</span>
-          <button
-            type="button"
-            className="kplugin-status-banner-dismiss"
-            aria-label={tr("关闭错误提示", "Dismiss error")}
-            onClick={() => setError(null)}
-          >
-            {tr("关闭", "Dismiss")}
-          </button>
-        </div>
-      )}
 
       {/* Installed Plugins Section */}
       <div className="pp-set-section">

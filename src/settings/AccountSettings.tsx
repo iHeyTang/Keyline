@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import {
   pickRemoteApproveOptionId,
@@ -56,8 +57,8 @@ export function AccountSettings({
   const [syncProvider, setSyncProvider] = useState<string>("none");
   const [busy, setBusy] = useState(false);
   const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
-  const [error, setError] = useState("");
+  const showNotice = useNotice();
+  const setError = useNotice("error");
 
   const load = useCallback(async () => {
     try {
@@ -95,11 +96,11 @@ export function AccountSettings({
   const handleRefreshDevices = async () => {
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_devices_refresh");
       if (res?.status) setCloudStatus(res.status);
-      setNotice(tr("已刷新在线设备状态。", "Refreshed online device status."));
+      showNotice(tr("已刷新在线设备状态。", "Refreshed online device status."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("刷新设备列表失败。", "Failed to refresh device list."));
     } finally {
@@ -110,11 +111,11 @@ export function AccountSettings({
   const handleKickDevice = async (deviceId: string, deviceName: string) => {
     setKickingDeviceId(deviceId);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_kick", { deviceId });
       if (res?.status) setCloudStatus(res.status);
-      setNotice(tr("已下线设备「{deviceName}」。", "Signed out device \"{deviceName}\".", { deviceName }));
+      showNotice(tr("已下线设备「{deviceName}」。", "Signed out device \"{deviceName}\".", { deviceName }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("踢出设备失败。", "Failed to sign out device."));
     } finally {
@@ -131,7 +132,7 @@ export function AccountSettings({
     if (!resolvedApprovalId) return;
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const res = await workspaceRpc<{ status?: CloudStatusSnapshotView }>("cloud_approval_resolve", {
         approvalId: resolvedApprovalId,
@@ -142,7 +143,7 @@ export function AccountSettings({
       if (res?.status && typeof res.status === "object" && "signedIn" in res.status) {
         setCloudStatus(res.status);
       }
-      setNotice(
+      showNotice(
         status === "approved"
           ? tr("已远程批准「{title}」。", "Remotely approved \"{title}\".", { title: ap.title })
           : tr("已远程拒绝「{title}」。", "Remotely rejected \"{title}\".", { title: ap.title }),
@@ -163,7 +164,7 @@ export function AccountSettings({
   const handleLogout = async () => {
     setBusy(true);
     setError("");
-    setNotice("");
+    showNotice("");
     try {
       const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
       setCloudStatus(next);
@@ -171,7 +172,7 @@ export function AccountSettings({
         await workspaceRpc("workspace_sync_config_update", { config: { provider: "none" } }).catch(() => {});
         setSyncProvider("none");
       }
-      setNotice(tr("已退出 Keyline 账号，本机数据均完整保留。", "Signed out of your Keyline account. All local data remains intact."));
+      showNotice(tr("已退出 Keyline 账号，本机数据均完整保留。", "Signed out of your Keyline account. All local data remains intact."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("退出登录失败。", "Failed to sign out."));
     } finally {
@@ -242,7 +243,7 @@ export function AccountSettings({
                 onClick={() => openKeylineAccountAuthModal({
                   onSuccess: (next) => {
                     setCloudStatus(next);
-                    setNotice(
+                    showNotice(
                       tr("欢迎使用 Keyline，{name}。", "Welcome to Keyline, {name}.", {
                         name: next.user?.displayName || next.user?.email || trCurrent("Keyline 用户", "Keyline User"),
                       }),
@@ -442,8 +443,6 @@ export function AccountSettings({
         </>
       )}
 
-      {notice && <p className="settings-note" role="status">{notice}</p>}
-      {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </div>
   );
 }
