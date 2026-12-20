@@ -20,7 +20,7 @@ import { TeamResources, type useTeamDirectory } from "./TeamHub";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import {
-  catalogResources, filterCatalog, indexResources, isCurrentSource, localCatalogPlugin, recordCounts, recordResources,
+  catalogResources, filterCatalog, indexResources, isCurrentSource, recordCounts, recordResources,
   shareFromRecord, type ManagedResource, type ResourceTarget, type WorkspaceResources,
 } from "./marketplace-resources";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
@@ -196,7 +196,7 @@ export function teamResourceManager(
   serverUrl?: string,
 ) {
   return (item: MarketplaceCatalogItem) => {
-    const live = catalogResources(item, inventory.installedRecords, inventory.index, serverUrl);
+    const { live } = catalogResources(item, inventory.installedRecords, inventory.index, serverUrl);
     return live.length ? <ManageResources items={live} onManage={onManage} /> : null;
   };
 }
@@ -618,23 +618,24 @@ export function MarketplaceWorkspaceView({
                   ? tr("暂无法连接到云端模板广场", "Unable to reach Cloud Marketplace")
                   : tab === "official"
                     ? tr("暂无官方精选模板", "No official picks yet")
-                    : tr("暂无匹配的模板", "No matching templates")}
+                    : kindFilter === "all"
+                      ? tr("暂无匹配的资源", "No matching resources")
+                      : tr("暂无匹配的{kind}", "No matches for {kind}", { kind: getKindLabel(kindFilter, tr) })}
               </div>
               <div>
                 {!cloudReachable
                   ? tr("请检查网络或云端服务连接，也可以直接点击右上角导入本地 .kpack 文件。", "Check your network or cloud connection, or import a local .kpack file from the top right.")
                   : tab === "official"
                     ? tr("云端官方精选模板上架后会展示在这里，你也可以切到「发现广场」或导入本地 .kpack。", "Official picks will appear here once published. You can also browse Discover or import a local .kpack.")
-                    : tr("试试切换筛选条件，或点击右上角把自己的伙伴与工具打包成第一个模板。", "Try adjusting your filters, or package your Partners and Micro-Tools into a template from the top right.")}
+                    : tr("可以调整筛选条件，或从右上角打包分享自己的资源。", "Try changing the filters or share your own resources from the top right.")}
               </div>
             </div>
           ) : (
             <div className="kl-market-grid">
               {catalog.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
-                const acquired = catalogResources(item, installedRecords, index, serverUrl);
-                const localPlugin = !acquired.length && localCatalogPlugin(item, index);
-                const resources = localPlugin ? [localPlugin] : acquired;
+                const { live, localPlugin } = catalogResources(item, installedRecords, index, serverUrl);
+                const resources = localPlugin ? [localPlugin] : live;
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -832,13 +833,14 @@ export function MarketplaceWorkspaceView({
           ) : (
             <div className="kl-market-grid">
               {installedRecords.map(rec => {
-                const { latest, live } = recordResources(rec, index);
+                const { latest, live, localPlugin } = recordResources(rec, index);
+                const resources = localPlugin ? [localPlugin] : live;
                 const icon = rec.templateKind === "plugin" && latest[0]?.kind === "plugin"
                   ? index.plugins.get(latest[0].id)?.iconDataUrl : undefined;
                 const team = rec.originScope === "space";
                 const detached = team && Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
                 const canInspect = isCurrentSource(rec, serverUrl) && !detached && (!team || (cloudSignedIn && rec.originSpaceId));
-                const update = canInspect && team ? availableUpdates.find(u =>
+                const update = canInspect && team && !localPlugin ? availableUpdates.find(u =>
                   u.spaceId === rec.originSpaceId && (rec.templateId ? u.templateId === rec.templateId : u.slug === rec.templateSlug)
                 ) : undefined;
                 const source = rec.source === "file" ? tr("本地文件", "Local file")
@@ -873,10 +875,11 @@ export function MarketplaceWorkspaceView({
                     <div className="kl-market-chips">
                       {summarizeCountsChips(recordCounts(rec), tr).map(chip => <span key={chip} className="kl-market-chip">{chip}</span>)}
                       {detached && <span className="kl-market-badge">{tr("团队资源不可用", "Team resource unavailable")}</span>}
-                      {!localError && !live.length && <span className="kl-market-badge">{tr("当前工作区未找到", "Not in this workspace")}</span>}
+                      {localPlugin && <span className="kl-market-badge">{tr("本机已另行安装", "Installed separately")}</span>}
+                      {!localError && !resources.length && <span className="kl-market-badge">{tr("当前工作区未找到", "Not in this workspace")}</span>}
                       {update && <span className="kl-market-badge" data-tone="warn">{tr("有新版 v{v}", "Update v{v}", { v: update.latestVersion })}</span>}
                     </div>
-                    {(canInspect || live.length > 0) && (
+                    {(canInspect || resources.length > 0) && (
                       <div className="kl-market-card-footer">
                         {canInspect && (
                           <Button size="small" variant="text" onClick={() => onOpenInspect({
@@ -885,7 +888,7 @@ export function MarketplaceWorkspaceView({
                             spaceName: rec.originSpaceName,
                             expectedTemplateId: rec.templateId,
                           })}>
-                            {live.length ? tr("查看来源", "View source") : tr("重新获取", "Get again")}
+                            {resources.length ? tr("查看来源", "View source") : tr("重新获取", "Get again")}
                           </Button>
                         )}
                         <div className="kl-market-card-actions">
@@ -894,7 +897,7 @@ export function MarketplaceWorkspaceView({
                               {tr("Remix 分享", "Remix & Share")}
                             </Button>
                           )}
-                          <ManageResources items={live} onManage={onManage} />
+                          <ManageResources items={resources} onManage={onManage} />
                         </div>
                       </div>
                     )}
