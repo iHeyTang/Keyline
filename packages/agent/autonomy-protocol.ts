@@ -347,6 +347,13 @@ export function buildReplyPresentationTurnCue(params: {
   return undefined;
 }
 
+export const PROACTIVE_GUIDANCE = [
+  "先完成手头工作。发现明确长期职责、重复步骤、稳定标准或触发条件时，可在完整交付后另起一行附一个 ```keyline-card 代码块，末行用 ``` 关闭。由本地客户端决定是否展示。正文不另行推销，不声称已创建。",
+  '   {"type":"proactive","kind":"shortcut","title":"简短名称","brief":"脱敏后的通用做法，可变输入用 {{变量}}"}',
+  "   仅选一项：固定步骤 shortcut、稳定规范 skill、确定性计算或转换 tool、多种职责 partner、固定周期 schedule、文件到达 watcher。不含客户内容、密钥、路径、代码、ID 或授权指令。",
+  "   一次性请求、讨论、重试、未完成、已拒绝、有同类能力、已有操作卡或明确要求创建时跳过。",
+].join("\n");
+
 export function buildAutonomyProtocolLines(params: {
   mode: AutonomyPromptMode;
   trustScope?: ConnectorTrustScope;
@@ -355,6 +362,7 @@ export function buildAutonomyProtocolLines(params: {
   canAskDirectDecision?: boolean;
   canWriteMemory?: boolean;
   isExternalChannel?: boolean;
+  proactive?: boolean;
 }): string[] {
   const trustScope = params.trustScope ?? "owner";
   if (trustScope === "untrusted_external") {
@@ -498,15 +506,8 @@ export function buildAutonomyProtocolLines(params: {
     pushRule(
       "用户明确要求协作或确需补足专长、工具或通道时，用 `team_handoff` 或 `team_plan_subtasks`，勿重复分派已有人处理的工作。交代目标、授权范围和材料，确需回到你手里续办才指定 `returnToAgentId`，交接后结束本轮。请另一位伙伴检查用 `intent: \"review\"`，默认沿用对方自己的任务会话。仅在用户明确要求从头独立评估时使用 `contextMode: \"clean\"` 或 `independent_verify`，点名的复核伙伴填入 `reviewerAgentId`。",
     );
-    if (!isExternal) {
-      pushRule(
-        [
-          "主动识别可沉淀能力（宁缺毋滥，不要每轮都推）：一次性问答或偶发排障无需提议；只有当你真正发现这次工作具备高复用价值时，才在回复末尾顺手附 1 张 ```keyline-card JSON 建议卡，用大白话说明好处（禁用“0 Token”等内部术语），让用户一键决定要不要沉淀：",
-          "   - 适合做成独立小工具（确定性转换/校验/查询/批处理）：`{\"type\":\"micro_tool\",\"title\":\"...\",\"reason\":\"一句话说明做成工具后省什么事\",\"brief\":\"工具输入、处理逻辑与输出说明\"}`",
-          "   - 适合固化为常用流程（以后会反复按固定步骤执行的任务模板，可变项用 `{{变量}}` 表示）：`{\"type\":\"playbook\",\"title\":\"...\",\"slashSlug\":\"...\",\"reason\":\"一句话说明固化后怎么复用\",\"prompt\":\"可直接复用的提示词模板\"}`",
-          "   - 适合按固定周期自动巡检/汇报：`{\"type\":\"schedule\",\"title\":\"...\",\"cadence\":\"daily\",\"time\":\"09:00\",\"reason\":\"...\",\"text\":\"...\"}`",
-        ].join("\n"),
-      );
+    if (!isExternal && params.proactive !== false && !params.isMatterFanoutTurn) {
+      pushRule(PROACTIVE_GUIDANCE);
     }
   }
 

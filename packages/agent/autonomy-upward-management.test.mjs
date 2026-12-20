@@ -49,9 +49,9 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(chatText, /判断题 > 选择题 > 问答题/);
   assert.match(chatText, /boss_ask_decision/);
   assert.match(chatText, /memory_write/);
-  assert.match(chatText, /主动识别可沉淀能力/);
-  assert.match(chatText, /"type":"micro_tool"/);
-  assert.match(chatText, /"type":"playbook"/);
+  assert.match(chatText, /"type":"proactive"/);
+  assert.match(chatText, /本地客户端决定是否展示/);
+  assert.match(chatText, /固定步骤 shortcut.*稳定规范 skill.*转换 tool.*partner.*schedule.*watcher/);
 
   const matterLines = buildAutonomyProtocolLines({
     mode: "matter_owner",
@@ -64,19 +64,23 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.match(matterText, /```a2ui/);
   assert.equal(matterText.includes("matter_report_handoff"), false);
   assert.equal(matterText.includes("keyline-handoff"), false);
-  assert.match(matterText, /主动识别可沉淀能力/);
+  assert.match(matterText, /"type":"proactive"/);
 
   const subtaskText = buildAutonomyProtocolLines({
     mode: "subtask",
     trustScope: "owner",
   }).join("\n");
-  assert.equal(subtaskText.includes("主动识别可沉淀能力"), false);
+  assert.equal(subtaskText.includes('"type":"proactive"'), false);
   assert.match(subtaskText, /按受众切换表达方式/);
   assert.match(subtaskText, /面向老板交付/);
   assert.match(subtaskText, /layout:"list"/);
   assert.match(subtaskText, /Collapsible/);
   assert.match(subtaskText, /结尾推进卡/);
 
+  for (const options of [{ proactive: false }, { isExternalChannel: true }, { isMatterFanoutTurn: true }]) {
+    const rules = buildAutonomyProtocolLines({ mode: "matter_owner", trustScope: "owner", ...options });
+    assert.doesNotMatch(rules.join("\n"), /"type":"proactive"/);
+  }
   const untrusted = buildAutonomyProtocolLines({
     mode: "foreground_chat",
     trustScope: "untrusted_external",

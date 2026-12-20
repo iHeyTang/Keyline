@@ -1,3 +1,4 @@
+import { emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { version as bundledVersion } from "../../package.json";
@@ -97,6 +98,58 @@ interface AutostartStatus {
   enabled: boolean;
   requiresApproval: boolean;
   reason?: string;
+}
+
+type HelpSettings = { orgId: string; scope: string; mode: "off" | "smart" | "prepare"; muted: number };
+
+function ProactiveSettings() {
+  const { tr } = useI18n();
+  const [settings, setSettings] = useState<HelpSettings | null>(null);
+  const [busy, setBusy] = useState(false);
+  const showError = useNotice("error");
+  useEffect(() => {
+    let active = true;
+    void invoke<HelpSettings | null>("agent_workspace_rpc", { method: "proactive_settings", args: {} })
+      .then(result => { if (active) setSettings(result); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  if (!settings) return null;
+  const { orgId, scope, mode, muted } = settings;
+  const update = async (change: { mode?: string; reset?: boolean }) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await invoke<HelpSettings | null>("agent_workspace_rpc", {
+        method: "proactive_settings", args: { orgId, scope, ...change },
+      });
+      if (!result) throw Error();
+      setSettings(result);
+      await emit("proactive-preferences-changed").catch(() => {});
+    } catch {
+      showError(tr("无法更新，请重新打开设置", "Reopen settings to try again"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const labels = { smart: tr("适时建议", "Suggest occasionally"), prepare: tr("展开草稿", "Show drafts"), off: tr("关闭", "Off") };
+  return <SettingsGroup title={tr("主动帮助", "Proactive help")}>
+    <SettingsRow label={tr("完成工作后", "After a result")} description={
+      mode === "off" ? tr("仅在你明确要求时创建。", "Only create when you ask.")
+        : mode === "smart" ? tr("根据当前空间的近期工作，偶尔在结果下建议复用。连续调参时可直接试算。", "Occasionally suggest reusing recent work in this workspace. Repeated calculations open inline.")
+        : tr("更常展示可编辑的草稿。保存或启用前仍需你确认。", "Show editable drafts more often. Saving and enabling still require confirmation.")
+    }>
+      <SettingsSelect aria-label={tr("主动帮助", "Proactive help")} value={mode} disabled={busy} selectedLabel={labels[mode]}
+        onChange={event => void update({ mode: event.target.value })}>
+        {Object.entries(labels).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+      </SettingsSelect>
+    </SettingsRow>
+    {muted > 0 && <SettingsRow label={tr("已隐藏的建议（{n}）", "Hidden suggestions ({n})", {n: muted})}
+      description={tr("清除当前空间的忽略记录和提醒间隔。", "Clear dismissals and quiet periods in this workspace.")}>
+      <Button variant="capsule" size="small" disabled={busy} onClick={() => void update({ reset: true })}>
+        {tr("恢复建议", "Restore suggestions")}
+      </Button>
+    </SettingsRow>}
+  </SettingsGroup>;
 }
 
 function BehaviorSettings() {
@@ -400,6 +453,7 @@ export function GeneralPreferences({ localWorkspace }: { localWorkspace?: LocalW
     <section className="settings-page">
       <LanguageSettings />
       <BehaviorSettings />
+      <ProactiveSettings />
       {localWorkspace && (
         <SettingsGroup data-settings-target="local-workspace" title={localWorkspace.computerName
           ? tr("「{computer}」的工作区", "Workspace on {computer}", { computer: localWorkspace.computerName })

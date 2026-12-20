@@ -2499,6 +2499,11 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "space_invite_revoke",
     "space_invite_preview",
     "space_invite_accept",
+    "proactive_help",
+    "proactive_settings",
+    "proactive_tool",
+    "proactive_draft_save",
+    "proactive_draft_preview",
     "work_history_scope",
     "work_history_search",
     "work_history_get",
@@ -2753,6 +2758,10 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 }
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
+    if method.starts_with("proactive_") {
+        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
+            || (label == "settings" && method == "proactive_settings");
+    }
     matches!(
         label,
         "launcher"
@@ -6967,6 +6976,24 @@ mod tests {
             "project_upsert"
         ));
         assert!(!is_allowed_workspace_rpc_window("context", "matter_list"));
+        assert!(is_allowed_workspace_rpc_window(
+            "settings",
+            "proactive_settings"
+        ));
+        for method in [
+            "proactive_tool",
+            "proactive_draft_save",
+            "proactive_draft_preview",
+            "proactive_help",
+        ] {
+            assert!(is_allowed_workspace_rpc_window(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                method
+            ));
+            for surface in ["launcher", "settings", "context", "pinned-tool-test"] {
+                assert!(!is_allowed_workspace_rpc_window(surface, method));
+            }
+        }
         assert!(is_allowed_workspace_rpc_window("context", "work_history_read"));
         assert!(!is_allowed_workspace_rpc_window("context", "work_history_save"));
         assert!(!is_allowed_workspace_rpc_window("context", "artifact_read"));

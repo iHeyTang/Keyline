@@ -31,9 +31,55 @@ const HANDOFF_BLOCK_RE = /```[ \t]*keyline-handoff[ \t]*\r?\n[\s\S]*?```/gi;
 const LEDGER_BLOCK_RE = /```[ \t]*keyline-ledger[ \t]*\r?\n[\s\S]*?```/gi;
 const FENCE_RE = /^[ \t]*(`{3,}|~{3,})/;
 
-export function stripAgentDirectives(raw: string): string {
+function isProactivePayload(body: string, streaming: boolean): boolean {
+  // Recognize the prescribed prefix even if the stream ends partway through
+  // the JSON. A user-facing card with a different type keeps its normal UI.
+  if (/^\s*\{\s*"type"\s*:\s*"proactive"/i.test(body)) return true;
+  if (streaming && '{"type":"proactive"'.startsWith(body.replace(/\s/g, "").toLowerCase())) return true;
+  if (!/"proactive"/i.test(body)) return false;
+  try {
+    const parsed = JSON.parse(body);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    return items.length > 0 && items.every(item => item?.type?.toLowerCase() === "proactive");
+  } catch {
+    return false;
+  }
+}
+
+/** Remove private suggestions before displaying, copying or sharing a reply.
+ * Keep regular cards and examples inside longer Markdown fences intact. */
+export function stripProactiveHints(raw: string, streaming = false): string {
+  if (!raw || !/keyline-card/i.test(raw)) return raw;
+  let open: { marker: string; start: number; body: number; card: boolean } | undefined;
+  let kept = "";
+  let cursor = 0;
+  for (const match of raw.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/gm)) {
+    const [, marker, language] = match;
+    if (!open) {
+      open = {
+        marker, start: match.index, body: match.index + match[0].length,
+        card: language.trim().toLowerCase() === "keyline-card",
+      };
+    } else if (marker[0] === open.marker[0] && marker.length >= open.marker.length && !language.trim()) {
+      if (open.card && isProactivePayload(raw.slice(open.body, match.index), false)) {
+        kept += raw.slice(cursor, open.start);
+        cursor = match.index + match[0].length;
+        if (raw[cursor] === "\r") cursor++;
+        if (raw[cursor] === "\n") cursor++;
+      }
+      open = undefined;
+    }
+  }
+  if (open?.card && isProactivePayload(raw.slice(open.body), streaming)) {
+    return (kept + raw.slice(cursor, open.start)).trimEnd();
+  }
+  if (!cursor) return raw;
+  return raw.slice(cursor).trim() ? kept + raw.slice(cursor) : kept.trimEnd();
+}
+
+export function stripAgentDirectives(raw: string, streaming = false): string {
   if (!raw) return raw;
-  let source = raw;
+  let source = stripProactiveHints(raw, streaming);
   const lower = source.toLowerCase();
   if (lower.includes("keyline-handoff")) {
     source = source.replace(HANDOFF_BLOCK_RE, "").replace(/\n{3,}/g, "\n\n").trimEnd();
@@ -416,6 +462,7 @@ function summarizeKeylineCardToMarkdown(source: string): string | null {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const obj = raw as Record<string, unknown>;
     const type = typeof obj.type === "string" ? obj.type.trim().toLowerCase() : "";
+    if (type === "proactive") continue;
     if (type === "summary" || type === "metrics" || type === "kpi") {
       if (typeof obj.title === "string" && obj.title.trim()) lines.push(`**${obj.title.trim()}**`);
       if (typeof obj.subtitle === "string" && obj.subtitle.trim()) lines.push(obj.subtitle.trim());

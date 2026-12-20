@@ -1834,7 +1834,7 @@ export class BackgroundStore {
     return watcherFromRow(row);
   }
 
-  createWatcher(input: FolderWatcherInput, at: number): FolderWatcher {
+  createWatcher(input: FolderWatcherInput & { startPaused?: boolean }, at: number): FolderWatcher {
     const count = this.db.prepare("SELECT count(*) AS count FROM folder_watchers").get();
     if (Number(count?.count ?? 0) >= 32) throw new Error("文件夹监听规则已达上限（最多 32 条）。");
     const id = `watch:${randomUUID().slice(0, 12)}`;
@@ -1846,7 +1846,7 @@ export class BackgroundStore {
       (id, org_id, project_id, title, folder_path, extensions_json, recursive, glob_pattern, prompt_template, playbook_id, tool_id, tool_gate_mode,
        target_agent_id, channel_id, notify_connector_binding_id, notify_external_chat_id,
        enabled, processed_files_json, trigger_count, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '{}', 0, ?, ?)`)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', 0, ?, ?)`)
       .run(
         id,
         input.orgId?.trim() || null,
@@ -1864,6 +1864,7 @@ export class BackgroundStore {
         input.channelId?.trim() || DEFAULT_CHANNEL_ID,
         input.notifyConnectorBindingId?.trim() || null,
         input.notifyExternalChatId?.trim() || null,
+        input.startPaused ? 0 : 1,
         at,
         at,
       );
