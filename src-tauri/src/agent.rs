@@ -695,6 +695,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_snapshot_restore"
         | "workspace_sync_run"
         | "team_file_upload"
+        | "cloud_remote_workspace"
         | "cloud_workstation_dispatch" => LONG_RPC_TIMEOUT,
 
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
@@ -2443,6 +2444,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_conflicts_list",
     "workspace_sync_conflict_resolve",
     "cloud_status_get",
+    "cloud_remote_workspace",
     "cloud_projection_set",
     "cloud_entitlements_get",
     "cloud_server_url_set",

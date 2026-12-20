@@ -4,6 +4,7 @@ import { CloudApiError, CloudWebBridge, isTerminalWebRefreshError } from "./clou
 
 function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
   const storage = new Map();
+  const tabStorage = new Map();
   const prevWindow = globalThis.window;
   const prevFetch = globalThis.fetch;
   const prevWebSocket = globalThis.WebSocket;
@@ -47,7 +48,14 @@ function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
   }
 
   const mockWindow = {
-    location: { protocol: "https:", host: "cloud.test", origin: "https://cloud.test" },
+    location: new URL("https://cloud.test/app/"),
+    history: {
+      replaceState(_state, _title, path) { mockWindow.location.href = new URL(path, mockWindow.location).href; },
+    },
+    sessionStorage: {
+      getItem: key => tabStorage.get(key) ?? null,
+      setItem: (key, value) => tabStorage.set(key, value),
+    },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => { storage.set(k, String(v)); },
@@ -72,6 +80,19 @@ function installMockBrowserEnv({ fetchImpl, onCreateSocket }) {
       globalThis.WebSocket = prevWebSocket;
     },
   };
+}
+
+const mac = { deviceId: "mac_1", name: "Mac", platform: "darwin", online: true };
+const laptop = { deviceId: "pc_2", name: "Laptop", platform: "win32", online: false };
+const webUser = {
+  user: { id: "workspace-user" }, deviceId: "web", accessToken: "test-access", refreshToken: "test-refresh",
+  expiresAt: Date.now() + 600_000,
+};
+
+function loadComputers(bridge, devices = [mac]) {
+  bridge.meta = { capabilities: ["workspace_device.v1"] };
+  bridge.applyDevices(devices);
+  bridge.emitState();
 }
 
 async function waitUntil(predicate, timeoutMs = 2000) {
@@ -210,6 +231,7 @@ test("CloudWebBridge normalizes incoming remote approvals with id & approvalId a
     }));
 
     const bridge = new CloudWebBridge();
+    bridge.meta = { capabilities: ["workspace_device.v1"] };
     const stateEvents = [];
     bridge.addEventListener("cloud-state-update", (snap) => stateEvents.push(snap));
     bridge.connectRealtime();
@@ -218,7 +240,7 @@ test("CloudWebBridge normalizes incoming remote approvals with id & approvalId a
     sockets[0].onmessage?.({
       data: JSON.stringify({
         type: "welcome",
-        devices: [],
+        devices: [mac],
         pendingApprovals: [
           {
             approvalId: "appr_100",
@@ -279,9 +301,10 @@ test("web tauri-core-shim returns full CloudStatusSnapshotView for cloud_approva
       refreshToken: "ref-valid",
       expiresAt: Date.now() + 900_000,
     };
+    loadComputers(cloudBridge);
     cloudBridge.pendingApprovals = [
-      { id: "appr_banner_1", approvalId: "appr_banner_1", title: "批准命令", status: "pending" },
-      { id: "appr_dock_2", approvalId: "appr_dock_2", title: "批准计划", status: "pending" },
+      { requestDeviceId: "mac_1", id: "appr_banner_1", approvalId: "appr_banner_1", title: "批准命令", status: "pending" },
+      { requestDeviceId: "mac_1", id: "appr_dock_2", approvalId: "appr_dock_2", title: "批准计划", status: "pending" },
     ];
 
     const cloudRes = await invoke("agent_workspace_rpc", {
@@ -367,19 +390,21 @@ test("CloudWebBridge shares in-flight snapshot reads for the same channel and re
       expiresAt: Date.now() + 900_000,
     }));
     const bridge = new CloudWebBridge();
+    loadComputers(bridge);
     const first = bridge.invokeCloudWorkspaceRpc("snapshot");
     const duplicate = bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: " channel:general " });
     const otherChannel = bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "channel:other" });
     const otherWorkstation = bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "channel:general", targetDeviceId: "other-device" });
     const failed = Promise.allSettled([first, duplicate]);
 
-    await Promise.all([otherChannel, otherWorkstation]);
-    assert.equal(calls.length, 3);
+    await assert.rejects(otherWorkstation);
+    await otherChannel;
+    assert.equal(calls.length, 2);
     defaultRead.resolve(Response.json({ message: "Temporarily unavailable" }, { status: 503 }));
     assert.deepEqual((await failed).map((result) => result.status), ["rejected", "rejected"]);
 
-    assert.deepEqual(await bridge.invokeCloudWorkspaceRpc("snapshot"), {});
-    assert.equal(calls.length, 4);
+    assert.deepEqual(await bridge.invokeCloudWorkspaceRpc("snapshot"), { targetDeviceId: mac.deviceId });
+    assert.equal(calls.length, 3);
   } finally {
     env.restore();
   }
@@ -391,7 +416,7 @@ test("CloudWebBridge leaves snapshot refresh to the active view and coalesces ch
   const calls = [];
   const updates = [];
   const snapshots = [];
-  const args = { channelId: "channel:active" };
+  const args = { channelId: "channel:active", targetDeviceId: mac.deviceId };
   const env = installMockBrowserEnv({
     onCreateSocket: (socket) => {
       sockets.push(socket);
@@ -413,6 +438,7 @@ test("CloudWebBridge leaves snapshot refresh to the active view and coalesces ch
       expiresAt: Date.now() + 900_000,
     }));
     const bridge = new CloudWebBridge();
+    loadComputers(bridge);
     bridge.connectRealtime();
     try {
       await waitUntil(() => bridge.getSnapshot().wsStatus === "connected");
@@ -480,4 +506,124 @@ test("web add-on services recheck the server capability and use the current brow
   } finally {
     env.restore();
   }
+});
+
+test("personal requests and events follow the selected computer, including when it goes offline or is removed", async () => {
+  const calls = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
+    assert.equal(path, "/v1/workspace/rpc");
+    const body = JSON.parse(init.body);
+    calls.push(body);
+    return Response.json({ ok: true, result: body.method === "channel_workspace_bundle"
+      ? { lastRecordAt: 12345, workspaceOffline: true } : { queued: true } });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    const devices = [mac, laptop, { deviceId: "web", platform: "web" }, { deviceId: "phone", platform: "ios" }];
+    loadComputers(bridge, devices);
+    assert.equal(bridge.getSnapshot().workstationState, "choose");
+    bridge.selectWorkstation("phone");
+    bridge.selectWorkstation("web");
+    assert.deepEqual((await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle")).agents, []);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"));
+    assert.equal(calls.length, 0);
+    bridge.selectWorkstation(mac.deviceId);
+    const events = [];
+    bridge.addEventListener("agent-event", payload => events.push(payload));
+    for (const device of [laptop, mac]) {
+      bridge.handleWsFrame({ type: "rpc:event", event: "agent-event", sourceDeviceId: device.deviceId, payload: device.name });
+      bridge.handleWsFrame({ type: "approval:request", approvalId: device.deviceId, requestDeviceId: device.deviceId });
+    }
+    assert.deepEqual(events, ["Mac"]);
+    assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [mac.deviceId]);
+    await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    assert.equal(bridge.getSnapshot().lastRecordAt, 12345);
+    assert.equal(bridge.buildCloudStatusSnapshot().devices[0].online, false);
+    bridge.selectWorkstation(laptop.deviceId);
+    assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
+    assert.equal(bridge.getSnapshot().workstation.online, false);
+    assert.equal(bridge.buildCloudStatusSnapshot().workstationId, laptop.deviceId);
+    assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [laptop.deviceId]);
+    for (const method of ["send", "matter_create", "matter_instruct"]) {
+      assert.equal((await bridge.invokeCloudWorkspaceRpc(method)).queued, true);
+      assert.equal(calls.at(-1).args.targetDeviceId, laptop.deviceId);
+    }
+    for (const method of ["approval_resolve", "matter_set_disposition", "artifact_read", "workspace_backup_export"]) {
+      await assert.rejects(bridge.invokeCloudWorkspaceRpc(method));
+    }
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
+    assert.equal(bridge.getSnapshot().workstationState, "unavailable");
+    assert.equal(bridge.getSnapshot().pendingApprovals.length, 0);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"));
+    assert.equal(calls.length, 4);
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac, { ...laptop, online: true }] });
+    assert.equal(bridge.getSnapshot().workstation.online, true);
+    assert.equal(bridge.getSnapshot().workstation.deviceId, laptop.deviceId);
+  } finally { env.restore(); }
+});
+
+test("device links wait for authentication, survive reload in the same account, and fail closed on old servers or unknown targets", async () => {
+  let capabilities = ["workspace_device.v1"];
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async path => {
+      if (path === "/v1/meta/region") return Response.json({ ok: true, capabilities });
+      if (path === "/v1/devices") return Response.json({ devices: [mac, laptop] });
+      if (path === "/v1/auth/email/verify") return Response.json({
+        user: webUser.user, device: { deviceId: webUser.deviceId, name: "web" }, tokens: webUser,
+      });
+      assert.fail("Unexpected request " + path);
+    },
+  });
+  const bridge = new CloudWebBridge();
+  try {
+    window.location.search = "?device=pc_2&invite=team123";
+    await bridge.init();
+    assert.equal(window.location.search, "?device=pc_2&invite=team123");
+    await bridge.verifyEmailOtp({ email: "test@example.test", code: "123456" });
+    await waitUntil(() => bridge.getSnapshot().workstation?.deviceId === laptop.deviceId);
+    assert.equal(window.location.search, "?invite=team123");
+    const reload = new CloudWebBridge();
+    reload.resetWorkstation();
+    loadComputers(reload, [mac, laptop]);
+    assert.equal(reload.getSnapshot().workstation.deviceId, laptop.deviceId);
+    reload.session = { ...webUser, user: { id: "another-user" } };
+    reload.resetWorkstation();
+    loadComputers(reload, [mac, laptop]);
+    assert.equal(reload.getSnapshot().workstationState, "choose");
+    window.location.search = "?device=missing";
+    reload.resetWorkstation();
+    loadComputers(reload, [mac]);
+    assert.equal(reload.getSnapshot().workstationState, "unavailable");
+    await assert.rejects(reload.invokeCloudWorkspaceRpc("matter_create"));
+    capabilities = [];
+    await reload.refreshMeta();
+    reload.selectWorkstation(mac.deviceId);
+    assert.equal(reload.getSnapshot().workstationState, "unsupported");
+    await assert.rejects(reload.invokeCloudWorkspaceRpc("send"));
+  } finally {
+    bridge.disconnectRealtime();
+    env.restore();
+  }
+});
+
+test("switching computers discards late reads and cancels sends still preparing attachments", async () => {
+  const first = Promise.withResolvers();
+  const env = installMockBrowserEnv({ fetchImpl: async (_path, init) =>
+    JSON.parse(init.body).args.targetDeviceId === mac.deviceId ? first.promise : Response.json({ ok: true, result: "second" }),
+  });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge, [mac, laptop]);
+    bridge.selectWorkstation(mac.deviceId);
+    const assertCurrent = bridge.captureWorkstation();
+    const initial = bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "shared" });
+    bridge.selectWorkstation(laptop.deviceId);
+    assert.throws(assertCurrent);
+    assert.equal(await bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "shared" }), "second");
+    first.resolve(Response.json({ ok: true, result: "first" }));
+    await assert.rejects(initial);
+  } finally { env.restore(); }
 });

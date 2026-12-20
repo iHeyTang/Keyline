@@ -75,6 +75,7 @@ test("team storage and personal allowances stay separate, including legacy team 
   const teams = [{...summary.teams[0],teamStorageMB:256,teamUsedBytes:8388608,teamRetentionDays:11}];
   const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10}};
   const view = page({teams,plans:[old, {...old,id:"new",name:"Shared",limits:{...old.limits,teamStorageMB:1024,teamRetentionDays:14}}]});
+  assert.match(view, /本机备份保存在电脑上|Local backups stay on your computer/);
   assert.match(view,/8 MiB \/ 256 MiB/);
   assert.match(view,/3 MiB \/ (不限|Unlimited)/);
   assert.match(view,/11 天|11 days/);

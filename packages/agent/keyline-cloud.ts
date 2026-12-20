@@ -405,6 +405,7 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
     supportedFeatures: [
       "sync.v3",
       "workspace_projection.v1",
+      "workspace_device.v1",
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
@@ -1156,6 +1157,46 @@ export class KeylineCloudService {
       res = await send(true);
     }
     return res;
+  }
+
+  /** Opening a second computer must not import its data or dispatch to a fallback computer. */
+  async remoteWorkspaceRpc(input: Record<string, unknown>): Promise<unknown> {
+    await this.init();
+    const { method, targetDeviceId, userId, serverUrl } = input;
+    const ensureTarget = () => {
+      if (!this.isSignedIn() || !this.state.user || this.state.user.id !== userId || this.state.serverUrl !== serverUrl) {
+        throw new Error("账号已切换，请重新选择电脑。");
+      }
+      const device = this.devices.find(d => d.deviceId === targetDeviceId);
+      if (!device || device.isCurrentDevice || device.deviceId === this.getStatusSnapshot().deviceId ||
+        device.capabilities?.supportsWorkstation === false || device.capabilities?.isWebClient ||
+        /web$|^(?:android|ios|ipados)$/i.test(device.platform)) {
+        throw new Error("找不到这台电脑，请刷新设备列表。");
+      }
+    };
+    ensureTarget();
+    if (typeof method !== "string" || !["channel_workspace_bundle", "snapshot", "matter_xray", "send",
+      "matter_create", "matter_instruct"].includes(method)) throw new Error("无法远程执行此操作。");
+    // Older servers interpret a target as a hint and can execute on another device.
+    // Require an explicit capability even if no metadata has been fetched yet.
+    if (!this.serverCapabilities?.has("workspace_device.v1")) {
+      await this.fetchServerMeta();
+      ensureTarget();
+      if (!this.serverCapabilities?.has("workspace_device.v1")) {
+        throw new Error("当前云端尚不支持按电脑访问，请升级云端后重试。");
+      }
+    }
+    const args = input.args && typeof input.args === "object" ? input.args as Record<string, unknown> : {};
+    const payload: Record<string, unknown> = { targetDeviceId };
+    for (const key of ["orgId", "channelId", "taskId", "text", "instruction", "requestId", "ownerAgentId", "projectId"]) {
+      if (typeof args[key] === "string" && args[key]) payload[key] = args[key];
+    }
+    const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
+      method: "POST", body: { method, args: payload },
+    });
+    ensureTarget();
+    if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
+    return response.result;
   }
 
   async getEntitlements() {

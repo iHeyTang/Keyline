@@ -69,7 +69,7 @@ export function MobileApprovalCard({
   const linkedMatterId = approval.rootTaskId || approval.taskId;
 
   const handleAction = async (status: "approved" | "rejected") => {
-    if (submitting) return;
+    if (submitting || !store.workstationOnline) return;
     setSubmitting(status);
     try {
       const chosenOptionId = status === "approved"
@@ -238,7 +238,7 @@ export function MobileApprovalCard({
             placeholder={tr("补充审批说明（可选）", "Optional approval note")}
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            disabled={submitting !== null}
+            disabled={!store.workstationOnline || submitting !== null}
           />
         ) : (
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -274,11 +274,12 @@ export function MobileApprovalCard({
         </div>
       )}
 
+      {!store.workstationOnline && <p className="m-approval-summary">{tr("请等「{name}」上线后再审批。", "Wait for {name} to be online before reviewing.", { name: store.workstationName })}</p>}
       <div className={`m-approval-actions${isSecretInput ? " is-single" : ""}`}>
         <button
           type="button"
           className="m-btn m-btn-danger-soft"
-          disabled={submitting !== null}
+          disabled={!store.workstationOnline || submitting !== null}
           onClick={() => { void handleAction("rejected"); }}
         >
           {submitting === "rejected" ? <span className="m-spinner is-sm" /> : tr("拒绝", "Reject")}
@@ -288,7 +289,7 @@ export function MobileApprovalCard({
           <button
             type="button"
             className="m-btn m-btn-primary"
-            disabled={submitting !== null || (orderedChoices.length > 0 && !selectedOptionId)}
+            disabled={!store.workstationOnline || submitting !== null || (orderedChoices.length > 0 && !selectedOptionId)}
             onClick={() => { void handleAction("approved"); }}
           >
             {submitting === "approved"

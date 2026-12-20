@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import type { BackupV2Counts, FullBackupInspection } from "../../packages/agent/workspace-backup-v2.ts";
+import type { LocalSnapshotSummary, WorkspaceBackupSyncConfig } from "../../packages/agent/workspace-sync.ts";
 import { Button } from "../../packages/ui/index.js";
+import { otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { isWebShellDocument } from "../shared/mobile-web";
+import { getProviderTitle, type SyncStatus } from "./sync-provider";
+import type { SettingsLocation } from "./settings-navigation";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
@@ -57,52 +64,6 @@ interface UsageAnalyticsSummary {
   byProvider: (UsageAnalyticsRow & { providerId: string })[];
   byAgent: (UsageAnalyticsRow & { agentId: string })[];
   byProject: (UsageAnalyticsRow & { projectId: string })[];
-}
-
-interface BackupV2Counts {
-  organizations: number;
-  projects: number;
-  agents: number;
-  memories: number;
-  wikiFiles: number;
-  skills: number;
-  mcpServers: number;
-  playbooks: number;
-  schedules: number;
-  watchers: number;
-  githubWatchers: number;
-  connectors: number;
-  microTools: number;
-  microToolDataFiles: number;
-  browserBookmarks: number;
-  encryptedSecrets: number;
-}
-
-interface FullBackupInspection {
-  schemaVersion: number;
-  format: "zip_v2" | "json_v1";
-  exportedAt: number;
-  redactedSecrets: boolean;
-  hasEncryptedSecrets: boolean;
-  requiresPassphrase: boolean;
-  sourceHomeDir?: string;
-  counts: BackupV2Counts;
-}
-
-interface LocalSnapshotSummary {
-  id: string;
-  filename: string;
-  path: string;
-  createdAt: number;
-  sizeBytes: number;
-  counts?: BackupV2Counts;
-}
-
-interface LocalSnapshotConfig {
-  autoSnapshotEnabled: boolean;
-  autoSnapshotIntervalHours: number;
-  autoSnapshotKeepCount: number;
-  lastSnapshotAt?: number;
 }
 
 function formatSharePercent(part: number, total: number): string {
@@ -651,13 +612,84 @@ function readBrowserLibraryForBackup(): Record<string, unknown> | null {
   }
 }
 
-export function BackupAndDeeplinkPreferences() {
+const CloudSyncPreferences = lazy(() =>
+  import("./CloudSyncSettings").then(({ CloudSyncPreferences }) => ({ default: CloudSyncPreferences })),
+);
+
+interface BackupPageProps {
+  location?: SettingsLocation;
+  onOpenAccount?: () => void;
+}
+
+export function BackupAndDeeplinkPreferences(props: BackupPageProps) {
+  return isWebShellDocument() ? <WebBackupPreferences {...props} /> : <DeviceBackupPreferences {...props} />;
+}
+
+function WebBackupPreferences(props: BackupPageProps) {
   const { tr } = useI18n();
+  const [status, setStatus] = useState<CloudStatusSnapshotView | null>();
+  useEffect(() => {
+    let mounted = true;
+    let dispose: UnlistenFn | undefined;
+    let receivedUpdate = false;
+    void listen<CloudStatusSnapshotView>("cloud-state-update", ({ payload }) => {
+      if (!mounted) return;
+      receivedUpdate = true;
+      setStatus(payload);
+    }).then(unlisten => {
+      if (mounted) dispose = unlisten;
+      else unlisten();
+    }).catch(() => {});
+    void workspaceRpc<CloudStatusSnapshotView>("cloud_status_get").catch(() => null).then(next => {
+      if (mounted && !receivedUpdate) setStatus(next);
+    });
+    return () => { mounted = false; dispose?.(); };
+  }, []);
+
+  const device = status?.signedIn && status.workstationId
+    ? otherComputers(status).find(d => d.deviceId === status.workstationId)
+    : undefined;
+  if (status === undefined) return <p className="settings-note" role="status">{tr("正在确认目标电脑…", "Checking the selected computer…")}</p>;
+  if (!device?.online) return (
+    <SettingsGroup>
+      <SettingsRow
+        label={device
+          ? tr("「{name}」已离线", "“{name}” is offline", {name: device.name || device.deviceId})
+          : tr("请先选择一台在线电脑", "Select an online computer first")}
+        description={tr(
+          "备份和同步设置保存在各台电脑上。请打开目标电脑上的 Keyline，或直接在该电脑的「设置 → 备份与恢复」中操作。",
+          "Backups and sync settings belong to each computer. Open Keyline on the target computer or use Settings → Backup & Restore there.",
+        )}
+      />
+    </SettingsGroup>
+  );
+  // A file chosen for one computer must never be restored on another after a switch.
+  return <DeviceBackupPreferences key={JSON.stringify([status?.user?.id, device.deviceId])} {...props} device={device} />;
+}
+
+function DeviceBackupPreferences({ location, onOpenAccount, device }: BackupPageProps & { device?: CloudDeviceView }) {
+  const { tr } = useI18n();
+  const targetDeviceId = device?.deviceId;
+  const remoteName = device && (device.name || device.deviceId);
+  const backupRpc = useCallback(<T,>(method: string, args: Record<string, unknown> = {}) => {
+    const scoped = targetDeviceId && method.startsWith("workspace_") ? { ...args, targetDeviceId } : args;
+    return workspaceRpc<T>(method, scoped);
+  }, [targetDeviceId]);
+  const [syncOpen, setSyncOpen] = useState(location?.target === "backup-sync");
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
+  const syncToggle = useRef<HTMLButtonElement>(null);
+  const loadedSync = !!syncStatus;
+  useEffect(() => {
+    if (syncOpen && loadedSync) syncToggle.current?.scrollIntoView({block: "start"});
+  }, [syncOpen, loadedSync]);
+  useEffect(() => {
+    if (location?.target === "backup-sync") setSyncOpen(true);
+  }, [location]);
   const [busy, setBusy] = useState(false);
   const showNotice = useNotice();
   const [error, setError] = useState("");
   const [includeToolData, setIncludeToolData] = useState(false);
-  const [includeBrowserLibrary, setIncludeBrowserLibrary] = useState(true);
+  const [includeBrowserLibrary, setIncludeBrowserLibrary] = useState(!device);
   const [exportPassphrase, setExportPassphrase] = useState("");
   const [pendingPayload, setPendingPayload] = useState<{ base64?: string; json?: string } | null>(null);
   const [pendingSummary, setPendingSummary] = useState<FullBackupInspection | null>(null);
@@ -665,19 +697,25 @@ export function BackupAndDeeplinkPreferences() {
   const [restorePassphrase, setRestorePassphrase] = useState("");
 
   const [snapshots, setSnapshots] = useState<LocalSnapshotSummary[]>([]);
+  const [pendingSnapshot, setPendingSnapshot] = useState<{id: string; action: "restore" | "delete"} | null>(null);
   const [showAllSnapshots, setShowAllSnapshots] = useState(false);
   const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
-  const [snapshotConfig, setSnapshotConfig] = useState<LocalSnapshotConfig | null>(null);
+  const [snapshotConfig, setSnapshotConfig] = useState<WorkspaceBackupSyncConfig | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    void workspaceRpc<{ snapshots: LocalSnapshotSummary[]; config: LocalSnapshotConfig }>("workspace_snapshots_list")
-      .then(({ snapshots, config }) => {
-        setSnapshots(snapshots ?? []);
-        setSnapshotConfig(config ?? null);
-      })
-      .catch(() => { /* non-fatal on initial load */ });
-  }, []);
+  const [snapshotError, setSnapshotError] = useState(false);
+  const loadSnapshots = useCallback(async () => {
+    setSnapshotError(false);
+    try {
+      const { snapshots, config } = await backupRpc<{ snapshots: LocalSnapshotSummary[]; config: WorkspaceBackupSyncConfig }>("workspace_snapshots_list");
+      setSnapshots(snapshots ?? []);
+      setSnapshotConfig(config ?? null);
+      setSnapshotError(!config);
+    } catch {
+      setSnapshotError(true);
+    }
+  }, [backupRpc]);
+  useEffect(() => { void loadSnapshots(); }, [loadSnapshots]);
 
   const handleExportV2 = async () => {
     if (busy) return;
@@ -689,7 +727,7 @@ export function BackupAndDeeplinkPreferences() {
     setError("");
     showNotice("");
     try {
-      const res = await workspaceRpc<{
+      const res = await backupRpc<{
         filename: string;
         base64: string;
         sizeBytes: number;
@@ -723,7 +761,9 @@ export function BackupAndDeeplinkPreferences() {
   };
 
   const handleFileSelected = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || busy) return;
+    setBusy(true);
+    setRestoreConflictMode("merge_new");
     setError("");
     showNotice("");
     setRestorePassphrase("");
@@ -732,13 +772,15 @@ export function BackupAndDeeplinkPreferences() {
       const payload = isJson
         ? { json: await file.text() }
         : { base64: arrayBufferToBase64(await file.arrayBuffer()) };
-      const summary = await workspaceRpc<FullBackupInspection>("workspace_backup_inspect_v2", payload);
+      const summary = await backupRpc<FullBackupInspection>("workspace_backup_inspect_v2", payload);
       setPendingPayload(payload);
       setPendingSummary(summary);
     } catch (failure) {
       setPendingPayload(null);
       setPendingSummary(null);
       setError(typeof failure === "string" ? failure : tr("备份文件校验失败。", "Failed to verify backup file."));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -747,7 +789,7 @@ export function BackupAndDeeplinkPreferences() {
     setBusy(true);
     setError("");
     try {
-      const res = await workspaceRpc<{
+      const res = await backupRpc<{
         restored: BackupV2Counts;
         updated: BackupV2Counts;
         skipped: number;
@@ -758,7 +800,7 @@ export function BackupAndDeeplinkPreferences() {
         conflictMode: restoreConflictMode,
         ...(restorePassphrase.trim() ? { passphrase: restorePassphrase.trim() } : {}),
       });
-      if (res.browserLibrary) {
+      if (!device && res.browserLibrary) {
         try {
           window.localStorage.setItem(BROWSER_LIBRARY_STORAGE_KEY, JSON.stringify(res.browserLibrary));
         } catch { /* ignore */ }
@@ -793,7 +835,7 @@ export function BackupAndDeeplinkPreferences() {
     setBusy(true);
     setError("");
     try {
-      const res = await workspaceRpc<{ snapshot: LocalSnapshotSummary; snapshots: LocalSnapshotSummary[] }>(
+      const res = await backupRpc<{ snapshot: LocalSnapshotSummary; snapshots: LocalSnapshotSummary[] }>(
         "workspace_snapshot_create",
         { reason: "manual", includeToolData },
       );
@@ -814,12 +856,13 @@ export function BackupAndDeeplinkPreferences() {
 
   const handleRestoreSnapshot = async (snapshotId: string) => {
     if (busy) return;
+    setPendingSnapshot(null);
     setBusy(true);
     setError("");
     try {
-      const res = await workspaceRpc<{ restored: BackupV2Counts; skipped: number }>(
+      const res = await backupRpc<{ restored: BackupV2Counts; skipped: number }>(
         "workspace_snapshot_restore",
-        { snapshotId, conflictMode: restoreConflictMode },
+        { snapshotId, conflictMode: "merge_new" },
       );
       showNotice(
         tr(
@@ -837,39 +880,57 @@ export function BackupAndDeeplinkPreferences() {
 
   const handleDeleteSnapshot = async (snapshotId: string) => {
     if (busy) return;
+    setPendingSnapshot(null);
     setBusy(true);
+    setError("");
     try {
-      const res = await workspaceRpc<{ snapshots: LocalSnapshotSummary[] }>("workspace_snapshot_delete", { snapshotId });
+      const res = await backupRpc<{ snapshots: LocalSnapshotSummary[] }>("workspace_snapshot_delete", { snapshotId });
       setSnapshots(res.snapshots);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("删除快照失败。", "Failed to delete snapshot."));
     } finally {
       setBusy(false);
     }
   };
 
-  const patchSnapshotConfig = async (patch: Partial<LocalSnapshotConfig>) => {
+  const patchSnapshotConfig = async (patch: Pick<WorkspaceBackupSyncConfig, "autoSnapshotEnabled">) => {
     try {
-      const next = await workspaceRpc<LocalSnapshotConfig>("workspace_sync_config_update", { config: patch });
+      const next = await backupRpc<WorkspaceBackupSyncConfig>("workspace_sync_config_update", { config: patch });
       setSnapshotConfig(next);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("保存快照设置失败。", "Failed to save snapshot settings."));
     }
   };
 
-  const visibleSnapshots = showAllSnapshots ? snapshots.slice(0, 7) : snapshots.slice(0, 1);
+  const visibleSnapshots = showAllSnapshots ? snapshots : snapshots.slice(0, 1);
+  const sync = syncStatus ?? snapshotConfig;
+  const syncActive = sync?.provider && sync.provider !== "none";
+  const counts = pendingSummary?.counts;
+  const hasAutomations = counts && (counts.schedules || counts.watchers || counts.githubWatchers || counts.connectors);
+  const canChooseFile = !device || (typeof File !== "undefined" && typeof File.prototype.arrayBuffer === "function");
 
   return (
     <section className="settings-page sync-page">
-      <SettingsGroup data-settings-target="backup-manual" title={tr("手动备份与恢复", "Manual Backup & Restore")}>
+      {remoteName && (
+        <p className="settings-note" role="status">
+          {tr(
+            "导出文件会下载到当前浏览器。恢复和设置更改会应用到「{name}」。备份书签或处理密钥，请在该电脑的桌面端操作。",
+            "Managing “{name}”. Exports download to this browser. Restores and settings changes apply to the selected computer. Use its desktop app for bookmarks and credentials.",
+            {name: remoteName},
+          )}
+        </p>
+      )}
+      <SettingsGroup data-settings-target="backup-manual" title={tr("换机与手动备份", "Migration & Manual Backup")}>
         <SettingsRow
-          label={tr("导出本地备份", "Export Local Backup")}
-          description={tr("将项目、伙伴、记忆、文档、工具与设置打包成一个文件，方便离线留档或发给新电脑。", "Packages projects, Partners, memories, docs, tools, and settings into a single file for offline archiving or transferring to another computer.")}
+          label={tr("从原电脑导出", "Export from the original computer")}
+          description={tr("备份 Keyline 中的伙伴、项目记录、记忆、文档和设置。项目目录里的文件需要另行复制。", "Back up partners, project records, memories, documents and settings. Copy files in project folders separately.")}
         >
           <div className="sync-inline-controls">
             <Button variant="text" size="small" onClick={() => setExportOptionsOpen((v) => !v)}>
               {exportOptionsOpen ? tr("收起选项", "Hide Options") : tr("更多选项", "More Options")}
             </Button>
             <Button variant="filled" size="small" disabled={busy} onClick={() => void handleExportV2()}>
-              {busy ? tr("导出中…", "Exporting…") : tr("导出备份", "Export Backup")}
+              {tr("导出备份", "Export Backup")}
             </Button>
           </div>
         </SettingsRow>
@@ -881,29 +942,35 @@ export function BackupAndDeeplinkPreferences() {
             >
               <SettingsSwitch checked={includeToolData} onChange={(e) => setIncludeToolData(e.target.checked)} />
             </SettingsRow>
-            <SettingsRow
-              label={tr("一并备份浏览器书签", "Include browser bookmarks")}
-              description={tr("包含内置浏览器的书签与常用站点。", "Includes built-in browser bookmarks and favorite sites.")}
-            >
-              <SettingsSwitch checked={includeBrowserLibrary} onChange={(e) => setIncludeBrowserLibrary(e.target.checked)} />
-            </SettingsRow>
-            <SettingsRow
-              label={tr("备份加密密码（可选）", "Backup encryption passphrase (optional)")}
-              description={tr("填写后将加密打包第三方连接密钥；留空则不包含任何密钥。", "Encrypts and includes third-party connection secrets when set; leave blank to omit all secrets.")}
-            >
-              <SettingsInput
-                type="password"
-                value={exportPassphrase}
-                onChange={(e) => setExportPassphrase(e.target.value)}
-                placeholder={tr("留空则不包含密钥", "Leave blank to omit secrets")}
-                className="sync-input-medium"
-              />
-            </SettingsRow>
+            {!device && (
+              <>
+                <SettingsRow
+                  label={tr("一并备份浏览器书签", "Include browser bookmarks")}
+                  description={tr("包含内置浏览器的书签与常用站点。", "Includes built-in browser bookmarks and favorite sites.")}
+                >
+                  <SettingsSwitch checked={includeBrowserLibrary} onChange={(e) => setIncludeBrowserLibrary(e.target.checked)} />
+                </SettingsRow>
+                <SettingsRow
+                  label={tr("备份加密密码（可选）", "Backup encryption passphrase (optional)")}
+                  description={tr("填写后将加密打包第三方连接密钥；留空则不包含任何密钥。", "Encrypts and includes third-party connection secrets when set; leave blank to omit all secrets.")}
+                >
+                  <SettingsInput
+                    type="password"
+                    value={exportPassphrase}
+                    onChange={(e) => setExportPassphrase(e.target.value)}
+                    placeholder={tr("留空则不包含密钥", "Leave blank to omit secrets")}
+                    className="sync-input-medium"
+                  />
+                </SettingsRow>
+              </>
+            )}
           </>
         )}
         <SettingsRow
-          label={tr("导入备份恢复", "Import Backup to Restore")}
-          description={tr("选择之前导出的 .keyline-backup（或旧版 .json）文件来还原数据。", "Select a previously exported .keyline-backup (or legacy .json) file to restore data.")}
+          label={tr("在新电脑上导入", "Import on the new computer")}
+          description={canChooseFile
+            ? tr("选择 .keyline-backup 或旧版 .json 文件，预览后确认恢复。换机后请检查本机路径、执行引擎和登录状态。", "Preview a .keyline-backup or legacy .json file before restoring. Check local paths, runtimes and sign-ins after migration.")
+            : tr("此浏览器无法读取备份文件。请在「{name}」的桌面端导入。", "This browser cannot read backups. Import on “{name}” in Keyline Desktop.", {name: remoteName ?? ""})}
         >
           <input
             ref={fileInputRef}
@@ -919,7 +986,7 @@ export function BackupAndDeeplinkPreferences() {
           <Button
             variant="capsule"
             size="small"
-            disabled={busy}
+            disabled={busy || !canChooseFile}
             onClick={() => fileInputRef.current?.click()}
           >
             {tr("选择备份文件…", "Choose Backup File…")}
@@ -937,18 +1004,29 @@ export function BackupAndDeeplinkPreferences() {
                 },
               )}
             </div>
+            {Boolean(hasAutomations) && (
+              <p className="settings-note">
+                {tr(
+                  "这份备份含自动化或外部连接。换机时请先暂停原电脑上的相关任务和连接，避免两台电脑重复执行。",
+                  "This backup includes automations or external connections. When migrating, pause them on the original computer first to avoid duplicate runs.",
+                )}
+              </p>
+            )}
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, marginBottom: 8 }}>
               <SettingsSelect
                 value={restoreConflictMode}
                 selectedLabel={restoreConflictMode === "overwrite"
                   ? tr("覆盖更新同名项", "Overwrite existing items")
-                  : tr("仅补充新增（保留本机已有）", "Add new only (keep local items)")}
+                  : tr("仅补充新增（保留已有数据）", "Add new only (keep existing items)")}
                 onChange={(e) => setRestoreConflictMode(e.target.value === "overwrite" ? "overwrite" : "merge_new")}
               >
-                <option value="merge_new">{tr("仅补充新增（保留本机已有）", "Add new only (keep local items)")}</option>
+                <option value="merge_new">{tr("仅补充新增（保留已有数据）", "Add new only (keep existing items)")}</option>
                 <option value="overwrite">{tr("覆盖更新同名项", "Overwrite existing items")}</option>
               </SettingsSelect>
-              {pendingSummary.requiresPassphrase && (
+              {pendingSummary.requiresPassphrase && remoteName && (
+                <span>{tr("网页恢复会跳过密钥。要恢复密钥，请在「{name}」的桌面端导入。", "Web restores skip secrets. To restore secrets, import on “{name}” in Keyline Desktop.", {name: remoteName})}</span>
+              )}
+              {pendingSummary.requiresPassphrase && !device && (
                 <SettingsInput
                   type="password"
                   value={restorePassphrase}
@@ -960,7 +1038,9 @@ export function BackupAndDeeplinkPreferences() {
             </div>
             <div style={{ display: "flex", gap: 8 }}>
               <Button variant="filled" size="small" disabled={busy} onClick={() => void handleConfirmRestore()}>
-                {busy ? tr("恢复中…", "Restoring…") : tr("确认恢复", "Confirm Restore")}
+                {remoteName
+                  ? tr("恢复到「{name}」", "Restore to “{name}”", {name: remoteName})
+                  : tr("确认恢复", "Confirm Restore")}
               </Button>
               <Button
                 variant="text"
@@ -969,6 +1049,7 @@ export function BackupAndDeeplinkPreferences() {
                 onClick={() => {
                   setPendingPayload(null);
                   setPendingSummary(null);
+                  setRestorePassphrase("");
                 }}
               >
                 {tr("取消", "Cancel")}
@@ -980,7 +1061,7 @@ export function BackupAndDeeplinkPreferences() {
 
       <SettingsGroup
         data-settings-target="backup-auto"
-        title={tr("自动时光机", "Auto Time Machine")}
+        title={remoteName ? tr("「{name}」的自动备份", "Automatic backups on “{name}”", {name: remoteName}) : tr("本机自动备份", "Automatic Local Backups")}
         actions={snapshots.length > 1 ? (
           <Button variant="text" size="small" onClick={() => setShowAllSnapshots((v) => !v)}>
             {showAllSnapshots
@@ -990,49 +1071,104 @@ export function BackupAndDeeplinkPreferences() {
         ) : undefined}
       >
         <SettingsRow
-          label={tr("每日自动留档", "Daily Auto Snapshots")}
-          description={snapshotConfig?.lastSnapshotAt
-            ? tr(
-              "每 {hours} 小时在本机留存 1 份（最多保留 {keep} 份），误删随时可退回 · 上次：{time}",
-              "Saves a local snapshot every {hours}h (up to {keep} kept) for quick rollback · Last: {time}",
-              {
-                hours: snapshotConfig.autoSnapshotIntervalHours,
-                keep: snapshotConfig.autoSnapshotKeepCount,
-                time: new Date(snapshotConfig.lastSnapshotAt).toLocaleString(getIntlLocale()),
-              },
-            )
-            : tr(
-              "每天自动在本机悄悄留存一份备份，手滑删错东西可以一键还原。",
-              "Automatically saves a quiet daily local snapshot so accidental deletions can be undone in one click.",
-            )}
+          label={tr("自动保存快照", "Save snapshots automatically")}
+          description={snapshotConfig
+            ? [
+              tr("每 {hours} 小时在这台电脑上保存一次，最多保留 {keep} 份。", "Save a snapshot on this computer every {hours} hours, keeping up to {keep}.", {
+                hours: snapshotConfig.autoSnapshotIntervalHours, keep: snapshotConfig.autoSnapshotKeepCount,
+              }),
+              snapshotConfig.lastSnapshotAt && tr("上次备份：{time}", "Last backup: {time}", {time: new Date(snapshotConfig.lastSnapshotAt).toLocaleString(getIntlLocale())}),
+            ].filter(Boolean).join(" ")
+            : snapshotError
+              ? tr("未能读取快照设置。", "Could not load snapshot settings.")
+              : tr("正在读取快照设置…", "Loading snapshot settings…")}
         >
           <div className="sync-inline-controls">
-            <SettingsSwitch
-              checked={snapshotConfig?.autoSnapshotEnabled ?? true}
-              onChange={(e) => void patchSnapshotConfig({ autoSnapshotEnabled: e.target.checked })}
-            />
+            {snapshotConfig && (
+              <SettingsSwitch
+                aria-label={tr("自动保存快照", "Save snapshots automatically")}
+                checked={snapshotConfig.autoSnapshotEnabled}
+                onChange={(e) => void patchSnapshotConfig({ autoSnapshotEnabled: e.target.checked })}
+              />
+            )}
+            {snapshotError && <Button variant="text" size="small" onClick={() => void loadSnapshots()}>{tr("重试", "Retry")}</Button>}
             <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleCreateSnapshot()}>
               {tr("立即留档", "Snapshot Now")}
             </Button>
           </div>
         </SettingsRow>
-        {visibleSnapshots.map((snap) => (
-          <SettingsRow
-            key={snap.id}
-            label={new Date(snap.createdAt).toLocaleString(getIntlLocale())}
-            description={`${formatBytesShort(snap.sizeBytes)}${snap.counts ? ` · ${summarizeV2Counts(snap.counts, tr)}` : ""}`}
-          >
-            <div className="sync-inline-controls">
-              <Button variant="capsule" size="small" disabled={busy} onClick={() => void handleRestoreSnapshot(snap.id)}>
-                {tr("恢复", "Restore")}
-              </Button>
-              <Button variant="text" size="small" disabled={busy} onClick={() => void handleDeleteSnapshot(snap.id)}>
-                {tr("删除", "Delete")}
-              </Button>
-            </div>
-          </SettingsRow>
-        ))}
+        {visibleSnapshots.map((snap) => {
+          const action = pendingSnapshot?.id === snap.id && pendingSnapshot.action;
+          const name = remoteName || tr("本机", "this computer");
+          return (
+            <SettingsRow
+              key={snap.id}
+              label={new Date(snap.createdAt).toLocaleString(getIntlLocale())}
+              description={action === "delete"
+                ? tr("删除「{name}」上的这份快照？", "Delete this snapshot from “{name}”?", {name})
+                : action === "restore"
+                  ? tr("将快照中的新数据恢复到「{name}」？已有项目会保留。", "Restore new items from this snapshot to “{name}”? Existing items will be kept.", {name})
+                  : `${formatBytesShort(snap.sizeBytes)}${snap.counts ? ` · ${summarizeV2Counts(snap.counts, tr)}` : ""}`}
+            >
+              <div className="sync-inline-controls">
+                {action ? (
+                  <>
+                    <Button variant="capsule" size="small" disabled={busy}
+                      onClick={() => void (action === "delete" ? handleDeleteSnapshot(snap.id) : handleRestoreSnapshot(snap.id))}>
+                      {action === "delete" ? tr("确认删除", "Confirm Delete") : tr("确认恢复", "Confirm Restore")}
+                    </Button>
+                    <Button variant="text" size="small" disabled={busy} onClick={() => setPendingSnapshot(null)}>
+                      {tr("取消", "Cancel")}
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button variant="capsule" size="small" disabled={busy} onClick={() => setPendingSnapshot({id: snap.id, action: "restore"})}>
+                      {tr("恢复", "Restore")}
+                    </Button>
+                    <Button variant="text" size="small" disabled={busy} onClick={() => setPendingSnapshot({id: snap.id, action: "delete"})}>
+                      {tr("删除", "Delete")}
+                    </Button>
+                  </>
+                )}
+              </div>
+            </SettingsRow>
+          );
+        })}
       </SettingsGroup>
+
+      <SettingsGroup data-settings-target="backup-sync">
+        <button
+          type="button"
+          className="sync-disclosure-trigger"
+          ref={syncToggle}
+          aria-expanded={syncOpen}
+          onClick={() => setSyncOpen(open => !open)}
+        >
+          <div className="sync-disclosure-copy">
+            <span className="settings-row-label">{tr("双向同步（高级）", "Two-way Sync (Advanced)")}</span>
+            <span className="settings-row-description">
+              {syncActive ? [
+                getProviderTitle(sync.provider),
+                sync.autoSyncEnabled ? tr("自动同步已开启", "Automatic sync on") : tr("手动同步", "Manual sync"),
+                sync.lastSyncStatus === "error" && tr("上次同步失败", "Last sync failed"),
+              ].filter(Boolean).join(" · ") : tr(
+                "在多台电脑间合并资料。换机和远程访问都无需开启。",
+                "Merge data across computers. Migration and remote access work without sync.",
+              )}
+            </span>
+          </div>
+          <svg className={`sync-chevron${syncOpen ? " is-open" : ""}`} width="14" height="14" viewBox="0 0 16 16"
+            fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m6 3.8 4.2 4.2L6 12.2" />
+          </svg>
+        </button>
+      </SettingsGroup>
+      {syncOpen && (
+        <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取同步设置…", "Loading sync settings…")}</p>}>
+          <CloudSyncPreferences workspaceRpc={backupRpc} remoteName={remoteName} onOpenAccount={onOpenAccount} onStatusChange={setSyncStatus} />
+        </Suspense>
+      )}
 
       {error && <p className="settings-error keyline-error-text" role="alert">{error}</p>}
     </section>

@@ -155,8 +155,8 @@ export function MobilePartnerChat({
   }, [snapshot?.runs]);
 
   const activeRuns = useMemo(
-    () => (snapshot?.runs ?? []).filter((r) => r.status === "running"),
-    [snapshot?.runs],
+    () => store.workstationOnline ? (snapshot?.runs ?? []).filter((r) => r.status === "running") : [],
+    [store.workstationOnline, snapshot?.runs],
   );
 
   const liveRuns = useMemo(
@@ -175,7 +175,7 @@ export function MobilePartnerChat({
     [target.channelId, liveRuns],
   );
 
-  const isRunning = activeRuns.length > 0 || Boolean(activeChatRun);
+  const isRunning = store.workstationOnline && (activeRuns.length > 0 || Boolean(activeChatRun));
 
   const channelApprovals = useMemo(
     () => selectChannelPendingApprovals(store.pendingApprovals, target.channelId),
@@ -238,10 +238,7 @@ export function MobilePartnerChat({
       cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
     } catch (err) {
       setOptimisticMsgs((prev) => prev.filter((m) => m.id !== tempId));
-      store.showToast(
-        err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"),
-        "error",
-      );
+      throw err;
     }
   };
 
@@ -267,7 +264,7 @@ export function MobilePartnerChat({
               className={`m-live-dot${
                 isRunning
                   ? " is-busy"
-                  : store.onlineWorkstations.length > 0
+                  : store.workstationOnline
                     ? ""
                     : " is-off"
               }`}
@@ -275,10 +272,7 @@ export function MobilePartnerChat({
             <span>
               {isRunning
                 ? formatLiveChatPhaseLabel(activeChatRun?.phase ?? activeRuns[0]?.phase)
-                : target.subtitle
-                  || (store.onlineWorkstations.length > 0
-                    ? tr("在线就绪", "Ready")
-                    : tr("离线排队", "Queue Mode"))}
+                : store.workstationOnline ? store.workstationName : tr("离线排队", "Queue Mode")}
             </span>
           </>
         }
@@ -313,8 +307,9 @@ export function MobilePartnerChat({
             <p>
               {agent?.roleTitle || agent?.description
                 || tr(
-                  "直接发消息或上传照片，你电脑上的引擎将立即处理并实时回传。",
-                  "Send a message or photo—your desktop runtime will respond and stream live.",
+                  "给「{name}」上的伙伴发送消息或照片。",
+                  "Send a message or photo to your partner on {name}.",
+                  { name: store.workstationName },
                 )}
             </p>
             <div className="m-quick-prompts">
@@ -323,7 +318,9 @@ export function MobilePartnerChat({
                   key={sample}
                   type="button"
                   className="m-quick-prompt-btn"
-                  onClick={() => { void handleSend(sample, []); }}
+                  onClick={() => { void handleSend(sample, []).catch(err => {
+                    store.showToast(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), "error");
+                  }); }}
                 >
                   {sample}
                 </button>
@@ -447,8 +444,8 @@ export function MobilePartnerChat({
         hintText={
           isRunning
             ? tr("伙伴正在回复中…", "Partner is responding…")
-            : store.onlineWorkstations.length === 0
-              ? tr("无在线电脑 · 消息将入队待上线自动回复", "No desktop online · Messages queue until online")
+            : !store.workstationOnline
+              ? tr("消息等待「{name}」上线后发送", "Messages wait for {name}", { name: store.workstationName })
               : undefined
         }
         onSend={handleSend}

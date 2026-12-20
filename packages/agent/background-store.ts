@@ -18,6 +18,8 @@ export type BackgroundTaskInput = Pick<BackgroundTask,
   "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "maxReviewRounds" | "priority"
 > & {
+  /** Only assigned by the authenticated offline job consumer. */
+  queuedMatterId?: string;
   requestId: string;
   attachments?: string[];
   startPartnerContinuation?: boolean;
@@ -652,7 +654,7 @@ export class BackgroundStore {
       parentTaskId, workspaceMode = "isolated_dir", workspacePath, executionSafetyMode, runtimeProviderId, maxReviewRounds = 3, priority = 0,
       maxRecoveryAttempts = 3, bossSummary,
     } = input;
-    const id = randomUUID();
+    const id = input.queuedMatterId ?? randomUUID();
     const taskKind: TaskKind = input.taskKind ?? (parentTaskId ? "subtask" : "matter");
     let resolvedRootTaskId = input.rootTaskId ?? null;
     let resolvedOrgId: string | null = orgId ?? null;

@@ -26,6 +26,7 @@ import {
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import { useMobileNavigation } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
+import { WorkstationBar } from "../WorkstationBar.tsx";
 import { isServicesLink } from "../services-link.ts";
 import "./mobile.css";
 
@@ -43,7 +44,7 @@ export function MobileWorkbenchApp() {
   const [cloudLanding] = useState(() => isServicesLink(window.location) || new URLSearchParams(window.location.search).has("invite"));
   const store = useMobileWorkspace({ silentInitialSync: cloudLanding });
   const installGuide = useMobilePwaInstallGuide();
-  const navigation = useMobileNavigation(store.bridge.session?.user.id ?? "");
+  const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, store.bridge.workstation?.deviceId]));
   const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
   const [orgSheetOpen, setOrgSheetOpen] = useState(false);
 
@@ -110,8 +111,7 @@ export function MobileWorkbenchApp() {
 
   const meAlertDot =
     store.bridge.wsStatus === "disconnected"
-    || store.bridge.wsStatus === "reconnecting"
-    || store.onlineWorkstations.length === 0;
+    || store.bridge.wsStatus === "reconnecting";
 
   return (
     <div className="m-app" data-mobile-pwa="true">
@@ -119,11 +119,24 @@ export function MobileWorkbenchApp() {
         <div className="m-root-body" hidden={hasPushedPage}>
           <MobileConnectionBanner
             wsStatus={store.bridge.wsStatus}
-            onlineWorkstationCount={store.onlineWorkstations.length}
             onReconnect={store.reconnect}
           />
 
-          {activeTab === "tasks" && (
+          {activeTab !== "me" && <WorkstationBar snapshot={store.bridge} />}
+          {activeTab !== "me" && !store.bridge.workstation && (
+            <>
+              <MobileNavBar title={activeTab === "tasks" ? tr("任务", "Tasks") : activeTab === "partners" ? tr("伙伴", "Partners") : tr("审批", "Approvals")} />
+              <div className="m-empty">
+                <h3>{store.workstations.length ? tr("选择要访问的电脑", "Choose a computer") : tr("连接你的电脑", "Connect your computer")}</h3>
+                <p>{tr("任务、伙伴和审批来自你选择的电脑。团队资料可以直接访问。", "Tasks, partners and approvals belong to the selected computer. Team resources are available independently.")}</p>
+                <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => handleOpenMePage("teams")}>
+                  {tr("我的团队", "My Teams")}
+                </button>
+              </div>
+            </>
+          )}
+
+          {store.bridge.workstation && activeTab === "tasks" && (
             <MobileTasksTab
               store={store}
               onOpenMatter={handleOpenMatter}
@@ -132,7 +145,7 @@ export function MobileWorkbenchApp() {
             />
           )}
 
-          {activeTab === "partners" && (
+          {store.bridge.workstation && activeTab === "partners" && (
             <MobilePartnersTab
               store={store}
               onOpenChat={handleOpenChat}
@@ -140,7 +153,7 @@ export function MobileWorkbenchApp() {
             />
           )}
 
-          {activeTab === "approvals" && (
+          {store.bridge.workstation && activeTab === "approvals" && (
             <MobileApprovalsTab
               store={store}
               onOpenMatter={handleOpenMatter}

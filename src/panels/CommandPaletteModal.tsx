@@ -392,10 +392,18 @@ export function CommandPaletteModal({
       {
         id: "cmd:account",
         group: quickCommandsGroup,
-        title: tr("Keyline 账号与在线设备", "Keyline Account & Online Devices"),
+        title: tr("Keyline 账号与我的设备", "Keyline Account & My Devices"),
         subtitle: tr("登录或管理统一的 Keyline 云账号、我的设备与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
         keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "我的设备"],
         onSelect: () => onNavigate("settings", "account"),
+      },
+      {
+        id: "cmd:backup",
+        group: quickCommandsGroup,
+        title: tr("备份与恢复", "Backup & Restore"),
+        subtitle: tr("导出资料，或从另一台电脑的备份恢复", "Export your data or restore a backup from another computer"),
+        keywords: ["backup", "restore", "sync", "备份", "恢复", "同步", "换机"],
+        onSelect: () => onNavigate("settings", "backup"),
       },
       {
         id: "cmd:runtimes",

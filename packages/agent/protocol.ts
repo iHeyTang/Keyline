@@ -2198,6 +2198,8 @@ export interface PartnerCreationAction {
 }
 
 export interface BackgroundTask {
+  /** Cloud queue receipt only. A local queued task already belongs to the execution engine. */
+  cloudQueued?: boolean;
   partnerCreation?: PartnerCreationState;
   id: string;
   orgId?: string;

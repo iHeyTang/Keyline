@@ -184,6 +184,8 @@ import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import {
   evaluateLocalEngineConsistencyClient,
   pickOnlinePeerWorkstations,
+  otherComputers,
+  type CloudDeviceView,
   type CloudRemoteApprovalView,
   type CloudStatusSnapshotView,
 } from "../shared/cloud-presentation";
@@ -219,6 +221,7 @@ import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./De
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { RemoteWorkbench } from "./RemoteWorkbench";
 import { FirstUseStage } from "./FirstUseStage";
 import {
   OrgEditModal,
@@ -527,7 +530,7 @@ export function AgentWorkspaceWindow({
       setAccountAuthModal({ ...options, open: true });
     });
   }, []);
-  const [selectedWorkstationDeviceId, setSelectedWorkstationDeviceId] = useState<string | null>(null);
+  const [dispatchTarget, setDispatchTarget] = useState<{ deviceId: string; account: string } | null>(null);
   const [singleTurnRuntimeOverride, setSingleTurnRuntimeOverride] = useState<{
     channelId: string;
     providerId: string;
@@ -793,6 +796,28 @@ export function AgentWorkspaceWindow({
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<string | null>(null);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
+  const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
+  const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
+    setDispatchTarget(teamAccount && deviceId ? { deviceId, account: teamAccount } : null);
+  };
+  const [remoteAccess, setRemoteAccess] = useState<{ device: CloudDeviceView; account: string } | null>(null);
+  const openRemoteDevice = useCallback((device: CloudDeviceView) => {
+    if (teamAccount && isTauri()) setRemoteAccess({ device, account: teamAccount });
+  }, [teamAccount]);
+  useEffect(() => {
+    if (remoteAccess && remoteAccess.account !== teamAccount) setRemoteAccess(null);
+  }, [remoteAccess, teamAccount]);
+  useEffect(() => {
+    if (!isTauri() || !cloudStatus?.signedIn) return;
+    const handleOpen = (event: Event) => {
+      const id = (event as CustomEvent<{ deviceId: string }>).detail?.deviceId;
+      const target = otherComputers(cloudStatus).find(d => d.deviceId === id);
+      if (target) openRemoteDevice(target);
+      else setError(trNow("请刷新设备列表，重新选择电脑。", "Refresh and select a computer again."));
+    };
+    window.addEventListener("keyline:open-remote-workspace", handleOpen);
+    return () => window.removeEventListener("keyline:open-remote-workspace", handleOpen);
+  }, [cloudStatus, openRemoteDevice]);
   const directory = useTeamDirectory(teamAccount);
   const openTeams = useCallback(() => {
     if (teamAccount) setTeamHub("");
@@ -1396,27 +1421,21 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const onlinePeerWorkstations = useMemo(
-    () => pickOnlinePeerWorkstations(cloudStatus?.devices ?? []),
-    [cloudStatus?.devices],
+    () => isTauri() && teamAccount ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
+    [cloudStatus?.devices, teamAccount],
   );
-
-  useEffect(() => {
-    if (
-      selectedWorkstationDeviceId
-      && !onlinePeerWorkstations.some((d) => d.deviceId === selectedWorkstationDeviceId)
-    ) {
-      setSelectedWorkstationDeviceId(null);
-    }
-  }, [onlinePeerWorkstations, selectedWorkstationDeviceId]);
+  // A dropped connection or a sign-out must never turn a remote draft into a local send.
+  const unavailableTarget = !!dispatchTarget && (dispatchTarget.account !== teamAccount ||
+    !onlinePeerWorkstations.some(d => d.deviceId === dispatchTarget.deviceId));
 
   const primaryAgentEngineConsistency = useMemo(() => {
     if (!primaryAgent) return null;
     return evaluateLocalEngineConsistencyClient({
       agent: primaryAgent,
       localProviders: bundle?.providers ?? [],
-      remoteDevices: cloudStatus?.devices ?? [],
+      remoteDevices: onlinePeerWorkstations,
     });
-  }, [primaryAgent, bundle?.providers, cloudStatus?.devices]);
+  }, [primaryAgent, bundle?.providers, onlinePeerWorkstations]);
 
   const activeSingleTurnOverride =
     currentChannel && singleTurnRuntimeOverride?.channelId === currentChannel.id
@@ -1768,6 +1787,11 @@ export function AgentWorkspaceWindow({
   const sendPayload = useCallback(async (payload: AgentDraft, targetChannelId: string) => {
     const text = payload.text.trim();
     if (!text && payload.attachments.length === 0) return false;
+    if (unavailableTarget) {
+      setError(trNow("远程电脑不可用，草稿已保留。请等待它上线或重新选择执行电脑。",
+        "Remote computer unavailable. Your draft is kept. Reconnect or select a computer."));
+      return false;
+    }
     setSending(true);
     setError("");
     const knownAgents = bundle?.agents ?? [];
@@ -1835,6 +1859,7 @@ export function AgentWorkspaceWindow({
     loadBundle,
     primaryAgent?.id,
     selectedWorkstationDeviceId,
+    unavailableTarget,
     singleTurnRuntimeOverride,
   ]);
 
@@ -1863,7 +1888,7 @@ export function AgentWorkspaceWindow({
                 setAccountAuthModal({ open: false });
                 signIn.onSuccess(nextStatus);
               } else {
-                setSettingsPage("sync");
+                setSettingsPage("account");
                 setSection("settings");
               }
               showDotWhisper(trNow("Keyline 官方云 OAuth 登录成功", "Signed in to Keyline Cloud via OAuth"));
@@ -5272,7 +5297,7 @@ export function AgentWorkspaceWindow({
     const settledAt = lastRun?.status === "running" ? 0 : (lastRun?.updatedAt ?? 0);
     return `${channelId}:${runs.length}:${lastRun?.status ?? ""}:${settledAt}:${channelDocs.length}`;
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
-  const browserOccluded = commandPaletteOpen
+  const browserOccluded = !!remoteAccess || commandPaletteOpen
     || guideModalTab !== null
     || orgSwitcherOpen
     || teamOpen || joinSpaceModal.open || marketplaceShareOpen || Boolean(marketplaceInspectTarget)
@@ -6347,8 +6372,8 @@ export function AgentWorkspaceWindow({
                   setSettingsPage("services");
                   setSection("settings");
                 }}
-                onOpenCloudSyncSettings={() => {
-                  setSettingsPage("sync");
+                onOpenBackupSettings={() => {
+                  setSettingsPage("backup");
                   setSection("settings");
                 }}
               />
@@ -6387,6 +6412,8 @@ export function AgentWorkspaceWindow({
             <DeskHeaderProvider slot={headerSlotEl}>
         {(showOrgOnboarding || showFirstAgentOnboarding) && (
           <FirstUseStage
+            key={isTauri() ? "desktop" : teamAccount + "/" + cloudStatus?.workstationId}
+            queuedTitles={matters.filter(m => m.task.cloudQueued).slice(0, 3).map(m => m.task.title)}
             orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
@@ -6399,13 +6426,14 @@ export function AgentWorkspaceWindow({
               edit: setEditingOrg,
             } : undefined}
             onSettings={(page) => { setSettingsPage(page); setSection("settings"); }}
-            onReady={async ({ orgId, agentId, deviceId }) => {
+            onOpenDevice={openRemoteDevice}
+            onReady={async ({ orgId, agentId }) => {
               const next = await loadBundle("", orgId);
               if (!next) return;
               const direct = agentId ? findCanonicalDirectChannel(next.channels, agentId)
                 : resolveActiveDirectChannel(next.channels, "", next.agents);
               setChannelId(direct?.id ?? "");
-              setSelectedWorkstationDeviceId(deviceId ?? null);
+              setSelectedWorkstationDeviceId(null);
               setSection("chat");
               requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
             }}
@@ -8009,11 +8037,13 @@ export function AgentWorkspaceWindow({
               {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId || activeSingleTurnOverride) && (
                 <div className="pp-cloud-workstation-bar" role="region" aria-label={tr("执行工位选择", "Execution workstation selector")}>
                   <span className="pp-cloud-workstation-label">
-                    {selectedWorkstationDeviceId
+                    {unavailableTarget
+                      ? tr("远程电脑不可用，请等待上线或切回本机", "Remote computer unavailable. Reconnect or select Local.")
+                      : selectedWorkstationDeviceId
                       ? tr("将在「{device}」执行", "Will run on \"{device}\"", { device: onlinePeerWorkstations.find((d) => d.deviceId === selectedWorkstationDeviceId)?.name ?? tr("远端工位", "Remote Workstation") })
                       : tr("工作台：本机", "Workstation: Local")}
                   </span>
-                  {onlinePeerWorkstations.length > 0 && (
+                  {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId) && (
                     <div className="pp-cloud-workstation-pills">
                       <button
                         type="button"
@@ -9152,6 +9182,15 @@ export function AgentWorkspaceWindow({
         />
       )}
 
+      {remoteAccess && remoteAccess.account === teamAccount && cloudStatus?.user && (
+        <RemoteWorkbench
+          key={remoteAccess.account + "/" + remoteAccess.device.deviceId}
+          userId={cloudStatus.user.id}
+          serverUrl={cloudStatus.serverUrl}
+          device={cloudStatus.devices?.find(d => d.deviceId === remoteAccess.device.deviceId) ?? remoteAccess.device}
+          onClose={() => setRemoteAccess(null)}
+        />
+      )}
       {teamHub !== null && teamAccount && (
         <Modal key={teamAccount} open className="kl-team-modal" title={tr("云协作", "Cloud collaboration")}
           onCancel={() => setTeamHub(null)}

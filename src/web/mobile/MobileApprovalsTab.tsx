@@ -38,7 +38,8 @@ export function MobileApprovalsTab({
       <MobileNavBar
         title={tr("审批", "Approvals")}
         subtitle={
-          approvals.length > 0
+          !store.workstationOnline ? tr("电脑离线，暂不可审批", "Computer offline · Review unavailable")
+          : approvals.length > 0
             ? tr("{count} 项等待你确认", "{count} waiting for you", { count: approvals.length })
             : tr("全部已处理", "All caught up")
         }
@@ -62,8 +63,8 @@ export function MobileApprovalsTab({
           <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
           <p>
             {tr(
-              "当电脑上的 AI 伙伴遇到高风险命令、关键方案拍板或外部发送确认时，会实时推送到这里供你一键审批。",
-              "When AI Partners on your computer pause for command confirmation, plan decisions, or external sends, they appear here in real time.",
+              "所选电脑在线时，你可以在这里确认伙伴的操作请求。",
+              "Review partner requests here while the selected computer is online.",
             )}
           </p>
           <button

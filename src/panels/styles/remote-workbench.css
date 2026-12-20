@@ -1,0 +1,121 @@
+.keyline-modal.kl-remote-modal {
+  --keyline-modal-width: 640px;
+}
+.kl-remote {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--keyline-text-primary);
+}
+.kl-remote small,
+.kl-remote p {
+  margin: 0;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+}
+.kl-remote [role="alert"] {
+  color: var(--keyline-status-error);
+}
+.kl-remote-info,
+.kl-remote nav,
+.kl-remote form > div,
+.kl-remote-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.kl-remote-info button,
+.kl-remote form button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.kl-remote-info span::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 100%;
+  background: var(--keyline-text-secondary);
+}
+.kl-remote-info [data-live="true"]::before {
+  background: var(--keyline-status-success);
+}
+.kl-remote nav {
+  gap: 16px;
+  border-bottom: 1px solid var(--keyline-surface-border);
+}
+.kl-remote nav button,
+.kl-remote-list button {
+  background: transparent;
+  font: inherit;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+.kl-remote nav button {
+  flex-shrink: 0;
+  padding: 6px 0;
+  border-bottom: 2px solid transparent;
+  color: var(--keyline-text-secondary);
+}
+.kl-remote nav button[aria-pressed="true"] {
+  color: var(--keyline-text-primary);
+  border-bottom-color: currentColor;
+  font-weight: 600;
+}
+.kl-remote-list {
+  overflow: auto;
+  max-height: min(34vh, 340px);
+  min-height: 70px;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.kl-remote-list p {
+  padding-block: 22px;
+  text-align: center;
+}
+.kl-remote-list button {
+  padding: 10px 8px;
+  width: 100%;
+  text-align: left;
+  justify-content: space-between;
+  border-radius: 8px;
+}
+.kl-remote-list button:hover {
+  background: var(--keyline-state-hover);
+}
+.kl-remote strong {
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kl-remote-list button small {
+  flex-shrink: 0;
+}
+.kl-remote-list article {
+  padding: 6px 0;
+  white-space: pre-wrap;
+}
+.kl-remote-list article > div {
+  margin-top: 3px;
+}
+.kl-remote textarea,
+.kl-remote select {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--keyline-surface-input);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--keyline-surface-border);
+  border-radius: 9px;
+  padding: 9px 12px;
+  resize: vertical;
+}
+.kl-remote textarea {
+  margin-bottom: 5px;
+}

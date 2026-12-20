@@ -14,9 +14,8 @@ const groups = [
     ["browser", "内置浏览器", "Built-in Browser"],
   ]],
   ["账号与数据", "Account & Data", [
-    ["account", "Keyline 账号", "Keyline Account", "账户 登录 设备 同事 工位 login devices"],
+    ["account", "Keyline 账号", "Keyline Account", "账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 login devices remote access recent activity uploads"],
     ["services", "增值服务", "Add-on Services", "套餐 权益 开通 AI 额度 个人云 云协作 席位 空间 plans quota collaboration services"],
-    ["sync", "云同步", "Cloud Sync", "icloud 坚果云 dropbox webdav 云盘"],
     ["backup", "备份与恢复", "Backup & Restore"],
   ]],
   ["引擎与扩展", "Runtimes & Extensions", [
@@ -38,7 +37,12 @@ const groups = [
   ]],
 ] as const satisfies readonly (readonly [string, string, readonly SettingsEntry[]])[];
 
-export type SettingsPageId = (typeof groups)[number][2][number][0];
+// Older links used a top-level sync page. Keep them actionable without listing it in the rail.
+export type SettingsPageId = (typeof groups)[number][2][number][0] | "sync";
+
+export function resolveSettingsLocation(location: SettingsLocation): SettingsLocation {
+  return location.page === "sync" ? { page: "backup", target: "backup-sync" } : location;
+}
 
 // Keep the searchable names and their in-page destinations together. Aliases work in either language.
 const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
@@ -62,8 +66,9 @@ const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
     ["browser-data", "数据与页签管理", "Data & Tab Management", "缓存 cookie 历史 清除 cache"],
   ],
   backup: [
-    ["backup-manual", "手动备份与恢复", "Manual Backup & Restore", "导出备份 还原"],
-    ["backup-auto", "自动备份", "Automatic Backups", "时光机 快照 snapshots"],
+    ["backup-manual", "换机与手动备份", "Migration & Manual Backup", "导出备份 导入备份 恢复 还原 迁移 export import transfer"],
+    ["backup-auto", "本机自动备份", "Automatic Local Backups", "时光机 快照 snapshots"],
+    ["backup-sync", "双向同步（高级）", "Two-way Sync (Advanced)", "云同步 云盘 cloud sync icloud 坚果云 nutstore dropbox webdav git"],
   ],
   runtimes: [
     ["assistant-model", "系统辅助模型", "System Assistant Model", "自动标题 辅助执行引擎"],
@@ -78,7 +83,7 @@ const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
     ["add-connection", "添加连接", "Add Connection", "添加外部连接 扫码 接入"],
   ],
   notifications: [
-    ["mobile-approval", "手机审批通知", "Mobile Approval Notifications", "远程拍板 审批通道 审批通知 延时 remote approval"],
+    ["mobile-approval", "手机审批通知", "Mobile Approval Notifications", "远程拍板 异机审批 审批通道 审批通知 延时 remote approval"],
     ["alert-routing", "提醒优先级", "Alert Priority", "顺序 routing"],
     ["system-alerts", "系统通知", "System Notifications", "横幅 banner"],
     ["island-alerts", "灵动岛提醒", "Dynamic Island Alerts", "灵动岛通知"],

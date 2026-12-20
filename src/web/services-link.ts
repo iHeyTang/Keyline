@@ -21,3 +21,14 @@ export function consumeTeamInvite(): string {
   window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
   return /^[a-zA-Z0-9_-]{4,128}$/.test(code) ? code : "";
 }
+
+// An invalid target must still suppress automatic selection of a different computer.
+export function consumeDeviceLink(): string | null {
+  if (!window.location.href) return null;
+  const url = new URL(window.location.href);
+  if (!/^\/app\/?$/.test(url.pathname) || !url.searchParams.has("device")) return null;
+  const ids = url.searchParams.getAll("device");
+  url.searchParams.delete("device");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  return ids.length === 1 && ids[0].length <= 256 ? ids[0].trim() : "";
+}

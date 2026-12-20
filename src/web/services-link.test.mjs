@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { consumeTeamInvite, consumeServicesLink, isServicesLink } from "./services-link.ts";
+import { consumeDeviceLink, consumeTeamInvite, consumeServicesLink, isServicesLink } from "./services-link.ts";
 
 test("only the add-on landing URL selects Services, without claiming other deep links", () => {
   const parse = path => isServicesLink(new URL(path, "https://cloud.example.invalid"));
@@ -45,6 +45,28 @@ test("consume a team invitation once and leave other query parameters and histor
     assert.equal(location.href, "https://cloud.example.invalid/app/?task=A1#top");
     location.search = "?invite=https%3A%2F%2Fexample.invalid";
     assert.equal(consumeTeamInvite(), "");
+  } finally {
+    if (saved === undefined) delete globalThis.window;
+    else globalThis.window = saved;
+  }
+});
+
+test("device routes consume one target without losing team links or falling back on malformed links", () => {
+  const saved = globalThis.window;
+  const location = new URL("https://cloud.example.invalid/app/?device=mac%3A1&invite=team42#details");
+  const state = { flag: true };
+  globalThis.window = { location, history: { state, replaceState(previous, _title, path) {
+    assert.equal(previous, state);
+    location.href = new URL(path, location).href;
+  } } };
+  try {
+    assert.equal(consumeDeviceLink(), "mac:1");
+    assert.equal(location.href, "https://cloud.example.invalid/app/?invite=team42#details");
+    assert.equal(consumeDeviceLink(), null);
+    for (const query of ["?device=", "?device=mac&device=pc", "?device=" + "a".repeat(257)]) {
+      location.search = query;
+      assert.equal(consumeDeviceLink(), "");
+    }
   } finally {
     if (saved === undefined) delete globalThis.window;
     else globalThis.window = saved;

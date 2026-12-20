@@ -68,7 +68,7 @@ export function MobileTasksTab({
   const filterChips: Array<{ id: MobileTaskFilter; label: string; count: number }> = [
     { id: "all", label: tr("全部", "All"), count: counts.all },
     { id: "my_turn", label: tr("待处理", "My Turn"), count: counts.my_turn },
-    { id: "in_progress", label: tr("进行中", "Running"), count: counts.in_progress },
+    { id: "in_progress", label: store.workstationOnline ? tr("进行中", "Running") : tr("未完成", "Open"), count: counts.in_progress },
     { id: "waiting", label: tr("搁置", "Waiting"), count: counts.waiting },
     { id: "closed", label: tr("已完成", "Done"), count: counts.closed },
   ];
@@ -176,7 +176,7 @@ export function MobileTasksTab({
       </div>
 
       {store.loading ? (
-        <WorkspaceLoading label={tr("正在同步云端任务", "Syncing tasks")} />
+        <WorkspaceLoading label={tr("正在读取任务", "Loading tasks")} />
       ) : items.length === 0 ? (
         <div className="m-empty">
           <div className="m-empty-icon">
@@ -191,8 +191,8 @@ export function MobileTasksTab({
           </h3>
           <p>
             {tr(
-              "点击右上角「+」即可随时布置任务，即使电脑休眠也会排队并在上线后自动执行。",
-              "Tap + to create a task anytime. Even if your desktop is asleep, it queues and runs once online.",
+              "点击右上角「+」为这台电脑布置任务。",
+              "Tap + to create a task for this computer.",
             )}
           </p>
           <button
@@ -218,6 +218,7 @@ export function MobileTasksTab({
             const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
               pendingApprovalCount: pendingCount,
             });
+            const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
             const projectName = findProjectName(activeProjects, matter.task.projectId);
             const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
@@ -229,7 +230,7 @@ export function MobileTasksTab({
                 onClick={() => onOpenMatter(matter.task.id)}
               >
                 <span className="m-task-glyph-col">
-                  <MatterStatusGlyph kind={sidebarStatus.iconKind} />
+                  <MatterStatusGlyph kind={showRecord ? "waiting" : sidebarStatus.iconKind} />
                 </span>
 
                 <div className="m-cell-body">
@@ -248,7 +249,7 @@ export function MobileTasksTab({
                       <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
                       {projectName && <span className="m-pill is-muted">{projectName}</span>}
                     </div>
-                    {sidebarStatus.railTag && (
+                    {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
                       <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
                         {sidebarStatus.railTag.label}
                       </span>

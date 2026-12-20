@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { summarizeAvailableDeviceEngines } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
-import type { CloudDevice } from "../cloud-bridge.ts";
+import { cloudBridge, type CloudDevice } from "../cloud-bridge.ts";
 import { MobileHandoffSheet } from "./MobileInstallGuide.tsx";
 import { formatMobileTime, formatPlatformLabel } from "./mobile-helpers.ts";
 import {
@@ -79,7 +79,7 @@ export function MobileDevicesPage({
           {/* Desktop Workstations */}
           <div className="m-section-head">
             <span>
-              {tr("电脑工位 ({online}/{total})", "Workstations ({online}/{total})", {
+              {tr("我的电脑 ({online}/{total})", "Workstations ({online}/{total})", {
                 online: store.onlineWorkstations.length,
                 total: store.workstations.length,
               })}
@@ -90,7 +90,7 @@ export function MobileDevicesPage({
               <div className="m-list-cell is-static">
                 <ComputerIcon />
                 <div className="m-cell-body">
-                  <span className="m-cell-title">{tr("尚未绑定电脑工位", "No Desktop Connected")}</span>
+                  <span className="m-cell-title">{tr("尚未连接电脑", "No Desktop Connected")}</span>
                   <span className="m-cell-sub" style={{ whiteSpace: "normal" }}>
                     {tr(
                       "在 Mac 或 Windows 打开 Keyline 并登录同一邮箱后，电脑将自动出现在这里。",
@@ -121,6 +121,13 @@ export function MobileDevicesPage({
                         {agentCount > 0 ? ` · ${tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}` : ""}
                         {!dev.online && dev.lastSeenAt ? ` · ${formatMobileTime(dev.lastSeenAt)}` : ""}
                       </span>
+                      {store.bridge.workstation?.deviceId === dev.deviceId
+                        ? <span className="m-cell-sub">{tr("当前电脑", "Selected computer")}</span>
+                        : store.bridge.workstationState !== "unsupported" && store.bridge.workstationState !== "error" && (
+                          <button type="button" className="m-text-link-btn" onClick={() => cloudBridge.selectWorkstation(dev.deviceId)}>
+                            {tr("切换至这台电脑", "Use this computer")}
+                          </button>
+                        )}
                       {engines.length > 0 && (
                         <div className="m-engine-chips">
                           {engines.map((eng) => (

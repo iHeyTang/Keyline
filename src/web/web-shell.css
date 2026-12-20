@@ -527,3 +527,48 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
     height: 48px;
   }
 }
+
+.kl-workstation {
+  display: flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  padding: 4px 16px;
+  background: var(--keyline-surface-sidebar, var(--m-surface));
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.kl-workstation label {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+
+.kl-workstation-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #90959e;
+}
+
+.kl-workstation-dot[data-online="true"] { background: #26a269; }
+.kl-workstation > span { opacity: .8; flex: 1 1 240px; }
+.kl-workstation select, .kl-workstation button {
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 500;
+  min-height: 30px;
+  max-width: min(320px, 80vw);
+  text-overflow: ellipsis;
+}
+.kl-workstation option { color: CanvasText; background: Canvas; }
+.m-root-body .kl-workstation { padding-block: 2px 6px; }
+.m-root-body .kl-workstation select { min-height: 36px; font-size: 16px; }

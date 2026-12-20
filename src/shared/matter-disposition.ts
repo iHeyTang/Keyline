@@ -509,6 +509,13 @@ export function resolveMatterSidebarStatus(
   phaseLabel: string,
   ctx?: MatterInteractionContext,
 ): MatterSidebarStatusPresentation {
+  if (matter.task.cloudQueued) {
+    const label = tr("等待电脑上线", "Waiting for computer");
+    return {
+      iconKind: "waiting", iconTone: "muted", railTag: { label, tone: "muted" },
+      statusLabel: label, statusTone: "muted",
+    };
+  }
   const state = resolveMatterInteractionState(matter, ctx);
   const iconKind = resolveMatterStatusIconKind(matter, ctx);
 
