@@ -104,6 +104,17 @@ test("unknown service kinds are skipped instead of being labelled as collaborati
   assert.doesNotMatch(page({plans:[unknown],grants:[{...summary.grants[0],plan:unknown}]}), /Future entitlement/);
 });
 
+test("plan details use only the official public URL without client parameters or referrers", () => {
+  const render = serverUrl => html({ state:"ready", serverUrl, summary });
+  const official = render("https://keyline.iheytang.com/app/?settings=services#private");
+  assert.match(official, /套餐说明|Plan details/);
+  assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services" target="_blank" rel="noopener noreferrer"/);
+  assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
+  for (const host of [serverUrl, "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com", "bad-url"]) {
+    assert.doesNotMatch(render(host), /套餐说明|Plan details|keyline\.iheytang\.com/);
+  }
+});
+
 test("personal benefits never offer service administration, even for legacy admin replies", () => {
   for (const origin of [serverUrl, "https://keyline.iheytang.com"]) {
     const view = html({

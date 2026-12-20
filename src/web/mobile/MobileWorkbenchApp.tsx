@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary } from "../../shared/matter-disposition.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
@@ -16,6 +16,8 @@ import { MobileNewTaskPage } from "./MobileNewTaskPage.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import { MobilePartnersTab, type MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
+  BackChevronIcon,
+  MobileNavBar,
   CheckIcon,
   MobileBottomSheet,
   MobileConnectionBanner,
@@ -24,7 +26,10 @@ import {
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import { useMobileNavigation } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
+import { isServicesLink } from "../services-link.ts";
 import "./mobile.css";
+
+const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
 
 /**
  * Pure Mobile-First Keyline Cloud PWA Workbench.
@@ -34,7 +39,8 @@ import "./mobile.css";
  */
 export function MobileWorkbenchApp() {
   const { tr } = useI18n();
-  const store = useMobileWorkspace();
+  const [servicesLanding] = useState(() => isServicesLink(window.location));
+  const store = useMobileWorkspace({ silentInitialSync: servicesLanding });
   const installGuide = useMobilePwaInstallGuide();
   const navigation = useMobileNavigation(store.bridge.session?.user.id ?? "");
   const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
@@ -158,6 +164,23 @@ export function MobileWorkbenchApp() {
 
           return (
             <div key={page.key} hidden={!current}>
+              {page.kind === "services" && (
+                <section className="m-pushed-page m-services" aria-label={tr("增值服务", "Add-on Services")}>
+                  <MobileNavBar title={tr("增值服务", "Add-on Services")} left={
+                    <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
+                      <BackChevronIcon />
+                      <span>{tr("我的", "Me")}</span>
+                    </button>
+                  } />
+                  <div className="m-scroll">
+                    <div className="m-scroll-pad">
+                      <Suspense fallback={<p role="status">{tr("正在读取增值服务…", "Loading add-on services…")}</p>}>
+                        <ServiceSettings />
+                      </Suspense>
+                    </div>
+                  </div>
+                </section>
+              )}
               {page.kind === "appearance" && <MobileAppearancePage onBack={navigation.goBack} />}
               {page.kind === "devices" && <MobileDevicesPage store={store} onBack={navigation.goBack} />}
               {page.kind === "matter" && (

@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ServiceKind, ServicePlan, ServiceResult, ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { Button } from "../../packages/ui/index.js";
+import { useNotice } from "../shared/FloatingNotice";
+import { isWebShellDocument } from "../shared/mobile-web";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
@@ -165,6 +167,26 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
   );
 }
 
+const planGuide = "https://keyline.iheytang.com/services";
+
+function PlanGuide({ serverUrl }: { serverUrl: string }) {
+  const { tr } = useI18n();
+  const showError = useNotice("error");
+  try {
+    if (new URL(serverUrl).origin !== "https://keyline.iheytang.com") return null;
+  } catch { return null; }
+  return (
+    <a className="service-guide" href={planGuide} target="_blank" rel="noopener noreferrer" onClick={event => {
+      if (isWebShellDocument()) return;
+      event.preventDefault();
+      void invoke("agent_runtime_open_url", { url: planGuide }).catch(() =>
+        showError(tr("无法打开套餐说明。", "Could not open plan details.")));
+    }}>
+      {tr("套餐说明", "Plan details")}<span aria-hidden="true"> ↗</span>
+    </a>
+  );
+}
+
 export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
   result?: ServiceResult;
   busy: boolean;
@@ -197,6 +219,7 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
     <div className="settings-page service-settings" aria-busy={busy}>
       <div className="service-account">
         <span>{summary.account.email}</span>
+        <PlanGuide serverUrl={result.serverUrl} />
         {refresh}
       </div>
       <Allowances summary={summary} />
