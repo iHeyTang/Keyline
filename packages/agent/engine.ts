@@ -1149,6 +1149,7 @@ export class AgentEngine {
       },
       getGitHubWatcherCountForEndpoint: (endpointId) => this.store.background.countGitHubWatchersForEndpoint(endpointId),
       resolveToolEmbed: (embedId) => this.store.workspace.getToolEmbed(embedId),
+      onEndpointStatusChange: (update) => this.emitCustomEvent?.("connector-status-changed", update),
       onNotifyUser: (notice) => {
         if (notice.channelId) {
           this.publish(this.snapshot(undefined, notice.channelId));

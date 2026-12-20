@@ -1590,6 +1590,14 @@ impl Client {
             }
             return true;
         }
+        if frame.get("event").and_then(Value::as_str) == Some("connector-status-changed") {
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "connector-status-changed",
+                frame["payload"].take(),
+            );
+            return true;
+        }
         if frame.get("event").and_then(Value::as_str) == Some("a2ui-session-update") {
             let payload = frame["payload"].take();
             let _ = self.app.emit_to(

@@ -1787,18 +1787,13 @@
 .pp-conn-brand-icon {
   position: relative;
   flex: none;
-  display: grid;
-  place-items: center;
   width: 36px;
   height: 36px;
-  border-radius: 9px;
-  background: #ffffff;
-  box-shadow: 0 1px 2.5px rgb(0 0 0 / 7%), 0 0 0 0.5px rgb(0 0 0 / 6%);
 }
 
 .pp-conn-brand-img {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   display: block;
   pointer-events: none;
@@ -2386,10 +2381,6 @@
     background: rgb(255 255 255 / 8%);
     box-shadow: 0 4px 14px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 12%);
   }
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-brand-icon {
-    background: rgb(255 255 255 / 95%);
-    box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
-  }
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-conn-tile-cta {
     background: rgb(255 255 255 / 9%);
     box-shadow: 0 0 0 0.5px rgb(255 255 255 / 10%);
@@ -2455,11 +2446,6 @@
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-tile:hover:not(:disabled) {
   background: rgb(255 255 255 / 8%);
   box-shadow: 0 4px 14px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 12%);
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-brand-icon {
-  background: rgb(255 255 255 / 95%);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 28%);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-conn-tile-cta {

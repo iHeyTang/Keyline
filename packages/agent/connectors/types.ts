@@ -335,6 +335,8 @@ export interface PlatformEndpoint {
   updatedAt: number;
 }
 
+export type ConnectorStatusUpdate = Pick<PlatformEndpoint, "id" | "status" | "lastError" | "updatedAt">;
+
 export interface PlatformEndpointUpsertInput {
   endpointId?: string;
   platform: ConnectorPlatform;
