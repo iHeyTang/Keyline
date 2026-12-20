@@ -1,4 +1,4 @@
-import type { SignalSourceConfig } from "../../../packages/agent/protocol.ts";
+import type { SignalSourceConfig, PlatformEndpoint } from "../../../packages/agent/protocol.ts";
 import { tr } from "../../shared/i18n.ts";
 
 export const bitable = {
@@ -18,16 +18,25 @@ export const bitable = {
       "Watch Feishu Bitable for rows marked pending investigation, automatically create tasks to fix them, open a PR when done, and update the status to pending verification",
     ),
   }),
+  titleHint: (_source: SignalSourceConfig) => "",
   hasAdvanced: (source?: SignalSourceConfig) => source?.kind === "feishu_bitable" &&
     Boolean(source.tableId?.trim() || source.viewId?.trim()),
-  validate: (source?: SignalSourceConfig) =>
-    source?.kind === "feishu_bitable" && source.urlOrToken?.trim() ? null :
-      tr("请粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL."),
-  build(source: SignalSourceConfig | undefined, pollIntervalSec: number, seedExisting: boolean): SignalSourceConfig {
+  validate(source?: SignalSourceConfig, endpoints?: readonly PlatformEndpoint[]) {
+    if (source?.kind !== "feishu_bitable" || !source.urlOrToken?.trim()) {
+      return tr("请粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL.");
+    }
+    const accounts = endpoints?.filter(ep => ep.platform === "feishu" && ep.enabled);
+    if (accounts && (source.endpointId ? !accounts.some(ep => ep.id === source.endpointId) : accounts.length !== 1)) {
+      return tr("请选择已启用的飞书账号。", "Select an enabled Feishu account.");
+    }
+    return null;
+  },
+  build(source: SignalSourceConfig | undefined, pollIntervalSec: number, seedExisting: boolean, endpoints?: readonly PlatformEndpoint[]): SignalSourceConfig {
+    const accounts = endpoints?.filter(ep => ep.platform === "feishu" && ep.enabled);
     const value = source?.kind === "feishu_bitable" ? source : undefined;
     return {
       ...value, kind: "feishu_bitable", urlOrToken: value?.urlOrToken?.trim() || "",
-      endpointId: value?.endpointId || undefined, tableId: value?.tableId?.trim() || undefined,
+      endpointId: value?.endpointId || (accounts?.length === 1 ? accounts[0]?.id : undefined), tableId: value?.tableId?.trim() || undefined,
       viewId: value?.viewId?.trim() || undefined, pollIntervalSec: Math.max(30, pollIntervalSec), seedExisting,
     };
   },

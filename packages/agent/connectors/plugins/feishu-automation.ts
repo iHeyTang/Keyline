@@ -27,8 +27,10 @@ export async function inspectFeishuDraft(connectors:ConnectorManager, prompt:str
   let feishuBitableSchema: AutomationDraftFeishuSchemaHint | undefined;
   if (feishuUrl) {
     try {
+      const accounts = (await connectors.listEndpointSummaries("feishu")).map(item => item.endpoint).filter(ep => ep.enabled);
+      if (accounts.length !== 1) return {};
       const inspected = await connectors.inspectFeishuBitableSchema({
-        urlOrToken: feishuUrl,
+        urlOrToken: feishuUrl, endpointId: accounts[0]!.id,
         sampleCount: 3,
       });
       if (inspected.ok) {
@@ -53,7 +55,8 @@ export async function inspectFeishuDraft(connectors:ConnectorManager, prompt:str
 
 export function draftFeishuSource(trimmed:string, ctx:AutomationDraftContext) {
   const feishuUrl = extractFeishuBitableUrlFromText(trimmed) ?? ctx.feishuBitableSchema?.urlOrToken;
-  const feishuConnector = ctx.connectors.find((c) => c.endpoint.platform === "feishu" && c.endpoint.enabled);
+  const active = ctx.connectors.filter(c => c.endpoint.platform === "feishu" && c.endpoint.enabled && c.binding.enabled);
+  const feishuConnector = new Set(active.map(c => c.endpoint.id)).size === 1 ? active[0] : undefined;
 
   const warnings:string[] = [];
   const schema = ctx.feishuBitableSchema;
@@ -63,7 +66,9 @@ export function draftFeishuSource(trimmed:string, ctx:AutomationDraftContext) {
     if (!feishuUrl) {
       warnings.push("可点「转手工微调」粘贴飞书多维表格链接，或直接「交给伙伴对话配置」。");
     }
-    if (!feishuConnector) {
+    if (!feishuConnector && !schema?.endpointId && active.length) {
+      warnings.push("存在多个飞书账号，请先选择目标账号。");
+    } else if (!feishuConnector && !schema?.endpointId) {
       warnings.push("尚未检测到已启用的飞书连接器，启用前请先在「外部连接」中绑定飞书。");
     }
     const source: SignalFlowRuleInput["source"] = {

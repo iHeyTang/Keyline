@@ -1788,8 +1788,8 @@ export function mergeAutomationAiOutput(
   return merged;
 }
 
-const SIGNAL_FLOW_STRONG_RE = /(?:webhook|连线流|信号流|回写状态|写回飞书|沉淀到\s*wiki|写入\s*wiki)/i;
-const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:飞书群|群消息|群聊)|收到.*(?:飞书|群消息|反馈).*(?:自动|立项|建任务|排查|回写))/i;
+const SIGNAL_FLOW_STRONG_RE = /(?:webhook|连线流|信号流|回写状态|写回表格|沉淀到\s*wiki|写入\s*wiki)/i;
+const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:群消息|群聊)|收到.*(?:群消息|反馈|消息).*(?:自动|立项|建任务|排查|回写))/i;
 const EXPLICIT_SCHEDULE_TIME_RE = /(?:每个?(?:工作日|周[一二三四五六日天]|天|晚|早)|每天|每小时|\d{1,2}\s*[:：点]\s*\d{0,2})/;
 
 export function tryDraftSignalFlowLocally(
@@ -1798,8 +1798,10 @@ export function tryDraftSignalFlowLocally(
 ): AutomationDraft | null {
   const trimmed = prompt.trim();
   const pluginSource = draftBundledSource(trimmed,ctx);
-  const hasStrongSignalIntent = Boolean(pluginSource) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
-  const hasEventSignalIntent = SIGNAL_FLOW_EVENT_RE.test(trimmed) && !EXPLICIT_SCHEDULE_TIME_RE.test(trimmed);
+  const mentionedChannel = pushDirectory(ctx.connectors).resolve(trimmed).platform;
+  const hasStrongSignalIntent = (Boolean(mentionedChannel) && /写回/.test(trimmed)) || Boolean(pluginSource) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
+  const listensToChannel = new RegExp(`监听\\s*(?:${pushDirectory(ctx.connectors).pattern})群`, "iu").test(trimmed);
+  const hasEventSignalIntent = (listensToChannel || SIGNAL_FLOW_EVENT_RE.test(trimmed) || (Boolean(mentionedChannel) && /收到.*(?:自动|立项|建任务|排查|回写)/.test(trimmed))) && !EXPLICIT_SCHEDULE_TIME_RE.test(trimmed);
   if (!hasStrongSignalIntent && !hasEventSignalIntent) {
     return null;
   }

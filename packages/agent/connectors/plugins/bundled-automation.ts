@@ -3,8 +3,10 @@ import type { AutomationDraftContext } from "../../automation-draft.ts";
 import type { ConnectorManager } from "../connector-manager.ts";
 import type { SignalFlowRuleInput } from "../../protocol.ts";
 
-export type BundledDraftHints = FeishuDraftHints;
-const providers = [{ inspect:inspectFeishuDraft, source:draftFeishuSource, writeBack:draftFeishuWriteBack }];
+import { inspectRepositoryDraft, draftRepositorySource, type RepositoryHints } from "./github-automation.ts";
+export type BundledDraftHints = FeishuDraftHints & RepositoryHints;
+const providers = [{ inspect:inspectFeishuDraft, source:draftFeishuSource, writeBack:draftFeishuWriteBack },
+  {inspect:inspectRepositoryDraft, source:draftRepositorySource, writeBack:() => []}];
 
 export async function inspectBundledDrafts(connectors:ConnectorManager, prompt:string):Promise<BundledDraftHints> {
   const result:BundledDraftHints = {};

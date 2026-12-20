@@ -122,7 +122,6 @@ export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
     default: return automationSource(kind)?.label() ?? kind;
     case "connector_event": return tr("外部渠道消息", "Channel Message");
     case "micro_tool": return tr("小工具轮询", "Micro-Tool Poll");
-    case "github_repo": return tr("GitHub 仓库", "GitHub Repo");
     case "web_url": return tr("网页变更", "Webpage Change");
     case "folder": return tr("本地目录", "Local Folder");
     case "webhook": return tr("Webhook 回调", "Webhook");
@@ -294,7 +293,7 @@ export type UnifiedAutomationRule =
 
 function getBaseStarterScenarios(): AutomationStarterScenario[] {
   return [
-    ...automationSources.map(source => source.starter()),
+    ...automationSources.flatMap(source => "starter" in source ? [source.starter()] : []),
     {
       id: "morning-brief",
       kind: "schedule",

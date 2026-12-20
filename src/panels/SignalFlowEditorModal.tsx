@@ -78,10 +78,7 @@ function getAiInspirationPills(t: typeof i18nTr): string[] {
       "工作日早上 9:00 汇总昨日重要进展",
       "Summarize yesterday's key updates every weekday at 9:00 AM",
     ),
-    t(
-      "GitHub 仓库有新 Issue 时自动分析根因并整理修复建议",
-      "When a new GitHub Issue is opened, analyze the root cause and draft fix recommendations",
-    ),
+    ...automationSources.flatMap(source => "inspiration" in source ? [source.inspiration()] : []),
   ];
 }
 
@@ -89,7 +86,6 @@ function getSourceOptions(t: typeof i18nTr): Array<{ value: SignalSourceKind; la
   return [
     ...automationSources.map(source => ({ value: source.kind, label: source.label() })),
     { value: "connector_event", label: t("外部渠道消息（实时）", "External Channel Messages (Real-time)") },
-    { value: "github_repo", label: t("GitHub 仓库动态", "GitHub Repository Activity") },
     { value: "web_url", label: t("网页内容变更", "Webpage Content Changes") },
     { value: "folder", label: t("本地文件夹", "Local Folder") },
     { value: "micro_tool", label: t("小工具轮询", "Micro-Tool Polling") },
@@ -232,8 +228,6 @@ export function SignalFlowEditorModal({
   const [includeNonMention, setIncludeNonMention] = useState(true);
 
   const [sourceToolId, setSourceToolId] = useState("");
-  const [githubRepo, setGithubRepo] = useState("");
-  const [githubEndpointId, setGithubEndpointId] = useState("");
   const [webUrl, setWebUrl] = useState("");
   const [folderPath, setFolderPath] = useState("");
   const [webhookSlug, setWebhookSlug] = useState("");
@@ -275,10 +269,6 @@ export function SignalFlowEditorModal({
   const [dryRunResult, setDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
   const [manualError, setManualError] = useState<string | null>(null);
 
-  const githubEndpoints = useMemo(
-    () => endpoints.filter((ep) => ep.platform === "github" && ep.enabled),
-    [endpoints],
-  );
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
   const enabledMicroTools = useMemo(
@@ -305,11 +295,6 @@ export function SignalFlowEditorModal({
     } else if (src.kind === "micro_tool") {
       setSourceToolId(src.toolId || "");
       setPollIntervalSec(src.pollIntervalSec ?? 180);
-      setSeedExisting(src.seedExisting !== false);
-    } else if (src.kind === "github_repo") {
-      setGithubRepo(src.repo || "");
-      setGithubEndpointId(src.endpointId || "");
-      setPollIntervalSec(src.pollIntervalSec ?? 300);
       setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "web_url") {
       setWebUrl(src.url || "");
@@ -390,8 +375,6 @@ export function SignalFlowEditorModal({
     setConnectorChatId("");
     setIncludeNonMention(true);
     setSourceToolId(enabledMicroTools[0]?.id ?? "");
-    setGithubRepo("");
-    setGithubEndpointId(githubEndpoints[0]?.id ?? "");
     setWebUrl("");
     setFolderPath("");
     setWebhookSlug(`hook-${Date.now().toString(36).slice(-5)}`);
@@ -423,7 +406,7 @@ export function SignalFlowEditorModal({
   const buildManualInput = (): SignalFlowRuleInput => {
     let source: SignalSourceConfig;
     if (sourceEditor) {
-      source = sourceEditor.build(pluginSource, pollIntervalSec, seedExisting);
+      source = sourceEditor.build(pluginSource, pollIntervalSec, seedExisting, endpoints);
     } else if (sourceKind === "connector_event") {
       const ep = endpoints.find((e) => e.id === connectorEndpointId);
       source = {
@@ -439,15 +422,6 @@ export function SignalFlowEditorModal({
         kind: "micro_tool",
         toolId: sourceToolId,
         pollIntervalSec: Math.max(30, pollIntervalSec),
-        seedExisting,
-      };
-    } else if (sourceKind === "github_repo") {
-      source = {
-        kind: "github_repo",
-        endpointId: githubEndpointId || githubEndpoints[0]?.id || "",
-        repo: githubRepo.trim(),
-        events: ["issues_opened", "pr_opened", "issue_comments", "pr_comments"],
-        pollIntervalSec: Math.max(60, pollIntervalSec),
         seedExisting,
       };
     } else if (sourceKind === "web_url") {
@@ -505,7 +479,7 @@ export function SignalFlowEditorModal({
       title,
       sourceKind,
       promptTemplate,
-      sourceKind === "github_repo" ? githubRepo : "",
+      sourceEditor?.titleHint(source),
     );
 
     return {
@@ -563,6 +537,9 @@ export function SignalFlowEditorModal({
 
   const handleNlApply = async () => {
     if (!nlDraft || nlApplying) return;
+    const src = nlDraft.signalFlow?.source;
+    const pluginError = src && automationSource(src.kind)?.validate(src, endpoints);
+    if (pluginError) return setNlError(pluginError);
     const finalTitle = nlEditedTitle.trim() || nlDraft.title;
     const effective: AutomationDraft = { ...nlDraft, title: finalTitle };
     setNlApplying(true);
@@ -646,6 +623,8 @@ export function SignalFlowEditorModal({
 
   // ---- Manual handlers ----
   const handleManualDryRun = async () => {
+    const pluginError = sourceEditor?.validate(pluginSource, endpoints);
+    if (pluginError) return setManualError(pluginError);
     setDryRunning(true);
     setManualError(null);
     setDryRunResult(null);
@@ -665,13 +644,9 @@ export function SignalFlowEditorModal({
   };
 
   const handleManualSave = async () => {
-    const pluginError = sourceEditor?.validate(pluginSource);
+    const pluginError = sourceEditor?.validate(pluginSource, endpoints);
     if (pluginError) {
       setManualError(pluginError);
-      return;
-    }
-    if (sourceKind === "github_repo" && !githubRepo.trim()) {
-      setManualError(tr("请填写 GitHub 仓库（如 owner/repo）。", "Please enter a GitHub repository (e.g. owner/repo)."));
       return;
     }
     if (sourceKind === "web_url" && !webUrl.trim()) {
@@ -710,7 +685,7 @@ export function SignalFlowEditorModal({
     && nlDraft.signalFlow
     && nlDraft.signalFlow.source.kind !== "connector_event"
     && nlDraft.signalFlow.source.kind !== "webhook"
-    && !automationSource(nlDraft.signalFlow.source.kind)?.validate(nlDraft.signalFlow.source),
+    && !automationSource(nlDraft.signalFlow.source.kind)?.validate(nlDraft.signalFlow.source, endpoints),
   );
 
   const selectedSourceLabel = sourceOptions.find((s) => s.value === sourceKind)?.label ?? sourceKind;
@@ -723,7 +698,6 @@ export function SignalFlowEditorModal({
     addFilter: field => setFieldPredicates(prev => [...prev, { field, op: "eq", value: "" }]),
   };
   const selectedConnectorEndpoint = endpoints.find((ep) => ep.id === connectorEndpointId);
-  const selectedGithubEndpoint = githubEndpoints.find((ep) => ep.id === githubEndpointId);
   const selectedSourceTool = enabledMicroTools.find((t) => t.id === sourceToolId);
   const selectedTargetTool = enabledMicroTools.find((t) => t.id === targetToolId);
   const selectedDedupLabel = dedupOptions.find((d) => d.value === dedupMode)?.label ?? dedupOptions[0]!.label;
@@ -1158,32 +1132,6 @@ export function SignalFlowEditorModal({
                   placeholder={tr("群 / 会话 ID（留空监听全部）", "Group / chat ID (leave empty for all)")}
                   onChange={(e) => setConnectorChatId(e.target.value)}
                 />
-              </div>
-            )}
-
-            {sourceKind === "github_repo" && (
-              <div className={githubEndpoints.length > 1 ? "pp-auto-modal-grid" : undefined}>
-                <input
-                  type="text"
-                  className="pp-onboard-input"
-                  value={githubRepo}
-                  placeholder={tr("仓库地址，例如 owner/repo", "Repository, e.g. owner/repo")}
-                  onChange={(e) => setGithubRepo(e.target.value)}
-                />
-                {githubEndpoints.length > 1 && (
-                  <CapsuleSelect
-                    aria-label={tr("GitHub 账号", "GitHub account")}
-                    className="pp-onboard-select"
-                    variant="compact"
-                    selectedLabel={selectedGithubEndpoint ? selectedGithubEndpoint.label : tr("选择 GitHub 连接", "Select GitHub connection")}
-                    value={githubEndpointId}
-                    onChange={(e) => setGithubEndpointId(e.target.value)}
-                  >
-                    {githubEndpoints.map((ep) => (
-                      <option key={ep.id} value={ep.id}>{ep.label}</option>
-                    ))}
-                  </CapsuleSelect>
-                )}
               </div>
             )}
 

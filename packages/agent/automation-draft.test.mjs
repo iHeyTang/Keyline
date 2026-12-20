@@ -534,3 +534,15 @@ test("explicit external push uses active provider, never another endpoint or amb
   const other=mergeAutomationAiOutput(JSON.stringify({kind:"schedule",notifyConnectorBindingId:"bind:feishu-1",notifyExternalChatId:"oc_feishu_rd_group"}),unknownGroup,ctx2);
   assert.equal(other.notifyConnectorBindingId,undefined);
 });
+
+test("repository drafts bind only to a single matching host", async () => {
+  const accounts = [{ id:"a", origin:"https://github.com" }, { id:"b", origin:"https://git.example.org" }];
+  const ctx = {...makeBaseContext(), repositoryAccounts:accounts};
+  const draft = prompt => draftAutomationFromNaturalLanguage({prompt,ctx});
+  const specific = await draft("监听 GitHub https://git.example.org/team/app 有新 Issue 时自动排查");
+  assert.equal(specific.signalFlow.source.endpointId,"b");
+  assert.equal(specific.signalFlow.source.repo,"team/app");
+  const ambiguous = await draft("监听 GitHub team/app 有新 Issue 时自动排查");
+  assert.equal(ambiguous.signalFlow.source.endpointId,"");
+  assert.ok(ambiguous.warnings.length > 0);
+});
