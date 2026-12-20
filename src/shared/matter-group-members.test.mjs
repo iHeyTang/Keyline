@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { resetLocaleForTest, setLocaleForTest } from "./i18n.ts";
 import {
   buildMatterGroupRoster,
   resolveMatterComposerRouting,
@@ -105,7 +106,8 @@ test("resolveMatterComposerRouting surfaces direct mention and multi-mention coo
     ownerName: "superun 开发工程师",
   });
   assert.equal(multiMention?.kind, "multi_partner_owner");
-  assert.match(multiMention?.text ?? "", /superun 开发工程师/);
+  assert.deepEqual(multiMention.targetAgentIds, ["agent:qa", "agent:feishu"]);
+  assert.equal(multiMention.text, "2 位伙伴分别回复，再由「superun 开发工程师」汇总");
 
   // No product-level "复核" routing hints even when legacy commandId is passed.
   assert.equal(
@@ -127,6 +129,19 @@ test("resolveMatterComposerRouting surfaces direct mention and multi-mention coo
   });
   assert.equal(mentionWithLegacyCmd?.kind, "direct_partner");
   assert.deepEqual(mentionWithLegacyCmd?.targetAgentIds, ["agent:qa"]);
+});
+
+test("multi-mention hints count distinct partners and identify who will summarize in English", (t) => {
+  setLocaleForTest("en-US");
+  t.after(resetLocaleForTest);
+  const hint = resolveMatterComposerRouting({
+    text: "@代码审校官 @superun 飞书事务助理 @代码审校官",
+    agents,
+    ownerId: "agent:dev",
+    ownerName: "Alex",
+  });
+  assert.deepEqual(hint.targetAgentIds, ["agent:qa", "agent:feishu"]);
+  assert.equal(hint.text, "2 partners will reply separately. Alex will summarize their replies.");
 });
 
 test("MatterXrayView and MatterGroupMembersButton keep clean human-first UI without review product concepts or asymmetric stop buttons", () => {

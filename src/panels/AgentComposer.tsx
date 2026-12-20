@@ -32,6 +32,7 @@ import {
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
 import {
+  BUILTIN_SLASH_COMMANDS,
   composerSkillDisplay,
   extractPlaybookVariables,
   findActiveComposerTrigger,
@@ -190,13 +191,6 @@ function SlashCommandIcon({ id }: { id: ComposerSlashCommand["id"] }) {
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
           <path d="M3 4.2h1.5M7 4.2h6M3 8h1.5M7 8h6M3 11.8h1.5M7 11.8h4.5" />
-        </svg>
-      );
-    case "review":
-      return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-          <circle cx="7.2" cy="7.2" r="4.4" />
-          <path d="m10.5 10.5 2.8 2.8" />
         </svg>
       );
     case "summarize":
@@ -1307,7 +1301,8 @@ export const AgentComposer = memo(function AgentComposer({
           ]
         : [];
 
-  const effectivePlaceholder = draft.command?.placeholderHint || placeholder;
+  const savedCommand = draft.command && BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.id === draft.command?.id);
+  const effectivePlaceholder = savedCommand?.placeholderHint || draft.command?.placeholderHint || placeholder;
   const clampedActiveIdx = paletteItems.length > 0 ? activeIdx % paletteItems.length : 0;
 
   const activeNoticeText = error || notice || "";

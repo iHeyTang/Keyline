@@ -517,7 +517,7 @@ export function DocumentSidebar({
               <TextField
                 aria-label={tr("文档标题", "Document title")}
                 value={editTitle}
-                placeholder={tr("例如：Plan 或 review.md", "e.g., Plan or review.md")}
+                placeholder={tr("输入文档标题", "Enter a document title")}
                 onChange={(e) => setEditTitle(e.target.value)}
               />
               <CapsuleSelect
@@ -622,7 +622,7 @@ export function DocumentSidebar({
         ) : (
           <div className="pp-ws-empty">
             <div className="pp-ws-empty-title">{tr("暂无计划或文档", "No plans or documents yet")}</div>
-            <p className="pp-ws-empty-desc">{tr("伙伴在制定执行方案或产出审校文档时，会自动同步到这里供阅读与审批。", "Execution plans and review documents created by Partners will sync here for reading and approval.")}</p>
+            <p className="pp-ws-empty-desc">{tr("可在这里查看和编辑文档，或审批待确认的执行计划。", "Read and edit documents or approve pending plans here.")}</p>
             <Button variant="glass" size="small" onClick={startNewDoc}>{tr("+ 手动新建文档", "+ New Document")}</Button>
           </div>
         )}

@@ -190,7 +190,7 @@ test("/review inside a Matter directly invites a reviewer partner into the group
   const followups = store.listFollowupsForMatter(matter.task.id, false);
   assert.equal(followups.length, 1);
   assert.equal(followups[0].assigneeAgentId, dev.id);
-  assert.match(followups[0].text, /代码审校官（独立复核）/, "owner must see reviewer partner's group-chat findings");
+  assert.match(followups[0].text, /代码审校官（复核）/, "owner must see reviewer partner's group-chat findings");
   assert.match(followups[0].text, /空值保护/);
 
   // 2. User runs /review with explicit @ops -> invites @ops directly!

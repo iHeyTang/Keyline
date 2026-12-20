@@ -33,7 +33,10 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import { submissionAttachments } from "./engine-helpers.ts";
+import { assertStringArray } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
+import { isRelayTaskRequestId, usesTemporaryMatterSession } from "./matter-relay.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 import { legacyPartnerCreation, partnerCreationReply, partnerCreationTimeline, projectLegacyPartnerReply } from "./partner-creation-reply.ts";
@@ -1719,10 +1722,10 @@ export class AgentStore {
     let base64Bytes = 0;
     return (inputs ?? []).map((attachment) => {
       if (typeof attachment === "string") {
-        return this.artifact(attachment);
+        return this.artifact(attachment, orgId);
       }
       if ("artifactId" in attachment) {
-        return this.artifact(attachment.artifactId);
+        return this.artifact(attachment.artifactId, orgId);
       }
       if ("stagedPath" in attachment) {
         return this.putArtifactFromStagedFile(
@@ -1761,6 +1764,55 @@ export class AgentStore {
       for (const filename of written) rmSync(filename, { force: true });
       throw error;
     }
+  }
+
+  matterHandoffArtifacts(matter: BackgroundTask, input: {
+    artifactIds?: string[];
+    channelId: string;
+    fromAgentId: string;
+    toAgentId?: string;
+    sourceTaskId?: string;
+    autoWake: boolean;
+  }): string[] {
+    if (!input.artifactIds?.length) return [];
+    const artifactIds = assertStringArray(input.artifactIds, "产物列表", 32);
+    if (input.autoWake) submissionAttachments(artifactIds, "");
+    const source = input.sourceTaskId ? this.background.task(input.sourceTaskId) : matter;
+    const from = this.workspace.getAgent(input.fromAgentId);
+    const to = input.toAgentId ? this.workspace.getAgent(input.toAgentId) : undefined;
+    if (input.channelId !== (matter.channelId ?? DEFAULT_CHANNEL_ID)
+      || (source.rootTaskId ?? source.id) !== matter.id
+      || from.orgId !== matter.orgId || (to && (to.archived || to.orgId !== matter.orgId))) {
+      throw new Error("仅可在当前任务和组织内交接附件。");
+    }
+    // Live run outputs may not be in the task result yet. In-turn uploads may
+    // exist only on a user instruction. Partner mail alone never grants access.
+    const allowed = this.db.prepare(`
+      WITH tasks AS (
+        SELECT id, attachments FROM background_tasks
+        WHERE (id = $root OR root_task_id = $root) AND channel_id = $channel
+      )
+      SELECT id FROM artifacts
+      WHERE id IN (SELECT value FROM json_each($ids))
+        AND (org_id IS NULL OR org_id = $org)
+        AND (
+          run_id IN (SELECT r.id FROM runs r JOIN tasks t ON r.background_task_id = t.id)
+          OR id IN (SELECT a.value FROM tasks t, json_each(t.attachments) a)
+          OR id IN (
+            SELECT a.value FROM agent_mailbox m, json_each(m.artifact_ids_json) a
+            WHERE m.root_task_id = $root AND m.channel_id = $channel
+              AND m.kind = 'boss_instruction' AND m.from_agent_id IS NULL
+          )
+        )
+    `).all({
+      $root: matter.id,
+      $channel: matter.channelId ?? DEFAULT_CHANNEL_ID,
+      $org: matter.orgId ?? null,
+      $ids: JSON.stringify(artifactIds),
+    });
+    if (allowed.length !== artifactIds.length) throw new Error("仅可交接当前任务已授权的附件和产物。");
+    for (const id of artifactIds) this.resolveArtifactBlobPath(id);
+    return artifactIds;
   }
 
   findBackgroundRequest(requestId: string) {
@@ -3031,15 +3083,10 @@ export class AgentStore {
       const body = rawBody
         || (matchedReview?.summary?.trim() || "")
         || (sub.status === "completed"
-          ? (sub.error || (isReviewTurn ? "独立复核已完成。" : "步骤已完成并放行下游依赖。"))
+          ? (sub.error || (isReviewTurn ? "复核已完成。" : "步骤已完成并放行下游依赖。"))
           : "");
-      const isIndependentReview = isReviewTurn && (
-        reviewRequestId.startsWith("independent-review:")
-        || reviewRequestId.startsWith("boss-review:")
-        || reviewRequestId.startsWith("relay:review:")
-        || triggerRelay?.mail.metadata?.relayIntent === "review"
-        || !matchedReview
-      );
+      const isIndependentReview = isReviewTurn && !matchedReview
+        && usesTemporaryMatterSession(sub.taskKind, reviewRequestId);
       const relayMeta = triggerRelay?.mail.metadata;
       const relayIntent = typeof relayMeta?.relayIntent === "string" ? relayMeta.relayIntent : undefined;
       const relayHop = typeof relayMeta?.relayHop === "number" ? relayMeta.relayHop : undefined;
@@ -3140,7 +3187,10 @@ export class AgentStore {
     for (const sub of subtasks) {
       const subRes = liveSubtaskResults.get(sub.id) ?? sub.result;
       for (const art of subRes?.artifacts ?? []) artifactMap.set(art.id, art);
-      for (const artId of sub.attachmentIds ?? []) rememberInputArtifact(artId);
+      // Forwarding a partner's deliverable does not make it a new user upload.
+      if (!isRelayTaskRequestId(subtaskRequestIdByTaskId.get(sub.id))) {
+        for (const artId of sub.attachmentIds ?? []) rememberInputArtifact(artId);
+      }
     }
 
     // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
@@ -3353,12 +3403,14 @@ export class AgentStore {
     matterTimeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
 
     for (const m of mails) {
-      const isBossInput = m.kind === "boss_instruction";
+      if (m.kind === "boss_instruction") {
+        for (const artId of m.artifactIds) rememberInputArtifact(artId);
+      }
+    }
+    for (const m of mails) {
+      if (m.kind === "boss_instruction") continue;
       for (const artId of m.artifactIds) {
-        if (isBossInput) {
-          rememberInputArtifact(artId);
-          continue;
-        }
+        if (m.fromAgentId && inputArtifactMap.has(artId)) continue;
         if (artifactMap.has(artId)) continue;
         try {
           artifactMap.set(artId, this.artifact(artId));
@@ -4588,9 +4640,11 @@ export class AgentStore {
       .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
   }
 
-  artifact(id: string): Artifact {
-    const row = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE id = ?")
-      .get(id) as Artifact | undefined;
+  artifact(id: string, orgId?: string | null): Artifact {
+    const row = this.db.prepare(`
+      SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
+      FROM artifacts WHERE id = ? AND (? IS NULL OR org_id IS NULL OR org_id = ?)
+    `).get(id, orgId ?? null, orgId ?? null) as Artifact | undefined;
     if (!row) throw new Error("未找到附件。");
     return row;
   }

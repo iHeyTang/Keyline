@@ -42,7 +42,7 @@ function finishTaskWithReply(store, orchestrator, task, agentId, channelId, repl
   return run;
 }
 
-test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cleanly with fresh review context and hairline timeline", (t) => {
+test("Scenario 1: review and revision handoffs keep each partner's session and a single timeline", (t) => {
   const dir = tempDir(t);
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -96,8 +96,10 @@ test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cle
 
   const reviewTask1 = store.backgroundDetail(hop1.wokenTaskId, false).task;
   assert.equal(reviewTask1.taskKind, "review");
-  assert.match(store.background.getTaskRequestId(reviewTask1.id) ?? "", /^relay:review:fresh:/);
-  assert.match(reviewTask1.text, /第 1\/10 跳（独立复核/);
+  assert.equal(hop1.contextMode, "clean");
+  assert.equal(hop1.mail.metadata.independentReview, undefined);
+  assert.doesNotMatch(store.background.getTaskRequestId(reviewTask1.id) ?? "", /:fresh:/);
+  assert.match(reviewTask1.text, /第 1\/10 跳（复核/);
 
   // Verify Reviewer's v2 prompt now includes peer roster AND revision target ID!
   const reviewPromptLines = engine.v2PromptLines(reviewer, true, reviewTask1.id, channelId).join("\n");
@@ -148,7 +150,7 @@ test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cle
   engine.orchestrator.onTaskRunFinished(reviewTask1.id, "completed", "核查发现 2 处必须修复的问题，已打回给 superun 开发工程师修改。");
   assert.equal(store.background.task(matter.task.id).matterPhase, "running");
 
-  // Dev fixes both issues and passes back to Reviewer for clean-context re-verification (Hop 3/10)
+  // Dev fixes both issues and passes back to the same reviewer (Hop 3/10)
   const devRevRun = startRunForTask(store, devRevisionTask, dev.id, channelId);
   const hop3 = engine.orchestrator.dispatchMatterHandoff({
     channelId,
@@ -162,6 +164,8 @@ test("Scenario 1: Dev <-> Review self-organizing multi-round relay converges cle
     deferTick: true,
   });
   assert.equal(hop3.hopCount, 3);
+  assert.equal(hop3.contextMode, "continue");
+  assert.equal(hop3.mail.metadata.independentReview, undefined);
   const reviewTask2 = store.backgroundDetail(hop3.wokenTaskId, false).task;
   assert.equal(reviewTask2.taskKind, "review");
 

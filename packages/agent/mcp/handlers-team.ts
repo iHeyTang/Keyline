@@ -83,7 +83,7 @@ import type {
   PartnerConnectorRecord,
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
-import { normalizeMatterContextMode, normalizeMatterRelayIntent } from "../matter-relay.ts";
+import { normalizeMatterContextMode, normalizeMatterRelayIntent, resolveMatterRelayContextMode } from "../matter-relay.ts";
 import { capabilityToUnlockedToolsets } from "./toolset-registry.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
@@ -113,6 +113,28 @@ import {
   type McpRunGrant,
   type McpToolContext,
 } from "./types.ts";
+
+function assertAttachmentGrant(store: AgentStore, grant: McpRunGrant, rootTaskId: string) {
+  const grantedRoot = grant.rootTaskId ?? (grant.taskId
+    ? store.background.findTask(grant.taskId)?.rootTaskId ?? grant.taskId
+    : undefined);
+  if (rootTaskId !== grantedRoot) throw new Error("仅可交接当前任务已授权的附件和产物。");
+}
+
+function mailAttachments(store: AgentStore, grant: McpRunGrant, input: {
+  taskId?: string; rootTaskId?: string; toAgentId?: string; artifactIds: string[]; autoWake: boolean;
+}) {
+  if (!input.artifactIds.length) return [];
+  const source = input.taskId ? store.background.findTask(input.taskId) : undefined;
+  const rootId = input.rootTaskId ?? source?.rootTaskId;
+  const root = rootId ? store.background.findTask(rootId) : source;
+  if (root?.taskKind !== "matter") return input.artifactIds;
+  assertAttachmentGrant(store, grant, root.id);
+  return store.matterHandoffArtifacts(root, {
+    channelId: grant.channelId, sourceTaskId: input.taskId, fromAgentId: grant.agentId, toAgentId: input.toAgentId,
+    artifactIds: input.artifactIds, autoWake: input.autoWake && Boolean(input.toAgentId),
+  });
+}
 
 export async function handleTeamMcpTool(
   ctx: McpToolContext,
@@ -304,15 +326,18 @@ export async function handleTeamMcpTool(
       }
 
       case "team_send_mail": {
+        const taskId = typeof args.taskId === "string" ? args.taskId : grant.taskId;
+        const toAgentId = typeof args.toAgentId === "string" ? args.toAgentId : undefined;
+        const artifactIds = Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [];
         const mail = ws.sendMail({
           channelId: grant.channelId,
-          taskId: typeof args.taskId === "string" ? args.taskId : grant.taskId,
+          taskId,
           fromAgentId: grant.agentId,
-          toAgentId: typeof args.toAgentId === "string" ? args.toAgentId : undefined,
+          toAgentId,
           kind: args.kind as "delegate" | "question" | "answer" | "handoff" | "review_request" | "status",
           subject: String(args.subject ?? ""),
           body: String(args.body ?? ""),
-          artifactIds: Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [],
+          artifactIds: mailAttachments(ctx.store, grant, { taskId, toAgentId, artifactIds, autoWake: args.autoWake === true }),
           hopCount: typeof args.hopCount === "number" ? args.hopCount : 1,
         });
         ctx.callbacks.onMailSent(mail.id, grant.channelId, mail.toAgentId, args.autoWake === true);
@@ -530,9 +555,10 @@ export async function handleTeamMcpTool(
         const intent = normalizeMatterRelayIntent(args.intent);
         const contextMode = normalizeMatterContextMode(args.contextMode);
         const freshContext = typeof args.freshContext === "boolean" ? args.freshContext : undefined;
-        const requestsCleanSelf = contextMode === "clean" || freshContext === true || intent === "review";
-        if (toAgentId === grant.agentId && !requestsCleanSelf) {
-          throw new Error("不能把球传给自己；如需以干净上下文重新独立审视请设置 contextMode='clean'，否则请直接推进或交给其他伙伴。");
+        if (toAgentId === grant.agentId && resolveMatterRelayContextMode({
+          explicitContextMode: contextMode, explicitFreshContext: freshContext, intent, selfHandoff: true,
+        }) !== "clean") {
+          throw new Error("不能把球传给自己。请直接继续，确需新会话时可指定 contextMode='clean'。");
         }
         const returnToAgentId = typeof args.returnToAgentId === "string" && args.returnToAgentId.trim()
           ? args.returnToAgentId.trim()
@@ -553,6 +579,7 @@ export async function handleTeamMcpTool(
         const autoWake = args.autoWake === undefined ? Boolean(rootTaskId) : args.autoWake === true;
 
         if (rootTaskId && ctx.callbacks.onMatterHandoff) {
+          if (artifactIds.length) assertAttachmentGrant(ctx.store, grant, rootTaskId);
           return ctx.callbacks.onMatterHandoff({
             channelId: grant.channelId,
             rootTaskId,
@@ -580,7 +607,7 @@ export async function handleTeamMcpTool(
           kind: "handoff",
           subject,
           body: nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary,
-          artifactIds,
+          artifactIds: mailAttachments(ctx.store, grant, { taskId, rootTaskId, toAgentId, artifactIds, autoWake }),
           metadata: {
             ...(nextAction ? { nextAction } : {}),
             relayIntent: intent,

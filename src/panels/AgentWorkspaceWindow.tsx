@@ -48,6 +48,7 @@ import { formatSecretGuidanceMarkdown } from "../../packages/agent/approval-link
 import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
+  SUGGESTED_SLASH_COMMANDS,
   applyPlaybookVariables,
   composeComposerPrompt,
   extractPlaybookVariables,
@@ -8102,7 +8103,7 @@ export function AgentWorkspaceWindow({
                 ) : undefined}
                 mentionAgents={activeAgents}
                 mentionPartnerMap={agentsById}
-                slashCommands={BUILTIN_SLASH_COMMANDS}
+                slashCommands={SUGGESTED_SLASH_COMMANDS}
                 playbooks={agentPlaybooks}
                 projects={projects}
                 availableSkills={availableComposerSkills}

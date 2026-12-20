@@ -130,6 +130,48 @@ test("buildAutonomyProtocolLines tailors upward-management rules by mode and tru
   assert.equal(buildReplyPresentationTurnCue({}), undefined);
 });
 
+test("parallel mentions give each participant one reply and leave synthesis to the owner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-parallel-guidance-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    seedTestTeam(store.workspace);
+    const owner = store.workspace.getAgent("agent:coordinator");
+    const task = store.createBackgroundTask({
+      requestId: "parallel-proposal",
+      orgId: owner.orgId,
+      title: "产品介绍",
+      text: "核对内容和版式",
+      taskKind: "matter",
+      ownerAgentId: owner.id,
+      assigneeAgentId: owner.id,
+      workspacePath: dir,
+    });
+    const { tasks } = engine.orchestrator.dispatchDirectMentionFanout({
+      rootTaskId: task.id,
+      mentionedAgentIds: ["agent:coder", "agent:ppt"],
+      rawUserText: "请分别核对技术内容和演示文稿版式。",
+      deferTick: true,
+    });
+    assert.equal(tasks.length, 2);
+    for (const participant of tasks) {
+      const agent = store.workspace.getAgent(participant.assigneeAgentId);
+      const prompt = engine.v2PromptLines(agent, true, participant.id, task.channelId).join("\n");
+      assert.match(prompt, /同批伙伴.*不重复派单/);
+      assert.match(prompt, /任务负责人「项目总控」统一汇总.*不发推进卡/);
+      assert.doesNotMatch(prompt, /直接面向老板总结回复|结尾推进卡|team_handoff/);
+    }
+    const cue = buildReplyPresentationTurnCue({ isMatterRelayTurn: true, isMatterFanoutTurn: true });
+    assert.match(cue, /任务负责人统一汇总.*不发推进卡/);
+    const rules = buildAutonomyProtocolLines({ mode: "subtask", isMatterFanoutTurn: true }).join("\n");
+    assert.doesNotMatch(rules, /结尾推进卡|team_handoff/);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("normalizeStructuredDecisionOptions enforces single recommendation, synthesizes judgment defaults, and infers question kind", () => {
   const synthesized = normalizeStructuredDecisionOptions([], { questionKind: "judgment" });
   assert.equal(synthesized.length, 2);

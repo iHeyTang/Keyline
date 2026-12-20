@@ -32,7 +32,6 @@ export interface MatterGroupRoster {
 
 export interface MatterComposerRoutingHint {
   kind: "direct_partner" | "multi_partner_owner";
-  tone: "accent";
   badge: string;
   text: string;
   targetAgentIds: string[];
@@ -202,7 +201,6 @@ export function resolveMatterComposerRouting(params: {
     if (ownerId && target.id === ownerId) return null;
     return {
       kind: "direct_partner",
-      tone: "accent",
       badge: tr("直接发言", "Direct Reply"),
       text: tr("本条将由「{name}」直接回复", "{name} will reply directly to this message", { name: target.name }),
       targetAgentIds: [target.id],
@@ -210,15 +208,13 @@ export function resolveMatterComposerRouting(params: {
   }
 
   if (mentioned.length >= 2) {
-    const names = mentioned.map((a) => a.name).join(tr("、", ", "));
     return {
       kind: "multi_partner_owner",
-      tone: "accent",
       badge: tr("多人协作", "Multi-Partner"),
       text: tr(
-        "已点名 {count} 位伙伴（{names}）· 由负责人「{owner}」统筹推进",
-        "{count} Partners mentioned ({names}) · Coordinated by Lead {owner}",
-        { count: mentioned.length, names, owner: ownerName },
+        "{count} 位伙伴分别回复，再由「{owner}」汇总",
+        "{count} partners will reply separately. {owner} will summarize their replies.",
+        { count: mentioned.length, owner: ownerName },
       ),
       targetAgentIds: mentioned.map((a) => a.id),
     };

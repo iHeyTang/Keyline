@@ -104,8 +104,10 @@ test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan
     const reqId = store.background.getTaskRequestId(sub.id);
     assert.equal(isDirectMentionFanoutRequestId(reqId), true);
     assert.equal(isFreshContextRequestId(reqId), true, "first-time fanout turns start with clean context");
-    assert.match(sub.text, /盲发并行作答/);
-    assert.match(sub.text, /系统会自动交由任务负责人收敛裁决/);
+    assert.match(sub.text, /正在并行处理/);
+    assert.match(sub.text, /只要求检查时不动原件/);
+    assert.match(sub.text, /不要替同伴作答或向同批伙伴重复派单/);
+    assert.match(sub.text, /系统会自动交由任务负责人汇总/);
   }
 
   // Verify selectRunnableTasks selects ALL 3 mentioned partners concurrently in one tick!
@@ -137,9 +139,10 @@ test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan
   assert.equal(store.background.getTaskRequestId(synthTask.id), `finalize:${multi.task.id}`);
   assert.match(synthTask.title, /^汇总多方意见：/);
   assert.match(synthTask.text, /质量验收风险结论/);
-  assert.match(synthTask.text, /情况 A：已收敛，直接输出最终总结/);
-  assert.match(synthTask.text, /情况 B：存在实质硬冲突或关键盲区/);
-  assert.match(synthTask.text, /严禁客套附和/);
+  assert.match(synthTask.text, /直接交付用户要的结果/);
+  assert.match(synthTask.text, /仅当关键证据缺失或结论冲突会影响交付时/);
+  assert.match(synthTask.text, /用户只要求检查时，不要修改或安排返工/);
+  assert.doesNotMatch(synthTask.text, /independent_verify|定向交锋/);
   assert.match(synthTask.text, /project_wiki_write/);
   assert.equal(store.background.task(multi.task.id).matterPhase, "finalizing");
 

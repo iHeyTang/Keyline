@@ -32,6 +32,7 @@ export interface ComposerSlashCommand {
   title: string;
   description: string;
   kind: SlashCommandKind;
+  manualOnly?: boolean;
   allowEmptyBody?: boolean;
   placeholderHint?: string;
   aliases: readonly string[];
@@ -93,10 +94,11 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     name: "review",
     label: "/review",
     title: "独立复核",
-    description: "邀请伙伴在全新无污染上下文中独立复核方案、文档、代码或产出",
+    description: "对照原始要求和提供的材料检查成果，列出问题与依据",
     kind: "mode",
+    manualOnly: true,
     allowEmptyBody: true,
-    placeholderHint: "可选 @指定复核伙伴 或补充检查重点，直接回车邀请伙伴进群独立复核…",
+    placeholderHint: "可补充要检查的内容和重点…",
     aliases: ["audit", "复核", "审查", "检查", "复盘"],
     keywords: ["检查", "复核", "核验", "排查", "挑刺", "审查"],
   },
@@ -164,6 +166,9 @@ export const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
   },
 ];
 
+// Keep the full registry for typed commands, saved drafts, and message history.
+export const SUGGESTED_SLASH_COMMANDS: readonly ComposerSlashCommand[] = BUILTIN_SLASH_COMMANDS.filter((cmd) => !cmd.manualOnly);
+
 const SLASH_LINE_TRIGGER_RE = /(?:^|\n)[ \t]*\/([^\s/]*)$/u;
 const AT_TRIGGER_RE = /(?:^|[\s(（[【,，。！？!?:：;；])@([^\s@,，。！？!?:：;；()（）[\]【】]*)$/u;
 const DOLLAR_TRIGGER_RE = /(?:^|[\s(（[【,，。！？!?:：;；])\$(plugin:[a-z0-9_.-]*(?::[a-z0-9-]*)?|[a-zA-Z_\u4e00-\u9fff][a-zA-Z0-9_\-\u4e00-\u9fff]*)?$/u;
@@ -187,6 +192,11 @@ export function findActiveComposerTrigger(
     const query = slashMatch[1] ?? "";
     const start = safeCaret - query.length - 1;
     if (start >= 0 && before[start] === "/") {
+      // Let Enter submit a complete typed command instead of picking a fuzzy skill match.
+      if (safeCaret === text.length && !before.slice(0, start).trim()) {
+        const parsed = parseLeadingSlashInput(before);
+        if (parsed?.kind === "builtin" && parsed.command.manualOnly) return null;
+      }
       return { trigger: "/", query, start, end: safeCaret };
     }
   }
@@ -403,11 +413,7 @@ export function composeComposerPrompt(input: {
         headers.push("[指令 /plan：请先调研分析并输出清晰的分步实施计划，待我确认后再执行修改或操作]");
         break;
       case "review":
-        if (!body) {
-          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立上下文中，对照原始目标客观复核当前成果（方案、文档、数据、结论或代码），按优先级列出问题与改进建议]");
-        } else {
-          headers.push("[指令 /review：请调用 `independent_verify` 在全新、无当前对话污染的独立上下文中，围绕以下范围与重点客观复核当前成果，按优先级列出问题与改进建议]");
-        }
+        headers.push("[指令 /review：请调用 `independent_verify` 在新会话中对照原始要求和所给材料检查当前成果，优先核实用户指定的重点，按影响列出问题、依据和建议。只做检查，不修改成果或转派修改任务。]");
         break;
       case "summarize":
         if (!body) {

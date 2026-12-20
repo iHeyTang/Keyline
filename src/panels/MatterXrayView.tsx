@@ -23,6 +23,7 @@ import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
   BUILTIN_SLASH_COMMANDS,
+  SUGGESTED_SLASH_COMMANDS,
   applyPlaybookVariables,
   composeComposerPrompt,
   extractPlaybookVariables,
@@ -1484,7 +1485,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   });
 
   const matterSlashCommands = useMemo(
-    () => BUILTIN_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode" && cmd.id !== "review"),
+    () => SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),
     [locale],
   );
 
@@ -3404,10 +3405,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
             const normalizedItemTitle = (ev.title ?? "").trim();
             const isRelayTurn = typeof ev.metadata?.relayIntent === "string" && ev.metadata.relayIntent.length > 0;
-            const redundantReviewTitle = isReviewTurn && (
-              normalizedItemTitle === `独立复核：${matter.task.title}`
-              || normalizedItemTitle === `独立复核：${matter.task.title}`.trim()
-            );
+            const redundantReviewTitle = isReviewTurn && normalizedItemTitle === `独立复核：${matter.task.title}`.trim();
             const showItemTitle = Boolean(
               normalizedItemTitle
               && normalizedItemTitle !== bodyText
