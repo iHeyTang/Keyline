@@ -1,10 +1,11 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ConversationMessage,
   Run,
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { MobileCardInteraction } from "./mobile-card-context.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
 import { KEYLINE_RUNTIME_ID } from "../../../packages/agent/runtime-catalog.ts";
@@ -19,7 +20,6 @@ import { formatMobileTime } from "./mobile-helpers.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
-  MobileCardInteraction,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -92,7 +92,6 @@ export function MobilePartnerChat({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
-  const parentInteraction = useContext(MobileCardInteraction);
   const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
 
   const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
@@ -252,8 +251,7 @@ export function MobilePartnerChat({
   };
 
   const cardInteraction: MatterReplyInteractionState = {
-    ...parentInteraction,
-    busy: parentInteraction.busy || !active || !store.workstationOnline || isRunning
+    busy: !active || !store.workstationOnline || isRunning
       || refreshing || optimisticMsgs.length > 0 || channelApprovals.length > 0,
     onSendPrompt: prompt => handleSend(prompt, []),
     onPrefillPrompt: prompt => prefillRef.current?.(prompt),

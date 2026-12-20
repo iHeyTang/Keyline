@@ -34,7 +34,7 @@ import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
 import { agentExternalUrl, agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
 import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
-import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
+import { MobileCardWorkspace } from "./mobile-card-context.ts";
 import "./mobile.css";
 
 const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
@@ -184,7 +184,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     store.bridge.wsStatus === "disconnected"
     || store.bridge.wsStatus === "reconnecting";
 
-  return (
+  const workbench = (
     <div className="m-app" data-mobile-pwa="true">
       <div className="m-stage">
         <div className="m-root-body" hidden={hasPushedPage}>
@@ -244,8 +244,6 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           )}
         </div>
 
-        <MobileCardWorkspace.Provider value={{ agents: store.agents, matters: store.matters, onOpenLink: openCardLink }}>
-        <MobileCardInteraction.Provider value={{ onOpenNewTask: openCardTask }}>
         {pages.map((page, index) => {
           const current = index === pages.length - 1;
           const previous = pages[index - 1];
@@ -324,8 +322,6 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
             </div>
           );
         })}
-        </MobileCardInteraction.Provider>
-        </MobileCardWorkspace.Provider>
       </div>
 
       {!hasPushedPage && (
@@ -346,5 +342,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />
     </div>
+  );
+
+  return (
+    <MobileCardWorkspace.Provider value={{
+      agents: store.agents, matters: store.matters, onOpenLink: openCardLink, onOpenNewTask: openCardTask,
+    }}>
+      {workbench}
+    </MobileCardWorkspace.Provider>
   );
 }

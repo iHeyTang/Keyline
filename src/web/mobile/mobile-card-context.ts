@@ -3,5 +3,6 @@ import type { KeylineMarkdownWorkspaceState, MatterReplyInteractionState } from 
 
 export const MobileCardInteraction = createContext<MatterReplyInteractionState>({});
 export const MobileCardWorkspace = createContext<Pick<KeylineMarkdownWorkspaceState, "agents" | "matters"> & {
+  onOpenNewTask?: MatterReplyInteractionState["onOpenNewTask"];
   onOpenLink: (href: string) => void;
 }>({ agents: [], matters: [], onOpenLink: () => {} });

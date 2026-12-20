@@ -10,7 +10,8 @@ const bundle = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `
-      export { MobileMarkdown, MobileCardInteraction } from "./mobile/MobilePrimitives.tsx";
+      export { MobileCardInteraction } from "./mobile/mobile-card-context.ts";
+      export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
       export { mobileCardSummary } from "./mobile/mobile-helpers.ts";
     `,
   },
@@ -98,4 +99,11 @@ test("mobile renders structured summary snippets and presents a readable tool ha
   assert.match(html, /概况/);
   assert.match(html, /两项待核对/);
   assert.doesNotMatch(html, /m-md-code-card/);
+});
+
+test("mobile strips private suggestions in completed and streaming messages, including summaries", async () => {
+  const suggestion = fence({ type: "proactive", title: "internal suggestion" }, "keyline-card");
+  assert.equal(mobileCardSummary(suggestion), "");
+  assert.doesNotMatch(await render(suggestion), /internal suggestion|m-md-code-card/);
+  assert.doesNotMatch(await render('```keyline-card\n{"type":"proac', { streaming: true }), /proac|m-md-code-card/);
 });

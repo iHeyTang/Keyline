@@ -3,10 +3,9 @@ import {
   lazy,
   memo,
   Suspense,
+  useCallback,
   useContext,
   useImperativeHandle,
-  type Ref,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,6 +15,7 @@ import {
   type ComponentProps,
   type FormEvent,
   type ReactNode,
+  type Ref,
   type TouchEvent,
 } from "react";
 import { useMobileDraft, type DraftSlot } from "./mobile-draft.ts";
@@ -24,11 +24,9 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
-import { isA2UIFenceLanguage, isA2UIToolFenceLanguage } from "../../../packages/agent/a2ui.ts";
 import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
-import { isSnippetFenceLanguage, isUnclosedFence } from "../../panels/agent-markdown-fence.ts";
+import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fence.ts";
 import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
-import { visualKind } from "../../panels/agent-visual-source.ts";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
@@ -595,8 +593,6 @@ function MobileCodeCard({ language, code }: { language: string; code: string }) 
   );
 }
 
-export { MobileCardInteraction } from "./mobile-card-context.ts";
-
 const MobileRichBlock = lazy(() => import("./MobileRichBlock.tsx"));
 const MobileMarkdownContext = createContext<{ lines?: string[]; superseded: boolean }>({ superseded: true });
 
@@ -608,10 +604,7 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const language = Array.isArray(classes) ? String(classes[0] ?? "").replace(/^language-/, "") : "";
   const source = code.children.map(part => part.type === "text" ? part.value : "").join("").replace(/\n$/, "");
   const fallback = <MobileCodeCard language={language} code={source} />;
-  const kind = isA2UIFenceLanguage(language) ? "a2ui"
-    : isA2UIToolFenceLanguage(language) ? "tool"
-    : isSnippetFenceLanguage(language) ? "card"
-    : visualKind(language);
+  const kind = richFenceKind(language);
   if (!kind) return fallback;
 
   const pending = (
@@ -655,7 +648,7 @@ export const MobileMarkdown = memo(function MobileMarkdown({
   streaming?: boolean;
   superseded?: boolean;
 }) {
-  const stripped = useMemo(() => stripAgentDirectives(text || ""), [text]);
+  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
   const cleaned = useMemo(() => streaming ? remend(stripped) : stripped, [stripped, streaming]);
   const context = useMemo(() => ({
     lines: streaming ? stripped.split("\n") : undefined,

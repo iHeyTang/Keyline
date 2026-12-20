@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Artifact,
   MatterDocument,
@@ -8,6 +8,7 @@ import type {
 } from "../../../packages/agent/protocol.ts";
 import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
 import { LiveAiUpgrade } from "../../shared/PlanGuide";
+import { MobileCardInteraction } from "./mobile-card-context.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
@@ -37,7 +38,6 @@ import {
   ChevronRightIcon,
   FileIcon,
   MobileBottomSheet,
-  MobileCardInteraction,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -119,7 +119,6 @@ export function MobileMatterDetail({
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
-  const parentInteraction = useContext(MobileCardInteraction);
   const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
   const [updating, setUpdating] = useState(false);
   const approvalTarget = useRef<HTMLDivElement>(null);
@@ -375,10 +374,9 @@ export function MobileMatterDetail({
     }
   };
 
-  const cardBusy = parentInteraction.busy || !current || !store.workstationOnline || xray?.matter.task.id !== taskId
+  const cardBusy = !current || !store.workstationOnline || xray?.matter.task.id !== taskId
     || loading || !!error || updating || queued || isRunning || interactionState === "awaiting_approval";
   const cardInteraction: MatterReplyInteractionState = {
-    ...parentInteraction,
     matterId: taskId,
     projectId: matter?.task.projectId,
     matterClosed: interactionState === "closed",

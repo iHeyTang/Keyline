@@ -1,4 +1,4 @@
-import { renderInlineBlocksForExternalText } from "../../../packages/agent/text-sanitize.ts";
+import { renderInlineBlocksForExternalText, stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import type {
   ActiveAsyncCommandSummary,
   AgentProfile,
@@ -46,7 +46,7 @@ export interface MobileMatterStatusPresentation {
 // Only transform assistant summaries, never the original user request or command.
 export function mobileCardSummary(raw: string): string {
   if (!/```[ \t]*(?:a2ui(?:-tool)?|keyline-(?:a2ui|tool|card|snippet))\b/i.test(raw)) return raw;
-  return renderInlineBlocksForExternalText(raw).replace(/\*\*(.+?)\*\*/g, "$1") || raw;
+  return renderInlineBlocksForExternalText(raw).replace(/\*\*(.+?)\*\*/g, "$1") || stripAgentDirectives(raw);
 }
 
 export function formatMobileTime(ts: number | undefined, nowMs = Date.now()): string {

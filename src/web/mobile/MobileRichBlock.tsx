@@ -7,7 +7,7 @@ import {
 } from "../../../packages/agent/a2ui.ts";
 import { InlineA2UICard } from "../../a2ui/InlineA2UICard";
 import { AgentVisual } from "../../panels/AgentVisual";
-import type { AgentVisualKind } from "../../panels/agent-visual-source";
+import type { RichFenceKind } from "../../panels/agent-markdown-fence";
 import { parseAgentSnippetBlock } from "../../panels/agent-snippets";
 import {
   AgentSnippetBlock,
@@ -22,8 +22,6 @@ import "../../../packages/ui/menu.css";
 import "../../shared/code-highlight.css";
 import "./mobile-cards.css";
 
-type Kind = "a2ui" | "tool" | "card" | AgentVisualKind;
-
 // A transcript isn't a running tool. Keep field edits local until a deliberate
 // button tap, and never focus the keyboard or capture paste on message arrival.
 function mobileComponent(component: A2UIComponent): A2UIComponent {
@@ -34,6 +32,10 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
     case "Select":
     case "Switch":
       return { ...component, changeAction: undefined };
+    case "Tabs":
+      return { ...component, action: undefined };
+    case "List":
+      return { ...component, selectAction: undefined };
     case "FileDrop":
       return { id: component.id, type: "Text", variant: "muted", visible: component.visible,
         text: tr("请在电脑端添加文件", "Add files on your computer") };
@@ -42,7 +44,7 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
   }
 }
 
-function parseBlock(kind: Kind, source: string, line: number) {
+function parseBlock(kind: RichFenceKind, source: string, line: number) {
   if (kind === "mermaid" || kind === "vega-lite") return { visual: { kind, source } } as const;
   if (kind === "card") return { cards: parseAgentSnippetBlock(source) };
   const tool = parseInlineA2UIToolEmbed(source);
@@ -66,21 +68,21 @@ function desktopTool(spec: A2UIToolEmbedSpec) {
 }
 
 export default function MobileRichBlock({ kind, source, line = 0, superseded, fallback }: {
-  kind: Kind;
+  kind: RichFenceKind;
   source: string;
   line?: number;
   superseded: boolean;
   fallback: ReactNode;
 }) {
   const interaction = useContext(MobileCardInteraction);
-  const { onOpenLink, agents, matters } = useContext(MobileCardWorkspace);
+  const { onOpenLink, onOpenNewTask, agents, matters } = useContext(MobileCardWorkspace);
   const block = useMemo(() => parseBlock(kind, source, line), [kind, source, line]);
   if (!block) return fallback;
   if (block.visual) return <AgentVisual visual={block.visual} />;
   if (block.tool) return desktopTool(block.tool);
   if (block.surface) {
     return (
-      <MatterReplyInteractionProvider {...interaction}>
+      <MatterReplyInteractionProvider {...interaction} onOpenNewTask={onOpenNewTask}>
         <InlineA2UICard
           surface={block.surface}
           superseded={superseded}
@@ -103,6 +105,9 @@ export default function MobileRichBlock({ kind, source, line = 0, superseded, fa
               <div>{card.type === "schedule" ? card.text : card.description}</div>
               <div>{tr("请在电脑端继续操作", "Continue on your computer")}</div>
             </div>;
+          }
+          if (card.type === "partner_creation" && !matters.some(m => m.task.id === card.taskId && m.task.partnerCreation)) {
+            return <div key={index} className="m-card-note">{tr("请在电脑端查看伙伴名片", "View this partner card on your computer")}</div>;
           }
           return <AgentSnippetBlock key={index} cards={[card]} onOpenLink={onOpenLink} />;
         })}
