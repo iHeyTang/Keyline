@@ -257,7 +257,9 @@ test("a pure keyed tool suppresses changing timestamps and replays only the prev
   assert.equal(get(first.id).status, "accepted");
   assert.equal(sent.length, 1);
   assert.match(sent[0].message.text, /原始报告/);
-  await execute({ changeKey: "empty", summary: "变更时间戳二" });
+  const quiet = await execute({ changeKey: "empty", summary: "变更时间戳二" });
+  assert.equal(quiet.disposition, "closed");
+  assert.ok(store.background.scheduleHistory(rule.id).some(run => run.id === quiet.id));
   assert.equal(sent.length, 1);
   await execute({ changeKey: "stocked", summary: "新报告" });
   assert.equal(sent.length, 2);
@@ -267,6 +269,8 @@ test("explicit skip with a business key wins even in always mode and legacy outp
   const { sent, execute } = pipeline(t, { toolGateMode: "always" });
   const skipped = await execute({ changeKey: "none", skip: true, skipReason: "库存充足" });
   assert.equal(skipped.bossSummary, "库存充足");
+  assert.equal(skipped.disposition, "closed");
+  assert.equal(skipped.closedAt, skipped.finishedAt);
   assert.equal(sent.length, 0);
   await execute({ skip: true, summary: "旧版" });
   await execute({ changeKey: "none", summary: "首次" });

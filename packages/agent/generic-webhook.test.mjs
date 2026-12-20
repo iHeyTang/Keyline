@@ -57,7 +57,7 @@ test("local Cloud + generic feed: signed readback, retries, history, replay, mul
     let client;
     const { host, store, deliveries, dir } = setup(t, () => client);
     const { createCloudApp } = await import(cloud.href);
-    const { app, close } = await createCloudApp({config:{
+    const { app, close, dbHandle } = await createCloudApp({config:{
       NODE_ENV:"test", DB_DRIVER:"pglite", PGLITE_DATA_DIR:"memory://", STORAGE_DRIVER:"local",
       LOCAL_STORAGE_DIR:dir, EXPOSE_DEV_EMAIL_CODE:true,
     }});
@@ -68,6 +68,13 @@ test("local Cloud + generic feed: signed readback, retries, history, replay, mul
       email, code:otp.json().devCode, device:{deviceId:"feed-local",deviceName:"Test",platform:"darwin",arch:"arm64"},
     }});
     const {tokens,user} = login.json();
+    // Newer sibling builds gate webhook subscriptions on personal Cloud.
+    // Only seed this disposable, in-memory Cloud fixture.
+    const personalCloud = new URL("../test/personal-cloud-helper.js", cloud);
+    if (existsSync(personalCloud)) {
+      const { grantPersonalCloud } = await import(personalCloud.href);
+      await grantPersonalCloud(dbHandle.db, user.id);
+    }
     let account = user;
     let writes = 0;
     const items = [];
