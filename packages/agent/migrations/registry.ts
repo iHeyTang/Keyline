@@ -246,4 +246,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       `);
     },
   },
+  {
+    version: 18,
+    name: "0018_partner_creation_matters",
+    mode: "transactional",
+    up({ db }) {
+      if (!db.prepare("PRAGMA table_info(background_tasks)").all().some(c => c.name === "partner_creation_json")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN partner_creation_json TEXT");
+      }
+    },
+  },
 ];

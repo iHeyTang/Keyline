@@ -20,7 +20,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolSourceKind, type UpdateStateSnapshot,
-  type WorkspaceFileScope, type WorkspaceRootInfo,
+  type WorkspaceFileScope, type WorkspaceRootInfo, type PartnerCreationAction,
 } from "./protocol.ts";
 import {
   accumulateUsage,
@@ -468,6 +468,7 @@ import {
   type MatterTitleGeneratorContext,
 } from "./matter-title-generator.ts";
 import { selectBestOwnerLocally, selectTaskOwnerWithRunner, type TaskRoutingDecision } from "./task-router.ts";
+import { PartnerCreationService } from "./partner-creation.ts";
 import {
   buildPartnerCapabilityMap,
   formatPartnerRosterLine,
@@ -602,6 +603,7 @@ export class AgentEngine {
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
   private readonly keylineAI: KeylineAiAdapter;
+  private readonly partnerCreation: PartnerCreationService;
   private readonly acpAdapter = new AcpLocalAdapter();
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
@@ -2156,6 +2158,34 @@ export class AgentEngine {
     // The provider is addressable even on an empty workstation, but never inherits
     // another account's availability from a previous process or restored database.
     this.saveAiAvailability(false);
+    this.partnerCreation = new PartnerCreationService({
+      store,
+      publish: task => {
+        if (!this.closed) this.publish(this.snapshot(undefined, task.channelId));
+      },
+      saved: agent => {
+        this.syncAgentPersistentSkills(agent);
+        this.markWorkspaceSyncDirty();
+      },
+      checkRuntime: async (id, model) => {
+        if (id === KEYLINE_RUNTIME_ID) {
+          const status = await this.keylineAI.quota();
+          if (!this.closed) this.saveAiAvailability(Boolean(status.modelCatalog));
+          if (!status.modelCatalog) return { issue: status.note ?? "请登录 Keyline 账号并检查模型权限。" };
+          if (status.windows.some(w => w.status === "limit_reached")) return { issue: "Keyline AI 今日额度已用完，请稍后重试或手动更换引擎。" };
+          return { catalog: status.modelCatalog };
+        }
+        const provider = store.workspace.getProvider(id);
+        const auth = await this.runtimeLifecycle.checkAuthStatus(provider, true);
+        if (auth.status === "unauthenticated") return { issue: `请先登录 ${provider.name}。` };
+        return model ? { catalog: await this.listRuntimeModels(id, true) } : {};
+      },
+      generate: (prompt, signal, keylineOnly, timeoutMs) =>
+        this.completeQuickExternalTextDetailed(
+          "你是 Keyline 伙伴配置与形象设计师。严格输出合法 JSON 对象，不输出 Markdown 或多余文字。",
+          prompt, signal, undefined, { timeoutMs, keylineOnly },
+        ),
+    });
     this.spaceClient = new SpaceCloudClient(this.cloudService);
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
     this.localCliServer = new LocalCliServer({
@@ -5101,6 +5131,9 @@ export class AgentEngine {
         return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts, capabilities));
       }
       case "matter_instruct": {
+        if (this.store.background.findTask(String(args.taskId))?.partnerCreation) {
+          throw new Error("请在伙伴名片中调整设定。");
+        }
         const rawInstruction = typeof args.instruction === "string"
           ? validation(args.instruction, "补充指示", MAX_TEXT_BYTES, true)
           : "";
@@ -5171,6 +5204,7 @@ export class AgentEngine {
       case "matter_stop_turn": {
         const targetId = validation(args.taskId, "任务标识", 64);
         const target = this.store.background.task(targetId);
+        if (target.partnerCreation) throw new Error("请在伙伴名片中取消任务。");
         const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
         const rootTask = this.store.background.task(rootId);
         const activeStreamRuns = this.findActiveMatterConversationRuns(rootId);
@@ -5259,6 +5293,7 @@ export class AgentEngine {
         const id = validation(args.taskId, "任务标识", 64);
         const existing = this.store.background.findTask(id);
         if (!existing) return { deleted: false, deletedIds: [] };
+        if (existing.partnerCreation) this.partnerCreation.abort(id);
         const subtreeIds = new Set<string>([id]);
         for (const child of this.store.background.listSubtasksForMatter(id, true)) {
           subtreeIds.add(child.id);
@@ -5405,6 +5440,7 @@ export class AgentEngine {
       }
       case "matter_retry_with_runtime": {
         const id = validation(args.taskId, "任务标识", 64);
+        if (this.store.background.findTask(id)?.partnerCreation) throw new Error("请在伙伴名片中更换引擎。");
         const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
           ? validation(args.runtimeProviderId, "执行引擎标识", 64)
           : undefined;
@@ -5636,6 +5672,7 @@ export class AgentEngine {
       case "background_stop": {
         const id = validation(args.taskId, "任务标识", 64);
         const task = this.store.backgroundDetail(id).task;
+        if (task.partnerCreation) throw new Error("请在伙伴名片中取消任务。");
         const stoppedRunIds: string[] = [];
         const liveTaskIds = new Set<string>();
         const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === id);
@@ -8128,6 +8165,10 @@ export class AgentEngine {
       }
       case "browser_native_event":
         return this.browser.handleNativeEvent(args as unknown as BrowserNativeEvent).then(() => ({ ok: true }));
+      case "partner_creation_start":
+        return this.partnerCreation.start(args);
+      case "partner_creation_action":
+        return this.partnerCreation.action(args as unknown as PartnerCreationAction);
       case "partner_architect_draft":
         return this.handlePartnerArchitectDraft(args);
       case "partner_sandbox_test":
@@ -9118,9 +9159,16 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; keylineOnly?: boolean },
   ): Promise<{ text: string | null; providerName?: string; model?: string; allInCooldown?: boolean }> {
-    const { candidates, healthy } = this.getHealthyQuickExternalRuntimes(preferredAgentId);
+    // A user can explicitly choose Keyline for this single draft. Do not change global
+    // system-assistant settings or retry this request through an unrequested provider.
+    const { candidates, healthy } = opts?.keylineOnly ? (() => {
+      const provider = this.store.workspace.getProvider(KEYLINE_RUNTIME_ID);
+      const only = [{ agent: buildSystemAssistantSyntheticAgent(provider), provider,
+        key: this.quickRuntimeCandidateKey(provider.id), model: undefined }];
+      return { candidates: only, healthy: only };
+    })() : this.getHealthyQuickExternalRuntimes(preferredAgentId);
     if (candidates.length === 0) return { text: null };
     if (healthy.length === 0) return { text: null, allInCooldown: true };
 
@@ -11608,6 +11656,7 @@ export class AgentEngine {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const matter = this.store.backgroundDetail(rootId, false).task;
+    if (matter.partnerCreation) throw new Error("请在伙伴名片中调整设定。");
     const instructNote = rawInstruction.trim() ? boundText(rawInstruction.trim(), 80) : undefined;
     void this.connectors.notifyMatterHandoffHandled(rootId, {
       outcome: "followup",
@@ -19726,6 +19775,7 @@ export class AgentEngine {
 
   close(opts?: { preserveAsyncCommands?: boolean }) {
     this.closed = true;
+    this.partnerCreation.close();
     clearInterval(this.engineReserveQuotaTimer);
     clearImmediate(this.memoryJob);
     this.stopDrainTimer();

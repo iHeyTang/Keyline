@@ -30,7 +30,7 @@ import {
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
-  type ThinkingStep, type ToolExecution, type FulltextWikiHit,
+  type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
@@ -761,6 +761,16 @@ export class AgentStore {
       if (orphan.runId && protectedBrokerRunIds.has(orphan.runId)) continue;
       this.transaction(() => {
         const at = Date.now();
+        // A host-only job has no agent run to resume. Never pass its brief to the recovery scheduler.
+        const state = this.background.findTask(orphan.id)?.partnerCreation;
+        if (state) {
+          this.background.savePartnerCreation(orphan.id, {
+            ...state, revision: state.revision + 1, phase: state.draft ? "draft" : "failed",
+            issue: "上次操作因重启中断，已保留你的要求。请核对或重新生成。",
+            canUseLocal: !state.draft, finishedAt: at,
+          }, at);
+          return;
+        }
         const message = interruptedMessage;
         const updated = this.db.prepare(`UPDATE background_tasks
           SET status = 'interrupted', error = ?, finished_at = ?, updated_at = ?
@@ -1764,6 +1774,71 @@ export class AgentStore {
     }
   }
 
+  /** Atomically attach an optional local chat turn and create a non-schedulable Matter. */
+  startPartnerCreation(input: {
+    requestId: string; orgId: string; title: string; text: string; channelId?: string; sourceRunId?: string;
+  }, state: PartnerCreationState) {
+    return this.transaction(() => {
+      const existing = this.background.findRequest(input.requestId);
+      if (existing) {
+        if (!existing.partnerCreation || existing.orgId !== input.orgId || existing.text !== input.text ||
+          (input.channelId && existing.channelId !== input.channelId)) throw new Error("发送标识已被其他任务使用。");
+        return { task: existing, created: false };
+      }
+      const at = Date.now();
+      let { sourceRunId, channelId } = input;
+      let sourceMessageId: string | undefined;
+      if (sourceRunId) {
+        const run = this.taskRun(sourceRunId);
+        if (!run || (channelId && channelId !== this.channelForRun(sourceRunId))) throw new Error("未找到发起对话。");
+        channelId = this.channelForRun(sourceRunId);
+        sourceMessageId = run.userId;
+      }
+      if (channelId) {
+        const channel = this.workspace.getChannel(channelId);
+        if (channel.orgId !== input.orgId || channel.archived) throw new Error("发起对话不属于当前组织。");
+        if (!sourceRunId) {
+          // This is the chat's own local turn. No model, memory job or ordinary agent dispatch.
+          sourceRunId = randomUUID();
+          sourceMessageId = randomUUID();
+          const assistantId = randomUUID();
+          const agentId = channel.primaryAgentId ?? null;
+          this.db.prepare(`INSERT INTO runs
+            (id, request_id, user_id, assistant_id, status, created_at, updated_at, channel_id, agent_id, reinject)
+            VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, 0)`)
+            .run(sourceRunId, input.requestId, sourceMessageId, assistantId, at, at, channelId, agentId);
+          this.db.prepare(`INSERT INTO messages
+            (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+            VALUES (?, ?, 'user', ?, '[]', ?, ?, 'user', NULL), (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
+            .run(sourceMessageId, sourceRunId, input.text, at, channelId, assistantId, sourceRunId,
+              "已建立伙伴创建任务，确认名片后才会保存伙伴。", at, channelId, agentId);
+          this.workspace.touchChannel(channelId, at);
+          this.event(sourceRunId, "submitted", { userId: sourceMessageId, channelId, agentId, attachments: [] });
+          this.event(sourceRunId, "completed", {});
+        }
+      }
+      const matter = this.background.createTask({
+        ...input, channelId, sourceRunId, sourceMessageId, taskKind: "matter",
+        ownerAgentId: "system:partner-creation", titleSource: "explicit",
+      }, at);
+      return { task: this.background.savePartnerCreation(matter.id, state, at), created: true };
+    });
+  }
+
+  /** Revision check and write occur under the same SQLite writer lock, even across app windows. */
+  transitionPartnerCreation(
+    taskId: string, revision: number, change: (current: PartnerCreationState) => PartnerCreationState,
+  ): BackgroundTask {
+    return this.transaction(() => {
+      const state = this.background.task(taskId).partnerCreation;
+      if (!state || state.revision !== revision || state.phase === "saved" || state.phase === "cancelled") {
+        throw new Error("伙伴名片已更新，请查看最新版本。");
+      }
+      const next = change(state);
+      return this.background.savePartnerCreation(taskId, { ...next, revision: revision + 1 }, Date.now());
+    });
+  }
+
   private workTask(taskId: string) {
     if (typeof taskId !== "string" || !UUID.test(taskId)) throw new Error("任务标识无效。");
     return this.background.task(taskId);
@@ -1911,6 +1986,7 @@ export class AgentStore {
       const target = this.background.task(taskOrRootId);
       const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
       const root = rootId === target.id ? target : this.background.task(rootId);
+      if (root.partnerCreation) throw new Error("请在伙伴名片中确认或取消创建。");
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
         disposition,
         ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),

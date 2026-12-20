@@ -759,6 +759,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_create"
         | "project_bootstrap_task"
         | "partner_architect_draft"
+        | "partner_creation_start"
+        | "partner_creation_action"
         | "automation_draft_from_text"
         | "micro_tool_draft"
         | "tool_a2ui_init"
@@ -2391,6 +2393,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "memory_update",
     "memory_delete",
     "partner_architect_draft",
+    "partner_creation_start",
+    "partner_creation_action",
     "partner_sandbox_test",
     "matter_workspace_diff",
     "matter_workspace_apply",

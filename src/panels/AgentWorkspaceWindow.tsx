@@ -16,7 +16,7 @@ import type {
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
   MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization, PlatformEndpoint,
-  QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
+  PartnerCreationAction, QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
   ToolRegistryRecord, VibeMicroToolDraft, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -61,6 +61,7 @@ import {
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
   isActionableUrgentInboxItem,
+  isMatterUnseen,
   resolveMatterInteractionState,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
@@ -117,6 +118,8 @@ import { isSameTaskProject, normalizeTaskProjectId } from "./task-project-move-m
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { isKeylineRuntime } from "./runtime-provider-picker";
 import { QuickCreatePartnerModal } from "./QuickCreatePartnerModal";
+import { PartnerCreationCard } from "./PartnerCreationCard";
+import { shouldStartPartnerCreation, newestPartnerTask } from "./partner-creation-navigation";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
@@ -1183,7 +1186,7 @@ export function AgentWorkspaceWindow({
         : "";
       const tasksSig = (snapshot.tasks ?? [])
         .slice(0, 12)
-        .map((t) => `${t.id}:${t.status}:${t.title}`)
+        .map((t) => `${t.id}:${t.status}:${t.title}:${t.partnerCreation?.revision ?? ""}`)
         .join(",");
       const asyncSig = (snapshot.activeAsyncCommands ?? [])
         .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
@@ -1660,9 +1663,15 @@ export function AgentWorkspaceWindow({
   );
   const needsFirstOrg = Boolean(bundle && organizations.length === 0);
   const needsFirstAgent = Boolean(bundle && !needsFirstOrg && activeOrg && activeAgents.length === 0);
+  const firstPartnerTask = needsFirstAgent
+    ? matters.find(m => m.task.partnerCreation && !["cancelled", "saved"].includes(m.task.partnerCreation.phase))
+    : undefined;
+  const viewingPartnerTask = section === "tasks" && matters.some(m =>
+    m.task.partnerCreation && m.task.id === (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id),
+  );
   const showOrgOnboarding = Boolean(bundle && (needsFirstOrg || creatingOrg) && section !== "settings");
   const showFirstAgentOnboarding = Boolean(
-    bundle && !showOrgOnboarding && needsFirstAgent && section !== "settings" && section !== "tools",
+    bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask && section !== "settings" && section !== "tools",
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
@@ -1870,6 +1879,15 @@ export function AgentWorkspaceWindow({
         chatScroll.scrollToBottom("instant");
         return true;
       }
+      if (shouldStartPartnerCreation(payload)) {
+        await workspaceRpc<MatterSummary>("partner_creation_start", {
+          brief: text, orgId: activeOrgId, channelId: targetChannelId,
+          requestId: payload.requestId || crypto.randomUUID(),
+        });
+        await loadBundle(targetChannelId);
+        chatScroll.scrollToBottom("instant");
+        return true;
+      }
       await invoke("agent_send", {
         request: {
           requestId: payload.requestId || crypto.randomUUID(),
@@ -1895,6 +1913,7 @@ export function AgentWorkspaceWindow({
     }
   }, [
     bundle?.agents,
+    activeOrgId,
     channelSafetyOverrides,
     chatScroll.scrollToBottom,
     loadBundle,
@@ -2717,6 +2736,22 @@ export function AgentWorkspaceWindow({
 
   focusCreatedMatterRef.current = focusCreatedMatter;
   focusMatterByIdRef.current = focusMatterById;
+
+  const handlePartnerCreationAction = useCallback(async (action: PartnerCreationAction) => {
+    try {
+      const updated = await workspaceRpc<MatterSummary>("partner_creation_action", { ...action });
+      setBundle(prev => {
+        if (!prev || prev.activeOrgId !== updated.task.orgId) return prev;
+        const prior = prev.matters?.find(m => m.task.id === action.taskId);
+        if (newestPartnerTask(prior, updated) !== updated.task) return prev;
+        return { ...prev, matters: upsertMatterSummary(prev.matters, updated) };
+      });
+      return updated;
+    } finally {
+      // A second window may have already confirmed the draft. Reload even on a stale revision.
+      await loadBundle(undefined, undefined, { silent: true });
+    }
+  }, [loadBundle]);
 
   const openMatterXray = useCallback((
     rootTaskId: string,
@@ -3715,12 +3750,22 @@ export function AgentWorkspaceWindow({
           if (!prev?.matters?.length) return prev;
           return {
             ...prev,
-            matters: prev.matters.map((m) => (m.task.id === updated.task.id ? updated : m)),
+            matters: prev.matters.map(m => {
+              if (m.task.id !== updated.task.id) return m;
+              return m.task.partnerCreation && newestPartnerTask(m, updated) !== updated.task ? m : updated;
+            }),
           };
         });
       })
       .catch(() => {});
   }, [dismissPetBubbles]);
+
+  useEffect(() => {
+    if (section === "tasks" && workspaceWindowFocused && activeTasksMatter?.task.partnerCreation
+      && isMatterUnseen(activeTasksMatter)) {
+      handleMarkMatterViewed(activeTasksMatter.task.id);
+    }
+  }, [activeTasksMatter, handleMarkMatterViewed, section, workspaceWindowFocused]);
 
   const handleSetMatterDisposition = useCallback(async (
     rootTaskId: string,
@@ -4773,7 +4818,11 @@ export function AgentWorkspaceWindow({
     try {
       const attachments = await encodeDraftAttachments(submission.attachments);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
-      const created = await workspaceRpc<MatterSummary>("matter_create", {
+      const partnerRequest = !isMicroToolTask && !matterProjectId && !selectedTaskAssignee
+        && !pendingSplitCleanup && shouldStartPartnerCreation(submission);
+      const created = partnerRequest ? await workspaceRpc<MatterSummary>("partner_creation_start", {
+        brief: composedText, orgId: activeOrgId, requestId: submission.requestId || crypto.randomUUID(),
+      }) : await workspaceRpc<MatterSummary>("matter_create", {
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         ...(matterProjectId ? { projectId: matterProjectId } : {}),
         requestId: submission.requestId || crypto.randomUUID(),
@@ -5817,6 +5866,46 @@ export function AgentWorkspaceWindow({
   ) => {
     const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
     const activeMatterSummary = xrayByMatter[matterId]?.matter ?? resolvedFallback;
+    const creationTask = newestPartnerTask(activeMatterSummary, resolvedFallback);
+    if (creationTask) {
+      const sourceChannel = creationTask.sourceRunId ? creationTask.channelId : undefined;
+      return (
+        <div className="pp-view-shell" key={creationTask.id}>
+          <DeskHeader
+            leading={sidebarToggle ?? (onBack && <Button variant="glass" onClick={onBack}>{tr("← 任务", "← Tasks")}</Button>)}
+            title={creationTask.title}
+            actions={(
+              <>
+                {sourceChannel && (
+                  <Button variant="text" onClick={() => openChannelTarget({ channelId: sourceChannel })}>
+                    {tr("原对话", "Original chat")}
+                  </Button>
+                )}
+                {needsFirstAgent && (
+                  <Button variant="text" onClick={() => setSection("chat")}>{tr("返回引导", "Back to setup")}</Button>
+                )}
+                {headerActions}
+              </>
+            )}
+          />
+          <section className="pp-scroll pp-partner-task-thread" aria-label={tr("创建伙伴", "Create Partner")}>
+            <div className="pp-scroll-centered">
+              <article className="pp-user-msg-wrap" aria-label={tr("你的要求", "Your request")}>
+                <div className="pp-chat-user-bubble"><p className="pp-user-bubble-text">{creationTask.text}</p></div>
+              </article>
+              <PartnerCreationCard
+                task={creationTask}
+                providers={bundle?.providers}
+                onAction={handlePartnerCreationAction}
+                onStartChat={(agentId) => openChannelTarget({ agentId })}
+                onOpenSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
+                onDiscoverRuntimes={handleDiscoverCli}
+              />
+            </div>
+          </section>
+        </div>
+      );
+    }
     const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
     const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
     return (
@@ -6018,8 +6107,8 @@ export function AgentWorkspaceWindow({
                   ? "page"
                   : undefined
               }
-              disabled={activeAgents.length === 0}
-              onClick={openTasksNav}
+              disabled={activeAgents.length === 0 && !firstPartnerTask}
+              onClick={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : openTasksNav}
             >
               <NavIcon kind="tasks" />
               <span className="pp-nav-label">{tr("任务", "Tasks")}</span>
@@ -6427,6 +6516,8 @@ export function AgentWorkspaceWindow({
         {showFirstAgentOnboarding && activeOrg && (
           <FirstAgentOnboardingStage
             organization={activeOrg}
+            onQuickCreate={openCreatePartner}
+            onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             organizations={organizations}
             providers={bundle?.providers ?? []}
             discoveringRuntimes={onboardingDiscovering}
@@ -7668,6 +7759,8 @@ export function AgentWorkspaceWindow({
                             runAgent={runAgent}
                             runProvider={runProvider}
                             runMatters={runMatters}
+                            partnerProviders={runMatters.some(m => m.task.partnerCreation) ? bundle?.providers : undefined}
+                            onOpenPartnerTask={focusMatterById}
                             runDocs={runDocs}
                             logs={logsByRun[run.id]}
                             agents={bundle?.agents}
@@ -7706,6 +7799,7 @@ export function AgentWorkspaceWindow({
                             }}
                             canEditResend={
                               !sending
+                              && !runMatters.some(m => m.task.partnerCreation)
                               && !runningRun
                               && !restarting
                               && currentChannelApprovals.length === 0
@@ -9141,19 +9235,16 @@ export function AgentWorkspaceWindow({
 
       <QuickCreatePartnerModal
         open={modal === "create-partner"}
-        providers={bundle?.providers ?? []}
-        isFirstPartner={activeAgents.length === 0}
-        onDiscoverRuntimes={handleDiscoverCli}
         onClose={() => setModal(null)}
-        onOpenDetailedConfig={(initialDraft, initialProviderId, initialModelId) => {
+        onOpenDetailedConfig={() => {
           setSection("chat");
-          setPartnerConfigMode({ mode: "create", initialDraft, initialProviderId, initialModelId });
+          if (!needsFirstAgent) setPartnerConfigMode({ mode: "create" });
         }}
-        onSaveAgent={handleSavePartner}
-        onCreated={(saved) => {
-          setSection("chat");
-          setPartnerConfigMode(null);
-          void ensureDirectChannel(saved);
+        onStart={async (brief, requestId) => {
+          const created = await workspaceRpc<MatterSummary>("partner_creation_start", {
+            brief, orgId: activeOrgId, requestId,
+          });
+          void focusCreatedMatter(created);
         }}
       />
 

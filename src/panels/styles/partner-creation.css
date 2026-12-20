@@ -1,0 +1,512 @@
+/* The entry hands off to a task as soon as the host acknowledges it. */
+.pc-start.keyline-modal {
+  --keyline-modal-width: 528px;
+}
+
+.pc-start-field,
+.pc-editor label {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.pc-start-field .keyline-input,
+.pc-editor .keyline-input {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  resize: none;
+  field-sizing: content;
+  max-height: 240px;
+  overflow-wrap: anywhere;
+}
+
+.pc-start-field .keyline-input {
+  padding: 12px;
+  min-height: 100px;
+  max-height: min(240px, 38vh);
+  border-radius: 12px;
+}
+
+.pc-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 12px 0;
+}
+
+.pc-examples .keyline-button {
+  border-radius: 8px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-subtle);
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.pc-examples .keyline-button:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pc-start .keyline-modal-actions .keyline-button {
+  border-radius: 9px;
+  min-height: 34px;
+}
+
+.pc-manual {
+  margin-right: auto;
+  margin-left: -12px;
+}
+
+.pc-flow,
+.pc-start {
+  --pc-send: color-mix(in srgb, var(--keyline-accent) 86%, #001a57);
+  --pc-hover: color-mix(in srgb, var(--pc-send) 89%, black);
+}
+
+.pc-start .pc-submit {
+  --keyline-button-fill: var(--pc-send);
+  --keyline-button-hover-fill: var(--pc-hover);
+  --keyline-button-pressed-fill: var(--pc-hover);
+  --keyline-button-focus-fill: var(--pc-send);
+  color: white;
+}
+
+.pc-flow {
+  container: partner-creation / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--keyline-text-primary);
+  font: 13px/1.55 var(--keyline-font-sans);
+  overflow-wrap: anywhere;
+}
+
+.pc-byline,
+.pc-heading,
+.pc-state,
+.pc-runtime,
+.pc-readonly,
+.pc-name,
+.pc-refine {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.pc-byline {
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pc-byline > svg {
+  align-self: flex-start;
+  margin-top: 1px;
+  color: var(--keyline-accent);
+}
+
+.pc-byline:has(.pc-history[open]) {
+  align-items: flex-start;
+}
+
+.pc-history,
+.pc-clock,
+.pc-flow .pc-note,
+.pc-start .pc-note,
+.pc-editor summary,
+.pc-steps small {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--keyline-text-secondary);
+  font-weight: 400;
+  margin: 0;
+}
+
+.pc-clock {
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.pc-flow summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.pc-flow summary:hover {
+  color: var(--keyline-text-primary);
+}
+
+.pc-flow .pc-card {
+  --pp-primary-bg: var(--pc-send);
+  --pp-primary-hover: var(--pc-hover);
+  --pp-accent-fg: white;
+  border-radius: 16px;
+  gap: 12px;
+  padding: 20px;
+  line-height: 1.55;
+  font-size: 13px;
+}
+
+.pc-heading {
+  gap: 10px 14px;
+  flex-wrap: wrap;
+}
+
+.pc-heading .pp-mofli-avatar {
+  border: 0;
+  background: transparent;
+}
+
+.pc-heading .pp-mofli-avatar[data-size="lg"] {
+  width: 54px;
+  height: 54px;
+  padding: 0;
+}
+
+.pc-heading strong {
+  font-size: 15px;
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 1.45;
+}
+
+.pc-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 2px;
+  flex: 1;
+  min-width: min(100px, 100%);
+}
+
+.pc-identity strong {
+  font-size: 18px;
+}
+
+.pc-identity > span {
+  color: var(--keyline-text-secondary);
+  font-size: 12.5px;
+}
+
+.pc-name {
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.pc-name svg {
+  flex: none;
+  color: var(--keyline-text-secondary);
+}
+
+.pc-name:hover svg {
+  color: var(--keyline-accent);
+}
+
+.pc-state {
+  margin-left: auto;
+  font-size: 12px;
+  gap: 6px;
+  color: var(--keyline-text-secondary);
+}
+
+.pc-state::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--keyline-accent);
+}
+
+.pc-flow[data-phase="draft"] .pc-state::before,
+.pc-flow[data-phase="blocked"] .pc-state::before {
+  background: var(--keyline-status-warning);
+}
+
+.pc-flow[data-phase="failed"] .pc-state::before { background: var(--keyline-status-error); }
+.pc-flow[data-phase="saved"] .pc-state::before { background: var(--keyline-status-success); }
+.pc-flow[data-phase="cancelled"] .pc-state::before { background: currentColor; }
+
+.pc-flow .pc-description {
+  margin: 1px 0;
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.pc-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.pc-row > span:first-child { color: var(--keyline-text-secondary); }
+.pc-row > span:last-child { white-space: pre-wrap; }
+
+.pc-runtime {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+/* Reuse the full runtime picker. Keep its in-card trigger concise, with provenance beside it. */
+.pc-runtime > .pp-set-engine-summary {
+  gap: 6px;
+  max-width: 100%;
+  min-height: 33px;
+  margin: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 9px;
+  background: var(--pp-paper-bg);
+}
+
+.pc-runtime > .pp-set-engine-summary:hover { background: var(--keyline-state-hover); }
+.pc-runtime .pp-set-engine-lead { gap: 7px; }
+
+.pc-runtime .pp-set-engine-icon {
+  width: 17px;
+  height: 17px;
+  box-shadow: none;
+  background: none;
+}
+
+.pc-runtime .pp-set-engine-summary[role="button"] .pp-set-desc,
+.pc-runtime .pp-set-engine-summary[role="button"] .pp-set-hint,
+.pc-runtime .pp-set-engine-ver {
+  display: none;
+}
+
+.pc-runtime .pp-set-engine-summary[role="button"] .pp-set-label {
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.pc-runtime .pp-set-engine-summary[role="button"] .pp-set-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  width: 18px;
+  padding: 0;
+  box-shadow: none;
+  background: none;
+  font-size: 0;
+}
+
+.pc-runtime .pp-set-engine-summary[role="button"] .pp-set-action-btn::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  transform: rotate(45deg);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+}
+
+.pc-editor,
+.pc-details {
+  display: grid;
+  gap: 11px;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+}
+
+.pc-editor > .kl-sc-action { justify-self: start; }
+.pc-editor .pc-policy {
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.pc-policy button.keyline-button { white-space: normal; }
+.pc-editor details label { margin-top: 10px; }
+.pc-details .pc-row { align-items: start; }
+
+.pc-flow .pc-actions:not(:empty) {
+  margin-top: 4px;
+  padding-top: 14px;
+  gap: 6px;
+  border-top: 1px solid var(--pp-hairline-strong);
+}
+
+.pc-actions:empty { display: none; }
+
+.pc-flow .pc-actions .kl-sc-action {
+  height: auto;
+  min-height: 34px;
+  border-radius: 9px;
+  line-height: 1.4;
+  font-size: 13px;
+  white-space: normal;
+}
+
+.pc-flow .pc-actions .kl-sc-action[data-tone="primary"] {
+  margin-left: auto;
+  padding: 7px 15px;
+}
+
+.pc-flow .pc-actions .kl-sc-action[data-tone="ghost"]:first-child { margin-left: -8px; }
+
+.pc-flow .pc-refine {
+  padding: 8px 9px 8px 14px;
+  align-items: flex-end;
+  border-radius: 13px;
+  background: var(--pp-surface-subtle);
+}
+
+.pc-refine textarea {
+  font: 13px/1.55 var(--keyline-font-sans);
+  resize: none;
+  padding: 5px 0;
+  field-sizing: content;
+  max-height: 140px;
+  flex: 1;
+}
+
+.pc-flow .pc-refine .kl-sc-action {
+  --pp-primary-bg: var(--pc-send);
+  --pp-primary-hover: var(--pc-hover);
+  --pp-accent-fg: white;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+
+.pc-refine .kl-sc-action:disabled {
+  background: var(--keyline-state-selected);
+  color: var(--keyline-text-secondary);
+}
+
+.pc-flow .pc-error,
+.pc-start .pc-error {
+  color: var(--keyline-status-error);
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.pc-start .pc-error { margin-top: 8px; }
+
+.pc-flow .pc-steps {
+  display: grid;
+  list-style: none;
+  padding: 0;
+  margin: 3px 0;
+}
+
+.pc-history .pc-steps {
+  margin-top: 10px;
+  color: var(--keyline-text-primary);
+}
+
+.pc-steps li {
+  display: grid;
+  position: relative;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  color: var(--keyline-text-secondary);
+  line-height: 1.6;
+  font-size: 13px;
+}
+
+.pc-steps li:not(:last-child) { padding-bottom: 14px; }
+
+.pc-steps li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 20px;
+  left: 8px;
+  bottom: 0;
+  border-left: 1px solid var(--pp-hairline-strong);
+}
+
+.pc-steps small { display: block; }
+
+.pc-step-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border: 1px solid var(--pp-hairline-strong);
+  border-radius: 50%;
+  box-sizing: border-box;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.pc-steps li:is([data-done], [aria-current]) { color: var(--keyline-text-primary); }
+
+.pc-steps [data-done] .pc-step-dot {
+  border-color: currentColor;
+  color: var(--keyline-status-success);
+}
+
+.pc-steps [aria-current] .pc-step-dot {
+  border: 2px solid var(--keyline-accent);
+  border-top-color: transparent;
+  animation: pc-rotate 950ms linear infinite;
+}
+
+@keyframes pc-rotate { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-steps [aria-current] .pc-step-dot { animation: none; }
+}
+
+.pc-flow[data-compact] .pc-card {
+  padding: 14px;
+  gap: 9px;
+  border-radius: 12px;
+}
+
+.pc-flow[data-compact] { gap: 8px; }
+
+.pc-flow[data-compact] .pc-identity strong { font-size: 15px; }
+.pc-flow[data-compact] .pc-description { font-size: 13px; }
+.pc-flow[data-compact] .pc-actions:not(:empty) { padding-top: 9px; }
+
+@container partner-creation (max-width: 420px) {
+  .pc-flow .pc-card { padding: 14px; }
+  .pc-heading { gap: 9px; }
+  .pc-heading .pp-mofli-avatar[data-size="lg"] { width: 44px; height: 44px; }
+  .pc-row { grid-template-columns: 64px minmax(0, 1fr); gap: 7px; }
+  .pc-runtime > .pp-set-engine-summary { padding-inline: 7px; }
+  .pc-flow .pc-actions .kl-sc-action { font-size: 12px; padding-inline: 7px; }
+  .pc-flow .pc-actions .kl-sc-action[data-tone="primary"] { padding-inline: 11px; }
+}
+
+@container partner-creation (max-width: 300px) {
+  .pc-row { grid-template-columns: minmax(0, 1fr); }
+  .pc-heading .pc-state { margin-left: 0; }
+}
+
+@media (pointer: coarse) {
+  .pc-flow .pc-actions .kl-sc-action,
+  .pc-flow .pc-refine .kl-sc-action,
+  .pc-runtime > .pp-set-engine-summary,
+  .pc-start .keyline-button { min-height: 44px; }
+  .pc-flow .pc-refine .kl-sc-action { width: 44px; }
+  .pc-flow .keyline-input,
+  .pc-refine textarea,
+  .pc-start .keyline-input { font-size: 16px; }
+}

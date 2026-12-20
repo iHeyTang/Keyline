@@ -6,7 +6,7 @@ import {
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
-  type RunStatus, type ScheduleWorkflowMode,
+  type RunStatus, type ScheduleWorkflowMode, type PartnerCreationState,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
 
@@ -31,7 +31,7 @@ interface WorkRun {
 }
 
 type TaskRow = Omit<BackgroundTask,
-  "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
+  "partnerCreation" | "orgId" | "projectId" | "titleSource" | "mode" | "discussionOnly" | "topicId" | "runId" | "sourceRunId" | "sourceMessageId" |
   "channelId" | "assigneeAgentId" | "creatorAgentId" | "reviewerAgentId" | "parentTaskId" |
   "taskKind" | "rootTaskId" | "ownerAgentId" | "collaboratorIds" | "matterPhase" |
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
@@ -65,6 +65,7 @@ type TaskRow = Omit<BackgroundTask,
   closedAt: number | null;
   waitingMetaJson: string | null;
   workingLedgerJson: string | null;
+  partnerCreationJson: string | null;
   progressDone: number | null;
   progressTotal: number | null;
   recoveryAttempts: number | null;
@@ -142,7 +143,7 @@ const taskColumns = `id, request_id AS requestId, org_id AS orgId, project_id AS
   collaborator_ids_json AS collaboratorIdsJson, matter_phase AS matterPhase,
   disposition, last_delivered_at AS lastDeliveredAt, last_viewed_at AS lastViewedAt, closed_at AS closedAt,
   waiting_meta_json AS waitingMetaJson,
-  working_ledger_json AS workingLedgerJson,
+  working_ledger_json AS workingLedgerJson, partner_creation_json AS partnerCreationJson,
   progress_done AS progressDone, progress_total AS progressTotal,
   recovery_attempts AS recoveryAttempts, max_recovery_attempts AS maxRecoveryAttempts,
   boss_summary AS bossSummary,
@@ -226,7 +227,7 @@ function taskFromRow({
   requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
-  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson,
+  disposition, lastDeliveredAt, lastViewedAt, closedAt, waitingMetaJson, workingLedgerJson, partnerCreationJson,
   progressDone, progressTotal, recoveryAttempts, maxRecoveryAttempts, bossSummary,
   workspaceMode, workspacePath, executionSafetyMode, runtimeProviderId, reviewRound, maxReviewRounds, priority,
   scheduleId, scheduledAt, finishedAt, error, attachmentsJson, ...task
@@ -235,6 +236,7 @@ function taskFromRow({
   const attachmentIds = parseStringList(attachmentsJson);
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
+  const partnerCreation = parseJsonObject<PartnerCreationState>(partnerCreationJson);
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
     ...task,
@@ -263,6 +265,7 @@ function taskFromRow({
     ...(closedAt !== null ? { closedAt } : {}),
     ...(waitingMeta ? { waitingMeta } : {}),
     ...(workingLedger ? { workingLedger } : {}),
+    ...(partnerCreation ? { partnerCreation } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -523,6 +526,7 @@ export class BackgroundStore {
         waiting_meta_json TEXT,
         handoff_brief_json TEXT,
         working_ledger_json TEXT,
+        partner_creation_json TEXT,
         runtime_provider_id TEXT,
         title_source TEXT
       ) STRICT;
@@ -658,6 +662,9 @@ export class BackgroundStore {
       ).get(resolvedRootTaskId) as { executionSafetyMode: ExecutionSafetyMode | null } | undefined;
       if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
     }
+    if (resolvedRootTaskId && this.db.prepare("SELECT 1 FROM background_tasks WHERE id = ? AND partner_creation_json IS NOT NULL").get(resolvedRootTaskId)) {
+      throw new Error("创建伙伴由 Keyline 处理，请在伙伴名片中操作。");
+    }
     if (!resolvedOrgId && channelId) {
       const ch = this.db.prepare("SELECT org_id AS orgId FROM channels WHERE id = ?").get(channelId) as { orgId: string | null } | undefined;
       if (ch?.orgId) resolvedOrgId = ch.orgId;
@@ -711,6 +718,29 @@ export class BackgroundStore {
       this.recomputeMatterProgress(created.rootTaskId, at);
     }
     return created;
+  }
+
+  /** Called inside the transaction that owns the draft revision, including the final agent write. */
+  savePartnerCreation(id: string, state: PartnerCreationState, at: number): BackgroundTask {
+    const { phase, draft } = state;
+    const terminal = phase === "saved" || phase === "cancelled";
+    const waiting = phase === "blocked" || phase === "failed" || phase === "draft";
+    const labels: Record<PartnerCreationState["phase"], string> = {
+      analyzing: "正在识别你的要求", checking_engine: "正在核对执行引擎",
+      generating: "正在起名、编写职责和设计形象", checking_draft: "正在核对技能和工作目录",
+      blocked: "执行引擎需要处理", failed: "伙伴设定未生成", saving: "正在保存并核对伙伴",
+      draft: `「${draft?.name}」等待确认创建`, saved: `已创建伙伴「${draft?.name}」`, cancelled: "已取消创建伙伴",
+    };
+    this.db.prepare(`UPDATE background_tasks SET
+      partner_creation_json = ?, status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
+      progress_done = ?, updated_at = ?, last_delivered_at = ?, closed_at = ?, finished_at = ?
+      WHERE id = ?`).run(
+      JSON.stringify(state), phase === "cancelled" ? "stopped" : waiting || terminal ? "completed" : "running",
+      phase === "cancelled" ? "cancelled" : terminal ? "completed" : waiting ? "needs_boss" : "running",
+      terminal ? "closed" : waiting ? "needs_action" : "in_progress", state.issue || labels[phase],
+      Number(phase === "saved"), at, waiting || terminal ? at : null, terminal ? at : null, waiting || terminal ? at : null, id,
+    );
+    return this.task(id);
   }
 
   listAllTasks(limit = 80, orgId?: string): BackgroundTask[] {
@@ -1247,6 +1277,7 @@ export class BackgroundStore {
 
   reassignTask(id: string, assigneeAgentId: string, feedback: string | undefined, at: number): BackgroundTask {
     const task = this.task(id);
+    if (task.partnerCreation) throw new Error("创建伙伴由 Keyline 处理，不能改派。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1263,6 +1294,7 @@ export class BackgroundStore {
   }
 
   markSkipped(id: string, note: string, at: number): BackgroundTask {
+    if (this.task(id).partnerCreation) throw new Error("请在伙伴名片中取消任务。");
     this.db.prepare(`UPDATE background_tasks
       SET status = 'completed', error = ?, finished_at = ?, updated_at = ?
       WHERE id = ?`).run(note || "已按老板决定跳过该步骤", at, at, id);
@@ -1347,7 +1379,7 @@ export class BackgroundStore {
 
   nextTask() {
     const row = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
+      WHERE status = 'queued' AND partner_creation_json IS NULL ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
     if (!row) return undefined;
     const { attachments, ...task } = row;
     return { task: taskFromRow(task), attachments: JSON.parse(attachments) as string[] };
@@ -1355,7 +1387,7 @@ export class BackgroundStore {
 
   queuedTasks(limit = 32) {
     const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      WHERE status = 'queued' AND partner_creation_json IS NULL ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
       .all(limit) as unknown as (TaskRow & { attachments: string })[];
     return rows.map(({ attachments, ...task }) => ({
       task: taskFromRow(task),
@@ -1365,6 +1397,7 @@ export class BackgroundStore {
 
   requeueWithFeedback(id: string, feedback: string, at: number) {
     const task = this.task(id);
+    if (task.partnerCreation) throw new Error("请在伙伴名片中调整要求。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1406,7 +1439,7 @@ export class BackgroundStore {
             ELSE boss_summary
           END,
           updated_at = ?
-      WHERE id = ? AND status = 'queued'`).run(runId, at, id);
+      WHERE id = ? AND status = 'queued' AND partner_creation_json IS NULL`).run(runId, at, id);
     if (started.changes !== 1) throw new Error("这项后台任务已不在队列中。");
     const task = this.findTask(id);
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
@@ -1459,6 +1492,7 @@ export class BackgroundStore {
     this.ensureQueueCapacity();
     let targetId = id;
     const direct = this.findTask(id);
+    if (direct?.partnerCreation) throw new Error("请在伙伴名片中重新生成。");
     if (direct && direct.taskKind === "matter" && direct.status === "completed") {
       // If the root matter already finished round 1 and a follow-up (or child task) failed/stopped/interrupted, retry that child.
       const retryableChild = this.db.prepare(`SELECT id FROM background_tasks

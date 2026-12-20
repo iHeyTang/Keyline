@@ -668,6 +668,8 @@ function RuntimeEnginePickerModal({
 
 export function FirstAgentOnboardingStage({
   organization,
+  onQuickCreate,
+  onResumeCreation,
   organizations = [],
   providers,
   discoveringRuntimes,
@@ -680,6 +682,8 @@ export function FirstAgentOnboardingStage({
   onCreateAgent,
 }: {
   organization: Organization;
+  onQuickCreate?: () => void;
+  onResumeCreation?: () => void;
   organizations?: Organization[];
   providers: RuntimeProviderRecord[];
   discoveringRuntimes: boolean;
@@ -1029,6 +1033,16 @@ export function FirstAgentOnboardingStage({
           <div className="pp-onboard-presets" role="group" aria-label={tr("总管角色起点", "Lead role presets")}>
             <span className="pp-onboard-presets-label">{tr("角色起点", "Role presets")}</span>
             <div className="pp-onboard-chip-row">
+              {onQuickCreate && (
+                <button type="button" className="pp-onboard-chip" onClick={onQuickCreate} disabled={submitting}>
+                  {tr("一句话创建", "Describe a Partner")}
+                </button>
+              )}
+              {onResumeCreation && (
+                <button type="button" className="pp-onboard-chip" onClick={onResumeCreation} disabled={submitting}>
+                  {tr("继续创建任务", "Resume setup")}
+                </button>
+              )}
               {agentPresets.map((preset) => (
                 <button
                   key={preset.key}
