@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { stripProactiveHints } from "./text-sanitize.ts";
 
 export type FtsEntityKind = "message" | "memory" | "document" | "task" | "wiki";
 
@@ -238,20 +239,20 @@ export class WorkspaceFtsIndex {
 
       // Backfill recent foreground messages
       const msgs = this.db.prepare(`
-        SELECT m.id, c.org_id AS orgId, COALESCE(c.title, '') AS title, m.text, m.created_at AS createdAt
+        SELECT m.id, c.org_id AS orgId, COALESCE(c.title, '') AS title, m.role, m.text, m.created_at AS createdAt
         FROM messages m
         JOIN runs r ON r.id = m.run_id
         LEFT JOIN channels c ON c.id = m.channel_id
         WHERE r.background_task_id IS NULL AND trim(m.text) != ''
         ORDER BY m.created_at DESC LIMIT 500
-      `).all() as Array<{ id: string; orgId: string | null; title: string; text: string; createdAt: number }>;
+      `).all() as Array<{ id: string; orgId: string | null; title: string; role: string; text: string; createdAt: number }>;
       for (const m of msgs) {
         this.upsert({
           kind: "message",
           entityId: m.id,
           orgId: m.orgId,
           title: m.title,
-          body: m.text,
+          body: m.role === "assistant" ? stripProactiveHints(m.text) : m.text,
           updatedAt: m.createdAt,
         });
       }
