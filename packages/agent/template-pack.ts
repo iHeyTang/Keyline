@@ -1,3 +1,4 @@
+import { evaluateSignalFilter } from "./signal-flow-engine.ts";
 import { canShareFlow, exportPortableFlow, restorePortableFlow, validatePortableFlows, type PortableFlow } from "./portable-flows.ts";
 import { verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
@@ -1072,6 +1073,50 @@ function importedScheduleStart(auto: KpackAutomationDraftEntry, timeZone: string
     ?? anchor.getTime();
 }
 
+// Build examples exclusively from the sanitized rule. Never sample the sender's
+// actual source, call a tool, or run archive-supplied regular expressions here.
+function eventExamples(event: PortableFlow): NonNullable<PortableFlow["examples"]> {
+  const predicates = event.fieldPredicates ?? [];
+  const extension = event.extensions?.[0]?.replace(/^\./, "");
+  const title = event.sourceKind === "folder" ? "example." + (extension || "csv")
+    : event.sourceKind === "web_url" ? "Page update" : "Record 001";
+  if (event.textPattern || event.excludePattern || predicates.length > 12
+    || predicates.some(p => p.op === "regex" || p.field.length > 80 || p.field.includes(".")
+      || ["sourceKind", "title", "id", "fields", "summary", "eventType", "url", "payload"].includes(p.field))) {
+    return [{ title, fields: {} }];
+  }
+  const values = predicates.map(p => {
+    const value = String(p.value ?? "");
+    switch (p.op) {
+      case "empty": return "";
+      case "not_empty": return "A";
+      case "gt": return String(Number(value) + 1);
+      case "lt": return String(Number(value) - 1);
+      case "in": return value.split(/[,，|]/)[0]!.trim();
+      case "not_in": case "not_contains": case "neq": return value === "A" ? "B" : "A";
+      default: return value;
+    }
+  });
+  if (values.some(v => v.length > 120)) return [{ title, fields: {} }];
+  const fields = Object.fromEntries(predicates.map((p, i) => [p.field, values[i]!]));
+  const sample = (data: Record<string, string>) => {
+    const { matched } = evaluateSignalFilter({
+      id: "example", sourceKind: event.sourceKind, sourceId: "example", entityKey: "example",
+      fingerprint: "example", eventType: "created", title, payload: { fields: data }, occurredAt: 0,
+    }, { fieldPredicates: predicates });
+    return { title, fields: data, matches: matched };
+  };
+  const first = sample(fields);
+  for (const p of predicates) {
+    const opposite = p.op === "neq" || p.op === "not_in" || p.op === "not_contains"
+      ? String(p.value ?? "").split(/[,，|]/)[0]! : p.op === "empty" ? "A" : p.op === "lt" || p.op === "gt" ? String(p.value) : "";
+    if (opposite.length > 120) continue;
+    const second = sample({ ...fields, [p.field]: opposite });
+    if (second.matches !== first.matches) return [first, second];
+  }
+  return [first];
+}
+
 function portableEvents(resolved: ReturnType<typeof resolveAssetsForPack>, findings: SanitizationFinding[], partnerKeys = new Map<string, string>()) {
   let count = 0;
   const entries = resolved.events.map((flow, idx) => {
@@ -1716,6 +1761,7 @@ export function exportKpackArchive(
   });
 
   const { entries: eventEntries, count: eventRedactions } = portableEvents(resolved, findings, partnerKeyById);
+  for (const event of eventEntries) event.examples = eventExamples(event);
   totalRedacted += eventRedactions;
   const pluginEntries: KpackPluginRefEntry[] = [];
   let hasPluginDaemon = false;
@@ -1896,6 +1942,7 @@ function parseKpackZip(archiveBuf: Buffer): {
     throw new Error(`不支持的模板包格式：${String((manifest as { format?: unknown }).format ?? "unknown")}。`);
   }
   validatePortableFlows(manifest.contents.events, manifest.contents.automations ?? []);
+  for (const event of manifest.contents.events ?? []) event.examples = eventExamples(event);
   if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
     throw new Error(
       `该模板包需要更新版本的 Keyline（模板包格式 v${String(manifest.schemaVersion)}，当前最高支持 v1），请先升级 Keyline 后再安装。`,
