@@ -52,6 +52,7 @@ import type {
   TaskSchedule,
   ToolRegistryRecord,
 } from "./protocol.ts";
+import { DEFAULT_AGENT_ID } from "./protocol.ts";
 import type {
   ConnectorOutboundPolicy,
   ConnectorPlatform,
@@ -1195,7 +1196,7 @@ export async function restoreFullWorkspaceBackupArchive(
   const decoded = decodeArchiveInput(input);
 
   if (decoded.kind === "json_v1") {
-    const v1: WorkspaceBackupRestoreResult = restoreWorkspaceBackup(store, decoded.rawJson!);
+    const v1: WorkspaceBackupRestoreResult = restoreWorkspaceBackup(store, decoded.rawJson!, input.syncOptions);
     return {
       format: "json_v1",
       conflictMode,
@@ -1549,6 +1550,12 @@ async function restoreParsedWorkspaceBackupV2(
   const agentIdMap = new Map<string, string>();
 
   for (const agent of workspace.agents ?? []) {
+    // The unscoped fallback is already seeded by AgentStore, never clone it into a personal chat.
+    if (syncOptions && !agent.orgId && agent.id === DEFAULT_AGENT_ID) {
+      agentIdMap.set(agent.id, DEFAULT_AGENT_ID);
+      skipped += 1;
+      continue;
+    }
     const targetOrg = mapOrgId(agent.orgId);
     const match = existingAgents.find(
       (a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)),

@@ -10,6 +10,7 @@ import type {
   TaskSchedule,
   ToolRegistryRecord,
 } from "./protocol.ts";
+import { DEFAULT_AGENT_ID } from "./protocol.ts";
 import { publishVibeMicroTool } from "./vibe-tool-builder.ts";
 import { ensureToolSourcesRoot } from "./micro-tool-runner.ts";
 
@@ -331,6 +332,7 @@ export function inspectWorkspaceBackup(rawJson: string): WorkspaceBackupSummary 
 export function restoreWorkspaceBackup(
   store: AgentStore,
   rawJson: string,
+  syncOptions?: { disableIncomingAutomations?: boolean },
 ): WorkspaceBackupRestoreResult {
   const backup = parseBackupPayload(rawJson);
   const restored = {
@@ -378,6 +380,11 @@ export function restoreWorkspaceBackup(
   const existingProviders = store.workspace.listProviders();
   const agentIdMap = new Map<string, string>();
   for (const agent of backup.agents ?? []) {
+    if (syncOptions && !agent.orgId && agent.id === DEFAULT_AGENT_ID) {
+      agentIdMap.set(agent.id, DEFAULT_AGENT_ID);
+      skipped += 1;
+      continue;
+    }
     const targetOrg = mapOrgId(agent.orgId);
     const match = existingAgents.find((a) => a.id === agent.id || (a.name === agent.name && (!targetOrg || a.orgId === targetOrg)));
     if (match) {
@@ -524,7 +531,7 @@ export function restoreWorkspaceBackup(
         ...(sched.toolGateMode ? { toolGateMode: sched.toolGateMode } : {}),
         ...(sched.onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
       });
-      if (!sched.enabled) {
+      if (syncOptions?.disableIncomingAutomations || !sched.enabled) {
         store.background.setScheduleEnabled(created.id, false, Date.now());
       }
       restored.schedules += 1;
@@ -554,7 +561,7 @@ export function restoreWorkspaceBackup(
         ...(watcher.toolGateMode ? { toolGateMode: watcher.toolGateMode } : {}),
         ...(mapAgentId(watcher.targetAgentId) ? { targetAgentId: mapAgentId(watcher.targetAgentId) } : {}),
       }, Date.now());
-      if (!watcher.enabled) {
+      if (syncOptions?.disableIncomingAutomations || !watcher.enabled) {
         store.background.setWatcherEnabled(created.id, false, Date.now());
       }
       restored.watchers += 1;
