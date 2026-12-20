@@ -23,7 +23,6 @@
 .service-guide:hover { text-decoration: underline; }
 .service-fallback.settings-group { padding: 14px; }
 .service-fallback p { margin: 0 auto 0 0; flex: 1 1 240px; }
-.service-fallback + .settings-section { margin-top: 20px; }
 
 .service-settings .settings-section-heading { flex-wrap: wrap; }
 
@@ -40,10 +39,6 @@
 }
 
 .service-settings strong { font-weight: var(--keyline-font-weight-semibold); }
-.service-space .settings-row-control { color: var(--keyline-text-secondary); }
-.service-space strong { margin-left: 4px; color: var(--keyline-text-primary); }
-.service-team-id { word-break: break-all; -webkit-user-select: all; user-select: all; }
-
 .service-meter {
   display: flex;
   align-items: center;
@@ -62,6 +57,7 @@
 .service-meter meter::-webkit-meter-bar { height: 5px; border: none; background: transparent; }
 .service-meter meter::-webkit-meter-optimum-value { border-radius: 8px; background: var(--keyline-accent); }
 
+.service-settings > .settings-group:has(.kl-personal-library) { margin: 10px 0 20px; }
 .service-empty { padding: 12px 14px; }
 .service-catalog { margin-top: 24px; }
 .service-catalog h3 { margin: 0 4px 6px; font-size: var(--keyline-font-size-reading); font-weight: 600; }
@@ -71,10 +67,6 @@
 .service-price { display: grid; gap: 2px; white-space: nowrap; }
 .service-price strong { font-size: var(--keyline-font-size-reading); }
 .service-price span { color: var(--keyline-text-secondary); }
-
-@container (min-width: 431px) {
-  .pp-settings-body .service-space { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
-}
 
 @container (max-width: 430px) {
   .service-settings .settings-section .settings-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }

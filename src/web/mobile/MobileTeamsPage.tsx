@@ -9,18 +9,17 @@ import { BackChevronIcon, MobileNavBar } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export default function MobileTeamsPage({
-  store, directory, teamId, initialTab, inviteCode, onDismissInvite, backLabel, onBack, onSelect, onServices,
+  store, directory, teamId, personalSharing, inviteCode, onDismissInvite, backLabel, onBack, onSelect,
 }: {
   store: MobileWorkspaceStore;
   directory: ReturnType<typeof useTeamDirectory>;
   teamId?: string;
-  initialTab?: "plan";
+  personalSharing: boolean;
   inviteCode: string;
   onDismissInvite: () => void;
   backLabel: string;
   onBack: () => void;
   onSelect: (teamId: string) => void;
-  onServices: (teamId: string) => void;
 }) {
   const { tr } = useI18n();
   const [joining, setJoining] = useState(false);
@@ -68,13 +67,12 @@ export default function MobileTeamsPage({
               loading={directory.loading}
               error={directory.error}
               current={teamId ?? ""}
-              initialTab={initialTab}
+              personalSharing={personalSharing}
               onRefresh={directory.refresh}
               onSelect={onSelect}
               onJoin={() => setJoining(true)}
               onJoined={onTeamJoined}
               onCreated={openTeam}
-              onServices={onServices}
             />
           )}
         </div>

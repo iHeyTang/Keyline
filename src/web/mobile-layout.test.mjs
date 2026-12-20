@@ -27,7 +27,7 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
-test("mobile Me keeps shared resources separate from usage and team plans without a computer", () => {
+test("mobile Me keeps personal sharing and usage accessible and restores old team links to the member list", () => {
   for (const capabilities of [undefined, [], ["team_relay.v1"]]) {
     assert.equal(personalFilesPage(capabilities), undefined);
   }
@@ -48,7 +48,7 @@ test("mobile Me keeps shared resources separate from usage and team plans withou
   }
   try {
     globalThis.window = { history, scrollY: 48 };
-    for (const page of [shared, { kind: "services" }, { kind: "services", teamId: "lab" }]) {
+    for (const page of [shared, { kind: "services" }, { kind: "teams", teamId: "lab" }]) {
       history.state = { keylineMobile: root };
       renderToStaticMarkup(createElement(Page));
       navigation.pushPage(page);
@@ -58,6 +58,11 @@ test("mobile Me keeps shared resources separate from usage and team plans withou
       const [{ key, ...restored }] = navigation.location.pages;
       assert.ok(key);
       assert.deepEqual(restored, page);
+    }
+    for (const legacy of [{ kind: "services" }, { kind: "teams", initialTab: "plan" }]) {
+      history.state = { keylineMobile: { ...root, pages: [{ ...legacy, teamId: "lab", key: "saved" }] } };
+      renderToStaticMarkup(createElement(Page));
+      assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
   } finally {
     if (saved === undefined) delete globalThis.window;

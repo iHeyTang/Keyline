@@ -2,12 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, ConfirmModal, Modal } from "../../packages/ui/index.js";
 import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
-import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import type {
   MarketplaceCatalogItem,
   MarketplaceCatalogListResult,
 } from "../../packages/agent/template-marketplace-client.ts";
-import { useI18n, formatDateTime } from "../shared/i18n";
+import { useI18n } from "../shared/i18n";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { InlineTeamInvite, SpaceMembersSection, type JoinedTeam } from "./SpaceCollaborationModal";
 import { sharingChanged } from "./PersonalResources";
@@ -102,8 +101,7 @@ type HubProps = {
   onInspect?: (target: TemplateInspectTarget) => void;
   renderManagement?: (item: MarketplaceCatalogItem) => ReactNode;
   onShare?: (team: CloudSpaceSummary) => void;
-  onServices: (teamId: string) => void;
-  initialTab?: "plan" | "resources";
+  personalSharing?: boolean;
   loading: boolean;
   error: string;
 };
@@ -244,42 +242,17 @@ function TeamDetail({
   team,
   onSelect,
   onRefresh,
-  onServices,
-  initialTab,
+  personalSharing,
   onInspect,
   renderManagement,
   onShare,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"resources" | "members" | "files" | "plan">(initialTab ?? "members");
-  const [summary, setSummary] = useState<ServiceResult>();
-  const [revision, bump] = useState(0);
-  const refresh = () => {
-    bump((v) => v + 1);
-    onRefresh();
-  };
-  useEffect(() => {
-    let ignore = false;
-    rpc<ServiceResult>("cloud_entitlements_get")
-      .then((value) => {
-        if (!ignore) setSummary(value);
-      })
-      .catch(() => {
-        if (!ignore) setSummary({ state: "error" });
-      });
-    return () => {
-      ignore = true;
-    };
-  }, [team.id, revision]);
-  const data = summary?.state === "ready" ? summary.summary : null;
-  const usage = data?.teams.find((t) => t.id === team.id);
-  const grants = data?.grants.filter((g) => g.plan.kind === "team" && g.subjectId === team.id && g.status === "active");
-  const personalSharing = data?.cloud.usedHubItems !== undefined;
+  const [tab, setTab] = useState<"resources" | "members" | "files">("members");
   const tabs = {
     members: tr("成员与权限", "Members & access"),
     resources: tr("共享资源", "Resources"),
     files: tr("共享文件", "Files"),
-    plan: tr("席位与套餐", "Seats & plans"),
   };
   return (
     <div className="kl-team-body">
@@ -317,66 +290,14 @@ function TeamDetail({
           }}
           cloudSignedIn
           personalSharing={personalSharing}
-          onSpaceChanged={refresh}
+          onSpaceChanged={onRefresh}
           onLeft={() => {
             onSelect("");
-            refresh();
+            onRefresh();
           }}
         />
       )}
       {tab === "files" && <TeamFiles spaceId={team.id} onChange={sharingChanged} />}
-      {tab === "plan" && (
-        <>
-          {team.myRole === "owner" && (
-            <p>
-              {tr("团队编号", "Team ID")} · {team.id}
-            </p>
-          )}
-          {usage ? (
-            <>
-              <div className="kl-team-row">
-                <strong>{tr("成员席位（含所有者）", "Member seats including owner")}</strong>
-                <span>
-                  {usage.usedSeats} / {usage.seats ?? "∞"}
-                </span>
-              </div>
-              {grants?.length ? (
-                grants.map((g) => (
-                  <div className="kl-team-row" key={g.id}>
-                    {g.plan.name}
-                    <small>
-                      {tr("{time} 到期", "Expires {time}", { time: formatDateTime(g.expiresAt, { dateStyle: "medium" }) })}
-                    </small>
-                  </div>
-                ))
-              ) : (
-                <p>{tr("当前使用免费档", "Free plan")}</p>
-              )}
-              <p>
-                {personalSharing
-                  ? tr("席位决定可加入的人数。私有发布和文件中转计入分享者的个人用量。", "Seats limit membership. Private publications and file transfers count toward each publisher’s personal usage.")
-                  : tr("席位决定可加入的人数。", "Seats limit membership.")}
-              </p>
-            </>
-          ) : (
-            <p role="status">
-              {!summary
-                ? tr("读取席位中…", "Loading seats…")
-                : tr("未能读取席位，请刷新重试。", "Seats unavailable. Refresh to retry.")}
-            </p>
-          )}
-          <div className="kl-team-row">
-            <Button variant="glass" size="small" onClick={refresh}>
-              {tr("刷新席位", "Refresh seats")}
-            </Button>
-            {team.myRole === "owner" && (
-              <Button size="small" variant="filled" onClick={() => onServices(team.id)}>
-                {tr("查看套餐与开通方式", "View plans")}
-              </Button>
-            )}
-          </div>
-        </>
-      )}
     </div>
   );
 }

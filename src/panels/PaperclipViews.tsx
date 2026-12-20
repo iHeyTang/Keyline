@@ -3299,10 +3299,6 @@ export function TeamOrgView({
 export function SettingsView({
   location: requestedLocation,
   localWorkspace,
-  onOpenTeams,
-  serviceTeamIds,
-  planTeamId,
-  onBackToTeam,
   partnerConnections,
   onChangePage,
   backLabel,
@@ -3323,10 +3319,6 @@ export function SettingsView({
 }: {
   location: SettingsLocation;
   localWorkspace?: LocalWorkspaceSettings;
-  onOpenTeams: () => void;
-  serviceTeamIds: string;
-  planTeamId?: string;
-  onBackToTeam?: () => void;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   onChangePage: (next: SettingsPageId, target?: string) => void;
   backLabel?: string;
@@ -3385,13 +3377,9 @@ export function SettingsView({
                 </Suspense>
               )}
               {activePage === "services" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取套餐与用量…", "Loading plans and usage…")}</p>}>
                   <ServiceSettings
-                    key={planTeamId ? "team:" + planTeamId : "all:" + serviceTeamIds}
-                    teamId={planTeamId}
                     resourceRequest={location.target === "personal-files" ? location : undefined}
-                    onOpenTeams={onOpenTeams}
-                    onBackToTeam={onBackToTeam}
                   />
                 </Suspense>
               )}

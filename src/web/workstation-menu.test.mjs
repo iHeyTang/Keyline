@@ -127,21 +127,23 @@ test("an empty team directory accepts invitations inline with creation below, an
   assert.doesNotMatch(error, /kl-team-invite/);
 });
 
-test("team management opens on membership and always offers shared files before quota loads", () => {
+test("team management opens on membership with shared files and resources independent of billing", () => {
   const teams = [{ id: "lab", name: "Lab", myRole: "owner", memberCount: 2, templateCount: 7 }];
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
   assert.match(detail, /共享文件|>Files</);
-  assert.match(detail, /席位与套餐|Seats &amp; plans/);
+  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
+  assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
   const list = view({current: ""});
   assert.match(list, /2 人|2 members/);
   assert.doesNotMatch(list, /7 项资源|7 resources/);
-  const plan = view({initialTab: "plan"});
-  assert.match(plan, /aria-pressed="true"[^>]*>(席位与套餐|Seats &amp; plans)/);
-  assert.match(plan, /团队编号|Team ID/);
+  const oldTab = view({initialTab: "plan", personalSharing: true});
+  assert.match(oldTab, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.doesNotMatch(oldTab, /团队编号|Team ID|席位|套餐|[Ss]eats|[Pp]lans/);
+  assert.match(oldTab, /资源和文件归分享者|Members own what they share/);
   const membership = personalSharing => renderToStaticMarkup(React.createElement(SpaceMembersSection, {
     cloudSignedIn: true, personalSharing, organization: { id: "lab", cloudSpaceId: "lab", cloudSpaceRole: "member" },
   }));
@@ -237,14 +239,14 @@ test("mobile Me offers team management before joining a team and shows the count
     teamCount, installGuide: { isStandalone: true },
   });
   const personal = me(0);
-  assert.match(personal, /云服务与用量|Cloud Services &amp; Usage/);
+  assert.match(personal, /套餐与用量|Plans &amp; Usage/);
   assert.doesNotMatch(personal, /我的共享资源|My Shared Resources/);
   assert.doesNotMatch(me(0, ["team_relay.v1"]), /我的共享资源|My Shared Resources/);
-  assert.match(me(0, ["personal_sharing.v1"]), /(?:云服务与用量|Cloud Services &amp; Usage).*?(?:我的共享资源|My Shared Resources).*?(?:团队管理|Manage teams)/);
+  assert.match(me(0, ["personal_sharing.v1"]), /(?:套餐与用量|Plans &amp; Usage).*?(?:我的共享资源|My Shared Resources).*?(?:团队管理|Manage teams)/);
   assert.match(personal, /设备管理|Devices/);
   assert.match(personal, /团队管理|Manage teams/);
   assert.doesNotMatch(personal, /增值服务|Add-on Services|m-cell-value">0</);
-  assert.match(me(2), /(?:云服务与用量|Cloud Services &amp; Usage).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
+  assert.match(me(2), /(?:套餐与用量|Plans &amp; Usage).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
 });
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
@@ -260,7 +262,7 @@ test("offline and invalid computer states stay explicit and keep cloud services 
   };
   const invalid = renderMobile(MobileComputerStart, unavailable);
   assert.match(invalid, /指定的电脑不可用|Computer unavailable/);
-  assert.match(invalid, /云服务|Cloud services/);
+  assert.match(invalid, /套餐与用量|Plans &amp; Usage/);
   assert.doesNotMatch(invalid, /团队管理|Manage teams/);
   assert.match(invalid, /选择电脑|Choose computer/);
   assert.match(renderMobile(MobileComputerStart, unavailable, "tasks", { onTeams() {} }), /团队管理|Manage teams/);

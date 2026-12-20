@@ -393,9 +393,7 @@ export function AgentWorkspaceWindow({
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation & {
-    teamPlan?: { account: string; id: string };
-  }>({ page: initialSettingsPage ?? "general" });
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
@@ -826,7 +824,7 @@ export function AgentWorkspaceWindow({
   const [externalSendError, setExternalSendError] = useState("");
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(computerMenu?.openInitially ?? false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
-  const [teamHub, setTeamHub] = useState<{ id: string; initialTab?: "plan" } | null>(null);
+  const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
   const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
@@ -851,8 +849,6 @@ export function AgentWorkspaceWindow({
     return () => window.removeEventListener("keyline:open-remote-workspace", handleOpen);
   }, [cloudStatus, openRemoteDevice]);
   const directory = useTeamDirectory(teamAccount);
-  const plan = settingsLocation.teamPlan;
-  const planTeamId = plan && plan.account === teamAccount ? plan.id : undefined;
   const openTeams = useCallback(() => {
     if (teamAccount) setTeamHub({ id: "" });
     else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub({ id: "" }) });
@@ -6815,13 +6811,6 @@ export function AgentWorkspaceWindow({
               name: activeOrg.name, computerName: computerMenu?.shortName,
               onManage: () => setEditingOrg(activeOrg),
             } : undefined}
-            onOpenTeams={openTeams}
-            serviceTeamIds={directory.teams.map(team => team.id).sort().join(",")}
-            planTeamId={planTeamId}
-            onBackToTeam={planTeamId ? () => {
-              setSettingsPage("services");
-              setTeamHub({ id: planTeamId, initialTab: "plan" });
-            } : undefined}
             backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
@@ -9511,14 +9500,10 @@ export function AgentWorkspaceWindow({
           onClose={() => setTeamHub(null)}
           onJoined={onTeamJoined}
           teams={directory.teams} loading={directory.loading} error={directory.error}
-          current={teamHub.id} initialTab={teamHub.initialTab} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
+          personalSharing={cloudStatus?.supportsPersonalSharing}
+          current={teamHub.id} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
           onJoin={() => setJoinSpaceModal({ open: true })}
           onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
-          onServices={(id) => {
-            setTeamHub(null);
-            setSettingsLocation({ page: "services", teamPlan: { account: teamAccount, id } });
-            setSection("settings");
-          }}
           onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
           renderManagement={isTauri() ? teamResourceManager(inventory, manageResource, cloudStatus?.serverUrl) : undefined}
           onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}

@@ -184,7 +184,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: (
               )}
               <small>
                 {owner ? tr("上传后仅自己可见。分享给多个团队只占一份个人容量。", "Private by default. Sharing the same file with more teams uses no extra storage.")
-                  : tr("新上传占用你的个人容量。已有文件可从「云服务」分享，无需重复上传。", "New uploads use your storage. Share existing files from Cloud services without uploading again.")}
+                  : tr("新上传占用你的个人容量。已有文件可从「我的共享资源」分享，无需重复上传。", "New uploads use your storage. Share existing files from My Shared Resources without uploading again.")}
               </small>
             </div>
             <Button variant="glass" size="small" disabled={busy || loading} onClick={() => input.current?.click()}>
