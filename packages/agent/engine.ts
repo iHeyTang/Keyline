@@ -15496,6 +15496,8 @@ export class AgentEngine {
         await attemptAdapter.run({
           externalTrustScope: effectiveTrustScope,
           sessionTaskScope,
+          piForegroundDesk: builtin && supportsMcp && this.shouldEnableForegroundDeskOrchestration(
+            channel.id, currentAgent, Boolean(backgroundTaskId)),
           runId,
           channelId: channel.id,
           taskId: backgroundTaskId,

@@ -109,6 +109,7 @@ export class PiTools {
   private readonly changedAt = new Map<string, number>();
   private changes = 0;
   stopped?: string;
+  handoff?: string;
 
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
@@ -121,7 +122,7 @@ export class PiTools {
     this.timer = timer;
   }
 
-  async load() {
+  async load(hasRecentFiles = false) {
     const { mcpEndpoint, prompt, quickMode } = this.request;
     if (!mcpEndpoint || quickMode) return;
     const { tools } = await rpc<{ tools: McpToolDescriptor[] }>(mcpEndpoint, this.signal, "tools/list");
@@ -132,12 +133,23 @@ export class PiTools {
     }
     // Keep the native, permission-filtered gateway available. Add direct matches
     // without sending every plugin's full schema on every model request.
-    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
+    const focused = /_document|analyze_data|organize_files|文档|表格|汇总|统计|纪要|简报|幻灯片|打包|转换|pdf|ppt|docx|xlsx|excel|word|csv|zip|识图|图片|图像/.test(query);
     const tabular = this.request.attachments.some(a => /\.(xlsx|csv|tsv|json)$/i.test(a.name))
       && /汇总|筛选|分组|统计|排序/.test(query) && !/ppt|docx|pdf|word|多表|图表/.test(query);
     const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
+    // The foreground desk can require a tracked handoff for formal work.
+    // Make its schema visible before the first call, not after a failed guess.
+    const handoff = this.request.piForegroundDesk && !tabular
+      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query);
+    // With only inline source material the writer verifies its own output.
+    // Leave the reader discoverable for further inspection or recovery.
+    const inlineDraft = !hasRecentFiles && !this.request.attachments.length
+      && /生成|创建|制作|整理|写成|撰写|做成|create_document/.test(query)
+      && !/附件|读取|回读|查看|提取|检查内容|核对内容|对照|对比|修改|修订|read_document/.test(query)
+      && this.catalog.get("create_document")?.annotations && INTENTS.get("create_document")!.test(query);
     const ranked = [...this.catalog.values()].map(tool => ({
-      tool, score: GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
+      tool, score: handoff && tool.name === "matter_create" && tool.annotations ? 100
+        : GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
     })).sort((a, b) => b.score - a.score);
     let remaining = MAX_INITIAL_BYTES;
     const deferred: string[] = [];
@@ -145,8 +157,9 @@ export class PiTools {
       const size = Buffer.byteLength(JSON.stringify(tool));
       // analyze_data can export a verified workbook itself. Defer the general
       // writer and reader until the model explicitly asks for custom layout.
-      const defer = tabular && ["create_document", "read_document"].includes(tool.name)
-        && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations;
+      const defer = (inlineDraft && tool.name === "read_document") ||
+        (tabular && ["create_document", "read_document"].includes(tool.name)
+          && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations);
       const full = this.initial.length >= 7 || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
       if (defer || (GATEWAY.has(tool.name) ? canDeferGateway : full)) {
         deferred.push(tool.name);
@@ -211,6 +224,18 @@ export class PiTools {
           const canView = tool.annotations && this.catalog.get("view_image")?.annotations?.readOnlyHint;
           ({ text, images } = await unpackToolResult(actual, result, canView ? id => call("view_image", { id }) : undefined));
           if (!failed && tool.annotations) {
+            if ((actual === "matter_create" || actual === "secretary_create_matter")
+                && this.request.piForegroundDesk && !this.request.sessionTaskScope) {
+              const receipt = JSON.parse(text);
+              if (typeof receipt?.matterId === "string" && receipt.matterId.trim()
+                  && typeof receipt.ownerAgentId === "string" && receipt.ownerAgentId.trim()
+                  && receipt.matterPhase === "planning" && receipt.ok !== false) {
+                const owner = typeof receipt.ownerName === "string"
+                  ? boundText(redact(receipt.ownerName, endpoint.token).replace(/\s+/g, " ").trim(), 90) : "";
+                this.handoff = owner ? `已启动后台任务，由${owner}负责。完成后可在任务中查看结果。`
+                  : "已启动后台任务，完成后可在任务中查看结果。";
+              }
+            }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
               const receipt = JSON.parse(text);
               if (receipt?.ok === false) failed = true;
@@ -243,6 +268,7 @@ export class PiTools {
 
   async before(name: string, args: unknown) {
     this.signal.throwIfAborted();
+    if (this.handoff) return { block: true, terminate: true, reason: "已交接后台，跳过重复的前台操作。" };
     if (this.stopped) return this.block(this.stopped);
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;

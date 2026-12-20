@@ -422,7 +422,67 @@ test("Pi trims large schemas on tabular tasks while keeping explicit tool discov
   const r = await run({mcpEndpoint:endpoint, prompt:"筛选并汇总为订单.xlsx",attachments:[{id:"orders",name:"订单.csv"}]});
   const names=r.requests[0].tools.map(tool=>tool.function.name);
   assert.deepEqual(names,["analyze_data","keyline_find_tools"]);
+  assert.doesNotMatch(r.requests[0].messages[0].content, /日期精度|网页先读快照/);
   assert.ok(Buffer.byteLength(JSON.stringify(r.requests[0].tools)) < Buffer.byteLength(JSON.stringify(tools)) * 0.65);
+});
+
+test("Pi exposes the granted desk handoff schema up front for reports only when instructed", async t => {
+  const tools = ["create_document", "matter_create", ...Array.from({ length: 8 }, (_, n) => "other_" + n)];
+  mcp(t, tools.map(name => descriptor(name, { annotations: { readOnlyHint: false } })));
+  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };
+  const available = async params => (await run(params)).requests[0].tools.some(tool => tool.function.name === "matter_create");
+  assert.equal(await available(opts), true);
+  assert.equal(await available({ ...opts, piForegroundDesk: false, systemContext: "调用 matter_create" }), false);
+  assert.equal(await available({ ...opts, prompt: "看图识别" }), false);
+});
+
+test("Pi ends a verified foreground handoff without duplicating work in the batch or a paid follow-up", async t => {
+  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "planning" };
+  const tools = ["matter_create", "create_document"].map(name => descriptor(name, { annotations: {readOnlyHint:false} }));
+  const calls = mcp(t, tools, receipt);
+  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };
+  const draft = await run(opts, n => n === 1 ? useTools([["matter_create"],["create_document"]]) : answer("错误的重复执行"));
+  assert.equal(draft.requests.length, 1);
+  assert.deepEqual(calls.map(c => c.name), ["matter_create"]);
+  assert.equal(draft.last.type, "completed");
+  assert.match(draft.last.finalText, /已启动后台任务，由小舟负责/);
+  assert.doesNotMatch(draft.last.finalText, /已生成|已交付/);
+  const next = await run({ ...opts, resumeSessionId: draft.id, prompt: "刚才的任务" });
+  const history = next.requests[0].messages.find(m => m.role === "assistant");
+  assert.ok(JSON.stringify(history).includes(draft.last.finalText));
+  assert.ok(!history.tool_calls?.length);
+
+  const continueRun = overrides => run({ ...opts, ...overrides }, n => n === 1 ? useTools([["matter_create"]]) : answer("继续处理中"));
+  const bg = await continueRun({ sessionTaskScope: "scope" });
+  assert.equal(bg.last.finalText, "继续处理中");
+  receipt.matterId = "";
+  const invalid = await continueRun({});
+  assert.equal(invalid.requests.length, 2);
+  assert.equal(invalid.last.finalText, "继续处理中");
+});
+
+test("Pi keeps inline documents grounded and defers the reader only when source files are absent", async t => {
+  const tools = [descriptor("create_document", { annotations: { readOnlyHint: false } }),
+    descriptor("read_document", { annotations: { readOnlyHint: true } })];
+  mcp(t, tools, { savedAndChecked: true, artifact: { id: "doc1", name: "概要.docx" } });
+  const opts = { mcpEndpoint: endpoint, prompt: "将以下内容整理成 Word 纪要，检查保存结果。三月已开工。" };
+  const names = request => request.tools.map(tool => tool.function.name);
+  const draft = await run(opts, n => n === 1 ? useTools([["create_document"]]) : answer());
+  const first = draft.requests[0];
+  assert.deepEqual(names(first), ["create_document", "keyline_find_tools"]);
+  assert.match(first.messages[0].content, /保留日期精度/);
+  assert.match(first.messages[0].content, /区分进展与待办/);
+  assert.doesNotMatch(first.messages[0].content, /网页先读快照/);
+  const discovery = await run(opts, n => n === 1 ? useTools([["keyline_find_tools", { query: "read_document" }]]) : answer());
+  assert.ok(names(discovery.requests[1]).includes("read_document"));
+  for (const extra of [
+    { prompt: opts.prompt + "保存后回读正文" },
+    { attachments: [{ id: "input", name: "记录.docx" }] },
+    { resumeSessionId: draft.id, includePiDeliveries: ids => assert.deepEqual(ids, ["doc1"]) },
+  ]) {
+    const next = await run({ ...opts, ...extra });
+    assert.ok(names(next.requests[0]).includes("read_document"));
+  }
 });
 
 test("Pi allows bounded scrolling, records rejected browser actions and deduplicates direct versus gateway writes", async t => {

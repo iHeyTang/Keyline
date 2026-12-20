@@ -20,11 +20,12 @@ type Options = { readImage?: (id: string) => Buffer | Promise<Buffer> };
 
 export const officeTools: McpToolDescriptor[] = [{
   name: "create_document",
-  description: "生成并回读校验 Word、PPT、Excel、PDF。每节一组内容、幻灯片或工作表。rows 首行表头，每行等宽，数字直接传数值。Excel 每节必须有表格。其他格式可用当前任务 PNG/JPEG 产物 ID 配图。",
+  description: "生成并回读校验 Word、PPT、Excel、PDF。PPT 指定页数时传 slideCount，每页一节，短正文与表格避免重复。rows 首行表头，每行等宽，数字传数值。Excel 每节一张表。其他格式可用当前任务 PNG/JPEG 产物 ID 配图。",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["format", "title", "sections"],
     properties: {
       format: { type: "string", enum: Object.keys(mime) },
+      slideCount: { type: "integer", minimum: 1, maximum: 100 },
       title: { type: "string" }, name: { type: "string" },
       sections: {
         type: "array", minItems: 1, maxItems: 40, items: {
@@ -54,6 +55,10 @@ function fileName(base: string, format: Format) {
 async function parse(args: Record<string, unknown>, options: Options) {
   if (typeof args.format !== "string" || !Object.hasOwn(mime, args.format)) throw new Error("支持 docx、pptx、xlsx、pdf");
   const format = args.format as Format;
+  const { slideCount } = args;
+  if (slideCount !== undefined && (format !== "pptx" || typeof slideCount !== "number"
+      || !Number.isInteger(slideCount) || slideCount < 1 || slideCount > 100))
+    throw new Error("slideCount 仅用于 PPT，须为 1–100 的整数");
   const title = clean(args.title, 120, "title").replace(/\n/g, " ").trim();
   const name = fileName(clean(args.name, 200, "name").trim() || title, format);
   if (!title || !Array.isArray(args.sections) || !args.sections.length || args.sections.length > 40)
@@ -100,7 +105,7 @@ async function parse(args: Record<string, unknown>, options: Options) {
     if (!text && !image && !rows.length) throw new Error("每节需要正文、表格或图片");
     sections.push({ heading, text, rows, image });
   }
-  return { format, title, sections, name };
+  return { format, title, sections, name, slideCount };
 }
 
 // Bound the space allocated to long labels so shorter columns remain legible.
@@ -159,6 +164,11 @@ export async function createOffice(args: Record<string, unknown>, options: Optio
     bytes = await (await import("./pi-office-word.ts")).word(data);
   } else if (format === "pptx") {
     ({ bytes, count } = await (await import("./pi-office-slides.ts")).slides(data));
+    // A section can span multiple slides. Reject before the workspace publishes a card.
+    if (data.slideCount !== undefined && count !== data.slideCount) {
+      const advice = count > data.slideCount ? "精简正文或减少表格行数" : "补齐所需页面";
+      throw new Error(`实际排版 ${count} 页，要求 ${data.slideCount} 页，未保存。请${advice}，保持要求的页数重试。`);
+    }
   } else {
     ({ bytes, count } = await (await import("./pi-office-pdf.ts")).pdf(data));
   }
