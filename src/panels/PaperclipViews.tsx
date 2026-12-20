@@ -1517,7 +1517,6 @@ export const TasksView = memo(function TasksView({
     const statusTag = sidebarStatus.railTag;
 
     const subtitleText = (() => {
-      if (isPartnerSetupPending(matter)) return "Keyline";
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }

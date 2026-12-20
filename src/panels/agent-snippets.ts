@@ -97,6 +97,12 @@ export interface PartnerSnippetCard {
   showConfig?: boolean;
 }
 
+export interface PartnerCreationSnippetCard {
+  type: "partner_creation";
+  taskId: string;
+  runId?: string;
+}
+
 export interface TaskSnippetCard {
   type: "task";
   taskId: string;
@@ -176,6 +182,7 @@ export interface ConnectorQrSnippetCard extends PluginQrCard {
 
 export type AgentSnippetCardData =
   | PartnerSnippetCard
+  | PartnerCreationSnippetCard
   | TaskSnippetCard
   | ScheduleSnippetCard
   | PlaybookSnippetCard
@@ -253,6 +260,11 @@ function cleanString(value: unknown, maxLen: number): string | undefined {
   return trimmed.length > maxLen ? trimmed.slice(0, maxLen) : trimmed;
 }
 
+function referenceId(value: unknown): string | undefined {
+  const id = typeof value === "string" ? value.trim() : "";
+  return /^[a-zA-Z0-9_:-]{1,120}$/.test(id) ? id : undefined;
+}
+
 function cleanTags(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const list = value
@@ -266,6 +278,15 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
+
+  if (rawType === "partner_creation") {
+    // Markdown may reference a host task but cannot supply a draft, revision or action.
+    if (Object.keys(rec).some((key) => key !== "type" && key !== "taskId" && key !== "runId")) return null;
+    const taskId = referenceId(rec.taskId);
+    const runId = referenceId(rec.runId);
+    if (!taskId || ("runId" in rec && !runId)) return null;
+    return { type: "partner_creation", taskId, ...(runId ? { runId } : {}) };
+  }
 
   if (rawType === "partner" || rawType === "agent") {
     const agentId = cleanString(rec.agentId ?? rec.id, 160);
@@ -689,7 +710,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
 }
 
 export function isWideSnippetCard(card: AgentSnippetCardData): boolean {
-  return card.type === "summary" || card.type === "triage" || card.type === "table";
+  return card.type === "summary" || card.type === "triage" || card.type === "table" || card.type === "partner_creation";
 }
 
 /**
@@ -843,8 +864,10 @@ export function parseAgentSnippetBlock(source: string): AgentSnippetCardData[] |
   let candidates: unknown[];
   if (Array.isArray(parsed)) {
     candidates = parsed;
-  } else if (typeof parsed === "object" && parsed !== null && Array.isArray((parsed as Record<string, unknown>).items)) {
-    candidates = (parsed as Record<string, unknown>).items as unknown[];
+  } else if (typeof parsed === "object" && "items" in parsed && Array.isArray(parsed.items)) {
+    // Never reinterpret an invalid partner reference as a wrapper for nested cards.
+    if ("type" in parsed && typeof parsed.type === "string" && parsed.type.trim().toLowerCase() === "partner_creation") return null;
+    candidates = parsed.items;
   } else {
     candidates = [parsed];
   }

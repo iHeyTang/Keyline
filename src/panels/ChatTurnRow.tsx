@@ -1,3 +1,4 @@
+import { partnerCreationReply } from "../../packages/agent/partner-creation-reply";
 import { memo, useMemo, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
@@ -30,7 +31,6 @@ import { AgentRunError } from "./AgentRunError";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { PartnerCreationCard } from "./PartnerCreationCard";
 import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
 import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
 import { UserMessageText } from "./UserMessageText";
@@ -97,8 +97,6 @@ export interface ChatTurnRowProps {
   onPreviewToolImage: (target: ToolImageTarget) => void;
   onOpenDocumentInSidebar: (doc: MatterDocument) => void;
   onOpenMatterInSidebar: (rootTaskId: string) => void;
-  onOpenPartnerTask?: (taskId: string) => void;
-  partnerProviders?: RuntimeProviderRecord[];
   onRequestExternalSend: (payload: ExternalSendRequestPayload) => void;
 }
 
@@ -139,8 +137,6 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   onPreviewToolImage,
   onOpenDocumentInSidebar,
   onOpenMatterInSidebar,
-  onOpenPartnerTask,
-  partnerProviders,
   onRequestExternalSend,
 }: ChatTurnRowProps) {
   const { tr } = useI18n();
@@ -178,8 +174,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
     [run.artifacts, combinedReplyText, visibleReplies],
   );
 
-  const isPartnerSetup = !run.runtimeProviderId && !run.tools.length && runMatters.some(matter => matter.task.partnerCreation);
-  const runAgentName = isPartnerSetup ? "Keyline" : runAgent?.name ?? tr("伙伴", "Partner");
+  const runAgentName = runAgent?.name ?? tr("伙伴", "Partner");
   const headerLeading = useMemo(
     () => <strong className="pp-assistant-name">{runAgentName}</strong>,
     [runAgentName],
@@ -416,7 +411,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             headerLeading={headerLeading}
           />
 
-          {!isPartnerSetup && visibleReplies.map((msg, replyIdx) => {
+          {visibleReplies.map((msg, replyIdx) => {
             const isGuidanceMsg = Boolean(guidanceMessageIds?.has(msg.id));
             const isMessageIncomplete = run.status === "running"
               && !isGuidanceMsg
@@ -548,18 +543,8 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
           {/* Inline Top-Level Matter Status Cards Spawned by Secretary Triage */}
           {runMatters.map((matter) => {
-            if (matter.task.partnerCreation) {
-              return (
-                <PartnerCreationCard
-                  key={matter.task.id}
-                  task={matter.task}
-                  providers={partnerProviders}
-                  compact
-                  onOpenTask={onOpenPartnerTask ?? onOpenMatterInSidebar}
-                  onStartChat={onOpenAgentById}
-                />
-              );
-            }
+            if (matter.task.partnerCreation && visibleReplies.some(({ text }) =>
+              text.includes(partnerCreationReply(matter.task.id, matter.task.partnerCreation?.replyRunId)))) return null;
             const owner = agentsById.get(matter.ownerAgentId);
             const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
             return (
@@ -683,7 +668,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               )}
             </>
           )}
-          {!isPartnerSetup && visibleReplies.length === 0 && run.status !== "running" && (
+          {visibleReplies.length === 0 && run.status !== "running" && (
             <div className="pp-assistant-foot">
               <div className="pp-assistant-actions">
                 <TurnDetailsButton

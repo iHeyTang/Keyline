@@ -149,13 +149,6 @@ export function buildMatterThreadModel(params: {
   const effectiveRootRun = resolvedRunsByTask[matter.task.id];
 
   const filteredTimeline = timeline.filter((ev) => !isInitialMatterDispatchEvent(ev, matter.task.id));
-  // Profile edits use the same user message renderer and chronological order as other instructions.
-  const creation = matter.task.partnerCreation;
-  for (const { id, text, at } of creation?.instructions ?? []) {
-    filteredTimeline.push({
-      id, at, kind: "mail", subKind: "boss_instruction", title: "", body: text,
-    });
-  }
   const activeSubtaskIds = new Set<string>();
   for (const ev of filteredTimeline) {
     if (isActiveSubtaskOrReviewItem(ev) && ev.taskId) {
@@ -204,7 +197,7 @@ export function buildMatterThreadModel(params: {
     });
   }
 
-  const hasRootReport = Boolean(creation || matter.task.result?.text?.trim());
+  const hasRootReport = Boolean(matter.task.result?.text?.trim());
   const rootStatus = matter.task.status;
   const isRootActive = rootStatus === "queued" || rootStatus === "running";
   const isRootTerminalWithoutReport = !hasRootReport
@@ -223,8 +216,7 @@ export function buildMatterThreadModel(params: {
     );
 
   // Anchor the root task's report to when the root run itself finished, never to a later follow-up's updatedAt.
-  const rootReportAt = (creation ? matter.task.finishedAt ?? matter.task.updatedAt : undefined)
-    ?? (effectiveRootRun && effectiveRootRun.status !== "running" ? effectiveRootRun.updatedAt : undefined)
+  const rootReportAt = (effectiveRootRun && effectiveRootRun.status !== "running" ? effectiveRootRun.updatedAt : undefined)
     ?? matter.task.finishedAt
     ?? effectiveRootRun?.updatedAt
     ?? matter.task.updatedAt;
@@ -234,7 +226,7 @@ export function buildMatterThreadModel(params: {
       kind: "root_report",
       id: "root-report",
       at: rootReportAt,
-      orderGroup: creation ? 3 : 1,
+      orderGroup: 1,
       seq: seq++,
     });
   } else if (isRootTerminalWithoutReport) {

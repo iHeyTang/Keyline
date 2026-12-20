@@ -4,6 +4,7 @@ import {
   type PartnerArchitectDraft,
 } from "./partner-architect.ts";
 import { partnerGoal, requestsKeylineGeneration, resolvePartnerRuntime } from "./partner-intent.ts";
+import { partnerCreationReply } from "./partner-creation-reply.ts";
 import { designDistinctPartnerAppearance, extractMofliPaletteUsage, type PartnerPaletteUsage } from "./mofli-appearance.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import { assertText, assertOptionalPath, normalizeMofliConfig } from "./workspace-store-mappers.ts";
@@ -25,6 +26,39 @@ interface PartnerCreationHost {
 const IN_FLIGHT = new Set<PartnerCreationState["phase"]>(["analyzing", "checking_engine", "generating", "checking_draft", "saving"]);
 const stringOption = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : undefined;
 const STALE = "伙伴名片已更新，请查看最新版本。";
+const INVALID_CARD = "没有收到完整的伙伴名片，未保存任何伙伴。请在对话中要求重新生成名片。";
+
+/** A reply may include prose and unrelated cards. Only a single complete draft can be accepted. */
+function readReplyCard(text: string, first: boolean) {
+  let card: { json: string; start: number; end: number } | undefined;
+  const consume = (json: string, start: number, end: number, requireType: boolean) => {
+    let data: Record<string, unknown>;
+    try {
+      data = JSON.parse(json);
+    } catch {
+      if (requireType && !json.includes("partner_creation")) return;
+      throw new Error(INVALID_CARD);
+    }
+    if (requireType && data?.type !== "partner_creation") return;
+    if (card || !data || typeof data !== "object" || Array.isArray(data)
+      || (data.type !== undefined && data.type !== "partner_creation")
+      || ["taskId", "runId", "replyRunId", "revision", "phase", "savedAgentId", "action"].some(key => key in data)) {
+      throw new Error(INVALID_CARD);
+    }
+    card = { json, start, end };
+  };
+  // Read the outer fences so a documented example nested in Markdown cannot become a live card.
+  const blocks = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm;
+  for (const match of text.matchAll(blocks)) {
+    const language = match[2].trim().toLowerCase();
+    const bareJson = first && language === "json" && match[0].trim() === text.trim();
+    if (language !== "keyline-card" && !bareJson) continue;
+    consume(match[3].trim(), match.index, match.index + match[0].length, !bareJson);
+  }
+  // Some adapters strip the requested fence. Never infer a draft from JSON in later conversation.
+  if (first && !card && text.trim().startsWith("{")) consume(text.trim(), 0, text.length, false);
+  return card;
+}
 
 function applyEdits(current: PartnerArchitectDraft, patch: Partial<PartnerArchitectDraft>): PartnerArchitectDraft {
   const draft = { ...current };
@@ -66,7 +100,35 @@ function changesProfile(instruction: string): boolean {
   return /名字|名称|改名|取名|起名|叫做?|职责|工作|擅长|头像|外观|造型|形象|目录|技能|提示词|语气|口吻|风格|回复|回答|负责|处理|帮我做|权限|角色|title|name|role|prompt|avatar|workspace|skills?/i.test(instruction);
 }
 
-/** A host task has no process queue entry. Only an explicit, current-revision confirmation may upsert. */
+/** A model returns a full profile even for a small edit. Only accept the fields the user asked to change. */
+function reviseDraft(prior: PartnerArchitectDraft, generated: PartnerArchitectDraft, edit: string, names: string[]) {
+  edit = edit.split(/[，,。；;\n]/).filter(part =>
+    !/(?:不变|保持原样|照旧|保留|不用改|不要动|不调整|别改|不动)/.test(part),
+  ).join("，");
+  const rename = /名字|名称|昵称|名叫|叫做?|命名|起名|取名|改名|rename|name/i.test(edit);
+  const revised = finalizePartnerDraft(edit, generated, rename ? [...names, prior.name] : names);
+  const name = rename ? revised.name : prior.name;
+  const keepName = (value: string) => value.replaceAll(revised.name, () => name);
+  const changeLook = /形象|造型|头像|外观|配色|avatar|appearance/i.test(edit);
+  const changeSkills = /技能|skills?/i.test(edit);
+  const draft = applyEdits(prior, {
+    name,
+    ...(/角色|头衔|职位|职称|title|role/i.test(edit) ? { roleTitle: revised.roleTitle } : {}),
+    ...(revised.defaultCwd || /(?:清空|移除|重置|取消)(?:工作)?目录/.test(edit) ? { defaultCwd: revised.defaultCwd } : {}),
+    ...(/(?:独立|单独|隔离)(?:的)?(?:工作)?(?:目录|工作区)/.test(edit) ? { workspacePolicy: "isolated_dir" as const } : {}),
+    ...(changeLook ? { avatarMofli: revised.avatarMofli } : {}),
+    ...(/职责|简介|描述|工作内容|擅长|负责|处理|帮我做|description/i.test(edit) ? { description: keepName(revised.description) } : {}),
+    ...(/提示词|指令|语气|口吻|风格|回复|回答|prompt/i.test(edit) ? { systemPrompt: keepName(revised.systemPrompt) } : {}),
+  });
+  if (changeLook) draft.appearance = revised.appearance;
+  if (changeSkills) {
+    draft.skillIds = revised.skillIds;
+    draft.matchedSkillNames = revised.matchedSkillNames;
+  }
+  return draft;
+}
+
+/** Only an explicit, current-revision confirmation may upsert, including on legacy host tasks. */
 export class PartnerCreationService {
   private readonly host: PartnerCreationHost;
   private readonly jobs = new Map<string, AbortController>();
@@ -78,6 +140,88 @@ export class PartnerCreationService {
 
   private summary(id: string): MatterSummary {
     return this.host.store.getMatterXray(id).matter;
+  }
+
+  private designContext(task: BackgroundTask) {
+    const { store } = this.host;
+    const partners = store.workspace.listAgents(false, task.orgId);
+    const palette = partners.map(agent => extractMofliPaletteUsage(
+      agent.avatar?.mofli ?? designDistinctPartnerAppearance(agent).mofli, agent.name,
+    )).filter((item): item is PartnerPaletteUsage => Boolean(item));
+    const skills = store.skills.list().filter(s => s.enabled).map(({ id, name, description }) => ({ id, name, description }));
+    return { partners, palette, skills };
+  }
+
+  /** Supply turn-specific output instructions without changing the owner's identity. */
+  replyPrompt(task: BackgroundTask): string {
+    const { skills, palette } = this.designContext(task);
+    const state = task.partnerCreation;
+    const draft = state?.draft;
+    const schema = buildPartnerArchitectPrompt(task.text, skills, palette, "keyline-card");
+    return [
+      draft
+        ? "当前已有待确认的伙伴名片。普通问题直接回答，不要输出卡片。仅当用户本轮明确要求修改草稿时，给出完整新名片，未提及的字段保留现有值。"
+        : "请根据用户原话设计一位新伙伴，输出一张可供用户确认的名片。",
+      "可以附简短正文。名片必须使用以下 ```keyline-card 围栏和完整 JSON 字段，type 固定为 partner_creation。不要添加任务标识、状态、引擎或权限字段。",
+      "设计或调整名片时只能提议设定，不调用工具，不创建或保存伙伴，也不要声称已保存。只有用户点击「确认创建」后才会保存。",
+      schema,
+      ...(draft ? ["当前草稿与执行引擎", JSON.stringify({
+        name: draft.name, roleTitle: draft.roleTitle, description: draft.description, systemPrompt: draft.systemPrompt,
+        appearance: draft.appearance, defaultCwd: draft.defaultCwd, workspacePolicy: draft.workspacePolicy,
+        skillIds: draft.skillIds, ruleResources: draft.ruleResources, ruleKeywords: draft.ruleKeywords,
+        ruleActionLabel: draft.ruleActionLabel, runtimeProviderId: state.runtimeProviderId, model: state.model,
+      })] : []),
+    ].join("\n");
+  }
+
+  /** Consume the final answer of the real run, never its streaming partials or model-supplied IDs. */
+  async acceptReply(
+    task: BackgroundTask, runId: string, text: string, instruction?: string, signal?: AbortSignal,
+  ): Promise<string> {
+    if (signal?.aborted || this.closed) return "";
+    const { store } = this.host;
+    const prior = task.partnerCreation;
+    const edit = instruction?.trim();
+    if (prior && (!prior.replyRunId || !["draft", "blocked"].includes(prior.phase))) return text;
+    try {
+      const card = readReplyCard(text, !prior);
+      if (!card) return prior ? text : INVALID_CARD;
+      if (!task.orgId || !runId || store.workspace.getOrganization(task.orgId).archived) return INVALID_CARD;
+      const { partners, skills, palette } = this.designContext(task);
+      const names = partners.map(a => a.name);
+      const base = prior?.draft ?? draftPartnerLocally(task.text, skills, palette);
+      const generated = mergeArchitectAiOutput(card.json, base, skills, palette);
+      if (!generated.usedAi || generated === base) return INVALID_CARD;
+      const run = Object.values(store.getMatterXray(task.id).runsByTask ?? {}).find(row => row.runId === runId);
+      const state: PartnerCreationState = {
+        phase: "draft", replyRunId: runId, revision: (prior?.revision ?? 0) + 1,
+        startedAt: run?.startedAt ?? task.createdAt, goal: prior?.goal ?? partnerGoal(task.text),
+        isFirstPartner: !partners.length,
+        generatorName: run?.runtimeProviderId ? store.workspace.findProvider(run.runtimeProviderId)?.name : undefined,
+      };
+      if (prior) {
+        if (!edit || !prior.draft) return INVALID_CARD;
+        const selected = resolvePartnerRuntime(edit, store.workspace.listProviders(), { preferredProviderId: prior.runtimeProviderId });
+        if (selected.explicit && !selected.providerId) return selected.error ?? INVALID_CARD;
+        const resetModel = /默认模型|模型.{0,6}默认|default model/i.test(edit);
+        state.runtimeProviderId = selected.explicit ? selected.providerId : prior.runtimeProviderId;
+        state.runtimeSource = selected.explicit || resetModel ? "explicit" : prior.runtimeSource;
+        state.model = resetModel ? undefined : selected.explicit ? selected.model : prior.model;
+        state.pinProviderSlot = state.runtimeProviderId === prior.runtimeProviderId && prior.pinProviderSlot;
+        state.draft = selected.explicit && !changesProfile(edit) ? prior.draft : reviseDraft(prior.draft, generated, edit, names);
+      } else {
+        state.draft = finalizePartnerDraft(task.text, generated, names);
+      }
+      const choice = await this.runtime(prior && edit ? edit : task.text, state, signal);
+      if (signal?.aborted || this.closed) return "";
+      const attached = store.attachPartnerDraft(task.id, {
+        ...state, ...choice, phase: choice.issue ? "blocked" : "draft", finishedAt: Date.now(),
+      }, prior?.revision);
+      if (!attached) return STALE;
+      return text.slice(0, card.start) + partnerCreationReply(task.id, runId) + text.slice(card.end);
+    } catch {
+      return INVALID_CARD;
+    }
   }
 
   start(args: Record<string, unknown>): MatterSummary {
@@ -143,13 +287,14 @@ export class PartnerCreationService {
     });
   }
 
-  private async runtime(brief: string, state: PartnerCreationState) {
+  private async runtime(brief: string, state: PartnerCreationState, signal?: AbortSignal) {
     const { store } = this.host;
     const chosen = { providerId: state.runtimeProviderId, model: state.model };
     let runtimeSource = state.runtimeSource;
     let runtimeProviderId = chosen.providerId;
     let model = chosen.model;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let interrupt: (() => void) | undefined;
     try {
       let match = resolvePartnerRuntime(brief, store.workspace.listProviders(), chosen);
       runtimeSource ??= match.explicit ? "explicit" : "recommended";
@@ -160,6 +305,10 @@ export class PartnerCreationService {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("runtime timeout")), this.host.timeoutMs ?? 25_000);
           timer.unref();
+          if (signal) {
+            interrupt = () => reject(signal.reason);
+            signal.addEventListener("abort", interrupt, { once: true });
+          }
         });
         const check = await Promise.race([this.host.checkRuntime(match.providerId, match.model), deadline]);
         match = resolvePartnerRuntime(brief, store.workspace.listProviders(), {
@@ -173,11 +322,11 @@ export class PartnerCreationService {
       return { runtimeSource, runtimeProviderId, model, issue: "暂时无法检查所选引擎和模型，请重试。" };
     } finally {
       clearTimeout(timer);
+      if (interrupt) signal?.removeEventListener("abort", interrupt);
     }
   }
 
   private async prepare(initial: BackgroundTask, signal: AbortSignal, local: boolean): Promise<void> {
-    const { store } = this.host;
     const current = initial.partnerCreation!;
     let task = this.transition(initial, { phase: "checking_engine" });
     const choice = await this.runtime(current.instruction ?? task.text, current);
@@ -186,11 +335,7 @@ export class PartnerCreationService {
       this.transition(task, { ...choice, phase: "blocked", finishedAt: Date.now() });
       return;
     }
-    const partners = store.workspace.listAgents(false, task.orgId);
-    const palette = partners.map(agent => extractMofliPaletteUsage(
-      agent.avatar?.mofli ?? designDistinctPartnerAppearance(agent).mofli, agent.name,
-    )).filter((item): item is PartnerPaletteUsage => Boolean(item));
-    const skills = store.skills.list().filter(s => s.enabled).map(({ id, name, description }) => ({ id, name, description }));
+    const { partners, palette, skills } = this.designContext(task);
     const fallback = draftPartnerLocally(task.text, skills, palette);
     let draft = fallback;
     let generatorName: string | undefined;
@@ -291,6 +436,9 @@ export class PartnerCreationService {
       return this.summary(id);
     }
     if (!["retry", "use_local", "update", "refine"].includes(args.action)) throw new Error("无法识别的伙伴操作。");
+    if (state.replyRunId && (args.action === "use_local" || args.action === "refine" || !state.draft)) {
+      throw new Error("请在当前任务对话中提出修改要求。");
+    }
     if (args.action === "use_local" && !state.canUseLocal) throw new Error("当前没有可用的基础草稿。");
     let draft = state.draft;
     const patch: Partial<PartnerCreationState> = { issue: undefined, canUseLocal: false };
@@ -331,7 +479,7 @@ export class PartnerCreationService {
     // A runtime-only edit checks availability but does not restart generation,
     // reset its measured duration or rewrite any of the approved profile fields.
     const next = { ...state, ...patch };
-    if (draft && !next.instruction) {
+    if (draft && (!next.instruction || state.replyRunId)) {
       const choice = await this.runtime(task.text, next);
       if (this.closed) throw new Error("工作台已关闭。");
       this.transition(task, { ...patch, ...choice, phase: choice.issue ? "blocked" : "draft" });

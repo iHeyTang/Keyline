@@ -32,8 +32,8 @@ import { extractReadableSummary } from "./text-sanitize.ts";
 
 /** Preserve the original brief on the receipt, but never pass setup instructions to the new partner. */
 export function matterForExecution(task: BackgroundTask): BackgroundTask {
-  if (task.partnerCreation?.phase !== "saved") return task;
-  return { ...task, title: "伙伴对话", text: "伙伴已经创建，请直接处理用户在创建完成后发来的消息。" };
+  if (task.partnerCreation?.phase !== "saved" || task.partnerCreation.replyRunId) return task;
+  return { ...task, result: undefined, title: "伙伴对话", text: "伙伴已经创建，请直接处理用户在创建完成后发来的消息。" };
 }
 
 export interface OrchestratorCallbacks {

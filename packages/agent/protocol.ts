@@ -2162,8 +2162,10 @@ export interface Snapshot {
 
 export type MatterTitleSource = "auto_pending" | "auto" | "user" | "explicit";
 
-/** The host owns this matter. Its draft never doubles as an executable work request. */
+/** Editable data for a partner_creation reply. Saving still requires explicit confirmation. */
 export interface PartnerCreationState {
+  /** Normal task run that emitted this card. Older host-created drafts have no run. */
+  replyRunId?: string;
   phase: "analyzing" | "checking_engine" | "generating" | "checking_draft" | "blocked" | "failed" | "draft" | "saving" | "saved" | "cancelled";
   revision: number;
   startedAt: number;

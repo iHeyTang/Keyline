@@ -36,6 +36,7 @@ import { mergeUsage } from "./execution-trace.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
+import { legacyPartnerCreation, partnerCreationReply, partnerCreationTimeline, projectLegacyPartnerReply } from "./partner-creation-reply.ts";
 import type { WorkspaceTaskActivity } from "./plugins/types.ts";
 
 const FILE_COMPARE_CHUNK_BYTES = 256 * 1024;
@@ -638,6 +639,14 @@ export class AgentStore {
   }
 
   private recover(options: AgentStoreOptions = {}) {
+    // The normal task may already be complete when a card's pre-save check is interrupted.
+    // Partner writes and saved receipts commit together, so a remaining "saving" state is retryable.
+    this.db.prepare(`UPDATE background_tasks SET partner_creation_json = json_set(partner_creation_json,
+        '$.phase', 'draft', '$.revision', json_extract(partner_creation_json, '$.revision') + 1,
+        '$.issue', '上次保存因重启中断，请重新核对名片。'), updated_at = ?
+      WHERE partner_creation_json IS NOT NULL AND json_valid(partner_creation_json)
+        AND json_extract(partner_creation_json, '$.replyRunId') IS NOT NULL
+        AND json_extract(partner_creation_json, '$.phase') = 'saving'`).run(Date.now());
     const activePlannedCheckpoint = this.getPendingPlannedRestartCheckpoint();
     const isPlannedRestart = Boolean(activePlannedCheckpoint);
     const protectedBrokerRunIds = new Set<string>(
@@ -763,10 +772,10 @@ export class AgentStore {
         const at = Date.now();
         // A host-only job has no agent run to resume. Never pass its brief to the recovery scheduler.
         const orphanTask = this.background.findTask(orphan.id);
-        const state = orphanTask?.partnerCreation;
+        const state = legacyPartnerCreation(orphanTask?.partnerCreation);
         if (state) {
           if (state.phase === "saved" || state.phase === "cancelled") {
-            this.background.savePartnerCreation(orphan.id, state, orphanTask.finishedAt ?? at);
+            this.background.savePartnerCreation(orphan.id, state, orphanTask?.finishedAt ?? at);
             return;
           }
           this.background.savePartnerCreation(orphan.id, {
@@ -1782,17 +1791,24 @@ export class AgentStore {
   /** Atomically attach an optional local chat turn and create a non-schedulable Matter. */
   startPartnerCreation(input: {
     requestId: string; orgId: string; title: string; text: string; channelId?: string; sourceRunId?: string;
+    ownerAgentId?: string;
   }, state: PartnerCreationState) {
+    if (state.replyRunId) throw new Error("请在原任务的回复中更新名片。");
     return this.transaction(() => {
       const existing = this.background.findRequest(input.requestId);
       if (existing) {
-        if (!existing.partnerCreation || existing.orgId !== input.orgId || existing.text !== input.text ||
+        if (!legacyPartnerCreation(existing.partnerCreation) || existing.orgId !== input.orgId || existing.text !== input.text ||
           (input.channelId && existing.channelId !== input.channelId)) throw new Error("发送标识已被其他任务使用。");
         return { task: existing, created: false };
+      }
+      const owner = input.ownerAgentId ? this.workspace.findAgent(input.ownerAgentId) : undefined;
+      if (input.ownerAgentId && (!owner || owner.archived || owner.orgId !== input.orgId)) {
+        throw new Error("负责人不属于当前组织或已不可用。");
       }
       const at = Date.now();
       let { sourceRunId, channelId } = input;
       let sourceMessageId: string | undefined;
+      let localReply: { id: string; agentId: string | null } | undefined;
       if (sourceRunId) {
         const run = this.taskRun(sourceRunId);
         if (!run || (channelId && channelId !== this.channelForRun(sourceRunId))) throw new Error("未找到发起对话。");
@@ -1806,28 +1822,47 @@ export class AgentStore {
           // This is the chat's own local turn. No model, memory job or ordinary agent dispatch.
           sourceRunId = randomUUID();
           sourceMessageId = randomUUID();
-          const assistantId = randomUUID();
-          const agentId = channel.primaryAgentId ?? null;
+          const primary = channel.primaryAgentId ? this.workspace.findAgent(channel.primaryAgentId) : undefined;
+          const agentId = owner?.id ?? (primary && !primary.archived && primary.orgId === input.orgId ? primary.id : null);
+          localReply = { id: randomUUID(), agentId };
           this.db.prepare(`INSERT INTO runs
             (id, request_id, user_id, assistant_id, status, created_at, updated_at, channel_id, agent_id, reinject)
             VALUES (?, ?, ?, ?, 'completed', ?, ?, ?, ?, 0)`)
-            .run(sourceRunId, input.requestId, sourceMessageId, assistantId, at, at, channelId, agentId);
-          this.db.prepare(`INSERT INTO messages
-            (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
-            VALUES (?, ?, 'user', ?, '[]', ?, ?, 'user', NULL), (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
-            .run(sourceMessageId, sourceRunId, input.text, at, channelId, assistantId, sourceRunId,
-              "已建立伙伴创建任务，确认名片后才会保存伙伴。", at, channelId, agentId);
-          this.workspace.touchChannel(channelId, at);
-          this.event(sourceRunId, "submitted", { userId: sourceMessageId, channelId, agentId, attachments: [] });
-          this.event(sourceRunId, "completed", {});
+            .run(sourceRunId, input.requestId, sourceMessageId, localReply.id, at, at, channelId, agentId);
         }
       }
-      const matter = this.background.createTask({
+      const task = this.background.createPartnerCreationTask({
         ...input, channelId, sourceRunId, sourceMessageId, taskKind: "matter",
-        ownerAgentId: "system:partner-creation", titleSource: "explicit",
-      }, at);
-      return { task: this.background.savePartnerCreation(matter.id, state, at), created: true };
+        ownerAgentId: owner?.id, assigneeAgentId: owner?.id, titleSource: "explicit",
+      }, at, state);
+      if (localReply && sourceRunId && channelId && sourceMessageId) {
+        this.db.prepare(`INSERT INTO messages
+          (id, run_id, role, text, attachments, created_at, channel_id, sender_type, sender_agent_id)
+          VALUES (?, ?, 'user', ?, '[]', ?, ?, 'user', NULL), (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
+          .run(sourceMessageId, sourceRunId, input.text, at, channelId, localReply.id, sourceRunId,
+            partnerCreationReply(task.id), at, channelId, localReply.agentId);
+        this.workspace.touchChannel(channelId, at);
+        this.event(sourceRunId, "submitted", { userId: sourceMessageId, channelId, agentId: localReply.agentId, attachments: [] });
+        this.event(sourceRunId, "completed", {});
+      }
+      return { task, created: true };
     });
+  }
+
+  /** Attach only to the current run of a real root or followup. Never change the matter's lifecycle. */
+  attachPartnerDraft(rootId: string, state: PartnerCreationState, expectedRevision?: number): boolean {
+    if (!state.replyRunId || state.revision !== (expectedRevision ?? 0) + 1) return false;
+    const write = this.db.prepare(`UPDATE background_tasks SET partner_creation_json = ?, updated_at = ?
+      WHERE id = ? AND task_kind = 'matter'
+        AND EXISTS (SELECT 1 FROM background_tasks turn
+          WHERE turn.run_id = ? AND turn.status IN ('running', 'completed')
+            AND (turn.id = background_tasks.id OR (turn.root_task_id = background_tasks.id AND turn.task_kind = 'followup')))
+        AND ((partner_creation_json IS NULL AND ? IS NULL)
+          OR (json_extract(partner_creation_json, '$.replyRunId') IS NOT NULL
+            AND json_extract(partner_creation_json, '$.revision') = ?
+            AND json_extract(partner_creation_json, '$.phase') NOT IN ('saving', 'saved', 'cancelled')))`)
+      .run(JSON.stringify(state), Date.now(), rootId, state.replyRunId, expectedRevision ?? null, expectedRevision ?? null);
+    return write.changes === 1;
   }
 
   /** Revision check and write occur under the same SQLite writer lock, even across app windows. */
@@ -1840,7 +1875,7 @@ export class AgentStore {
         throw new Error("伙伴名片已更新，请查看最新版本。");
       }
       const next = change(state);
-      return this.background.savePartnerCreation(taskId, { ...next, revision: revision + 1 }, Date.now());
+      return this.background.savePartnerCreation(taskId, { ...next, replyRunId: state.replyRunId, revision: revision + 1 }, Date.now());
     });
   }
 
@@ -1991,7 +2026,8 @@ export class AgentStore {
       const target = this.background.task(taskOrRootId);
       const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
       const root = rootId === target.id ? target : this.background.task(rootId);
-      if (root.partnerCreation && root.partnerCreation.phase !== "saved") {
+      const legacy = legacyPartnerCreation(root.partnerCreation);
+      if (legacy && legacy.phase !== "saved") {
         throw new Error("请在伙伴名片中确认或取消创建。");
       }
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
@@ -2005,7 +2041,7 @@ export class AgentStore {
           : {}),
       };
       if (disposition === "waiting") {
-        if (root.partnerCreation && opts?.waitingMeta?.onWakeAction === "auto_resume" && !this.background.hasPartnerContinuation(rootId)) {
+        if (legacy && opts?.waitingMeta?.onWakeAction === "auto_resume" && !this.background.hasPartnerContinuation(rootId)) {
           throw new Error("请先在任务对话中发送第一条消息，再设置自动续跑。");
         }
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
@@ -2259,7 +2295,7 @@ export class AgentStore {
   private buildMatterSummary(task: BackgroundTask, preview = true): MatterSummary {
     const enriched = this.withTaskResults(task, preview);
     const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
-      ?? this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID;
+      ?? (legacyPartnerCreation(enriched.partnerCreation) ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
     const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
       WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
     const subRow = this.db.prepare(`SELECT
@@ -2340,6 +2376,7 @@ export class AgentStore {
       if (matterPhase === "needs_boss") return "任务遇到阻塞，待你确认处理方式";
       if (matterPhase === "recovering") return "负责人正在排查内部异常并重新调度";
       if (matterPhase === "completed") {
+        if (legacyPartnerCreation(enriched.partnerCreation) && !enriched.runId) return "已创建伙伴";
         const excerpt = extractReadableSummary(enriched.result?.text, 140);
         return excerpt || "已全部完成并整理最终交付";
       }
@@ -2742,7 +2779,7 @@ export class AgentStore {
       }
     }
 
-    const matterTimeline: MatterTimelineItem[] = [];
+    const matterTimeline: MatterTimelineItem[] = partnerCreationTimeline(rootTask);
     const mailTimelineItemById = new Map<string, MatterTimelineItem>();
     for (const m of mails) {
       const item: MatterTimelineItem = {
@@ -4098,7 +4135,8 @@ export class AgentStore {
         parsedOrigin = unpack<MessageExternalOrigin>(externalOrigin);
       } catch { /* ignore malformed origin */ }
     }
-    return { ...message, text: hideText ? "" : message.text, attachments: unpack<Artifact[]>(attachments),
+    const text = hideText ? "" : message.role === "assistant" ? projectLegacyPartnerReply(this.db, message) : message.text;
+    return { ...message, text, attachments: unpack<Artifact[]>(attachments),
       ...(reference ? { replyTo: reference } : {}),
       ...(channelId ? { channelId } : {}),
       ...(senderType ? { senderType } : {}),
@@ -5398,7 +5436,7 @@ export class AgentStore {
       .get(channel.id) as { runId: string; taskId: string | null } | undefined;
     const latestTopicReply = latest?.taskId ? { runId: latest.runId, taskId: latest.taskId } : undefined;
     const taskMap = new Map(background?.tasks.map((task) => [task.id, task]));
-    for (const taskId of [...this.background.topicIdsForSourceRuns(page.map(({ id }) => id)),
+    for (const taskId of [...this.background.linkedTaskIdsForSourceRuns(page.map(({ id }) => id)),
       ...page.flatMap((run) => [run.taskId, run.backgroundTaskId]),
       activeTopicRun?.topicId, latestTopicReply?.taskId]) {
       if (!taskId || taskMap.has(taskId)) continue;

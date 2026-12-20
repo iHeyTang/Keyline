@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   type AutomationRuleKind, type AutomationTaskSource, type AutomationToolGateMode,
@@ -238,9 +239,10 @@ function taskFromRow({
   const waitingMeta = parseJsonObject<MatterWaitingMeta>(waitingMetaJson);
   const workingLedger = parseJsonObject<MatterWorkingLedger>(workingLedgerJson);
   const partnerCreation = parseJsonObject<PartnerCreationState>(partnerCreationJson);
-  // Older saved receipts still carry the host-only placeholder in owner_agent_id.
-  if (partnerCreation?.phase === "saved" && partnerCreation.savedAgentId && (!ownerAgentId || ownerAgentId === "system:partner-creation")) {
-    ownerAgentId = partnerCreation.savedAgentId;
+  const legacy = legacyPartnerCreation(partnerCreation);
+  // Legacy host placeholders never identify a real participant.
+  if (legacy && (!ownerAgentId || ownerAgentId === "system:partner-creation")) {
+    ownerAgentId = assigneeAgentId ?? (legacy.phase === "saved" ? legacy.savedAgentId ?? null : null);
   }
   const automationSource = deriveAutomationTaskSource(scheduleId, requestId);
   return {
@@ -271,6 +273,7 @@ function taskFromRow({
     ...(waitingMeta ? { waitingMeta } : {}),
     ...(workingLedger ? { workingLedger } : {}),
     ...(partnerCreation ? { partnerCreation } : {}),
+    ...(legacy && !runId ? { result: { text: partnerCreationReply(task.id), artifacts: [] } } : {}),
     ...(progressDone !== null ? { progressDone } : {}),
     ...(progressTotal !== null ? { progressTotal } : {}),
     ...(recoveryAttempts ? { recoveryAttempts } : {}),
@@ -634,6 +637,15 @@ export class BackgroundStore {
   }
 
   createTask(input: BackgroundTaskInput, at: number, schedule?: { id: string; at: number }) {
+    return this.insertTask(input, at, DEFAULT_AGENT_ID, schedule);
+  }
+
+  createPartnerCreationTask(input: BackgroundTaskInput, at: number, state: PartnerCreationState) {
+    const task = this.insertTask(input, at, null);
+    return this.savePartnerCreation(task.id, state, at);
+  }
+
+  private insertTask(input: BackgroundTaskInput, at: number, defaultOwner: string | null, schedule?: { id: string; at: number }) {
     const {
       orgId, projectId, requestId, title, titleSource, text, sourceRunId, sourceMessageId, attachments = [],
       channelId = DEFAULT_CHANNEL_ID, assigneeAgentId, creatorAgentId, reviewerAgentId,
@@ -668,13 +680,13 @@ export class BackgroundStore {
       if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
     }
     if (resolvedRootTaskId) {
-      const root = this.db.prepare("SELECT partner_creation_json AS state FROM background_tasks WHERE id = ? AND partner_creation_json IS NOT NULL")
-        .get(resolvedRootTaskId) as { state: string } | undefined;
+      const root = this.db.prepare(`SELECT partner_creation_json AS state, assignee_agent_id AS assignee FROM background_tasks WHERE id = ? AND ${LEGACY_PARTNER_CREATION}`)
+        .get(resolvedRootTaskId) as { state: string; assignee: string | null } | undefined;
       if (root) {
         const creation = parseJsonObject<PartnerCreationState>(root.state);
         // Recovery and automatic wakeups must never initiate the first turn after confirmation.
         const firstTurn = input.startPartnerContinuation && taskKind === "followup" && parentTaskId === resolvedRootTaskId
-          && assigneeAgentId === creation?.savedAgentId;
+          && assigneeAgentId === (root.assignee ?? creation?.savedAgentId);
         if (creation?.phase !== "saved" || !creation.savedAgentId || (!firstTurn && !this.hasPartnerContinuation(resolvedRootTaskId))) {
           throw new Error("创建伙伴由 Keyline 处理，请在伙伴名片中操作。");
         }
@@ -692,7 +704,7 @@ export class BackgroundStore {
       resolvedRootTaskId = id;
     }
     const ownerAgentId = taskKind === "matter"
-      ? (input.ownerAgentId ?? assigneeAgentId ?? DEFAULT_AGENT_ID)
+      ? (input.ownerAgentId ?? assigneeAgentId ?? defaultOwner)
       : (input.ownerAgentId ?? null);
     const collaborators = [...new Set((input.collaboratorIds ?? []).filter((c) => c && c !== ownerAgentId))];
     const matterPhase: MatterPhase | null = taskKind === "matter" ? (input.matterPhase ?? "running") : null;
@@ -737,6 +749,11 @@ export class BackgroundStore {
 
   /** Called inside the transaction that owns the draft revision, including the final agent write. */
   savePartnerCreation(id: string, state: PartnerCreationState, at: number): BackgroundTask {
+    if (state.replyRunId) {
+      this.db.prepare("UPDATE background_tasks SET partner_creation_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(state), at, id);
+      return this.task(id);
+    }
     const { phase, draft } = state;
     const terminal = phase === "saved" || phase === "cancelled";
     const waiting = phase === "blocked" || phase === "failed" || phase === "draft";
@@ -747,7 +764,8 @@ export class BackgroundStore {
       draft: `「${draft?.name}」等待确认创建`, saved: `已创建伙伴「${draft?.name}」`, cancelled: "已取消创建伙伴",
     };
     this.db.prepare(`UPDATE background_tasks SET
-      partner_creation_json = ?, owner_agent_id = COALESCE(?, owner_agent_id), status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
+      partner_creation_json = ?, owner_agent_id = COALESCE(NULLIF(owner_agent_id, 'system:partner-creation'), assignee_agent_id, ?),
+      status = ?, matter_phase = ?, disposition = ?, boss_summary = ?,
       progress_done = ?, updated_at = ?, last_delivered_at = ?, closed_at = ?, finished_at = ?
       WHERE id = ?`).run(
       JSON.stringify(state), phase === "saved" ? state.savedAgentId ?? null : null,
@@ -1247,7 +1265,7 @@ export class BackgroundStore {
       params.push(patch.error);
     }
     // The root completion timestamp anchors the original receipt in the conversation.
-    if (patch.finishedAt !== undefined && existing.partnerCreation?.phase !== "saved") {
+    if (patch.finishedAt !== undefined && legacyPartnerCreation(existing.partnerCreation)?.phase !== "saved") {
       sets.push("finished_at = ?");
       params.push(patch.finishedAt);
     }
@@ -1298,7 +1316,7 @@ export class BackgroundStore {
 
   reassignTask(id: string, assigneeAgentId: string, feedback: string | undefined, at: number): BackgroundTask {
     const task = this.task(id);
-    if (task.partnerCreation) throw new Error("创建伙伴由 Keyline 处理，不能改派。");
+    if (legacyPartnerCreation(task.partnerCreation)) throw new Error("旧版名片没有可改派的执行记录。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1315,7 +1333,7 @@ export class BackgroundStore {
   }
 
   markSkipped(id: string, note: string, at: number): BackgroundTask {
-    if (this.task(id).partnerCreation) throw new Error("请在伙伴名片中取消任务。");
+    if (legacyPartnerCreation(this.task(id).partnerCreation)) throw new Error("请在伙伴名片中取消任务。");
     this.db.prepare(`UPDATE background_tasks
       SET status = 'completed', error = ?, finished_at = ?, updated_at = ?
       WHERE id = ?`).run(note || "已按老板决定跳过该步骤", at, at, id);
@@ -1385,10 +1403,12 @@ export class BackgroundStore {
     return row ? taskFromRow(row) : undefined;
   }
 
-  topicIdsForSourceRuns(runIds: string[]) {
+  linkedTaskIdsForSourceRuns(runIds: string[]) {
     return this.db.prepare(`SELECT id FROM background_tasks
-      WHERE source_run_id IN (SELECT value FROM json_each(?)) AND mode = 'foreground'
-        AND EXISTS (SELECT 1 FROM runs WHERE topic_id = background_tasks.id)`)
+      WHERE source_run_id IN (SELECT value FROM json_each(?)) AND (
+        ${LEGACY_PARTNER_CREATION} OR
+        (mode = 'foreground' AND EXISTS (SELECT 1 FROM runs WHERE topic_id = background_tasks.id))
+      )`)
       .all(JSON.stringify(runIds)).map(({ id }) => String(id));
   }
 
@@ -1400,7 +1420,7 @@ export class BackgroundStore {
 
   nextTask() {
     const row = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' AND partner_creation_json IS NULL ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
+      WHERE status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION} ORDER BY priority DESC, updated_at, rowid LIMIT 1`).get() as (TaskRow & { attachments: string }) | undefined;
     if (!row) return undefined;
     const { attachments, ...task } = row;
     return { task: taskFromRow(task), attachments: JSON.parse(attachments) as string[] };
@@ -1408,7 +1428,7 @@ export class BackgroundStore {
 
   queuedTasks(limit = 32) {
     const rows = this.db.prepare(`SELECT ${taskColumns}, attachments FROM background_tasks
-      WHERE status = 'queued' AND partner_creation_json IS NULL ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
+      WHERE status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION} ORDER BY priority DESC, updated_at, rowid LIMIT ?`)
       .all(limit) as unknown as (TaskRow & { attachments: string })[];
     return rows.map(({ attachments, ...task }) => ({
       task: taskFromRow(task),
@@ -1418,7 +1438,7 @@ export class BackgroundStore {
 
   requeueWithFeedback(id: string, feedback: string, at: number) {
     const task = this.task(id);
-    if (task.partnerCreation) throw new Error("请在伙伴名片中调整要求。");
+    if (legacyPartnerCreation(task.partnerCreation)) throw new Error("请在伙伴名片中调整要求。");
     if (task.status === "running") {
       throw new Error("该步骤正在执行中，无法覆盖重排。");
     }
@@ -1460,7 +1480,7 @@ export class BackgroundStore {
             ELSE boss_summary
           END,
           updated_at = ?
-      WHERE id = ? AND status = 'queued' AND partner_creation_json IS NULL`).run(runId, at, id);
+      WHERE id = ? AND status = 'queued' AND NOT ${LEGACY_PARTNER_CREATION}`).run(runId, at, id);
     if (started.changes !== 1) throw new Error("这项后台任务已不在队列中。");
     const task = this.findTask(id);
     if (task?.taskKind === "followup" && task.rootTaskId && task.rootTaskId !== task.id) {
@@ -1513,7 +1533,7 @@ export class BackgroundStore {
     this.ensureQueueCapacity();
     let targetId = id;
     const direct = this.findTask(id);
-    if (direct?.partnerCreation) throw new Error("请在伙伴名片中重新生成。");
+    if (legacyPartnerCreation(direct?.partnerCreation)) throw new Error("请在伙伴名片中重新生成。");
     if (direct && direct.taskKind === "matter" && direct.status === "completed") {
       // If the root matter already finished round 1 and a follow-up (or child task) failed/stopped/interrupted, retry that child.
       const retryableChild = this.db.prepare(`SELECT id FROM background_tasks

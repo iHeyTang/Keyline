@@ -103,8 +103,10 @@ test("host-only matter accepts the screenshot brief in an empty organization; on
   } finally { reopened.close(); }
 });
 
-test("chat entry persists a single local turn with matching sourceRunId; no unrelated organization or schedule side effects", async t => {
-  const { orgId, store, start, wait, action, close, dir } = setup(t);
+test("legacy local chat receipts still match sourceRunId without schedule side effects", async t => {
+  const { orgId, store, engine, wait, action, close, dir } = setup(t);
+  // Recreate the old storage format directly. Current clients never write a local chat turn.
+  const start = params => engine.partnerCreation.start({ orgId, requestId: "legacy-chat", ...params }).task;
   const old = store.workspace.upsertAgent({ name: "伙伴一", orgId });
   const channelId = store.workspace.ensureAgentDirectChannel(old).id;
   const data = { channelId, brief: "用 Keyline AI 帮我创建一个伙伴，每天追踪 AI 行业动态与竞品更新，提炼简报" };
