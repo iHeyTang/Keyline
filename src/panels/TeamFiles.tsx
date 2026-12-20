@@ -23,7 +23,7 @@ async function uploadBody(file: File) {
   return { data };
 }
 
-export function PersonalFiles({ resourceRequest }: { resourceRequest?: object }) {
+export function PersonalFiles({ resourceRequest, canShare = true }: { resourceRequest?: object; canShare?: boolean }) {
   const { tr } = useI18n();
   const library = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(Boolean(resourceRequest));
@@ -43,15 +43,15 @@ export function PersonalFiles({ resourceRequest }: { resourceRequest?: object })
         className="kl-personal-library" onToggle={e => setOpen(e.currentTarget.open)}>
         <summary>{tr("我的共享资源", "My Shared Resources")}</summary>
         {open && <>
-          <TeamFiles onChange={sharingChanged} />
-          <PersonalResources />
+          <TeamFiles onChange={sharingChanged} canShare={canShare} />
+          <PersonalResources canShare={canShare} />
         </>}
       </details>
     </SettingsGroup>
   );
 }
 
-export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: () => void }) {
+export function TeamFiles({ spaceId, onChange, canShare = true }: { spaceId?: string; onChange: () => void; canShare?: boolean }) {
   const { tr } = useI18n();
   const [files, setFiles] = useState<FilePage>();
   const [refresh, setRefresh] = useState(0);
@@ -140,7 +140,11 @@ export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: (
           {owner && <strong>{tr("我的中转文件", "My transfer files")}</strong>}
           {files && (
             <small>
-              {!personal
+              {!canShare
+                ? owner
+                  ? tr("开通个人云服务后可上传或分享文件。已有文件仍可下载和删除。", "Activate personal cloud to upload or share files. You can still download or delete existing files.")
+                  : tr("接收和下载免费。上传并分享文件需开通个人云服务。", "Downloads are free. Activate personal cloud to upload and share files.")
+                : !personal
                 ? tr("旧版云服务仅支持下载，请升级后再分享。", "Downloads only. Update the cloud service to share files.")
                 : tr(
                     "{left}，单个文件最大 {max}。新文件保留 {days} 天。",
@@ -162,7 +166,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: (
           {tr("刷新", "Refresh")}
         </Button>
       </div>
-      {personal && (
+      {personal && canShare && (
         <>
           <input
             ref={input}
@@ -258,7 +262,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: (
               {tr("下载", "Download")}
             </Button>
             {owner && (
-              <ResourceAccess grants={(f.sharedWith ?? []).map(id => ({ spaceId: id }))} disabled={busy || loading}
+              <ResourceAccess canShare={canShare} grants={(f.sharedWith ?? []).map(id => ({ spaceId: id }))} disabled={busy || loading}
                 onSet={(id, existing) => void perform(() => existing
                   ? invoke("agent_workspace_rpc", { method: "team_file_remove", args: { spaceId: id, attachmentId: f.attachmentId } })
                   : rpc("personal_file_share", { spaceId: id, attachmentId: f.attachmentId }), true)} />

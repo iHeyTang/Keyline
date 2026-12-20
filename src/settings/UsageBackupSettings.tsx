@@ -618,7 +618,9 @@ const CloudSyncPreferences = lazy(() =>
 
 interface BackupPageProps {
   location?: SettingsLocation;
+  cloudInactive?: boolean;
   onOpenAccount?: () => void;
+  onOpenServices?: () => void;
 }
 
 export function BackupAndDeeplinkPreferences(props: BackupPageProps) {
@@ -650,6 +652,14 @@ function WebBackupPreferences(props: BackupPageProps) {
     ? otherComputers(status).find(d => d.deviceId === status.workstationId)
     : undefined;
   if (status === undefined) return <p className="settings-note" role="status">{tr("正在确认目标电脑…", "Checking the selected computer…")}</p>;
+  if (status?.personalCloudEnabled === false) return (
+    <SettingsGroup>
+      <SettingsRow label={tr("远程访问需开通个人云服务", "Remote access requires personal cloud")}
+        description={tr("本机备份和恢复仍可在电脑上使用。", "Local backup and restore are available on the computer.")}>
+        {props.onOpenServices && <Button variant="filled" size="small" onClick={props.onOpenServices}>{tr("查看套餐", "View plans")}</Button>}
+      </SettingsRow>
+    </SettingsGroup>
+  );
   if (!device?.online) return (
     <SettingsGroup>
       <SettingsRow
@@ -667,7 +677,7 @@ function WebBackupPreferences(props: BackupPageProps) {
   return <DeviceBackupPreferences key={JSON.stringify([status?.user?.id, device.deviceId])} {...props} device={device} />;
 }
 
-function DeviceBackupPreferences({ location, onOpenAccount, device }: BackupPageProps & { device?: CloudDeviceView }) {
+function DeviceBackupPreferences({ location, cloudInactive, onOpenAccount, onOpenServices, device }: BackupPageProps & { device?: CloudDeviceView }) {
   const { tr } = useI18n();
   const targetDeviceId = device?.deviceId;
   const remoteName = device && (deviceDisplayName(device) || device.deviceId);
@@ -1148,7 +1158,9 @@ function DeviceBackupPreferences({ location, onOpenAccount, device }: BackupPage
           <div className="sync-disclosure-copy">
             <span className="settings-row-label">{tr("双向同步（高级）", "Two-way Sync (Advanced)")}</span>
             <span className="settings-row-description">
-              {syncActive ? [
+              {cloudInactive && sync?.provider === "keyline_cloud"
+                ? tr("同步已暂停，请开通个人云服务。", "Sync paused. Activate personal cloud to resume.")
+                : syncActive ? [
                 getProviderTitle(sync.provider),
                 sync.autoSyncEnabled ? tr("自动同步已开启", "Automatic sync on") : tr("手动同步", "Manual sync"),
                 sync.lastSyncStatus === "error" && tr("上次同步失败", "Last sync failed"),
@@ -1166,7 +1178,7 @@ function DeviceBackupPreferences({ location, onOpenAccount, device }: BackupPage
       </SettingsGroup>
       {syncOpen && (
         <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取同步设置…", "Loading sync settings…")}</p>}>
-          <CloudSyncPreferences workspaceRpc={backupRpc} remoteName={remoteName} onOpenAccount={onOpenAccount} onStatusChange={setSyncStatus} />
+          <CloudSyncPreferences workspaceRpc={backupRpc} remoteName={remoteName} onOpenAccount={onOpenAccount} onOpenServices={onOpenServices} onStatusChange={setSyncStatus} />
         </Suspense>
       )}
 

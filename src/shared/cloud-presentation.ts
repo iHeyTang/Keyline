@@ -90,6 +90,7 @@ export interface CloudStatusSnapshotView {
   projectionEnabled?: boolean;
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
+  personalCloudEnabled?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;

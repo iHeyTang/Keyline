@@ -20,7 +20,8 @@ export function sharingChanged() {
   window.dispatchEvent(new Event("keyline-sharing-change"));
 }
 
-export function ResourceAccess({ grants, onSet, disabled }: {
+export function ResourceAccess({ grants, onSet, disabled, canShare = true }: {
+  canShare?: boolean;
   grants: Grant[];
   onSet: (spaceId: string, existing?: Grant) => void;
   disabled: boolean;
@@ -35,6 +36,7 @@ export function ResourceAccess({ grants, onSet, disabled }: {
     return () => window.removeEventListener("keyline-sharing-change", directory.refresh);
   }, [open, directory.refresh]);
   const teamCount = new Set(grants.map(g => g.spaceId)).size;
+  if (!canShare && !teamCount) return null;
   return (
     <>
       <Button size="small" variant="glass" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
@@ -47,6 +49,7 @@ export function ResourceAccess({ grants, onSet, disabled }: {
             : !directory.teams.length && <p>{tr("请先创建或加入团队。", "Create or join a team first.")}</p>}
           {directory.teams.map(team => {
             const grant = grants.find(g => g.spaceId === team.id);
+            if (!grant && !canShare) return null;
             return (
               <div key={team.id} className="kl-team-row">
                 <span className="kl-team-copy">{team.name}</span>
@@ -74,7 +77,7 @@ async function saveArchive(id: string) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
 }
 
-export function PersonalResources() {
+export function PersonalResources({ canShare = true }: { canShare?: boolean }) {
   const { tr } = useI18n();
   const [items, setItems] = useState<Resource[]>();
   const [error, setError] = useState("");
@@ -117,7 +120,9 @@ export function PersonalResources() {
       <div className="kl-team-row">
         <div className="kl-team-copy">
           <strong>{tr("我的私有资源", "My private resources")}</strong>
-          <small>{tr("同一份资源可分享给多个团队，只占一个个人发布名额。", "A resource uses one personal slot, even across multiple teams.")}</small>
+          <small>{canShare
+            ? tr("同一份资源可分享给多个团队，只占一个个人发布名额。", "A resource uses one personal slot, even across multiple teams.")
+            : tr("仍可下载和删除原件、取消分享。再次分享需开通个人云服务。", "You can download or delete originals and revoke access. Activate personal cloud to share again.")}</small>
         </div>
         <Button size="small" variant="glass" disabled={busy} onClick={() => refresh(n => n + 1)}>{tr("刷新", "Refresh")}</Button>
       </div>
@@ -132,7 +137,7 @@ export function PersonalResources() {
               {!item.shares.length && tr(" · 仅自己可见", " · Only you")}</small>
           </div>
           <Button size="small" variant="glass" disabled={busy} onClick={() => void perform(() => saveArchive(item.id), false)}>{tr("下载", "Download")}</Button>
-          <ResourceAccess grants={item.shares} disabled={busy} onSet={(spaceId, existing) =>
+          <ResourceAccess canShare={canShare} grants={item.shares} disabled={busy} onSet={(spaceId, existing) =>
             void perform(() => existing ? rpc("personal_resource_unshare", { spaceId, id: item.id })
               : rpc("personal_resource_share", { id: item.id, spaceId }))} />
           <Button size="small" variant="text" disabled={busy} onClick={() => setRemoving(item)}>{tr("删除原件", "Delete original")}</Button>

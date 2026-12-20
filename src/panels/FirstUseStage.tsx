@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { weeklyResetLabel } from "../shared/ai-allowance";
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
@@ -65,6 +66,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const [login, setLogin] = useState<RuntimeLoginJob>();
   const [account, setAccount] = useState<ReturningAccount>();
   const [remaining, setRemaining] = useState<number>();
+  const [weeklyReset, setWeeklyReset] = useState<number | null>();
   const [exhausted, setExhausted] = useState(false);
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
@@ -78,7 +80,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const openedLogin = useRef("");
   const engines = localEngines(detected ?? providers);
   const selected = engines.find((p) => p.id === selectedId) ?? engines[0];
-  const devices = account ? otherComputers(account) : [];
+  const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const devices = account && !cloudInactive ? otherComputers(account) : [];
   const peers = cloudStatus ? otherComputers(cloudStatus) : [];
   const webHost = peers.find(p => p.deviceId === cloudStatus?.workstationId);
   const [queueDraft, setQueueDraft] = useState("");
@@ -140,6 +143,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const checkAI = async () => {
     setExhausted(false);
     setRemaining(undefined);
+    setWeeklyReset(undefined);
     go("ai");
     const [auth, result] = await Promise.all([
       rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: KEYLINE_RUNTIME_ID, force: true }),
@@ -152,6 +156,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     if (result?.state === "ready") {
       const ai = result.summary.ai;
       setRemaining(ai.remainingPercent);
+      if (ai.resetPeriodDays === 7) setWeeklyReset(ai.resetsAt ?? null);
       setExhausted(ai.remainingPercent <= 0 && !(ai.packRemainingPercent && ai.packRemainingPercent > 0));
     }
   };
@@ -176,7 +181,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const startLogin = () => {
     if (cloudStatus?.signedIn) void inspectAccount();
     else openKeylineAccountAuthModal({
-      contextHint: tr("使用 Keyline AI，或访问自己的其他电脑。", "Use Keyline AI or access your other computers."),
+      contextHint: tr("登录后可使用免费 AI 额度。远程访问其他电脑需开通个人云服务。", "Sign in for a free AI allowance. Remote access requires personal cloud."),
       onSuccess: () => { void inspectAccount(); },
     });
   };
@@ -245,7 +250,20 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   };
   const content = () => {
     switch (step) {
-      case "home": return <>
+      case "home": return web && cloudInactive ? <>
+        {heading(tr("开通个人云服务", "Activate personal cloud"), tr(
+          "从网页访问电脑、查看近期记录和处理审批需要个人云服务。接收团队分享无需开通。",
+          "Activate to access computers, see recent activity and review approvals on the web. Receiving team shares is free.",
+        ))}
+        <div className="kl-start-stack">
+          {button(tr("查看套餐", "View plans"), () => onSettings("services"), "primary")}
+          {onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams, "secondary")}
+        </div>
+        <div className="kl-start-links">
+          {button(inviteLabel, onJoin)}
+          {button(tr("查看我的设备", "My devices"), () => onSettings("account"))}
+        </div>
+      </> : <>
         {heading(tr("欢迎使用 Keyline", "Welcome to Keyline"))}
         {web ? <>
           <p>{webHost
@@ -324,8 +342,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
       </>;
       case "ai": return <>
-        {heading(exhausted ? tr("今天的个人额度已用完", "Your daily quota has run out") : aiLabel, keylineAiDisclosure())}
-        {remaining !== undefined && <p>{tr("今日个人额度剩余 {n}%", "{n}% of your daily allowance remaining", { n: remaining })}</p>}
+        {heading(exhausted ? tr("个人 AI 额度已用完", "Your AI allowance has run out") : aiLabel, keylineAiDisclosure())}
+        {remaining !== undefined && <p>{tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}</p>}
+        {weeklyReset !== undefined && <p>{weeklyResetLabel(weeklyReset)}</p>}
         <div className="kl-start-stack">
           {error || exhausted ? button(retry, () => void run(tr("检查中…", "Checking…"), checkAI), "primary")
             : button(tr("开始使用", "Get started"), () => void run(tr("正在准备你的搭档…", "Preparing your partner…"), () => begin(KEYLINE_RUNTIME_ID)), "primary")}
@@ -335,6 +354,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       </>;
       case "account": return account && <>
         {heading(account.name ? tr("欢迎回来，{name}", "Welcome back, {name}", { name: account.name }) : tr("欢迎回来", "Welcome back"))}
+        {cloudInactive && otherComputers(account).length > 0 && (
+          <p>{tr("可直接在这台电脑上开始。远程访问其他电脑需开通个人云服务。", "You can start here. Accessing another computer requires personal cloud.")}</p>
+        )}
         {devices.length > 0 && <p>{tr("你有 {n} 台其他电脑。选择要访问的电脑，或在本机独立开始。",
           "You have {n} other computer(s). Open one or start fresh here.", { n: devices.length })}</p>}
         {(account.devices === null || account.teamCount === null) &&
@@ -355,6 +377,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
         <div className="kl-start-links">
           {button(backupLabel, openBackup)}
+          {cloudInactive && button(tr("查看套餐", "View plans"), () => onSettings("services"))}
           {button(retry, inspectAccount)}
         </div>
       </>;

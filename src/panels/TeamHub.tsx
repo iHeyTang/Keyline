@@ -102,6 +102,7 @@ type HubProps = {
   renderManagement?: (item: MarketplaceCatalogItem) => ReactNode;
   onShare?: (team: CloudSpaceSummary) => void;
   personalSharing?: boolean;
+  canShare?: boolean;
   loading: boolean;
   error: string;
 };
@@ -142,7 +143,9 @@ export function TeamHub(props: HubProps) {
             <p role="status">{tr("正在读取团队…", "Loading teams…")}</p>
           ) : (
             <>
-              <p>{tr("向团队分享伙伴配置、技能和文件", "Share partner configurations, skills and files with your team")}</p>
+              <p>{props.canShare === false
+                ? tr("加入团队，免费接收伙伴配置、技能和文件", "Join a team to receive partner configurations, skills and files for free")
+                : tr("向团队分享伙伴配置、技能和文件", "Share partner configurations, skills and files with your team")}</p>
               <InlineTeamInvite onJoined={props.onJoined} onBusyChange={setJoining} />
               <button type="button" className="kl-team-create" disabled={joining} onClick={() => setCreate(true)}>
                 {tr("创建团队", "Create team")}
@@ -243,6 +246,7 @@ function TeamDetail({
   onSelect,
   onRefresh,
   personalSharing,
+  canShare = true,
   onInspect,
   renderManagement,
   onShare,
@@ -264,7 +268,7 @@ function TeamDetail({
           <strong>{team.name}</strong>
           {team.mission && <small>{team.mission}</small>}
         </div>
-        {onShare && tab === "resources" && (
+        {canShare && onShare && tab === "resources" && (
           <Button variant="filled" size="small" onClick={() => onShare(team)}>
             {tr("分享资源", "Share")}
           </Button>
@@ -278,7 +282,7 @@ function TeamDetail({
         ))}
       </div>
       {tab === "resources" && (
-        <TeamResources team={team} onInspect={onInspect} renderManagement={renderManagement} />
+        <TeamResources team={team} canShare={canShare} onInspect={onInspect} renderManagement={renderManagement} />
       )}
       {tab === "members" && (
         <SpaceMembersSection
@@ -297,7 +301,7 @@ function TeamDetail({
           }}
         />
       )}
-      {tab === "files" && <TeamFiles spaceId={team.id} onChange={sharingChanged} />}
+      {tab === "files" && <TeamFiles canShare={canShare} spaceId={team.id} onChange={sharingChanged} />}
     </div>
   );
 }
@@ -306,7 +310,8 @@ export function TeamResources({
   team,
   onInspect,
   renderManagement,
-}: Pick<HubProps, "onInspect" | "renderManagement"> & { team: CloudSpaceSummary }) {
+  canShare = true,
+}: Pick<HubProps, "onInspect" | "renderManagement" | "canShare"> & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
   const [items, setItems] = useState<MarketplaceCatalogItem[]>();
   const [error, setError] = useState("");
@@ -375,6 +380,7 @@ export function TeamResources({
           "成员分享的伙伴配置、技能和工具可安装到你的电脑。运行时使用你自己的 AI。",
           "Install partner configurations, skills and tools shared by members on your computer. Run them using your own AI.",
         )}
+        {!canShare && tr("接收免费，发起分享需开通个人云服务。", " Receiving is free. Activate personal cloud to share resources.")}
       </p>
       <div className="kl-team-row">
         <input
@@ -398,6 +404,7 @@ export function TeamResources({
         <p>
           {q
             ? tr("没有匹配的资源", "No matches")
+            : !canShare ? tr("暂无共享资源。", "No shared resources yet.")
             : tr(
                 "暂无共享资源。可先邀请同事，或从桌面端分享伙伴和工具。",
                 "Invite teammates or share a partner or tool from the desktop app.",

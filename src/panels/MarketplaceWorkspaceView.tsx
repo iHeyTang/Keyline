@@ -212,6 +212,7 @@ export interface MarketplaceWorkspaceViewProps {
   serverUrl?: string;
   onManage: (target: ResourceTarget) => void;
   cloudSignedIn: boolean;
+  canShare?: boolean;
   onOpenTeams: () => void;
   directory: ReturnType<typeof useTeamDirectory>;
   refreshSeq: number;
@@ -228,6 +229,7 @@ export function MarketplaceWorkspaceView({
   onManage,
   onStart,
   cloudSignedIn,
+  canShare = true,
   onOpenTeams,
   directory,
   refreshSeq,
@@ -436,7 +438,7 @@ export function MarketplaceWorkspaceView({
           "Discover, get, and share plugins, skills, micro-tools, partners, and automation bundles",
         )}
         actions={tab === "team" ? (
-          team && isTauri() ? (
+          team && canShare && isTauri() ? (
             <Button size="small" variant="filled"
               onClick={() => onOpenShare({ defaultVisibility: "space", teamId: team.id })}>
               {tr("分享资源", "Share resources")}
@@ -571,7 +573,7 @@ export function MarketplaceWorkspaceView({
             </div>
           ) : team ? (
             <div className="kl-team-body">
-              <TeamResources team={team} onInspect={isTauri() ? onOpenInspect : undefined}
+              <TeamResources team={team} canShare={canShare} onInspect={isTauri() ? onOpenInspect : undefined}
                 renderManagement={isTauri() ? teamResourceManager(inventory, onManage, serverUrl) : undefined} />
             </div>
           ) : directory.loading ? (
@@ -738,7 +740,7 @@ export function MarketplaceWorkspaceView({
         )}
 
         {tab === "mine" && cloudSignedIn && (
-          <PersonalResources key={directory.identity} />
+          <PersonalResources canShare={canShare} key={directory.identity} />
         )}
 
         {tab === "mine" && (

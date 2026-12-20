@@ -3,6 +3,7 @@ import { Tooltip } from "../../packages/ui/index.js";
 import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
+import { weeklyResetLabel } from "../shared/ai-allowance";
 import { useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
@@ -18,7 +19,8 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
   const { tr } = useI18n();
   const ready = provider.available && auth?.status !== "unauthenticated";
   const live = ready && quota?.coverage === "live_quota";
-  const tokens = live ? quota.windows.find(win => win.id === "daily-tokens") : undefined;
+  const tokens = live ? quota.windows.find(win => win.id === "weekly-tokens" || win.id === "daily-tokens") : undefined;
+  const weekly = tokens?.id === "weekly-tokens";
   const requests = live ? quota.todayModelRequests : undefined;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
@@ -53,11 +55,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
         <div className="rt-quota-strip">
           <div className="rt-quota-head">
             <span className="rt-quota-head-label">{tr("剩余额度", "Remaining quota")}</span>
-            <span className="rt-quota-head-label">{resetText}</span>
+            <span className="rt-quota-head-label">{weekly ? weeklyResetLabel(tokens.resetsAt) : resetText}</span>
           </div>
           <div className="rt-ai-counter" title={tr("所有模型共用额度，已扣除处理中请求预占的部分。", "All models share this quota. Reservations for active requests are excluded.")}>
-            <span className="rt-quota-row-label">{tr("今日", "Today")}</span>
-            <div className="rt-quota-bar-track" role="meter" aria-label={tr("今日剩余额度", "Remaining quota today")} aria-valuenow={Number(tokens.remainingPercent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
+            <span className="rt-quota-row-label">{weekly ? tr("7 天", "7 days") : tr("今日", "Today")}</span>
+            <div className="rt-quota-bar-track" role="meter" aria-label={weekly ? tr("本周期剩余额度", "Remaining quota this period") : tr("今日剩余额度", "Remaining quota today")} aria-valuenow={Number(tokens.remainingPercent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
               <div className="rt-quota-bar-fill" data-tone={quotaWindowTone(tokens)} style={{width: tokens.remainingPercent + "%"}} />
             </div>
             <span className="rt-quota-row-pct" data-tone={quotaWindowTone(tokens)}>

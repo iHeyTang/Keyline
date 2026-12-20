@@ -825,6 +825,7 @@ export function AgentWorkspaceWindow({
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(computerMenu?.openInitially ?? false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
+  const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
   const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
@@ -832,11 +833,16 @@ export function AgentWorkspaceWindow({
   };
   const [remoteAccess, setRemoteAccess] = useState<{ device: CloudDeviceView; account: string } | null>(null);
   const openRemoteDevice = useCallback((device: CloudDeviceView) => {
+    if (cloudInactive) {
+      setSettingsPage("services");
+      setSection("settings");
+      return;
+    }
     if (teamAccount && isTauri()) setRemoteAccess({ device, account: teamAccount });
-  }, [teamAccount]);
+  }, [teamAccount, cloudInactive, setSettingsPage, setSection]);
   useEffect(() => {
-    if (remoteAccess && remoteAccess.account !== teamAccount) setRemoteAccess(null);
-  }, [remoteAccess, teamAccount]);
+    if (remoteAccess && (cloudInactive || remoteAccess.account !== teamAccount)) setRemoteAccess(null);
+  }, [remoteAccess, teamAccount, cloudInactive]);
   useEffect(() => {
     if (!isTauri() || !cloudStatus?.signedIn) return;
     const handleOpen = (event: Event) => {
@@ -1472,8 +1478,8 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const onlinePeerWorkstations = useMemo(
-    () => isTauri() && teamAccount ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
-    [cloudStatus?.devices, teamAccount],
+    () => isTauri() && teamAccount && !cloudInactive ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
+    [cloudStatus?.devices, teamAccount, cloudInactive],
   );
   // A dropped connection or a sign-out must never turn a remote draft into a local send.
   const unavailableTarget = !!dispatchTarget && (dispatchTarget.account !== teamAccount ||
@@ -1843,8 +1849,10 @@ export function AgentWorkspaceWindow({
     const text = payload.text.trim();
     if (!text && payload.attachments.length === 0) return false;
     if (unavailableTarget) {
-      setError(trNow("远程电脑不可用，草稿已保留。请等待它上线或重新选择执行电脑。",
-        "Remote computer unavailable. Your draft is kept. Reconnect or select a computer."));
+      setError(cloudInactive
+        ? trNow("远程访问需开通个人云服务。草稿已保留，可切回本机发送。", "Remote access requires personal cloud. Your draft is saved. Select Local to send.")
+        : trNow("远程电脑不可用，草稿已保留。请等待它上线或重新选择执行电脑。",
+          "Remote computer unavailable. Your draft is kept. Reconnect or select a computer."));
       return false;
     }
     setSending(true);
@@ -1915,6 +1923,7 @@ export function AgentWorkspaceWindow({
     primaryAgent?.id,
     selectedWorkstationDeviceId,
     unavailableTarget,
+    cloudInactive,
     singleTurnRuntimeOverride,
   ]);
 
@@ -5166,11 +5175,12 @@ export function AgentWorkspaceWindow({
     [pendingApprovals, currentChannel?.id],
   );
   const visibleRemotePendingApprovals = useMemo(() => {
+    if (cloudInactive) return [];
     const remoteList = cloudStatus?.remotePendingApprovals;
     if (!Array.isArray(remoteList) || remoteList.length === 0) return [];
     const shownIds = new Set(currentChannelApprovals.map((ap) => ap.id));
     return remoteList.filter((ap) => !shownIds.has(ap.approvalId));
-  }, [cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
+  }, [cloudInactive, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
   const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
     const byRun = new Map<string, Set<string>>();
     const legacy: ApprovalRequest[] = [];
@@ -6802,6 +6812,7 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            cloudInactive={cloudInactive}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
               setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });
               setSection("chat");
@@ -6877,6 +6888,7 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
           <MarketplaceWorkspaceView
+            canShare={!cloudInactive}
             inventory={inventory}
             serverUrl={cloudStatus?.serverUrl}
             onManage={manageResource} onStart={launchPack}
@@ -8284,7 +8296,9 @@ export function AgentWorkspaceWindow({
                 <div className="pp-cloud-workstation-bar" role="region" aria-label={tr("执行工位选择", "Execution workstation selector")}>
                   <span className="pp-cloud-workstation-label">
                     {unavailableTarget
-                      ? tr("远程电脑不可用，请等待上线或切回本机", "Remote computer unavailable. Reconnect or select Local.")
+                      ? cloudInactive
+                        ? tr("远程访问需开通个人云服务，可切回本机", "Remote access requires personal cloud. Select Local to continue.")
+                        : tr("远程电脑不可用，请等待上线或切回本机", "Remote computer unavailable. Reconnect or select Local.")
                       : selectedWorkstationDeviceId
                       ? tr("将在「{device}」执行", "Will run on \"{device}\"", {
                         device: deviceNameForId(cloudStatus, selectedWorkstationDeviceId, tr("远端工位", "Remote Workstation")),
@@ -9485,7 +9499,7 @@ export function AgentWorkspaceWindow({
         />
       )}
 
-      {remoteAccess && remoteAccess.account === teamAccount && cloudStatus?.user && (
+      {!cloudInactive && remoteAccess && remoteAccess.account === teamAccount && cloudStatus?.user && (
         <RemoteWorkbench
           key={remoteAccess.account + "/" + remoteAccess.device.deviceId}
           userId={cloudStatus.user.id}
@@ -9501,6 +9515,7 @@ export function AgentWorkspaceWindow({
           onJoined={onTeamJoined}
           teams={directory.teams} loading={directory.loading} error={directory.error}
           personalSharing={cloudStatus?.supportsPersonalSharing}
+          canShare={!cloudInactive}
           current={teamHub.id} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
           onJoin={() => setJoinSpaceModal({ open: true })}
           onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
@@ -9693,6 +9708,7 @@ export function AgentWorkspaceWindow({
         </ConfirmModal>
       )}
       <TemplateShareModal
+        canShareWithTeams={!cloudInactive}
         open={marketplaceShareOpen}
         teams={directory.teams}
         onTeamCreated={directory.add}

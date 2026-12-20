@@ -60,6 +60,7 @@ export interface TemplateShareModalProps {
   signalFlows?: readonly SignalFlowRule[];
   plugins?: readonly KeylinePluginRecord[];
   cloudSignedIn: boolean;
+  canShareWithTeams?: boolean;
   initialSelection?: TemplateShareInitialSelection | null;
   onClose: () => void;
   onPublished?: (template: MarketplaceTemplateDetail) => void;
@@ -106,6 +107,7 @@ export function TemplateShareModal({
   signalFlows = [],
   plugins = [],
   cloudSignedIn,
+  canShareWithTeams = true,
   initialSelection,
   onClose,
   onPublished,
@@ -394,7 +396,7 @@ export function TemplateShareModal({
       setError(tr("请至少勾选一项要分享的能力，或上传一个 .kplugin 插件包。", "Select at least one item to share, or upload a .kplugin package."));
       return;
     }
-    if (visibility === "space" && !selectedTeam) return;
+    if (visibility === "space" && (!canShareWithTeams || !selectedTeam)) return;
     setBusy("publish");
     setError(null);
     showNotice(null);
@@ -465,7 +467,7 @@ export function TemplateShareModal({
                 <button
                   type="button"
                   className="kl-pd-primary-btn"
-                  disabled={!ready || !title.trim() || (visibility === "space" && !selectedTeam)}
+                  disabled={!ready || !title.trim() || (visibility === "space" && (!canShareWithTeams || !selectedTeam))}
                   onClick={() => void handlePublishCloud()}
                 >
                   {busy === "publish"
@@ -959,7 +961,10 @@ export function TemplateShareModal({
                   <option value="space">{tr("仅分享给指定团队", "Share with selected teams only")}</option>
                   <option value="unlisted">{tr("仅持链接可见（Unlisted，适合内部或好友分享）", "Unlisted (accessible via link only, ideal for internal or private sharing)")}</option>
                 </select>
-                {visibility === "space" && cloudSignedIn && (
+                {visibility === "space" && cloudSignedIn && !canShareWithTeams && (
+                  <small>{tr("向团队分享需开通个人云服务，接收分享免费。", "Activate personal cloud to share with a team. Receiving is free.")}</small>
+                )}
+                {visibility === "space" && cloudSignedIn && canShareWithTeams && (
                   <div className="kl-pack-field">
                     <label htmlFor="share-team-id">{tr("分享到团队", "Share with team")}</label>
                     <select id="share-team-id" className="kl-pack-input" value={selectedTeam?.id ?? ""}

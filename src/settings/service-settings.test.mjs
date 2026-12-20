@@ -138,6 +138,20 @@ test("legacy storage, publication and seat grants are not shown as personal usag
   assert.doesNotMatch(previous, /4 \/ 12/);
 });
 
+test("personal cloud must be active and the seven-day AI period starts at first use", () => {
+  const ai = { ...summary.ai, resetPeriodDays: 7, resetsAt: null };
+  const inactive = page({ ai, cloud: { ...summary.cloud, enabled: false }, grants: [] });
+  assert.match(inactive, /未开通个人云服务|Personal cloud is inactive/);
+  assert.match(inactive, /接收团队分享无需开通|Receiving team shares is free/);
+  assert.match(inactive, /首次使用后每 7 天重置|Resets every 7 days from first use/);
+  assert.match(inactive, /94\.5%/);
+  assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备访问|Access across devices|3 MiB/);
+  const active = page({ ai: { ...ai, resetsAt: new Date(2030,0,21,16,33).valueOf() }, cloud: { ...summary.cloud, enabled: true } });
+  assert.match(active, /下次为 [^<]*21[^<]*:33|Next reset [^<]*21[^<]*:33/);
+  assert.match(active, /多设备访问|Access across devices/);
+  assert.doesNotMatch(active, /每日额度|Daily allowance|未开通个人云服务|Personal cloud is inactive/);
+});
+
 test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,

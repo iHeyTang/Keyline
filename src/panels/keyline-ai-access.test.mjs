@@ -116,6 +116,13 @@ test("Built-in settings show one shared percentage and run counts without exposi
   assert.match(ready, /今日 3 次|Today 3/);
   assert.match(ready, /本月 9 次|This month 9/);
   assert.match(ready, /08:00/);
+  const weekly = resetsAt => render({ quota: { ...quota, windows: [{ ...quota.windows[0], id: "weekly-tokens", resetsAt }] } });
+  assert.match(weekly(null), /首次使用后每 7 天重置|Resets every 7 days from first use/);
+  assert.doesNotMatch(weekly(null), /08:00|1970|今日剩余额度|Remaining quota today/);
+  const period = weekly(new Date(2030,0,21,16,33).valueOf());
+  assert.match(period, /下次为 [^<]*21[^<]*:33|Next reset [^<]*21[^<]*:33/);
+  assert.match(period, /本周期剩余额度|Remaining quota this period/);
+  assert.match(period, /94\.5%/);
   assert.doesNotMatch(ready, /请求已用完|请求详情|额度已用完|Limit reached|DeepSeek|无需安装|手动输入/);
   assert.equal(ready.match(/role="meter"/g)?.length, 1);
   const empty = render({quota:{...quota, limitReached:true, windows:[{...quota.windows[0], used:1000, remaining:0, remainingPercent:0}]}});

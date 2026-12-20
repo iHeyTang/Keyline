@@ -3298,6 +3298,7 @@ export function TeamOrgView({
 
 export function SettingsView({
   location: requestedLocation,
+  cloudInactive,
   localWorkspace,
   partnerConnections,
   onChangePage,
@@ -3318,6 +3319,7 @@ export function SettingsView({
   onUpdatePlugin,
 }: {
   location: SettingsLocation;
+  cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   onChangePage: (next: SettingsPageId, target?: string) => void;
@@ -3373,7 +3375,7 @@ export function SettingsView({
               {activePage === "general" && <GeneralPreferences localWorkspace={localWorkspace} />}
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
-                  <AccountSettings onOpenBackup={() => onChangePage("backup")} />
+                  <AccountSettings onOpenBackup={() => onChangePage("backup")} onOpenServices={() => onChangePage("services")} />
                 </Suspense>
               )}
               {activePage === "services" && (
@@ -3483,7 +3485,8 @@ export function SettingsView({
               )}
               {activePage === "backup" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取备份与恢复…", "Loading Backup & Restore…")}</p>}>
-                  <BackupAndDeeplinkPreferences location={location} onOpenAccount={() => onChangePage("account")} />
+                  <BackupAndDeeplinkPreferences location={location} cloudInactive={cloudInactive}
+                    onOpenAccount={() => onChangePage("account")} onOpenServices={() => onChangePage("services")} />
                 </Suspense>
               )}
             </div>

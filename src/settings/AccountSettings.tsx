@@ -121,8 +121,10 @@ function DeviceRemarkEditor({ device, onClose, onSaved }: {
 
 export function AccountSettings({
   onOpenBackup,
+  onOpenServices,
 }: {
   onOpenBackup?: () => void;
+  onOpenServices?: () => void;
 }) {
   const { tr } = useI18n();
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
@@ -245,6 +247,7 @@ export function AccountSettings({
   };
 
   const signedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const account = cloudStatus?.serverUrl + "/" + cloudStatus?.user?.id;
   const editingDevice = cloudStatus?.supportsDeviceRemarks && remarkTarget?.account === account
     ? cloudStatus.devices.find(d => d.deviceId === remarkTarget.deviceId)
@@ -268,8 +271,8 @@ export function AccountSettings({
                 <div className="account-welcome-title">{tr("登录 Keyline", "Sign in to Keyline")}</div>
                 <div className="account-welcome-sub">
                   {tr(
-                    "登录后可使用 Keyline AI、连接自己的设备或加入团队。本机使用和备份无需登录。",
-                    "Use Keyline AI, connect your devices or join a team. Local work and backups do not require an account.",
+                    "登录后可免费使用基础 AI 额度、加入团队和接收分享。远程访问和跨设备审批需开通个人云服务。",
+                    "Sign in for a free AI allowance, team membership and shared resources. Remote access and approvals require personal cloud.",
                   )}
                 </div>
               </div>
@@ -366,24 +369,33 @@ export function AccountSettings({
           </SettingsGroup>
 
           <SettingsGroup title={tr("我的设备", "My Devices")}>
-            <SettingsRow
-              label={tr("远程访问", "Remote Access")}
-              description={tr(
-                "任务在所选电脑上运行。离线时可查看已上传的记录，新任务会等它上线后执行。",
-                "Tasks run on the selected computer. While it is offline, view saved records and queue tasks until it reconnects.",
-              )}
-            >
-              <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
-                {onlinePeersCount > 0
-                  ? tr(
-                    "{count} 台电脑在线",
-                    onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
-                    { count: onlinePeersCount },
-                  )
-                  : tr("暂无其他在线电脑", "No other online computers")}
-              </span>
-            </SettingsRow>
-            {isTauri() && typeof cloudStatus?.projectionEnabled === "boolean" && (
+            {cloudInactive ? (
+              <SettingsRow label={tr("个人云服务未开通", "Personal cloud inactive")}
+                description={tr("开通后可远程访问电脑、查看近期记录和同步资料。本机工作和备份不受影响。", "Activate to access computers remotely, view recent activity and sync data. Local work and backups remain available.")}>
+                {onOpenServices && (
+                  <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看套餐", "View plans")}</Button>
+                )}
+              </SettingsRow>
+            ) : (
+              <SettingsRow
+                label={tr("远程访问", "Remote Access")}
+                description={tr(
+                  "任务在所选电脑上运行。离线时可查看已上传的记录，新任务会等它上线后执行。",
+                  "Tasks run on the selected computer. While it is offline, view saved records and queue tasks until it reconnects.",
+                )}
+              >
+                <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
+                  {onlinePeersCount > 0
+                    ? tr(
+                      "{count} 台电脑在线",
+                      onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
+                      { count: onlinePeersCount },
+                    )
+                    : tr("暂无其他在线电脑", "No other online computers")}
+                </span>
+              </SettingsRow>
+            )}
+            {!cloudInactive && isTauri() && typeof cloudStatus?.projectionEnabled === "boolean" && (
               <SettingsRow label={tr("自动上传近期记录", "Upload recent activity automatically")}
                 description={tr(
                   "将本机伙伴、任务、近期消息和执行记录上传到自己的账号，方便离线查看。关闭后保留已上传的记录。",
@@ -426,7 +438,7 @@ export function AccountSettings({
                 const engines = summarizeAvailableDeviceEngines(dev);
                 const name = deviceDisplayName(dev);
                 const isCurrent = dev.isCurrentDevice || dev.deviceId === cloudStatus?.deviceId;
-                const canVisit = isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
+                const canVisit = !cloudInactive && isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
                 return (
                   <SettingsRow
                     key={dev.deviceId}
@@ -497,7 +509,7 @@ export function AccountSettings({
             />
           )}
 
-          {(cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
+          {!cloudInactive && (cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
             <SettingsGroup
               title={tr("异机待办审批（{count}）", "Pending Remote Approvals ({count})", {
                 count: cloudStatus!.remotePendingApprovals.length,
