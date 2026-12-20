@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
+import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { buildMobilePartnerRows, formatMobileTime } from "./mobile-helpers.ts";
 import {
   ChevronDownIcon,
@@ -129,10 +130,7 @@ export function MobilePartnersTab({
       )}
 
       {store.loading ? (
-        <div className="m-empty">
-          <span className="m-spinner" />
-          <p>{tr("正在同步伙伴列表…", "Loading Partners…")}</p>
-        </div>
+        <WorkspaceLoading label={tr("正在同步伙伴列表", "Syncing partners")} />
       ) : partners.length === 0 ? (
         <div className="m-empty">
           <div className="m-empty-icon">

@@ -71,32 +71,6 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   padding-left: 12px;
 }
 
-/* Initial Suspense Loading State */
-.kl-web-loading-stage {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  font-size: 14px;
-  color: var(--keyline-text-secondary, #6b7280);
-  padding: 24px;
-}
-
-.kl-web-spinner {
-  width: 24px;
-  height: 24px;
-  border-radius: 999px;
-  border: 2.5px solid var(--pp-hairline-strong, rgb(0 0 0 / 12%));
-  border-top-color: var(--keyline-accent, #007aff);
-  animation: kl-web-spin 700ms linear infinite;
-}
-
-@keyframes kl-web-spin {
-  to { transform: rotate(360deg); }
-}
-
 /* ============================================================================
    Auth Gate (Responsive Desktop Card & Native Mobile PWA Sign-In)
    ============================================================================ */

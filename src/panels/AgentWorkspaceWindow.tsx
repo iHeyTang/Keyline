@@ -32,6 +32,7 @@ import {
   type ExternalOriginScopeKind,
 } from "../shared/external-message-origin";
 import { useNotice } from "../shared/FloatingNotice";
+import { WorkspaceLoading } from "../shared/WorkspaceLoading";
 import { reconcileValue } from "../shared/structural-share";
 import { getIntlLocale, tr as trNow, useI18n } from "../shared/i18n";
 import {
@@ -6629,7 +6630,9 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!bundle && section !== "settings" && (
+        {!bundle && !error && section !== "settings" && section !== "tools" && <WorkspaceLoading />}
+
+        {!bundle && error && section !== "settings" && (
           <div
             style={{
               flex: 1,
@@ -6643,21 +6646,15 @@ export function AgentWorkspaceWindow({
               color: "var(--text-secondary)",
             }}
           >
-            {error ? (
-              <>
-                <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)" }}>
-                  {tr("工作区未能完成连接", "Could not connect to workspace")}
-                </div>
-                <div style={{ fontSize: 13, maxWidth: 420, lineHeight: 1.55 }}>
-                  {error}
-                </div>
-                <Button variant="filled" onClick={() => { void loadBundle(); }}>
-                  {tr("重新连接", "Reconnect")}
-                </Button>
-              </>
-            ) : (
-              <div style={{ fontSize: 13 }}>{tr("正在加载工作区…", "Loading workspace…")}</div>
-            )}
+            <div style={{ fontSize: 15, fontWeight: 600, color: "var(--text-primary)" }}>
+              {tr("工作区未能完成连接", "Could not connect to workspace")}
+            </div>
+            <div style={{ fontSize: 13, maxWidth: 420, lineHeight: 1.55 }}>
+              {error}
+            </div>
+            <Button variant="filled" onClick={() => { void loadBundle(); }}>
+              {tr("重新连接", "Reconnect")}
+            </Button>
           </div>
         )}
 
