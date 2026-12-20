@@ -94,6 +94,7 @@ pub(crate) fn capture_frontmost_context(
     }
 }
 
+pub(crate) const MAX_MATERIAL_FILES: usize = 32;
 pub(super) const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]

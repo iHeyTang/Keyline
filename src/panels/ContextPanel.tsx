@@ -48,6 +48,9 @@ import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { detectSystemPermissionFromMessage, type SystemPermissionKind } from "../shared/system-permissions";
+import { MAX_TOOL_FILES } from "../../packages/agent/material-input.ts";
+import { ToolMaterialPicker } from "./ToolMaterialPicker";
+import { matchesMaterials, type MaterialItem } from "../shared/tool-materials";
 import { tr, useI18n } from "../shared/i18n";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { browserActions, type BrowserAction } from "../shared/browser-dispatch";
@@ -337,6 +340,7 @@ export function ContextPanel() {
   const [loading, setLoading] = useState(true);
   const [activeId, setActiveId] = useState<string>();
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
+  const [materialTool, setMaterialTool] = useState<string>();
   const [bgTaskComposer, setBgTaskComposer] = useState<BackgroundTaskComposerState | null>(null);
   const bgTaskDraft = useRef<BackgroundTaskComposerState | null>(null);
   const [tweakText, setTweakText] = useState("");
@@ -461,6 +465,7 @@ export function ContextPanel() {
       setError("");
       setInlineRun(null);
       setBgTaskComposer(null);
+      setMaterialTool(undefined);
       setTweakText("");
       setInstantCopied(false);
       pointer.current = null;
@@ -621,6 +626,19 @@ export function ContextPanel() {
     });
   }, [microTools, snapshot, locale]);
 
+  const toolMaterials = useMemo<MaterialItem[]>(() => {
+    if (!snapshot) return [];
+    const { contextId, selectedFiles, selectedImage, selectedText } = snapshot;
+    const items: MaterialItem[] = (selectedFiles ?? []).map(({ id, name, type, size }) => ({ id, name, type, size, contextId }));
+    if (selectedImage && !(snapshot.appId === "com.apple.finder" && items.length)) {
+      items.push({ id: selectedImage.id, name: selectedImage.name, type: selectedImage.type, contextId });
+    }
+    if (!items.length && !snapshot.selectedFolders?.length && selectedText?.trim()) {
+      items.push({ id: "selection", name: tr("选中文本.txt", "selection.txt"), selectedText });
+    }
+    return items;
+  }, [snapshot, tr]);
+
   // Match installed tools to the selected content.
   const matchedMicroTools = useMemo(() => {
     if (!snapshot || microTools.length === 0) return [];
@@ -642,6 +660,7 @@ export function ContextPanel() {
       if (tool.contextRules?.keywords?.length && hasText) {
         if (!tool.contextRules.keywords.some((kw) => textLower.includes(kw.toLowerCase()))) return false;
       }
+      if (tool.materialInput) return matchesMaterials(tool, toolMaterials);
       if (!hasText && !hasFiles && !hasFolders) return false;
       const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
       const keys = Object.keys(props);
@@ -653,8 +672,8 @@ export function ContextPanel() {
         return true;
       }
       return false;
-    }).slice(0, 3);
-  }, [detected.resources, microTools, snapshot]);
+    }).sort((a, b) => Number(!!b.materialInput) - Number(!!a.materialInput));
+  }, [detected.resources, microTools, snapshot, toolMaterials]);
 
   const menuItems = useMemo<UnifiedContextMenuItem[]>(() => {
     const items: UnifiedContextMenuItem[] = [];
@@ -707,7 +726,7 @@ export function ContextPanel() {
         dividerBefore: markToolDivider(),
       });
     }
-    for (const tool of matchedMicroTools) {
+    for (const tool of matchedMicroTools.slice(0, 3)) {
       items.push({
         id: `microtool:${tool.id}`,
         kind: "micro_tool",
@@ -794,7 +813,7 @@ export function ContextPanel() {
   });
   const { summary: materialSummary, count: materialCount, overflow: materialOverflow } =
     backgroundTaskSelection(materials, bgTaskComposer?.excluded ?? []);
-  const inDetailView = Boolean(inlineRun || bgTaskComposer);
+  const inDetailView = Boolean(inlineRun || bgTaskComposer || materialTool);
 
   const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
   const count = choices.length;
@@ -933,6 +952,10 @@ export function ContextPanel() {
 
   function handoffToAgent(agent: AgentProfile, draftOnly = false) {
     if (pending.current || !snapshot) return;
+    if ((snapshot.selectedFiles?.length ?? 0) > 6) {
+      setError(tr("对话最多接收 6 个附件，请减少所选文件或用工具打开。", "Chat accepts up to 6 files. Select fewer or open with a tool."));
+      return;
+    }
     pending.current = true;
     const request = generation.current;
     const isCurrent = () => generation.current === request;
@@ -1039,6 +1062,11 @@ export function ContextPanel() {
 
   async function runContextMicroTool(tool: ToolRegistryRecord) {
     if (!snapshot) return;
+    if (tool.materialInput) {
+      setMaterialTool(tool.id);
+      void invoke("focus_context_detail", { contextId: snapshot.contextId }).catch(() => {});
+      return;
+    }
     const selectedText = snapshot.selectedText?.trim() ?? "";
     const firstFile = snapshot.selectedFiles?.[0];
     const props = (tool.inputSchema?.properties ?? {}) as Record<string, { type?: string }>;
@@ -1446,7 +1474,9 @@ export function ContextPanel() {
   function handleMenuKey(key: MenuKey, repeat = false) {
     if (key === "Escape") {
       if (!repeat) {
-        if (bgTaskComposer) {
+        if (materialTool) {
+          setMaterialTool(undefined);
+        } else if (bgTaskComposer) {
           leaveBackgroundTask();
         } else if (inlineRun) {
           if (inlineRun.status === "running" || inlineRun.status === "streaming") {
@@ -1543,7 +1573,23 @@ export function ContextPanel() {
       }}
       onPointerLeave={() => { if (snapshot) trackPointer({ contextId: snapshot.contextId, position: null }); }}
     >
-      {bgTaskComposer ? (
+      {materialTool ? (
+        <div className="context-inline-result">
+          <ToolMaterialPicker
+            key={snapshot?.contextId}
+            items={toolMaterials}
+            note={toolMaterials.length >= MAX_TOOL_FILES
+              ? tr("随境最多列出 {n} 个文件，请核对所选清单。", "The context panel lists up to {n} files. Check your selection.", { n: MAX_TOOL_FILES })
+              : toolMaterials[0]?.selectedText && [...toolMaterials[0].selectedText].length >= 4000
+                ? tr("随境选文最多 4,000 字。如需全文，请选择原文件。", "Selection capture is limited to 4,000 characters. Select the original file for the full text.")
+                : undefined}
+            tools={matchedMicroTools.filter(t => t.materialInput)}
+            toolId={materialTool}
+            onCancel={() => setMaterialTool(undefined)}
+            onDone={dismiss}
+          />
+        </div>
+      ) : bgTaskComposer ? (
         <form
           className="context-inline-result context-bg-form"
           aria-label={tr("新建后台任务", "New background task")}

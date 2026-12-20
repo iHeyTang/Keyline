@@ -179,7 +179,7 @@ pub(super) fn finder_items(
     hit: Option<PathBuf>,
 ) -> (Vec<ContextFile>, Vec<ContextFolder>) {
     use super::pid_of;
-    const LIMIT: usize = 6;
+    const LIMIT: usize = crate::context::MAX_MATERIAL_FILES;
 
     let mut selected_elements = path
         .iter()

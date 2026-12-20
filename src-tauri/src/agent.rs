@@ -3178,27 +3178,45 @@ pub(crate) async fn agent_upload_abort(
 pub(crate) async fn read_dropped_files(
     window: WebviewWindow,
     paths: Vec<String>,
+    material_only: Option<bool>,
 ) -> Result<Vec<DroppedFilePayload>, String> {
     let app = check_attachment_window(&window)?;
     if paths.is_empty() {
         return Ok(Vec::new());
     }
-    let limited: Vec<String> = paths.into_iter().take(MAX_ATTACHMENTS).collect();
+    let material_only = material_only.unwrap_or(false);
+    // Material-only requests come from the launcher's explicit selection dialog.
+    // These are never dispatched as chat attachments, nor eagerly previewed.
+    let max_files = if material_only && window.label() == "launcher" {
+        crate::context::MAX_MATERIAL_FILES
+    } else {
+        MAX_ATTACHMENTS
+    };
+    if paths.len() > max_files {
+        return Err(format!(
+            "{} {max_files}",
+            crate::i18n::tr("超出单次附件数量上限", "Attachment count exceeds the limit of")
+        ));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut seen = std::collections::HashSet::new();
         let mut opened_files: Vec<ContextFile> = Vec::new();
-        for raw in limited {
-            let path = PathBuf::from(raw.trim());
-            if !path.is_absolute() || !seen.insert(path.clone()) {
-                continue;
-            }
-            let Some(file) = ContextFile::open(&path) else {
-                continue;
+        for raw in paths {
+            let path = PathBuf::from(raw);
+            let invalid = || {
+                format!(
+                    "{} · {}",
+                    path.file_name().unwrap_or_default().to_string_lossy(),
+                    crate::i18n::tr(
+                        "请移除目录、重复或不可读的文件后重试。",
+                        "Remove folders, duplicates or unreadable files and try again.",
+                    )
+                )
             };
-            opened_files.push(file);
-        }
-        if opened_files.is_empty() {
-            return Ok(Vec::new());
+            if !path.is_absolute() || !seen.insert(path.clone()) {
+                return Err(invalid());
+            }
+            opened_files.push(ContextFile::open(&path).ok_or_else(invalid)?);
         }
         let context_id = uuid::Uuid::new_v4().to_string();
         let mut out = Vec::with_capacity(opened_files.len());
@@ -3207,7 +3225,7 @@ pub(crate) async fn read_dropped_files(
                 file.mime.as_str(),
                 "image/png" | "image/jpeg" | "image/gif" | "image/webp"
             );
-            let base64 = if is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
+            let base64 = if !material_only && is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
                 file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
                     .ok()
                     .map(|bytes| STANDARD.encode(&bytes))
@@ -3216,7 +3234,7 @@ pub(crate) async fn read_dropped_files(
             };
             let mut text_excerpt = None;
             let mut truncated = false;
-            if !is_image {
+            if !material_only && !is_image {
                 if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
                     if !prefix.iter().take(4096).any(|&b| b == 0) {
                         let utf8_text = match std::str::from_utf8(&prefix) {
@@ -5254,8 +5272,34 @@ pub(crate) async fn agent_draft_attachment_read(
     let max_len = length
         .unwrap_or(256 * 1024)
         .clamp(1, MAX_DRAFT_ATTACHMENT_READ_CHUNK);
+    // Before a handoff, the context panel owns a live selection, not a draft grant.
+    // Resolve only the checked item on that snapshot, without registering unrelated files.
+    let attachment = if window.label() == "context" {
+        crate::launcher::active_context_for_id(&window, &context_id)
+            .and_then(|snapshot| {
+                snapshot
+                    .selected_image
+                    .filter(|image| image.id == id)
+                    .map(NativeAttachment::Image)
+                    .or_else(|| {
+                        snapshot
+                            .selected_files
+                            .into_iter()
+                            .find(|file| file.id == id)
+                            .map(NativeAttachment::File)
+                    })
+            })
+            .ok_or_else(|| {
+                crate::i18n::tr(
+                    "随境附件已失效，请重新选择。",
+                    "Context attachment has expired. Please select it again.",
+                )
+                .to_owned()
+            })?
+    } else {
+        app.state::<AgentState>().attachment(&context_id, &id)?
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
         match attachment {
             NativeAttachment::Image(image) => {
                 let total_len = image.bytes.len() as u64;

@@ -684,7 +684,7 @@ fn explorer_items(
             })?;
         let view: IFolderView2 = browser.QueryActiveShellView().ok()?.cast().ok()?;
         let selection = view.GetSelection(false).ok()?;
-        let count = selection.GetCount().ok()?.min(6);
+        let count = selection.GetCount().ok()?.min(crate::context::MAX_MATERIAL_FILES as u32);
         let mut files = Vec::new();
         let mut folders = Vec::new();
         for index in 0..count {
