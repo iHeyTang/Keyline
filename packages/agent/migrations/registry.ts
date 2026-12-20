@@ -1,3 +1,4 @@
+import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
 import { AUTOMATION_DELIVERIES_V20 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
@@ -273,6 +274,19 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     mode: "transactional",
     up({ db }) {
       db.exec(AUTOMATION_DELIVERIES_V20);
+    },
+  },
+  {
+    version: 21,
+    name: "0021_work_history_material_index",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(WORK_HISTORY_V21);
+      db.exec(WORK_HISTORY_TRIGGERS);
+      db.exec(WORK_HISTORY_BACKFILL);
+      const originals = db.prepare(`SELECT id,name,size FROM artifacts WHERE id IN
+        (SELECT artifact_id FROM work_history_inputs)`).iterate();
+      indexWorkFiles(db, originals as unknown as Iterable<{id:string;name:string;size:number}>);
     },
   },
 ];

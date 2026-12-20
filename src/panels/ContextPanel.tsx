@@ -1692,7 +1692,7 @@ export function ContextPanel() {
               }}
             />
             {snapshot && !bgTaskComposer.submitting && !bgTaskComposer.ownerAgentId && !materialOverflow
-              && !included?.selectedFolders?.length && bgTaskComposer.instruction.trim().length > 1 &&
+              && !included?.selectedFolders?.length && (bgTaskComposer.instruction.trim().length > 1 || includedItems.length > 0) &&
               <CapabilitySuggestion
                 key={JSON.stringify([snapshot.contextId, activeOrgId, ...includedItems.map(i => i.id)])}
                 onReview={setReviewing} origin="context" contextId={snapshot.contextId} projectId={destination.project?.id}

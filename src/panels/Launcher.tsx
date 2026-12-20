@@ -393,6 +393,7 @@ export function Launcher() {
   const [referenceHeight, setReferenceHeight] = useState(0);
   const [referenceSession, setReferenceSession] = useState(0);
   const [suggestionHeight, setSuggestionHeight] = useState(0);
+  const [searchHistory,setSearchHistory] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [materialHeight, setMaterialHeight] = useState(0);
@@ -690,6 +691,7 @@ export function Launcher() {
       keyboardNavRef.current = false;
       setText("");
       setMaterialPicker(undefined);
+      setSearchHistory(false);
       setAttachments([]);
       setRenderedDrawer(null);
       setSelectedTarget({});
@@ -2617,10 +2619,23 @@ export function Launcher() {
             inputRef.current?.focus({ preventScroll: true });
           }} />}
         {overview && !busy && !localDrawerOpen && !slashMatch && !selectedTarget.agentId && !selectedTarget.channelId
-          && !mentionedAgentId && (attachments.length > 0 || text.trim().length > 1) && (
+          && !mentionedAgentId && (searchHistory || attachments.length > 0 || text.trim().length > 1) && (
           <CapabilitySuggestion
             key={JSON.stringify([referenceSession, overview.activeOrgId, destination.taskId, ...attachments.map(a => a.id)])}
             origin="launcher" projectId={taskRoute.project?.id}
+            historyMode={searchHistory ? "search":undefined}
+            onHistoryClose={()=>setSearchHistory(false)}
+            onReference={async (items,addition)=>{
+              const selected=await Promise.all(items.map(async item=>{
+                const existing=attachments.find(a=>a.id===item.id);
+                if(existing) return existing;
+                if(!item.file) throw new Error(tr("无法引用，请重新选择材料。","Select the materials again."));
+                return fileToAttachment(item.file,"drop");
+              }));
+              if (attachmentState.current.attachments!==attachments) throw new Error(tr("材料已变化，请重新选择。","Materials changed. Select again."));
+              setAttachments(selected);
+              if(addition) setText(current=>[current,addition].filter(Boolean).join("\n\n"));
+            }}
             question={text} items={attachments} tools={selectToolsForLauncher(overview.tools ?? [], {
               appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
             })}
@@ -2798,6 +2813,7 @@ export function Launcher() {
           items={materialItems}
           tools={materialTools}
           toolId={materialPicker.toolId}
+          projectId={taskRoute.project?.id}
           question={text}
           returnScope={destination.taskId ? "task:" + destination.taskId : undefined}
           returnOrgId={overview?.activeOrgId ?? undefined}
@@ -3464,7 +3480,7 @@ export function Launcher() {
               {taskRoute.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           )}
-          {(taskRoute.matters.length > 0 || destination.taskId) && (
+          {(taskRoute.matters.length > 0 || destination.taskId || overview?.activeOrgId) && (
             <select
               className="dispatch-destination-task"
               aria-label={tr("新建任务或继续最近任务", "New task or continue a recent task")}
@@ -3472,6 +3488,7 @@ export function Launcher() {
               value={destination.taskId ?? ""}
               title={taskRoute.matter ? tr("继续「{title}」，追加要求将排队执行", "Queue in {title}", { title: taskRoute.matter.task.title }) : tr("新任务", "New task")}
               onChange={(e) => {
+                if (e.target.value==="__history__") {setSearchHistory(true);return;}
                 setDestination({ projectId: taskRoute.projectId, taskId: e.target.value || undefined });
                 onDestinationChanged();
               }}
@@ -3480,6 +3497,8 @@ export function Launcher() {
               {destination.taskId && !taskRoute.matter && (
                 <option disabled value={destination.taskId}>{tr("任务不可用", "Task unavailable")}</option>
               )}
+              {!selectedTarget.agentId && !selectedTarget.channelId && !mentionedAgentId && !slashMatch && !quickPeek && !pendingPlaybookVars &&
+                <option value="__history__">{tr("查找历史工作…","Search work history…")}</option>}
               <optgroup label={tr("继续最近任务", "Continue recent task")}>
                 {taskRoute.matters.map((m) => (
                   <option key={m.task.id} value={m.task.id}>

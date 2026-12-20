@@ -153,6 +153,7 @@ export function toolContinuationLaunch(
   }));
   return {
     toolId: tool.id, title: tool.title, returnScope: request.returnScope, returnOrgId: request.returnOrgId,
+    ...(request.projectId ? { workBinding: { projectId: request.projectId } } : {}),
     initialInput: {
       ...(request.question ? { keylineQuestion: request.question } : {}),
       ...(keylineMaterials.length ? { keylineMaterials } : {}),

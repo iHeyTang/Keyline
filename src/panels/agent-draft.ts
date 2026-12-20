@@ -12,6 +12,8 @@ export interface AgentDraftAttachment {
   selectedText?: string;
   contextId?: string;
   artifactId?: string;
+  /** Applies only on an explicit follow-up to this exact task. */
+  workRelation?: {taskId:string;previousId?:string;batch?:string};
 }
 
 export interface AgentDraftCommand {
@@ -64,4 +66,11 @@ export function addAgentDraftInput(draft: AgentDraft, text: string, attachments:
     text: hasText ? (draft.text.trim() ? draft.text + "\n\n" + text : text) : draft.text,
     attachments: next,
   };
+}
+
+export function draftWorkRelations(taskId: string, files: readonly AgentDraftAttachment[]) {
+  const relations = files.flatMap(({workRelation:link},index) =>
+    link?.taskId===taskId && (link.previousId || link.batch)
+      ? [{index,previousId:link.previousId,batch:link.batch}] : []);
+  return relations.length ? {workRelations:relations} : {};
 }

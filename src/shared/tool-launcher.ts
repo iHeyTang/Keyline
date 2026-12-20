@@ -17,6 +17,7 @@ export async function openPinnedToolWindow(options: {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
+  workBinding?: import("./work-save.ts").WorkBinding;
   returnScope?: string;
   returnOrgId?: string;
   alwaysOnTop?: boolean;
@@ -32,6 +33,7 @@ export async function openPinnedToolWindow(options: {
       width: options.width ?? builtin?.defaultWindowSize.width ?? 880,
       height: options.height ?? builtin?.defaultWindowSize.height ?? 620,
       initialInput: options.initialInput ?? {},
+      ...(options.workBinding ? { workBinding: options.workBinding } : {}),
       ...(toolReturnRoute(options.returnScope) ? { returnScope: options.returnScope } : {}),
       ...(options.returnOrgId ? { returnOrgId: options.returnOrgId } : {}),
       ...(options.alwaysOnTop !== undefined ? { alwaysOnTop: options.alwaysOnTop } : {}),

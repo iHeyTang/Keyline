@@ -6,10 +6,16 @@ import { recommendCapabilities } from "../shared/capability-recommendations";
 import { useI18n } from "../shared/i18n";
 import type { MaterialItem } from "../shared/tool-materials";
 import type { InlineToolSidebarRequest } from "./AgentSnippetCard";
+import { WorkHistoryPanel } from "./WorkHistoryPanel";
+import { applyWork, type WorkReference } from "../shared/work-handoff";
 import { ToolMaterialPicker, type PickerSelection } from "./ToolMaterialPicker";
 
 type Match = ReturnType<typeof recommendCapabilities>[number];
 type Options = {
+  historyMode?: "search" | "versions";
+  onReference?: WorkReference;
+  onHistoryClose?: () => void;
+  disableHistory?: boolean;
   question: string;
   tools: readonly ToolRegistryRecord[];
   items: readonly MaterialItem[];
@@ -45,7 +51,54 @@ function getDirectory(orgId: string, includePublic: boolean) {
   return result;
 }
 
+// Keep one suggestion slot. A late history hit must never interrupt an open tool picker.
 export function CapabilitySuggestion(props: Options) {
+  const { returnOrgId:orgId, returnScope, historyMode, question, items, projectId, tools,
+    onVisible, onResize, onReview } = props;
+  const [historyShown,setHistoryShown] = useState(false);
+  const [historyReview,setHistoryReview] = useState(false);
+  const [capabilityShown,setCapabilityShown] = useState(false);
+  const [capabilityReview,setCapabilityReview] = useState(false);
+  const [historyHeight,setHistoryHeight] = useState(0);
+  const [capabilityHeight,setCapabilityHeight] = useState(0);
+  const [dismissed,setDismissed] = useState(false);
+  const running = useRef<AbortController | null>(null);
+  const currentTaskId = returnScope?.startsWith("task:") ? returnScope.slice(5) : undefined;
+  const showHistory = !!orgId && !capabilityReview && (historyMode || (!dismissed && !props.disableHistory
+    && (!currentTaskId || (!props.origin && items.some(item => !item.artifactId))))));
+  const showCapability = !historyMode && !historyShown;
+  useLayoutEffect(() => () => { running.current?.abort(); }, [orgId,returnScope,question,historyMode,projectId]);
+  useLayoutEffect(() => { onVisible?.(historyShown || capabilityShown); }, [historyShown,capabilityShown,onVisible]);
+  useLayoutEffect(() => { onReview?.(historyReview || capabilityReview); }, [historyReview,capabilityReview,onReview]);
+  useLayoutEffect(() => { onResize?.(historyShown ? historyHeight : capabilityHeight); },
+    [onResize,historyShown,historyHeight,capabilityHeight]);
+  useLayoutEffect(() => () => { onVisible?.(false); onReview?.(false); onResize?.(0); },[onVisible,onReview,onResize]);
+  const close=()=>{
+    running.current?.abort();
+    setDismissed(true);
+    props.onHistoryClose?.();
+    props.onClose?.();
+  };
+  return <>
+    {showHistory && <WorkHistoryPanel orgId={orgId} items={items} question={question} tools={tools}
+      projectId={projectId} currentTaskId={currentTaskId} manual={!!historyMode}
+      referenceToNewTask={props.origin === "context"}
+      initialTaskId={historyMode==="versions" ? currentTaskId : undefined}
+      onReview={setHistoryReview} onVisible={setHistoryShown} onResize={setHistoryHeight}
+      onClose={close} onApply={async choice=>{
+        running.current?.abort();
+        const controller = new AbortController();
+        running.current=controller;
+        await applyWork(choice,orgId,props.origin === "launcher" ? undefined : returnScope,
+          question,tools,controller.signal,props.onReference);
+        if (!controller.signal.aborted) close();
+      }}/>}
+    {showCapability && <CapabilityOnly {...props} onResize={setCapabilityHeight}
+      onReview={setCapabilityReview} onVisible={setCapabilityShown}/>}
+  </>;
+}
+
+function CapabilityOnly(props: Options) {
   const { question, tools, items, agents, projectAgentId, currentAgentId, appName, appId, url, returnOrgId,
     returnScope, onAgent, onTool, onResize, onClose, onVisible, onReview, onMore } = props;
   const { tr } = useI18n();

@@ -1,4 +1,7 @@
 import { extractTableMaterials } from "../shared/tool-table-import.ts";
+import { WorkFilePicker, type PickRequest } from "./WorkFilePicker";
+import { SaveWorkDialog, type WorkSaveRequest } from "./SaveWorkDialog";
+import { checkedSaveFiles, type WorkBinding } from "../shared/work-save.ts";
 import { materialDisplayNames } from "../shared/tool-materials.ts";
 import { bytesToBase64 } from "../shared/tool-launcher.ts";
 import { toolReturnRoute } from "../shared/tool-return.ts";
@@ -31,6 +34,7 @@ export interface ToolPanelHostProps {
   pluginSlug?: string;
   pluginToolSlug?: string;
   initialInput?: Record<string, unknown>;
+  workBinding?: WorkBinding;
   returnScope?: string;
   returnOrgId?: string;
   /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
@@ -75,6 +79,7 @@ export function ToolPanelHost({
   pluginSlug,
   pluginToolSlug,
   initialInput,
+  workBinding,
   returnScope,
   returnOrgId,
   presentation = "panel",
@@ -99,6 +104,19 @@ export function ToolPanelHost({
   const [secretSaving, setSecretSaving] = useState(false);
   const [secretError, setSecretError] = useState("");
 
+  const [pickRequest, setPickRequest] = useState<PickRequest>();
+  const [savingWork, setSavingWork] = useState<WorkSaveRequest | null>(null);
+  const [savedBinding, setSavedBinding] = useState<WorkBinding>();
+  const historyOrg = useRef<string | undefined>(undefined);
+  // Files live only for this panel session. Extensions receive a random reference, never a file path.
+  const drops = useRef(new Map<string, File>());
+  const rememberDrop = useCallback((file: File) => {
+    if (!historyOrg.current) return;
+    const id = crypto.randomUUID();
+    if (drops.current.size >= 64) drops.current.delete(drops.current.keys().next().value!);
+    drops.current.set(id, file);
+    return id;
+  }, []);
   const materialsRef = useRef<OriginalMaterial[]>([]);
   materialsRef.current = Array.isArray(initialInput?.keylineMaterials)
     ? initialInput.keylineMaterials : [];
@@ -211,6 +229,11 @@ export function ToolPanelHost({
             toolHandoffId: crypto.randomUUID(), returnOrgId,
             toolSchedule: { toolId, input: eff.input },
           } });
+        } else if (eff.type === "save_work") {
+          const orgId = historyOrg.current;
+          if (!orgId) throw new Error(trCurrent("请在工作区中重新打开工具。","Reopen this tool in a workspace."));
+          const files = checkedSaveFiles(eff, materialsRef.current, drops.current);
+          setSavingWork(prev => prev ?? {requestId:crypto.randomUUID(),orgId,effect:eff,files});
         } else if (eff.type === "open_new_task") {
           if (Array.isArray(eff.materialIndices) && isTauri()) {
             const indices = new Set(eff.materialIndices);
@@ -452,6 +475,12 @@ export function ToolPanelHost({
     setSurface(null);
 
     const parsedInput = JSON.parse(inputSignature) as Record<string, unknown>;
+    delete parsedInput.keylineHistoryAvailable;
+    drops.current.clear();
+    historyOrg.current = undefined;
+    setSavingWork(null);
+    setPickRequest(undefined);
+    setSavedBinding(undefined);
 
     const boot = async () => {
       try {
@@ -491,6 +520,13 @@ export function ToolPanelHost({
             }
             unlistenUpdates = unlisten;
           }
+          if (presentation !== "inline" && isTauri()) {
+            const scope = returnOrgId ? {orgId:returnOrgId} : await invoke<{orgId?:string}>("agent_workspace_rpc",
+              {method:"work_history_scope",args:{}}).catch(()=>undefined);
+            if (cancelled) return;
+            historyOrg.current = scope?.orgId;
+            if (scope?.orgId) parsedInput.keylineHistoryAvailable = true;
+          }
           if (parsedInput.keylineExtractTables === true && Array.isArray(parsedInput.keylineMaterials)) {
             delete parsedInput.keylineExtractTables;
             // Keep originals in materialsRef for the separate, opt-in attachment step.
@@ -501,7 +537,7 @@ export function ToolPanelHost({
             method: "tool_a2ui_init",
             args: {
               toolId,
-              ...(returnOrgId ? { sourceOrgId: returnOrgId } : {}),
+              ...(historyOrg.current || returnOrgId ? { sourceOrgId: historyOrg.current || returnOrgId } : {}),
               input: parsedInput,
               presentation,
               ...(presentation === "inline" ? { silentUsage: true } : {}),
@@ -762,6 +798,10 @@ export function ToolPanelHost({
           )}
         >
           <KeylineA2UIRenderer
+            rememberDrop={rememberDrop}
+            pickHistory={historyOrg.current ? (accept,limit,extensions,bytes)=>{
+              if (historyOrg.current) setPickRequest({accept,orgId:historyOrg.current,limit,extensions,bytes});
+            } : undefined}
             surface={surface}
             busy={busy}
             onDataChange={handleDataChange}
@@ -773,6 +813,13 @@ export function ToolPanelHost({
             onUserAction={(action) => { void handleUserAction(action); }}
           />
         </A2UIErrorBoundary>
+      )}
+      {pickRequest && <WorkFilePicker request={pickRequest} onClose={()=>setPickRequest(undefined)}/>}
+      {savingWork && (
+        <SaveWorkDialog request={savingWork} toolId={toolId} question={question}
+          origin={savedBinding?.taskId ?? workBinding?.taskId ?? origin?.taskId}
+          binding={savedBinding ?? workBinding} onClose={()=>setSavingWork(null)}
+          onSaved={task=>setSavedBinding({taskId:task.id,projectId:task.projectId,updatedAt:task.updatedAt})} />
       )}
       {forward && (
         <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true"
