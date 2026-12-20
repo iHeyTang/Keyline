@@ -103,7 +103,7 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     } catch (err) {
       if (!opts?.silent) {
         showToast(
-          err instanceof Error ? err.message : tr("同步工作台失败，请稍后重试", "Failed to sync workspace"),
+          err instanceof Error ? err.message : tr("读取电脑记录失败，请稍后重试", "Failed to load workspace"),
           "error",
         );
       }
@@ -155,6 +155,9 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     [bridge.devices],
   );
 
+  const workstationOnline = !!bridge.workstation?.online;
+  const workstationName = bridge.workstation?.name ?? "";
+  const queuedMessage = tr("已排队，等待「{name}」上线后执行", "Queued until {name} comes online", { name: workstationName });
   const availableOrganizations = useMemo(() => organizations.filter((o) => !o.archived), [organizations]);
   const activeOrg = useMemo(
     () => availableOrganizations.find((o) => o.id === activeOrgId) ?? availableOrganizations[0] ?? null,
@@ -217,13 +220,13 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     const queued = Boolean(res?.queued);
     showToast(
       queued
-        ? tr("任务已入队，电脑上线后自动执行", "Task queued until a desktop comes online")
+        ? queuedMessage
         : tr("任务已创建并下发执行", "Task created and dispatched"),
       "ok",
     );
     void refreshWorkspace({ silent: true });
     return { taskId, queued };
-  }, [refreshWorkspace, showToast, tr]);
+  }, [queuedMessage, refreshWorkspace, showToast, tr]);
 
   const fetchMatterXray = useCallback(async (taskId: string): Promise<MatterXray> => {
     return cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_xray", { taskId });
@@ -241,10 +244,10 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     });
     if (res?.queued) {
-      showToast(tr("补充指令已入队，等待电脑上线续跑", "Follow-up queued until a computer comes online"), "info");
+      showToast(queuedMessage, "info");
     }
     void refreshWorkspace({ silent: true });
-  }, [refreshWorkspace, showToast, tr]);
+  }, [queuedMessage, refreshWorkspace, showToast]);
 
   const stopMatter = useCallback(async (taskId: string) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_stop_turn", { taskId });
@@ -289,10 +292,10 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     });
     if (res?.queued) {
-      showToast(tr("消息已入队，电脑上线后伙伴将自动回复", "Message queued until desktop comes online"), "info");
+      showToast(queuedMessage, "info");
     }
     void refreshWorkspace({ silent: true });
-  }, [refreshWorkspace, showToast, tr]);
+  }, [queuedMessage, refreshWorkspace, showToast]);
 
   const stopDirectRun = useCallback(async (channelId: string) => {
     await cloudBridge.invokeCloudWorkspaceRpc("stop", { channelId });
@@ -389,7 +392,9 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     refreshing,
     workspaceVersion,
     availableOrganizations,
-    canSwitchOrganization: availableOrganizations.length > 1,
+    canSwitchOrganization: workstationOnline && availableOrganizations.length > 1,
+    workstationOnline,
+    workstationName,
     activeOrgId,
     activeOrg,
     projects,

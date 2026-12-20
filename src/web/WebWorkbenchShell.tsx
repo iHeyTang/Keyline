@@ -4,6 +4,7 @@ import { NoticeProvider } from "../shared/FloatingNotice";
 import { WorkspaceLoading } from "../shared/WorkspaceLoading";
 import { useMobileWebViewport } from "../shared/mobile-web";
 import { cloudBridge } from "./cloud-bridge";
+import { WorkstationBar } from "./WorkstationBar";
 import { WebAuthGate } from "./WebAuthGate";
 
 const DesktopWebWorkbench = lazy(() =>
@@ -32,15 +33,21 @@ export function WebWorkbenchShell() {
     return <WebAuthGate meta={snap.meta} kickedReason={snap.kickedReason} isMobileWeb={isMobileWeb} />;
   }
 
+  if (snap.workstationState === "loading") return <WorkspaceLoading />;
+  // Local channels, drafts and cached tasks must never follow a change of host.
+  const scope = JSON.stringify([snap.session.user.id, isMobileWeb, snap.workstation?.deviceId]);
   return (
     <div className="kl-web-shell" data-shell-mode={isMobileWeb ? "mobile-pwa" : "desktop-web"}>
-      <WindowErrorBoundary key={`${snap.session.user.id}:${isMobileWeb ? "m" : "d"}`} windowLabel="agent-workspace">
+      <WindowErrorBoundary key={scope} windowLabel="agent-workspace">
         <Suspense fallback={<WorkspaceLoading />}>
           <NoticeProvider>
             {isMobileWeb ? (
-              <MobileWorkbenchApp key={snap.session.user.id} />
+              <MobileWorkbenchApp />
             ) : (
-              <DesktopWebWorkbench userId={snap.session.user.id} />
+              <>
+                <WorkstationBar snapshot={snap} />
+                <DesktopWebWorkbench userId={snap.session.user.id} deviceId={snap.workstation?.deviceId} />
+              </>
             )}
           </NoticeProvider>
         </Suspense>

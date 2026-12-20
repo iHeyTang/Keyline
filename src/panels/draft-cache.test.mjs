@@ -5,6 +5,8 @@ import test from "node:test";
 import { emptyAgentDraft } from "./agent-draft.ts";
 import {
   createComposerDraftCache,
+  composerDraftCache,
+  selectWebDraftScope,
   isAgentDraftEmpty,
   matterDraftKey,
   newTaskDraftKey,
@@ -263,4 +265,30 @@ test("AgentComposer, MatterXrayView, and AgentWorkspaceWindow wire persistent dr
   assert.match(workspaceSrc, /composerDraftCache\.flush\(\)/);
   assert.match(workspaceSrc, /updateChatDraftForChannel\(/);
   assert.match(workspaceSrc, /clearChatDraftIfMatches\(/);
+});
+
+test("desktop web isolates draft text, attachments, and new-task metadata by account and computer", () => {
+  const saved = globalThis.window;
+  globalThis.window = { localStorage: createMemoryStorage() };
+  try {
+    selectWebDraftScope("one", "office");
+    const key = newTaskDraftKey();
+    composerDraftCache.set(key, {
+      requestId: "a", text: "office draft",
+      attachments: [{ id: "a", name: "report", artifactId: "office-file" }],
+    });
+    composerDraftCache.saveNewTaskMeta({ projectId: "office-project" });
+    for (const [userId, deviceId] of [["one", "home"], ["two", "office"], ["one", undefined]]) {
+      selectWebDraftScope(userId, deviceId);
+      assert.equal(composerDraftCache.hasNonEmpty(key), false);
+      assert.equal(composerDraftCache.loadNewTaskMeta(), null);
+    }
+    selectWebDraftScope("one", "office");
+    assert.equal(composerDraftCache.get(key).text, "office draft");
+    assert.equal(composerDraftCache.get(key).attachments[0].artifactId, "office-file");
+    assert.equal(composerDraftCache.loadNewTaskMeta().projectId, "office-project");
+  } finally {
+    if (saved === undefined) delete globalThis.window;
+    else globalThis.window = saved;
+  }
 });

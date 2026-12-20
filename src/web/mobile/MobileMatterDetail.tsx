@@ -171,7 +171,7 @@ export function MobileMatterDetail({
     setMenuOpen(false);
     setActiveDoc(null);
     void loadXray(false);
-    void store.markMatterViewed(taskId);
+    if (store.workstationOnline) void store.markMatterViewed(taskId);
   }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -215,7 +215,8 @@ export function MobileMatterDetail({
     [matter, pendingDecisions.length, xray?.hasActiveLeadTurn],
   );
 
-  const isRunning = interactionState === "in_progress";
+  const queued = matter?.task.cloudQueued === true;
+  const isRunning = store.workstationOnline && !queued && interactionState === "in_progress";
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
   const owner = store.agentsById.get(ownerId);
   const projectName = findProjectName(store.projects, matter?.task.projectId);
@@ -293,7 +294,9 @@ export function MobileMatterDetail({
         }
         title={matter?.task.title || tr("任务详情", "Task Details")}
         subtitle={
-          sidebarStatus ? (
+          queued ? tr("{name} · 等待上线", "{name} · Queued", { name: store.workstationName })
+          : !store.workstationOnline ? tr("{name} · 上次记录", "{name} · Saved record", { name: store.workstationName })
+          : sidebarStatus ? (
             <>
               <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
@@ -307,6 +310,7 @@ export function MobileMatterDetail({
           <button
             type="button"
             className="m-nav-icon-btn"
+            disabled={!store.workstationOnline}
             aria-label={tr("更多操作", "More actions")}
             onClick={() => setMenuOpen(true)}
           >
@@ -386,6 +390,7 @@ export function MobileMatterDetail({
                             key={art.id}
                             type="button"
                             className="m-att-chip"
+                            disabled={!store.workstationOnline}
                             onClick={() => { void store.downloadArtifact(art.id, art.name); }}
                           >
                             <span>📎 {art.name}</span>
@@ -419,6 +424,7 @@ export function MobileMatterDetail({
                                 key={art.id}
                                 type="button"
                                 className="m-att-chip"
+                                disabled={!store.workstationOnline}
                                 onClick={() => { void store.downloadArtifact(art.id, art.name); }}
                               >
                                 <span>📎 {art.name}</span>
@@ -432,6 +438,11 @@ export function MobileMatterDetail({
                 }
 
                 if (entry.kind === "root_interim") {
+                  if (queued || !store.workstationOnline) {
+                    return <div key={entry.id} className="m-bubble-system">
+                      {matter?.bossSummary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
+                    </div>;
+                  }
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
                       <div className="m-msg-meta">
@@ -448,7 +459,7 @@ export function MobileMatterDetail({
                           <span className="m-spinner is-sm" />
                           <span>
                             {matter?.bossSummary
-                              || tr("伙伴正在电脑工位上推进任务…", "Partner is working on this task…")}
+                              || tr("伙伴正在电脑上推进任务…", "Partner is working on this task…")}
                           </span>
                         </div>
                       </div>
@@ -486,7 +497,7 @@ export function MobileMatterDetail({
                     return (
                       <div key={entry.id} className="m-msg-row is-user">
                         <div className="m-msg-meta">
-                          <span>{tr("补充指令", "Follow-up")}</span>
+                          <span>{item.subKind === "followup_queued" ? tr("追问 · 等待上线", "Follow-up · Queued") : tr("补充指令", "Follow-up")}</span>
                           <span>{formatMobileTime(item.at)}</span>
                         </div>
                         <div className="m-bubble-user">{item.body || item.title}</div>
@@ -524,6 +535,7 @@ export function MobileMatterDetail({
                                   key={art.id}
                                   type="button"
                                   className="m-att-chip"
+                                  disabled={!store.workstationOnline}
                                   onClick={() => { void store.downloadArtifact(art.id, art.name); }}
                                 >
                                   <span>📎 {art.name}</span>
@@ -669,6 +681,7 @@ export function MobileMatterDetail({
                 <button
                   type="button"
                   className="m-btn m-btn-primary m-btn-block"
+                  disabled={!store.workstationOnline}
                   onClick={() => { void handleToggleClose(); }}
                 >
                   {tr("标记任务完成", "Mark Complete")}
@@ -678,6 +691,7 @@ export function MobileMatterDetail({
                 <button
                   type="button"
                   className="m-btn m-btn-secondary m-btn-block"
+                  disabled={!store.workstationOnline}
                   onClick={() => { void handleToggleClose(); }}
                 >
                   {tr("重新打开任务", "Reopen Task")}
@@ -732,6 +746,7 @@ export function MobileMatterDetail({
                       key={art.id}
                       type="button"
                       className="m-list-cell"
+                      disabled={!store.workstationOnline}
                       onClick={() => { void store.downloadArtifact(art.id, art.name); }}
                     >
                       <FileIcon />
@@ -776,8 +791,8 @@ export function MobileMatterDetail({
         hintText={
           isRunning
             ? tr("伙伴正在推进中…", "Partner is working…")
-            : store.onlineWorkstations.length === 0
-              ? tr("当前无在线电脑 · 补充指令将入队待上线续跑", "No desktop online · Follow-ups queue until online")
+            : !store.workstationOnline
+              ? tr("追问等待「{name}」上线，文件与审批暂不可用", "Follow-ups wait for {name}. Files and approvals are unavailable.", { name: store.workstationName })
               : undefined
         }
         onSend={handleInstruct}
@@ -786,7 +801,7 @@ export function MobileMatterDetail({
       />
 
       <MobileBottomSheet
-        open={menuOpen}
+        open={menuOpen && store.workstationOnline}
         title={tr("任务操作", "Task Actions")}
         onClose={() => setMenuOpen(false)}
       >
@@ -818,6 +833,7 @@ export function MobileMatterDetail({
           <button
             type="button"
             className="m-action-item"
+            disabled={!store.workstationOnline}
             onClick={() => { void handleToggleClose(); }}
           >
             <span>

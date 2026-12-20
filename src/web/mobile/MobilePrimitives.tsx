@@ -16,6 +16,7 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
+import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   getThemeRuntimeSnapshot,
@@ -380,11 +381,9 @@ export function MobileUserAvatar({ name }: { name: string }) {
 
 export function MobileConnectionBanner({
   wsStatus,
-  onlineWorkstationCount,
   onReconnect,
 }: {
   wsStatus: BridgeWsStatus;
-  onlineWorkstationCount: number;
   onReconnect: () => void;
 }) {
   const { tr } = useI18n();
@@ -402,22 +401,6 @@ export function MobileConnectionBanner({
         <button type="button" className="m-conn-banner-btn" onClick={onReconnect}>
           {tr("重试", "Retry")}
         </button>
-      </div>
-    );
-  }
-
-  if (wsStatus === "connected" && onlineWorkstationCount === 0) {
-    return (
-      <div className="m-conn-banner is-info" role="status">
-        <div className="m-conn-banner-text">
-          <span className="m-live-dot is-off" />
-          <span>
-            {tr(
-              "当前无在线电脑 · 新任务将入队待上线自动执行",
-              "No desktop online · New tasks queue until a computer comes online",
-            )}
-          </span>
-        </div>
       </div>
     );
   }
@@ -681,6 +664,7 @@ export function MobileComposer({
   onUploadFiles: (files: FileList) => Promise<MobileUploadedAttachment[]>;
 }) {
   const { tr } = useI18n();
+  const showNotice = useNotice();
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<MobileUploadedAttachment[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -708,6 +692,8 @@ export function MobileComposer({
       if (uploaded.length > 0) {
         setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
       }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -729,6 +715,9 @@ export function MobileComposer({
       if (textareaRef.current) {
         textareaRef.current.style.height = "24px";
       }
+    } catch (err) {
+      // Keep the draft and its attachments if the request did not reach the selected computer.
+      showNotice(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), { tone: "error" });
     } finally {
       setSending(false);
     }

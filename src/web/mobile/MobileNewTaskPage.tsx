@@ -68,7 +68,7 @@ export function MobileNewTaskPage({
 
   const handleCreate = async () => {
     const cleanText = text.trim();
-    if (!cleanText || submitting || uploading) return;
+    if (!store.bridge.workstation || !cleanText || submitting || uploading) return;
     setSubmitting(true);
     try {
       const { taskId } = await store.createMatter({
@@ -92,6 +92,7 @@ export function MobileNewTaskPage({
     <section className="m-pushed-page" aria-label={title}>
       <MobileNavBar
         title={title}
+        subtitle={store.workstationName}
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
@@ -195,13 +196,13 @@ export function MobileNewTaskPage({
           <button
             type="submit"
             className="m-btn m-btn-primary m-btn-block"
-            disabled={!text.trim() || submitting || uploading}
+            disabled={!store.bridge.workstation || !text.trim() || submitting || uploading}
             aria-busy={submitting}
           >
             {submitting && <span className="m-spinner is-sm" />}
-            {store.onlineWorkstations.length > 0
+            {store.workstationOnline
               ? tr("创建并派发", "Create & Dispatch")
-              : tr("保存到云端队列", "Save to Cloud Queue")}
+              : tr("排队，等待这台电脑上线", "Queue until this computer is online")}
           </button>
         </footer>
       </form>

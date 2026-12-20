@@ -72,11 +72,6 @@ export function MobilePartnersTab({
           ) : null
         }
         title={tr("伙伴", "Partners")}
-        subtitle={
-          store.onlineWorkstations.length > 0
-            ? tr("{n} 台电脑在线", "{n} desktop online", { n: store.onlineWorkstations.length })
-            : tr("云端排队模式", "Cloud queue mode")
-        }
         right={
           <>
             <button
@@ -130,7 +125,7 @@ export function MobilePartnersTab({
       )}
 
       {store.loading ? (
-        <WorkspaceLoading label={tr("正在同步伙伴列表", "Syncing partners")} />
+        <WorkspaceLoading label={tr("正在读取伙伴列表", "Loading partners")} />
       ) : partners.length === 0 ? (
         <div className="m-empty">
           <div className="m-empty-icon">
@@ -139,8 +134,8 @@ export function MobilePartnersTab({
           <h3>{query ? tr("没有匹配的伙伴", "No matching Partners") : tr("还没有可用伙伴", "No Partners Yet")}</h3>
           <p>
             {tr(
-              "在桌面端 Keyline 登录同一账号后，你配置的全部数字伙伴与对话记录会同步到这里。",
-              "Sign in with the same account on Keyline Desktop to sync all your AI Partners and chats here.",
+              "打开所选电脑上的 Keyline，配置伙伴后即可在这里对话。",
+              "Set up a partner on the selected computer to chat here.",
             )}
           </p>
         </div>

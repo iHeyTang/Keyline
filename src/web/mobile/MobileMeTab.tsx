@@ -86,11 +86,11 @@ export function MobileMeTab({
             </span>
             <span className="m-cell-value">
               {store.workstations.length > 0
-                ? tr("{online}/{total} 台工位在线", "{online}/{total} workstations online", {
+                ? tr("{online}/{total} 台电脑在线", "{online}/{total} workstations online", {
                     online: store.onlineWorkstations.length,
                     total: store.workstations.length,
                   })
-                : tr("未连接工位", "No workstation")}
+                : tr("未连接电脑", "No workstation")}
             </span>
             <ChevronRightIcon />
           </button>

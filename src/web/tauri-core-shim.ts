@@ -379,7 +379,9 @@ export async function invoke<T = unknown>(
     }
 
     if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {
+      const assertCurrent = cloudBridge.captureWorkstation();
       rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments);
+      assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>(method, rpcArgs);
   }
@@ -389,7 +391,9 @@ export async function invoke<T = unknown>(
       ? { ...(payload.request as Record<string, unknown>) }
       : { ...payload };
     if (req.attachments) {
+      const assertCurrent = cloudBridge.captureWorkstation();
       req.attachments = await prepareWebAttachments(req.attachments);
+      assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>("send", req);
   }
@@ -401,7 +405,9 @@ export async function invoke<T = unknown>(
     const message = req.message && typeof req.message === "object"
       ? (req.message as Record<string, unknown>)
       : req;
+    const assertCurrent = cloudBridge.captureWorkstation();
     const attachments = message.attachments ? await prepareWebAttachments(message.attachments) : [];
+    assertCurrent();
     return cloudBridge.invokeCloudWorkspaceRpc<T>("matter_create", {
       requestId: message.requestId || crypto.randomUUID(),
       text: message.text || "",
