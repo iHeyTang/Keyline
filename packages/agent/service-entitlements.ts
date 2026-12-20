@@ -1,24 +1,23 @@
 // Read-only account summary shared by the desktop and web workbench.
-export type ServiceKind = "ai" | "cloud" | "team";
+type AiAllowance = { dailyTokens: number; packTokens?: never } | { packTokens: number; dailyTokens?: never };
+type CloudCapacity = { storageMB: number; retentionDays: number };
 
-export interface ServicePlan {
+export type ServicePlan = {
   id: string;
   version: number;
-  kind: ServiceKind;
   name: string;
   description: string;
   priceFen: number;
   durationDays: number;
-  limits: {
-    dailyTokens?: number;
-    packTokens?: number;
-    storageMB?: number;
-    retentionDays?: number;
-    seats?: number;
-    hubItems?: number;
-  };
   active: boolean;
-}
+} & (
+  | { kind: "ai"; limits: AiAllowance }
+  | { kind: "cloud"; limits: CloudCapacity }
+  | { kind: "bundle"; limits: AiAllowance & CloudCapacity }
+  | { kind: "team"; limits: { seats: number; hubItems: number } }
+);
+
+export type ServiceKind = ServicePlan["kind"];
 
 export interface ServiceSummary {
   ok: true;
@@ -60,7 +59,8 @@ export async function readEntitlements(
   if (!userId) return { state: "signedOut" };
   if (!supported) return { state: "unsupported" };
   try {
-    const summary = await request("/v1/entitlements");
+    // Older clients need a single-service projection of personal bundles.
+    const summary = await request("/v1/entitlements?bundles=1");
     const current = identity();
     if (!current.userId) return { state: "signedOut" };
     if (current.userId !== userId || current.serverUrl !== serverUrl || summary?.account?.id !== userId ||

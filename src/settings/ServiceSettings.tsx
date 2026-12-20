@@ -10,10 +10,11 @@ import { SettingsGroup, SettingsRow } from "./controls";
 import { formatQuotaPercent } from "./runtime-quota-presentation";
 import "./service-settings.css";
 
-const kinds: ServiceKind[] = ["ai", "cloud", "team"];
+const kinds: ServiceKind[] = ["bundle", "ai", "cloud", "team"];
 const MiB = 1024 * 1024;
 
 function serviceName(kind: ServiceKind) {
+  if (kind === "bundle") return tr("个人组合套餐", "Personal bundles");
   if (kind === "ai") return tr("AI 额度", "AI allowance");
   if (kind === "cloud") return tr("个人云服务", "Personal cloud");
   return tr("云协作", "Cloud collaboration");
@@ -32,16 +33,35 @@ function capacity(value: number, limit: number | null, format: (n: number) => st
   return format(value) + " / " + (limit === null ? tr("不限", "Unlimited") : format(limit));
 }
 
+function aiBenefit(limits: Extract<ServicePlan, { kind: "ai" }>["limits"]) {
+  return limits.packTokens != null ? tr("一次性加量包", "One-time boost") : tr("每日额度", "Daily allowance");
+}
+
+function cloudBenefit(limits: Extract<ServicePlan, { kind: "cloud" }>["limits"]) {
+  return [
+    limits.storageMB != null && size(limits.storageMB * MiB),
+    limits.retentionDays != null && tr("附件保留 {duration}", "Files retained for {duration}", { duration: days(limits.retentionDays) }),
+  ].filter(Boolean).join(" · ");
+}
+
+function price(plan: ServicePlan) {
+  return formatNumber(plan.priceFen / 100, { style: "currency", currency: "CNY" });
+}
+
 function included(plan: ServicePlan) {
-  const { limits } = plan;
-  switch (plan.kind) {
+  const { kind, limits } = plan;
+  switch (kind) {
+    case "bundle":
+      return (
+        <>
+          <div>Keyline AI · {aiBenefit(limits)}</div>
+          <div>{serviceName("cloud")} · {cloudBenefit(limits)}</div>
+        </>
+      );
     case "ai":
-      return limits.packTokens ? tr("一次性加量包", "One-time boost") : tr("每日额度", "Daily allowance");
+      return aiBenefit(limits);
     case "cloud":
-      return [
-        limits.storageMB != null && size(limits.storageMB * MiB),
-        limits.retentionDays != null && tr("附件保留 {duration}", "Files retained for {duration}", { duration: days(limits.retentionDays) }),
-      ].filter(Boolean).join(" · ");
+      return cloudBenefit(limits);
     case "team":
       return [
         limits.seats != null && tr("{n} 个席位", limits.seats === 1 ? "{n} seat" : "{n} seats", { n: formatNumber(limits.seats) }),
@@ -95,7 +115,7 @@ function Allowances({ summary }: { summary: ServiceSummary }) {
 
 function ServicePlans({ summary }: { summary: ServiceSummary }) {
   const now = Date.now();
-  const active = summary.grants.filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt)
+  const active = summary.grants.filter(g => kinds.includes(g.plan.kind) && g.status === "active" && g.startsAt <= now && now < g.expiresAt)
     .sort((a, b) => a.expiresAt - b.expiresAt);
   const plans = summary.plans.filter(p => p.active && kinds.includes(p.kind));
   return (
@@ -104,8 +124,12 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
         {!active.length && <p className="settings-note service-empty">{tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
         {active.map(({ id, plan, subjectName, expiresAt }) => (
           <SettingsRow key={id} label={plan.name}
-            description={[serviceName(plan.kind), plan.kind === "team" && subjectName, included(plan)].filter(Boolean).join(" · ")}>
-            <span>{tr("{time} 到期", "Expires {time}", { time: formatDateTime(expiresAt, { dateStyle: "medium", timeStyle: "short" }) })}</span>
+            description={plan.kind === "bundle" ? included(plan)
+              : [serviceName(plan.kind), plan.kind === "team" && subjectName, included(plan)].filter(Boolean).join(" · ")}>
+            <div className="service-price">
+              {plan.kind === "bundle" && <strong>{tr("套餐价 {amount}", "Plan price {amount}", { amount: price(plan) })}</strong>}
+              <span>{tr("{time} 到期", "Expires {time}", { time: formatDateTime(expiresAt, { dateStyle: "medium", timeStyle: "short" }) })}</span>
+            </div>
           </SettingsRow>
         ))}
       </SettingsGroup>
@@ -128,7 +152,7 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
                   </>
                 }>
                   <div className="service-price">
-                    <strong>{formatNumber(plan.priceFen / 100, { style: "currency", currency: "CNY" })}</strong>
+                    <strong>{price(plan)}</strong>
                     <span>{days(plan.durationDays)}</span>
                   </div>
                 </SettingsRow>

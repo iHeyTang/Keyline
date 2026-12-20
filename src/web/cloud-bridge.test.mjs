@@ -476,7 +476,7 @@ test("web add-on services recheck the server capability and use the current brow
     assert.equal(result.summary.isAdmin, false);
     assert.equal("adminUrl" in result.summary, false);
     assert.equal(result.serverUrl, "https://cloud.test");
-    assert.deepEqual(requests, [["/v1/entitlements", "Bearer test-access", "web"]]);
+    assert.deepEqual(requests, [["/v1/entitlements?bundles=1", "Bearer test-access", "web"]]);
   } finally {
     env.restore();
   }
