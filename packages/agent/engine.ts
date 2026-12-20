@@ -6456,6 +6456,8 @@ export class AgentEngine {
           return result;
         })();
       }
+      case "cloud_entitlements_get":
+        return this.cloudService.getEntitlements();
       case "cloud_status_get": {
         return (async () => {
           await this.cloudService.init();

@@ -168,6 +168,13 @@ function SettingsNavIcon({ kind }: { kind: SettingsPageId }) {
           <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
         </svg>
       );
+    case "services":
+      return (
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="1.5" y="3" width="13" height="10" rx="2.2" />
+          <path d="M4 6.5h3M4 9.5h2M11 6.4v3.2M9.4 8h3.2" />
+        </svg>
+      );
     case "runtimes":
       return (
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

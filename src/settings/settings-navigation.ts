@@ -15,6 +15,7 @@ const groups = [
   ]],
   ["账号与数据", "Account & Data", [
     ["account", "Keyline 账号", "Keyline Account", "账户 登录 设备 同事 工位 login devices"],
+    ["services", "增值服务", "Add-on Services", "套餐 权益 开通 AI 额度 个人云 云协作 席位 空间 plans quota collaboration services"],
     ["sync", "云同步", "Cloud Sync", "icloud 坚果云 dropbox webdav 云盘"],
     ["backup", "备份与恢复", "Backup & Restore"],
   ]],
