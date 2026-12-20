@@ -11,8 +11,9 @@ type MobilePage =
   | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
   | { kind: "chat"; target: MobileChatTarget }
   | { kind: "new-task"; projectId?: string }
-  | { kind: "teams"; teamId?: string }
-  | { kind: Exclude<MobileMePage, "teams"> };
+  | { kind: "teams"; teamId?: string; initialTab?: "plan" }
+  | { kind: "services"; teamId?: string }
+  | { kind: Exclude<MobileMePage, "teams" | "services"> };
 
 type MobilePageEntry = MobilePage & { key: string };
 
@@ -81,7 +82,12 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const pushPage = useCallback((page: MobilePage) => {
     if (goingBack.current) return;
     const current = initialLocation(accountId);
-    const from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
+    let from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
+    const previous = current.pages.at(-1);
+    // Back should reopen the team's usage tab even if the plan page was reloaded.
+    if (page.kind === "services" && page.teamId && previous?.kind === "teams" && page.teamId === previous.teamId) {
+      from = { ...current, pages: [...current.pages.slice(0, -1), { ...previous, initialTab: "plan" }] };
+    }
     if (from !== current) writeLocation(from, "replaceState");
 
     const next = { ...from, pages: [...from.pages, { ...page, key: crypto.randomUUID() }], picker: null };
@@ -97,7 +103,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
       goBack();
       return;
     }
-    // The list and its detail share one directory instance, including newly joined teams.
+    // Keep the list as a separate history entry when opening a team.
     const next = { ...current, pages: [...current.pages.slice(0, -1), { ...page, teamId }] };
     writeLocation(next, page.teamId ? "replaceState" : "pushState");
     setLocation(next);

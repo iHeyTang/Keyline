@@ -9,10 +9,12 @@ export type MobileMePage = "appearance" | "devices" | "teams" | "services";
 
 export function MobileMeTab({
   store,
+  teamCount,
   installGuide,
   onOpenPage,
 }: {
   store: MobileWorkspaceStore;
+  teamCount: number;
   installGuide: MobilePwaInstallGuideState;
   onOpenPage: (page: MobileMePage) => void;
 }) {
@@ -57,18 +59,21 @@ export function MobileMeTab({
         )}
 
         <div className="m-list-group">
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
-            <span className="m-cell-body">
-              <span className="m-cell-title">{tr("团队", "Teams")}</span>
-            </span>
-            <ChevronRightIcon />
-          </button>
           <button type="button" className="m-list-cell" onClick={() => onOpenPage("services")}>
             <span className="m-cell-body">
-              <span className="m-cell-title">{tr("增值服务", "Add-on Services")}</span>
+              <span className="m-cell-title">{tr("云服务", "Cloud services")}</span>
             </span>
             <ChevronRightIcon />
           </button>
+          {teamCount > 0 && (
+            <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
+              <span className="m-cell-body">
+                <span className="m-cell-title">{tr("我的团队", "My teams")}</span>
+              </span>
+              <span className="m-cell-value">{teamCount}</span>
+              <ChevronRightIcon />
+            </button>
+          )}
           <button type="button" className="m-list-cell" onClick={() => onOpenPage("devices")}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("设备管理", "Devices")}</span>

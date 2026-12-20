@@ -182,7 +182,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         showToast(tr("已切换至「{name}」", "Switched to “{name}”", { name: target.name }), "ok");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr("切换工作空间失败", "Failed to switch workspace"), "error");
+      showToast(err instanceof Error ? err.message : tr("切换工作区失败", "Failed to switch workspace"), "error");
     }
   }, [organizations, refreshWorkspace, showToast, tr]);
 
