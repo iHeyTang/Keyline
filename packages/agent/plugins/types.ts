@@ -13,6 +13,7 @@ import type { CapabilityDeclarations } from "./capability-types.ts";
 import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
+export const MAX_SUPPORTED_PLUGIN_SCHEMA = 3 as const;
 export const KEYLINE_CAPABILITY_SCHEMA_VERSION = 2 as const;
 export const KEYLINE_PLUGIN_MANIFEST_FILE = "manifest.json";
 export const KEYLINE_PLUGIN_REGISTRY_FILE = "registry.json";
@@ -446,6 +447,8 @@ export interface KeylinePluginManifest {
 }
 
 export interface KeylinePluginImportPreview {
+  pluginSchema?: KeylinePluginManifest["schemaVersion"];
+  startOnEnable?: boolean;
   upgradeImpact?: { grants:number; partners:number; pending:number };
   addedPermissions?: KeylinePluginPermission[];
   changeKey?: string;

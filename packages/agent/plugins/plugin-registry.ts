@@ -64,6 +64,7 @@ import {
   KEYLINE_PLUGIN_BINDINGS_FILE,
   KEYLINE_PLUGIN_ELEVATED_PERMISSIONS,
   KEYLINE_PLUGIN_MANIFEST_FILE,
+  MAX_SUPPORTED_PLUGIN_SCHEMA,
   KEYLINE_PLUGIN_REGISTRY_FILE,
   KEYLINE_PLUGINS_DATA_DIR_NAME,
   KEYLINE_PLUGINS_DIR_NAME,
@@ -404,7 +405,7 @@ function sanitizeIslandExpandedState(
   return undefined;
 }
 
-function currentOsTag(): KeylinePluginOs {
+export function currentOsTag(): KeylinePluginOs {
   if (process.platform === "darwin") return "macos";
   if (process.platform === "win32") return "windows";
   return "linux";
@@ -650,9 +651,9 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     throw new Error("manifest.json 必须是合法的 JSON 对象。");
   }
 
-  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > 3) {
+  if (typeof raw.schemaVersion === "number" && raw.schemaVersion > MAX_SUPPORTED_PLUGIN_SCHEMA) {
     throw new Error(
-      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v3），请先升级 Keyline 后再安装。`,
+      `该插件需要更新版本的 Keyline（插件格式 v${raw.schemaVersion}，当前最高支持 v${MAX_SUPPORTED_PLUGIN_SCHEMA}），请先升级 Keyline 后再安装。`,
     );
   }
   if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2 && raw.schemaVersion !== 3) {
@@ -2209,7 +2210,7 @@ export class KeylinePluginRegistry {
     return this.listPlugins();
   }
 
-  private readSourceEntries(source: KeylinePluginImportSource): {
+  private readSourceEntries(source: KeylinePluginImportSource, purpose: "install" | "publish" = "install"): {
     format: "kplugin-zip-v1" | "directory";
     skillDigest?: string;
     panelDigests?: Record<string,string>;
@@ -2287,7 +2288,7 @@ export class KeylinePluginRegistry {
     const { digest: skillDigest } = inspectPluginSkills(manifest, entries);
     const panelDigests = inspectPanels(manifest, entries);
 
-    if (manifest.os && !manifest.os.includes(currentOsTag())) {
+    if (purpose === "install" && manifest.os && !manifest.os.includes(currentOsTag())) {
       throw new Error(`此插件仅支持 ${manifest.os.join(" / ")}，当前系统为 ${currentOsTag()}。`);
     }
     if (!entries.some((e) => e.name === manifest.runtime.entry)) {
@@ -2353,8 +2354,9 @@ export class KeylinePluginRegistry {
     };
   }
 
-  inspectImport(source: KeylinePluginImportSource): KeylinePluginImportPreview {
-    const parsed = this.readSourceEntries(source);
+  inspectImport(source: KeylinePluginImportSource, purpose: "install" | "publish" = "install"): KeylinePluginImportPreview {
+    // Authors may prepare an archive for another OS. importPlugin always validates the local OS.
+    const parsed = this.readSourceEntries(source, purpose);
     const manifest = localizePluginManifest(parsed.manifest, this.currentLocale);
     const existing = this.readInstalledManifest(manifest.slug);
     const upgradeImpact = existing && existing.schemaVersion >= 2 ? this.capabilityUpgradeImpact?.(manifest.slug) : undefined;
@@ -2362,6 +2364,8 @@ export class KeylinePluginRegistry {
     const c = manifest.contributes;
     return {
       format: parsed.format,
+      pluginSchema: manifest.schemaVersion,
+      ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
       ...this.upgradeReview(existing ?? undefined,parsed.manifest),
       ...(upgradeImpact ? {upgradeImpact} : {}),
       slug: manifest.slug,

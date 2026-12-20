@@ -1,3 +1,6 @@
+import { currentOsTag } from "./plugins/plugin-registry.ts";
+import { MAX_SUPPORTED_PLUGIN_SCHEMA } from "./plugins/types.ts";
+import { sha256Hex } from "./ktool-zip.ts";
 import { buildCloudClientHeaders, type KeylineCloudService } from "./keyline-cloud.ts";
 import type {
   KpackCategory,
@@ -88,6 +91,18 @@ export interface MarketplaceCatalogListResult {
   cloudError?: string;
   serverUrl: string;
 }
+
+// Query parameters keep cached variants separate even for clients with identical app versions.
+function forPluginHost(path: string): string {
+  const query = new URLSearchParams({
+    pluginSchema: String(MAX_SUPPORTED_PLUGIN_SCHEMA),
+    os: currentOsTag(),
+    startOnEnable: "1",
+  });
+  return path + (path.includes("?") ? "&" : "?") + query.toString();
+}
+
+class MarketPackageChanged extends Error {}
 
 export class TemplateMarketplaceClient {
   private readonly cloud: KeylineCloudService;
@@ -189,7 +204,7 @@ export class TemplateMarketplaceClient {
     try {
       const endpoint = params.spaceId?.trim()
         ? `/v1/spaces/${encodeURIComponent(params.spaceId.trim())}/templates?${qs.toString()}`
-        : `/v1/marketplace/templates?${qs.toString()}`;
+        : forPluginHost(`/v1/marketplace/templates?${qs.toString()}`);
       const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
         endpoint,
         { auth: params.spaceId?.trim() ? "required" : "optional", timeoutMs: 8_000 },
@@ -219,7 +234,7 @@ export class TemplateMarketplaceClient {
     try {
       const endpoint = spaceId
         ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(clean)}`
-        : `/v1/marketplace/templates/${encodeURIComponent(clean)}`;
+        : forPluginHost(`/v1/marketplace/templates/${encodeURIComponent(clean)}`);
       const res = await this.fetchJson<{ ok: boolean; template: Omit<MarketplaceTemplateDetail, "source"> }>(
         endpoint,
         { auth: spaceId ? "required" : "optional", timeoutMs: 10_000 },
@@ -257,24 +272,29 @@ export class TemplateMarketplaceClient {
         : buildCloudClientHeaders(authHeaders);
       const url = spaceId
         ? `${this.getBaseUrl()}/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(clean)}/download${qs}`
-        : `${this.getBaseUrl()}/v1/marketplace/templates/${encodeURIComponent(clean)}/download${qs}`;
+        : forPluginHost(`${this.getBaseUrl()}/v1/marketplace/templates/${encodeURIComponent(clean)}/download${qs}`);
       const res = await this.fetchImpl(url, {
         method: "GET",
         headers,
         signal: AbortSignal.timeout(20_000),
       });
       if (res.ok) {
-        const arrBuf = await res.arrayBuffer();
+        const archiveBuf = Buffer.from(await res.arrayBuffer());
         const shaHeader = res.headers.get("x-keyline-pack-sha256") || undefined;
         const detail = await this.getTemplateDetail(clean, { spaceId }).catch(() => null);
+        const digest = sha256Hex(archiveBuf);
+        if ((shaHeader && shaHeader !== digest) || (detail?.packSha256 && detail.packSha256 !== digest)) {
+          throw new MarketPackageChanged("市场包与所选版本不一致，请刷新后重试。");
+        }
         return {
           source: "cloud",
-          archiveBuf: Buffer.from(arrBuf),
+          archiveBuf,
           ...(detail ? { detail } : {}),
           ...(shaHeader ? { packSha256: shaHeader } : {}),
         };
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof MarketPackageChanged) throw error;
       // fall through to not found error
     }
 
@@ -299,7 +319,7 @@ export class TemplateMarketplaceClient {
 
   async listMine(): Promise<MarketplaceCatalogItem[]> {
     const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
-      "/v1/marketplace/mine",
+      forPluginHost("/v1/marketplace/mine"),
       { auth: "required" },
     );
     return (res.items ?? []).map((item) => ({ ...item, source: "cloud" as const, isMine: true }));
@@ -331,6 +351,17 @@ export class TemplateMarketplaceClient {
     const endpoint = spaceId
       ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates`
       : "/v1/marketplace/templates";
+    const target = payload.manifest.compatibility;
+    const platformSpecific = target?.os && new Set(target.os).size < 3;
+    if (!spaceId && target && (target.pluginSchema > 1 || target.startOnEnable || platformSpecific)) {
+      // A legacy server would replace the only download for the slug, even for older clients.
+      const capabilities = await this.fetchJson<{ compatibilityVersion?: number }>(
+        forPluginHost("/v1/marketplace/templates?limit=1"), { auth: "none", timeoutMs: 8_000 },
+      );
+      if ((capabilities.compatibilityVersion ?? 0) < 1) {
+        throw new Error("当前市场尚不支持按宿主能力分发此包，请先升级市场服务。已保留原版本。");
+      }
+    }
     const { spaceId: _unusedSpaceId, ...body } = payload;
     const res = await this.fetchJson<{
       ok: boolean;
@@ -364,7 +395,7 @@ export class TemplateMarketplaceClient {
     const spaceId = opts?.spaceId?.trim();
     const endpoint = spaceId
       ? `/v1/spaces/${encodeURIComponent(spaceId)}/templates/${encodeURIComponent(slug.trim().toLowerCase())}`
-      : `/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`;
+      : forPluginHost(`/v1/marketplace/templates/${encodeURIComponent(slug.trim().toLowerCase())}`);
     const res = await this.fetchJson<{ ok: boolean; template: Omit<MarketplaceTemplateDetail, "source"> }>(
       endpoint,
       {

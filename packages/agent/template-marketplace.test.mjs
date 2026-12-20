@@ -519,3 +519,91 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
     assert.equal(wechatInstall.created.plugins[0].hasConnectors, true);
   }
 });
+
+test("Marketplace negotiates the same compatible artifact on every public route and guards legacy servers", async () => {
+  const calls = [];
+  let compatibilityVersion;
+  let stale = false;
+  const cloud = {
+    getServerUrl: () => "https://market.example.test",
+    isSignedIn: () => false,
+    authenticatedJson: async (path, opts) => {
+      calls.push([new URL(path, cloud.getServerUrl()), opts.method]);
+      return { ok: true, template: { slug: "sample" }, items: [] };
+    },
+  };
+  const client = new TemplateMarketplaceClient(cloud, async url => {
+    const u = new URL(url);
+    calls.push([u, "GET"]);
+    if (u.pathname.endsWith("/download")) return new Response("sample");
+    return Response.json({ok: true, compatibilityVersion, items: [], template: {
+      slug: "sample", ...(stale ? {packSha256: "0".repeat(64)} : {}),
+    }});
+  });
+  await client.listCatalog({kind:"plugin"});
+  await client.listMine();
+  await client.updateTemplate("sample", {title:"updated"});
+  await client.downloadTemplateArchive("sample", {trackInstall:false});
+  assert.equal(calls.length, 5);
+  assert.equal(calls[3][0].searchParams.get("track"), "0");
+  for (const [url] of calls) {
+    assert.equal(url.searchParams.get("pluginSchema"), "3");
+    assert.equal(url.searchParams.get("startOnEnable"), "1");
+    assert.equal(url.searchParams.get("os"), {darwin:"macos",win32:"windows"}[process.platform] || "linux");
+  }
+  const publish = compatibility => client.publishTemplate({manifest: {compatibility}});
+  await assert.rejects(publish({pluginSchema:1,os:["windows"]}), /升级市场服务/);
+  await assert.rejects(publish({pluginSchema:3}), /升级市场服务/);
+  await assert.rejects(publish({pluginSchema:1,startOnEnable:true}), /升级市场服务/);
+  assert.equal(calls.filter(([,m])=>m==="POST").length,0);
+  await publish({pluginSchema:1});
+  compatibilityVersion = 1;
+  await publish({pluginSchema:3});
+  assert.equal(calls.filter(([,m])=>m==="POST").length,2);
+  stale = true;
+  await assert.rejects(client.downloadTemplateArchive("sample"), /版本不一致/);
+  await client.listCatalog({spaceId:"space"});
+  assert.equal(calls.at(-1)[0].searchParams.has("pluginSchema"),false);
+});
+
+test("Cross-platform publishing checks archive and keeps local install gates; bundle requirements use intersection", async t => {
+  const dir = makeTempDir(t);
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => { engine.close(); store.close(); });
+  seedTestTeam(store.workspace);
+  const other = process.platform === "win32" ? "macos" : "windows";
+  const local = {darwin:"macos",win32:"windows"}[process.platform] || "linux";
+  function archive(slug, os, version, startOnEnable) {
+    const pkg = join(dir,slug);
+    mkdirSync(pkg);
+    writeFileSync(join(pkg,"manifest.json"),JSON.stringify({
+      schemaVersion:version,kind:"plugin",slug,os,name:"Test Plugin",author:"Test",version:"1.2.3",
+      category:"product",tagline:"Test",riskLevel:"standard",
+      runtime:{mode:"daemon",transport:"stdio",entry:"bridge.mjs",permissions:["process:sidecar","net:all"],
+        ...(startOnEnable ? {startOnEnable,sidecar:{command:"helper"}} : {})},
+      contributes: version > 1 ? {accounts:[{id:"work", title:"Work", mcpUrl:"https://example.test/mcp",mcpDiscovery:true}]} : {},
+    }));
+    writeFileSync(join(pkg,"bridge.mjs"),"export default {};");
+    return packKeylinePluginDir(pkg).archive;
+  }
+  const remote = archive("test-other",[other],1,true);
+  const pluginArchiveBase64 = remote.toString("base64");
+  const exported = await engine.handle("marketplace_export_kpack",{title:"Test",pluginArchiveBase64});
+  assert.deepEqual(exported.manifest.compatibility,{pluginSchema:1,os:[other],startOnEnable:true});
+  assert.equal(exported.archiveBase64,pluginArchiveBase64);
+  await assert.rejects(async()=>engine.handle("marketplace_inspect_template",{archiveBase64:pluginArchiveBase64}),/仅支持/);
+  await assert.rejects(engine.plugins.importPlugin({archiveBuffer:remote,enable:false}),/仅支持/);
+  for (const [slug,os] of [["test-common",[local,other]],["test-local",[local]]]) {
+    await engine.plugins.importPlugin({archiveBuffer:archive(slug,os,3,false),enable:false});
+  }
+  const mix = pluginSlugs => engine.handle("marketplace_export_kpack",{title:"Bundle",pluginArchiveBase64,pluginSlugs});
+  const bundle = await mix(["test-common"]);
+  assert.deepEqual(bundle.manifest.compatibility,{pluginSchema:3,os:[other],startOnEnable:true});
+  const inspected = inspectKpackArchive(store, bundle.archiveBase64, engine.plugins);
+  assert.equal(inspected.checksumVerified,true);
+  assert.equal(inspected.pluginPreviews["test-other"], undefined);
+  await assert.rejects(installKpackArchive(store,bundle.archiveBase64,{},engine.plugins),/仅支持/);
+  assert.equal(engine.plugins.getPlugin("test-common").enabled,false);
+  await assert.rejects(async()=>mix(["test-local"]),/共同支持/);
+});

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Button } from "../../packages/ui/index.js";
+import { Button, ConfirmModal } from "../../packages/ui/index.js";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { KeylinePluginRecord, Organization } from "../../packages/agent/protocol.ts";
 import type {
@@ -156,6 +156,7 @@ export function MarketplaceWorkspaceView({
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [unpublishTarget, setUnpublishTarget] = useState<MarketplaceCatalogItem | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
 
   const activeSpaceId = activeOrg?.cloudSpaceId && !activeOrg.cloudSpaceDetached ? activeOrg.cloudSpaceId : undefined;
@@ -383,6 +384,20 @@ export function MarketplaceWorkspaceView({
 
   return (
     <div className="kl-market-shell">
+      {unpublishTarget && (
+        <ConfirmModal
+          open
+          destructive
+          title={tr("下架「{title}」？", "Unpublish “{title}”?", { title: unpublishTarget.title })}
+          description={tr("这将移除该条目在所有平台上的已发布和待审核版本，现有分享链接也会失效。", "This removes all published and pending versions across every platform and disables existing share links.")}
+          confirmLabel={tr("全部下架", "Unpublish all versions")}
+          onCancel={() => setUnpublishTarget(null)}
+          onConfirm={() => {
+            setUnpublishTarget(null);
+            void handleDeletePublished(unpublishTarget);
+          }}
+        />
+      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -956,7 +971,7 @@ export function MarketplaceWorkspaceView({
                         size="small"
                         variant="text"
                         disabled={busySlug === item.slug}
-                        onClick={() => void handleDeletePublished(item)}
+                        onClick={() => setUnpublishTarget(item)}
                       >
                         {tr("下架", "Unpublish")}
                       </Button>
