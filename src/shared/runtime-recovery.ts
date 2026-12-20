@@ -1,4 +1,5 @@
 import { CONTENT_FILTER_REASON, buildDirectChatInterruptedResumePrompt } from "../../packages/agent/protocol.ts";
+import { AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "../../packages/agent/service-entitlements.ts";
 import { tr } from "./i18n.ts";
 
 export type RuntimeAnomalyStatus = "interrupted" | "failed";
@@ -106,19 +107,22 @@ export function classifyRuntimeAnomaly(
   }
 
   if (detail && RATE_LIMIT_ERROR_RE.test(detail)) {
+    const personal = detail === AI_ACCOUNT_LIMIT || detail === AI_REQUEST_TOO_LARGE;
     return {
       kind: "rate_limit",
       severity: "warn",
       pillTone: "warn",
       pillDotState: "warn",
-      pillLabel: tr("引擎受限", "Rate Limited"),
-      title: tr("当前引擎触发限流或额度限制", "Runtime Rate Limit or Quota Reached"),
-      description: tr(
+      pillLabel: personal ? tr("个人额度", "Personal allowance") : tr("引擎受限", "Rate Limited"),
+      title: personal ? tr("Keyline AI 剩余额度不足", "Insufficient Keyline AI allowance")
+        : tr("当前引擎触发限流或额度限制", "Runtime Rate Limit or Quota Reached"),
+      description: personal ? tr("本次请求需要更多额度。可缩短上下文、切换引擎或等待额度重置。",
+        "Try a shorter context, switch runtimes, or wait for the allowance to reset.") : tr(
         "可稍后继续重试，或直接切换其他可用引擎接着完成。",
         "Retry later, or switch to another available runtime to continue.",
       ),
       primaryLabel: tr("继续重试", "Retry"),
-      technicalDetail: detail,
+      technicalDetail: personal ? undefined : detail,
     };
   }
 

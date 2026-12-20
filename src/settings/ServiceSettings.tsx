@@ -1,11 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { personalOffers, personalPlanKinds, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
+import { isAiUpgrade, personalOffers, personalPlanKinds, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { Button } from "../../packages/ui/index.js";
 import { PersonalFiles } from "../panels/TeamFiles";
-import { useNotice } from "../shared/FloatingNotice";
-import { isWebShellDocument } from "../shared/mobile-web";
+import { AiUpgrade, PlanGuide } from "../shared/PlanGuide";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
@@ -71,8 +70,8 @@ function included(plan: ServicePlan, weekly: boolean) {
   }
 }
 
-function PersonalUsage({ summary }: { summary: ServiceSummary }) {
-  const { ai, cloud } = summary;
+function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "ready" }> }) {
+  const { ai, cloud } = result.summary;
   const remaining = formatQuotaPercent(ai.remainingPercent);
   return (
     <>
@@ -93,6 +92,7 @@ function PersonalUsage({ summary }: { summary: ServiceSummary }) {
               <strong>{remaining}</strong>
             </div>
           )}
+          <AiUpgrade result={result} />
         </SettingsRow>
       </SettingsGroup>
       {cloud.enabled === false ? (
@@ -146,7 +146,7 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
   const weekly = summary.ai.resetPeriodDays === 7;
   const active = offers.grants.filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt)
     .sort((a, b) => a.expiresAt - b.expiresAt);
-  const plans = offers.plans.filter(p => p.active);
+  const plans = offers.plans.filter(p => p.active && !isAiUpgrade(p));
   const instructions = tr("请将个人账号邮箱和套餐名称发给管理员开通。此处不收款。",
     "Ask an administrator to activate a plan with your account email and the plan name. No payment is taken here.");
   return (
@@ -155,12 +155,14 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
         {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
           ? tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
           : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
-        {active.map(({ id, plan, expiresAt }) => (
+        {active.map(({ id, plan, expiresAt, gift }) => (
           <SettingsRow key={id} label={plan.name}
             description={plan.kind === "bundle" ? included(plan, weekly)
               : [serviceName(plan.kind), included(plan, weekly)].join(" · ")}>
             <div className="service-price">
-              {plan.kind === "bundle" && <strong>{tr("套餐价 {amount}", "Plan price {amount}", { amount: price(plan) })}</strong>}
+              {gift && (plan.kind === "cloud" || plan.kind === "bundle")
+                ? <strong>{tr("赠送 · 到期不自动续费", "Gift · No automatic renewal")}</strong>
+                : plan.kind === "bundle" && <strong>{tr("套餐价 {amount}", "Plan price {amount}", { amount: price(plan) })}</strong>}
               <span>{tr("{time} 到期", "Expires {time}", { time: formatDateTime(expiresAt, { dateStyle: "medium", timeStyle: "short" }) })}</span>
             </div>
           </SettingsRow>
@@ -192,26 +194,6 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
         })}
       </section>
     </>
-  );
-}
-
-const planGuide = "https://keyline.iheytang.com/services";
-
-function PlanGuide({ serverUrl }: { serverUrl: string }) {
-  const { tr } = useI18n();
-  const showError = useNotice("error");
-  try {
-    if (new URL(serverUrl).origin !== "https://keyline.iheytang.com") return null;
-  } catch { return null; }
-  return (
-    <a className="service-guide" href={planGuide} target="_blank" rel="noopener noreferrer" onClick={event => {
-      if (isWebShellDocument()) return;
-      event.preventDefault();
-      void invoke("agent_runtime_open_url", { url: planGuide }).catch(() =>
-        showError(tr("无法打开套餐说明。", "Could not open plan details.")));
-    }}>
-      {tr("套餐说明", "Plan details")}<span aria-hidden="true"> ↗</span>
-    </a>
   );
 }
 
@@ -252,7 +234,7 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
         <PlanGuide serverUrl={result.serverUrl} />
         {refresh}
       </div>
-      <PersonalUsage summary={summary} />
+      <PersonalUsage result={result} />
       {summary.cloud.usedHubItems !== undefined && (
         <PersonalFiles key={result.serverUrl + "/" + summary.account.id} resourceRequest={resourceRequest} canShare={summary.cloud.enabled !== false} />
       )}
@@ -322,7 +304,10 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
   useEffect(() => {
     if (result?.state !== "ready") return;
     const now = Date.now();
-    const deadlines = [result.summary.ai.resetsAt ?? 0, ...result.summary.grants.flatMap(g => [g.startsAt, g.expiresAt])].filter(t => t > now);
+    const deadlines = [
+      result.summary.ai.resetsAt ?? 0, result.summary.ai.requestBlockedUntil ?? 0,
+      ...result.summary.grants.flatMap(g => [g.startsAt, g.expiresAt]),
+    ].filter(t => t > now);
     const delay = Math.min(...deadlines) - now;
     if (delay <= 2_147_483_647) {
       const timer = window.setTimeout(refresh, delay);

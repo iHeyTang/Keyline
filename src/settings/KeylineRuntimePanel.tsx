@@ -4,6 +4,8 @@ import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot 
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { weeklyResetLabel } from "../shared/ai-allowance";
+import { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
+import { LiveAiUpgrade } from "../shared/PlanGuide";
 import { useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
@@ -39,7 +41,7 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
               </svg>
             </button>
           )} />
-          {ready && quota?.limitReached && <span className="rt-badge" data-tone="warn">{tr("额度已用完", "Limit reached")}</span>}
+          {tokens?.remaining === 0 && <span className="rt-badge" data-tone="warn">{tr("额度已用完", "Limit reached")}</span>}
         </div>
         {!ready
           ? <KeylineAiAccess compact provider={provider} auth={auth} refreshing={busy} onRefresh={onRefresh} />
@@ -69,6 +71,8 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
         </div>
       ) : ready && <span className="rt-installed-meta">{busy ? tr("正在读取额度…", "Loading quota…") : tr("额度暂不可用", "Quota unavailable")}</span>}
       {ready && quota?.rateLimitAlert && !quota.limitReached && <div className="rt-quota-alert">{quota.rateLimitAlert.message}</div>}
+      {live && (tokens?.remaining === 0 || quota?.rateLimitAlert?.message.endsWith(AI_ACCOUNT_LIMIT)) &&
+        <LiveAiUpgrade key={quota?.checkedAt} />}
       {local && (ready || local.monthRuns > 0 || local.todayRuns > 0) && (
         <div className="rt-quota-metrics rt-ai-runs">
           <span className="rt-metric-k">{tr("本机运行", "Local runs")}</span>

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { weeklyResetLabel } from "../shared/ai-allowance";
+import { AiUpgrade } from "../shared/PlanGuide";
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
@@ -65,9 +66,11 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const [needsAuth, setNeedsAuth] = useState("");
   const [login, setLogin] = useState<RuntimeLoginJob>();
   const [account, setAccount] = useState<ReturningAccount>();
-  const [remaining, setRemaining] = useState<number>();
-  const [weeklyReset, setWeeklyReset] = useState<number | null>();
-  const [exhausted, setExhausted] = useState(false);
+  const [benefits, setBenefits] = useState<Extract<ServiceResult, { state: "ready" }>>();
+  const ai = benefits?.summary.ai;
+  const remaining = ai?.remainingPercent;
+  const weeklyReset = ai?.resetPeriodDays === 7 ? ai.resetsAt : undefined;
+  const exhausted = remaining === 0 && (ai?.packRemainingPercent ?? 0) <= 0;
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
   const wasSignedIn = useRef(cloudStatus?.signedIn);
@@ -141,9 +144,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     await onReady(started);
   };
   const checkAI = async () => {
-    setExhausted(false);
-    setRemaining(undefined);
-    setWeeklyReset(undefined);
+    setBenefits(undefined);
     go("ai");
     const [auth, result] = await Promise.all([
       rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: KEYLINE_RUNTIME_ID, force: true }),
@@ -153,12 +154,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     if (state?.status !== "authenticated") {
       throw new Error(state?.detail || tr("暂时无法连接 Keyline AI。", "Unable to reach Keyline AI."));
     }
-    if (result?.state === "ready") {
-      const ai = result.summary.ai;
-      setRemaining(ai.remainingPercent);
-      if (ai.resetPeriodDays === 7) setWeeklyReset(ai.resetsAt ?? null);
-      setExhausted(ai.remainingPercent <= 0 && !(ai.packRemainingPercent && ai.packRemainingPercent > 0));
-    }
+    if (result?.state === "ready") setBenefits(result);
   };
   useEffect(() => {
     const loggedOut = wasSignedIn.current && !cloudStatus?.signedIn;
@@ -350,7 +346,10 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
             : button(tr("开始使用", "Get started"), () => void run(tr("正在准备你的搭档…", "Preparing your partner…"), () => begin(KEYLINE_RUNTIME_ID)), "primary")}
           {button(cliLabel, () => go("cli"), "secondary")}
         </div>
-        {exhausted && button(tr("查看权益", "View benefits"), () => onSettings("services"))}
+        {exhausted && benefits && <div className="kl-start-links">
+          <AiUpgrade result={benefits} />
+          {button(tr("查看权益", "View benefits"), () => onSettings("services"))}
+        </div>}
       </>;
       case "account": return account && <>
         {heading(account.name ? tr("欢迎回来，{name}", "Welcome back, {name}", { name: account.name }) : tr("欢迎回来", "Welcome back"))}

@@ -1,0 +1,7 @@
+.service-guide {
+  color: var(--keyline-accent);
+  padding: 6px 4px;
+  font-size: var(--keyline-font-size-label);
+  text-decoration: none;
+}
+.service-guide:hover { text-decoration: underline; }
