@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openCodexMcp } from "./plugins/codex-mcp-client.ts";
+import { CodexMcpMissingUrl, openCodexMcp } from "./plugins/codex-mcp-client.ts";
 
 const url = "https://mcp.example.org/research";
 const server = "research-1";
@@ -106,6 +106,22 @@ test("Codex MCP fails closed on missing, ambiguous, changed, unauthenticated or 
   await assert.rejects(changed.call("lookup", {}, signal), refused);
   const session = await connect();
   await assert.rejects(session.call("not-in-catalog", {}, signal), refused);
+  assert.ok(!requests().some(frame => frame.method === "mcpServer/tool/call"));
+});
+
+test("only an otherwise valid initial response missing the full endpoint identifies a legacy client", async t => {
+  const { connect, requests } = mockServer(t);
+  const legacy = { ...row, httpUrl: undefined, httpOrigin: new URL(url).origin };
+  const old = { data: [legacy] };
+  await assert.rejects(connect(old), CodexMcpMissingUrl);
+  const otherFailure = error => refused(error) && !(error instanceof CodexMcpMissingUrl);
+  for (const change of [
+    {httpUrl: null}, {httpUrl: url + "/other"}, {httpOrigin: "https://mcp.example.org.invalid"},
+    {runtimeStatus: "failed"}, {authStatus: "notLoggedIn"}, {toolsError: "private"}, {tools: {}},
+    {environmentId: "remote"}, {name: "other"},
+  ]) await assert.rejects(connect({ data: [{...legacy, ...change}] }), otherFailure);
+  const live = await connect(page, old);
+  await assert.rejects(live.refresh(AbortSignal.timeout(5_000)), otherFailure);
   assert.ok(!requests().some(frame => frame.method === "mcpServer/tool/call"));
 });
 

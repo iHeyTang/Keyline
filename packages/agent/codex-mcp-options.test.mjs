@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { setExtraRuntimeBinDirs } from "./runtime-adapter.ts";
 import test from "node:test";
 import { detectCodexMcp } from "./plugins/codex-mcp-options.ts";
 
@@ -9,14 +10,14 @@ const url = "https://mcp.example.org/workspace/mcp";
 const transport = { type: "streamable_http", url, http_headers: { authorization: "private-header" } };
 const row = { name: "research-1", enabled: true, auth_status: "o_auth", transport };
 
-function mockCli(t) {
+function mockCli(t, onPath = true) {
   const dir = mkdtempSync(join(tmpdir(), "Keyline MCP 检测 "));
   const path = process.env.PATH;
   t.after(() => {
-    process.env.PATH = path;
+    if (onPath) process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });
   });
-  process.env.PATH = dir + delimiter + path;
+  if (onPath) process.env.PATH = dir + delimiter + path;
   const win = process.platform === "win32";
   const command = join(dir, win ? "codex.cmd" : "codex");
   if (win) writeFileSync(command, 'node "%~dp0codex.cjs" %*\r\n');
@@ -50,6 +51,24 @@ test("local MCP discovery matches exact OAuth endpoints, projects only names, an
   assert.deepEqual(await detectCodexMcp(url), { sources: [] });
   output([{ ...row, auth_status: "unknown" }]);
   assert.deepEqual(await detectCodexMcp(url), { sources: [], unavailable: true });
+});
+
+test("managed Codex discovery never falls back to PATH and requires its own exact authorized endpoint", async t => {
+  const managed = mockCli(t, false);
+  const primary = mockCli(t);
+  primary.output([row]);
+  const signal = AbortSignal.timeout(5_000);
+  t.after(() => setExtraRuntimeBinDirs([]));
+  setExtraRuntimeBinDirs([]);
+  assert.deepEqual(await detectCodexMcp(url, signal, "managed"), { sources: [] });
+  setExtraRuntimeBinDirs([dirname(managed.command)]);
+  assert.equal((await detectCodexMcp(url, signal)).command, primary.command);
+  managed.output([{...row, transport: {...transport, url: url + "/different"}}]);
+  assert.deepEqual(await detectCodexMcp(url, signal, "managed"), { sources: [] });
+  managed.output([{...row, auth_status: "not_logged_in"}]);
+  assert.deepEqual(await detectCodexMcp(url, signal, "managed"), { sources: [] });
+  managed.output([row]);
+  assert.equal((await detectCodexMcp(url, signal, "managed")).command, managed.command);
 });
 
 test("local MCP discovery skips unsafe URLs and cancellation, redacts invalid and oversized CLI responses", async t => {

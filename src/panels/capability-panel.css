@@ -211,22 +211,6 @@
   background: var(--keyline-status-success-dot);
 }
 .kl-mcp-dot[data-state="warn"] { background: var(--keyline-status-warning-dot); }
-.kl-mcp-catalog {
-  border-block: 1px solid var(--keyline-surface-border);
-  padding-block: 10px;
-}
-.kl-mcp-catalog summary { font-weight: var(--keyline-font-weight-medium); }
-.kl-mcp-catalog ul {
-  max-height: min(25vh, 180px);
-  overflow-y: auto;
-  list-style: none;
-  padding-inline-start: 16px;
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-.kl-mcp-catalog li { display: flex; justify-content: space-between; gap: 8px; }
-.kl-mcp-catalog li small { flex: none; }
-.kl-mcp-catalog li + li { margin-block-start: 5px; }
 
 .kl-mcp-local {
   display: grid;

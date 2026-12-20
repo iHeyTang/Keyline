@@ -17,6 +17,17 @@ export type CodexMcpSession = {
 const maxFrameBytes = 4 * 1024 * 1024;
 const failure = () => new Error("Codex MCP 连接不可用，请检查本机授权和 Codex 版本。");
 
+export class CodexMcpMissingUrl extends Error {
+  constructor() {
+    super("当前 Codex MCP 版本未提供完整服务地址，无法核对连接。请更新 Codex 或单独授权 Keyline。");
+  }
+}
+
+function closeWithError(rpc: { close(): void }, error: unknown): never {
+  rpc.close();
+  throw error instanceof CodexMcpMissingUrl ? error : failure();
+}
+
 // One stdio process per Keyline scope. Only the client owns OAuth state. There
 // are no model turns, and the app server cannot enlist Keyline to run requests.
 function appServer(command: string) {
@@ -101,8 +112,10 @@ function appServer(command: string) {
 
 export async function openCodexMcp({ command, server, url, signal }: Options): Promise<CodexMcpSession> {
   let rpc: ReturnType<typeof appServer>;
+  let origin: string;
   try {
     const resource = new URL(url);
+    origin = resource.origin;
     if (signal.aborted || !isAbsolute(command) || !/^[a-zA-Z0-9._:-]{1,128}$/.test(server) ||
       resource.protocol !== "https:" || resource.username || resource.password || /[?#\s\\]/.test(url)) throw failure();
     rpc = appServer(command);
@@ -132,8 +145,12 @@ export async function openCodexMcp({ command, server, url, signal }: Options): P
           }, check);
           if (!Array.isArray(page.data) || page.data.length !== 1 || page.nextCursor != null) throw failure();
           const row: unknown = page.data[0];
-          if (!isRecord(row) || row.name !== server || row.httpUrl !== url || row.authStatus !== "oAuth" ||
+          if (!isRecord(row) || row.name !== server || row.authStatus !== "oAuth" ||
             row.environmentId !== environmentId || (row.pluginId != null && typeof row.pluginId !== "string")) throw failure();
+          // Some older CLIs only report an origin. It cannot establish the MCP path.
+          // A null URL (non-HTTP) or a different URL is never eligible for another client.
+          const legacy = !tools.size && row.httpUrl === undefined && row.httpOrigin === origin;
+          if (!legacy && row.httpUrl !== url) throw failure();
           if (!tools.size && (row.runtimeStatus === "starting" || row.runtimeStatus === "notStarted")) {
             await delay(250, undefined, { signal: check });
             continue;
@@ -146,11 +163,12 @@ export async function openCodexMcp({ command, server, url, signal }: Options): P
             next.set(name, tool);
           }
           if (!next.size) throw failure();
+          if (legacy) throw new CodexMcpMissingUrl();
           tools = next;
           pluginId = row.pluginId;
           return [...tools.values()];
         }
-      } catch { rpc.close(); throw failure(); }
+      } catch (error) { closeWithError(rpc, error); }
     }
     return {
       tools: await refresh(startup),
@@ -167,5 +185,5 @@ export async function openCodexMcp({ command, server, url, signal }: Options): P
       },
       close: rpc.close,
     };
-  } catch { rpc.close(); throw failure(); }
+  } catch (error) { closeWithError(rpc, error); }
 }
