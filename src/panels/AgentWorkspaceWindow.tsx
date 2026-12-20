@@ -61,7 +61,6 @@ import {
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
   isActionableUrgentInboxItem,
-  isMatterUnseen,
   resolveMatterInteractionState,
   type TasksWorkbenchView,
 } from "../shared/matter-disposition";
@@ -365,17 +364,18 @@ function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, 
 export function AgentWorkspaceWindow({
   initialChannelId,
   initialAgentId,
+  initialSettingsPage,
   draft: controlledDraft,
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
   const providerEntries = useProviderUis();
   const { tr, locale } = useI18n();
-  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : readStoredSection()));
+  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: "general" });
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
@@ -2634,6 +2634,7 @@ export function AgentWorkspaceWindow({
         }
         setXrayByMatter((prev) => {
           const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
+          if (existing?.matter.task.partnerCreation && newestPartnerTask(existing.matter, xray.matter) !== xray.matter.task) return prev;
           const shared = existing ? reconcileValue(existing, xray) : xray;
           if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
           return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
@@ -2750,9 +2751,12 @@ export function AgentWorkspaceWindow({
       return updated;
     } finally {
       // A second window may have already confirmed the draft. Reload even on a stale revision.
-      await loadBundle(undefined, undefined, { silent: true });
+      await Promise.all([
+        loadBundle(undefined, undefined, { silent: true }),
+        loadMatterXray(action.taskId, { silent: true }),
+      ]);
     }
-  }, [loadBundle]);
+  }, [loadBundle, loadMatterXray]);
 
   const openMatterXray = useCallback((
     rootTaskId: string,
@@ -3761,12 +3765,6 @@ export function AgentWorkspaceWindow({
       .catch(() => {});
   }, [dismissPetBubbles]);
 
-  useEffect(() => {
-    if (section === "tasks" && workspaceWindowFocused && activeTasksMatter?.task.partnerCreation
-      && isMatterUnseen(activeTasksMatter)) {
-      handleMarkMatterViewed(activeTasksMatter.task.id);
-    }
-  }, [activeTasksMatter, handleMarkMatterViewed, section, workspaceWindowFocused]);
 
   const handleSetMatterDisposition = useCallback(async (
     rootTaskId: string,
@@ -5865,53 +5863,41 @@ export function AgentWorkspaceWindow({
     },
   ) => {
     const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
-    const activeMatterSummary = xrayByMatter[matterId]?.matter ?? resolvedFallback;
-    const creationTask = newestPartnerTask(activeMatterSummary, resolvedFallback);
-    if (creationTask) {
-      const sourceChannel = creationTask.sourceRunId ? creationTask.channelId : undefined;
-      return (
-        <div className="pp-view-shell" key={creationTask.id}>
-          <DeskHeader
-            leading={sidebarToggle ?? (onBack && <Button variant="glass" onClick={onBack}>{tr("← 任务", "← Tasks")}</Button>)}
-            title={creationTask.title}
-            actions={(
-              <>
-                {sourceChannel && (
-                  <Button variant="text" onClick={() => openChannelTarget({ channelId: sourceChannel })}>
-                    {tr("原对话", "Original chat")}
-                  </Button>
-                )}
-                {needsFirstAgent && (
-                  <Button variant="text" onClick={() => setSection("chat")}>{tr("返回引导", "Back to setup")}</Button>
-                )}
-                {headerActions}
-              </>
-            )}
-          />
-          <section className="pp-scroll pp-partner-task-thread" aria-label={tr("创建伙伴", "Create Partner")}>
-            <div className="pp-scroll-centered">
-              <article className="pp-user-msg-wrap" aria-label={tr("你的要求", "Your request")}>
-                <div className="pp-chat-user-bubble"><p className="pp-user-bubble-text">{creationTask.text}</p></div>
-              </article>
-              <PartnerCreationCard
-                task={creationTask}
-                providers={bundle?.providers}
-                onAction={handlePartnerCreationAction}
-                onStartChat={(agentId) => openChannelTarget({ agentId })}
-                onOpenSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
-                onDiscoverRuntimes={handleDiscoverCli}
-              />
-            </div>
-          </section>
-        </div>
-      );
-    }
+    const detail = xrayByMatter[matterId];
+    const creationTask = newestPartnerTask(detail?.matter, resolvedFallback);
+    const activeMatterSummary = creationTask && creationTask === resolvedFallback?.task
+      ? resolvedFallback : detail?.matter ?? resolvedFallback;
+    const setup = creationTask?.partnerCreation;
+    const configuring = setup && setup.phase !== "saved";
     const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
     const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
     return (
       <MatterXrayView
         headerLeading={sidebarToggle}
-        headerExtraActions={headerActions}
+        headerExtraActions={creationTask ? (
+          <>
+            {creationTask.sourceRunId && creationTask.channelId && (
+              <Button variant="text" onClick={() => openChannelTarget({ channelId: creationTask.channelId })}>
+                {tr("原对话", "Original chat")}
+              </Button>
+            )}
+            {needsFirstAgent && (
+              <Button variant="text" onClick={() => setSection("chat")}>{tr("返回引导", "Back to setup")}</Button>
+            )}
+            {headerActions}
+          </>
+        ) : headerActions}
+        rootReplyCard={creationTask && (
+          <PartnerCreationCard
+            key={creationTask.id}
+            task={creationTask}
+            providers={bundle?.providers}
+            onAction={handlePartnerCreationAction}
+            onStartChat={(agentId) => openChannelTarget({ agentId })}
+            onOpenSettings={() => { setSettingsPage("runtimes"); setSection("settings"); }}
+            onDiscoverRuntimes={handleDiscoverCli}
+          />
+        )}
         onToggleProjectWiki={onToggleProjectWiki}
         projectWikiActive={matterWikiActive}
         sidebarOpen={taskSidebarOpen}
@@ -5919,7 +5905,8 @@ export function AgentWorkspaceWindow({
         sidebarExtensionId={taskSidebarExtensionId}
         onSidebarExtensionChange={setTaskSidebarExtensionId}
         onBack={onBack}
-        xray={xrayByMatter[matterId]}
+        xray={detail && activeMatterSummary && activeMatterSummary !== detail.matter
+          ? { ...detail, matter: activeMatterSummary } : detail}
         fallbackMatter={resolvedFallback}
         allMatters={matters}
         agents={bundle?.agents ?? []}
@@ -5944,7 +5931,11 @@ export function AgentWorkspaceWindow({
           void loadMatterXray(rootTaskId);
         }}
         onResolveApproval={(id, status, chosenOptionId, note, extra) => resolveApproval(id, status, chosenOptionId, note, extra)}
-        onInstructMatter={handleInstructMatter}
+        onInstructMatter={configuring ? async (taskId, instruction, attachments) => {
+          if (attachments?.length) throw new Error(tr("调整名片时请只发送文字。", "Use text to refine the draft."));
+          if (setup.phase !== "draft") throw new Error(tr("请先等待名片就绪。", "Wait for the draft to be ready."));
+          await handlePartnerCreationAction({ action: "refine", taskId, revision: setup.revision, instruction });
+        } : handleInstructMatter}
         onPrioritizeFollowup={handlePrioritizeFollowup}
         onCancelFollowup={handleCancelFollowup}
         onStopTurn={handleStopMatterTurn}
@@ -5969,7 +5960,7 @@ export function AgentWorkspaceWindow({
         onLoadLogs={(runId) => { void loadRunLogs(runId); }}
         onOpenLink={openExternalLink}
         onMarkViewed={handleMarkMatterViewed}
-        onSetDisposition={(rootId, disp, waitingMeta) => handleSetMatterDisposition(rootId, disp, waitingMeta)}
+        onSetDisposition={configuring ? undefined : handleSetMatterDisposition}
         onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
         onOpenNewTask={(prefill) => {
           const prefillText = prefill.text?.trim() || prefill.title?.trim() || "";
@@ -6460,6 +6451,10 @@ export function AgentWorkspaceWindow({
                 onCloudStatusChange={setCloudStatus}
                 onOpenAccountSettings={() => {
                   setSettingsPage("account");
+                  setSection("settings");
+                }}
+                onOpenServices={() => {
+                  setSettingsPage("services");
                   setSection("settings");
                 }}
                 onOpenCloudSyncSettings={() => {

@@ -30,6 +30,12 @@ import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./mat
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 
+/** Preserve the original brief on the receipt, but never pass setup instructions to the new partner. */
+export function matterForExecution(task: BackgroundTask): BackgroundTask {
+  if (task.partnerCreation?.phase !== "saved") return task;
+  return { ...task, title: "伙伴对话", text: "伙伴已经创建，请直接处理用户在创建完成后发来的消息。" };
+}
+
 export interface OrchestratorCallbacks {
   hasAvailableRuntime?: (agent: AgentProfile) => boolean;
   onStateChange: (channelId: string) => void;
@@ -475,8 +481,9 @@ export class TeamOrchestrator {
     rememberedPreference?: { scope: string; key: string; value: string },
   ) {
     const rootId = resolved.rootTaskId!;
-    const matter = this.store.background.findTask(rootId);
-    if (!matter) return;
+    const root = this.store.background.findTask(rootId);
+    if (!root) return;
+    const matter = matterForExecution(root);
     const ownerAgentId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id;
     const targetAgentId = this.resolveContinuationAssignee(resolved.agentId, ownerAgentId);
     const choice = chosenOptionId?.trim()
@@ -834,6 +841,7 @@ export class TeamOrchestrator {
       deliveryMode?: MatterInstructionDeliveryMode;
       deferTick?: boolean;
       priorityBoost?: number;
+      startPartnerContinuation?: boolean;
       triggerMeta?: Record<string, unknown>;
       assigneeAgentId?: string;
       mentionedAgentIds?: readonly string[];
@@ -854,7 +862,7 @@ export class TeamOrchestrator {
       || (attachmentNames.length > 0 ? `附上 ${attachmentNames.join("、")}，请结合这些文件继续推进。` : "请结合附件继续推进。");
     const target = this.store.background.task(rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const priorDisposition = matter.disposition;
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const matterOwnerId = matter.ownerAgentId
@@ -906,6 +914,7 @@ export class TeamOrchestrator {
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
       ...(matter.projectId ? { projectId: matter.projectId } : {}),
       ...(options?.executionSafetyMode ? { executionSafetyMode: options.executionSafetyMode } : {}),
+      startPartnerContinuation: options?.startPartnerContinuation,
       requestId: options?.requestId?.trim() || `boss-instruct:${rootId}:${randomUUID().slice(0, 8)}`,
       title: `${titlePrefix}：${matter.title}`,
       text: options?.executionSafetyMode === "readonly"
@@ -990,7 +999,7 @@ export class TeamOrchestrator {
   }): { xray: MatterXray; fanoutBatchId: string; tasks: BackgroundTask[] } {
     const target = this.store.background.task(params.rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const cleanText = params.rawUserText.trim();
     const safeAttachments = Array.isArray(params.attachments) ? params.attachments : [];
@@ -1193,7 +1202,7 @@ export class TeamOrchestrator {
   }) {
     const target = this.store.background.task(params.rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = params.channelId?.trim() || matter.channelId || DEFAULT_CHANNEL_ID;
     const fromAgent = this.store.workspace.getAgent(params.fromAgentId);
     const toAgent = this.store.workspace.getAgent(params.toAgentId);
@@ -1435,7 +1444,7 @@ export class TeamOrchestrator {
   } {
     const target = this.store.background.task(params.rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const reviewer = this.store.workspace.getAgent(params.reviewerAgentId);
     if (reviewer.archived) {
@@ -1624,7 +1633,7 @@ export class TeamOrchestrator {
   }) {
     const target = this.store.background.task(params.rootTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const assigneeAgentId = params.agentId?.trim()
       ? this.store.workspace.getAgent(params.agentId.trim()).id
@@ -3200,7 +3209,7 @@ export class TeamOrchestrator {
     const promptSections = [
       `收到来自「${fromName}」${mail.fromAgentId ? `(agentId: ${mail.fromAgentId})` : ""}的协作消息（kind: ${mail.kind}）：`,
       `主题：${mail.subject}\n\n${mail.body}`,
-      ...(rootMatter ? [`---`, `原始任务要求：\n${boundText(rootMatter.text, 2_000)}`] : []),
+      ...(rootMatter ? [`---`, `原始任务要求：\n${boundText(matterForExecution(rootMatter).text, 2_000)}`] : []),
       ...(recentDigest ? [`任务群聊近期发言摘要：\n${boundText(recentDigest, 3_200)}`] : []),
       ...(docs.length > 0
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]

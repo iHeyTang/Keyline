@@ -88,6 +88,12 @@ export function canMarkMatterComplete(state: MatterInteractionState): boolean {
   return state === "needs_review" || state === "waiting";
 }
 
+// After confirmation, the card is a receipt. Subsequent turns use the ordinary task controls.
+export function isPartnerSetupPending(matter: MatterSummary): boolean {
+  const creation = matter.task.partnerCreation;
+  return Boolean(creation && creation.phase !== "saved");
+}
+
 /**
  * Only post-turn reviewable matters (`needs_review`) can be shelved into `waiting`;
  * already-shelved matters edit wait conditions instead of re-shelving.
@@ -507,7 +513,7 @@ export function resolveMatterSidebarStatus(
   const iconKind = resolveMatterStatusIconKind(matter, ctx);
 
   const setup = matter.task.partnerCreation;
-  if (setup) {
+  if (setup && isPartnerSetupPending(matter)) {
     const statusLabel = {
       analyzing: tr("识别要求", "Reading request"),
       checking_engine: tr("核对引擎", "Checking engine"),
@@ -520,9 +526,9 @@ export function resolveMatterSidebarStatus(
       saved: tr("已创建", "Created"),
       cancelled: tr("已取消", "Cancelled"),
     }[setup.phase] ?? phaseLabel;
-    const terminal = setup.phase === "saved" || setup.phase === "cancelled";
+    const terminal = setup.phase === "cancelled";
     const tone = state === "in_progress" ? "busy" : "warn";
-    const statusTone = terminal ? (setup.phase === "saved" ? "done" : "muted") : tone;
+    const statusTone = terminal ? "muted" : tone;
     return { iconKind, iconTone: statusTone, statusLabel, statusTone, railTag: terminal ? null : { label: statusLabel, tone } };
   }
 

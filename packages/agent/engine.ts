@@ -186,7 +186,7 @@ import {
   resolveSystemAssistantRuntime,
 } from "./system-assistant.ts";
 import { extractMentionTokens, resolveMentionToken } from "./agent-mention.ts";
-import { TeamOrchestrator } from "./orchestrator.ts";
+import { TeamOrchestrator, matterForExecution } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
   AcpLocalAdapter,
@@ -5134,7 +5134,8 @@ export class AgentEngine {
         return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts, capabilities));
       }
       case "matter_instruct": {
-        if (this.store.background.findTask(String(args.taskId))?.partnerCreation) {
+        const creation = this.store.background.findTask(String(args.taskId))?.partnerCreation;
+        if (creation && creation.phase !== "saved") {
           throw new Error("请在伙伴名片中调整设定。");
         }
         const rawInstruction = typeof args.instruction === "string"
@@ -5164,6 +5165,7 @@ export class AgentEngine {
           deliveryMode,
           undefined,
           explicitAssigneeAgentId,
+          true,
         );
       }
       case "matter_prioritize_followup": {
@@ -5207,7 +5209,7 @@ export class AgentEngine {
       case "matter_stop_turn": {
         const targetId = validation(args.taskId, "任务标识", 64);
         const target = this.store.background.task(targetId);
-        if (target.partnerCreation) throw new Error("请在伙伴名片中取消任务。");
+        if (target.partnerCreation && target.partnerCreation.phase !== "saved") throw new Error("请在伙伴名片中取消任务。");
         const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
         const rootTask = this.store.background.task(rootId);
         const activeStreamRuns = this.findActiveMatterConversationRuns(rootId);
@@ -5675,7 +5677,7 @@ export class AgentEngine {
       case "background_stop": {
         const id = validation(args.taskId, "任务标识", 64);
         const task = this.store.backgroundDetail(id).task;
-        if (task.partnerCreation) throw new Error("请在伙伴名片中取消任务。");
+        if (task.partnerCreation && task.partnerCreation.phase !== "saved") throw new Error("请在伙伴名片中取消任务。");
         const stoppedRunIds: string[] = [];
         const liveTaskIds = new Set<string>();
         const running = [...this.backgroundRuns.values()].find((run) => run.backgroundTaskId === id);
@@ -9595,11 +9597,11 @@ export class AgentEngine {
     },
   ) {
     const xray = this.store.getMatterXray(rootId);
-    const rootTask = xray.matter.task;
+    const rootTask = matterForExecution(xray.matter.task);
     const followups = this.store.listMatterFollowupsWithResults(rootId);
 
     const turns: OverviewCuratorTurnInput[] = [];
-    if (rootTask.text.trim() || rootTask.result?.text?.trim()) {
+    if (!rootTask.partnerCreation && (rootTask.text.trim() || rootTask.result?.text?.trim())) {
       turns.push({
         taskId: rootTask.id,
         kind: "matter",
@@ -11648,11 +11650,21 @@ export class AgentEngine {
     deliveryMode: MatterInstructionDeliveryMode = "queue",
     triggerMeta?: Record<string, unknown>,
     explicitAssigneeAgentId?: string,
+    fromComposer = false,
   ): MatterXray | Promise<MatterXray> {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-    const matter = this.store.backgroundDetail(rootId, false).task;
-    if (matter.partnerCreation) throw new Error("请在伙伴名片中调整设定。");
+    const matter = matterForExecution(this.store.backgroundDetail(rootId, false).task);
+    const creation = matter.partnerCreation;
+    const firstPartnerTurn = !!creation && !this.store.background.hasPartnerContinuation(rootId);
+    if (creation) {
+      if (creation.phase !== "saved") throw new Error("请在伙伴名片中调整设定。");
+      if (firstPartnerTurn && !fromComposer) throw new Error("请在任务对话中发送第一条消息。");
+      const partner = creation.savedAgentId ? this.store.workspace.findAgent(creation.savedAgentId) : undefined;
+      if (!partner || partner.archived || !matter.orgId || partner.orgId !== matter.orgId) {
+        throw new Error("已创建的伙伴当前不可用，请检查伙伴和组织设置。");
+      }
+    }
     const instructNote = rawInstruction.trim() ? boundText(rawInstruction.trim(), 80) : undefined;
     void this.connectors.notifyMatterHandoffHandled(rootId, {
       outcome: "followup",
@@ -11663,14 +11675,14 @@ export class AgentEngine {
     const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = this.resolveMatterMentionedAgents(
       matter,
       rawInstruction,
-      explicitAssigneeAgentId,
+      firstPartnerTurn ? creation.savedAgentId : explicitAssigneeAgentId,
     );
 
     // Direct `/review` inside a Matter: invite a reviewer partner directly into the group chat
     // as a visible clean-context `taskKind: "review"` turn (unless 2+ partners were @mentioned,
     // in which case the lead owner coordinates multi-partner review per group-chat routing rules).
     const reviewCmd = parseMatterReviewInstruction(rawInstruction);
-    if (reviewCmd.isReview && mentionedIds.length <= 1) {
+    if (!firstPartnerTurn && reviewCmd.isReview && mentionedIds.length <= 1) {
       const reviewerId = resolvedAssigneeId
         ?? this.selectBestIndependentReviewer(
           matter.orgId,
@@ -11720,9 +11732,10 @@ export class AgentEngine {
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
 
-    if (deliveryMode === "queue" || !hasActiveLeadTurn) {
+    if (firstPartnerTurn || deliveryMode === "queue" || !hasActiveLeadTurn) {
       this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
         deliveryMode: "queue",
+        startPartnerContinuation: firstPartnerTurn,
         deferTick: true,
         ...(resolvedAssigneeId ? { assigneeAgentId: resolvedAssigneeId } : {}),
         ...(mentionedIds.length > 1 ? { mentionedAgentIds: mentionedIds } : {}),
@@ -15050,7 +15063,7 @@ export class AgentEngine {
       const workingLedgerGuidance = rootTaskId
         ? formatWorkingLedgerPromptBlock(
             effectiveWorkingLedger,
-            rootTaskEarly?.title,
+            rootTaskEarly ? matterForExecution(rootTaskEarly).title : undefined,
           )
         : undefined;
       const scopeGuardTurnCue = (() => {
@@ -16165,7 +16178,7 @@ export class AgentEngine {
           ? this.store.background.findTask(task.rootTaskId)
           : task;
         const matterId = rootTask?.id ?? task.rootTaskId ?? task.id;
-        const matterTitle = rootTask?.title ?? task.title;
+        const matterTitle = rootTask ? matterForExecution(rootTask).title : task.title;
         const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
         const isInterveningFollowup = task.taskKind === "followup" && Boolean(rootOwnerId && rootOwnerId !== agentProfile.id);
         const rootOwnerName = isInterveningFollowup && rootOwnerId
@@ -16227,8 +16240,8 @@ export class AgentEngine {
           ...orgPrefix,
           ...projectPrefix,
           isRelayTurn
-            ? `【任务群聊协作协议】你正在推进任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}），当前执行权在你手中。你的实时执行过程与回复都会直接呈现在任务群聊对话流中。${relayChainText ? `\n当前交接链路：${relayChainText}` : ""}`
-            : `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}${rootOwnerId ? ` / agentId: ${rootOwnerId}` : ""}）负责「${task.title}」。你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中。`,
+            ? `【任务群聊协作协议】你正在推进任务「${rootTask ? matterForExecution(rootTask).title : task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}），当前执行权在你手中。你的实时执行过程与回复都会直接呈现在任务群聊对话流中。${relayChainText ? `\n当前交接链路：${relayChainText}` : ""}`
+            : `【任务群聊协作伙伴协议】你已被邀请加入任务「${rootTask ? matterForExecution(rootTask).title : task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}，牵头负责人：${rootOwnerName}${rootOwnerId ? ` / agentId: ${rootOwnerId}` : ""}）负责「${task.title}」。你的实时执行过程和完整回复都会直接呈现在任务群聊对话流中。`,
           twoAudienceRule,
           ...(canTeam
             ? [
@@ -16272,7 +16285,7 @@ export class AgentEngine {
         return [
           ...orgPrefix,
           ...projectPrefix,
-          `【任务群聊协作核查协议】你正在任务「${rootTask?.title ?? task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}${rootOwnerName && rootOwnerId ? `，初始负责人：${rootOwnerName} / agentId: ${rootOwnerId}` : ""}）的群聊中以干净上下文开展核查，你的核查过程与结论将直接以你的身份发表在对话流中。${relayChainText ? `\n当前交接链路：${relayChainText}` : ""}`,
+          `【任务群聊协作核查协议】你正在任务「${rootTask ? matterForExecution(rootTask).title : task.title}」（rootTaskId: ${task.rootTaskId ?? task.id}${rootOwnerName && rootOwnerId ? `，初始负责人：${rootOwnerName} / agentId: ${rootOwnerId}` : ""}）的群聊中以干净上下文开展核查，你的核查过程与结论将直接以你的身份发表在对话流中。${relayChainText ? `\n当前交接链路：${relayChainText}` : ""}`,
           reviewSystemLines,
           ...(canTeam
             ? [

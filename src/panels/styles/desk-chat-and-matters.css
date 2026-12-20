@@ -2576,23 +2576,6 @@
   box-shadow: 0 14px 36px rgb(0 0 0 / 48%);
 }
 
-.pp-partner-task-thread.pp-scroll {
-  padding-inline: clamp(14px, 4%, 36px);
-  padding-block: 26px 40px;
-}
-
-.pp-partner-task-thread .pp-scroll-centered {
-  flex: none;
-  max-width: 676px;
-  min-width: 0;
-  gap: 22px;
-}
-
-.pp-partner-task-thread .pp-chat-user-bubble {
-  max-width: min(90%, 576px);
-  border-radius: 16px 16px 4px 16px;
-}
-
 .pp-chat-user-bubble {
   max-width: min(76%, 540px);
   min-width: 0;

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { consumeServicesLink } from "../services-link.ts";
 import type { MobileMePage } from "./MobileMeTab.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import type { MobileRootTab } from "./mobile-helpers.ts";
@@ -35,6 +36,16 @@ function writeLocation(location: MobileLocation, mode: "pushState" | "replaceSta
 export function useMobileNavigation(accountId: string) {
   const [location, setLocation] = useState(() => initialLocation(accountId));
   const goingBack = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!consumeServicesLink()) return;
+    // Build the same history as opening Services from Me so swipe and browser back work.
+    const me: MobileLocation = { accountId, tab: "me", pages: [], picker: null, rootScrollY: 0 };
+    const next: MobileLocation = { ...me, pages: [{ kind: "services", key: crypto.randomUUID() }] };
+    writeLocation(me, "replaceState");
+    writeLocation(next, "pushState");
+    setLocation(next);
+  }, [accountId]);
 
   useEffect(() => {
     const previousRestoration = window.history.scrollRestoration;

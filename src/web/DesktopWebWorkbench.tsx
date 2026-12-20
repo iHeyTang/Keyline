@@ -1,3 +1,5 @@
+import { useLayoutEffect } from "react";
+import { consumeServicesLink, isServicesLink } from "./services-link";
 import "../shared/panel.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
@@ -10,5 +12,7 @@ import { AgentWorkspaceWindow } from "../panels/AgentWorkspaceWindow";
  * download desktop UI styles, AgentWorkspaceWindow, or heavy desktop bundles.
  */
 export function DesktopWebWorkbench({ userId }: { userId: string }) {
-  return <AgentWorkspaceWindow key={userId} />;
+  const initialPage = isServicesLink(window.location) ? "services" : undefined;
+  useLayoutEffect(() => { consumeServicesLink(); }, []);
+  return <AgentWorkspaceWindow key={userId} initialSettingsPage={initialPage} />;
 }

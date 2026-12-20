@@ -50,6 +50,7 @@ import { buildMatterGroupRoster } from "../shared/matter-group-members";
 import { addBrowserReference, type AgentDraft, type AgentDraftAttachment } from "./agent-draft";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { MatterComposerRoutingStrip, MatterGroupMembersButton } from "./MatterGroupMembersButton";
+import { AgentGlyph } from "./AgentGlyph";
 import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
@@ -466,6 +467,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject,
   headerLeading,
   headerExtraActions,
+  rootReplyCard,
   onToggleProjectWiki,
   projectWikiActive = false,
   sidebarOpen,
@@ -541,6 +543,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
+  /** Rich content for the first reply, inside the regular task turn. */
+  rootReplyCard?: ReactNode;
   onToggleProjectWiki?: (project: TaskProject) => void;
   projectWikiActive?: boolean;
   sidebarOpen?: boolean;
@@ -1833,6 +1837,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   }
 
   const owner = agentsById.get(matter.ownerAgentId);
+  const creation = matter.task.partnerCreation;
+  const pendingCreation = creation && creation.phase !== "saved" ? creation : undefined;
+  const rootReplyText = creation
+    ? (creation.phase === "saved" && creation.draft
+        ? tr("已创建伙伴「{name}」", "Created {name}", { name: creation.draft.name })
+        : matter.bossSummary ?? "")
+    : matter.task.result?.text;
   const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
@@ -1867,7 +1878,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       (ev) => ev.kind === "followup" && (ev.subKind === "followup_queued" || ev.metadata?.status === "queued"),
     )
   );
-  const canStopCurrentTurn = hasActiveLeadTurn || runningSubtaskTurnCount > 0 || hasQueuedStandaloneTurn;
+  const canStopCurrentTurn = !pendingCreation && (hasActiveLeadTurn || runningSubtaskTurnCount > 0 || hasQueuedStandaloneTurn);
   const interactionCtx = {
     pendingApprovalCount: pendingDecisions.length,
     hasActiveLeadTurn,
@@ -2063,7 +2074,12 @@ export const MatterXrayView = memo(function MatterXrayView({
     </>
   );
 
-  const rootReportHeaderLeading = (
+  const rootReportHeaderLeading = creation ? (
+    <>
+      <AgentGlyph size={18} />
+      <strong className="pp-assistant-name">Keyline</strong>
+    </>
+  ) : (
     <>
       <PartnerAvatar
         agent={owner}
@@ -2873,12 +2889,12 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             }
 
-            if (entry.kind === "root_report" && matter.task.result?.text) {
+            if (entry.kind === "root_report" && (rootReplyCard || rootReplyText)) {
               const segmentedRootRun = rootRunSummary
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
-              const showRootRecoveryCard = (isRootInterrupted || isRootFailed)
+              const showRootRecoveryCard = !rootReplyCard && (isRootInterrupted || isRootFailed)
                 && !threadModel.hasFollowupAfterRoot
                 && interactionState === "needs_review";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
@@ -2889,14 +2905,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                   data-turn-kind="owner"
                   data-ledger-highlighted={highlightedTurnTaskId === matter.task.id || undefined}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
-                  aria-label={tr("{name}回复", "{name} reply", { name: owner?.name ?? tr("负责人", "Lead") })}
+                  aria-label={tr("{name}回复", "{name} reply", { name: creation ? "Keyline" : owner?.name ?? tr("负责人", "Lead") })}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
-                      finalReplyText={matter.task.result.text}
+                      finalReplyText={rootReplyText ?? ""}
                       hasVisibleReply
                       disableLogStepFallback={Boolean(entry.hasPriorSegments)}
                       onLoadLogs={onLoadLogs}
@@ -2921,14 +2937,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   )}
                   <div className="pp-assistant-body">
-                    <AgentMarkdown
-                      text={matter.task.result.text}
+                    {rootReplyCard ?? <AgentMarkdown
+                      text={rootReplyText ?? ""}
                       incomplete={false}
                       superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
                       turnAttachments={turnInputAttachmentsByTaskId.get(matter.task.id)}
                       onOpenLink={onOpenLink}
-                    />
-                    {isRootIncompleteTerminal && !showRootRecoveryCard && (
+                    />}
+                    {!rootReplyCard && isRootIncompleteTerminal && !showRootRecoveryCard && (
                       <p className="pp-assistant-terminal-note" role="status">
                         {matter.task.error?.trim() || (
                           isRootInterrupted
@@ -2976,7 +2992,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "final-report" || undefined}
                           aria-label={copiedId === "final-report" ? tr("已复制", "Copied") : tr("复制正文", "Copy text")}
-                          onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
+                          onClick={() => { void handleCopyText("final-report", rootReplyText ?? ""); }}
                         >
                           <CopyActionIcon copied={copiedId === "final-report"} />
                         </button>
@@ -2988,7 +3004,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           agent={owner}
                         />
                       )}
-                      {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
+                      {!rootReplyCard && isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
                           type="button"
                           className="pp-xray-mini-btn"
@@ -3726,7 +3742,9 @@ export const MatterXrayView = memo(function MatterXrayView({
           const waitingSummaryText = interactionState === "waiting"
             ? formatWaitingSummary(matter.waitingMeta, allMattersById)
             : "";
-          const composerHintText = composerStateTone === "waiting"
+          const composerHintText = pendingCreation?.phase === "cancelled"
+            ? tr("创建已取消，未保存伙伴。", "Creation cancelled. No partner was saved.")
+            : composerStateTone === "waiting"
             ? (hasCustomWaitingCondition && waitingSummaryText && waitingSummaryText !== "已搁置，等待后续继续"
                 ? tr(
                     "{summary} · 直接发送将自动解除搁置并推进",
@@ -3811,7 +3829,13 @@ export const MatterXrayView = memo(function MatterXrayView({
             .slice(0, 2)
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
-          const ownerLabel = owner?.name ?? tr("负责人", "Lead");
+          const ownerLabel = owner?.name ?? (creation ? "Keyline" : tr("负责人", "Lead"));
+          const creationHint = pendingCreation && (
+            pendingCreation.phase === "draft" ? tr("继续调整名片，例如「换个名字，其他不动」", "Describe changes to the draft…")
+            : pendingCreation.phase === "cancelled" ? tr("已取消创建伙伴", "Creation cancelled")
+            : pendingCreation.phase === "blocked" || pendingCreation.phase === "failed" ? tr("请先在名片中处理提示", "Resolve the issue on the card first")
+            : tr("名片准备好后，可以在这里继续调整", "You can refine the draft here once it’s ready")
+          );
           const idlePlaceholder = activePeerNames
             ? tr(
                 "{names} 工作中 · 可随时补充说明，或 @ 其他伙伴…",
@@ -3940,7 +3964,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           }}
           showCommandButtons
           label={tr("任务补充指示", "Task follow-up instructions")}
-          placeholder={hasActiveLeadTurn
+          placeholder={creationHint ?? (hasActiveLeadTurn
             ? formatRunningSendPlaceholder(defaultRunningSendMode, isMac)
             : hasWakeAsyncCommands
               ? tr(
@@ -3966,9 +3990,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                           "Task is completed — type and send to reopen and continue with {owner}…",
                           { owner: ownerLabel },
                         ))
-                  : idlePlaceholder}
-          submitTooltip={hasActiveLeadTurn
+                  : idlePlaceholder)}
+          submitTooltip={hasActiveLeadTurn && !pendingCreation
             ? formatRunningSendSubmitTooltip(defaultRunningSendMode, isMac)
+            : pendingCreation ? tr("发送修改要求", "Send changes")
             : interactionState === "waiting"
               ? tr("发送并自动解除搁置", "Send and unshelve")
               : interactionState === "closed"
@@ -3978,7 +4003,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             ? (isMac ? "Enter Meta+Enter" : "Enter Control+Enter")
             : undefined}
           pending={instructing}
-          available={!instructing}
+          available={!instructing && (!pendingCreation || pendingCreation.phase === "draft")}
           showStop={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments}
           runActions={canStopCurrentTurn && !instructionHasText && !instructionHasAttachments ? (
             <Tooltip

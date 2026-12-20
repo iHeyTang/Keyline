@@ -146,21 +146,34 @@ export class PartnerCreationService {
   private async runtime(brief: string, state: PartnerCreationState) {
     const { store } = this.host;
     const chosen = { providerId: state.runtimeProviderId, model: state.model };
-    let match = resolvePartnerRuntime(brief, store.workspace.listProviders(), chosen);
-    const runtimeSource = state.runtimeSource ?? (match.explicit ? "explicit" : "recommended");
-    let issue = match.error;
-    if (match.providerId && (!match.error || match.providerId === KEYLINE_RUNTIME_ID)) {
-      try {
-        const check = await this.host.checkRuntime(match.providerId, match.model);
+    let runtimeSource = state.runtimeSource;
+    let runtimeProviderId = chosen.providerId;
+    let model = chosen.model;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      let match = resolvePartnerRuntime(brief, store.workspace.listProviders(), chosen);
+      runtimeSource ??= match.explicit ? "explicit" : "recommended";
+      runtimeProviderId = match.providerId;
+      model = match.model;
+      let issue = match.error;
+      if (match.providerId && (!match.error || match.providerId === KEYLINE_RUNTIME_ID)) {
+        const deadline = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("runtime timeout")), this.host.timeoutMs ?? 25_000);
+          timer.unref();
+        });
+        const check = await Promise.race([this.host.checkRuntime(match.providerId, match.model), deadline]);
         match = resolvePartnerRuntime(brief, store.workspace.listProviders(), {
           ...chosen, catalog: check.catalog,
         });
         issue = check.issue ?? match.error;
-      } catch {
-        issue = "暂时无法检查所选引擎和模型，请重试。";
       }
+      return { runtimeSource, runtimeProviderId: match.providerId, model: match.model, issue };
+    } catch {
+      // Keep the requested pair even when a provider refresh fails during confirmation.
+      return { runtimeSource, runtimeProviderId, model, issue: "暂时无法检查所选引擎和模型，请重试。" };
+    } finally {
+      clearTimeout(timer);
     }
-    return { runtimeSource, runtimeProviderId: match.providerId, model: match.model, issue };
   }
 
   private async prepare(initial: BackgroundTask, signal: AbortSignal, local: boolean): Promise<void> {
@@ -313,6 +326,7 @@ export class PartnerCreationService {
         patch.pinProviderSlot = false;
         if (!changesProfile(instruction)) patch.instruction = undefined;
       }
+      patch.instructions = [...(state.instructions ?? []), { id: randomUUID(), text: instruction, at: Date.now() }];
     }
     // A runtime-only edit checks availability but does not restart generation,
     // reset its measured duration or rewrite any of the approved profile fields.

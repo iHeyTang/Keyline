@@ -2179,6 +2179,8 @@ export interface PartnerCreationState {
   draft?: PartnerArchitectDraft;
   savedAgentId?: string;
   isFirstPartner: boolean;
+  /** Accepted refinements in the original task thread, including engine-only changes. */
+  instructions?: Array<{ id: string; text: string; at: number }>;
   instruction?: string;
 }
 

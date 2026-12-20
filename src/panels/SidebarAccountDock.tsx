@@ -9,6 +9,7 @@ import {
 } from "./staged-update-presentation";
 import { describeSidebarAccountDock } from "./sidebar-account-presentation";
 import { useI18n } from "../shared/i18n";
+import { isWebShellDocument } from "../shared/mobile-web";
 import "./sidebar-account-dock.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -21,6 +22,7 @@ export interface SidebarAccountDockProps {
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
   onOpenAccountSettings: () => void;
   onOpenCloudSyncSettings: () => void;
+  onOpenServices: () => void;
 }
 
 export function SidebarAccountDock({
@@ -29,6 +31,7 @@ export function SidebarAccountDock({
   onCloudStatusChange,
   onOpenAccountSettings,
   onOpenCloudSyncSettings,
+  onOpenServices,
 }: SidebarAccountDockProps) {
   const { tr, isEn } = useI18n();
   const view = describeSidebarAccountDock(cloudStatus);
@@ -272,6 +275,19 @@ export function SidebarAccountDock({
           <span className="pp-account-pop-item-label">{tr("账号与在线设备", "Account & Online Devices")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
+
+        {isWebShellDocument() && (
+          <button type="button" role="menuitem" className="pp-account-pop-item" onClick={() => {
+            setOpen(false);
+            onOpenServices();
+          }}>
+            <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden="true">
+              <path d="m8 1 1.9 5.1L15 8l-5.1 1.9L8 15l-1.9-5.1L1 8l5.1-1.9Z"/>
+            </svg>
+            <span className="pp-account-pop-item-label">{tr("增值服务", "Add-on Services")}</span>
+            <span className="pp-account-pop-item-end">›</span>
+          </button>
+        )}
 
         <button
           type="button"

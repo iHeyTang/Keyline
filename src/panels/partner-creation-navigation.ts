@@ -14,5 +14,7 @@ export function shouldStartPartnerCreation(draft: AgentDraft): boolean {
 export function newestPartnerTask(a?: MatterSummary, b?: MatterSummary): BackgroundTask | undefined {
   if (!a?.task.partnerCreation) return b?.task.partnerCreation ? b.task : undefined;
   if (!b?.task.partnerCreation || b.task.partnerCreation.revision < a.task.partnerCreation.revision) return a.task;
+  if (a.task.partnerCreation.revision === b.task.partnerCreation.revision
+    && a.task.updatedAt > b.task.updatedAt) return a.task;
   return b.task;
 }
