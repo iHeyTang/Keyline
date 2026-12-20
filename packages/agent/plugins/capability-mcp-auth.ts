@@ -28,7 +28,23 @@ type Token = {
   expires?: number;
   refresh?: string;
   subject?: string;
+  accountLabel?: string;
 };
+
+// A reference to a local client is deliberately disjoint from a bearer token.
+// It has no refresh or revocation endpoints and can never be used for HTTP.
+export type CodexBinding = {
+  provider: "codex";
+  server: string;
+  identity: string;
+  subject: string;
+  accountLabel?: string;
+  probe: string;
+};
+type Authorization = Token | CodexBinding;
+export function isCodexBinding(record?: Authorization): record is CodexBinding {
+  return !!record && "provider" in record && record.provider === "codex";
+}
 
 const error = () => new Error("MCP 远程授权失败或已失效，请检查服务地址和授权后重试。");
 const digest = (text: string) => createHash("sha256").update(text).digest("base64url");
@@ -75,7 +91,8 @@ async function exchange(a: McpAccount, token: Token, grant: Record<string, strin
 // Only same-origin metadata is supported until a separate issuer can be approved.
 export class McpAuthorization {
   private readonly deps: Secrets;
-  private readonly memory = new Map<string, Token>();
+  private readonly memory = new Map<string, Authorization>();
+  private readonly starting = new Set<string>();
   private readonly pending = new Map<string, () => void>();
   private readonly errors = new Map<string, string>();
   private readonly renewing = new Map<string, Promise<Token>>();
@@ -101,13 +118,13 @@ export class McpAuthorization {
     return this.controllers.get(key)!.signal;
   }
 
-  private async load(key: string) {
+  protected async load(key: string) {
     if (!this.deps.hostSecretGet) return this.memory.get(key);
     const raw = await this.deps.hostSecretGet(key);
-    try { return raw ? JSON.parse(raw) as Token : undefined; } catch { throw error(); }
+    try { return raw ? JSON.parse(raw) as Authorization : undefined; } catch { throw error(); }
   }
 
-  private async save(key: string, signal: AbortSignal, token?: Token, pin?: string) {
+  protected async save(key: string, signal: AbortSignal, token?: Authorization, pin?: string, label?: string) {
     const write = (this.writes.get(key) ?? Promise.resolve()).catch(() => {}).then(async () => {
       signal.throwIfAborted();
       if (token) {
@@ -115,12 +132,12 @@ export class McpAuthorization {
         // can a late identity probe overwrite a newly refreshed credential.
         const current = await this.load(key);
         signal.throwIfAborted();
-        if (pin) {
+        if (pin || label) {
           if (!current || current.identity !== token.identity) throw error();
-          if (current.subject && current.subject !== pin) throw new Error("MCP 账号发生变化，请断开后重新授权。");
-          token = { ...current, subject:pin };
-        } else if (current?.identity === token.identity && current.subject) {
-          token = { ...token, subject:current.subject };
+          if (pin && current.subject && current.subject !== pin) throw new Error("MCP 账号发生变化，请断开后重新授权。");
+          token = { ...current, ...(pin ? {subject:pin} : {}), ...(label ? {accountLabel:label} : {}) };
+        } else if (current?.identity === token.identity && !isCodexBinding(token)) {
+          token = { ...token, subject:current.subject, accountLabel:current.accountLabel };
         }
       }
       if (!token) {
@@ -136,19 +153,40 @@ export class McpAuthorization {
   async status(a: McpAccount) {
     const key = keyOf(a);
     const token = await this.load(key);
-    const connected = !!token?.access && (!token.expires || token.expires > Date.now() || !!token.refresh);
+    const connected = isCodexBinding(token) ? !!a.mcpDiscovery && !!token.server && !!token.identity && !!token.probe && !!token.subject
+      : !!token?.access && (!token.expires || token.expires > Date.now() || !!token.refresh);
     return { connected, pending: this.pending.has(key), error: this.errors.get(key), identity: connected ? token?.identity : undefined,
+      source: isCodexBinding(token) ? "codex" as const : "keyline" as const,
+      sourceName: isCodexBinding(token) ? token.server : undefined,
+      accountLabel: connected ? token?.accountLabel : undefined,
       subject: connected ? token?.subject : undefined };
+  }
+
+  protected async startConnection<T>(a: McpAccount, run: (signal:AbortSignal) => Promise<T>) {
+    this.resource(a);
+    const key = keyOf(a);
+    const busy = () => new Error("已连接或正在授权，请先断开再切换账号。");
+    if (this.starting.has(key) || this.pending.has(key)) throw busy();
+    this.starting.add(key);
+    try {
+      const prior = this.signal(a);
+      const state = await this.status(a);
+      prior.throwIfAborted();
+      if (state.connected || state.source === "codex") throw busy();
+      // An expired account's session must not carry over into a fresh link.
+      if (a.mcpDiscovery) this.suspend(a);
+      return await run(this.signal(a));
+    } finally { this.starting.delete(key); }
   }
 
   async authorize(a: McpAccount): Promise<{ url: string }> {
     if (a.mcpPlan && a.mcpPlan.version !== 1) throw new Error("请更新能力插件后重新授权。");
+    return this.startConnection(a, signal => this.beginOAuth(a,signal));
+  }
+
+  private async beginOAuth(a: McpAccount, signal: AbortSignal) {
     const resource = this.resource(a);
     const key = keyOf(a);
-    if (this.pending.has(key) || (await this.status(a)).connected) throw new Error("已连接或正在授权，请先断开再切换账号。");
-    // A new authorization cannot inherit a task session from an expired credential.
-    if (a.mcpDiscovery) this.suspend(a);
-    const signal = this.signal(a);
     const endpoint = (value: unknown) => {
       if (typeof value !== "string") throw error();
       const u = new URL(value);
@@ -239,13 +277,13 @@ export class McpAuthorization {
     }
   }
 
-  protected async credential(a: McpAccount) {
+  protected async credential(a: McpAccount, saved?: Authorization) {
     this.resource(a);
     const key = keyOf(a);
     const signal = this.signal(a);
-    const token = await this.load(key);
+    const token = saved ?? await this.load(key);
     signal.throwIfAborted();
-    if (!token?.access) throw error();
+    if (isCodexBinding(token) || !token?.access) throw error();
     if (!token.expires || token.expires > Date.now() + 30_000) return token;
     if (!token.refresh) throw error();
     const current = this.renewing.get(key);
@@ -275,7 +313,7 @@ export class McpAuthorization {
     const key = keyOf(a);
     const token = await this.load(key);
     await this.save(key, this.signal(a));
-    if (token?.revocationEndpoint) {
+    if (!isCodexBinding(token) && token?.revocationEndpoint) {
       for (const value of [token.refresh, token.access]) {
         if (!value) continue;
         await fetch(token.revocationEndpoint, {

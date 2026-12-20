@@ -85,3 +85,104 @@ test("both plugin settings views render credentials and the Lark selector", asyn
     if (scope === "partner") assert.match(render(plugin.AdvancedFields,{fields,ownerIds:"ou_me"}), /ou_me/);
   }
 });
+
+test("MCP setup distinguishes local authorization discovery, fallback and explicit selection", async () => {
+  const { McpConnectionChoices } = await loadComponents("./McpAccountControls.tsx");
+  const render = (options, discovery = true) => renderToStaticMarkup(React.createElement(McpConnectionChoices, {
+    discovery, options, onRetry: assert.fail, onConnect: assert.fail,
+  }));
+  assert.match(render(), /正在检测本机授权/);
+  assert.doesNotMatch(render(undefined, false), /本机|Codex/);
+  for (const unavailable of [true, false]) {
+    const html = render({ sources: [], unavailable });
+    assert.match(html, unavailable ? /无法检测/ : /未找到/);
+    assert.match(html, /在浏览器中授权/);
+    assert.doesNotMatch(html, /使用 Codex/);
+  }
+  const sources = ["studio", "personal"].map(name => ({ provider: "codex", name }));
+  const single = render({ sources: sources.slice(0, 1) });
+  assert.match(single, /使用 Codex 已有授权/);
+  assert.match(single, /单独授权 Keyline/);
+  assert.doesNotMatch(single, /<select|disabled/);
+  const multiple = render({ sources });
+  assert.match(multiple, /<select.*studio.*personal.*<\/select>/);
+  assert.match(multiple, /disabled="">使用 Codex 已有授权/);
+});
+
+test("MCP setup scopes tools to one account and separates real names from connection sources", async () => {
+  const { McpAccountControls } = await loadComponents("./McpAccountControls.tsx");
+  const account = { id: "media", mcpDiscovery: true, mcpUrl: "https://media.example.test/mcp?param=private-value" };
+  const plugin = {
+    slug: "media-demo", name: "Media",
+    skillChoices: [{id: "story", title: "Storyboard", summary: "Prepare a scene list"}],
+    actions: [
+      { id: "get", title: "list_media", account: "media", risk: "read" },
+      { id: "other", title: "other_account_tool", account: "unrelated", risk: "write" },
+    ],
+  };
+  const render = identity => renderToStaticMarkup(React.createElement(McpAccountControls, {
+    plugin, account, identity, run: assert.fail, auth: assert.fail,
+  }));
+  const linked = render({ connected: true, accountLabel: "Taylor", source: "codex", sourceName: "local-demo" });
+  assert.match(linked, /已连接 · Taylor/);
+  assert.match(linked, /media\.example\.test.*Codex \/ local-demo/);
+  assert.match(linked, /Storyboard.*Prepare a scene list.*list_media/);
+  assert.match(linked, /解除关联.*切换账号.*测试连接/);
+  assert.doesNotMatch(linked, /private-value|other_account_tool|正在检测/);
+  const native = render({ connected: true, source: "keyline", title: "OAuth placeholder" });
+  assert.match(native, /Keyline 独立授权/);
+  assert.doesNotMatch(native, /Codex|OAuth placeholder/);
+  const stale = render({ connected: false, reauthorize: true, source: "codex" });
+  assert.match(stale, /解除关联/);
+  assert.match(stale, /连接待验证.*测试连接/);
+  assert.doesNotMatch(stale, /正在检测|在浏览器中授权/);
+  const pending = render({ pending: true });
+  assert.match(pending, /等待浏览器授权/);
+  assert.doesNotMatch(pending, /正在检测|<button/);
+});
+
+test("MCP local account RPC sends only the registration name for reuse and preserves independent OAuth", async () => {
+  const { capabilities } = await loadComponents("./capability-rpc.ts");
+  const windowBefore = globalThis.window;
+  const calls = [];
+  globalThis.window = { __TAURI_INTERNALS__: { invoke(cmd, { method, args }) {
+    assert.equal(cmd, "agent_workspace_rpc");
+    assert.equal(method, "plugin_capability_auth");
+    calls.push(args);
+  } } };
+  try {
+    await capabilities.detectMcp("demo", "media");
+    await capabilities.reuseMcp("demo", "media", "studio");
+    await capabilities.testMcp("demo", "media");
+    await capabilities.auth("demo", "media");
+    await capabilities.auth("demo", "media", true);
+    const base = { slug: "demo", account: "media" };
+    assert.deepEqual(calls, [
+      { ...base, operation: "detect" }, { ...base, operation: "reuse", server: "studio" }, { ...base, operation: "test" },
+      { ...base, disconnect: false }, { ...base, disconnect: true },
+    ]);
+  } finally {
+    if (windowBefore === undefined) delete globalThis.window;
+    else globalThis.window = windowBefore;
+  }
+});
+
+test("MCP settings keep old hosts on browser OAuth and preserve subscription controls", async () => {
+  const { ConnectionAccountControls } = await loadComponents("./CapabilityPanel.tsx");
+  const render = source => {
+    const plugin = {
+      name: "Media", slug: "media", version: "1.0",
+      accounts: [{ id: "cloud", title: "Cloud OAuth", mcpUrl: "https://example.org/mcp", mcpDiscovery: true }],
+      identities: [{ account: "cloud", endpointId: "mcp:offline", connected: false, source }],
+      resources: [{ id: "changes", account: "cloud" }],
+      eventSources: [{ id: "push", title: "Updates", resource: "changes", delivery: ["webhook"] }],
+      actions: [],
+    };
+    return renderToStaticMarkup(React.createElement(ConnectionAccountControls, {
+      state: { snapshot: { plugins: [plugin] }, run: assert.fail }, target: { slug: "media", accountId: "cloud" },
+    }));
+  };
+  assert.match(render("keyline"), /正在检测本机授权.*Updates/);
+  assert.match(render(undefined), /授权 · Cloud OAuth.*Updates/);
+  assert.doesNotMatch(render(undefined), /正在检测本机授权/);
+});

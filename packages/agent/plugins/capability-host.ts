@@ -44,6 +44,9 @@ function mcpAccount(pluginSlug:string,a:CapabilityAccount):McpAccount {
 function mcpKey(a:McpAccount) {
   return createHash("sha256").update(JSON.stringify([a.pluginSlug,a.accountId,a.mcpUrl,a.mcpPlan?.scopes ?? []])).digest("hex");
 }
+function mcpEndpoint(a:McpAccount,identity?:string) {
+  return "mcp:" + mcpKey(a).slice(0,24) + ":" + (identity || "offline");
+}
 
 export class CapabilityHost {
   readonly runtime: CapabilityRuntime;
@@ -100,14 +103,26 @@ export class CapabilityHost {
       if (agentId && !this.runtime.hasMcpGrant(agentId,"mcp:"+k.slice(0,24)+":")) return;
       const state = await this.deps.mcp.status(m).catch(() => ({
         connected:false, pending:false, error:"无法读取账号，请重新授权",identity:undefined,
+        source:undefined,sourceName:undefined,accountLabel:undefined,
       }));
       const identity:CapabilityIdentity = {
-        account:a.id, title:a.title, endpointId:"mcp:" + k.slice(0,24) + ":" + (state.identity || "offline"),
+        account:a.id, title:a.title, endpointId:mcpEndpoint(m,state.identity),
+        source:state.source,sourceName:state.sourceName,accountLabel:state.accountLabel,
+        reauthorize:state.source === "codex" && !state.connected,
         connected:state.connected && Boolean(state.identity),pending:state.pending,error:state.error,
       };
       if (a.mcpDiscovery && identity.connected) {
         try { await this.remote.inspect(m,identity.endpointId); }
-        catch { identity.error = "暂时无法读取 MCP 工具，请稍后刷新"; }
+        catch {
+          identity.error = "暂时无法读取 MCP 工具，请稍后刷新";
+          if (state.source === "codex") {
+            this.remote.forgetCatalog(identity.endpointId);
+            this.deps.mcp.suspend(m);
+            identity.connected = false;
+            identity.reauthorize = true;
+            identity.error = "未能验证 Codex 连接，请检查网络和当前账号，或重新关联。";
+          }
+        }
       }
       this.identities.set(k,identity);
     }));
@@ -707,6 +722,28 @@ export class CapabilityHost {
         const a = this.bindings().find(b => b.plugin.slug === slug)?.plugin.accounts.find(account => account.id === args.account);
         check(a?.mcpUrl,"仅能授权已安装插件声明的 MCP 服务");
         const account = mcpAccount(slug,a);
+        if (args.operation !== undefined) {
+          check(args.disconnect !== true,"请单独确认断开连接");
+          if (args.operation === "detect") return this.deps.mcp.localOptions(account);
+          if (args.operation === "reuse") {
+            const linked = await this.deps.mcp.reuse(account,id(args.server));
+            this.remote.verified(account,mcpEndpoint(account,linked.identity),linked.discovery);
+            return {};
+          }
+          check(args.operation === "test","未知的账号操作");
+          const prior = this.identities.get(mcpKey(account));
+          try {
+            const result = await this.deps.mcp.testConnection(account);
+            if (result.discovery) this.remote.verified(account,mcpEndpoint(account,result.identity),result.discovery);
+            return {toolCount:result.toolCount,accountLabel:result.accountLabel};
+          } catch (error) {
+            if (prior?.source === "codex" && this.identities.get(mcpKey(account))?.endpointId === prior.endpointId) {
+              this.deps.mcp.suspend(account);
+              this.remote.forgetCatalog(prior.endpointId);
+            }
+            throw error;
+          }
+        }
         if (args.disconnect !== true) return this.deps.mcp.authorize(account);
         this.remote.clear(slug);
         const prior = this.identities.get(mcpKey(account));

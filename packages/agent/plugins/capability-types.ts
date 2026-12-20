@@ -104,7 +104,15 @@ export interface CapabilityDeclarations {
   eventSources: CapabilityEventSource[];
   webApps: CapabilityWebApp[];
 }
+export interface McpLocalOptions {
+  sources: {provider:"codex";name:string}[];
+  unavailable?: boolean;
+}
 export interface CapabilityIdentity {
+  source?: "keyline" | "codex";
+  sourceName?: string;
+  accountLabel?: string;
+  reauthorize?: boolean;
   homeUrl?: string;
   parentEndpointId?: string;
   authorization?: {kind:"qr"; platform:string; flow:string; method:string; endpointId:string; additionalScopes?:string[]; additionalLabel?:string};

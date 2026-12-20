@@ -66,6 +66,16 @@ export class RemoteTools {
     this.directories.set(endpoint,{slug:m.pluginSlug,actions:snapshot.tools.map(t => describe(m,t)),expires:Date.now()+300_000});
   }
   actions(endpoint:string) { return this.directories.get(endpoint)?.actions ?? []; }
+  // A manual connection test supersedes any cached or in-flight catalog.
+  verified(m:McpAccount,endpoint:string,discovery:McpDiscovery) {
+    this.scanning.delete(endpoint);
+    this.update(m,endpoint,discovery);
+  }
+  forgetCatalog(endpoint:string) {
+    this.scanning.delete(endpoint);
+    this.directories.delete(endpoint);
+    for (const [key,s] of this.sessions) if (s.endpoint === endpoint) this.sessions.delete(key);
+  }
   clear(slug:string) {
     for (const [key,s] of this.sessions) if (s.slug === slug) this.sessions.delete(key);
     for (const [id,s] of this.directories) if (s.slug === slug) this.directories.delete(id);
