@@ -174,7 +174,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               onSelect={handleSelectComputer}
               onManage={() => handleOpenMePage("devices")}
               onServices={() => handleOpenMePage("services")}
-              onTeams={directory.teams.length > 0 ? openTeams : undefined}
+              onTeams={openTeams}
             />
           )}
           {activeTab !== "me" && store.bridge.workstation && !store.workstationOnline && (

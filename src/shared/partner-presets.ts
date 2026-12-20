@@ -65,15 +65,15 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
     },
     get summary() {
       return tr(
-        "适合大多数办公与创作，安全隔离写入并可团队协作",
-        "Ideal for everyday office and creative work with isolated write access and team collaboration",
+        "适合日常办公与创作，支持隔离写入和伙伴协作",
+        "Ideal for everyday office and creative work with isolated write access and partner collaboration",
       );
     },
     get highlights(): readonly string[] {
       return [
         tr("工作区写入", "Workspace write"),
         tr("安全隔离", "Safe isolation"),
-        tr("团队协作", "Team collaboration"),
+        tr("伙伴协作", "Partner collaboration"),
       ];
     },
     patch: {

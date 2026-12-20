@@ -65,15 +65,13 @@ export function MobileMeTab({
             </span>
             <ChevronRightIcon />
           </button>
-          {teamCount > 0 && (
-            <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
-              <span className="m-cell-body">
-                <span className="m-cell-title">{tr("我的团队", "My teams")}</span>
-              </span>
-              <span className="m-cell-value">{teamCount}</span>
-              <ChevronRightIcon />
-            </button>
-          )}
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
+            <span className="m-cell-body">
+              <span className="m-cell-title">{tr("团队管理", "Manage teams")}</span>
+            </span>
+            {teamCount > 0 && <span className="m-cell-value">{teamCount}</span>}
+            <ChevronRightIcon />
+          </button>
           <button type="button" className="m-list-cell" onClick={() => onOpenPage("devices")}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("设备管理", "Devices")}</span>

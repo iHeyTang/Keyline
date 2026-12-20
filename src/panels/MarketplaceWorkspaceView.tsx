@@ -17,6 +17,7 @@ import type {
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import { TeamResources, type useTeamDirectory } from "./TeamHub";
+import { PersonalResources } from "./PersonalResources";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import {
@@ -474,7 +475,7 @@ export function MarketplaceWorkspaceView({
               setTab("team");
               directory.refresh();
             }}>
-            {tr("团队资源", "Team resources")}
+            {tr("团队分享", "Shared with teams")}
           </button>
           <button
             type="button"
@@ -559,14 +560,13 @@ export function MarketplaceWorkspaceView({
         {tab === "team" && (
           !cloudSignedIn ? (
             <div className="kl-market-empty">
-              <div className="kl-market-empty-title">{tr("登录后查看团队资源", "Sign in to see team resources")}</div>
+              <div className="kl-market-empty-title">{tr("登录后查看成员分享的资源", "Sign in to see resources shared by members")}</div>
               <Button variant="filled" onClick={onOpenCloudSignIn}>{tr("登录 Keyline", "Sign in to Keyline")}</Button>
             </div>
           ) : team ? (
             <div className="kl-team-body">
               <TeamResources team={team} onInspect={isTauri() ? onOpenInspect : undefined}
-                renderManagement={isTauri() ? teamResourceManager(inventory, onManage, serverUrl) : undefined}
-                refreshSeq={refreshSeq} onChanged={directory.refresh} />
+                renderManagement={isTauri() ? teamResourceManager(inventory, onManage, serverUrl) : undefined} />
             </div>
           ) : directory.loading ? (
             <div className="kl-market-empty" role="status">{tr("正在读取团队…", "Loading teams…")}</div>
@@ -577,7 +577,7 @@ export function MarketplaceWorkspaceView({
             </div>
           ) : (
             <div className="kl-market-empty">
-              <div className="kl-market-empty-title">{tr("加入团队后，可在这里使用共享的伙伴、技能和工具。", "Join a team to use shared partners, skills and tools here.")}</div>
+              <div className="kl-market-empty-title">{tr("加入团队后，可在这里查看成员分享的伙伴配置、技能和工具。", "Join a team to see partner configurations, skills and tools shared by its members.")}</div>
               <Button variant="filled" onClick={onOpenTeams}>{tr("创建或加入团队", "Create or join a team")}</Button>
             </div>
           )
@@ -731,6 +731,10 @@ export function MarketplaceWorkspaceView({
           )
         )}
 
+        {tab === "mine" && cloudSignedIn && (
+          <PersonalResources key={directory.identity} />
+        )}
+
         {tab === "mine" && (
           !cloudSignedIn ? (
             <div className="kl-market-empty">
@@ -751,7 +755,7 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-empty">{tr("正在读取你的发布列表…", "Loading your published templates…")}</div>
           ) : mineItems.length === 0 ? (
             <div className="kl-market-empty">
-              <div className="kl-market-empty-title">{tr("你还没有发布过云端模板", "You haven't published any cloud templates yet")}</div>
+              <div className="kl-market-empty-title">{tr("暂无公开或链接分享的模板", "No public or unlisted templates yet")}</div>
               <p style={{ margin: "6px 0 14px" }}>
                 {tr(
                   "将你调教好的伙伴、快捷指令或 A2UI 小工具打包分享，一键生成网页链接发给朋友或上架广场。",
@@ -759,7 +763,7 @@ export function MarketplaceWorkspaceView({
                 )}
               </p>
               <Button variant="filled" onClick={() => onOpenShare()}>
-                {tr("立即打包发布第一个模板", "Package & Publish First Template")}
+                {tr("打包发布模板", "Package & publish template")}
               </Button>
             </div>
           ) : (
@@ -844,7 +848,7 @@ export function MarketplaceWorkspaceView({
                   u.spaceId === rec.originSpaceId && (rec.templateId ? u.templateId === rec.templateId : u.slug === rec.templateSlug)
                 ) : undefined;
                 const source = rec.source === "file" ? tr("本地文件", "Local file")
-                  : team ? rec.originSpaceName || tr("团队资源", "Team") : tr("广场", "Marketplace");
+                  : team ? rec.originSpaceName || tr("团队分享", "Team share") : tr("广场", "Marketplace");
                 return (
                   <article key={rec.id} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -874,7 +878,7 @@ export function MarketplaceWorkspaceView({
                     </div>
                     <div className="kl-market-chips">
                       {summarizeCountsChips(recordCounts(rec), tr).map(chip => <span key={chip} className="kl-market-chip">{chip}</span>)}
-                      {detached && <span className="kl-market-badge">{tr("团队资源不可用", "Team resource unavailable")}</span>}
+                      {detached && <span className="kl-market-badge">{tr("分享已失效", "Share unavailable")}</span>}
                       {localPlugin && <span className="kl-market-badge">{tr("本机已另行安装", "Installed separately")}</span>}
                       {!localError && !resources.length && <span className="kl-market-badge">{tr("当前工作区未找到", "Not in this workspace")}</span>}
                       {update && <span className="kl-market-badge" data-tone="warn">{tr("有新版 v{v}", "Update v{v}", { v: update.latestVersion })}</span>}

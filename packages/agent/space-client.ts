@@ -92,13 +92,13 @@ export class SpaceCloudClient {
     path: string,
     init: { method?: string; body?: unknown } = {},
   ): Promise<T> {
-    this.cloud.assertCapability?.("spaces.v1", "协作空间");
+    this.cloud.assertCapability?.("spaces.v1", "团队管理");
     try {
       return await this.cloud.authenticatedJson<T>(path, init);
     } catch (err) {
       const status = (err as { statusCode?: number } | null)?.statusCode;
       if (status === 404 && !this.cloud.getServerCompatibility?.()?.capabilities) {
-        throw new Error("当前连接的云端服务版本暂不支持「协作空间」，请升级云端服务后重试。");
+        throw new Error("当前连接的云端服务版本暂不支持「团队管理」，请升级云端服务后重试。");
       }
       throw err;
     }
@@ -211,7 +211,7 @@ export class SpaceCloudClient {
   }
 
   async previewInvite(rawCode: string): Promise<CloudSpaceInvitePreview> {
-    this.cloud.assertCapability?.("spaces.v1", "协作空间");
+    this.cloud.assertCapability?.("spaces.v1", "团队管理");
     const code = normalizeInviteCodeInput(rawCode);
     if (!code) {
       return { valid: false, reason: "not_found", code: "" };
@@ -226,7 +226,7 @@ export class SpaceCloudClient {
     const json = text ? (JSON.parse(text) as { ok?: boolean; invite?: CloudSpaceInvitePreview; message?: string }) : {};
     if (!res.ok || !json.invite) {
       if (res.status === 404 && !this.cloud.getServerCompatibility?.()?.capabilities) {
-        throw new Error("当前连接的云端服务版本暂不支持「协作空间」，请升级云端服务后重试。");
+        throw new Error("当前连接的云端服务版本暂不支持「团队管理」，请升级云端服务后重试。");
       }
       throw new Error(json.message || `邀请预检失败（HTTP ${res.status}）`);
     }
@@ -236,7 +236,7 @@ export class SpaceCloudClient {
   async acceptInvite(rawCode: string): Promise<{ space: CloudSpaceSummary; alreadyMember: boolean }> {
     const code = normalizeInviteCodeInput(rawCode);
     if (!code) {
-      throw new Error("请输入有效的空间邀请码或邀请链接。");
+      throw new Error("请输入有效的团队邀请码或邀请链接。");
     }
     const res = await this.authedSpaceJson<{
       ok: boolean;

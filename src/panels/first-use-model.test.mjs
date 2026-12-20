@@ -87,12 +87,12 @@ test("one first screen for every account, with local-only choices and invitation
       providers: [local], cloudStatus: { ...newUser, signedIn: true }, onOpenTeams: () => {},
     }));
     assert.match(browser, /我有团队邀请|I have a team invitation/);
-    assert.match(browser, /我的团队|My teams/);
+    assert.match(browser, /团队管理|Manage teams/);
     const noTeam = renderToStaticMarkup(React.createElement(FirstUseStage, {
       providers: [], cloudStatus: { ...newUser, signedIn: true },
     }));
     assert.match(noTeam, /云服务|Cloud services/);
-    assert.doesNotMatch(noTeam, /我的团队|My teams/);
+    assert.doesNotMatch(noTeam, /团队管理|Manage teams/);
     assert.match(browser, /查看我的设备|My devices/);
     assert.doesNotMatch(browser, /本机 CLI|local CLI|导入备份|Import backup/);
   } finally {

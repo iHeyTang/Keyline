@@ -482,8 +482,8 @@ function getSettingNavGroups(locale: ResolvedLocale): ReadonlyArray<{
           id: "permissions",
           label: t("协作与权限", "Collaboration & Permissions"),
           subtitle: t(
-            "控制该伙伴参与团队协作、拆解任务与管理其他伙伴的能力边界",
-            "Control how this partner collaborates with teammates, delegates tasks, and manages other partners",
+            "设置该伙伴与其他 AI 伙伴协作、拆解任务和管理伙伴的权限",
+            "Control how this partner collaborates with other AI partners, delegates tasks, and manages other partners",
           ),
         },
         {
@@ -2027,7 +2027,7 @@ export function PartnerSettingsView({
                             {!providerSupportsMcp(boundProvider) && (
                               <span className="pp-set-hint">
                                 {tr(
-                                  "提示：该引擎暂不支持 MCP 工具注入，团队多伙伴协作、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
+                                  "提示：该引擎暂不支持 MCP 工具注入，多伙伴协作、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
                                   "Tip: This runtime does not yet support MCP tool injection, so multi-partner collaboration, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                                 )}
                               </span>
@@ -2590,7 +2590,7 @@ export function PartnerSettingsView({
                     </div>
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许参与团队协作", "Allow Team Collaboration")}</label>
+                        <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许与其他 AI 伙伴协作", "Allow collaboration with other AI partners")}</label>
                         <SettingsInfoTip content={tr("支持拆解子任务、向其他伙伴移交工作并在协作线程中沟通。", "Allows breaking down subtasks, handing off work to other partners, and communicating in collaboration threads.")} />
                       </div>
                       <div className="pp-set-control">

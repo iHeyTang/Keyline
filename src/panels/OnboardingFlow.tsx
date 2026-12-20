@@ -1296,7 +1296,7 @@ export function FirstAgentOnboardingStage({
                   {!providerSupportsMcp(selectedProvider) && (
                     <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
                       {tr(
-                        "提示：{provider} 暂不支持 MCP 注入，团队多伙伴协作、外部 MCP 和扩展工具会受限；如需完整协同建议选 Codex / Claude Code / OpenCode / DeepSeek Harness。",
+                        "提示：{provider} 暂不支持 MCP 注入，多伙伴协作、外部 MCP 和扩展工具会受限；如需完整协同建议选 Codex / Claude Code / OpenCode / DeepSeek Harness。",
                         "Note: {provider} does not yet support MCP injection, which limits multi-Partner collaboration, external MCP servers, and Micro-Tools. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                         { provider: providerDisplayLabel(selectedProvider) },
                       )}

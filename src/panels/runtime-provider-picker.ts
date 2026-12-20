@@ -95,8 +95,8 @@ export function runtimeCapabilityBadges(
       label: supportsMcp ? "MCP" : tr("无 MCP", "No MCP"),
       supported: supportsMcp,
       tooltip: supportsMcp
-        ? tr("支持注入 Keyline MCP 与外部 MCP 工具、团队协作和长期记忆写入", "Supports Keyline MCP & external MCP tools, team collaboration, and long-term memory")
-        : tr("仅支持环境变量传入，无法调用团队协作、外部 MCP 或扩展工具", "Environment variables only; cannot invoke team collaboration, external MCP, or extension tools"),
+        ? tr("支持注入 Keyline MCP 与外部 MCP 工具、伙伴协作和长期记忆写入", "Supports Keyline MCP & external MCP tools, partner collaboration, and long-term memory")
+        : tr("仅支持环境变量传入，无法调用伙伴协作、外部 MCP 或扩展工具", "Environment variables only; cannot invoke partner collaboration, external MCP, or extension tools"),
     },
     {
       id: "resume",

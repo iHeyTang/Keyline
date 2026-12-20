@@ -10,6 +10,7 @@ import type {
 import { useI18n, formatDateTime } from "../shared/i18n";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { SpaceMembersSection } from "./SpaceCollaborationModal";
+import { sharingChanged } from "./PersonalResources";
 import { TeamFiles } from "./TeamFiles";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import "./team-hub.css";
@@ -36,8 +37,8 @@ export function CreateTeam({ onCreated, onCancel }: { onCreated: (team: CloudSpa
         if (!busy) onCancel();
       }}
       description={tr(
-        "邀请朋友或同事共享伙伴、技能和工具。每位成员使用自己的 AI，个人对话和任务不会分享给团队。",
-        "Share partners, skills and tools. Everyone uses their own AI. Personal chats and tasks stay private.",
+        "邀请朋友或同事加入，选择要分享的伙伴配置、技能、工具和文件。个人对话和任务保持私密。",
+        "Invite people to access selected partner configurations, skills, tools and files. Chats and tasks stay private.",
       )}
       actions={
         <>
@@ -60,6 +61,7 @@ export function CreateTeam({ onCreated, onCancel }: { onCreated: (team: CloudSpa
           setError("");
           try {
             onCreated((await rpc<{ space: CloudSpaceSummary }>("team_create", { name: name.trim() })).space);
+            sharingChanged();
           } catch (e) {
             setError(String(e));
             setBusy(false);
@@ -99,7 +101,6 @@ type HubProps = {
   onShare?: (team: CloudSpaceSummary) => void;
   onServices: (teamId: string) => void;
   initialTab?: "plan" | "resources";
-  refreshSeq?: number;
   loading: boolean;
   error: string;
 };
@@ -117,8 +118,8 @@ export function TeamHub(props: HubProps) {
         <div className="kl-team-copy">
           <small>
             {tr(
-              "团队共享伙伴、技能和工具。成员使用自己的 AI。",
-              "Share partners, skills and tools. Each member uses their own AI.",
+              "管理成员和访问权限。每个人都使用自己的 AI。",
+              "Manage membership and access. Everyone uses their own AI.",
             )}
           </small>
         </div>
@@ -157,8 +158,6 @@ export function TeamHub(props: HubProps) {
                   ? tr("管理员", "Admin")
                   : tr("成员", "Member")}{" "}
               · {tr("{n} 人", "{n} members", { n: t.memberCount })}
-              {" · "}
-              {tr("{n} 项资源", "{n} resources", { n: t.templateCount })}
             </small>
           </span>
           <span aria-hidden>›</span>
@@ -189,10 +188,9 @@ function TeamDetail({
   onInspect,
   renderManagement,
   onShare,
-  refreshSeq,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"resources" | "members" | "files" | "plan">(initialTab ?? "resources");
+  const [tab, setTab] = useState<"resources" | "members" | "files" | "plan">(initialTab ?? "members");
   const [summary, setSummary] = useState<ServiceResult>();
   const [revision, bump] = useState(0);
   const refresh = () => {
@@ -211,15 +209,16 @@ function TeamDetail({
     return () => {
       ignore = true;
     };
-  }, [team.id, tab, revision, refreshSeq]);
+  }, [team.id, revision]);
   const data = summary?.state === "ready" ? summary.summary : null;
   const usage = data?.teams.find((t) => t.id === team.id);
   const grants = data?.grants.filter((g) => g.plan.kind === "team" && g.subjectId === team.id && g.status === "active");
+  const personalSharing = data?.cloud.usedHubItems !== undefined;
   const tabs = {
+    members: tr("成员与权限", "Members & access"),
     resources: tr("共享资源", "Resources"),
-    members: tr("成员", "Members"),
-    files: tr("文件中转", "Transfer"),
-    plan: tr("用量与套餐", "Usage & plan"),
+    files: tr("共享文件", "Files"),
+    plan: tr("席位与套餐", "Seats & plans"),
   };
   return (
     <div className="kl-team-body">
@@ -238,17 +237,14 @@ function TeamDetail({
         )}
       </div>
       <div className="kl-team-tabs">
-        {(Object.keys(tabs) as (keyof typeof tabs)[]).map(
-          (key) =>
-            (key !== "files" || (usage?.teamStorageMB ?? 0) > 0 || (usage?.teamUsedBytes ?? 0) > 0 || tab === "files") && (
-              <button key={key} aria-pressed={key === tab} onClick={() => setTab(key)}>
-                {tabs[key]}
-              </button>
-            ),
-        )}
+        {(Object.keys(tabs) as (keyof typeof tabs)[]).map((key) => (
+          <button key={key} type="button" aria-pressed={key === tab} onClick={() => setTab(key)}>
+            {tabs[key]}
+          </button>
+        ))}
       </div>
       {tab === "resources" && (
-        <TeamResources team={team} onInspect={onInspect} renderManagement={renderManagement} refreshSeq={refreshSeq} onChanged={refresh} />
+        <TeamResources team={team} onInspect={onInspect} renderManagement={renderManagement} />
       )}
       {tab === "members" && (
         <SpaceMembersSection
@@ -259,6 +255,7 @@ function TeamDetail({
             cloudMemberCount: team.memberCount,
           }}
           cloudSignedIn
+          personalSharing={personalSharing}
           onSpaceChanged={refresh}
           onLeft={() => {
             onSelect("");
@@ -266,7 +263,7 @@ function TeamDetail({
           }}
         />
       )}
-      {tab === "files" && <TeamFiles spaceId={team.id} onChange={() => bump((v) => v + 1)} />}
+      {tab === "files" && <TeamFiles spaceId={team.id} onChange={sharingChanged} />}
       {tab === "plan" && (
         <>
           {team.myRole === "owner" && (
@@ -282,21 +279,6 @@ function TeamDetail({
                   {usage.usedSeats} / {usage.seats ?? "∞"}
                 </span>
               </div>
-              <div className="kl-team-row">
-                <strong>{tr("已发布资源", "Published resources")}</strong>
-                <span>
-                  {usage.usedHubItems} / {usage.hubItems ?? "∞"}
-                </span>
-              </div>
-              {usage.teamStorageMB !== undefined && (
-                <div className="kl-team-row">
-                  <strong>{tr("团队中转", "Team transfer")}</strong>
-                  <span>
-                    {(Number(usage.teamUsedBytes ?? 0) / 1048576).toFixed(2)} / {usage.teamStorageMB} MiB{" "}
-                    {usage.teamStorageMB > 0 && tr("· 保留 {n} 天", "· {n} days", { n: usage.teamRetentionDays })}
-                  </span>
-                </div>
-              )}
               {grants?.length ? (
                 grants.map((g) => (
                   <div className="kl-team-row" key={g.id}>
@@ -310,22 +292,21 @@ function TeamDetail({
                 <p>{tr("当前使用免费档", "Free plan")}</p>
               )}
               <p>
-                {tr(
-                  "团队只共用协作权益。你的 Keyline AI 和个人中转额度独立计算。",
-                  "AI and personal file transfer are accounted for separately.",
-                )}
+                {personalSharing
+                  ? tr("席位决定可加入的人数。私有发布和文件中转计入分享者的个人用量。", "Seats limit membership. Private publications and file transfers count toward each publisher’s personal usage.")
+                  : tr("席位决定可加入的人数。", "Seats limit membership.")}
               </p>
             </>
           ) : (
             <p role="status">
               {!summary
-                ? tr("读取用量中…", "Loading usage…")
-                : tr("未能读取用量，请刷新重试。", "Usage unavailable. Refresh to retry.")}
+                ? tr("读取席位中…", "Loading seats…")
+                : tr("未能读取席位，请刷新重试。", "Seats unavailable. Refresh to retry.")}
             </p>
           )}
           <div className="kl-team-row">
             <Button variant="glass" size="small" onClick={refresh}>
-              {tr("刷新用量", "Refresh usage")}
+              {tr("刷新席位", "Refresh seats")}
             </Button>
             {team.myRole === "owner" && (
               <Button size="small" variant="filled" onClick={() => onServices(team.id)}>
@@ -343,9 +324,7 @@ export function TeamResources({
   team,
   onInspect,
   renderManagement,
-  refreshSeq,
-  onChanged,
-}: Pick<HubProps, "onInspect" | "refreshSeq" | "renderManagement"> & { team: CloudSpaceSummary; onChanged: () => void }) {
+}: Pick<HubProps, "onInspect" | "renderManagement"> & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
   const [items, setItems] = useState<MarketplaceCatalogItem[]>();
   const [error, setError] = useState("");
@@ -355,6 +334,16 @@ export function TeamResources({
   const [copied, setCopied] = useState("");
   const [removing, setRemoving] = useState<MarketplaceCatalogItem>();
   const spaceId = team.id;
+  useEffect(() => {
+    // The same share can be revoked from the account panel, team dialog or marketplace.
+    const refresh = () => {
+      setItems(undefined);
+      setRemoving(undefined);
+      bump((v) => v + 1);
+    };
+    window.addEventListener("keyline-sharing-change", refresh);
+    return () => window.removeEventListener("keyline-sharing-change", refresh);
+  }, []);
   useEffect(() => {
     let ignore = false;
     const timer = setTimeout(
@@ -379,18 +368,17 @@ export function TeamResources({
       ignore = true;
       clearTimeout(timer);
     };
-  }, [spaceId, q, revision, refreshSeq]);
+  }, [spaceId, q, revision]);
   const change = async (item: MarketplaceCatalogItem, remove: boolean) => {
     setBusy(true);
     setError("");
     try {
-      await rpc(remove ? "marketplace_delete_published" : "marketplace_update_published", {
-        spaceId,
-        slug: item.slug,
-        spacePinned: !item.spacePinned,
-      });
-      bump((v) => v + 1);
-      onChanged();
+      if (remove) {
+        await rpc("personal_resource_unshare", { spaceId, slug: item.slug });
+      } else {
+        await rpc("marketplace_update_published", { spaceId, slug: item.slug, spacePinned: !item.spacePinned });
+      }
+      sharingChanged();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -402,8 +390,8 @@ export function TeamResources({
     <>
       <p>
         {tr(
-          "仅团队成员可见。安装后用自己的 AI 运行，个人对话和任务不会分享给团队。",
-          "Only members see these resources. Use your own AI after installation. Chats and tasks stay private.",
+          "成员分享的伙伴配置、技能和工具可安装到你的电脑。运行时使用你自己的 AI。",
+          "Install partner configurations, skills and tools shared by members on your computer. Run them using your own AI.",
         )}
       </p>
       <div className="kl-team-row">
@@ -466,9 +454,9 @@ export function TeamResources({
                 {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
               </Button>
             )}
-            {onInspect && item.canManage && (
+            {item.canManage && (
               <Button variant="text" size="small" disabled={busy} onClick={() => setRemoving(item)}>
-                {tr("下架", "Remove")}
+                {tr("撤销分享", "Revoke access")}
               </Button>
             )}
             {onInspect ? (
@@ -492,9 +480,9 @@ export function TeamResources({
         open={!!removing}
         destructive
         busy={busy}
-        title={tr("从团队下架此资源？", "Remove this resource?")}
-        description={removing?.title}
-        confirmLabel={tr("下架", "Remove")}
+        title={tr("撤销对此团队的分享？", "Revoke this team’s access?")}
+        description={tr("「{team}」成员将无法再从此处获取「{resource}」。已安装的副本仍可使用。", "Members of {team} will lose access to “{resource}” here. Installed copies remain available.", { team: team.name, resource: removing?.title ?? "" })}
+        confirmLabel={tr("撤销分享", "Revoke access")}
         cancelLabel={tr("取消", "Cancel")}
         onCancel={() => setRemoving(undefined)}
         onConfirm={() => {

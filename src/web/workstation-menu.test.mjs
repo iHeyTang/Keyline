@@ -16,6 +16,8 @@ const result = await build({
                export { MobileMeTab } from "./mobile/MobileMeTab";
                export { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
                export { CloudNavigation } from "../panels/CloudNavigation";
+               export { TeamHub } from "../panels/TeamHub";
+               export { SpaceMembersSection } from "../panels/SpaceCollaborationModal";
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
   },
   bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
@@ -29,7 +31,7 @@ const result = await build({
     },
   }],
 });
-const { desktopComputerMenu, WorkstationBar, CloudNavigation, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
+const { desktopComputerMenu, WorkstationBar, CloudNavigation, TeamHub, SpaceMembersSection, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
   "data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64")
 );
 const home = { deviceId: "home", name: "家里 Mac mini", platform: "darwin", online: true };
@@ -110,16 +112,35 @@ test("native selection only opens other computers and keeps the local host selec
   assert.doesNotMatch(view, /Browser/);
 });
 
-test("team membership controls the footer independently of the current computer", () => {
-  for (const teamCount of [0, 1, 3]) {
-    const footer = renderToStaticMarkup(React.createElement(CloudNavigation, {
-      teamCount, servicesActive: true, teamsOpen: false,
-    }));
-    assert.match(footer, /云服务|Cloud services/);
-    assert.equal((footer.match(/aria-current="page"/g) ?? []).length, 1);
-    assert.equal(/我的团队|My teams/.test(footer), teamCount > 0);
-    assert.equal(footer.includes("<small>" + teamCount + "</small>"), teamCount > 0);
-  }
+test("the desktop and web sidebar only exposes cloud services, independent of membership", () => {
+  const footer = renderToStaticMarkup(React.createElement(CloudNavigation, { servicesActive: true }));
+  assert.match(footer, /云服务|Cloud services/);
+  assert.equal((footer.match(/aria-current="page"/g) ?? []).length, 1);
+  assert.equal((footer.match(/<button/g) ?? []).length, 1);
+  assert.doesNotMatch(footer, /团队|[Tt]eams/);
+});
+
+test("team management opens on membership and always offers shared files before quota loads", () => {
+  const teams = [{ id: "lab", name: "Lab", myRole: "owner", memberCount: 2, templateCount: 7 }];
+  const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
+  const detail = view();
+  assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.match(detail, /生成邀请链接|Invite Link/);
+  assert.match(detail, /共享文件|>Files</);
+  assert.match(detail, /席位与套餐|Seats &amp; plans/);
+  assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
+  const list = view({current: ""});
+  assert.match(list, /2 人|2 members/);
+  assert.doesNotMatch(list, /7 项资源|7 resources/);
+  const plan = view({initialTab: "plan"});
+  assert.match(plan, /aria-pressed="true"[^>]*>(席位与套餐|Seats &amp; plans)/);
+  assert.match(plan, /团队编号|Team ID/);
+  const membership = personalSharing => renderToStaticMarkup(React.createElement(SpaceMembersSection, {
+    cloudSignedIn: true, personalSharing, organization: { id: "lab", cloudSpaceId: "lab", cloudSpaceRole: "member" },
+  }));
+  assert.match(membership(true), /资源和文件归分享者|Members own what they share/);
+  assert.doesNotMatch(membership(false), /资源和文件归分享者|Members own what they share/);
+  assert.doesNotMatch(membership(true), /生成邀请链接|Invite Link/);
 });
 
 test("desktop shows even a single computer in the existing switcher without an extra row", () => {
@@ -204,15 +225,16 @@ test("mobile roots identify the current computer even when it is the only one", 
   assert.match(both, /家里/);
 });
 
-test("mobile Me keeps cloud services and devices available and only shows joined teams", () => {
+test("mobile Me offers team management before joining a team and shows the count after joining", () => {
   const me = teamCount => renderMobile(MobileMeTab, { workstations: [] }, "me", {
     teamCount, installGuide: { isStandalone: true },
   });
   const personal = me(0);
   assert.match(personal, /云服务|Cloud services/);
   assert.match(personal, /设备管理|Devices/);
-  assert.doesNotMatch(personal, /增值服务|Add-on Services|我的团队|My teams/);
-  assert.match(me(2), /(?:云服务|Cloud services).*?(?:我的团队|My teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
+  assert.match(personal, /团队管理|Manage teams/);
+  assert.doesNotMatch(personal, /增值服务|Add-on Services|m-cell-value">0</);
+  assert.match(me(2), /(?:云服务|Cloud services).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
 });
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
@@ -229,9 +251,9 @@ test("offline and invalid computer states stay explicit and keep cloud services 
   const invalid = renderMobile(MobileComputerStart, unavailable);
   assert.match(invalid, /指定的电脑不可用|Computer unavailable/);
   assert.match(invalid, /云服务|Cloud services/);
-  assert.doesNotMatch(invalid, /我的团队|My teams/);
+  assert.doesNotMatch(invalid, /团队管理|Manage teams/);
   assert.match(invalid, /选择电脑|Choose computer/);
-  assert.match(renderMobile(MobileComputerStart, unavailable, "tasks", { onTeams() {} }), /我的团队|My teams/);
+  assert.match(renderMobile(MobileComputerStart, unavailable, "tasks", { onTeams() {} }), /团队管理|Manage teams/);
 });
 
 test("title abbreviations never collapse two distinct computers with the same prefix", () => {

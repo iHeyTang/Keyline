@@ -630,7 +630,7 @@ function ShortcutsReferencePanel({
     },
     {
       id: "org",
-      label: tr("打开我的团队", "Open my teams"),
+      label: tr("打开团队管理", "Manage teams"),
       renderKey: () => <KeyCombo combo={{ keys: [mod, shift, "O"] }} />,
     },
     {

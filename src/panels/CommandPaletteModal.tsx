@@ -337,10 +337,10 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:teams",
             group: quickCommandsGroup,
-            title: tr("打开我的团队", "Open my teams"),
-            subtitle: tr("创建或加入团队，查看共享资源", "Create or join a team and browse shared resources"),
+            title: tr("打开团队管理", "Manage teams"),
+            subtitle: tr("管理成员和分享权限，创建或加入团队", "Manage members and sharing permissions, create or join teams"),
             shortcut: isMac ? "⌘⇧O" : "Ctrl+Shift+O",
-            keywords: ["team", "团队", "团队协作", "云协作", "邀请"],
+            keywords: ["team", "团队", "我的团队", "团队管理", "团队协作", "云协作", "邀请", "成员", "分享权限"],
             onSelect: onOpenTeams,
           }]
         : []),
@@ -401,7 +401,7 @@ export function CommandPaletteModal({
         id: "cmd:services",
         group: quickCommandsGroup,
         title: tr("打开云服务", "Open cloud services"),
-        subtitle: tr("查看 AI 额度、附件中转和团队套餐", "View AI allowance, file transfer and team plans"),
+        subtitle: tr("查看个人额度、管理分享和团队席位", "View personal usage, manage sharing and team seats"),
         keywords: ["云服务", "增值服务", "套餐", "中转", "额度", "cloud", "services", "plans", "quota"],
         onSelect: () => onNavigate("settings", "services"),
       },

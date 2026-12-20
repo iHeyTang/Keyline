@@ -474,8 +474,8 @@ export function TemplateShareModal({
                 : tr("发布成功", "Published")} ·{" "}
               {publishedResult.template.visibility === "space"
                 ? tr(
-                    "已分享给「{name}」，仅团队成员可见",
-                    "Published to \"{name}\" team (members only, hidden from public Marketplace)",
+                    "已授权「{name}」的成员访问",
+                    "Shared with members of “{name}”",
                     { name: selectedTeam?.name || tr("所选团队", "Selected team") },
                   )
                 : publishedResult.template.visibility === "unlisted"
@@ -915,7 +915,7 @@ export function TemplateShareModal({
                   onChange={(e) => setVisibility(e.target.value as MarketplaceVisibilityMode)}
                 >
                   <option value="public">{tr("公开上架模板广场（所有人可搜到并安装）", "Public on Marketplace (discoverable and installable by everyone)")}</option>
-                  <option value="space">{tr("仅团队成员可见", "Team members only")}</option>
+                  <option value="space">{tr("仅分享给指定团队", "Share with selected teams only")}</option>
                   <option value="unlisted">{tr("仅持链接可见（Unlisted，适合内部或好友分享）", "Unlisted (accessible via link only, ideal for internal or private sharing)")}</option>
                 </select>
                 {visibility === "space" && cloudSignedIn && (
