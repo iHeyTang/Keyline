@@ -10,6 +10,10 @@
   "version": "1.0.0",
   "description": "一句话说明用途",
   "keywords": ["关键词1", "关键词2"],
+  "recommendation": {
+    "intents": ["整理访谈反馈", "汇总受访者意见", "cluster feedback"],
+    "exclude": ["转录录音", "翻译"]
+  },
   "os": ["macos"],
   "entry": "command.mjs",
   "ui": "a2ui",
@@ -31,6 +35,8 @@
 }
 ```
 
+- **可选的场景推荐**。用 `recommendation.intents` 列出用户会说的具体短语，`exclude` 可声明易混淆的例外。两组各最多 24 条，每条 2–80 个字符，按文字匹配。宿主在本机匹配，也能使用旧工具的名称与关键词。推荐不运行工具，也不授予文件访问权。
+- **可选的材料声明**。v2 A2UI 工具可声明 `"materialInput": {"extensions":["csv","xlsx"],"minFiles":1,"maxFiles":10,"acceptsText":true}`。用户确认后，`init` 可从 `input.keylineMaterials` 取所选文件或选区，另从 `input.keylineQuestion` 取本次问题。两者均可能缺省。问题和材料分开处理，避免把用户提问当成数据、文件路径或执行授权。
 - **slug**：小写字母或数字开头，仅含 `a-z0-9._-`（1～64 字符），升级时保持不变。
 - **permissions（最小必要权限）**：
   - **基础沙盒权限**：`storage`、`secrets`、`fs:read`、`fs:write`（高风险）、`net:read`、`net:write`（高风险）、`clipboard:write`、`env:read`、`process:exec`（高风险）。纯文本/计算留空数组 `[]`。需要令牌/密码时务必声明 `secrets`。

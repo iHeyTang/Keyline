@@ -427,6 +427,7 @@ export interface MicroToolProjectContext {
 
 export interface ToolRegistryRecord {
   materialInput?: import("./material-input.ts").MaterialInput;
+  recommendation?: import("./tool-recommendation.ts").ToolRecommendation;
   id: string;
   slug: string;
   title: string;
@@ -472,6 +473,7 @@ export interface ToolEmbedRecord {
 
 export interface ToolRegistryInput {
   materialInput?: import("./material-input.ts").MaterialInput;
+  recommendation?: import("./tool-recommendation.ts").ToolRecommendation;
   id?: string;
   slug: string;
   title: string;
@@ -551,6 +553,7 @@ export interface ToolExportResult {
 
 export interface KtoolImportPreview {
   materialInput?: import("./material-input.ts").MaterialInput;
+  recommendation?: import("./tool-recommendation.ts").ToolRecommendation;
   format: "ktool-zip-v2" | "ktool-json-v1" | "directory";
   id: string;
   slug: string;
