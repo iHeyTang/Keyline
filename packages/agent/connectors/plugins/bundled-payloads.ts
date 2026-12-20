@@ -172,4 +172,3 @@ export function renderWeComPayloads(message: OutboundMessage): string[] {
   const body = mentionPrefix ? `${mentionPrefix} ${cleanBody}`.trim() : cleanBody;
   return chunkText(`${titlePrefix}${body}`.trim(), 3_800);
 }
-

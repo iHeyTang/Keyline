@@ -52,7 +52,7 @@ function fixture(t) {
     }
     writeFileSync(registryFile, JSON.stringify(doc));
   }
-  return { open, pack, legacyWrite, metadata: join(dataDir, "plugins", ".registry-metadata.json") };
+  return { open, pack, legacyWrite, registryFile, metadata: join(dataDir, "plugins", ".registry-metadata.json") };
 }
 
 test("rewriting a registry on a legacy host preserves the signed publisher, skill and panel after switching back", async t => {
@@ -111,4 +111,19 @@ test("a v1 connector upgraded to multiple named platforms retains its original b
   assert.equal(updated.connectorPlatforms[1], first.connectorPlatforms[0]);
   legacyWrite();
   assert.deepEqual(open().getPlugin(slug).connectorPlatforms, updated.connectorPlatforms);
+});
+
+test("existing pinned skills survive a legacy rewrite without trusting modified skills", async t => {
+  for (const tamper of [false, true]) {
+    const { open, pack, legacyWrite, registryFile, metadata } = fixture(t);
+    const installed = await open().importPlugin(pack());
+    const doc = JSON.parse(readFileSync(registryFile, "utf8"));
+    delete doc.plugins[slug].installDigest;
+    writeFileSync(registryFile, JSON.stringify(doc));
+    rmSync(metadata);
+    if (tamper) writeFileSync(join(installed.packageDir, skill), "not the imported instructions");
+    assert.equal(open().listCapabilitySkills(slug).length, tamper ? 0 : 1);
+    legacyWrite();
+    assert.equal(open().listCapabilitySkills(slug).length, tamper ? 0 : 1);
+  }
 });

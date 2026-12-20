@@ -37,6 +37,11 @@ export function CapabilityGrants({
     ...(scopeProject && projectId ? { projectId } : {}),
     ...(scopeResource && action.resourceKey ? { resourceId: resource.trim() } : {}),
   };
+  const dependencies = actions.filter(a => action && (a.id === action.previewAction ||
+    (action.risk === "paid" && a.id === action.followUp)));
+  const missing = dependencies.filter(a => !mine.some(g => g.actionId === a.id &&
+    (!g.projectId || g.projectId === target?.projectId) &&
+    (!g.resourceId || g.resourceId === target?.resourceId)));
   const duplicate = target && mine.some((grant) =>
     grant.actionId === target.actionId && grant.projectId === target.projectId && grant.resourceId === target.resourceId);
 
@@ -75,6 +80,11 @@ export function CapabilityGrants({
             }}>
               {actions.map((item) => <option key={item.id} value={item.id}>{item.title} · {capabilityRiskLabel(item.risk)}</option>)}
             </select>
+            {missing.length > 0 && <p role="status">
+              {tr("使用此操作还需单独授权以下操作，范围须覆盖同一账号、项目与资源。",
+                  "Grant these actions separately for the same account, project and resource.")}
+              {missing.map(a => <button type="button" key={a.id} onClick={() => setSelected(a.id)}>{a.title}</button>)}
+            </p>}
             {projectId && (
               <label className="kl-cap-check">
                 <input type="checkbox" checked={scopeProject} onChange={(e) => setScopeProject(e.target.checked)} />

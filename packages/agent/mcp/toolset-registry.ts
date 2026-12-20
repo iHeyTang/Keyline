@@ -1,6 +1,6 @@
 import type { PartnerCapabilityKey } from "../protocol.ts";
 import {
-  bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool,
+  bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool, wantsBrowserForUrl,
 } from "../connectors/plugins/bundled-legacy-toolsets.ts";
 import { browserToolAccess } from "./browser-policy.ts";
 import {
@@ -25,10 +25,6 @@ export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>
     skillHint: "keyline-browser",
   },
   ...bundledLegacyToolsets,
-  github: {
-    id: "github",
-    summary: "GitHub repos, issues, PR diffs, comments & watchers",
-  },
   automation: {
     id: "automation",
     summary: "scheduled tasks, folder/web watchers & launcher quick actions",
@@ -73,7 +69,6 @@ export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>
 export const MCP_TOOLSET_ORDER: readonly McpToolsetId[] = [
   "browser",
   ...Object.values(bundledLegacyToolsets).map(toolset => toolset.id),
-  "github",
   "automation",
   "micro_tool_dev",
   "partner_admin",
@@ -107,7 +102,6 @@ export const LEGACY_TO_CANONICAL_TOOL: Readonly<Record<string, string>> = {
   connector_qr_begin: "connector_qr",
   connector_qr_poll: "connector_qr",
   connector_update_binding: "connector_upsert",
-  github_issue_search: "github_issue_list",
 };
 
 export function resolveCanonicalToolName(name: string): string {
@@ -264,12 +258,6 @@ export function normalizeCanonicalToolInvocation(
       return { handlerToolName: "connector_upsert", handlerArgs: args };
     }
 
-    case "github_issue_list":
-      if (typeof args.query === "string" && args.query.trim()) {
-        return { handlerToolName: "github_issue_search", handlerArgs: args };
-      }
-      return { handlerToolName: "github_issue_list", handlerArgs: args };
-
     default:
       return normalizeLegacyConnectorTool(toolName, args) ?? { handlerToolName: toolName, handlerArgs: args };
   }
@@ -425,8 +413,6 @@ export function capabilityToUnlockedToolsets(capability: PartnerCapabilityKey): 
   }
 }
 
-const GITHUB_URL_OR_INTENT_RE =
-  /(?:github\.com\/[^\s]+|\bgithub\s+(?:issue|issues|pr|prs|pull\s+request|repo|repos|仓库|评论|工单)\b|github_(?:repo|issue|pr|connections|watcher))/i;
 const GENERIC_HTTP_URL_RE = /https?:\/\/[^\s<>"'`)]+/gi;
 const BROWSER_INTENT_RE =
   /(?:内置浏览器|内部浏览器|侧(?:边)?栏浏览器|侧栏打开|展示画布|查看画布|边做边看|当前网页|网页引用|打开网页|浏览器打开|访问网页|网页截图|帮我登录|页面截图|browser_open|browser_snapshot|playwright)/i;
@@ -451,13 +437,9 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   const skillSet = new Set(input.explicitSkillIds ?? []);
   const projectUrls = (input.projectContextUrls ?? []).join(" ");
 
-  const github = input.externalPlatform === "github"
-    || GITHUB_URL_OR_INTENT_RE.test(prompt)
-    || /github\.com/i.test(projectUrls);
-
   const urls = prompt.match(GENERIC_HTTP_URL_RE) ?? [];
   // Legacy document tools and the browser can both be useful for a URL.
-  const hasBrowserUrl = urls.some((raw) => !/^https?:\/\/(?:[\w-]+\.)*github\.com(?=[/:?#]|$)/i.test(raw));
+  const hasBrowserUrl = urls.some(wantsBrowserForUrl);
 
   const browser = Boolean(input.hasActiveBrowserTabs)
     || skillSet.has("keyline-browser")
@@ -471,14 +453,13 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   if (skillSet.has("keyline-browser")) unlocked.add("browser");
   const legacyHints: McpHotContextHints = {};
   for (const { id, skillHint, matches } of Object.values(bundledLegacyToolsets)) {
-    if (skillSet.has(skillHint)) unlocked.add(id);
-    if (input.externalPlatform === id || skillSet.has(skillHint) || matches(prompt)) legacyHints[id] = true;
+    if (skillHint && skillSet.has(skillHint)) unlocked.add(id);
+    if (input.externalPlatform === id || (skillHint && skillSet.has(skillHint)) || matches(prompt, projectUrls)) legacyHints[id] = true;
   }
 
   return {
     ...(browser ? { browser: true } : {}),
     ...legacyHints,
-    ...(github ? { github: true } : {}),
     ...(input.hasProject ? { project: true } : {}),
     ...(unlocked.size > 0 ? { unlockedToolsets: [...unlocked] } : {}),
   };

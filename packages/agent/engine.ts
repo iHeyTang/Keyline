@@ -17799,25 +17799,8 @@ export class AgentEngine {
       return;
     }
 
-    // 3. GitHub Repository Watcher task: optional external IM/Webhook push
-    const ghMatch = reqId?.match(/^ghwatch:(ghwatch:[^:]+):/);
-    if (ghMatch && status === "completed") {
-      const watcherId = ghMatch[1];
-      let ghWatcher;
-      try {
-        ghWatcher = this.store.background.githubWatcher(watcherId);
-      } catch {
-        ghWatcher = undefined;
-      }
-      if (ghWatcher?.notifyConnectorBindingId) {
-        this.pushAutomationSummaryToConnector({
-          bindingId: ghWatcher.notifyConnectorBindingId,
-          explicitChatId: ghWatcher.notifyExternalChatId,
-          header: `【GitHub 监听处理完成】${task.title}`,
-          body: finalText,
-        });
-      }
-    }
+    const notification = status === "completed" && this.repositoryAdapter.summaryTarget(reqId ?? undefined, task.title);
+    if (notification) this.pushAutomationSummaryToConnector({ ...notification, body: finalText });
   }
 
   private pushAutomationSummaryToConnector(params: {
@@ -17830,19 +17813,31 @@ export class AgentEngine {
     const record = this.store.connectors.listPartnerConnectors().find((item) => item.binding.id === targetRef);
     const endpoint = record?.endpoint ?? this.store.connectors.getEndpoint(targetRef);
     if (!endpoint?.enabled || (record && (!record.binding.enabled || record.binding.outboundPolicy === "read_only"))) return;
+    const plugin = this.connectors.tryGetPlugin(endpoint.platform);
+    if (!plugin || (!plugin.capabilities.outbound.canSendProactive && !plugin.capabilities.outbound.canReply)) return;
     const links = record
       ? this.store.connectors.listChannelLinksForAgent(record.binding.agentId, endpoint.platform).filter((l) => l.endpointId === endpoint.id)
       : this.store.connectors.listChannelLinksForEndpoint(endpoint.id);
-    const matchedLink = params.explicitChatId?.trim()
-      ? links.find(l => l.externalChatId === params.explicitChatId?.trim() && !l.externalThreadId)
-      : links.find(l => l.sourceKind === "owner_dm" && !l.externalThreadId);
-    const externalChatId = params.explicitChatId?.trim()
-      || matchedLink?.externalChatId
-      || endpoint.config.ownerDmChatId
-      || endpoint.config.ownerOpenIds?.[0]
-      || endpoint.config.ownerCanonicalIds?.[0]
-      || this.connectors.getPlugin(endpoint.platform).defaultPushTarget;
+    const explicitId = params.explicitChatId?.trim();
+    const possible = links.filter(l => !l.externalThreadId &&
+      (explicitId ? l.externalChatId === explicitId : l.sourceKind === "owner_dm"));
+    if (possible.length > 1) return;
+    const matchedLink = possible[0];
+    const owners = [...new Set([...(endpoint.config.ownerOpenIds ?? []), ...(endpoint.config.ownerCanonicalIds ?? [])])];
+    const externalChatId = explicitId || matchedLink?.externalChatId || endpoint.config.ownerDmChatId ||
+      plugin.defaultPushTarget || (owners.length === 1 ? owners[0] : undefined);
     if (!externalChatId) return;
+    if (!plugin.capabilities.outbound.canSendProactive && endpoint.config.ownerDmChatId !== externalChatId) return;
+    if (record && !plugin.defaultPushTarget) {
+      const { scope } = record.binding;
+      const group = matchedLink?.sourceKind === "group" || matchedLink?.sourceKind === "forum_thread";
+      if (scope.muteChatIds?.includes(externalChatId)) return;
+      if (group && (scope.groupPolicy === "disabled" ||
+        (scope.groupPolicy === "allowlist" && !scope.allowChatIds?.includes(externalChatId)))) return;
+      if (!group && !scope.allowDm) return;
+      if (!matchedLink && !owners.includes(externalChatId) && externalChatId !== endpoint.config.ownerDmChatId &&
+          !scope.allowChatIds?.includes(externalChatId)) return;
+    }
 
     const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
     const text = `${params.header}\n\n${cleanBody}`;

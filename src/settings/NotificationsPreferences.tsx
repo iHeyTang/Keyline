@@ -308,8 +308,8 @@ export function NotificationsPreferences({
             active: false,
             text: tr("未连接外部渠道", "No External Channels"),
             tooltip: tr(
-              "先在「设置 → 外部连接」接入飞书、微信、企业微信或钉钉（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
-              "Connect Feishu, WeChat, WeCom, or DingTalk in Settings → Connections (no Partner binding required), then send a direct message to the bot to enable.",
+              "先在「设置 → 外部连接」接入支持远程审批的消息渠道（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
+              "Connect a messaging service that supports remote approvals in Settings → Connections (no Partner binding required), then send a direct message to the bot to enable.",
             ),
           }
         : remoteSnap.requiresExplicitSelection
@@ -725,8 +725,8 @@ export function NotificationsPreferences({
           <SettingsRow
             label={tr("离桌同步待处理任务", "Away-from-Desk Task Sync")}
             tooltip={tr(
-              "任务本轮交付后若你在电脑端未及时查看，将把简明进展与快捷选项同步到指定手机渠道；在飞书/微信私聊中也支持 /盘面、/简报、/停、/派 等远程指令。",
-              "When a task turn finishes and you haven't viewed it on desktop, syncs a brief summary and quick options to your selected mobile channel. Remote commands like /盘面, /简报, /停, and /派 also work in Feishu/WeChat DMs.",
+              "任务本轮交付后若你在电脑端未及时查看，将把简明进展与快捷选项同步到指定手机渠道；在支持远程指令的渠道私聊中可使用 /盘面、/简报、/停、/派 等远程指令。",
+              "When a task turn finishes and you haven't viewed it on desktop, syncs a brief summary and quick options to your selected mobile channel. Remote commands like /盘面, /简报, /停, and /派 are available in supported direct messages.",
             )}
           >
             <div className="settings-inline-controls">

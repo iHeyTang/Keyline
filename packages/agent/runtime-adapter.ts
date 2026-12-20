@@ -64,6 +64,8 @@ export interface RuntimeProbeResult {
 }
 
 export interface RuntimeMcpEndpoint {
+  /** Local-only hook. Serialized or older endpoint configurations may omit it. */
+  waitForCatalog?: (signal: AbortSignal, timeout?:number) => Promise<boolean>;
   toolTimeoutSeconds?: number;
   url: string;
   token: string;
@@ -4524,6 +4526,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           entry.sessionMcpTokens.set(activeSessionId, currentMcpToken);
         }
 
+        // Gemini ACP can finish session/new before its MCP client lists tools.
+        // Wait once for this grant, before sending the first user prompt. Never
+        // replay a possibly side-effecting prompt to recover missing tools.
+        if (request.provider.preset === "gemini" && request.mcpEndpoint?.waitForCatalog &&
+            !await request.mcpEndpoint.waitForCatalog(request.signal)) {
+          throw new Error(request.signal.aborted ? "运行已停止。" : "Gemini 未完成 Keyline 工具加载，未提交本轮请求。请检查 MCP 连接后重试。");
+        }
         const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
         if (acpModelOverride) {
           try {

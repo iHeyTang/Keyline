@@ -249,3 +249,25 @@ test("manual resource links stay within an owned local matter and only persist a
   host.runtime.grant(grant,false);
   assert.ok(host.runtime.list(local).receipts.every(r=>!r.reference&&!r.result));
 });
+
+test("exposed preview tools require an independent grant for the same account and scope", async t => {
+  const setup = structuredClone(sample);
+  setup.actions.find(a => a.id === "preview").expose = ["agent"];
+  const registry = {capabilityManifests:()=>[{manifest:{slug:target.slug,version:"1",contributes:parseCapabilities(setup,["default"])},
+    generation:1,platforms:new Map([["default","ext:"+target.slug]])}]};
+  const store={dataDir:temp(t),workspace:{getAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
+  const connectors = {store:{listEndpoints:p=>p==="ext:"+target.slug?[{id:target.endpointId,label:"One",enabled:true}]:[]}};
+  const host=new CapabilityHost({registry,connectors,store,mcp:{close(){}},browser:{getStatus:()=>({tabs:[]})}});
+  t.after(()=>host.close());
+  const granted={...target,agentId:scope.agentId,resourceId:"A"};
+  const visible=()=>host.runtime.tools(scope).some(t=>t.target.actionId===target.actionId);
+  host.runtime.grant(granted,true);
+  assert.equal(visible(),false);
+  await assert.rejects(host.runtime.invoke(target,{ticket:"A",text:"new"},"one",scope,"agent"),/授权预览/);
+  host.runtime.grant({...granted,actionId:"preview",resourceId:"B"},true);
+  assert.equal(visible(),false);
+  host.runtime.grant({...granted,actionId:"preview"},true);
+  assert.equal(visible(),true);
+  host.runtime.grant({...granted,actionId:"preview"},false);
+  assert.equal(visible(),false);
+});

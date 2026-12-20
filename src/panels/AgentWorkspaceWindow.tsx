@@ -8557,7 +8557,7 @@ export function AgentWorkspaceWindow({
                             variant="compact"
                             selectedLabel={selectedSchedEndpoint ? `${platformShort(selectedSchedEndpoint.platform)} · ${selectedSchedEndpoint.label}` : tr("仅保留在工作台", "Workspace only")}
                             value={selectedSchedEndpoint?.id ?? schedNotifyBindingId}
-                            onChange={(e) => setSchedNotifyBindingId(e.target.value)}
+                            onChange={(e) => { setSchedNotifyBindingId(e.target.value); setSchedNotifyChatId(""); }}
                           >
                             <option value="">{tr("仅保留在工作台", "Workspace only")}</option>
                             {pushEndpoints.map((ep) => (
@@ -8900,7 +8900,7 @@ export function AgentWorkspaceWindow({
                             variant="compact"
                             selectedLabel={selectedWatchEndpoint ? `${platformShort(selectedWatchEndpoint.platform)} · ${selectedWatchEndpoint.label}` : tr("仅保留在工作台", "Workspace only")}
                             value={selectedWatchEndpoint?.id ?? watchNotifyBindingId}
-                            onChange={(e) => setWatchNotifyBindingId(e.target.value)}
+                            onChange={(e) => { setWatchNotifyBindingId(e.target.value); setWatchNotifyChatId(""); }}
                           >
                             <option value="">{tr("仅保留在工作台", "Workspace only")}</option>
                             {pushEndpoints.map((ep) => (

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { boundText, type ExternalSignal, type SignalFlowRule } from "../../protocol.ts";
+import { boundText, type StagedActionRecord, type ExternalSignal, type SignalFlowRule } from "../../protocol.ts";
 import type { GitHubCommentSummary, GitHubIssueSummary } from "./github-workspace.ts";
 
 export interface GitHubSignalDeps {
@@ -33,7 +33,7 @@ export function pollGitHubSource(flow: SignalFlowRule, deps: GitHubSignalDeps, h
       const signals: ExternalSignal[] = [];
 
       if (wantIssues) {
-        const etagKey = `${flow.id}:gh_issues`;
+        const etagKey = JSON.stringify([flow.id, src.endpointId, src.repo, "issues"]);
         const res = await deps.listGitHubIssues({
           endpointId: src.endpointId,
           repo: src.repo,
@@ -84,7 +84,7 @@ export function pollGitHubSource(flow: SignalFlowRule, deps: GitHubSignalDeps, h
       }
 
       if (wantComments && deps.listGitHubComments) {
-        const etagKey = `${flow.id}:gh_comments`;
+        const etagKey = JSON.stringify([flow.id, src.endpointId, src.repo, "comments"]);
         const res = await deps.listGitHubComments({
           endpointId: src.endpointId,
           repo: src.repo,
@@ -128,4 +128,36 @@ export function pollGitHubSource(flow: SignalFlowRule, deps: GitHubSignalDeps, h
 
       return { signals };
     })();
+}
+
+export interface GitHubStagedDeps {
+  commentGitHubIssue: (params: {
+    endpointId?: string;
+    repo: string;
+    issueNumber: number;
+    body: string;
+  }) => Promise<{ ok: boolean; htmlUrl?: string; error?: string }>;
+}
+
+export function dispatchGitHubAction(
+  action: StagedActionRecord, params: Record<string,unknown>, deps: GitHubStagedDeps, helpers:{asString(value:unknown):string},
+) {
+  if (action.actionType !== "github_issue_comment") return;
+  const {asString} = helpers;
+  return (async () => {
+    const repo = asString(params.repo);
+    const issueNumber = Number(params.issueNumber);
+    const body = asString(params.body);
+    if (!repo || !Number.isFinite(issueNumber) || !body) {
+      throw new Error("GitHub 评论需要 repo、issueNumber 和 body。");
+    }
+    const res = await deps.commentGitHubIssue({
+      ...(asString(params.endpointId) ? { endpointId: asString(params.endpointId) } : {}),
+      repo,
+      issueNumber: Math.floor(issueNumber),
+      body,
+    });
+    if (!res.ok) throw new Error(res.error || "发表 GitHub 评论失败。");
+    return { ok: true, ...(res.htmlUrl ? { htmlUrl: res.htmlUrl } : {}) };
+  })();
 }

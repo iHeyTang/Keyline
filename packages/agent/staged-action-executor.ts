@@ -32,12 +32,6 @@ export interface StagedActionExecutorDeps extends BundledStagedDeps {
     replyToMessageId?: string;
     replyContext?: Record<string, unknown>;
   }) => Promise<{ ok: boolean; externalMessageId?: string; error?: string }>;
-  commentGitHubIssue: (params: {
-    endpointId?: string;
-    repo: string;
-    issueNumber: number;
-    body: string;
-  }) => Promise<{ ok: boolean; htmlUrl?: string; error?: string }>;
   writeProjectWiki: (params: {
     projectId: string;
     relativePath: string;
@@ -257,23 +251,6 @@ export class StagedActionExecutor {
         });
         if (!res.ok) throw new Error(res.error || "发送外部消息失败。");
         return { ok: true, ...(res.externalMessageId ? { externalMessageId: res.externalMessageId } : {}) };
-      }
-
-      case "github_issue_comment": {
-        const repo = asString(params.repo);
-        const issueNumber = Number(params.issueNumber);
-        const body = asString(params.body);
-        if (!repo || !Number.isFinite(issueNumber) || !body) {
-          throw new Error("GitHub 评论需要 repo、issueNumber 和 body。");
-        }
-        const res = await this.deps.commentGitHubIssue({
-          ...(asString(params.endpointId) ? { endpointId: asString(params.endpointId) } : {}),
-          repo,
-          issueNumber: Math.floor(issueNumber),
-          body,
-        });
-        if (!res.ok) throw new Error(res.error || "发表 GitHub 评论失败。");
-        return { ok: true, ...(res.htmlUrl ? { htmlUrl: res.htmlUrl } : {}) };
       }
 
       case "project_wiki_write": {

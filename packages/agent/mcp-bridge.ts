@@ -65,6 +65,9 @@ interface RunPluginTool {
 export class LocalMcpBridge {
   private readonly store: AgentStore;
   private readonly callbacks: McpBridgeCallbacks;
+  // Only the response to a real client request marks discovery complete.
+  // In-process catalog inspection (Pi, prompts, settings) does not count.
+  private readonly catalogs = new WeakMap<McpRunGrant, () => void>();
   private readonly grants = new Map<string, McpRunGrant>();
   private readonly approvedLegacyReads = new WeakMap<McpRunGrant, Map<string, Promise<"approved" | "rejected">>>();
   private server?: Server;
@@ -135,9 +138,32 @@ export class LocalMcpBridge {
       ...(input.hotContext?.unlockedToolsets ?? []),
       ...(input.unlockedToolsets ?? []),
     ]);
-    this.grants.set(token, { ...input, unlockedToolsets, token });
+    const grant = { ...input, unlockedToolsets, token };
+    this.grants.set(token, grant);
+    let ready = false;
+    const pending = new Set<() => void>();
+    this.catalogs.set(grant, () => {
+      ready = true;
+      for (const notify of pending) notify();
+      pending.clear();
+    });
     const bridgeScript = resolveBridgeScript();
     return {
+      waitForCatalog: (signal: AbortSignal, timeout = 10_000) => {
+        if (ready) return Promise.resolve(this.grants.get(token) === grant && !signal.aborted);
+        if (signal.aborted || this.grants.get(token) !== grant) return Promise.resolve(false);
+        return new Promise<boolean>(resolve => {
+          const finish = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", finish);
+            pending.delete(finish);
+            resolve(ready && !signal.aborted && this.grants.get(token) === grant);
+          };
+          const timer = setTimeout(finish, timeout);
+          signal.addEventListener("abort", finish, {once:true});
+          pending.add(finish);
+        });
+      },
       url: this.externalProxyUrl ?? upstreamUrl,
       token,
       stdioBridgeCommand: process.execPath,
@@ -279,6 +305,7 @@ export class LocalMcpBridge {
     try {
       const result = await this.handleRpc(grant, String(method ?? ""), params);
       res.writeHead(200, { "content-type": "application/json" });
+      if (method === "tools/list") res.once("finish", () => this.catalogs.get(grant)?.());
       res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
     } catch (error) {
       const code = error && typeof error === "object" && "rpcCode" in error && typeof (error as { rpcCode?: unknown }).rpcCode === "number"

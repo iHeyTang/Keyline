@@ -10,7 +10,7 @@ export function pushInfo(platform: ConnectorPlatform) {
   const aliases = [slug, label, dynamic?.name?.split(/[（(]/)[0], ...local?.pushAliases ?? [], ...legacyChannelNames[platform] ?? []]
     .filter((s): s is string => Boolean(s && s.trim().length > 1 && s.length <= 64));
   return { label, aliases, defaultTarget: local?.defaultPushTarget,
-    allowed: local ? !!local.canSendProactive : dynamic ? dynamic.role === "im_chat" && dynamic.canSendProactive !== false : platform.startsWith("ext:") };
+    allowed: local ? !!local.canSendProactive : dynamic?.role === "im_chat" && dynamic.canSendProactive === true };
 }
 
 export function availablePushConnection(record: PartnerConnectorRecord) {

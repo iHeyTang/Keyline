@@ -92,6 +92,21 @@ export class GitHubRuntime {
     };
   }
 
+  summaryTarget(requestId: string | undefined, title: string) {
+    const match = requestId?.match(/^ghwatch:(ghwatch:[^:]+):/);
+    if (!match) return;
+    try {
+      const watcher = this.store.background.githubWatcher(match[1]!);
+      if (watcher?.enabled && watcher.notifyConnectorBindingId) {
+        return {
+          bindingId: watcher.notifyConnectorBindingId,
+          explicitChatId: watcher.notifyExternalChatId,
+          header: `【GitHub 监听处理完成】${title}`,
+        };
+      }
+    } catch { /* The watcher may have been removed while its job was running. */ }
+  }
+
   removeEndpoint(endpointId:string) {
     // Disable any GitHub watchers tied to this deleted endpoint so they never spin with stale IDs
     for (const w of this.store.background.listGitHubWatchers()) {

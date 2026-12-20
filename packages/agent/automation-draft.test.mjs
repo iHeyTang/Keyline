@@ -8,6 +8,7 @@ import {
   draftAutomationLocally,
   mergeAutomationAiOutput,
 } from "./automation-draft.ts";
+import { registerDynamicPlatformMetadata, unregisterDynamicPlatformMetadata } from "./connectors/types.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 
@@ -506,7 +507,12 @@ test("AgentEngine end-to-end RPCs: automation_draft_from_text -> automation_appl
   }
 });
 
-test("explicit external push uses active provider, never another endpoint or ambiguous account", () => {
+test("explicit external push uses active provider, never another endpoint or ambiguous account", (t) => {
+  for (const slug of ["keyline-connector-slack","keyline-connector-telegram","agent-wechat"]) {
+    const platform = "ext:" + slug;
+    registerDynamicPlatformMetadata({ platform, role:"im_chat", canSendProactive:true });
+    t.after(() => unregisterDynamicPlatformMetadata(platform));
+  }
   const ctx={agents:[],projects:[],playbooks:[],externalChannelLinks:[],timeZone:"Asia/Shanghai"};
   const mk=(platform,id,enabled=true)=>({endpoint:{platform,id,label:id,enabled,config:{}},
     binding:{id:"binding-"+id,enabled:true,agentId:"a",scope:{}}});
@@ -520,4 +526,11 @@ test("explicit external push uses active provider, never another endpoint or amb
   assert.equal(draft("微信",[mk("ext:agent-wechat","device"),mk("wechat","native")]).notifyConnectorBindingId,undefined);
   assert.equal(draft("Webhook",[hook]).notifyExternalChatId,"webhook:default");
   assert.equal(draft("Slack",[hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Slack 财务群",[one,hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("unknown",[mk("ext:unknown","removed")]).notifyConnectorBindingId,undefined);
+  const ctx2=makeBaseContext();
+  const unknownGroup=draftAutomationLocally("每天9点汇总推送到飞书财务群",ctx2);
+  assert.equal(unknownGroup.notifyConnectorBindingId,undefined);
+  const other=mergeAutomationAiOutput(JSON.stringify({kind:"schedule",notifyConnectorBindingId:"bind:feishu-1",notifyExternalChatId:"oc_feishu_rd_group"}),unknownGroup,ctx2);
+  assert.equal(other.notifyConnectorBindingId,undefined);
 });

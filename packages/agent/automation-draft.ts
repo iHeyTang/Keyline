@@ -977,7 +977,7 @@ function resolvePushTarget(
     ?? [...intents].reverse().find((i) => i.chatKeyword.length >= 2);
 
   if (!primaryIntent) {
-    return { warnings };
+    return { warnings: intents.length ? ["请指定推送账号和会话。"] : warnings };
   }
 
   if (primaryIntent.ambiguous) return {warnings:["匹配到多个平台，请指定推送账号。"]};
@@ -1009,7 +1009,7 @@ function resolvePushTarget(
 
     const endpointIds = new Set(matchingConnectors.map((c) => c.endpoint.id));
     const platformLinks = links.filter(
-      (l) => l.platform === platform && endpointIds.has(l.endpointId) && findConnectorForLink(l) &&
+      (l) => !l.externalThreadId && l.platform === platform && endpointIds.has(l.endpointId) && findConnectorForLink(l) &&
         (!primaryIntent.isOwnerDm || l.sourceKind === "owner_dm") &&
         (!primaryIntent.isGroup || l.sourceKind === "group"),
     );
@@ -1039,7 +1039,7 @@ function resolvePushTarget(
         .sort((a, b) => b.score - a.score || b.link.lastMessageAt - a.link.lastMessageAt);
 
       const best = ranked[0]!;
-      if (ranked[1]?.score === best.score || (matchingConnectors.length > 1 && !primaryIntent.chatKeyword)) {
+      if (ranked[1]?.score === best.score || (!primaryIntent.chatKeyword && (matchingConnectors.length > 1 || ranked.length > 1))) {
         return {warnings:["匹配到多个推送目标，请指定账号和会话。"]};
       }
       // If user asked for a specific chat keyword (e.g. "财务群"), require an actual title match or warn
@@ -1055,24 +1055,15 @@ function resolvePushTarget(
           warnings,
         };
       }
-      // Keyword not found in known chats — still bind connector but warn user
-      const fallbackConn =
-        matchingConnectors.find((c) => targetAgentId && c.binding.agentId === targetAgentId)
-        ?? matchingConnectors[0]!;
-      warnings.push(
-        `已关联「${platformLabel}」连接器，但未找到名为「${primaryIntent.chatKeyword}」的会话，可点击「微调详情」指定群 ID。`,
-      );
-      return {
-        notifyConnectorBindingId: fallbackConn.binding.id,
-        notifyChannelLabel: `${platformLabel} · ${fallbackConn.endpoint.label}`,
-        warnings,
-      };
+      // A missing explicit destination cannot fall back to the owner DM.
+      return { warnings: [`未找到「${platformLabel}」的目标会话，请在微调详情中指定推送对象。`] };
     }
 
-    if (matchingConnectors.length !== 1) return {warnings:["请明确选择推送账号。"]};
-    const chosenConnector =
-      matchingConnectors.find((c) => targetAgentId && c.binding.agentId === targetAgentId)
-      ?? matchingConnectors[0]!;
+    if (matchingConnectors.length !== 1) return { warnings: ["请明确选择推送账号。"] };
+    if (primaryIntent.chatKeyword || primaryIntent.isGroup) {
+      return { warnings: [`未同步到「${platformLabel}」的目标会话，请在微调详情中指定推送对象。`] };
+    }
+    const chosenConnector = matchingConnectors[0]!;
     const defaultTarget = pushInfo(platform).defaultTarget;
     if (defaultTarget) {
       return {
@@ -1082,14 +1073,11 @@ function resolvePushTarget(
         warnings,
       };
     }
-    const ownerChatId = primaryIntent.isOwnerDm
-      ? (chosenConnector.endpoint.config.ownerOpenIds?.[0]
-        ?? chosenConnector.endpoint.config.ownerCanonicalIds?.[0])
-      : undefined;
-    if (primaryIntent.chatKeyword) {
-      warnings.push(
-        `已关联「${platformLabel}」连接器，但暂未同步到「${primaryIntent.chatKeyword}」会话，可点击「微调详情」手动填写会话 ID。`,
-      );
+    const { ownerDmChatId, ownerOpenIds, ownerCanonicalIds } = chosenConnector.endpoint.config;
+    const owners = [...new Set([...(ownerOpenIds ?? []), ...(ownerCanonicalIds ?? [])])];
+    const ownerChatId = primaryIntent.isOwnerDm ? ownerDmChatId || (owners.length === 1 ? owners[0] : undefined) : undefined;
+    if (primaryIntent.isOwnerDm && !ownerChatId) {
+      return { warnings: ["未找到唯一的私聊对象，请指定推送账号和会话。"] };
     }
     return {
       notifyConnectorBindingId: chosenConnector.binding.id,
@@ -1106,7 +1094,8 @@ function resolvePushTarget(
     const kwLower = primaryIntent.chatKeyword.toLowerCase();
     const kwCore = kwLower.replace(/群$/u, "");
     const possible = links
-      .filter(l => !!findConnectorForLink(l))
+      .filter(l => !l.externalThreadId && !!findConnectorForLink(l) && (!primaryIntent.isGroup || l.sourceKind === "group") &&
+        (!primaryIntent.isOwnerDm || l.sourceKind === "owner_dm"))
       .filter((l) => {
         const title = (l.externalTitle ?? "").trim().toLowerCase();
         if (!title) return false;
@@ -1596,7 +1585,7 @@ export function mergeAutomationAiOutput(
 
   if (resolvedConnector) {
     const platformLabel = pushInfo(resolvedConnector.endpoint.platform).label;
-    const endpointLinks = ctx.externalChannelLinks.filter((l) => l.endpointId === resolvedConnector.endpoint.id);
+    const endpointLinks = ctx.externalChannelLinks.filter((l) => !l.externalThreadId && l.platform === resolvedConnector.endpoint.platform && l.endpointId === resolvedConnector.endpoint.id);
     const aiChatId = typeof parsed.notifyExternalChatId === "string" ? parsed.notifyExternalChatId.trim() : "";
     const validAiLink = aiChatId && (!fallback.notifyExternalChatId || aiChatId === fallback.notifyExternalChatId)
       ? endpointLinks.find(l => l.externalChatId === aiChatId && l.agentId === resolvedConnector.binding.agentId) : undefined;
