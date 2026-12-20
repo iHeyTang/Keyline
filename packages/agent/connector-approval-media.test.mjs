@@ -1834,7 +1834,12 @@ describe("Part D: Unified Delayed Single-Channel Remote Approval Routing", () =>
     const dir = mkdtempSync(join(tmpdir(), "kl-ext-send-atomic-"));
     const dbPath = join(dir, "agent.sqlite");
     const store = new AgentStore(dbPath);
-    const engine = new AgentEngine(store, async () => { throw new Error("unused"); }, () => {});
+    const secrets = new Map();
+    const engine = new AgentEngine(store, async (method, params) => {
+      if (method === "connector.secret_set") { secrets.set(params.key, params.value); return; }
+      if (method === "connector.secret_get") return secrets.get(params.key) ?? null;
+      throw new Error("unused");
+    }, () => {});
     try {
       let shouldFailSend = true;
       const sentFeishu = [];
