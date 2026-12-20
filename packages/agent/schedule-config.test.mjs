@@ -35,6 +35,22 @@ test("Saved shortcut bindings resolve once at run time, with no live shortcut te
   assert.deepEqual(prompts, ["核对 乙店"]);
 });
 
+test("Immediate and timer-created task briefs use resolved variables but no raw tool payload or live shortcut text", t => {
+  const { store } = fixture(t);
+  const rule = store.createSchedule({ ...base, requestId: "brief", toolId: "sales", toolInputJson: '{"internal":"private-row"}',
+    text: "统计 {{门店}} {{date}} {{资料}}", variableValues: { 门店: "西湖店", 资料: "{{toolOutput}}" } });
+  const manual = store.runScheduleNow(rule.id);
+  assert.match(manual.text, /^统计 西湖店 \d{4}-\d{2}-\d{2} 〔本次小工具结果〕$/);
+  assert.ok(store.materializeSchedules(rule.nextAt));
+  const history = store.background.scheduleHistory(rule.id);
+  assert.equal(history.length, 2);
+  for (const item of history) {
+    assert.ok(item.text.includes("西湖店"));
+    assert.doesNotMatch(item.text, /private-row|\{\{/);
+  }
+  assert.equal(store.background.schedule(rule.id).text, "统计 {{门店}} {{date}} {{资料}}");
+});
+
 test("Failed analysis does not suppress the next unchanged tool output, then a successful analysis does", async t => {
   const { store, engine } = fixture(t);
   const schedule = engine.handle("schedule_create", { ...base, toolId: "sales", toolGateMode: "on_change" });

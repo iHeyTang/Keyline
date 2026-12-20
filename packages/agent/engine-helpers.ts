@@ -161,12 +161,7 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
   };
 }
 
-export function formatDateTokens(now = new Date()): { date: string; time: string; datetime: string } {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  return { date, time, datetime: `${date} ${time}` };
-}
+export { formatDateTokens } from "./schedule-config.ts";
 
 export function matchTaskProjectLocally(
   projects: readonly TaskProject[],

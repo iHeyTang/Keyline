@@ -15,7 +15,7 @@ import {
   resolveMatterSidebarStatus,
 } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
-import { loadedDeliveryKey, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
+import { deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { buildMatterThreadModel, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
@@ -115,6 +115,7 @@ export function MobileMatterDetail({
   const approvalTarget = useRef<HTMLDivElement>(null);
   const artifactTarget = useRef<HTMLButtonElement>(null);
   const [revealedTarget, setRevealedTarget] = useState(false);
+  const [resolvedHere, setResolvedHere] = useState<string[]>([]);
   const lastViewedKey = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
   const taskIdRef = useRef(taskId);
@@ -180,6 +181,7 @@ export function MobileMatterDetail({
     setMenuOpen(false);
     setActiveDoc(null);
     setRevealedTarget(false);
+    setResolvedHere([]);
     void loadXray(false);
   }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -195,14 +197,17 @@ export function MobileMatterDetail({
     };
   }, [loadXray]);
 
-  const matter = xray?.matter ?? fallbackMatter;
+  const detail = xray?.matter;
+  const matter = detail && fallbackMatter && (fallbackMatter.lastViewedAt ?? 0) > (detail.lastViewedAt ?? 0)
+    ? { ...detail, lastViewedAt: fallbackMatter.lastViewedAt }
+    : detail ?? fallbackMatter;
   const pendingDecisions = useMemo(() => {
     const fromXray = (xray?.decisions ?? []).filter((d) => d.status === "pending");
     const fromStore = store.pendingApprovals.filter(
       (a) => a.rootTaskId === taskId || a.taskId === taskId,
     );
-    return mergePendingApprovals(fromXray, fromStore);
-  }, [xray?.decisions, store.pendingApprovals, taskId]);
+    return mergePendingApprovals(fromXray, fromStore).filter(ap => !resolvedHere.includes(ap.id));
+  }, [xray?.decisions, store.pendingApprovals, taskId, resolvedHere]);
 
   const sidebarStatus = useMemo(() => {
     if (!matter) return null;
@@ -274,24 +279,30 @@ export function MobileMatterDetail({
     contentVersion: threadContentVersion,
   });
 
+  const jumpState = deliveryJumpState(target, xray, fallbackMatter);
+  const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
+    || (target.kind === "approval" && !pendingDecisions.some(ap => ap.id === target.id)));
   // Only navigate after the requested detail has loaded. Files are never downloaded automatically.
   useEffect(() => {
-    if (!current || !target || !xray || xray.matter.task.id !== taskId || revealedTarget) return;
+    if (!current || !target || !xray || xray.matter.task.id !== taskId || revealedTarget
+      || missingJump || jumpState === "loading") return;
     const requestedDoc = target.kind === "document" ? xray.documents?.find((doc) => doc.id === target.id) : undefined;
     if (requestedDoc) {
       setTab("deliverables");
       setActiveDoc(requestedDoc);
-    } else if (target.kind === "artifact" && xray.artifacts.some((art) => art.id === target.id) && tab !== "deliverables") {
+    } else if (target.kind === "artifact" && tab !== "deliverables") {
       setTab("deliverables");
       return;
-    } else if (target.kind === "approval" && approvalTarget.current) {
+    } else if (target.kind === "approval") {
+      if (!approvalTarget.current) return;
       threadScroll.unpin();
       approvalTarget.current.scrollIntoView({ block: "start" });
     } else {
-      artifactTarget.current?.scrollIntoView({ block: "center" });
+      if (!artifactTarget.current) return;
+      artifactTarget.current.scrollIntoView({ block: "center" });
     }
     setRevealedTarget(true);
-  }, [current, target, taskId, xray, tab, revealedTarget, threadScroll.unpin]);
+  }, [current, target, taskId, xray, tab, revealedTarget, missingJump, jumpState, threadScroll.unpin]);
 
   const deliveryKey = loadedDeliveryKey(xray?.matter, fallbackMatter);
   const latest = xray?.matter.latestDeliverable;
@@ -302,7 +313,7 @@ export function MobileMatterDetail({
       : latest?.kind === "artifact" && target?.id === latest.id && revealedTarget && !activeDoc
         && xray?.artifacts.some((artifact) => artifact.id === latest.id));
   useEffect(() => {
-    if (!current || !showingDelivery || !deliveryKey || !store.workstationOnline || error || loading) return;
+    if (!current || !showingDelivery || !deliveryKey || !store.workstationOnline || error || loading || pendingDecisions.length) return;
     const markVisible = () => {
       if (document.hidden || lastViewedKey.current === deliveryKey) return;
       lastViewedKey.current = deliveryKey;
@@ -314,7 +325,7 @@ export function MobileMatterDetail({
       cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", markVisible);
     };
-  }, [current, deliveryKey, error, loading, showingDelivery, store.markMatterViewed, store.workstationOnline, taskId]);
+  }, [current, deliveryKey, error, loading, showingDelivery, store.markMatterViewed, store.workstationOnline, taskId, pendingDecisions.length]);
 
   const handleInstruct = async (text: string, attachments: MobileUploadedAttachment[]) => {
     if (tab !== "thread") {
@@ -379,7 +390,7 @@ export function MobileMatterDetail({
             role="tab"
             aria-selected={tab === "thread"}
             className={`m-seg-btn${tab === "thread" ? " is-active" : ""}`}
-            onClick={() => setTab("thread")}
+            onClick={() => { setTab("thread"); setRevealedTarget(true); }}
           >
             {tr("进展", "Thread")}
           </button>
@@ -388,7 +399,7 @@ export function MobileMatterDetail({
             role="tab"
             aria-selected={tab === "overview"}
             className={`m-seg-btn${tab === "overview" ? " is-active" : ""}`}
-            onClick={() => setTab("overview")}
+            onClick={() => { setTab("overview"); setRevealedTarget(true); }}
           >
             {tr("总览", "Overview")}
           </button>
@@ -397,13 +408,27 @@ export function MobileMatterDetail({
             role="tab"
             aria-selected={tab === "deliverables"}
             className={`m-seg-btn${tab === "deliverables" ? " is-active" : ""}`}
-            onClick={() => setTab("deliverables")}
+            onClick={() => { setTab("deliverables"); setRevealedTarget(true); }}
           >
             <span>{tr("交付物", "Files")}</span>
             {deliverablesCount > 0 && <span className="m-seg-badge">{deliverablesCount}</span>}
           </button>
         </div>
       </div>
+
+      {missingJump && (
+        <div className="m-task-jump-notice" role="status">
+          <span>{missingTargetLabel(jumpState === "outdated" ? "outdated" : target.kind)}</span>
+          <button type="button" disabled={loading || !store.workstationOnline} onClick={() => { void loadXray(false); }}>
+            {tr("刷新", "Refresh")}
+          </button>
+          <button type="button" onClick={() => {
+            setRevealedTarget(true);
+            setTab("thread");
+            threadScroll.scrollToBottom("instant");
+          }}>{tr("查看进展", "View thread")}</button>
+        </div>
+      )}
 
       {tab === "thread" && (
         <div className="m-chat-stream-stage">
@@ -614,8 +639,15 @@ export function MobileMatterDetail({
               })}
 
               {pendingDecisions.map((ap) => (
-                <div key={ap.id} ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}>
-                  <MobileApprovalCard approval={ap} store={store} />
+                <div key={ap.id}
+                  ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}
+                  data-approval-target={target?.kind === "approval" && target.id === ap.id || undefined}
+                >
+                  <MobileApprovalCard approval={ap} store={store} onResolved={() => {
+                    // The live list may update before the cached detail. Never offer an acknowledged action twice.
+                    setResolvedHere(prev => [...prev, ap.id]);
+                    void loadXray(true);
+                  }} />
                 </div>
               ))}
                 </>
@@ -921,7 +953,7 @@ export function MobileMatterDetail({
       <MobileBottomSheet
         open={Boolean(activeDoc)}
         tall
-        title={activeDoc?.title}
+        title={activeDoc ? `${activeDoc.title} · v${activeDoc.currentRevision ?? 1}` : undefined}
         onClose={() => setActiveDoc(null)}
       >
         {activeDoc && <MobileMarkdown text={activeDoc.content} />}

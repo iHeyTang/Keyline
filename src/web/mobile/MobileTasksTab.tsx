@@ -3,7 +3,7 @@ import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
-import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
+import { attentionActionLabel, matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
@@ -225,7 +225,7 @@ export function MobileTasksTab({
                     <button
                       type="button"
                       className="m-task-summary m-task-jump"
-                      aria-label={tr("查看 {title}", "View {title}", { title: attention.text })}
+                      aria-label={attentionActionLabel(attention.target.kind, attention.text)}
                       onClick={(event) => {
                         event.stopPropagation();
                         onOpenMatter(matter.task.id, attention.target);

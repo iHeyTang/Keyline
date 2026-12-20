@@ -406,6 +406,53 @@
 .kl-pack-check-main {
   flex: 1 1 auto;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kl-pack-dependencies,
+.kl-pd-schedule-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.kl-pack-dependencies {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--keyline-accent) 7%, transparent);
+}
+
+.kl-pack-dependencies > button,
+.kl-pd-schedule-setup > button {
+  flex: none;
+}
+
+.kl-pack-dependency-names {
+  color: var(--keyline-text-secondary);
+  max-height: 7em;
+  overflow-y: auto;
+}
+
+.kl-pd-missing {
+  margin: 14px 24px 0;
+  max-height: 16vh;
+  overflow-y: auto;
+  flex: none;
+}
+
+.kl-pd-duplicates {
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.kl-pd-schedule-setup {
+  border-top: 1px solid var(--keyline-surface-border);
+  padding-top: 12px;
 }
 
 .kl-pack-check-sub {
@@ -534,6 +581,7 @@
 .kl-share-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1 1 auto;
   min-height: 0;
   max-height: 66vh;
@@ -543,7 +591,8 @@
 
 .kl-share-col-left {
   padding: 16px 20px 20px 24px;
-  overflow-y: auto;
+  min-height: 0;
+  overflow: hidden;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
@@ -551,8 +600,32 @@
   scrollbar-width: thin;
 }
 
+.kl-share-assets {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.kl-share-assets > .kl-pack-checklist[data-priority],
+.kl-share-assets .kl-pack-check-item[data-priority] {
+  order: -1;
+}
+
+.kl-share-assets > .kl-pack-checklist[data-priority] > div:first-child {
+  order: -2;
+}
+
+.kl-share-assets .kl-pack-check-item:has(input:checked) {
+  border-color: color-mix(in srgb, var(--keyline-accent) 35%, transparent);
+}
+
 .kl-share-col-right {
   padding: 16px 24px 20px 20px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   border-left: 1px solid var(--keyline-surface-border, rgb(128 128 128 / 12%));
@@ -586,11 +659,15 @@
 @media (max-width: 720px) {
   .kl-share-grid {
     grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
     overflow-y: auto;
   }
   .kl-share-col-left,
   .kl-share-col-right {
     overflow: visible;
+  }
+  .kl-share-assets {
+    max-height: 32vh;
   }
   .kl-share-col-right {
     border-left: 0;
@@ -1093,6 +1170,8 @@
 
 .kl-pd-installed-panel {
   padding: 24px;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1101,8 +1180,11 @@
 .kl-pd-installed-card {
   padding: 16px 18px;
   border-radius: 12px;
-  border: 1px solid rgb(16 185 129 / 28%);
-  background: rgb(16 185 129 / 6%);
+  border: 1px solid var(--keyline-surface-border);
+  background: color-mix(in srgb, var(--keyline-text-primary) 2%, transparent);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1110,6 +1192,7 @@
 
 .kl-pd-installed-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;

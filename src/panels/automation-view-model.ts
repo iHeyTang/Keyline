@@ -472,6 +472,7 @@ export function formatAutomationRuleRailSubtitle(rule: UnifiedAutomationRule): s
     summary = `${formatSignalSourceKindLabel(rule.flow.source.kind)} → ${formatSignalTargetKindLabel(rule.flow.target.kind)}`;
   } else if (rule.kind === "schedule") {
     summary = describeScheduleRule(rule.schedule);
+    if (rule.schedule.setupRequired?.length) return tr("{summary} · 待配置", "{summary} · Setup required", { summary });
   } else if (rule.kind === "watcher") {
     summary = `${formatWatcherFolderLabel(rule.watcher.folderPath)} · ${formatWatcherExtensionsLabel(rule.watcher.extensions)}`;
   } else {

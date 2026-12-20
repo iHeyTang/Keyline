@@ -18,7 +18,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
-import { loadedDeliveryKey } from "../shared/matter-attention";
+import { deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../shared/matter-attention";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
@@ -1080,17 +1080,27 @@ export const MatterXrayView = memo(function MatterXrayView({
     onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`);
   }, [onOpenLink]);
 
+  const requestedFile: MatterAttentionTarget | undefined = initialArtifactId
+    ? { kind: "artifact", id: initialArtifactId }
+    : initialDocumentId ? { kind: "document", id: initialDocumentId } : undefined;
+  const jumpState = deliveryJumpState(requestedFile, xray, fallbackMatter);
+  const missingJump = jumpState === "outdated" ? "outdated" : jumpState === "missing" ? requestedFile?.kind
+    : focusedApprovalId && xray && !pendingDecisions.some(ap => ap.id === focusedApprovalId) ? "approval" : undefined;
   useEffect(() => {
-    if (!initialArtifactId || !xray || xray.matter.task.id !== matterId) return;
-    if ((fallbackMatter?.lastDeliveredAt ?? 0) > (xray.matter.lastDeliveredAt ?? 0)) return;
-    const artifact = artifactsById.get(initialArtifactId);
-    if (artifact) openArtifactPreview(artifact);
-    else if (!embedded) taskSidebar.openExtension("files");
-    onConsumeInitialDocument?.();
-  }, [initialArtifactId, xray, matterId, fallbackMatter?.lastDeliveredAt, artifactsById, openArtifactPreview, embedded, taskSidebar.openExtension, onConsumeInitialDocument]);
+    if (jumpState !== "missing" || embedded || taskSidebar.activeExtensionId !== "files") return;
+    if (!artifacts.length && !xray?.documents?.length) taskSidebar.setOpen(false);
+  }, [jumpState, embedded, taskSidebar.activeExtensionId, taskSidebar.setOpen, artifacts.length, xray?.documents?.length]);
 
   useEffect(() => {
-    if (!initialDocumentId || !matterId) return;
+    if (!initialArtifactId || jumpState !== "ready") return;
+    const artifact = artifactsById.get(initialArtifactId);
+    if (!artifact) return;
+    openArtifactPreview(artifact);
+    onConsumeInitialDocument?.();
+  }, [initialArtifactId, jumpState, artifactsById, openArtifactPreview, onConsumeInitialDocument]);
+
+  useEffect(() => {
+    if (!initialDocumentId || jumpState !== "ready") return;
     setActiveDocId(initialDocumentId);
     setActiveSidebarArtifact(null);
     setEmbeddedPreviewArtifact(null);
@@ -1101,7 +1111,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       taskSidebar.openExtension("files");
     }
     onConsumeInitialDocument?.();
-  }, [embedded, initialDocumentId, matterId, onConsumeInitialDocument, taskSidebar.openExtension]);
+  }, [embedded, initialDocumentId, jumpState, onConsumeInitialDocument, taskSidebar.openExtension]);
 
   useEffect(() => {
     if (embedded || !browserRevealRequest || !matterId) return;
@@ -1486,11 +1496,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   });
 
   useEffect(() => {
-    if (!onMarkViewed || !currentMatterIdForViewHook || !markKey || !windowFocused || threadScroll.showLatest) return;
+    if (!onMarkViewed || !currentMatterIdForViewHook || !markKey || !windowFocused || threadScroll.showLatest
+      || jumpState !== "none" || focusedApprovalId || pendingDecisions.length) return;
     if (lastMarkedViewedKeyRef.current === markKey) return;
     lastMarkedViewedKeyRef.current = markKey;
     onMarkViewed(currentMatterIdForViewHook);
-  }, [onMarkViewed, currentMatterIdForViewHook, markKey, windowFocused, threadScroll.showLatest]);
+  }, [onMarkViewed, currentMatterIdForViewHook, markKey, windowFocused, threadScroll.showLatest, jumpState, focusedApprovalId, pendingDecisions.length]);
 
   const matterSlashCommands = useMemo(
     () => SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),
@@ -2600,6 +2611,17 @@ export const MatterXrayView = memo(function MatterXrayView({
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
+      {missingJump && (
+        <div className="pp-task-jump-notice" role="status">
+          <span>{missingTargetLabel(missingJump)}</span>
+          <button type="button" onClick={() => onRefresh(matter.task.id)}>{tr("刷新", "Refresh")}</button>
+          <button type="button" onClick={() => {
+            if (missingJump === "approval") onConsumeFocusedApproval?.();
+            else onConsumeInitialDocument?.();
+            threadScroll.scrollToBottom("instant");
+          }}>{tr("查看对话", "View conversation")}</button>
+        </div>
+      )}
       <div className="pp-task-thread-viewport">
         <div
           ref={setThreadStreamRef}

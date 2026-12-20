@@ -392,6 +392,9 @@ test("partitionAutomationRulesForSidebar and filterUnifiedAutomationRules group 
   assert.equal(getUnifiedAutomationRuleTitle(rules[0]), "发布巡检");
   assert.equal(getUnifiedAutomationRuleProjectId(rules[0]), "p-active");
   assert.match(formatAutomationRuleRailSubtitle(rules[0]), /每天|每小时|工作日|每周|单次/);
+  const paused = { ...rules[0], enabled: false };
+  assert.match(formatAutomationRuleRailSubtitle(paused), /已暂停/);
+  assert.match(formatAutomationRuleRailSubtitle({ ...paused, schedule: { ...paused.schedule, setupRequired: ["input"] } }), /待配置/);
   assert.match(formatAutomationRuleRailSubtitle(rules[1]), /下载文件夹/);
   assert.match(formatAutomationRuleRailSubtitle(rules[3]), /org\/keyline.*已暂停/);
 
