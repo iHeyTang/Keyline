@@ -562,23 +562,3 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   max-width: min(260px, 30vw);
   padding-bottom: 0;
 }
-
-.pp-org-switcher-btn[data-computer-switcher] + .pp-org-popover {
-  width: 260px;
-  max-height: calc(100dvh - 112px);
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-}
-
-.kl-workstation-dot,
-.kl-workstation-request {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #90959e;
-}
-
-.kl-workstation-dot[data-online="true"] { background: #26a269; }
-.kl-workstation-org { color: var(--keyline-text-secondary); font-weight: 400; }
-.kl-workstation-request { background: var(--keyline-status-warning, #d97706); }

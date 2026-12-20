@@ -4,10 +4,10 @@ import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
-import type { WorkspaceComputerMenu } from "./workspace-window-helpers";
+import type { WorkspaceComputerMenu } from "../shared/workstation-presentation";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
-import { deviceDisplayName } from "../shared/cloud-presentation";
+import { deviceDisplayName, formatCloudWsStatusLabel } from "../shared/cloud-presentation";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useI18n, tr, type ResolvedLocale } from "../shared/i18n";
 import {
@@ -1442,8 +1442,13 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
           const selected = device.deviceId === menu.activeId;
           const displayName = deviceDisplayName(device);
           const duplicate = menu.options.some(other => other.deviceId !== device.deviceId && deviceDisplayName(other) === displayName);
+          const local = selected && menu.localStatus;
           const status = [
-            device.online ? tr("在线", "Online") : tr("离线", "Offline"),
+            local && tr("本机", "This computer"),
+            local === "signed-out" ? tr("未登录", "Signed out")
+              : local === "local" ? null
+              : local ? formatCloudWsStatusLabel(local)
+              : device.online ? tr("在线", "Online") : tr("离线", "Offline"),
             duplicate && device.deviceId.slice(-4),
             device.remark && device.name,
             !device.online && device.lastSeenAt > 0 && tr("最后在线 {time}", "Last online {time}", {
@@ -1485,7 +1490,7 @@ export function OrgSwitcher({
   onSelectOrg,
   onWorkspaceSettings,
 }: {
-  computerMenu?: WorkspaceComputerMenu;
+  computerMenu: WorkspaceComputerMenu;
   onManageComputers?: () => void;
   organizations: Organization[];
   activeOrg?: Organization;
@@ -1495,12 +1500,12 @@ export function OrgSwitcher({
   onWorkspaceSettings: () => void;
 }) {
   const { tr } = useI18n();
-  const current = computerMenu?.options.find(d => d.deviceId === computerMenu.activeId);
-  const showWorkspaces = organizations.length > 1 && (!computerMenu || current?.online);
-  const hasOtherRequests = computerMenu?.options.some(device =>
+  const current = computerMenu.options.find(d => d.deviceId === computerMenu.activeId);
+  const showWorkspaces = organizations.length > 1 && Boolean(computerMenu.localStatus || current?.online);
+  const hasOtherRequests = computerMenu.options.some(device =>
     device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
   const computerLabel = current
-    ? computerMenu?.options.length === 1
+    ? computerMenu.options.length === 1
       ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
       : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
     : tr("选择电脑", "Choose a computer");
@@ -1524,7 +1529,6 @@ export function OrgSwitcher({
     };
   }, [open, onOpenChange]);
 
-  if (!computerMenu && !showWorkspaces) return null;
   return (
     <div className="pp-org-switcher" ref={wrapRef}>
       <button
@@ -1532,43 +1536,21 @@ export function OrgSwitcher({
         className="pp-org-switcher-btn"
         aria-haspopup="menu"
         aria-expanded={open}
-        data-computer-switcher={computerMenu ? "true" : undefined}
-        aria-label={computerMenu ? [
+        data-computer-switcher="true"
+        aria-label={[
           computerLabel,
           showWorkspaces && activeOrg?.name,
           hasOtherRequests && tr("其他电脑有待审批请求", "Pending requests on other computers"),
-        ].filter(Boolean).join(" · ") : undefined}
-        title={
-          computerMenu ? computerLabel : activeOrg
-            ? tr("{name} · 切换本机工作区", "{name} · Switch local workspace", { name: activeOrg.name })
-            : tr("切换本机工作区", "Switch local workspace")
-        }
+        ].filter(Boolean).join(" · ")}
+        title={computerLabel}
         onClick={() => onOpenChange(!open)}
       >
-        {computerMenu ? (
-          <>
-            {current && <span className="kl-workstation-dot" data-online={current.online} aria-hidden="true" />}
-            <span className="pp-org-switcher-name">
-              {computerMenu.shortName || computerLabel}
-              {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
-            </span>
-            {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}
-          </>
-        ) : (
-          <>
-            <span
-              className="pp-org-avatar"
-              style={{ background: activeOrg?.color || "#18191c" }}
-              aria-hidden="true"
-            >
-              {orgMonogram(activeOrg?.name || "K")}
-            </span>
-            <span className="pp-org-switcher-name">
-              <small className="pp-org-local-label">{tr("本机工作区", "Local workspace")}</small>
-              {activeOrg?.name || tr("选择工作区", "Select workspace")}
-            </span>
-          </>
-        )}
+        {current && <span className="kl-workstation-dot" data-online={current.online} aria-hidden="true" />}
+        <span className="pp-org-switcher-name">
+          {computerMenu.shortName || computerLabel}
+          {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
+        </span>
+        {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}
         <svg
           className="pp-org-switcher-chevron"
           width="12"
@@ -1587,11 +1569,11 @@ export function OrgSwitcher({
       </button>
 
       {open && (
-        <div className="pp-org-popover" role="menu" aria-label={computerMenu ? computerLabel : tr("工作区列表", "Local workspaces")}>
-          {computerMenu && <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />}
+        <div className="pp-org-popover" role="menu" aria-label={computerLabel}>
+          <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />
           {showWorkspaces && <>
-            {computerMenu && <div className="pp-org-popover-sep" />}
-            <div className="pp-org-popover-head">{current
+            <div className="pp-org-popover-sep" />
+            <div className="pp-org-popover-head">{current && !computerMenu.localStatus
               ? tr("「{name}」的工作区", "Workspaces on {name}", { name: deviceDisplayName(current) })
               : tr("本机工作区", "Local workspaces")}</div>
             <div className="pp-org-popover-list">
@@ -1648,7 +1630,7 @@ export function OrgSwitcher({
               </button>
             )}
           </>}
-          {computerMenu && onManageComputers && <>
+          {onManageComputers && <>
             <div className="pp-org-popover-sep" />
             <button type="button" role="menuitem" className="pp-org-popover-action"
               onClick={() => { onOpenChange(false); onManageComputers(); }}>

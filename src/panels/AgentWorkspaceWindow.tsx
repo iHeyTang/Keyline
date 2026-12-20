@@ -231,6 +231,7 @@ import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./De
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
 import { FirstUseStage } from "./FirstUseStage";
 import {
@@ -5881,16 +5882,19 @@ export function AgentWorkspaceWindow({
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
-  const hasWorkspaceMenu = !workstationOffline && organizations.length > 1;
+  const sidebarComputerMenu = useMemo(() => {
+    if (isTauri() && !hideSidebar) return nativeComputerMenu(cloudStatus, openRemoteDevice);
+    return computerMenu;
+  }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice]);
   const servicesActive = section === "settings" && settingsPage === "services";
   const settingsActive = section === "settings" && !servicesActive && (!showSidebarAccountDock || settingsPage !== "account");
-  const hasSwitcher = Boolean(computerMenu || (!hideSidebar && hasWorkspaceMenu));
+  const hasSwitcher = Boolean(sidebarComputerMenu);
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
   }, [hasSwitcher]);
-  const workspaceSwitcher = hasSwitcher && (
+  const workspaceSwitcher = sidebarComputerMenu && (
     <OrgSwitcher
-      computerMenu={computerMenu}
+      computerMenu={sidebarComputerMenu}
       onManageComputers={() => { setSettingsPage("account"); setSection("settings"); }}
       organizations={organizations}
       activeOrg={activeOrg}

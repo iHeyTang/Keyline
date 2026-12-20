@@ -26,7 +26,7 @@ import {
 import {
   mergePendingApprovals,
 } from "./mobile-helpers.ts";
-import { shortComputerName } from "../workstation-presentation.ts";
+import { shortComputerName } from "../../shared/workstation-presentation.ts";
 import { mobileDraftKey, type MobileSession } from "./mobile-session.ts";
 import type { MobileUploadedAttachment } from "./MobilePrimitives.tsx";
 
