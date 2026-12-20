@@ -205,6 +205,7 @@ export interface KeylineCloudStatusSnapshot {
   projectionEnabled: boolean;
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
+  personalCloudEnabled?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -466,6 +467,27 @@ export class KeylineCloudService {
   private registrationPolicy: KeylineCloudRegistrationPolicy | null = null;
   private serverCompatibility: CloudServerCompatibilityInfo | null = null;
   private serverCapabilities: Set<string> | null = null;
+  // Ephemeral account state only. Older servers do not advertise a paid gate.
+  private personalCloudEnabled?: boolean;
+
+  canUsePersonalCloud(): boolean {
+    return this.isSignedIn() && this.personalCloudEnabled !== false;
+  }
+
+  private setPersonalCloudAccess(enabled: unknown, reconnect = true): void {
+    if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
+    const restored = this.personalCloudEnabled === false && enabled;
+    this.personalCloudEnabled = enabled;
+    if (!enabled) {
+      this.remotePendingApprovals.clear();
+      this.activeRemoteRuns.clear();
+      this.clearPendingSnapshotTimer();
+    }
+    this.emitState();
+    if (restored && reconnect && this.wsStatus === "connected") {
+      void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
+    }
+  }
   private upgradeRequired: CloudClientUpgradeRequiredInfo | null = null;
   private pendingOAuth = new Map<string, PendingOAuthPkce>();
   private lastError?: string;
@@ -596,6 +618,7 @@ export class KeylineCloudService {
       projectionEnabled: this.projectionEnabled(),
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
       supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
+      personalCloudEnabled: this.personalCloudEnabled,
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,
@@ -702,6 +725,7 @@ export class KeylineCloudService {
     this.registrationPolicy = null;
     this.serverCompatibility = null;
     this.serverCapabilities = null;
+    this.personalCloudEnabled = undefined;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.tokensLoadedForNs = null;
@@ -767,6 +791,7 @@ export class KeylineCloudService {
       regionRouting: KeylineCloudRegionRouting;
     },
   ): Promise<KeylineCloudStatusSnapshot> {
+    this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
       projectionUserId: serverUrl === this.state.serverUrl && this.state.projectionUserId === resp.user.id ? resp.user.id : null,
@@ -1135,7 +1160,8 @@ export class KeylineCloudService {
         redirect: "error",
         headers: this.getClientHeaders({
           authorization: `Bearer ${token}`,
-          ...(generate ? { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": key } : {}),
+          ...(generate ? { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": key }
+            : { "x-keyline-ai-period-days": "7" }),
         }),
         signal,
         body,
@@ -1211,11 +1237,13 @@ export class KeylineCloudService {
       // A cloud upgrade may have added the endpoint since the account signed in.
       await this.fetchServerMeta().catch(() => {});
     }
-    return readEntitlements(
+    const result = await readEntitlements(
       () => ({ userId: this.isSignedIn() ? this.state.user?.id : undefined, serverUrl: this.state.serverUrl }),
       this.supports(capability),
       path => this.authenticatedJson<ServiceSummary>(path),
     );
+    if (result.state === "ready") this.setPersonalCloudAccess(result.summary.cloud.enabled);
+    return result;
   }
 
   async authenticatedJson<T>(
@@ -1266,6 +1294,7 @@ export class KeylineCloudService {
     await this.clearTokensInKeychain(this.state.serverUrl);
     if (this.closed) return;
     this.state.user = null;
+    this.personalCloudEnabled = undefined;
     this.devices = [];
     this.remotePendingApprovals.clear();
     this.lastError = reason;
@@ -1293,6 +1322,7 @@ export class KeylineCloudService {
     this.registrationPolicy = null;
     this.serverCompatibility = null;
     this.serverCapabilities = null;
+    this.personalCloudEnabled = undefined;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.savePersistedState();
@@ -1318,9 +1348,12 @@ export class KeylineCloudService {
   }
 
   async refreshDevices(): Promise<KeylineCloudDevice[]> {
-    const res = await this.authenticatedJson<{ ok: boolean; devices: KeylineCloudDevice[] }>("/v1/devices", {
+    const { serverUrl, user } = this.state;
+    const res = await this.authenticatedJson<{ ok: boolean; devices: KeylineCloudDevice[]; personalCloudEnabled?: boolean }>("/v1/devices", {
       method: "GET",
     });
+    if (this.closed || serverUrl !== this.state.serverUrl || user?.id !== this.state.user?.id) return this.devices;
+    this.setPersonalCloudAccess(res.personalCloudEnabled);
     this.devices = Array.isArray(res.devices) ? res.devices : [];
     this.emitState();
     return this.devices;
@@ -1739,6 +1772,7 @@ export class KeylineCloudService {
   }
 
   sendWsFrame(frame: Record<string, unknown>): boolean {
+    if (this.personalCloudEnabled === false && /^(workstation|rpc|approval):/.test(String(frame.type))) return false;
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
       this.ws.send(JSON.stringify(frame));
@@ -1758,6 +1792,8 @@ export class KeylineCloudService {
     }
 
     const type = String(msg.type || "");
+    if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled, type !== "welcome");
+    if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
     if (type === "pong") {
       return;
     }
@@ -1775,7 +1811,7 @@ export class KeylineCloudService {
         this.state.latestSyncSeq = msg.latestSyncSeq;
         this.savePersistedState();
       }
-      if (Array.isArray(msg.pendingApprovals)) {
+      if (this.personalCloudEnabled !== false && Array.isArray(msg.pendingApprovals)) {
         this.remotePendingApprovals.clear();
         for (const ap of msg.pendingApprovals as CloudRemoteApprovalItem[]) {
           if (ap.requestDeviceId !== identity.deviceId && ap.status === "pending") {
@@ -1784,7 +1820,7 @@ export class KeylineCloudService {
         }
       }
       this.emitState();
-      void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
+      if (this.personalCloudEnabled !== false) void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
       return;
     }
 
@@ -1799,6 +1835,10 @@ export class KeylineCloudService {
       return;
     }
 
+    // Already queued frames may arrive after an entitlement change. Keep device
+    // management, revocations and stop notifications working on the same socket.
+    if (this.personalCloudEnabled === false &&
+        /^(sync:poke|workstation:dispatch|workstation:stream|approval:request|rpc:request|workspace:job)$/.test(type)) return;
     if (type === "sync:poke") {
       const latestSeq = Number(msg.latestSyncSeq ?? msg.latestSeq) || 0;
       const sourceDeviceId = String(msg.sourceDeviceId || "");
@@ -2115,6 +2155,7 @@ export class KeylineCloudService {
     runtimeProviderId?: string;
     attachments?: Array<{ name: string; mimeType: string; data: Buffer }>;
   }): Promise<CloudRemoteWorkstationRun> {
+    if (this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
     if (!this.ws || this.ws.readyState !== 1) {
       throw new Error("Keyline 官方云实时通道尚未连接，无法远程派发到工位设备。");
     }
@@ -2291,13 +2332,14 @@ export class KeylineCloudService {
   }
 
   projectionEnabled(): boolean {
-    return Boolean(this.state.user && this.state.projectionUserId === this.state.user.id);
+    return Boolean(this.personalCloudEnabled !== false && this.state.user && this.state.projectionUserId === this.state.user.id);
   }
 
   setProjectionEnabled(enabled: boolean, userId: string, serverUrl: string): KeylineCloudStatusSnapshot {
     if (!this.isSignedIn() || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl) {
       throw new Error("账号已切换，请重新检查。");
     }
+    if (enabled && this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
     this.state.projectionUserId = enabled ? userId : null;
     this.savePersistedState();
     this.emitState();
@@ -2319,6 +2361,7 @@ export class KeylineCloudService {
   }
 
   async claimWorkspaceExecutionJobs(limit = 10): Promise<CloudInboundExecutionJob[]> {
+    if (this.personalCloudEnabled === false) return [];
     const res = await this.authenticatedJson<{ ok: boolean; jobs: CloudInboundExecutionJob[] }>(
       "/v1/workspace/jobs/claim",
       {

@@ -2097,7 +2097,7 @@ export class AgentEngine {
           if (this.syncPullDebounceTimer) clearTimeout(this.syncPullDebounceTimer);
           this.syncPullDebounceTimer = setTimeout(() => {
             this.syncPullDebounceTimer = undefined;
-            if (this.closed || this.workspaceSyncInFlight) return;
+            if (this.closed || this.workspaceSyncInFlight || !this.cloudService.canUsePersonalCloud()) return;
             this.lastAutoSyncPullAt = Date.now();
             void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
           }, 800);
@@ -2195,7 +2195,7 @@ export class AgentEngine {
           const status = await this.keylineAI.quota();
           if (!this.closed) this.saveAiAvailability(Boolean(status.modelCatalog));
           if (!status.modelCatalog) return { issue: status.note ?? "请登录 Keyline 账号并检查模型权限。" };
-          if (status.windows.some(w => w.status === "limit_reached")) return { issue: "Keyline AI 今日额度已用完，请稍后重试或手动更换引擎。" };
+          if (status.windows.some(w => w.status === "limit_reached")) return { issue: "Keyline AI 额度已用完，请稍后重试或手动更换引擎。" };
           return { catalog: status.modelCatalog };
         }
         const provider = store.workspace.getProvider(id);
@@ -6524,7 +6524,7 @@ export class AgentEngine {
         if (rawKind === "connector_endpoint" && enableLocally) {
           this.connectors.startAllEnabled();
         }
-        if (this.cloudService.isSignedIn()) {
+        if (this.cloudService.canUsePersonalCloud()) {
           void this.cloudService.acquireLease({
             resourceKind: rawKind,
             resourceId: claimed.title || entityId,
@@ -13105,7 +13105,7 @@ export class AgentEngine {
     if (this.closed) return;
     const cfg = getBackupSyncConfig(this.store);
     if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
-    if (cfg.provider === "keyline_cloud" && !this.cloudService.isSignedIn()) return;
+    if (cfg.provider === "keyline_cloud" && !this.cloudService.canUsePersonalCloud()) return;
     this.workspaceSyncDirtyAt = Date.now();
     if (this.syncPushDebounceTimer) clearTimeout(this.syncPushDebounceTimer);
     this.syncPushDebounceTimer = setTimeout(() => {
@@ -13121,7 +13121,7 @@ export class AgentEngine {
     if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
     const cfg = getBackupSyncConfig(this.store);
     if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
-    if (cfg.provider === "keyline_cloud" && !this.cloudService.isSignedIn()) return;
+    if (cfg.provider === "keyline_cloud" && !this.cloudService.canUsePersonalCloud()) return;
     this.refreshLocalSyncFolderWatcher();
     this.syncStartupTimer = setTimeout(() => {
       this.syncStartupTimer = undefined;
@@ -13343,7 +13343,7 @@ export class AgentEngine {
       const syncCfg = getBackupSyncConfig(this.store);
       const syncReady = syncCfg.provider !== "none"
         && syncCfg.autoSyncEnabled
-        && (syncCfg.provider !== "keyline_cloud" || this.cloudService.isSignedIn());
+        && (syncCfg.provider !== "keyline_cloud" || this.cloudService.canUsePersonalCloud());
       if (syncReady) {
         if (this.workspaceSyncDirtyAt > 0 && now - this.workspaceSyncDirtyAt >= 10_000) {
           this.workspaceSyncDirtyAt = 0;
