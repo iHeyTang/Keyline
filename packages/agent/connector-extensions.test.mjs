@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
@@ -248,7 +248,10 @@ test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboa
   assert.equal(preview.sidecarCommand, "wx");
   assert.equal(preview.sidecarInstallManager, "npm");
   assert.equal(preview.sidecarInstallPackage, "@agent-wechat/cli");
-  assert.ok(preview.iconDataUrl?.startsWith("data:image/svg+xml;base64,"));
+  const imageType = { ".png": "png", ".svg": "svg+xml", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp" }[extname(packed.manifest.icon).toLowerCase()];
+  assert.ok(imageType);
+  const image = readFileSync(join(AGENT_WECHAT_PLUGIN_DIR, packed.manifest.icon));
+  assert.equal(preview.iconDataUrl, `data:image/${imageType};base64,${image.toString("base64")}`);
   assert.equal(preview.isUpgrade, false);
 
   // 3. Hot import into Keyline without restarting
