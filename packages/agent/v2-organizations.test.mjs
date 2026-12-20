@@ -472,6 +472,11 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
   const turn2 = engine.handle("send", { requestId: "t2", text: "第二轮", channelId: ch.id, agentId: agent.id });
   const res2 = await waitRun(turn2.runId);
   assert.equal(res2.run.status, "completed");
+  const older = engine.handle("channel_workspace_bundle", { orgId: org.id, channelId: ch.id, beforeRunId: turn2.runId });
+  assert.equal(older.snapshot.channelId, ch.id);
+  assert.deepEqual(older.snapshot.runs.map(r => r.id), [turn1.runId]);
+  assert.deepEqual(engine.handle("channel_workspace_bundle", { orgId: org.id, channelId: ch.id })
+    .snapshot.runs.map(r => r.id), [turn1.runId, turn2.runId]);
   const out2 = JSON.parse(res2.snap.messages.filter((m) => m.runId === turn2.runId && m.role === "assistant")[0].text.trim());
 
   const expectedWorkstation = realpathSync(join(org.workspaceDir, "agents", agent.slug));
