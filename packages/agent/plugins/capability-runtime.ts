@@ -180,7 +180,10 @@ export class CapabilityRuntime {
     if (action.risk !== "paid") {
       if (action.previewAction) {
         const dep = this.resolve({...r,actionId:action.previewAction});
-        if (dep.action.expose.length) this.verify({...r,actionId:action.previewAction,revision:dep.revision});
+        if (dep.action.expose.length) {
+          try { this.verify({...r,actionId:action.previewAction,revision:dep.revision}); }
+          catch { throw new Error("提交前需先为同一账号和资源授权预览操作：" + dep.action.title); }
+        }
       }
       return;
     }
@@ -782,11 +785,27 @@ export class CapabilityRuntime {
       if (!scope.agentId || g.agentId !== scope.agentId || (g.projectId && g.projectId !== projectId) || !this.activeGrant(g)) continue;
       const { binding,action } = this.resolve(g);
       if (!action.expose.includes("agent")) continue;
+      // Hidden previews are internal to the operation. Separately exposed
+      // previews and paid follow-ups require real grants in this context.
+      const dependencies = [action.previewAction, ...(action.risk === "paid" ? [action.followUp] : [])];
+      const ready = dependencies.every(id => {
+        if (!id) return true;
+        const dep = binding.plugin.actions.find(a => a.id === id && a.account === action.account);
+        if (!dep) return false;
+        if (!dep.expose.length && id === action.previewAction) return true;
+        return this.journal.grants.some(other => other.slug === g.slug && other.endpointId === g.endpointId &&
+          other.agentId === g.agentId && other.actionId === id &&
+          (!other.projectId || other.projectId === projectId) &&
+          (!other.resourceId || !g.resourceId || other.resourceId === g.resourceId) && this.activeGrant(other));
+      });
+      // Older paid plans require the submit tool to remain discoverable so
+      // clients can request its missing follow-up. invoke() still fails closed.
+      if (!ready && action.risk !== "paid") continue;
       const nameHint = action.remoteTool ? action.handler.slice(4) : action.id;
       const name = "kl_" + nameHint.replace(/[^a-z0-9_]/gi,"_").slice(0,36) + "_" + key(g.slug,g.actionId,g.endpointId).slice(0,16);
       const account = binding.plugin.identities.find(i => i.endpointId === g.endpointId);
       tools.set(name,{pluginSlug:g.slug,pluginName:binding.plugin.name,target:{slug:g.slug,endpointId:g.endpointId,actionId:g.actionId},
-        tool:{ name,description:[account?.title,action.title,action.description,action.risk !== "read" ? "需用户在原会话或事项批准，pending 不表示成功" : ""].filter(Boolean).join(" · "),
+        tool:{ name,description:[account?.title,action.title,action.description,!ready ? "需先授权预览与原单查询，当前不能提交" : "",action.risk !== "read" ? "需用户在原会话或事项批准，pending 不表示成功" : ""].filter(Boolean).join(" · "),
           inputSchema:action.inputSchema,riskLevel:action.risk === "read" ? "read" : "write" }});
     }
     return [...tools.values()];

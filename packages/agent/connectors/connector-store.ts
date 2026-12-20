@@ -99,6 +99,18 @@ export class ConnectorStore {
         UNIQUE(endpoint_id, external_chat_id, external_thread_id)
       ) STRICT;
 
+      -- Bind each IM conversation set to its original account. Legacy rows
+      -- acquire this guard on open without changing their channel or event IDs.
+      CREATE TABLE IF NOT EXISTS connector_chat_origins (
+        endpoint_id TEXT PRIMARY KEY REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+        app_id TEXT,
+        actor_id TEXT
+      ) STRICT;
+      INSERT OR IGNORE INTO connector_chat_origins(endpoint_id, app_id, actor_id)
+        SELECT e.id, e.external_app_id, e.external_actor_id FROM platform_endpoints e
+        WHERE EXISTS (SELECT 1 FROM external_channel_links l WHERE l.endpoint_id = e.id)
+          OR CASE WHEN json_valid(e.config_json) THEN json_extract(e.config_json, '$.ownerDmChatId') IS NOT NULL ELSE 0 END;
+
       CREATE TABLE IF NOT EXISTS external_actor_aliases (
         id TEXT PRIMARY KEY,
         platform TEXT NOT NULL,
@@ -493,33 +505,25 @@ export class ConnectorStore {
     this.db.prepare("DELETE FROM external_posted_ids WHERE created_at < ?").run(now - maxAgeMs);
   }
 
-  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
+  validateBindingTarget(input: PartnerConnectorUpsertInput) {
     const existingBinding = input.bindingId ? this.getBinding(input.bindingId) : undefined;
     const requestedEndpointId = input.endpointId?.trim() || existingBinding?.endpointId;
     const existingEndpoint = requestedEndpointId ? this.getEndpoint(requestedEndpointId) : undefined;
 
-    if (existingEndpoint && isImChatPlatform(existingEndpoint.platform)) {
-      const otherBindings = this.listBindingsForEndpoint(existingEndpoint.id)
-        .filter((b) => b.agentId !== input.agentId);
-      if (otherBindings.length > 0) {
-        if (input.transferFromOtherAgent === false) {
-          throw new Error("该机器人当前已绑定其他伙伴，请先确认转绑或选择其他连接。");
-        }
-        if (input.transferFromOtherAgent === true) {
-          this.db.prepare("DELETE FROM partner_bindings WHERE endpoint_id = ? AND agent_id != ?")
-            .run(existingEndpoint.id, input.agentId);
-          // Transfer existing external chat links & channel primary ownership cleanly to the new partner
-          this.db.prepare(`
-            UPDATE channels
-            SET primary_agent_id = ?
-            WHERE id IN (SELECT channel_id FROM external_channel_links WHERE endpoint_id = ?)
-          `).run(input.agentId, existingEndpoint.id);
-          this.db.prepare("UPDATE external_channel_links SET agent_id = ?, updated_at = ? WHERE endpoint_id = ?")
-            .run(input.agentId, now, existingEndpoint.id);
-        }
-      }
+    if (existingBinding && (existingBinding.agentId !== input.agentId || existingBinding.endpointId !== requestedEndpointId)) {
+      throw new Error("绑定与当前伙伴或账号不匹配。");
+    }
+    const exclusive = existingEndpoint && isImChatPlatform(existingEndpoint.platform);
+    if (exclusive && input.transferFromOtherAgent !== true &&
+        this.listBindingsForEndpoint(existingEndpoint.id).some(b => b.agentId !== input.agentId)) {
+      throw new Error("该机器人当前已绑定其他伙伴，请先确认转绑或选择其他连接。");
     }
 
+    return { existingBinding, requestedEndpointId, existingEndpoint, exclusive };
+  }
+
+  upsertPartnerConnector(input: PartnerConnectorUpsertInput, now = Date.now()): PartnerConnectorRecord {
+    const { existingBinding, requestedEndpointId, existingEndpoint, exclusive } = this.validateBindingTarget(input);
     // When binding to an existing endpoint without specifying label/enabled, preserve software-level endpoint settings
     const endpoint = this.upsertEndpoint({
       ...(requestedEndpointId ? { endpointId: requestedEndpointId } : {}),
@@ -534,6 +538,21 @@ export class ConnectorStore {
       ...(input.secrets ? { secrets: input.secrets } : {}),
     }, now);
     const endpointId = endpoint.id;
+
+    if (exclusive) {
+      // Only one agent owns an IM connection. Also reconcile archived links
+      // when a previous owner was explicitly unbound before the new bind.
+      if (input.transferFromOtherAgent === true) {
+        this.db.prepare("DELETE FROM partner_bindings WHERE endpoint_id = ? AND agent_id != ?")
+          .run(endpointId, input.agentId);
+      }
+      this.db.prepare(`
+        UPDATE channels SET primary_agent_id = ?
+        WHERE id IN (SELECT channel_id FROM external_channel_links WHERE endpoint_id = ? AND agent_id != ?)
+      `).run(input.agentId, endpointId, input.agentId);
+      this.db.prepare("UPDATE external_channel_links SET agent_id = ?, updated_at = ? WHERE endpoint_id = ? AND agent_id != ?")
+        .run(input.agentId, now, endpointId, input.agentId);
+    }
 
     const bindingId = existingBinding?.id
       ?? (this.db.prepare("SELECT id FROM partner_bindings WHERE agent_id = ? AND endpoint_id = ?")
@@ -704,6 +723,24 @@ export class ConnectorStore {
     };
   }
 
+  matchesChatOrigin(endpoint: PlatformEndpoint): boolean {
+    if (!isImChatPlatform(endpoint.platform)) return true;
+    const origin = this.db.prepare("SELECT app_id, actor_id FROM connector_chat_origins WHERE endpoint_id = ?")
+      .get(endpoint.id) as { app_id?: string; actor_id?: string } | undefined;
+    return (!origin?.app_id || origin.app_id === endpoint.externalAppId) &&
+      (!origin?.actor_id || origin.actor_id === endpoint.externalActorId);
+  }
+
+  rememberChatOrigin(endpoint: PlatformEndpoint) {
+    if (!isImChatPlatform(endpoint.platform)) return;
+    if (!this.matchesChatOrigin(endpoint)) throw new Error("会话原账号身份已变更，请为新账号添加独立连接。");
+    this.db.prepare(`
+      INSERT INTO connector_chat_origins(endpoint_id, app_id, actor_id) VALUES (?, ?, ?)
+      ON CONFLICT(endpoint_id) DO UPDATE SET
+        app_id = COALESCE(app_id, excluded.app_id), actor_id = COALESCE(actor_id, excluded.actor_id)
+    `).run(endpoint.id, endpoint.externalAppId ?? null, endpoint.externalActorId ?? null);
+  }
+
   findChannelLinkByChannelId(channelId: string): ExternalChannelLink | undefined {
     const row = this.db.prepare("SELECT * FROM external_channel_links WHERE channel_id = ?")
       .get(channelId) as Record<string, unknown> | undefined;
@@ -780,6 +817,8 @@ export class ConnectorStore {
     metadata?: Record<string, unknown>;
     lastMessageAt?: number;
   }, now = Date.now()): ExternalChannelLink {
+    const endpoint = this.getEndpoint(input.endpointId);
+    if (endpoint) this.rememberChatOrigin(endpoint);
     const threadKey = input.externalThreadId?.trim() ?? "";
     const existing = this.findChannelLinkByExternal(input.endpointId, input.externalChatId, threadKey);
     const id = existing?.id ?? `extlink:${randomUUID().slice(0, 10)}`;
@@ -926,24 +965,6 @@ export class ConnectorStore {
       }
     }
     return undefined;
-  }
-
-  isKnownOwnerByCanonical(platform: ConnectorPlatform, canonicalActorId?: string, userId?: string): boolean {
-    if (canonicalActorId) {
-      const found = this.db.prepare(`
-        SELECT 1 FROM external_actor_aliases
-        WHERE platform = ? AND canonical_actor_id = ? AND is_owner = 1 LIMIT 1
-      `).get(platform, canonicalActorId);
-      if (found) return true;
-    }
-    if (userId) {
-      const found = this.db.prepare(`
-        SELECT 1 FROM external_actor_aliases
-        WHERE platform = ? AND user_id = ? AND is_owner = 1 LIMIT 1
-      `).get(platform, userId);
-      if (found) return true;
-    }
-    return false;
   }
 
   recordEventIdempotent(input: {

@@ -106,8 +106,9 @@ test("3-tier MCP catalog enforces strict tool-count and schema-size guardrails a
 
   // Connect both Feishu and GitHub endpoints to stress-test maximum connected state
   const feishuRec = store.connectors.upsertPartnerConnector({ agentId: chief.id, platform: "feishu", label: "飞书机器人", enabled: true });
-  store.connectors.upsertPartnerConnector({ agentId: specialist.id, endpointId: feishuRec.endpoint.id, platform: "feishu", label: "飞书机器人", enabled: true });
-  const feishuEp = feishuRec.endpoint;
+  // Each IM account has one active partner. A second binding requires an explicit transfer.
+  assert.throws(() => store.connectors.upsertPartnerConnector({ agentId:specialist.id, endpointId:feishuRec.endpoint.id, platform:"feishu", label:"飞书机器人", enabled:true }),/转绑/);
+  const feishuEp = store.connectors.upsertPartnerConnector({ agentId:specialist.id, platform:"feishu", label:"飞书项目机器人", enabled:true }).endpoint;
   store.connectors.upsertEndpoint({ platform: "github", label: "GitHub 账号", enabled: true });
 
   const bridge = createBridge(store);
@@ -124,7 +125,14 @@ test("3-tier MCP catalog enforces strict tool-count and schema-size guardrails a
     cwd: dir,
     externalTrustScope: "owner",
   });
+  const abort = new AbortController();
+  assert.equal(await chiefChat.waitForCatalog(abort.signal, 5), false);
+  const loaded = chiefChat.waitForCatalog(abort.signal);
   const chiefChatTools = (await rpc(chiefChat.url, chiefChat.token, "tools/list")).result.tools;
+  assert.equal(await loaded, true);
+  assert.equal(await chiefChat.waitForCatalog(abort.signal, 5), true);
+  abort.abort();
+  assert.equal(await chiefChat.waitForCatalog(abort.signal, 5), false);
   const chiefChatBytes = Buffer.byteLength(JSON.stringify(chiefChatTools), "utf8");
   assert.ok(chiefChatTools.length <= 28, `chief normal chat exposed ${chiefChatTools.length} tools (expected <= 28)`);
   assert.ok(chiefChatBytes <= 22_000, `chief normal chat schema is ${chiefChatBytes} bytes (expected <= 22000)`);

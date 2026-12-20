@@ -2167,11 +2167,32 @@ export class KeylinePluginRegistry {
     return host;
   }
 
+  // A pre-digest installation can preserve only metadata it already had.
+  // The historical skill hash covers the manifest declarations, version and
+  // contents. Never reconstruct a missing hash from today's directory.
+  private preserveLegacySkills(slug: string, entry: PersistedPluginEntry, manifest: KeylinePluginManifest) {
+    if (entry.installDigest || !entry.skillDigest || !manifest.contributes.skills?.length) return false;
+    try {
+      const pkg = this.packageDirFor(slug);
+      if (!lstatSync(pkg).isDirectory()) return false;
+      const files = collectPluginDirectoryEntries(pkg, "installed");
+      if (inspectPluginSkills(manifest, files).digest !== entry.skillDigest) return false;
+      if (verifyPluginPublisher(files, entry.publisherFingerprint) !== entry.publisherFingerprint) return false;
+      const panels = inspectPanels(manifest, files);
+      if (Object.entries(entry.panelDigests ?? {}).some(([key, digest]) => panels[key] !== digest)) return false;
+      // This is only a continuity check for sameInstall, not a publisher stamp.
+      entry.installDigest = installedPackageDigest(files);
+      return true;
+    } catch { return false; }
+  }
+
   loadInstalledPlugins(): KeylinePluginRecord[] {
+    let migrated = false;
     for (const [slug, entry] of this.state.entries()) {
       const manifest = this.readInstalledManifest(slug);
       if (!manifest) continue;
       this.manifests.set(slug, manifest);
+      if (this.preserveLegacySkills(slug, entry, manifest)) migrated = true;
       if (!entry.enabled) continue;
       if (manifest.os && !manifest.os.includes(currentOsTag())) continue;
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
@@ -2180,6 +2201,10 @@ export class KeylinePluginRegistry {
       if (manifest.contributes.connectors?.length) {
         this.registerPluginConnectors(slug, manifest);
       }
+    }
+    if (migrated) {
+      try { this.saveRegistryFile(); }
+      catch (err) { this.onLog?.("registry", "warn", "未能保存历史安装的技能校验记录：" + String(err)); }
     }
     return this.listPlugins();
   }
@@ -2498,7 +2523,7 @@ export class KeylinePluginRegistry {
 
       const record = this.getPlugin(manifest.slug);
       if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
-      if (previous && previous.schemaVersion >= 2) await this.onCapabilityRetired?.(previous,false,false,true);
+      if (previous && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) await this.onCapabilityRetired?.(previous,false,false,true);
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
     } catch (err) {

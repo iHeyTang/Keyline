@@ -74,7 +74,15 @@ export class CapabilityWebhooks {
     const { client } = this.current(sub);
     const { verificationToken } = await client.authenticatedJson<{verificationToken:string}>(
       `${api}/${sub.subscription_id}/verification`, { method: "POST" });
+    this.assertCurrentSubscription(endpointId, sub, client);
     return { ...this.status(endpointId, source), verificationToken };
+  }
+
+  private assertCurrentSubscription(endpointId: string, sub: WebhookSettings, client: CapabilityCloud) {
+    const latest = this.inbox.webhook(endpointId, sub.source);
+    if (this.current(sub).client !== client || latest?.subscription_id !== sub.subscription_id || latest.disabling) {
+      throw new Error("订阅已切换。");
+    }
   }
 
   async revoke(endpointId: string, source?: string): Promise<void> {
@@ -91,6 +99,25 @@ export class CapabilityWebhooks {
     this.inbox.unsubscribe(endpointId, sub.subscription_id, true);
   }
 
+  async history(endpointId: string, source: string, replayReceipt?: string) {
+    const sub = this.inbox.webhook(endpointId, source);
+    if (!sub || sub.disabling) throw new Error("订阅已停用。");
+    const { client } = this.current(sub);
+    const path = api + "/" + sub.subscription_id;
+    if (replayReceipt !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(replayReceipt)) throw new Error("无效回执。");
+      await client.authenticatedJson(path + "/replay", { method: "POST", body: { receipt: replayReceipt } });
+    }
+    const result = await client.authenticatedJson<{ events: {
+      receipt:string; receivedAt:number|string; acknowledgedAt:number|string|null; attempts:number; replays:number;
+    }[] }>(path + "/history", { method: "POST" });
+    this.assertCurrentSubscription(endpointId, sub, client);
+    return result.events.filter(event => /^[a-f0-9]{64}$/.test(event.receipt)).map(event => ({
+      receipt:event.receipt, receivedAt:Number(event.receivedAt), acknowledged: Boolean(event.acknowledgedAt),
+      attempts:Number(event.attempts), replays:Number(event.replays),
+    }));
+  }
+
   async retryRemovals() {
     for (const row of this.inbox.pendingRemovals()) {
       try { await this.revoke(row.endpoint_id, row.source); } catch { /* Keep local tombstone until confirmed. */ }
@@ -101,10 +128,11 @@ export class CapabilityWebhooks {
     endpoint: PlatformEndpoint,
     current: () => boolean,
     read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
+    principal: Pick<PlatformEndpoint, "externalAppId" | "externalActorId"> = endpoint,
   ) {
     const leases: {valid:()=>boolean; failed:boolean}[] = [];
     for (const sub of this.inbox.subscriptions(endpoint.id)) {
-      const lease = await this.receiveSource(endpoint, current, read, sub.source);
+      const lease = await this.receiveSource(endpoint, current, read, sub.source, principal);
       if (lease) leases.push(lease);
     }
     return { valid: () => leases.every(lease => lease.valid()), failed: leases.some(lease => lease.failed) };
@@ -115,6 +143,7 @@ export class CapabilityWebhooks {
     current: () => boolean,
     read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
     source: string,
+    principal: Pick<PlatformEndpoint, "externalAppId" | "externalActorId">,
   ) {
     const sub = this.inbox.webhook(endpoint.id, source);
     if (!sub) return;
@@ -122,7 +151,7 @@ export class CapabilityWebhooks {
       await this.revoke(endpoint.id, source);
       return;
     }
-    if (sub.workspace !== endpoint.externalAppId || sub.actor !== endpoint.externalActorId) throw new Error("工作区变更，已暂停原订阅。");
+    if (sub.workspace !== principal.externalAppId || sub.actor !== principal.externalActorId) throw new Error("工作区变更，已暂停原订阅。");
     const { client } = this.current(sub);
     const path = `${api}/${sub.subscription_id}`;
     const batch = await client.authenticatedJson<Batch>(path + "/pull", { method: "POST" });

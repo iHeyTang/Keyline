@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { webhookSlug, webhookSource } from "./webhook-capabilities.ts";
 import { chunkText } from "../outbound-renderer.ts";
 import type {
   ConnectorPlugin,
@@ -115,7 +116,49 @@ async function readWebhookReceipt(res: Response, format: WebhookPayloadFormat) {
     || (typeof data?.id === "string" ? data.id : null);
 }
 
+function verificationMessage(ctx: ConnectorPluginContext): OutboundMessage {
+  return {
+    title: "Keyline Webhook 连通性测试",
+    text: `来自 Keyline「${ctx.endpoint.label || "Webhook"}」的连接验证消息。`,
+    format: "text",
+  };
+}
+
+// The manager creates one context per batch. Invalidation lookups share a cursor-free snapshot.
+const snapshots = new WeakMap<ConnectorPluginContext, Promise<NormalizedInboundEvent[]>>();
+
 export const webhookPlugin: ConnectorPlugin = {
+  subscriptionSlug: webhookSlug,
+  webhookHistory: true,
+  webhookSigningKey: true,
+  supportsWebhook: (slug, sourceId) => slug === webhookSlug && sourceId === webhookSource,
+  subscriptionIdentity(endpoint) {
+    const raw = endpoint.config.pollUrl?.trim();
+    if (!raw || !URL.canParse(raw)) throw new Error("请先配置订阅源（Polling URL）。");
+    const url = new URL(raw);
+    const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((!local && url.protocol !== "https:") || url.username || url.password) {
+      throw new Error("签名回调需要使用不含账号和密码的 HTTPS 订阅源。");
+    }
+    return {
+      externalAppId: createHash("sha256").update(url.href).digest("hex"),
+      externalActorId: createHash("sha256").update(endpoint.id).digest("hex"),
+    };
+  },
+  async readWebhookEvent(ctx, sourceId, resourceId) {
+    if (sourceId !== webhookSource) throw new Error("订阅源不匹配。");
+    let snapshot = snapshots.get(ctx);
+    if (!snapshot) {
+      snapshot = webhookPlugin.poll!({
+        ...ctx, getCursor: () => null, setCursor: () => {}, onStatus: undefined,
+      }, AbortSignal.timeout(15_000));
+      snapshots.set(ctx, snapshot);
+    }
+    const event = (await snapshot).find(item => item.externalMessageId === resourceId);
+    if (!event) throw new Error("尚未读到签名通知对应的订阅记录，等待重试。");
+    // Preserve the polling event ID so simultaneous polls and replays cannot deliver twice.
+    return event;
+  },
   defaultPushTarget: "webhook:default",
   verifySendsMessage: true,
   platform: "webhook",
@@ -132,6 +175,11 @@ export const webhookPlugin: ConnectorPlugin = {
     },
   },
 
+  previewVerification(ctx) {
+    const url = new URL(resolveWebhookUrl(ctx));
+    return { target: url.origin, summary: `${resolveFormat(ctx)} · ${verificationMessage(ctx).text}` };
+  },
+
   async verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult> {
     let url: string;
     try {
@@ -143,18 +191,14 @@ export const webhookPlugin: ConnectorPlugin = {
     const body = JSON.stringify(buildWebhookPayload(
       format,
       { externalChatId: "webhook:verify" },
-      {
-        title: "Keyline Webhook 连通性测试",
-        text: `来自 Keyline「${ctx.endpoint.label || "Webhook"}」的连接验证消息。`,
-        format: "text",
-      },
+      verificationMessage(ctx),
       { label: ctx.endpoint.label },
     ));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8_000);
     try {
       const res = await fetch(url, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: buildHeaders(ctx, body),
         body,
         signal: controller.signal,
@@ -206,7 +250,7 @@ export const webhookPlugin: ConnectorPlugin = {
       const timer = setTimeout(() => controller.abort(), 12_000);
       try {
         const res = await fetch(url, {
-          method: "POST",
+          method: "POST", redirect: "error",
           headers: buildHeaders(ctx, body),
           body,
           signal: controller.signal,
@@ -238,7 +282,7 @@ export const webhookPlugin: ConnectorPlugin = {
       if (visited.has(url) || visited.size >= 50) throw new Error("Webhook 订阅分页循环或页数过多，未提交进度。");
       visited.add(url);
       const res = await fetch(url, {
-        method: "GET",
+        method: "GET", redirect: "error",
         headers: { Accept: "application/json", "User-Agent": ctx.endpoint.config.userAgent?.trim() || "Keyline-Webhook/1.0" },
         signal,
       });

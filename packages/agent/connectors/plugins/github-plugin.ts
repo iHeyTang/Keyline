@@ -42,7 +42,7 @@ export const githubPlugin: ConnectorPlugin = {
       { repo: match[1]!, issueNumber: Number(match[2]), body: message.text },
     );
     return {
-      externalMessageId: String(posted.id || `gh-${Date.now()}`),
+      externalMessageId: String(posted.id),
       chunksSent: 1,
     };
   },

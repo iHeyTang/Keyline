@@ -1,3 +1,4 @@
+import { qrPresentation } from "../plugins/connector-model";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
@@ -810,7 +811,7 @@ function getQrPlatformMeta(
     name: getPlatformShortLabels(trFn)[platform] ?? trFn("外部连接", "Connector"),
     logo: PLATFORM_LOGOS[platform] ?? "",
     scanHint: trFn("请使用对应客户端扫码并确认", "Scan with the corresponding app and confirm"),
-    showOpenBrowser: platform !== "wechat",
+    showOpenBrowser: qrPresentation(platform).browser,
   };
 
 }
@@ -925,7 +926,7 @@ export function ConnectorQrCardView({
     });
 
     const loop = async () => {
-      let delayMs = card.platform === "wechat" ? 400 : 1800;
+      let delayMs = qrPresentation(card.platform).initialDelay;
       while (!cancelled && pollRunRef.current === runToken) {
         try {
           const res = await invoke<QrCardPollResponse>("agent_workspace_rpc",
@@ -979,9 +980,7 @@ export function ConnectorQrCardView({
             setPhase("waiting");
             setCustomStatusMessage(null);
             setRegenerateErrorKind(null);
-            delayMs = card.platform === "wechat"
-              ? 1000
-              : Math.max(2500, (res.intervalSeconds ?? 4) * 1000);
+            delayMs = qrPresentation(card.platform).pollDelay ?? Math.max(2500, (res.intervalSeconds ?? 4) * 1000);
           }
         } catch (err) {
           if (cancelled || pollRunRef.current !== runToken) return;

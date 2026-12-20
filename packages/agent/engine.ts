@@ -1,4 +1,4 @@
-import { githubWatchTask } from "./connectors/plugins/github-watch.ts";
+import { GitHubRuntime } from "./connectors/plugins/github-runtime.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
@@ -17,7 +17,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
-  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode, type ToolDefinition,
+  type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
   type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo,
@@ -30,6 +30,7 @@ import {
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
+import { sendAutomationSummary } from "./connectors/automation-push.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
@@ -39,7 +40,6 @@ import {
   bundledConnectorCallbacks, bundledConnectorRpc, bundledStagedCallbacks, bundledSignalCallbacks,
   allowPartnerServer, legacyReplyDisabled,
 } from "./connectors/plugins/bundled-legacy.ts";
-import { inspectGhCliStatus, parseGitHubRepoSlug, readGhCliToken } from "./connectors/github-workspace.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
@@ -144,7 +144,6 @@ import {
 } from "./template-marketplace-client.ts";
 import { SpaceCloudClient } from "./space-client.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
-import { GitHubWatcherService, type DetectedGitHubWatcherEvent } from "./github-watcher.ts";
 import {
   designDistinctPartnerAppearance,
   extractMofliPaletteUsage,
@@ -606,7 +605,7 @@ export class AgentEngine {
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
-  private readonly githubWatchers: GitHubWatcherService;
+  private readonly repositoryAdapter: GitHubRuntime;
   private readonly webWatchers: WebWatcherService;
   readonly signalFlows: SignalFlowEngine;
   readonly stagedActionExecutor: StagedActionExecutor;
@@ -1545,6 +1544,7 @@ export class AgentEngine {
         this.publish(this.snapshot());
         return saved;
       },
+      previewConnectorTest: params => this.connectors.previewConnectorTest(params),
       onConnectorTest: async (params) => this.connectors.testConnector(params),
       onConnectorDelete: async (bindingId) => {
         const result = await this.connectors.deleteBinding(bindingId);
@@ -1628,10 +1628,10 @@ export class AgentEngine {
       onGitHubIssueComment: (params) => this.connectors.commentGitHubIssue(params),
       onGitHubIssueCreate: (params) => this.connectors.createGitHubIssue(params),
       onGitHubWatchersChanged: () => {
-        this.githubWatchers.sync();
+        this.repositoryAdapter.service.sync();
       },
       onGitHubWatcherPollNow: async (watcherId) => {
-        const res = await this.githubWatchers.pollWatcherNow(watcherId);
+        const res = await this.repositoryAdapter.service.pollWatcherNow(watcherId);
         if (res.triggered > 0) this.tickBackground();
         this.publish(this.snapshot());
         return res;
@@ -1699,49 +1699,13 @@ export class AgentEngine {
         void this.handleWatcherNewFile(event);
       },
     });
-    this.githubWatchers = new GitHubWatcherService({
-      listEnabled: () => this.store.background.listGitHubWatchers().filter((w) => w.enabled),
-      getEndpointLogin: (endpointId) => {
-        const ep = this.store.connectors.getEndpoint(endpointId);
-        return ep?.config.githubLogin || ep?.externalActorName;
-      },
-      isEndpointEnabled: (endpointId) => {
-        const ep = this.store.connectors.getEndpoint(endpointId);
-        return Boolean(ep && ep.platform === "github" && ep.enabled);
-      },
-      hasPostedExternalItem: (endpointId, itemId) => this.connectors.hasPostedExternalItem(endpointId, itemId),
-      isProcessed: (watcherId, signature) => this.store.background.isGitHubWatcherEventProcessed(watcherId, signature),
-      isSeeded: (watcherId) => this.store.background.isGitHubWatcherSeeded(watcherId),
-      markProcessed: (watcherId, signature, title, countIncrement) => {
-        this.store.background.markGitHubWatcherEventProcessed(watcherId, signature, title, countIncrement, Date.now());
-      },
-      recordPollState: (watcherId, status) => {
-        this.store.background.recordGitHubWatcherPollState(watcherId, status);
-      },
-      listRepoIssues: (params) => this.connectors.listGitHubIssues({
-        endpointId: params.endpointId,
-        repo: params.repo,
-        state: "open",
-        perPage: 30,
-        includePullRequests: true,
-        etag: params.etag,
-        signal: params.signal,
-      }),
-      listRepoComments: (params) => this.connectors.listGitHubRepoComments({
-        endpointId: params.endpointId,
-        repo: params.repo,
-        perPage: 30,
-        etag: params.etag,
-        signal: params.signal,
-      }),
-      getIssue: (params) => this.connectors.getGitHubIssue({
-        endpointId: params.endpointId,
-        repo: params.repo,
-        issueNumber: params.issueNumber,
-        includeComments: false,
-      }),
-      onEvent: (event) => {
-        void this.handleGitHubWatcherEvent(event);
+    this.repositoryAdapter = new GitHubRuntime(this.store, this.connectors, {
+      isClosed: () => this.closed,
+      changed: channelId => this.publish(this.snapshot(undefined,channelId)),
+      wake: () => this.tickBackground(),
+      removed: id => {
+        recordSyncTombstone(this.store, "github_watcher", id);
+        this.markWorkspaceSyncDirty();
       },
     });
     this.stagedActionExecutor = new StagedActionExecutor({
@@ -1807,6 +1771,7 @@ export class AgentEngine {
             ...(params.replyContext ? { replyContext: params.replyContext } : {}),
           },
           { text: params.text, format: "markdown" },
+          binding ? () => this.connectors.assertActiveBinding(binding) : undefined,
         );
         return { ok: true, externalMessageId: sent.externalMessageId };
       },
@@ -1877,24 +1842,7 @@ export class AgentEngine {
         });
         return { output: ran.output, outputText: formatMicroToolOutputText(ran.output) };
       },
-      listGitHubIssues: (params) => this.connectors.listGitHubIssues({
-        endpointId: params.endpointId,
-        repo: params.repo,
-        state: "open",
-        perPage: 30,
-        includePullRequests: true,
-        etag: params.etag,
-      }),
-      listGitHubComments: (params) => this.connectors.listGitHubRepoComments({
-        endpointId: params.endpointId,
-        repo: params.repo,
-        perPage: 30,
-        etag: params.etag,
-      }),
-      getGitHubEndpointLogin: (endpointId) => {
-        const ep = this.store.connectors.getEndpoint(endpointId);
-        return ep?.config.githubLogin || ep?.externalActorName;
-      },
+      ...this.repositoryAdapter.signals(),
       countActiveFlowMatters: (flowId) => {
         const all = this.store.listAutomationMatters({
           ruleKind: "signal_flow",
@@ -2177,7 +2125,7 @@ export class AgentEngine {
             );
             if (yielded) {
               this.folderWatchers.sync();
-              this.githubWatchers.sync();
+              this.repositoryAdapter.service.sync();
               this.publish(this.snapshot());
             }
           }
@@ -2240,7 +2188,7 @@ export class AgentEngine {
         }
         this.connectors.startAllEnabled();
         this.folderWatchers.start();
-        this.githubWatchers.start();
+        this.repositoryAdapter.service.start();
         this.webWatchers.start();
         this.signalFlows.start();
         this.asyncWakeups.start();
@@ -3171,7 +3119,7 @@ export class AgentEngine {
         }
         return this.connectors.upsertEndpoint(input).then((saved) => {
           if (input.endpointId) this.capabilities.invalidateEndpoint(input.endpointId);
-          this.githubWatchers.sync();
+          this.repositoryAdapter.service.sync();
           this.publish(this.snapshot());
           return saved;
         });
@@ -3180,24 +3128,19 @@ export class AgentEngine {
         const endpointId = validation(args.endpointId, "连接标识", 120);
         return this.connectors.toggleEndpoint(endpointId, Boolean(args.enabled)).then((updated) => {
           if (!args.enabled) this.capabilities.invalidateEndpoint(endpointId);
-          this.githubWatchers.sync();
+          this.repositoryAdapter.service.sync();
           this.publish(this.snapshot());
           return updated;
         });
       }
       case "endpoint_delete": {
         const endpointId = validation(args.endpointId, "连接标识", 120);
-        // Disable any GitHub watchers tied to this deleted endpoint so they never spin with stale IDs
-        for (const w of this.store.background.listGitHubWatchers()) {
-          if (w.endpointId === endpointId && w.enabled) {
-            this.store.background.setGitHubWatcherEnabled(w.id, false, Date.now());
-          }
-        }
+        this.repositoryAdapter.removeEndpoint(endpointId);
         return this.connectors.deleteEndpoint(endpointId).then((result) => {
           this.capabilities.invalidateEndpoint(endpointId);
           recordSyncTombstone(this.store, "connector_endpoint", endpointId);
           this.markWorkspaceSyncDirty();
-          this.githubWatchers.sync();
+          this.repositoryAdapter.service.sync();
           this.publish(this.snapshot());
           return result;
         });
@@ -3209,57 +3152,11 @@ export class AgentEngine {
           return res;
         });
       }
-      case "github_status": {
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        return this.connectors.getGitHubWorkspaceStatus({ ...(endpointId ? { endpointId } : {}) });
-      }
-      case "github_repos_list": {
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        const query = typeof args.query === "string" && args.query.trim() ? args.query.trim() : undefined;
-        const perPage = typeof args.perPage === "number" && Number.isFinite(args.perPage) ? Math.floor(args.perPage) : undefined;
-        const page = typeof args.page === "number" && Number.isFinite(args.page) ? Math.floor(args.page) : undefined;
-        return this.connectors.listGitHubRepos({
-          ...(endpointId ? { endpointId } : {}),
-          ...(query ? { query } : {}),
-          ...(perPage !== undefined ? { perPage } : {}),
-          ...(page !== undefined ? { page } : {}),
-        });
-      }
-      case "github_gh_cli_inspect": {
-        const hostname = typeof args.hostname === "string" && args.hostname.trim() ? args.hostname.trim() : "github.com";
-        return inspectGhCliStatus(hostname);
-      }
-      case "github_gh_cli_import": {
-        const hostname = typeof args.hostname === "string" && args.hostname.trim() ? args.hostname.trim() : "github.com";
-        const requestedLabel = typeof args.label === "string" && args.label.trim()
-          ? args.label.trim().slice(0, 80)
-          : undefined;
-        const endpointId = typeof args.endpointId === "string" && args.endpointId.trim() ? args.endpointId.trim() : undefined;
-        return (async () => {
-          const { token, login } = await readGhCliToken(hostname);
-          const isEnterprise = hostname.toLowerCase() !== "github.com";
-          const apiBaseUrl = isEnterprise ? `https://${hostname}/api/v3` : "https://api.github.com";
-          const webBaseUrl = isEnterprise ? `https://${hostname}` : "https://github.com";
-          const label = requestedLabel ?? (login ? `GitHub · @${login}` : "GitHub（gh CLI）");
-          const saved = await this.connectors.upsertEndpoint({
-            ...(endpointId ? { endpointId } : {}),
-            platform: "github",
-            identityKind: "user_oauth",
-            label,
-            enabled: true,
-            config: {
-              githubApiBaseUrl: apiBaseUrl,
-              githubWebBaseUrl: webBaseUrl,
-              ...(login ? { githubLogin: login } : {}),
-              githubAuthKind: "gh_cli",
-            },
-            secrets: { githubToken: token },
-          });
-          this.githubWatchers.sync();
-          this.publish(this.snapshot());
-          return saved;
-        })();
-      }
+      case "github_status":
+      case "github_repos_list":
+      case "github_gh_cli_inspect":
+      case "github_gh_cli_import":
+        return this.repositoryAdapter.handle(method, args);
       case "connectors_list": {
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
         return this.connectors.listPartnerConnectors(agentId);
@@ -5959,59 +5856,13 @@ export class AgentEngine {
         if (triggered > 0) this.tickBackground();
         return { triggered };
       }
-      case "github_watchers_list": {
-        const orgId = typeof args.orgId === "string" && args.orgId.trim()
-          ? args.orgId.trim()
-          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        return this.store.background.listGitHubWatchers(orgId);
-      }
-      case "github_watcher_create": {
-        const orgId = typeof args.orgId === "string" && args.orgId.trim()
-          ? args.orgId.trim()
-          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        const input = this.parseGitHubWatcherInput(args);
-        const created = this.store.background.createGitHubWatcher({ ...input, ...(orgId ? { orgId } : {}) }, Date.now());
-        this.githubWatchers.sync();
-        // Seed initial state asynchronously so old historical issues don't fire on first enable
-        void this.githubWatchers.pollSingle(created, false).then(() => {
-          if (!this.closed) this.publish(this.snapshot());
-        }).catch(() => {});
-        this.publish(this.snapshot());
-        return created;
-      }
-      case "github_watcher_update": {
-        const id = validation(args.watcherId, "GitHub 监听标识", 80);
-        const input = this.parseGitHubWatcherInput(args);
-        const updated = this.store.background.updateGitHubWatcher(id, input, Date.now());
-        this.githubWatchers.sync();
-        this.publish(this.snapshot());
-        return updated;
-      }
-      case "github_watcher_set_enabled": {
-        const id = validation(args.watcherId, "GitHub 监听标识", 80);
-        if (typeof args.enabled !== "boolean") throw new Error("监听启停状态无效。");
-        const updated = this.store.background.setGitHubWatcherEnabled(id, args.enabled, Date.now());
-        this.githubWatchers.sync();
-        this.publish(this.snapshot());
-        return updated;
-      }
-      case "github_watcher_delete": {
-        const id = validation(args.watcherId, "GitHub 监听标识", 80);
-        this.store.background.deleteGitHubWatcher(id);
-        recordSyncTombstone(this.store, "github_watcher", id);
-        this.markWorkspaceSyncDirty();
-        this.githubWatchers.sync();
-        this.publish(this.snapshot());
-        return { deleted: true };
-      }
-      case "github_watcher_poll_now": {
-        const id = validation(args.watcherId, "GitHub 监听标识", 80);
-        return this.githubWatchers.pollWatcherNow(id).then((res) => {
-          this.publish(this.snapshot());
-          if (res.triggered > 0) this.tickBackground();
-          return res;
-        });
-      }
+      case "github_watchers_list":
+      case "github_watcher_create":
+      case "github_watcher_update":
+      case "github_watcher_set_enabled":
+      case "github_watcher_delete":
+      case "github_watcher_poll_now":
+        return this.repositoryAdapter.handle(method, args);
       case "automation_draft_from_text":
         return this.handleAutomationDraftFromText(args);
       case "automation_apply_draft":
@@ -6440,7 +6291,7 @@ export class AgentEngine {
             ...(passphrase ? { passphrase, secretCallbacks: this.backupSecretCallbacks() } : {}),
           });
           this.folderWatchers.sync();
-          this.githubWatchers.sync();
+          this.repositoryAdapter.service.sync();
           this.publish(this.snapshot());
           const restoredBrowserLibrary = this.store.workspace.getWorkspaceSettingJson<Record<string, unknown>>("browser_library_backup");
           return {
@@ -6471,7 +6322,7 @@ export class AgentEngine {
             rawConflict === "overwrite" || rawConflict === "skip" ? rawConflict : "merge_new";
           const result = await restoreLocalSnapshot(this.store, snapshotId, conflictMode);
           this.folderWatchers.sync();
-          this.githubWatchers.sync();
+          this.repositoryAdapter.service.sync();
           this.publish(this.snapshot());
           return result;
         })();
@@ -6581,7 +6432,7 @@ export class AgentEngine {
         if (!claimed) throw new Error("找不到对应的自动化或外部连接器。");
         this.markWorkspaceSyncDirty();
         this.folderWatchers.sync();
-        this.githubWatchers.sync();
+        this.repositoryAdapter.service.sync();
         if (rawKind === "connector_endpoint" && enableLocally) {
           this.connectors.startAllEnabled();
         }
@@ -13155,7 +13006,7 @@ export class AgentEngine {
       }
       if (result.pulled) {
         this.folderWatchers.sync();
-        this.githubWatchers.sync();
+        this.repositoryAdapter.service.sync();
         this.publish(this.snapshot());
       }
       this.refreshLocalSyncFolderWatcher();
@@ -17949,99 +17800,8 @@ export class AgentEngine {
       return;
     }
 
-    // 3. GitHub Repository Watcher task: optional external IM/Webhook push
-    const ghMatch = reqId?.match(/^ghwatch:(ghwatch:[^:]+):/);
-    if (ghMatch && status === "completed") {
-      const watcherId = ghMatch[1];
-      let ghWatcher;
-      try {
-        ghWatcher = this.store.background.githubWatcher(watcherId);
-      } catch {
-        ghWatcher = undefined;
-      }
-      if (ghWatcher?.notifyConnectorBindingId) {
-        this.pushAutomationSummaryToConnector({
-          bindingId: ghWatcher.notifyConnectorBindingId,
-          explicitChatId: ghWatcher.notifyExternalChatId,
-          header: `【GitHub 监听处理完成】${task.title}`,
-          body: finalText,
-        });
-      }
-    }
-  }
-
-  private parseGitHubWatcherInput(args: Record<string, unknown>): GitHubWatcherInput {
-    const endpointId = validation(args.endpointId, "GitHub 连接标识", 120);
-    const ep = this.store.connectors.getEndpoint(endpointId);
-    if (!ep || ep.platform !== "github") {
-      throw new Error("未找到对应的 GitHub 外部连接，请先在「设置 → 外部连接」接入 GitHub。");
-    }
-    const repo = parseGitHubRepoSlug(validation(args.repo, "GitHub 仓库", 200));
-    const rawTitle = typeof args.title === "string" && args.title.trim() ? args.title.trim().slice(0, 120) : `监听 ${repo}`;
-    const validEventSet = new Set<GitHubWatchEventType>(["issues_opened", "issue_comments", "pr_opened", "pr_comments"]);
-    const events = Array.isArray(args.events)
-      ? args.events.filter((e): e is GitHubWatchEventType => typeof e === "string" && validEventSet.has(e as GitHubWatchEventType))
-      : undefined;
-    const labelFilter = Array.isArray(args.labelFilter)
-      ? args.labelFilter.map((s) => String(s).trim()).filter(Boolean)
-      : (typeof args.labelFilter === "string"
-        ? args.labelFilter.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean)
-        : undefined);
-    const replyMode: GitHubWatchReplyMode =
-      args.replyMode === "auto_reply" || args.replyMode === "notify_only" ? args.replyMode : "require_approval";
-    const pollIntervalSec = typeof args.pollIntervalSec === "number" && Number.isFinite(args.pollIntervalSec)
-      ? Math.max(30, Math.min(3600, Math.round(args.pollIntervalSec)))
-      : undefined;
-    return {
-      title: rawTitle,
-      endpointId,
-      repo,
-      ...(events?.length ? { events } : {}),
-      ...(labelFilter !== undefined ? { labelFilter } : {}),
-      ...(typeof args.ignoreSelf === "boolean" ? { ignoreSelf: args.ignoreSelf } : {}),
-      ...(pollIntervalSec !== undefined ? { pollIntervalSec } : {}),
-      replyMode,
-      ...(typeof args.promptTemplate === "string" ? { promptTemplate: args.promptTemplate.trim().slice(0, 4_000) } : {}),
-      ...(typeof args.targetAgentId === "string" && args.targetAgentId.trim() ? { targetAgentId: args.targetAgentId.trim() } : {}),
-      ...(typeof args.projectId === "string" && args.projectId.trim()
-        ? { projectId: args.projectId.trim() }
-        : (args.projectId === null ? { projectId: null } : {})),
-      ...(typeof args.channelId === "string" && args.channelId.trim() ? { channelId: args.channelId.trim() } : {}),
-      ...(typeof args.notifyConnectorBindingId === "string" && args.notifyConnectorBindingId.trim()
-        ? { notifyConnectorBindingId: args.notifyConnectorBindingId.trim() }
-        : {}),
-      ...(typeof args.notifyExternalChatId === "string" && args.notifyExternalChatId.trim()
-        ? { notifyExternalChatId: args.notifyExternalChatId.trim() }
-        : {}),
-    };
-  }
-
-  private async handleGitHubWatcherEvent(event: DetectedGitHubWatcherEvent) {
-    if (this.closed) return;
-    const { watcher } = event;
-    const projectDefaultAgentId = watcher.projectId
-      ? this.store.workspace.listProjects(true, watcher.orgId).find((p) => p.id === watcher.projectId)?.defaultAgentId
-      : undefined;
-    const targetAgentId = watcher.targetAgentId
-      ?? projectDefaultAgentId
-      ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
-    const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
-
-    const endpoint = this.store.connectors.getEndpoint(watcher.endpointId);
-    if (!endpoint?.enabled || endpoint.platform !== "github") return;
-    try {
-      const now = Date.now();
-      this.store.createBackgroundTask({
-        orgId: watcher.orgId,
-        ...(watcher.projectId ? { projectId: watcher.projectId } : {}),
-        ...githubWatchTask(event, endpoint, now),
-        channelId,
-        assigneeAgentId: targetAgentId,
-        ownerAgentId: targetAgentId,
-      });
-      this.publish(this.snapshot(undefined, channelId));
-      this.tickBackground();
-    } catch { /* non-fatal */ }
+    const notification = status === "completed" && this.repositoryAdapter.summaryTarget(reqId ?? undefined, task.title);
+    if (notification) this.pushAutomationSummaryToConnector({ ...notification, body: finalText });
   }
 
   private pushAutomationSummaryToConnector(params: {
@@ -18050,36 +17810,7 @@ export class AgentEngine {
     header: string;
     body: string;
   }) {
-    const targetRef = params.bindingId.trim();
-    const record = this.store.connectors.listPartnerConnectors().find((item) => item.binding.id === targetRef);
-    const endpoint = record?.endpoint ?? this.store.connectors.getEndpoint(targetRef);
-    if (!endpoint?.enabled || (record && (!record.binding.enabled || record.binding.outboundPolicy === "read_only"))) return;
-    const links = record
-      ? this.store.connectors.listChannelLinksForAgent(record.binding.agentId, endpoint.platform).filter((l) => l.endpointId === endpoint.id)
-      : this.store.connectors.listChannelLinksForEndpoint(endpoint.id);
-    const matchedLink = params.explicitChatId?.trim()
-      ? links.find(l => l.externalChatId === params.explicitChatId?.trim() && !l.externalThreadId)
-      : links.find(l => l.sourceKind === "owner_dm" && !l.externalThreadId);
-    const externalChatId = params.explicitChatId?.trim()
-      || matchedLink?.externalChatId
-      || endpoint.config.ownerDmChatId
-      || endpoint.config.ownerOpenIds?.[0]
-      || endpoint.config.ownerCanonicalIds?.[0]
-      || this.connectors.getPlugin(endpoint.platform).defaultPushTarget;
-    if (!externalChatId) return;
-
-    const cleanBody = params.body.trim().slice(0, 3_600) || "已完成处理，可在 Keyline 工作台查看完整详情。";
-    const text = `${params.header}\n\n${cleanBody}`;
-    void this.connectors.sendViaEndpoint(
-      endpoint.id,
-      {
-        externalChatId,
-        ...(matchedLink?.sourceKind ? { sourceKind: matchedLink.sourceKind } : { sourceKind: "owner_dm" }),
-        ...(matchedLink?.sourceKind === "owner_dm" || endpoint.config.ownerDmChatId === externalChatId
-          ? { replyContext: this.connectors.buildProactiveReplyContext(endpoint.platform,endpoint.config.ownerDmReplyContext) } : {}),
-      },
-      { text, format: "markdown" },
-    ).catch(() => {
+    void sendAutomationSummary(this.connectors, this.store.connectors, params).catch(() => {
       // Best-effort external push; never crashes background runner
     });
   }
@@ -20039,7 +19770,7 @@ export class AgentEngine {
     this.lastWikiCurateAttemptByProject.clear();
     this.wikiWrittenTaskIds.clear();
     this.folderWatchers.close();
-    this.githubWatchers.close();
+    this.repositoryAdapter.service.close();
     this.webWatchers.stop();
     this.signalFlows.stop();
     this.asyncWakeups.stop();

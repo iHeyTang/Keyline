@@ -8,12 +8,14 @@ function selectWriteAccount(ctx: McpToolContext, id: unknown) {
   const choices = ctx.store.connectors.listEndpoints("github").filter(ep =>
     ep.enabled && (!explicit || ep.id === explicit));
   if (choices.length !== 1) throw new Error("请明确选择一个已启用的 GitHub 账号。");
-  return choices[0]!;
+  const chosen = choices[0]!;
+  if (chosen.status && chosen.status !== "connected") throw new Error("GitHub 账号尚未完成验证，请验证后再写入。");
+  return chosen;
 }
 
 function confirmWriteAccount(ctx: McpToolContext, chosen: PlatformEndpoint) {
   const current = ctx.store.connectors.getEndpoint(chosen.id);
-  if (!current?.enabled || current.platform !== chosen.platform ||
+  if (!current?.enabled || (current.status && current.status !== "connected") || current.platform !== chosen.platform ||
       githubReplyTarget(current,"",0) !== githubReplyTarget(chosen,"",0))
     throw new Error("审批期间 GitHub 账号已变更，请重新确认。");
 }

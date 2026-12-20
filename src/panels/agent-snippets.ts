@@ -1,3 +1,4 @@
+import { onboardingPlatform } from "../plugins/connector-model.ts";
 import { connectorModel, connectorModels, parsePluginQr,
   type PluginQrCard, type PluginQrFlow, type PluginQrPlatform } from "../plugins/connector-model.ts";
 import type {
@@ -158,7 +159,7 @@ export interface MicroToolSnippetCard {
 export interface ConnectorQrSnippetCard extends PluginQrCard {
   type: "connector_qr";
   flow?: "onboarding" | PluginQrFlow;
-  platform: PluginQrPlatform | "dingtalk" | "wechat" | `ext:${string}`;
+  platform: NonNullable<ReturnType<typeof onboardingPlatform>>;
   sessionId: string;
   endpointId?: string;
   verificationUri: string;
@@ -392,9 +393,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
     if (selected === null) return null;
     const flow = selected?.flow ?? (rawFlow === "onboarding" ? "onboarding" : undefined);
     const platform = selected?.platform ?? connectorModel(rawPlatform)?.platform ??
-      (rawPlatform === "dingtalk" || rawPlatform === "wechat" ? rawPlatform :
-        rawPlatform && /^ext:[a-z0-9][a-z0-9._-]{1,47}(?::[a-zA-Z0-9][a-zA-Z0-9._-]{0,63})?$/.test(rawPlatform)
-          ? rawPlatform as `ext:${string}` : null);
+      onboardingPlatform(rawPlatform);
     const verificationUri = cleanString(rec.verificationUri ?? rec.verification_uri ?? rec.qrUrl ?? rec.url, 2000);
     const sessionId = cleanString(rec.sessionId ?? rec.session_id, 160) ?? "";
     const sessionImage = rec.sessionImage === true && !!sessionId && !!platform?.startsWith("ext:");

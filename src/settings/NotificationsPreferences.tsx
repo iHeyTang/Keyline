@@ -1,3 +1,4 @@
+import { approvalHint, REMOTE_APPROVAL_PLATFORM_ZH, getRemoteApprovalPlatformLabel } from "../plugins/notification-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,28 +39,6 @@ import {
 import "./preferences.css";
 
 type TrFn = ReturnType<typeof useI18n>["tr"];
-
-const REMOTE_APPROVAL_PLATFORM_ZH: Record<string, string> = {
-  feishu: "飞书",
-  wechat: "微信",
-  wecom: "企业微信",
-  dingtalk: "钉钉",
-};
-
-function getRemoteApprovalPlatformLabel(platform: string, tr: TrFn): string {
-  switch (platform) {
-    case "feishu":
-      return tr("飞书", "Feishu");
-    case "wechat":
-      return tr("微信", "WeChat");
-    case "wecom":
-      return tr("企业微信", "WeCom");
-    case "dingtalk":
-      return tr("钉钉", "DingTalk");
-    default:
-      return platform;
-  }
-}
 
 const REMOTE_APPROVAL_DELAY_SECONDS_PRESETS = [0, 15, 30, 60] as const;
 
@@ -329,8 +308,8 @@ export function NotificationsPreferences({
             active: false,
             text: tr("未连接外部渠道", "No External Channels"),
             tooltip: tr(
-              "先在「设置 → 外部连接」接入飞书、微信、企业微信或钉钉（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
-              "Connect Feishu, WeChat, WeCom, or DingTalk in Settings → Connections (no Partner binding required), then send a direct message to the bot to enable.",
+              "先在「设置 → 外部连接」接入支持远程审批的消息渠道（无需绑定伙伴），并在私聊发一条消息给机器人即可启用。",
+              "Connect a messaging service that supports remote approvals in Settings → Connections (no Partner binding required), then send a direct message to the bot to enable.",
             ),
           }
         : remoteSnap.requiresExplicitSelection
@@ -348,15 +327,7 @@ export function NotificationsPreferences({
                 text: delaySeconds === 0
                   ? tr("已就绪 · 立即同步", "Ready · Instant Sync")
                   : tr("已就绪 · {seconds} 秒后转发", "Ready · Forward after {seconds}s", { seconds: delaySeconds }),
-                tooltip: effectiveCandidate.platform === "feishu"
-                  ? tr(
-                      "飞书将以紧凑交互卡片推送，点击按钮直接拍板并原地刷新状态（需在飞书开放平台开启长连接回调「卡片回传交互」）。",
-                      "Feishu sends compact interactive cards so you can approve directly and refresh status in place (requires long-connection Card Action callback in Feishu Open Platform).",
-                    )
-                  : tr(
-                      "超时转发后，可在手机端直接回复「批准」「驳回」或选项序号完成远程拍板。",
-                      "Once forwarded after timeout, reply Approve, Reject, or an option number on mobile to decide remotely.",
-                    ),
+                tooltip: approvalHint(effectiveCandidate.platform, tr),
               }
             : {
                 active: false,
@@ -754,8 +725,8 @@ export function NotificationsPreferences({
           <SettingsRow
             label={tr("离桌同步待处理任务", "Away-from-Desk Task Sync")}
             tooltip={tr(
-              "任务本轮交付后若你在电脑端未及时查看，将把简明进展与快捷选项同步到指定手机渠道；在飞书/微信私聊中也支持 /盘面、/简报、/停、/派 等远程指令。",
-              "When a task turn finishes and you haven't viewed it on desktop, syncs a brief summary and quick options to your selected mobile channel. Remote commands like /盘面, /简报, /停, and /派 also work in Feishu/WeChat DMs.",
+              "任务本轮交付后若你在电脑端未及时查看，将把简明进展与快捷选项同步到指定手机渠道；在支持远程指令的渠道私聊中可使用 /盘面、/简报、/停、/派 等远程指令。",
+              "When a task turn finishes and you haven't viewed it on desktop, syncs a brief summary and quick options to your selected mobile channel. Remote commands like /盘面, /简报, /停, and /派 are available in supported direct messages.",
             )}
           >
             <div className="settings-inline-controls">

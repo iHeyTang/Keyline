@@ -1,5 +1,6 @@
 import type { ConnectorManager } from "../connector-manager.ts";
 import type { CapabilityBinding } from "../../plugins/capability-runtime.ts";
+import { webhookBinding, webhookSlug } from "./webhook-capabilities.ts";
 import { feishuBinding, feishuSlug } from "./feishu-capabilities.ts";
 
 import type { AgentProfile } from "../../protocol.ts";
@@ -23,4 +24,5 @@ export const bundledCapabilityProviders: readonly {
   legacy?: LegacyConnectorGuidance;
 }[] = [
   { slug: feishuSlug, bind: feishuBinding, legacy: legacyFeishuGuidance },
+  { slug: webhookSlug, bind: webhookBinding },
 ];

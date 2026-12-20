@@ -21,6 +21,10 @@ export function BitableFields({ source, setSource, advanced, endpoints, setManua
       setManualError(tr("请先粘贴飞书多维表格或知识库表格链接。", "Please paste a Feishu Bitable or Wiki table URL first."));
       return;
     }
+    if (feishuEndpointId ? !selectedFeishuEndpoint : feishuEndpoints.length !== 1) {
+      setManualError(tr("请先选择飞书账号。", "Select a Feishu account first."));
+      return;
+    }
     setInspecting(true);
     setManualError(null);
     try {
@@ -32,7 +36,7 @@ export function BitableFields({ source, setSource, advanced, endpoints, setManua
         fields?: Array<{ fieldName: string; type?: number }>;
         guidance?: { message?: string };
       }>("agent_workspace_rpc", { method: "feishu_bitable_inspect", args: {
-        ...(feishuEndpointId ? { endpointId: feishuEndpointId } : {}),
+        endpointId: feishuEndpointId || feishuEndpoints[0]?.id,
         urlOrToken: feishuUrl.trim(),
         ...(feishuTableId.trim() ? { tableId: feishuTableId.trim() } : {}),
       }});
@@ -108,18 +112,18 @@ export function BitableFields({ source, setSource, advanced, endpoints, setManua
         </Button>
       </div>
 
-      {feishuEndpoints.length > 1 && (
+      {(feishuEndpoints.length > 1 || Boolean(feishuEndpointId && !selectedFeishuEndpoint)) && (
         <CapsuleSelect
           aria-label={tr("飞书连接", "Feishu connection")}
           className="pp-onboard-select"
           variant="compact"
           selectedLabel={selectedFeishuEndpoint
             ? tr("飞书 · {label}", "Feishu · {label}", { label: selectedFeishuEndpoint.label })
-            : tr("自动选择飞书连接", "Auto-select Feishu connection")}
+            : tr("选择飞书连接", "Select Feishu connection")}
           value={feishuEndpointId}
           onChange={(e) => update({ endpointId: e.target.value })}
         >
-          <option value="">{tr("自动选择飞书连接", "Auto-select Feishu connection")}</option>
+          <option value="">{tr("选择飞书连接", "Select Feishu connection")}</option>
           {feishuEndpoints.map((ep) => (
             <option key={ep.id} value={ep.id}>{tr("飞书 · {label}", "Feishu · {label}", { label: ep.label })}</option>
           ))}

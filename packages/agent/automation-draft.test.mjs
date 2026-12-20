@@ -8,6 +8,7 @@ import {
   draftAutomationLocally,
   mergeAutomationAiOutput,
 } from "./automation-draft.ts";
+import { registerDynamicPlatformMetadata, unregisterDynamicPlatformMetadata } from "./connectors/types.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 
@@ -504,4 +505,44 @@ test("AgentEngine end-to-end RPCs: automation_draft_from_text -> automation_appl
     store.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("explicit external push uses active provider, never another endpoint or ambiguous account", (t) => {
+  for (const slug of ["keyline-connector-slack","keyline-connector-telegram","agent-wechat"]) {
+    const platform = "ext:" + slug;
+    registerDynamicPlatformMetadata({ platform, role:"im_chat", canSendProactive:true });
+    t.after(() => unregisterDynamicPlatformMetadata(platform));
+  }
+  const ctx={agents:[],projects:[],playbooks:[],externalChannelLinks:[],timeZone:"Asia/Shanghai"};
+  const mk=(platform,id,enabled=true)=>({endpoint:{platform,id,label:id,enabled,config:{}},
+    binding:{id:"binding-"+id,enabled:true,agentId:"a",scope:{}}});
+  const hook=mk("webhook","hook"), one=mk("ext:keyline-connector-slack","one");
+  const draft=(name,connectors)=>draftAutomationLocally("每天9点生成晨报并推送到 "+name,{...ctx,connectors});
+  assert.equal(draft("Slack",[one,hook]).notifyConnectorBindingId,"binding-one");
+  assert.equal(draft("Slack",[mk(one.endpoint.platform,"off",false),hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Slack",[one,mk(one.endpoint.platform,"two")]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Telegram",[mk("ext:keyline-connector-telegram","bot")]).notifyConnectorBindingId,"binding-bot");
+  assert.equal(draft("微信",[mk("ext:agent-wechat","device")]).notifyConnectorBindingId,"binding-device");
+  assert.equal(draft("微信",[mk("ext:agent-wechat","device"),mk("wechat","native")]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Webhook",[hook]).notifyExternalChatId,"webhook:default");
+  assert.equal(draft("Slack",[hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Slack 财务群",[one,hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("unknown",[mk("ext:unknown","removed")]).notifyConnectorBindingId,undefined);
+  const ctx2=makeBaseContext();
+  const unknownGroup=draftAutomationLocally("每天9点汇总推送到飞书财务群",ctx2);
+  assert.equal(unknownGroup.notifyConnectorBindingId,undefined);
+  const other=mergeAutomationAiOutput(JSON.stringify({kind:"schedule",notifyConnectorBindingId:"bind:feishu-1",notifyExternalChatId:"oc_feishu_rd_group"}),unknownGroup,ctx2);
+  assert.equal(other.notifyConnectorBindingId,undefined);
+});
+
+test("repository drafts bind only to a single matching host", async () => {
+  const accounts = [{ id:"a", origin:"https://github.com" }, { id:"b", origin:"https://git.example.org" }];
+  const ctx = {...makeBaseContext(), repositoryAccounts:accounts};
+  const draft = prompt => draftAutomationFromNaturalLanguage({prompt,ctx});
+  const specific = await draft("监听 GitHub https://git.example.org/team/app 有新 Issue 时自动排查");
+  assert.equal(specific.signalFlow.source.endpointId,"b");
+  assert.equal(specific.signalFlow.source.repo,"team/app");
+  const ambiguous = await draft("监听 GitHub team/app 有新 Issue 时自动排查");
+  assert.equal(ambiguous.signalFlow.source.endpointId,"");
+  assert.ok(ambiguous.warnings.length > 0);
 });

@@ -277,6 +277,8 @@ describe("Partner Multi-Platform Connectors", () => {
       const verifyDingTalk = await engine.handle("connector_test", { bindingId: dtA.binding.id });
       assert.equal(verifyDingTalk.ok, true);
 
+      await assert.rejects(engine.handle("connector_test", { bindingId: whA.binding.id }), /停用/);
+      store.connectors.setBindingEnabled(whA.binding.id, true);
       const verifyWebhook = await engine.handle("connector_test", { bindingId: whA.binding.id });
       assert.equal(verifyWebhook.ok, true);
 
