@@ -147,11 +147,8 @@ export function renderDingTalkPayloads(message: OutboundMessage): Array<{
   body: string;
   atUserIds: string[];
 }> {
-  const atUserIds = (message.mentions ?? []).map((m) => m.openId).filter(Boolean);
-  const mentionPrefix = (message.mentions ?? [])
-    .filter((m) => m.name)
-    .map((m) => `@${m.name}`)
-    .join(" ");
+  const atUserIds = [...new Set((message.mentions ?? []).map(m => m.openId?.trim()).filter(Boolean))];
+  const mentionPrefix = atUserIds.map(id => "@" + id).join(" ");
   const cleanBody = renderInlineBlocksForExternalText(message.text).trim();
   const fullText = mentionPrefix ? `${mentionPrefix} ${cleanBody}`.trim() : cleanBody;
   const title = (message.title?.trim() || fullText.split("\n")[0]?.slice(0, 40) || "Keyline 通知").replace(/[#*`]/g, "");
@@ -184,8 +181,8 @@ export function renderWeChatPayloads(message: OutboundMessage): string[] {
 
 export function renderWeComPayloads(message: OutboundMessage): string[] {
   const mentionPrefix = (message.mentions ?? [])
-    .filter((m) => m.name)
-    .map((m) => `@${m.name}`)
+    .filter((m) => m.openId && !/[<>\s]/.test(m.openId))
+    .map((m) => `<@${m.openId}>`)
     .join(" ");
   const titlePrefix = message.title?.trim() ? `**${message.title.trim()}**\n\n` : "";
   const cleanBody = renderInlineBlocksForExternalText(message.text).trim();

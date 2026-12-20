@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { wecomApprovalCard, WeComApprovals } from "./wecom-approval.ts";
+import { prepareOutboundMedia, type OutboundMedia } from "./outbound-media.ts";
+import { createHash, createDecipheriv, randomUUID } from "node:crypto";
 import {
-  MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE,
   MAX_CONNECTOR_MEDIA_BYTES,
   defaultAttachmentName,
   detectMimeFromBuffer,
-  formatOutboundAttachmentFallback,
   isSafeHttpUrl,
   readBoundedResponseBuffer,
 } from "../media-utils.ts";
@@ -51,8 +51,14 @@ interface ActiveWeComSocketSession {
   botSecret: string;
   wsUrl: string;
   pendingAcks: Map<string, PendingAck>;
+  approvals: WeComApprovals;
   activeStreams: Map<string, ActiveWeComStream>;
-  recentReqReceivedAt: Map<string, number>;
+  recentReqReceivedAt: Map<string, { chatId: string; receivedAt: number }>;
+}
+
+function canRespond(session: ActiveWeComSocketSession, reqId: string, chatId: string) {
+  const src = session.recentReqReceivedAt.get(reqId);
+  return Boolean(src && src.chatId === chatId && Date.now() >= src.receivedAt && Date.now() - src.receivedAt < PASSIVE_REPLY_WINDOW_MS);
 }
 
 const activeSessions = new Map<string, ActiveWeComSocketSession>();
@@ -251,6 +257,7 @@ function sendWsFrameWithAck(
   if (session.ws.readyState !== WebSocket.OPEN) {
     return Promise.reject(new Error("企业微信 WebSocket 长连接未处于已连接状态。"));
   }
+  if (session.pendingAcks.has(reqId)) throw new Error("企微回复正在等待回执。");
   return new Promise<WeComWsFrame>((resolve, reject) => {
     const timer = setTimeout(() => {
       session.pendingAcks.delete(reqId);
@@ -265,6 +272,34 @@ function sendWsFrameWithAck(
       reject(err instanceof Error ? err : new Error(String(err)));
     }
   });
+}
+
+async function acknowledged(session: ActiveWeComSocketSession, cmd: string, body: Record<string, unknown>) {
+  const req_id = randomUUID();
+  const result = await sendWsFrameWithAck(session, { cmd, headers: { req_id }, body });
+  if (result.errcode !== 0) throw new Error(`企业微信 ${cmd} 未成功，${result.errmsg || "回执异常"}。`);
+  return { id: req_id, data: result.body };
+}
+
+// WeCom's bot socket uploads original files in chunks, then sends the resulting media ID.
+async function uploadWeComAttachment(session: ActiveWeComSocketSession, { bytes, kind, name }: OutboundMedia) {
+  const size = 512 * 1024;
+  const total_chunks = Math.ceil(bytes.length / size);
+  const { data } = await acknowledged(session, "aibot_upload_media_init", {
+    type: kind, filename: name, total_size: bytes.length, total_chunks,
+    md5: createHash("md5").update(bytes).digest("hex"),
+  });
+  const upload_id = data?.upload_id;
+  if (typeof upload_id !== "string" || !upload_id) throw new Error("企微附件上传初始化未返回标识。");
+  for (let i = 0; i < total_chunks; i++) {
+    await acknowledged(session, "aibot_upload_media_chunk", {
+      upload_id, chunk_index: i, base64_data: bytes.subarray(i * size, (i + 1) * size).toString("base64"),
+    });
+  }
+  const finished = await acknowledged(session, "aibot_upload_media_finish", { upload_id });
+  const media_id = finished.data?.media_id;
+  if (typeof media_id !== "string" || !media_id) throw new Error("企微未确认附件上传成功。");
+  return { msgtype: kind, [kind]: { media_id } };
 }
 
 function parseRawWsFrame(data: unknown): WeComWsFrame | null {
@@ -284,6 +319,11 @@ function parseRawWsFrame(data: unknown): WeComWsFrame | null {
 
 export const wecomPlugin: ConnectorPlugin = {
   platform: "wecom",
+  remoteCards: { approval: wecomApprovalCard },
+  proactiveContext(metadata) {
+    delete metadata.wecomReqId;
+    return metadata;
+  },
   label: "企业微信（智能机器人长连接）",
   capabilities: {
     ingestion: ["push_ws"],
@@ -292,7 +332,7 @@ export const wecomPlugin: ConnectorPlugin = {
       canReply: true,
       canSendProactive: true,
       supportsThreads: false,
-      supportsInteractiveCard: false,
+      supportsInteractiveCard: true,
       maxTextChars: 3_800,
     },
   },
@@ -347,7 +387,7 @@ export const wecomPlugin: ConnectorPlugin = {
       ws.addEventListener("message", (msgEvent) => {
         const frame = parseRawWsFrame(msgEvent.data);
         if (!frame || frame.headers?.req_id !== reqId) return;
-        const errcode = typeof frame.errcode === "number" ? frame.errcode : 0;
+        const errcode = frame.errcode;
         if (errcode === 0) {
           finish();
         } else {
@@ -391,6 +431,7 @@ export const wecomPlugin: ConnectorPlugin = {
         botSecret,
         wsUrl,
         pendingAcks: new Map(),
+        approvals: new WeComApprovals(),
         activeStreams: new Map(),
         recentReqReceivedAt: new Map(),
       };
@@ -438,7 +479,7 @@ export const wecomPlugin: ConnectorPlugin = {
           body: { bot_id: botId, secret: botSecret },
         }).then((ack) => {
           if (settled || signal.aborted) return;
-          const errcode = typeof ack.errcode === "number" ? ack.errcode : 0;
+          const errcode = ack.errcode;
           if (errcode !== 0) {
             try { ws.close(1000, "subscribe failed"); } catch { /* ignore */ }
             finish(new Error(`企业微信长连接鉴权失败（errcode=${errcode}）：${ack.errmsg || "请检查 Bot ID 与 Secret"}`));
@@ -487,15 +528,18 @@ export const wecomPlugin: ConnectorPlugin = {
         }
 
         if (frame.cmd === "aibot_msg_callback") {
-          if (reqId) {
-            session.recentReqReceivedAt.set(reqId, Date.now());
+          const normalized = parseWeComBotCallback(ctx.endpoint.id, frame);
+          if (reqId && normalized) {
+            session.recentReqReceivedAt.set(reqId, { chatId: normalized.externalChatId, receivedAt: Date.now() });
             // Prune stale req_ids older than 10 minutes
             const cutoff = Date.now() - 10 * 60_000;
             for (const [k, ts] of session.recentReqReceivedAt.entries()) {
-              if (ts < cutoff) session.recentReqReceivedAt.delete(k);
+              if (ts.receivedAt < cutoff) {
+                session.recentReqReceivedAt.delete(k);
+                session.activeStreams.delete(k);
+              }
             }
           }
-          const normalized = parseWeComBotCallback(ctx.endpoint.id, frame);
           if (normalized) {
             void Promise.resolve(emit(normalized)).catch(() => { /* logged in manager */ });
           }
@@ -504,6 +548,11 @@ export const wecomPlugin: ConnectorPlugin = {
 
         if (frame.cmd === "aibot_event_callback") {
           const eventType = String((frame.body?.event as { eventtype?: string } | undefined)?.eventtype ?? "").toLowerCase();
+          if (eventType === "template_card_event" && reqId && frame.body && (!frame.body.aibotid || frame.body.aibotid === botId)) {
+            void session.approvals.resolve(ctx, frame.body).then(body => {
+              if (body) return sendWsFrameWithAck(session, { cmd: "aibot_respond_update_msg", headers: { req_id: reqId }, body });
+            }).catch(() => ctx.onStatus?.("connected", "审批卡更新失败，请在 Keyline 核对审批状态。"));
+          }
           if (eventType === "disconnected_event") {
             try { ws.close(1000, "replaced by another connection"); } catch { /* ignore */ }
             finish(new Error("企业微信长连接被另一处同 Bot ID 连接接管。"));
@@ -535,21 +584,40 @@ export const wecomPlugin: ConnectorPlugin = {
       throw new Error("企业微信长连接尚未建立，请先确认机器人处于已连接状态。");
     }
 
-    const attachmentNote = message.attachments?.length
-      ? formatOutboundAttachmentFallback(message.attachments.slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE))
-      : "";
-    const composedText = [message.text?.trim() ?? "", attachmentNote].filter(Boolean).join("\n\n");
-    const chunks = renderWeComPayloads({ ...message, text: composedText || message.text });
+    const creds = getCredentials(ctx);
+    if (session.botId !== creds.botId || session.botSecret !== creds.botSecret || session.wsUrl !== creds.wsUrl) {
+      throw new Error("企微连接身份已变更，请重新连接后再发送。");
+    }
+    if (message.cardPayload && target.sourceKind === "owner_dm" && ctx.onCardAction && !message.attachments?.length) {
+      const card = session.approvals.take(message.cardPayload, target.externalChatId);
+      if (card) {
+        try {
+          const sent = await acknowledged(session, "aibot_send_msg", {
+            chatid: target.externalChatId, msgtype: "template_card", template_card: card,
+          });
+          return { externalMessageId: sent.id, chunksSent: 1 };
+        } catch (error) {
+          session.approvals.drop(card.task_id);
+          throw error;
+        }
+      }
+    }
+    const media = [];
+    for (const attachment of prepareOutboundMedia(message.attachments)) {
+      media.push(await uploadWeComAttachment(session, attachment));
+    }
+    const chunks = renderWeComPayloads(message).filter(Boolean);
+    if (!media.length && !chunks.length) throw new Error("企微消息内容为空。");
     const wecomReqId = typeof target.replyContext?.wecomReqId === "string"
       ? target.replyContext.wecomReqId.trim()
       : "";
-    const reqTs = wecomReqId ? session.recentReqReceivedAt.get(wecomReqId) : undefined;
-    const canUsePassiveReply = Boolean(wecomReqId && (!reqTs || Date.now() - reqTs < PASSIVE_REPLY_WINDOW_MS));
+    const canUsePassiveReply = canRespond(session, wecomReqId, target.externalChatId);
 
     let lastMsgId = "";
     let startIndex = 0;
 
     if (canUsePassiveReply && chunks.length > 0) {
+      session.recentReqReceivedAt.delete(wecomReqId);
       const existingStream = session.activeStreams.get(wecomReqId);
       const streamId = existingStream?.streamId || `stream-${randomUUID()}`;
       session.activeStreams.delete(wecomReqId);
@@ -565,7 +633,7 @@ export const wecomPlugin: ConnectorPlugin = {
           },
         },
       });
-      const errcode = typeof ack.errcode === "number" ? ack.errcode : 0;
+      const errcode = ack.errcode;
       if (errcode !== 0) {
         throw new Error(`企业微信回复消息失败（errcode=${errcode}）：${ack.errmsg || "未知错误"}`);
       }
@@ -584,17 +652,18 @@ export const wecomPlugin: ConnectorPlugin = {
           markdown: { content: chunks[i]! },
         },
       });
-      const errcode = typeof ack.errcode === "number" ? ack.errcode : 0;
+      const errcode = ack.errcode;
       if (errcode !== 0) {
         throw new Error(`企业微信主动发送消息失败（errcode=${errcode}）：${ack.errmsg || "未知错误"}`);
       }
       lastMsgId = sendReqId;
     }
 
-    return {
-      externalMessageId: lastMsgId || `wecom-out-${Date.now()}`,
-      chunksSent: chunks.length,
-    };
+    for (const item of media) {
+      const receipt = await acknowledged(session, "aibot_send_msg", { chatid: target.externalChatId, ...item });
+      lastMsgId = receipt.id;
+    }
+    return { externalMessageId: lastMsgId, chunksSent: chunks.length + media.length };
   },
 
   async downloadAttachment(
@@ -606,8 +675,18 @@ export const wecomPlugin: ConnectorPlugin = {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) return null;
-      const buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES);
-      if (buf.byteLength === 0) return null;
+      let buf = await readBoundedResponseBuffer(res, MAX_CONNECTOR_MEDIA_BYTES + 32);
+      if (attachment.aesKey) {
+        const key = Buffer.from(attachment.aesKey, "base64");
+        if (key.length !== 32) return null;
+        const decipher = createDecipheriv("aes-256-cbc", key, key.subarray(0, 16));
+        decipher.setAutoPadding(false);
+        const decoded = Buffer.concat([decipher.update(buf), decipher.final()]);
+        const pad = decoded[decoded.length - 1] ?? 0;
+        if (pad < 1 || pad > 32 || !decoded.subarray(-pad).every(b => b === pad)) return null;
+        buf = decoded.subarray(0, -pad);
+      }
+      if (buf.length === 0 || buf.length > MAX_CONNECTOR_MEDIA_BYTES) return null;
       const mime = detectMimeFromBuffer(buf, attachment.name, res.headers.get("content-type") ?? undefined, attachment.mime);
       const name = defaultAttachmentName(attachment.kind, mime, attachment.name);
       return {
@@ -629,7 +708,7 @@ export const wecomPlugin: ConnectorPlugin = {
     const wecomReqId = typeof target.replyContext?.wecomReqId === "string"
       ? target.replyContext.wecomReqId.trim()
       : "";
-    if (!session || session.ws.readyState !== WebSocket.OPEN || !wecomReqId) return null;
+    if (!session || session.ws.readyState !== WebSocket.OPEN || !canRespond(session, wecomReqId, target.externalChatId)) return null;
 
     const streamId = `stream-${randomUUID()}`;
     const ack = await sendWsFrameWithAck(session, {
@@ -644,7 +723,7 @@ export const wecomPlugin: ConnectorPlugin = {
         },
       },
     });
-    const errcode = typeof ack.errcode === "number" ? ack.errcode : 0;
+    const errcode = ack.errcode;
     if (errcode !== 0) return null;
     session.activeStreams.set(wecomReqId, {
       streamId,
@@ -663,6 +742,8 @@ export const wecomPlugin: ConnectorPlugin = {
     const active = session.activeStreams.get(target.handle);
     if (!active) return; // Already finished cleanly inside send()
     session.activeStreams.delete(target.handle);
+    if (!canRespond(session, target.handle, target.externalChatId)) return;
+    session.recentReqReceivedAt.delete(target.handle);
     await sendWsFrameWithAck(session, {
       cmd: "aibot_respond_msg",
       headers: { req_id: target.handle },

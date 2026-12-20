@@ -190,3 +190,62 @@ test("desktop view binds to the calling conversation, identity, install and acti
   const old=await host.handle("plugin_capability_invoke",{...target,...scope,actionId:"inspect",input:{ticket:"A"},requestId:"old"});
   assert.equal(old.status,"success");
 });
+
+test("manual resource links stay within an owned local matter and only persist an authorized locator",async t=>{
+  const dataDir=temp(t);
+  const local={...scope,taskId:"matter:one"};
+  const task={id:local.taskId,taskKind:"matter",channelId:local.channelId,ownerAgentId:local.agentId};
+  const registry={capabilityManifests:()=>[{manifest:{slug:target.slug,version:"1",contributes:parseCapabilities(sample,["default"])},
+    generation:1,platforms:new Map([["default","ext:"+target.slug]])}]};
+  let remoteId="A",version=1,external=false;
+  const connectors={store:{
+    listEndpoints:p=>p==="ext:"+target.slug?[{id:target.endpointId,label:"One",enabled:true}]:[],
+    listChannelLinksByChannelIds:()=>external?[{trustScope:"guest"}]:[],
+  },invokeCapability:async()=>({remoteId,data:{version,text:"private document"}})};
+  const store={dataDir,background:{findTask:id=>id===task.id?task:undefined},
+    workspace:{getAgent:()=>({id:scope.agentId}),getChannel:()=>({primaryAgentId:scope.agentId})}};
+  const start=()=>new CapabilityHost({registry,connectors,store,mcp:{close(){}},browser:{getStatus:()=>({tabs:[]})}});
+  let host=start();
+  t.after(()=>host.close());
+  const grant={...target,actionId:"inspect",agentId:local.agentId,resourceId:"A"};
+  const read=request=>host.runtime.invoke(grant,{ticket:"A"},request,local,"panel");
+  const receipt=await read("manual");
+  const rpc=(operation,patch={})=>host.handle("plugin_capability_reference",{...local,id:receipt.id,operation,...patch});
+  await assert.rejects(rpc("link"),/获准/);
+  host.runtime.grant(grant,true);
+  assert.ok(host.runtime.list(local).receipts[0].canLink);
+  await assert.rejects(rpc("link",{channelId:"other"}),/原伙伴/);
+  await assert.rejects(rpc("link",{agentId:"other"}),/原伙伴/);
+  await assert.rejects(rpc("link",{taskId:"other"}),/原伙伴/);
+  external=true;
+  await assert.rejects(rpc("link"),/外部/);
+  external=false;
+  await rpc("link");
+  version++;
+  await read("again");
+  const rows=host.runtime.list(local).receipts;
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].id,receipt.id);
+  assert.deepEqual(rows[0].reference,{resourceId:"A",version:"2",linked:"manual"});
+  task.ownerAgentId="other";
+  assert.ok(host.runtime.list(local).receipts.every(r=>!r.reference));
+  await assert.rejects(rpc("refresh"),/原伙伴/);
+  task.ownerAgentId=local.agentId;
+  external=true;
+  assert.ok(host.runtime.list(local).receipts.every(r=>!r.reference));
+  external=false;
+  host.close();
+  assert.doesNotMatch(readFileSync(join(dataDir,"capability-journal.json"),"utf8"),/private document/);
+  host=start();
+  assert.equal(host.runtime.list(local).receipts[0].result,undefined);
+  remoteId="B";
+  await assert.rejects(rpc("refresh"),/目标/);
+  remoteId="A"; version++;
+  await rpc("refresh");
+  assert.equal(host.runtime.list(local).receipts[0].reference.version,"3");
+  await rpc("unlink");
+  await assert.rejects(rpc("refresh"),/原事项/);
+  await rpc("link");
+  host.runtime.grant(grant,false);
+  assert.ok(host.runtime.list(local).receipts.every(r=>!r.reference&&!r.result));
+});

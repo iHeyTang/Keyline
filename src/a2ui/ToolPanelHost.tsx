@@ -10,6 +10,7 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import { Button } from "../../packages/ui/index.js";
+import { toolExportError } from "../shared/tool-export.ts";
 import { getSecretInputCopy } from "../shared/approval-presentation.ts";
 import { tr as trCurrent, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
@@ -128,6 +129,13 @@ export function ToolPanelHost({
     if (!effects?.length) return;
     for (const eff of effects) {
       try {
+        if (eff.type === "save_file" || eff.type === "copy_image") {
+          const problem = toolExportError(eff.type, eff);
+          if (problem) {
+            showToast(problem, "error");
+            return; // A later success toast must not conceal the failed export.
+          }
+        }
         if (eff.type === "toast") {
           showToast(eff.text, eff.tone ?? "info");
         } else if (eff.type === "copy_text") {

@@ -94,7 +94,30 @@ function buildHeaders(ctx: ConnectorPluginContext, body: string): Record<string,
   return headers;
 }
 
+/** HTTP success does not imply the webhook accepted the message. */
+async function readWebhookReceipt(res: Response, format: WebhookPayloadFormat) {
+  const raw = (await res.text()).trim();
+  if (!res.ok) throw new Error(`Webhook 返回 HTTP ${res.status}。`);
+  let data: Record<string, unknown> | undefined;
+  if (raw.startsWith("{")) {
+    try { data = JSON.parse(raw); } catch { throw new Error("Webhook 回执格式错误，发送结果未知。"); }
+  }
+  if (data?.ok === false || data?.success === false || data?.error
+      || (data?.errcode != null && Number(data.errcode) !== 0)
+      || (format === "generic" && Number(data?.code) >= 400)
+      || (format === "wecom" && String(data?.errcode) !== "0")
+      || (format === "slack" && raw !== "ok" && data?.ok !== true)
+      || (format === "discord" && data?.code != null && Number(data.code) !== 0)) {
+    const code = data?.errcode ?? data?.code;
+    throw new Error(`Webhook 未确认消息成功${code != null ? "（错误码 " + code + "）" : ""}，请先核对接收端。`);
+  }
+  return res.headers.get("x-request-id") || res.headers.get("x-message-id")
+    || (typeof data?.id === "string" ? data.id : null);
+}
+
 export const webhookPlugin: ConnectorPlugin = {
+  defaultPushTarget: "webhook:default",
+  verifySendsMessage: true,
   platform: "webhook",
   label: "通用 Webhook",
   capabilities: {
@@ -136,13 +159,7 @@ export const webhookPlugin: ConnectorPlugin = {
         body,
         signal: controller.signal,
       });
-      if (!res.ok) {
-        const preview = (await res.text().catch(() => "")).trim().slice(0, 160);
-        return {
-          ok: false,
-          message: `Webhook 返回 HTTP ${res.status}${preview ? `：${preview}` : ""}`,
-        };
-      }
+      await readWebhookReceipt(res, format);
       const host = new URL(url).host;
       return {
         ok: true,
@@ -166,7 +183,10 @@ export const webhookPlugin: ConnectorPlugin = {
   ): Promise<{ externalMessageId: string; chunksSent: number }> {
     const url = resolveWebhookUrl(ctx);
     const format = resolveFormat(ctx);
-    const maxChars = format === "discord" ? 1_900 : 7_500;
+    if (message.attachments?.length) throw new Error("Webhook 不支持此附件格式，请先移除附件。");
+    if (!message.text.trim() && !message.title?.trim()) throw new Error("Webhook 消息不能为空。");
+    const maxChars = format === "discord" ? 1_900 - (message.title?.length || 0) : 7_500;
+    if (maxChars < 1) throw new Error("Webhook 消息标题过长。");
     const chunks = chunkText(message.text, maxChars);
     let lastId = `wh:${randomUUID().slice(0, 12)}`;
 
@@ -191,11 +211,7 @@ export const webhookPlugin: ConnectorPlugin = {
           body,
           signal: controller.signal,
         });
-        if (!res.ok) {
-          const detail = (await res.text().catch(() => "")).trim().slice(0, 180);
-          throw new Error(`Webhook 推送失败（HTTP ${res.status}）${detail ? `：${detail}` : ""}`);
-        }
-        const reqId = res.headers.get("x-request-id") || res.headers.get("x-message-id");
+        const reqId = await readWebhookReceipt(res, format);
         if (reqId) lastId = reqId;
       } finally {
         clearTimeout(timer);
@@ -207,40 +223,67 @@ export const webhookPlugin: ConnectorPlugin = {
 
   async poll(ctx: ConnectorPluginContext, signal: AbortSignal): Promise<NormalizedInboundEvent[]> {
     const pollUrl = ctx.endpoint.config.pollUrl?.trim();
-    if (!pollUrl || !/^https?:\/\/\S+$/i.test(pollUrl)) {
+    if (!pollUrl) {
       ctx.onStatus?.("connected");
       return [];
     }
-    const res = await fetch(pollUrl, {
-      method: "GET",
-      headers: {
-        Accept: "application/json, text/plain;q=0.9",
-        "User-Agent": ctx.endpoint.config.userAgent?.trim() || "Keyline-Webhook/1.0",
-      },
-      signal,
-    });
-    if (!res.ok) {
-      throw new Error(`Webhook 订阅源拉取失败（HTTP ${res.status}）`);
+    if (!/^https?:\/\/\S+$/i.test(pollUrl)) throw new Error("Webhook 订阅地址无效。");
+    const origin = new URL(pollUrl).origin;
+    const visited = new Set<string>();
+    const rawItems: unknown[] = [];
+    let url = pollUrl;
+    // Follow only explicit same-origin page links. If a page fails, leave the
+    // cursor untouched so recovery can re-read the whole interval.
+    while (url) {
+      if (visited.has(url) || visited.size >= 50) throw new Error("Webhook 订阅分页循环或页数过多，未提交进度。");
+      visited.add(url);
+      const res = await fetch(url, {
+        method: "GET",
+        headers: { Accept: "application/json", "User-Agent": ctx.endpoint.config.userAgent?.trim() || "Keyline-Webhook/1.0" },
+        signal,
+      });
+      if (!res.ok) throw new Error(`Webhook 订阅源拉取失败（HTTP ${res.status}）`);
+      const data = await res.json() as { items?: unknown[]; next?: unknown; nextUrl?: unknown; nextCursor?: unknown; next_cursor?: unknown; hasMore?: boolean; ok?: boolean; error?: unknown } | unknown[] | null;
+      const page = Array.isArray(data) ? data : data?.items;
+      if (!Array.isArray(page) || (!Array.isArray(data) && (data?.ok === false || data?.error))) {
+        throw new Error("Webhook 订阅源未返回有效记录列表，未提交进度。");
+      }
+      if (page.length + rawItems.length > 10_000) throw new Error("Webhook 订阅数据超过单次处理上限，未提交进度。");
+      rawItems.push(...page);
+      const next = Array.isArray(data) ? null : data?.nextUrl ?? data?.next;
+      if (!next) {
+        if (Array.isArray(data) || !data || data.hasMore === false) break;
+        const cursor = data.nextCursor ?? data.next_cursor;
+        if (typeof cursor === "string" && cursor.trim()) {
+          const href = new URL(pollUrl);
+          href.searchParams.set("cursor", cursor);
+          url = href.href;
+          continue;
+        }
+        if (data.hasMore) throw new Error("Webhook 订阅源缺少下一页位置，未提交进度。");
+        break;
+      }
+      if (typeof next !== "string") throw new Error("Webhook 下一页地址无效。");
+      const href = new URL(next, url);
+      if (href.origin !== origin || href.username || href.password) throw new Error("Webhook 下一页必须与订阅地址同源。");
+      url = href.href;
     }
-    const data = await res.json().catch(() => null) as unknown;
-    const rawItems = Array.isArray(data)
-      ? data
-      : data && typeof data === "object" && Array.isArray((data as { items?: unknown[] }).items)
-        ? (data as { items: unknown[] }).items
-        : [];
 
     const seenRaw = ctx.getCursor("webhook_seen_ids");
     const seen = new Set<string>(seenRaw ? seenRaw.split(",").filter(Boolean) : []);
     const events: NormalizedInboundEvent[] = [];
-
-    for (const raw of rawItems.slice(0, 20)) {
+    for (const raw of rawItems) {
       if (!raw || typeof raw !== "object") continue;
       const item = raw as Record<string, unknown>;
       const text = String(item.text ?? item.content ?? item.summary ?? item.title ?? "").trim();
       if (!text) continue;
       const id = String(item.id ?? item.guid ?? createHash("sha256").update(text).digest("hex").slice(0, 16));
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const cursorId = id.includes(",") || id.length > 128 ? "hash:" + createHash("sha256").update(id).digest("hex") : id;
+      if (seen.delete(cursorId)) {
+        seen.add(cursorId);
+        continue;
+      }
+      seen.add(cursorId);
       events.push({
         externalEventId: `wh:${id}`,
         externalMessageId: id,
@@ -260,7 +303,7 @@ export const webhookPlugin: ConnectorPlugin = {
       });
     }
 
-    const nextSeen = [...seen].slice(-200).join(",");
+    const nextSeen = [...seen].slice(-Math.max(rawItems.length, 200)).join(",");
     if (nextSeen !== (seenRaw ?? "")) {
       ctx.setCursor("webhook_seen_ids", nextSeen);
     }

@@ -51,6 +51,7 @@ import {
   removeToolPackageDir,
   resolveToolDataDir,
   runMicroToolSandbox,
+  readMicroToolManifest,
   testMicroToolDraft,
   testMicroToolPackageDir,
   validateToolSecretKeyName,
@@ -212,6 +213,11 @@ export async function handleToolsAndSkillsMcpTool(
               enabled: tool.enabled,
               showInLauncher: tool.showInLauncher,
               hasCustomView: tool.hasCustomView,
+              ...(tool.packageDir && (tool.sourceKind === "community_package" || tool.sourceKind === "agent_authored")
+                ? (() => {
+                  try { return readMicroToolManifest(tool.packageDir).headless === false
+                    ? {headless:false, entryTool:"keyline_render_tool"} : {}; } catch { return {}; }
+                })() : {}),
               inputSchema: tool.inputSchema,
               permissions: tool.permissions,
               humanRunCount: tool.humanRunCount,

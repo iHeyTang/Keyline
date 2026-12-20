@@ -257,7 +257,8 @@ export function normalizeCanonicalToolInvocation(
       const hasBindingId = typeof args.bindingId === "string" && args.bindingId.trim().length > 0;
       const hasPlatform = typeof args.platform === "string" && args.platform.trim().length > 0;
       const hasAgentId = typeof args.agentId === "string" && args.agentId.trim().length > 0;
-      if (hasBindingId && (!hasPlatform || !hasAgentId)) {
+      const editsAccount = ["config", "secrets", "externalAppId", "endpointId", "label"].some(key => key in args);
+      if (hasBindingId && !editsAccount && (!hasPlatform || !hasAgentId)) {
         return { handlerToolName: "connector_update_binding", handlerArgs: args };
       }
       return { handlerToolName: "connector_upsert", handlerArgs: args };

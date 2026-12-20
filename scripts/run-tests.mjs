@@ -26,6 +26,7 @@ if (suite === "agent") {
 } else if (suite === "ui") {
   files = [
     ...collectTests("src/panels"),
+    ...collectTests("src/plugins"),
     ...collectTests("src/settings"),
     ...collectTests("src/shared"),
     ...collectTests("src/web"),
@@ -36,6 +37,7 @@ if (suite === "agent") {
   files = [
     ...collectTests("packages/agent"),
     ...collectTests("src/panels"),
+    ...collectTests("src/plugins"),
     ...collectTests("src/settings"),
     ...collectTests("src/shared"),
     ...collectTests("src/web"),

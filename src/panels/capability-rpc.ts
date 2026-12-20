@@ -46,6 +46,8 @@ export const capabilities = {
     call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey,startTabId}),
   open: (scope: ConversationScope, id: string, artifact=false, linkId?:string) =>
     call<{ tabId: string }>("plugin_capability_open", { ...scope, id, artifact, linkId }),
+  matterResource: (scope: ConversationScope, id: string, operation: "link" | "refresh" | "unlink") =>
+    call<{ok:true}>("plugin_capability_reference", { ...scope, id, operation }),
   reference: (scope: ConversationScope, id: string, partId?:string) =>
     call<{ title?: string; text: string; url?: string; resourceId?:string; version?:string; partId?:string }>("plugin_capability_reference", { ...scope, id, partId }),
   subscription: (target: Target, sourceId: string, op: "status" | "enable" | "disable" | "verify" | "sync") =>

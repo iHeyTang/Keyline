@@ -158,10 +158,11 @@ export interface MicroToolSnippetCard {
 export interface ConnectorQrSnippetCard extends PluginQrCard {
   type: "connector_qr";
   flow?: "onboarding" | PluginQrFlow;
-  platform: PluginQrPlatform | "dingtalk" | "wechat";
+  platform: PluginQrPlatform | "dingtalk" | "wechat" | `ext:${string}`;
   sessionId: string;
   endpointId?: string;
   verificationUri: string;
+  sessionImage?: boolean;
   agentId?: string;
   agentName?: string;
   title?: string;
@@ -386,15 +387,18 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
 
   if (rawType === "connector_qr" || connectorModels.some(p => p.legacyQrAlias === rawType) || rawType === "qr" || rawType === "qrcode") {
     const rawFlow = cleanString(rec.flow, 32)?.toLowerCase();
-    const rawPlatform = cleanString(rec.platform, 24)?.toLowerCase();
+    const rawPlatform = cleanString(rec.platform, 120);
     const selected = parsePluginQr(rawType, rawFlow, rawPlatform);
     if (selected === null) return null;
     const flow = selected?.flow ?? (rawFlow === "onboarding" ? "onboarding" : undefined);
     const platform = selected?.platform ?? connectorModel(rawPlatform)?.platform ??
-      (rawPlatform === "dingtalk" || rawPlatform === "wechat" ? rawPlatform : null);
+      (rawPlatform === "dingtalk" || rawPlatform === "wechat" ? rawPlatform :
+        rawPlatform && /^ext:[a-z0-9][a-z0-9._-]{1,47}(?::[a-zA-Z0-9][a-zA-Z0-9._-]{0,63})?$/.test(rawPlatform)
+          ? rawPlatform as `ext:${string}` : null);
     const verificationUri = cleanString(rec.verificationUri ?? rec.verification_uri ?? rec.qrUrl ?? rec.url, 2000);
-    if (!platform || !verificationUri || !agentExternalUrl(verificationUri)) return null;
     const sessionId = cleanString(rec.sessionId ?? rec.session_id, 160) ?? "";
+    const sessionImage = rec.sessionImage === true && !!sessionId && !!platform?.startsWith("ext:");
+    if (!platform || (!sessionImage && (!verificationUri || !agentExternalUrl(verificationUri)))) return null;
     const endpointId = cleanString(rec.endpointId ?? rec.endpoint_id, 160);
     const agentId = cleanString(rec.agentId ?? rec.targetAgentId, 160);
     const agentName = cleanString(rec.agentName, 120);
@@ -413,7 +417,8 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
       platform,
       sessionId,
       ...(endpointId ? { endpointId } : {}),
-      verificationUri,
+      verificationUri: sessionImage ? "" : verificationUri!,
+      ...(sessionImage ? {sessionImage:true} : {}),
       ...(agentId ? { agentId } : {}),
       ...(agentName ? { agentName } : {}),
       ...(title ? { title } : {}),

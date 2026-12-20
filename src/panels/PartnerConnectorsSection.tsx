@@ -1,3 +1,4 @@
+import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CapabilityPanel } from "./CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -46,11 +47,12 @@ import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { tr, useI18n } from "../shared/i18n";
 import { encodeQrDataUrl } from "../shared/qr-svg";
 import { AgentMarkdown } from "./AgentMarkdown";
-import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
-import { connectorPlugins, connectorPlugin, connectorLogos } from "../plugins/connectors";
-import githubLogoUrl from "./assets/connectors/github.svg";
-import wechatLogoUrl from "./assets/connectors/wechat.svg";
-import wecomLogoUrl from "./assets/connectors/wecom.svg";
+import { connectorPlugin } from "../plugins/connectors";
+import {
+  defaultPartnerPlatform, directMessageScanHint, getPartnerCatalog as getPlatformCatalog,
+  getPlatformLabels, getPlatformShortLabels as getPlatformShort, PLATFORM_LOGOS, sharesAccountBridge,
+  type PlatformCatalogItem as ConnectorPlatformCatalogItem,
+} from "../plugins/connector-catalog";
 
 interface PartnerChannelThreadItem {
   channelId: string;
@@ -78,24 +80,7 @@ interface ConnectorFormState {
   label: string;
   enabled: boolean;
   pluginFields: Record<string, string>;
-  // DingTalk
-  clientId: string;
-  clientSecret: string;
-  robotCode: string;
-  // Personal WeChat (iLink)
-  wechatBotToken: string;
-  wechatBotId: string;
-  wechatDomain: string;
-  // WeCom (Smart Bot WebSocket)
-  wecomBotId: string;
-  wecomBotSecret: string;
-  wecomWsUrl: string;
   pollIntervalSec: number;
-  // Webhook
-  webhookUrl: string;
-  webhookSecret: string;
-  webhookFormat: "generic" | "slack" | "discord" | "wecom";
-  webhookPollUrl: string;
   // Policies
   ownerCanonicalIds: string;
   modes: ConnectorMode[];
@@ -118,61 +103,7 @@ interface ConnectorFormState {
   extSecrets: Record<string, string>;
 }
 
-interface ConnectorPlatformCatalogItem {
-  platform: ConnectorPlatform;
-  name: string;
-  category: string;
-  tagline: string;
-  capabilities: readonly string[];
-}
-
 type TrFn = typeof tr;
-
-function getPlatformCatalog(t: TrFn): readonly ConnectorPlatformCatalogItem[] {
-  return [
-    {
-      platform: "wechat",
-      name: t("微信（个人号）", "WeChat (Personal)"),
-      category: t("即时通讯", "Messaging"),
-      tagline: t(
-        "微信官方 iLink 协议，手机微信扫码登录即用，免公网接入 1 对 1 私聊对话与输入状态提示",
-        "Official WeChat iLink protocol — scan with mobile WeChat to start 1-on-1 DMs and typing indicators without a public server.",
-      ),
-      capabilities: [t("扫码即用", "QR Sign-In"), t("1 对 1 私聊", "1-on-1 DM"), t("免公网部署", "No Public Server")],
-    },
-    {
-      platform: "wecom",
-      name: t("企业微信", "WeCom"),
-      category: t("办公协作", "Team Collaboration"),
-      tagline: t(
-        "企业微信智能机器人 WebSocket 长连接，填写 Bot ID 与 Secret 免公网接入私聊与群聊",
-        "WeCom Smart Bot via persistent WebSocket — enter Bot ID and Secret to connect DMs and group chats with no public server.",
-      ),
-      capabilities: [t("WebSocket 长连接", "WebSocket"), t("私聊 / 群聊", "DM & Groups"), t("流式思考反馈", "Streaming Status")],
-    },
-    ...connectorPlugins.map(plugin => plugin.partnerCatalog(t)),
-    {
-      platform: "dingtalk",
-      name: t("钉钉", "DingTalk"),
-      category: t("办公协作", "Team Collaboration"),
-      tagline: t(
-        "Stream 模式直连企业群与单聊机器人，支持消息分诊与审批外发",
-        "Connect directly to group and DM bots in Stream mode with message triage and outbound approval.",
-      ),
-      capabilities: [t("Stream 长连接", "Stream Mode"), t("观察汇总", "Observe & Digest"), t("审批外发", "Outbound Approval")],
-    },
-    {
-      platform: "webhook",
-      name: t("通用 Webhook", "Generic Webhook"),
-      category: t("开放集成", "Open Integration"),
-      tagline: t(
-        "推送定时汇报与监听结果到 Slack、Discord、企业微信、n8n 或任意 HTTP 服务，支持 HMAC-SHA256 签名",
-        "Push scheduled reports and alerts to Slack, Discord, WeCom, n8n, or any HTTP endpoint with optional HMAC-SHA256 signing.",
-      ),
-      capabilities: [t("Slack / Discord / 企微", "Slack / Discord / WeCom"), t("HMAC 签名", "HMAC Signing"), t("定时/监听直推", "Scheduled & Live Push")],
-    },
-  ];
-}
 
 function translateExternalCategory(category: string | undefined, t: TrFn): string {
   if (!category) return t("连接器插件", "Connector Plugin");
@@ -192,21 +123,6 @@ function translateExternalCapability(cap: string, t: TrFn): string {
     default: return cap;
   }
 }
-
-const WEBHOOK_LOGO_DATA_URL = `data:image/svg+xml;utf8,${encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><rect width="24" height="24" rx="6" fill="#4F46E5"/><path d="M12 6a2.3 2.3 0 1 0 0 4.6A2.3 2.3 0 0 0 12 6Zm0 4.6v2.1m0 0-3.4 3.6m3.4-3.6 3.4 3.6M7.2 15.8a1.9 1.9 0 1 0 2.6.6m7-0.6a1.9 1.9 0 1 1-2.6.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-)}`;
-
-const PLATFORM_LOGOS: Record<string, string> = {
-  ...connectorLogos,
-  dingtalk: dingtalkLogoUrl,
-  wechat: wechatLogoUrl,
-  "ext:agent-wechat": wechatLogoUrl,
-  "ext:keyline-connector-agent-wechat": wechatLogoUrl,
-  wecom: wecomLogoUrl,
-  github: githubLogoUrl,
-  webhook: WEBHOOK_LOGO_DATA_URL,
-};
 
 interface QrBeginResponse {
   sessionId: string;
@@ -229,29 +145,6 @@ type QrUiState =
   | { phase: "waiting"; sessionId: string; verificationUri: string; qrDataUrl: string; userCode?: string; scanned?: boolean }
   | { phase: "success" }
   | { phase: "error"; message: string; stage: "begin" | "poll"; status?: "expired" | "denied" | "failed" };
-
-function getPlatformLabels(t: TrFn): Record<string, string> {
-  return {
-    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.label(t)])),
-    dingtalk: t("钉钉", "DingTalk"),
-    wechat: t("微信（个人号）", "WeChat (Personal)"),
-    wecom: t("企业微信", "WeCom"),
-    github: "GitHub",
-    webhook: t("通用 Webhook", "Generic Webhook"),
-  };
-}
-
-function getPlatformShort(t: TrFn): Record<string, string> {
-  return {
-    desktop: t("本机", "Local"),
-    ...Object.fromEntries(connectorPlugins.map(p => [p.platform, p.shortLabel(t)])),
-    dingtalk: t("钉钉", "DingTalk"),
-    wechat: t("微信", "WeChat"),
-    wecom: t("企业微信", "WeCom"),
-    github: "GitHub",
-    webhook: "Webhook",
-  };
-}
 
 function getStatusMeta(t: TrFn): Record<ConnectorEndpointStatus, { label: string; state: "ready" | "busy" | "warn" | "offline" }> {
   return {
@@ -390,69 +283,38 @@ function createEmptyForm(
     ? `${agentName} · ${meta?.name || platform.slice(4)}`
     : connectorPlugin(platform)
       ? connectorPlugin(platform)!.defaultLabel(tr, agentName)
-      : platform === "dingtalk"
-        ? tr("{agentName} · 钉钉机器人", "{agentName} · DingTalk Bot", { agentName })
-        : platform === "wechat"
-          ? tr("{agentName} · 微信机器人", "{agentName} · WeChat Bot", { agentName })
-          : platform === "wecom"
-            ? tr("{agentName} · 企业微信机器人", "{agentName} · WeCom Bot", { agentName })
-            : platform === "webhook"
-              ? tr("{agentName} · Webhook 推送", "{agentName} · Webhook Push", { agentName })
-              : tr("{agentName} · Reddit 监听", "{agentName} · Reddit Monitor", { agentName });
+      : `${agentName} · ${meta?.name ?? getPlatformLabels(tr)[platform] ?? platform}`;
   return {
     platform,
     endpointIdentityKind: resolveEndpointIdentityKind(meta),
     label: defaultLabel,
     enabled: true,
     pluginFields: connectorPlugin(platform)?.read() ?? {},
-    clientId: "",
-    clientSecret: "",
-    robotCode: "",
-    wechatBotToken: "",
-    wechatBotId: "",
-    wechatDomain: "https://ilinkai.weixin.qq.com",
-    wecomBotId: "",
-    wecomBotSecret: "",
-    wecomWsUrl: "wss://openws.work.weixin.qq.com",
     pollIntervalSec: 120,
-    webhookUrl: "",
-    webhookSecret: "",
-    webhookFormat: "generic",
-    webhookPollUrl: "",
     ownerCanonicalIds: "",
-    modes: isExt
-      ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
-      : (platform === "webhook" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
-    allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
-    dmPolicy: isExt
-      ? (extDefaults?.dmPolicy ?? (personalIm ? "open" : "owner_only"))
-      : (platform === "wechat" ? "owner_only" : "open"),
-    groupReplyChoice: isExt
-      ? (extDefaults?.groupPolicy === "disabled" ? "disabled" : (extDefaults?.groupReplyMode ?? (meta?.supportsGroups ? "mention_only" : "disabled")))
-      : (platform === "wechat" ? "disabled" : "mention_only"),
+    modes: extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]),
+    allowDm: extDefaults?.allowDm ?? true,
+    dmPolicy: extDefaults?.dmPolicy ?? (personalIm || !isExt ? "open" : "owner_only"),
+    groupReplyChoice: extDefaults?.groupPolicy === "disabled" ? "disabled" : (extDefaults?.groupReplyMode ?? (meta?.supportsGroups ? "mention_only" : "disabled")),
     groupScope: isExt && extDefaults?.groupPolicy === "allowlist" ? "allowlist" : "all",
     typingReaction: true,
     allowChatIds: "",
-    outboundPolicy: isExt
-      ? (extDefaults?.outboundPolicy ?? "require_approval")
-      : (platform === "webhook" ? "auto_in_allowlist" : "require_approval"),
+    outboundPolicy: extDefaults?.outboundPolicy ?? "require_approval",
     allowInternalCollab: true,
-    allowInGroupRelay: isExt ? Boolean(meta?.supportsGroups) : platform !== "wechat",
+    allowInGroupRelay: Boolean(meta?.supportsGroups),
     maxGroupRelayHops: 2,
     triageEnabled: true,
     notifyOnUrgency: "P0",
     urgentKeywords: "",
     syncApprovalsToOwnerDm: true,
     hasExistingSecret: false,
-    extConfig: isExt ? loadExternalConnectorDraft(platform, meta) : {},
+    extConfig: isExt ? loadExternalConnectorDraft(platform, meta) : buildDefaultExternalConfig(meta?.configFields),
     extSecrets: {},
   };
 }
 
 function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatformMeta): ConnectorFormState {
   const { binding, endpoint } = record;
-  const isExt = isExternalPlatformId(endpoint.platform);
-  const extDefaults = isExt ? buildDefaultExternalConfig(meta?.configFields) : {};
   return {
     bindingId: binding.id,
     endpointId: endpoint.id,
@@ -461,20 +323,7 @@ function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatform
     label: endpoint.label,
     enabled: binding.enabled,
     pluginFields: connectorPlugin(endpoint.platform)?.read(endpoint) ?? {},
-    clientId: endpoint.platform === "dingtalk" ? (endpoint.externalAppId ?? "") : "",
-    clientSecret: "",
-    robotCode: endpoint.config.robotCode ?? "",
-    wechatBotToken: "",
-    wechatBotId: endpoint.platform === "wechat" ? (endpoint.externalAppId ?? "") : "",
-    wechatDomain: endpoint.platform === "wechat" ? (endpoint.config.domain || "https://ilinkai.weixin.qq.com") : "https://ilinkai.weixin.qq.com",
-    wecomBotId: endpoint.platform === "wecom" ? (endpoint.externalAppId ?? "") : "",
-    wecomBotSecret: "",
-    wecomWsUrl: endpoint.platform === "wecom" ? (endpoint.config.domain || "wss://openws.work.weixin.qq.com") : "wss://openws.work.weixin.qq.com",
     pollIntervalSec: binding.scope.pollIntervalSec ?? endpoint.config.pollIntervalSec ?? 120,
-    webhookUrl: endpoint.config.webhookUrl ?? "",
-    webhookSecret: "",
-    webhookFormat: endpoint.config.webhookFormat ?? "generic",
-    webhookPollUrl: endpoint.config.pollUrl ?? "",
     ownerCanonicalIds: (binding.scope.ownerCanonicalIds ?? endpoint.config.ownerCanonicalIds ?? []).join(", "),
     modes: normalizeConnectorModes(binding.modes),
     allowDm: binding.scope.allowDm,
@@ -494,7 +343,7 @@ function formFromRecord(record: PartnerConnectorRecord, meta?: ConnectorPlatform
     urgentKeywords: (binding.triagePolicy.urgentKeywords ?? []).join(", "),
     syncApprovalsToOwnerDm: binding.triagePolicy.syncApprovalsToOwnerDm ?? true,
     hasExistingSecret: Boolean(endpoint.hasSecret),
-    extConfig: isExt ? { ...extDefaults, ...(endpoint.config ?? {}) } : {},
+    extConfig: readConnectorFields(endpoint,meta),
     extSecrets: {},
   };
 }
@@ -534,7 +383,7 @@ export function PartnerConnectorsSection({
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm(connectorPlugins[0]?.platform ?? "wechat", agentName || tr("伙伴", "Partner")));
+  const [form, setForm] = useState<ConnectorFormState>(() => createEmptyForm(defaultPartnerPlatform, agentName || tr("伙伴", "Partner")));
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectorVerifyResult | null>(null);
@@ -663,8 +512,7 @@ export function PartnerConnectorsSection({
 
   // Automatic QR device-authorization flow for built-in & extension QR platforms
   const isQrPlatform = useCallback((platform: ConnectorPlatform) =>
-    Boolean(connectorPlugin(platform)) || platform === "dingtalk" || platform === "wechat"
-    || Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding), [catalogByPlatform]);
+    Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding), [catalogByPlatform]);
 
   const qrLatestExtRef = useRef({ extConfig: form.extConfig, extSecrets: form.extSecrets });
   qrLatestExtRef.current = { extConfig: form.extConfig, extSecrets: form.extSecrets };
@@ -739,7 +587,7 @@ export function PartnerConnectorsSection({
       try {
         const snapshot = qrLatestExtRef.current;
         const begun = await workspaceRpc<QrBeginResponse>("connector_qr_begin", {
-          platform,
+          platform, agentId,
           ...connectorPlugin(platform)?.regionArgs(qrOption),
           ...(isExt ? {
             config: serializeExternalConfigPayload(snapshot.extConfig, extMeta?.configFields),
@@ -774,7 +622,7 @@ export function PartnerConnectorsSection({
                 if (polled.scanned) {
                   setQrState((prev) => (prev.phase === "waiting" ? { ...prev, scanned: true } : prev));
                 }
-                const nextMs = platform === "wechat"
+                const nextMs = catalogByPlatform.get(platform)?.shortQrPoll
                   ? (polled.scanned ? 700 : 1000)
                   : (polled.scanned
                     ? Math.max(1, Math.min(polled.intervalSeconds || 1, 2)) * 1000
@@ -802,7 +650,7 @@ export function PartnerConnectorsSection({
             }
           }, delayMs);
         };
-        schedulePoll(platform === "wechat" ? 500 : Math.max(1, begun.intervalSeconds) * 1000);
+        schedulePoll(catalogByPlatform.get(platform)?.shortQrPoll ? 500 : Math.max(1, begun.intervalSeconds) * 1000);
       } catch (err) {
         if (!cancelled) {
           setQrState({ phase: "error", stage: "begin", message: errorText(err) });
@@ -848,7 +696,6 @@ export function PartnerConnectorsSection({
       const ep = item.endpoint;
       const meta = catalogByPlatform.get(ep.platform);
       const extDefaults = meta?.defaultPolicies;
-      const isExt = isExternalPlatformId(ep.platform);
       const personalIm = isPersonalAccountIm(meta, ep.identityKind);
       await workspaceRpc("connector_upsert", {
         agentId,
@@ -858,24 +705,14 @@ export function PartnerConnectorsSection({
         label: ep.label,
         enabled: true,
         ...(transferFromOtherAgent ? { transferFromOtherAgent: true } : {}),
-        modes: isExt
-          ? (extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive", "observe_and_digest"]))
-          : (ep.platform === "webhook"
-            ? ["observe_and_digest"]
-            : ["interactive", "observe_and_digest"]),
+        modes: extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive","observe_and_digest"]),
         scope: {
-          allowDm: isExt ? (extDefaults?.allowDm ?? true) : true,
-          dmPolicy: isExt
-            ? (extDefaults?.dmPolicy ?? (personalIm ? "open" : "owner_only"))
-            : (ep.platform === "wechat" ? "owner_only" : "open"),
-          groupPolicy: isExt ? (extDefaults?.groupPolicy ?? "disabled") : (ep.platform === "wechat" ? "disabled" : "mention_only"),
-          groupReplyMode: isExt ? (extDefaults?.groupReplyMode ?? "mention_only") : "mention_only",
+          allowDm: extDefaults?.allowDm ?? true,
+          dmPolicy: extDefaults?.dmPolicy ?? (personalIm || meta?.isBuiltin ? "open" : "owner_only"),
+          groupPolicy: extDefaults?.groupPolicy ?? (meta?.supportsGroups ? "mention_only" : "disabled"),
+          groupReplyMode: extDefaults?.groupReplyMode ?? "mention_only",
         },
-        outboundPolicy: isExt
-          ? (extDefaults?.outboundPolicy ?? "require_approval")
-          : (ep.platform === "webhook" || connectorPlugin(ep.platform)?.allowListedOutbound || ep.platform === "wechat"
-            ? "auto_in_allowlist"
-            : "require_approval"),
+        outboundPolicy: extDefaults?.outboundPolicy ?? (connectorPlugin(ep.platform)?.allowListedOutbound ? "auto_in_allowlist" : "require_approval"),
       });
       setModalOpen(false);
       await loadData();
@@ -914,40 +751,9 @@ export function PartnerConnectorsSection({
     const allowChatIds = splitCsv(form.allowChatIds);
     const urgentKeywords = splitCsv(form.urgentKeywords);
 
-    const secrets: PartnerConnectorUpsertInput["secrets"] = {};
-    const pluginInput = plugin?.serialize(form.pluginFields);
-    if (pluginInput) {
-      Object.assign(secrets, pluginInput.secrets);
-    } else if (form.platform === "dingtalk") {
-      if (form.clientId.trim()) secrets.clientId = form.clientId.trim();
-      if (form.clientSecret.trim()) secrets.clientSecret = form.clientSecret.trim();
-      if (form.robotCode.trim()) secrets.robotCode = form.robotCode.trim();
-    } else if (form.platform === "wechat") {
-      if (form.wechatBotToken.trim()) secrets.botToken = form.wechatBotToken.trim();
-    } else if (form.platform === "wecom") {
-      if (form.wecomBotId.trim()) secrets.botId = form.wecomBotId.trim();
-      if (form.wecomBotSecret.trim()) secrets.botSecret = form.wecomBotSecret.trim();
-    } else if (form.platform === "webhook") {
-      if (form.webhookUrl.trim()) secrets.webhookUrl = form.webhookUrl.trim();
-      if (form.webhookSecret.trim()) secrets.webhookSecret = form.webhookSecret.trim();
-    } else if (isExternalPlatformId(form.platform)) {
-      Object.assign(secrets, serializeExternalSecretsPayload(form.extSecrets));
-    }
-
-    const extMeta = isExternalPlatformId(form.platform) ? catalogByPlatform.get(form.platform) : undefined;
-    const extConfigPayload = isExternalPlatformId(form.platform)
-      ? serializeExternalConfigPayload(form.extConfig, extMeta?.configFields)
-      : {};
-
-    const externalAppId = pluginInput
-      ? pluginInput.externalAppId
-      : form.platform === "dingtalk"
-        ? form.clientId.trim()
-        : form.platform === "wechat"
-          ? form.wechatBotId.trim()
-          : form.platform === "wecom"
-            ? form.wecomBotId.trim()
-            : undefined;
+    const extMeta = catalogByPlatform.get(form.platform);
+    const pluginInput = plugin?.serialize(form.pluginFields) ?? serializeConnectorFields(form,extMeta);
+    const { secrets, externalAppId } = pluginInput;
 
     return {
       ...(form.bindingId ? { bindingId: form.bindingId } : {}),
@@ -961,17 +767,8 @@ export function PartnerConnectorsSection({
       enabled: form.enabled,
       ...(externalAppId ? { externalAppId } : {}),
       config: {
-        ...extConfigPayload,
-        ...pluginInput?.config,
-        ...(form.platform === "dingtalk" && form.robotCode.trim() ? { robotCode: form.robotCode.trim() } : {}),
-        ...(form.platform === "wechat" && form.wechatDomain.trim() ? { domain: form.wechatDomain.trim() } : {}),
-        ...(form.platform === "wecom" && form.wecomWsUrl.trim() ? { domain: form.wecomWsUrl.trim() } : {}),
-        ...(form.platform === "webhook" ? {
-          ...(form.webhookUrl.trim() ? { webhookUrl: form.webhookUrl.trim() } : {}),
-          webhookFormat: form.webhookFormat,
-          ...(form.webhookPollUrl.trim() ? { pollUrl: form.webhookPollUrl.trim() } : {}),
-          pollIntervalSec: form.pollIntervalSec,
-        } : {}),
+        ...pluginInput.config,
+        ...(extMeta?.role === "feed" ? { pollIntervalSec: form.pollIntervalSec } : {}),
         ...(ownerIds.length ? { ownerCanonicalIds: ownerIds } : {}),
       },
       ...(Object.keys(secrets).length ? { secrets } : {}),
@@ -1123,13 +920,10 @@ export function PartnerConnectorsSection({
     () => (form.bindingId ? getThreadsForConnection(form.endpointId, form.platform) : []),
     [form.bindingId, form.endpointId, form.platform, getThreadsForConnection],
   );
-  const showSessionsTab = Boolean(form.bindingId) && (form.platform !== "webhook" || activeModalThreads.length > 0);
   const activePlatformMeta = catalogByPlatform.get(form.platform);
+  const showSessionsTab = Boolean(form.bindingId) && (activePlatformMeta?.role === "im_chat" || activeModalThreads.length > 0);
   const isPersonalIm = isPersonalAccountIm(activePlatformMeta, form.endpointIdentityKind);
-  const supportsGroupConfig = form.platform !== "webhook"
-    && form.platform !== "wechat"
-    && activePlatformMeta?.role !== "feed"
-    && (!isExternalPlatformId(form.platform) || activePlatformMeta?.supportsGroups !== false);
+  const supportsGroupConfig = Boolean(activePlatformMeta?.supportsGroups);
   const activeDmPolicyLabels = isPersonalIm ? personalDmPolicyLabels : dmPolicyLabels;
   const allowChatIdSet = useMemo(() => new Set(splitCsv(form.allowChatIds)), [form.allowChatIds]);
   const allowlistThreadCandidates = useMemo(() => {
@@ -1307,7 +1101,7 @@ export function PartnerConnectorsSection({
   );
 
   const softwareSharedBridges = useMemo(
-    () => allEndpoints.filter((item) => item.endpoint.enabled && (item.endpoint.platform === "github" || connectorPlugin(item.endpoint.platform)?.shareBridge)),
+    () => allEndpoints.filter((item) => item.endpoint.enabled && sharesAccountBridge(item.endpoint.platform)),
     [allEndpoints],
   );
   const boundEndpointIdSet = useMemo(() => new Set(records.map((r) => r.endpoint.id)), [records]);
@@ -1473,10 +1267,9 @@ export function PartnerConnectorsSection({
               const platformShort = getShort(record.endpoint.platform);
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
               const recMeta = catalogByPlatform.get(record.endpoint.platform);
-              const isChatPlatform = record.endpoint.platform !== "webhook" && recMeta?.role !== "feed";
+              const isChatPlatform = recMeta?.role === "im_chat";
               const recPersonalIm = isPersonalAccountIm(recMeta, record.endpoint.identityKind);
-              const recSupportsGroups = record.endpoint.platform !== "wechat"
-                && (!isExternalPlatformId(record.endpoint.platform) || recMeta?.supportsGroups !== false);
+              const recSupportsGroups = !!recMeta?.supportsGroups;
               const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
               return (
                 <div key={record.binding.id} className="pp-conn-live-item">
@@ -1531,7 +1324,7 @@ export function PartnerConnectorsSection({
                           disabled={busy}
                           onClick={() => { void handleSync(record.binding.id); }}
                         >
-                          {record.endpoint.platform === "webhook" || catalogByPlatform.get(record.endpoint.platform)?.role === "feed"
+                          {recMeta?.role === "feed"
                             ? tr("同步", "Sync")
                             : tr("重连", "Reconnect")}
                         </button>
@@ -1703,15 +1496,7 @@ export function PartnerConnectorsSection({
                     ? (editTab === "sessions"
                       ? tr("该连接下已接入的群聊与私聊", "Connected group chats and DMs on this connection")
                       : tr("调整该连接的策略与凭证", "Adjust policies and credentials for this connection"))
-                    : isExternalPlatformId(form.platform)
-                      ? (catalogByPlatform.get(form.platform)?.tagline || tr("通过连接器插件接入", "Connect via connector plugin"))
-                      : form.platform === "webhook"
-                        ? tr("粘贴目标 Webhook URL 即可接收定时汇报与自动推送", "Paste a target Webhook URL to receive scheduled reports and automated pushes")
-                          : form.platform === "wecom"
-                            ? tr("填写企业微信智能机器人 Bot ID 与 Secret，WebSocket 长连接免公网直连", "Enter your WeCom Smart Bot ID and Secret to connect via persistent WebSocket with no public server")
-                            : form.platform === "wechat"
-                              ? tr("手机微信扫码确认即可自动获取凭证并启动 1 对 1 私聊长轮询", "Scan with mobile WeChat to automatically obtain credentials and start 1-on-1 DM long polling")
-                              : tr("手机扫码即可自动创建机器人并连接", "Scan on your phone to automatically create and connect a bot")}
+                    : (activePlatformMeta?.tagline || tr("通过连接器插件接入", "Connect via connector plugin"))}
                 </span>
               </div>
             </div>
@@ -2124,8 +1909,8 @@ export function PartnerConnectorsSection({
                         agentName: agentName || tr("伙伴", "Partner"),
                         platform: getShort(form.platform),
                       })
-                    : form.platform === "wechat"
-                      ? tr("打开手机微信扫一扫并点击确认，授权后自动绑定 1 对 1 私聊", "Scan with mobile WeChat and tap Confirm to automatically bind 1-on-1 DM")
+                    : activePlatformMeta?.shortQrPoll
+                      ? directMessageScanHint(tr)
                       : tr("打开手机{platform}扫一扫，确认后自动创建并完成绑定", "Scan with mobile {platform} and confirm to automatically create and bind the bot", {
                           platform: getShort(form.platform),
                         })}
@@ -2163,7 +1948,7 @@ export function PartnerConnectorsSection({
                 )}
 
                 <div className="pp-set-inline-actions">
-                  {qrState.phase === "waiting" && form.platform !== "wechat" && Boolean(qrState.verificationUri) && (
+                  {qrState.phase === "waiting" && !activePlatformMeta?.shortQrPoll && Boolean(qrState.verificationUri) && (
                     <button
                       type="button"
                       className="pp-set-inline-btn"
@@ -2177,7 +1962,7 @@ export function PartnerConnectorsSection({
                     className="pp-set-inline-btn"
                     onClick={() => setSetupMode("manual")}
                   >
-                    {form.platform === "wechat"
+                    {activePlatformMeta?.shortQrPoll
                       ? tr("已有 Bot Token？手动填写", "Have a Bot Token? Enter manually")
                       : tr("已有 App ID？手动填写", "Have an App ID? Enter manually")}
                   </button>
@@ -2185,7 +1970,7 @@ export function PartnerConnectorsSection({
               </div>
             </div>
           ) : (
-            /* Manual Credentials / Reddit Simple Setup / Edit Mode */
+            /* Manual credentials and editing */
             <div className="pp-conn-form-stack">
               <div className="pp-set-card">
                 {form.bindingId && (
@@ -2201,7 +1986,7 @@ export function PartnerConnectorsSection({
                   </div>
                 )}
 
-                {isExternalPlatformId(form.platform) && (
+                {(isExternalPlatformId(form.platform) || activePlatformMeta?.configFields) && (
                   <>
                     {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                       <div style={{ padding: "10px 14px" }}>
@@ -2235,205 +2020,10 @@ export function PartnerConnectorsSection({
                 {plugin && <plugin.Credentials scope="partner" fields={form.pluginFields}
                   hasExistingSecret={form.hasExistingSecret} onChange={updatePluginFields} />}
 
-                {form.platform === "dingtalk" && (
-                  <>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-dt-id">Client ID</label>
-                      <input
-                        id="conn-dt-id"
-                        type="text"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder="dingxxxxxxxx"
-                        value={form.clientId}
-                        onChange={(e) => setForm((prev) => ({ ...prev, clientId: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-dt-secret">Client Secret</label>
-                      <input
-                        id="conn-dt-secret"
-                        type="password"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret
-                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                          : tr("填写钉钉应用 AppSecret", "Enter DingTalk app AppSecret")}
-                        value={form.clientSecret}
-                        onChange={(e) => setForm((prev) => ({ ...prev, clientSecret: e.target.value }))}
-                      />
-                    </div>
-                  </>
-                )}
-
-                {form.platform === "wechat" && (
-                  <>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wx-token">iLink Bot Token</label>
-                        <span className="pp-set-desc">
-                          {tr("微信 iLink 扫码登录签发的 bot_token，加密保存在系统钥匙串", "bot_token issued by WeChat iLink QR sign-in, encrypted in your system keychain")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wx-token"
-                        type="password"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret
-                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                          : tr("粘贴微信 iLink bot_token", "Paste WeChat iLink bot_token")}
-                        value={form.wechatBotToken}
-                        onChange={(e) => setForm((prev) => ({ ...prev, wechatBotToken: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wx-botid">{tr("Bot ID（可选）", "Bot ID (optional)")}</label>
-                        <span className="pp-set-desc">
-                          {tr("微信 iLink 分配的 ilink_bot_id，用于标识机器人实例", "ilink_bot_id assigned by WeChat iLink to identify this bot instance")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wx-botid"
-                        type="text"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={tr("例如 xxx@im.bot（留空自动兼容）", "e.g. xxx@im.bot (auto-detected if blank)")}
-                        value={form.wechatBotId}
-                        onChange={(e) => setForm((prev) => ({ ...prev, wechatBotId: e.target.value }))}
-                      />
-                    </div>
-                  </>
-                )}
-
-                {form.platform === "wecom" && (
-                  <>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wc-botid">Bot ID</label>
-                        <span className="pp-set-desc">
-                          {tr("企业微信管理后台 → 智能机器人 → API 模式 → 长连接获取，无需公网域名", "Found in WeCom Admin Console → Smart Bot → API Mode → Persistent Connection (no public domain needed)")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wc-botid"
-                        type="text"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={tr("例如 aibot_xxxxxxxxxxxx", "e.g. aibot_xxxxxxxxxxxx")}
-                        value={form.wecomBotId}
-                        onChange={(e) => setForm((prev) => ({ ...prev, wecomBotId: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wc-secret">Secret</label>
-                        <span className="pp-set-desc">
-                          {tr("智能机器人长连接专用 Secret，加密存入系统钥匙串", "Smart Bot persistent connection Secret, encrypted in your system keychain")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wc-secret"
-                        type="password"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret
-                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                          : tr("填写企业微信智能机器人 Secret", "Enter WeCom Smart Bot Secret")}
-                        value={form.wecomBotSecret}
-                        onChange={(e) => setForm((prev) => ({ ...prev, wecomBotSecret: e.target.value }))}
-                      />
-                    </div>
-                  </>
-                )}
-
-                {form.platform === "webhook" && (
-                  <>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wh-url">Webhook URL</label>
-                        <span className="pp-set-desc">
-                          {tr("支持 Slack / Discord / 企业微信 / n8n / 自定义 HTTP 接收地址", "Supports Slack, Discord, WeCom, n8n, or any custom HTTP endpoint")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wh-url"
-                        type="url"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder="https://hooks.slack.com/services/..."
-                        value={form.webhookUrl}
-                        onChange={(e) => setForm((prev) => ({ ...prev, webhookUrl: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <label className="pp-set-label" htmlFor="conn-wh-format">{tr("消息载荷格式", "Payload Format")}</label>
-                      <CapsuleSelect
-                        id="conn-wh-format"
-                        className="pp-set-select"
-                        variant="compact"
-                        selectedLabel={
-                          form.webhookFormat === "slack" ? "Slack Incoming Webhook"
-                            : form.webhookFormat === "discord" ? "Discord Webhook"
-                              : form.webhookFormat === "wecom" ? tr("企业微信群机器人", "WeCom Group Bot")
-                                : tr("通用 JSON（n8n / 自建）", "Generic JSON (n8n / Custom)")
-                        }
-                        value={form.webhookFormat}
-                        onChange={(e) => setForm((prev) => ({
-                          ...prev,
-                          webhookFormat: e.target.value as ConnectorFormState["webhookFormat"],
-                        }))}
-                      >
-                        <option value="generic">{tr("通用 JSON（n8n / 自建）", "Generic JSON (n8n / Custom)")}</option>
-                        <option value="slack">Slack Incoming Webhook</option>
-                        <option value="discord">Discord Webhook</option>
-                        <option value="wecom">{tr("企业微信群机器人", "WeCom Group Bot")}</option>
-                      </CapsuleSelect>
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wh-secret">{tr("签名密钥（可选）", "Signing Secret (optional)")}</label>
-                        <span className="pp-set-desc">
-                          {tr("填写后请求头自动附加 X-Keyline-Signature (HMAC-SHA256)，加密存入系统钥匙串", "Adds an X-Keyline-Signature (HMAC-SHA256) header when set; encrypted in your system keychain")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wh-secret"
-                        type="password"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={form.hasExistingSecret
-                          ? tr("已保存在系统钥匙串（留空不变）", "Saved in system keychain (leave blank to keep)")
-                          : tr("留空不签名", "Leave blank to skip signing")}
-                        value={form.webhookSecret}
-                        onChange={(e) => setForm((prev) => ({ ...prev, webhookSecret: e.target.value }))}
-                      />
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-copy">
-                        <label className="pp-set-label" htmlFor="conn-wh-poll">{tr("可选订阅源 URL（JSON 列表）", "Optional Feed URL (JSON list)")}</label>
-                        <span className="pp-set-desc">
-                          {tr("留空仅作推送通道；填写后按轮询间隔自动拉取外部动态", "Leave blank for push-only; when set, polls for external updates at the configured interval")}
-                        </span>
-                      </div>
-                      <input
-                        id="conn-wh-poll"
-                        type="url"
-                        className="pp-set-input pp-set-input-mono"
-                        placeholder={tr("可选，例如 https://example.com/feed.json", "Optional, e.g. https://example.com/feed.json")}
-                        value={form.webhookPollUrl}
-                        onChange={(e) => setForm((prev) => ({ ...prev, webhookPollUrl: e.target.value }))}
-                      />
-                    </div>
-                  </>
-                )}
 
                 {/* When editing an existing connection, expose core behavior settings directly */}
                 {form.bindingId && (
                   <>
-                    {form.platform === "wechat" && (
-                      <div className="pp-set-row">
-                        <div className="pp-set-copy">
-                          <span className="pp-set-label">{tr("会话范围说明", "Chat Scope")}</span>
-                          <span className="pp-set-desc">
-                            {tr("个人微信 iLink 协议当前仅支持 1 对 1 私聊对话，不支持群聊接入", "Personal WeChat iLink currently supports 1-on-1 DMs only; group chats are not supported.")}
-                          </span>
-                        </div>
-                      </div>
-                    )}
                     {isPersonalIm && (
                       <>
                         {renderDmPolicyBlock("")}
@@ -2488,18 +2078,14 @@ export function PartnerConnectorsSection({
                       </CapsuleSelect>
                     </div>
                     {renderOutboundRiskCallout()}
-                    {(plugin?.typingLabel || form.platform === "wechat" || form.platform === "wecom") && (
+                    {(plugin?.typingLabel || activePlatformMeta?.typingIndicator) && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
                           <span className="pp-set-label">
-                            {plugin ? plugin.typingLabel() : form.platform === "wechat"
-                                ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
-                                : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
+                            {plugin?.typingLabel() ?? tr("正在输入或处理中","Typing or processing indicator")}
                           </span>
                           <span className="pp-set-desc">
-                            {plugin ? plugin.typingDescription() : form.platform === "wechat"
-                                ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
-                                : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
+                            {plugin?.typingDescription() ?? tr("在原会话中显示回复进度","Show reply progress in the conversation")}
                           </span>
                         </div>
                         <Switch
@@ -2508,7 +2094,7 @@ export function PartnerConnectorsSection({
                         />
                       </div>
                     )}
-                    {(plugin?.supportsMobileDecisions || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                    {(activePlatformMeta?.supportsRemoteApproval) && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
                           <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
@@ -2604,89 +2190,14 @@ export function PartnerConnectorsSection({
                       ownerIds={form.ownerCanonicalIds} onOwnerIds={ownerCanonicalIds =>
                         setForm(prev => ({...prev, ownerCanonicalIds}))} />}
 
-                    {form.platform === "dingtalk" && (
-                      <>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-dt-robot">Robot Code</label>
-                          <input
-                            id="conn-dt-robot"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={tr("留空默认与 Client ID 一致", "Defaults to Client ID if blank")}
-                            value={form.robotCode}
-                            onChange={(e) => setForm((prev) => ({ ...prev, robotCode: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-dt-owner">{tr("本人 staffId", "Owner staffId")}</label>
-                          <input
-                            id="conn-dt-owner"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={tr("可选，用于识别本人身份", "Optional, used to identify the owner")}
-                            value={form.ownerCanonicalIds}
-                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {form.platform === "wechat" && (
-                      <>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-wx-domain">{tr("iLink 服务地址", "iLink Service URL")}</label>
-                          <input
-                            id="conn-wx-domain"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            value={form.wechatDomain}
-                            onChange={(e) => setForm((prev) => ({ ...prev, wechatDomain: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-wx-owner">{tr("本人微信 iLink ID", "Owner WeChat iLink ID")}</label>
-                            <span className="pp-set-desc">{tr("扫码登录时会自动填入，用于识别本人单聊免审批", "Auto-filled on QR sign-in; allows owner DMs to bypass approval")}</span>
-                          </div>
-                          <input
-                            id="conn-wx-owner"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={tr("可选，如 xxx@im.wechat", "Optional, e.g. xxx@im.wechat")}
-                            value={form.ownerCanonicalIds}
-                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {form.platform === "wecom" && (
-                      <>
-                        <div className="pp-set-row">
-                          <label className="pp-set-label" htmlFor="conn-wc-ws">{tr("WebSocket 长连接地址", "WebSocket Endpoint URL")}</label>
-                          <input
-                            id="conn-wc-ws"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            value={form.wecomWsUrl}
-                            onChange={(e) => setForm((prev) => ({ ...prev, wecomWsUrl: e.target.value }))}
-                          />
-                        </div>
-                        <div className="pp-set-row">
-                          <div className="pp-set-copy">
-                            <label className="pp-set-label" htmlFor="conn-wc-owner">{tr("本人企业微信 UserID", "Owner WeCom UserID")}</label>
-                            <span className="pp-set-desc">{tr("用于识别本人单聊与跨渠道查历史", "Used to recognize owner DMs and look up cross-channel history")}</span>
-                          </div>
-                          <input
-                            id="conn-wc-owner"
-                            type="text"
-                            className="pp-set-input pp-set-input-mono"
-                            placeholder={tr("可选，如 ZhangSan", "Optional, e.g. ZhangSan")}
-                            value={form.ownerCanonicalIds}
-                            onChange={(e) => setForm((prev) => ({ ...prev, ownerCanonicalIds: e.target.value }))}
-                          />
-                        </div>
-                      </>
+                    {!plugin && activePlatformMeta?.role === "im_chat" && (
+                      <div className="pp-set-row">
+                        <label className="pp-set-label" htmlFor="conn-owner-ids">{tr("本人账号标识","Owner IDs")}</label>
+                        <input id="conn-owner-ids" className="pp-set-input pp-set-input-mono" type="text"
+                          value={form.ownerCanonicalIds}
+                          placeholder={tr("多个标识用逗号分隔","Separate IDs with commas")}
+                          onChange={e => setForm(prev => ({...prev,ownerCanonicalIds:e.target.value}))} />
+                      </div>
                     )}
 
                     <div className="pp-set-row">
@@ -2754,18 +2265,14 @@ export function PartnerConnectorsSection({
                           </CapsuleSelect>
                         </div>
                         {renderOutboundRiskCallout()}
-                        {(plugin?.typingLabel || form.platform === "wechat" || form.platform === "wecom") && (
+                        {(plugin?.typingLabel || activePlatformMeta?.typingIndicator) && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <span className="pp-set-label">
-                                {plugin ? plugin.typingLabel() : form.platform === "wechat"
-                                    ? tr("「对方正在输入…」状态反馈", "\"Typing…\" indicator")
-                                    : tr("「思考中…」流式状态反馈", "\"Thinking…\" streaming status")}
+                                {plugin?.typingLabel() ?? tr("正在输入或处理中","Typing or processing indicator")}
                               </span>
                               <span className="pp-set-desc">
-                                {plugin ? plugin.typingDescription() : form.platform === "wechat"
-                                    ? tr("接到私聊消息开始思考时，向手机微信发送「正在输入…」提示，回复完成后取消", "Sends a \"Typing…\" indicator to mobile WeChat while thinking, and clears it once the reply is sent.")
-                                    : tr("接到消息开始工作时，先在企业微信展示流式「思考中…」占位，完成后平滑更新为最终答复", "Shows a streaming \"Thinking…\" placeholder in WeCom while processing, then smoothly updates to the final reply.")}
+                                {plugin?.typingDescription() ?? tr("在原会话中显示回复进度","Show reply progress in the conversation")}
                               </span>
                             </div>
                             <Switch
@@ -2774,7 +2281,7 @@ export function PartnerConnectorsSection({
                             />
                           </div>
                         )}
-                        {(plugin?.supportsMobileDecisions || form.platform === "wechat" || form.platform === "wecom" || form.platform === "dingtalk") && (
+                        {(activePlatformMeta?.supportsRemoteApproval) && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
                               <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
@@ -2802,7 +2309,7 @@ export function PartnerConnectorsSection({
                       </>
                     )}
 
-                    {form.platform !== "webhook" && activePlatformMeta?.role !== "feed" && (
+                    {activePlatformMeta?.role !== "feed" && (
                       <>
                         {supportsGroupConfig && form.groupReplyChoice !== "disabled" && (
                           <div className="pp-set-row">
@@ -2882,7 +2389,7 @@ export function PartnerConnectorsSection({
                       />
                     </div>
 
-                    {(form.platform === "webhook" && Boolean(form.webhookPollUrl.trim())) && (
+                    {(activePlatformMeta?.role === "feed" && Boolean(form.extConfig.pollUrl)) && (
                       <div className="pp-set-row">
                         <label className="pp-set-label" htmlFor="conn-poll-sec">{tr("轮询间隔（秒）", "Poll Interval (seconds)")}</label>
                         <input
@@ -2913,7 +2420,7 @@ export function PartnerConnectorsSection({
 
               <div className="pp-conn-modal-actions">
                 <Button variant="text" disabled={testing || saving} onClick={() => { void handleTest(); }}>
-                  {testing ? tr("测试中…", "Testing…") : tr("测试连接", "Test Connection")}
+                  {testing ? tr("测试中…", "Testing…") : activePlatformMeta?.verifySendsMessage ? tr("发送测试消息", "Send test message") : tr("测试连接", "Test Connection")}
                 </Button>
                 <div className="pp-conn-modal-actions-right">
                   <Button variant="text" disabled={saving} onClick={() => setModalOpen(false)}>{tr("取消", "Cancel")}</Button>

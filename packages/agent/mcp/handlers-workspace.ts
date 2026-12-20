@@ -1,3 +1,4 @@
+import { isValidConnectorPlatformId } from "../connectors/types.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -551,9 +552,7 @@ export async function handleWorkspaceMcpTool(
         const trustScope = grant.externalTrustScope ?? "owner";
         const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
         const platform: ConnectorPlatform | "desktop" | undefined =
-          rawPlatform === "desktop" || rawPlatform === "feishu" || rawPlatform === "dingtalk"
-          || rawPlatform === "wechat" || rawPlatform === "wecom" || rawPlatform === "github"
-          || rawPlatform === "webhook" || rawPlatform.startsWith("ext:")
+          rawPlatform === "desktop" || isValidConnectorPlatformId(rawPlatform)
             ? (rawPlatform as ConnectorPlatform | "desktop")
             : undefined;
         const allThreads = ctx.store.listPartnerChannelThreads(grant.agentId, platform);
@@ -574,9 +573,7 @@ export async function handleWorkspaceMcpTool(
         const query = typeof args.query === "string" ? args.query.trim() : "";
         const rawPlatform = typeof args.platform === "string" ? args.platform.trim() : "";
         const platform: ConnectorPlatform | "desktop" | undefined =
-          rawPlatform === "desktop" || rawPlatform === "feishu" || rawPlatform === "dingtalk"
-          || rawPlatform === "wechat" || rawPlatform === "wecom" || rawPlatform === "github"
-          || rawPlatform === "webhook" || rawPlatform.startsWith("ext:")
+          rawPlatform === "desktop" || isValidConnectorPlatformId(rawPlatform)
             ? (rawPlatform as ConnectorPlatform | "desktop")
             : undefined;
         const requestedChannelId = typeof args.channelId === "string" && args.channelId.trim()

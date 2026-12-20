@@ -279,6 +279,8 @@ export interface McpBridgeCallbacks {
   listPluginAgentTools?: (scope: Pick<McpRunGrant, "agentId" | "channelId" | "taskId">) => Array<{
     /** Set by the host for scoped actions, never by a v1 tool manifest. */
     capability?: boolean;
+    /** Host-only identity of this enabled, checksum-verified legacy installation. */
+    legacyInstallKey?: string;
     pluginSlug: string;
     pluginName: string;
     tool: {
@@ -347,6 +349,7 @@ export interface McpBridgeCallbacks {
     mode: ConnectorReplyMode;
     reason?: string;
   }) => void;
+  connectorCatalog?: () => readonly import("../connectors/types.ts").ConnectorPlatformMeta[];
   onConnectorQrBegin?: (params: BundledQrInput) => Promise<unknown>;
   onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
   onConnectorUpsert?: (input: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>;
@@ -630,7 +633,6 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "mcp_server_test",
   "connector_list",
   "connector_list_chats",
-  "connector_test",
   "feishu_workspace_status",
   "feishu_doc_read",
   "feishu_doc_search",

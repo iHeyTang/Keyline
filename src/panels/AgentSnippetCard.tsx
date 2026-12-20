@@ -42,8 +42,8 @@ import {
 } from "../shared/StreamCard";
 import { formatStreamCardMeta } from "../shared/stream-card-model";
 import { connectorPlugin } from "../plugins/connectors";
-import dingtalkLogoUrl from "./assets/connectors/dingtalk.png";
-import wechatLogoUrl from "./assets/connectors/wechat.svg";
+import { PLATFORM_LOGOS, getPlatformShortLabels } from "../plugins/connector-catalog";
+import { agentExternalUrl } from "./agent-links";
 import "./agent-snippet.css";
 
 export interface InlineToolSidebarRequest {
@@ -804,27 +804,15 @@ function getQrPlatformMeta(
   platform: ConnectorQrSnippetCard["platform"],
   trFn: typeof tr = tr,
 ): { name: string; logo: string; scanHint: string; showOpenBrowser: boolean } {
-  switch (platform) {
-    case "wechat":
-      return {
-        name: trFn("微信", "WeChat"),
-        logo: wechatLogoUrl,
-        scanHint: trFn("请打开手机微信扫一扫并点击确认", "Open WeChat on your phone to scan and confirm"),
-        showOpenBrowser: false,
-      };
-    default: {
-      const plugin = connectorPlugin(platform);
-      if (!plugin) throw new Error(trFn("未知扫码平台", "Unknown QR platform"));
-      return { name: plugin.shortLabel(trFn), logo: plugin.logo, scanHint: plugin.scanHint(), showOpenBrowser: true };
-    }
-    case "dingtalk":
-      return {
-        name: trFn("钉钉", "DingTalk"),
-        logo: dingtalkLogoUrl,
-        scanHint: trFn("请打开手机钉钉扫码确认", "Open DingTalk on your phone to scan and confirm"),
-        showOpenBrowser: true,
-      };
-  }
+  const plugin = connectorPlugin(platform);
+  if (plugin) return { name: plugin.shortLabel(trFn), logo: plugin.logo, scanHint: plugin.scanHint(), showOpenBrowser: true };
+  return {
+    name: getPlatformShortLabels(trFn)[platform] ?? trFn("外部连接", "Connector"),
+    logo: PLATFORM_LOGOS[platform] ?? "",
+    scanHint: trFn("请使用对应客户端扫码并确认", "Scan with the corresponding app and confirm"),
+    showOpenBrowser: platform !== "wechat",
+  };
+
 }
 
 type QrCardPhase = "waiting" | "scanned" | "success" | "expired" | "denied" | "failed";
@@ -849,6 +837,7 @@ interface QrCardBeginResponse {
   sessionId?: string;
   platform?: ConnectorQrSnippetCard["platform"];
   verificationUri?: string;
+  qrImageDataUrl?: string;
   userCode?: string;
   intervalSeconds?: number;
   expiresInSeconds?: number;
@@ -881,6 +870,7 @@ export function ConnectorQrCardView({
   const defaultHint = authorization?.hint(platformName) ?? meta.scanHint;
 
   const [sessionId, setSessionId] = useState(card.sessionId);
+  const [sessionImage, setSessionImage] = useState<string>();
   const [verificationUri, setVerificationUri] = useState(card.verificationUri);
   const [userCode, setUserCode] = useState(card.userCode);
   const [phase, setPhase] = useState<QrCardPhase>("waiting");
@@ -897,6 +887,7 @@ export function ConnectorQrCardView({
 
   useEffect(() => {
     setSessionId(card.sessionId);
+    setSessionImage(undefined);
     setVerificationUri(card.verificationUri);
     setUserCode(card.userCode);
     setPhase("waiting");
@@ -906,13 +897,23 @@ export function ConnectorQrCardView({
     setFallbackConsoleUrl(undefined);
   }, [card.sessionId, card.verificationUri, card.userCode]);
 
+  useEffect(() => {
+    if (!card.sessionImage || sessionId !== card.sessionId) return;
+    let cancelled = false;
+    void invoke<{qrImageDataUrl?:string}>("agent_workspace_rpc", {
+      method:"connector_qr_image", args:{sessionId,platform:card.platform,agentId:targetAgentId},
+    }).then(res => { if (!cancelled) setSessionImage(res.qrImageDataUrl); })
+      .catch(() => { if (!cancelled) setPhase("failed"); });
+    return () => { cancelled = true; };
+  }, [card.sessionImage, card.sessionId, card.platform, sessionId, targetAgentId]);
+
   const qrImageUrl = useMemo(() => {
     try {
-      return encodeQrDataUrl(verificationUri);
+      return sessionImage || (verificationUri ? encodeQrDataUrl(verificationUri) : "");
     } catch {
       return "";
     }
-  }, [verificationUri]);
+  }, [verificationUri, sessionImage]);
 
   useEffect(() => {
     if (!sessionId || (!authorization && !targetAgentId)) return;
@@ -1007,9 +1008,10 @@ export function ConnectorQrCardView({
       const res = await invoke<QrCardBeginResponse>("agent_workspace_rpc",
         authorization?.begin(card, targetAgentId) ?? {
           method: "connector_qr_begin",
-          args: {platform: card.platform, ...plugin?.cardArgs(card)},
+          args: {platform: card.platform, agentId:targetAgentId, ...plugin?.cardArgs(card)},
         });
-      if (res.ok === false || !res.sessionId || !res.verificationUri) {
+      const uri = res.verificationUri && agentExternalUrl(res.verificationUri) ? res.verificationUri : "";
+      if (res.ok === false || !res.sessionId || (!uri && !res.qrImageDataUrl)) {
         setPhase("failed");
         setCustomStatusMessage(res.guidance?.message || null);
         setRegenerateErrorKind(res.guidance?.message ? null : "permissions");
@@ -1017,7 +1019,8 @@ export function ConnectorQrCardView({
         return;
       }
       setSessionId(res.sessionId);
-      setVerificationUri(res.verificationUri);
+      setVerificationUri(uri);
+      setSessionImage(res.qrImageDataUrl);
       setUserCode(res.userCode);
       setPhase("waiting");
       setCustomStatusMessage(null);
@@ -1084,7 +1087,7 @@ export function ConnectorQrCardView({
       <StreamCardHeader
         leading={(
           <div className="agent-snippet-qr-logo">
-            <img src={meta.logo} alt={platformName} />
+            {meta.logo ? <img src={meta.logo} alt={platformName} /> : platformName.slice(0, 1)}
           </div>
         )}
         title={card.title || tr("扫码接入{platform}", "Connect {platform} via QR", { platform: platformName })}
@@ -1174,7 +1177,7 @@ export function ConnectorQrCardView({
             <span aria-hidden="true">↗</span>
           </StreamCardAction>
         )}
-        {phase !== "success" && meta.showOpenBrowser && (
+        {phase !== "success" && meta.showOpenBrowser && verificationUri && (
           <StreamCardAction
             tone="secondary"
             onClick={() => onOpenLink(verificationUri)}

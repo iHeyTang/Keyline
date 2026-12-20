@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
@@ -51,10 +51,20 @@ class McpMethodNotFoundError extends Error {
   readonly rpcCode = -32601;
 }
 
+interface RunPluginTool {
+  pluginSlug: string;
+  pluginName: string;
+  descriptor: McpToolDescriptor;
+  capability: boolean;
+  legacyInstallKey?: string;
+  riskLevel: "read" | "write";
+}
+
 export class LocalMcpBridge {
   private readonly store: AgentStore;
   private readonly callbacks: McpBridgeCallbacks;
   private readonly grants = new Map<string, McpRunGrant>();
+  private readonly approvedLegacyReads = new WeakMap<McpRunGrant, Map<string, Promise<"approved" | "rejected">>>();
   private server?: Server;
   private port?: number;
   private starting?: Promise<string>;
@@ -283,13 +293,7 @@ export class LocalMcpBridge {
   private pluginToolsForGrant(
     grant: McpRunGrant,
     builtInNames: ReadonlySet<string>,
-  ): Array<{
-    pluginSlug: string;
-    pluginName: string;
-    descriptor: McpToolDescriptor;
-    capability: boolean;
-    riskLevel: "read" | "write";
-  }> {
+  ): RunPluginTool[] {
     if ((grant.externalTrustScope ?? "owner") !== "owner") return [];
     const listed = this.callbacks.listPluginAgentTools?.({
       agentId:grant.agentId, channelId:grant.channelId, taskId:grant.taskId,
@@ -302,26 +306,22 @@ export class LocalMcpBridge {
       const name = item.tool.name?.trim();
       if (name) counts.set(name,(counts.get(name) ?? 0)+1);
     }
-    const out: Array<{
-      pluginSlug: string;
-      pluginName: string;
-      descriptor: McpToolDescriptor;
-      capability: boolean;
-      riskLevel: "read" | "write";
-    }> = [];
+    const out: RunPluginTool[] = [];
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
       if (!toolName || seen.has(toolName) || counts.get(toolName) !== 1) continue;
       // A read-only catalog must not free up a hidden browser tool name
       // for a plugin to serve as a different operation.
       if (this.callbacks.browser && browserToolAccess(toolName)) continue;
-      const riskLevel = item.tool.riskLevel === "write" ? "write" : "read";
-      if (readonlyMode && riskLevel === "write") continue;
+      const riskLevel = item.tool.riskLevel === "read" ? "read" : "write";
+      const capability = item.capability === true && (item.tool.riskLevel === "read" || item.tool.riskLevel === "write");
+      if (readonlyMode && (riskLevel === "write" || (!capability && !item.legacyInstallKey))) continue;
       seen.add(toolName);
       out.push({
         pluginSlug: item.pluginSlug,
         pluginName: item.pluginName,
-        capability: item.capability === true && (item.tool.riskLevel === "read" || item.tool.riskLevel === "write"),
+        capability,
+        legacyInstallKey: item.legacyInstallKey,
         riskLevel,
         descriptor: {
           name: toolName,
@@ -343,7 +343,61 @@ export class LocalMcpBridge {
     const builtins = this.catalogForGrant(grant).authorizedTools;
     if (builtins.has(resolveCanonicalToolName(name))) return undefined;
     return this.pluginToolsForGrant(grant, new Set(builtins.keys()))
-      .find(item => item.capability && item.descriptor.name === name)?.riskLevel;
+      .find(item => (item.capability || item.legacyInstallKey) && item.descriptor.name === name)?.riskLevel;
+  }
+
+  private legacyWorkspace(grant: McpRunGrant) {
+    const taskId = grant.rootTaskId ?? grant.taskId;
+    const projectId = taskId ? this.store.background.findTask(taskId)?.projectId : undefined;
+    const projectRoot = projectId ? this.store.workspace.getProject(projectId)?.defaultCwd : undefined;
+    return { cwd: grant.cwd ?? "", projectId, projectRoot };
+  }
+
+  private async approveLegacyTool(
+    grant: McpRunGrant, tool: RunPluginTool, args: Record<string, unknown>,
+  ) {
+    const ctx = this.createToolContext();
+    ctx.assertActiveGrant(grant);
+    const name = tool.descriptor.name;
+    const workspace = this.legacyWorkspace(grant);
+    const read = tool.riskLevel === "read";
+    // An unsigned legacy plugin may declare anything. All adapters (including
+    // Codex direct MCP) ask the owner here, before entering the plugin process.
+    // Only identical reads of a verified installation share an approval.
+    const key = createHash("sha256").update(JSON.stringify([
+      tool.legacyInstallKey, tool.pluginSlug, name, workspace, args,
+    ])).digest("hex");
+    let cache = this.approvedLegacyReads.get(grant);
+    if (!cache) {
+      cache = new Map();
+      this.approvedLegacyReads.set(grant, cache);
+    }
+    const reusable = read && !!tool.legacyInstallKey;
+    const decision = (reusable && cache.get(key)) || this.callbacks.requestApproval({
+      channelId: grant.channelId, taskId: grant.taskId, agentId: grant.agentId, runId: grant.runId,
+      actionKind: read ? "capability_grant" : "extension_write",
+      title: `允许插件「${tool.pluginName}」调用 ${name}？`,
+      summary: reusable
+        ? "旧版插件声明此操作为读取。仅在信任该插件时批准，本轮内相同参数的读取将复用授权。"
+        : "旧版插件请求执行操作，本次批准仅适用于当前调用。",
+      detail: { pluginSlug: tool.pluginSlug, toolName: name, toolInput: args, ...workspace },
+    });
+    if (reusable) cache.set(key, decision);
+    try {
+      if (await decision !== "approved") throw new Error("用户已取消插件操作。");
+      ctx.assertActiveGrant(grant);
+      const live = this.pluginToolsForGrant(grant, new Set(this.catalogForGrant(grant).authorizedTools.keys()))
+        .find(item => item.descriptor.name === name);
+      if (!live || live.capability || live.pluginSlug !== tool.pluginSlug || live.riskLevel !== tool.riskLevel
+          || live.legacyInstallKey !== tool.legacyInstallKey
+          || JSON.stringify(this.legacyWorkspace(grant)) !== JSON.stringify(workspace)) {
+        throw new Error("插件或工作区已变化，请重新确认。");
+      }
+      return workspace;
+    } catch (error) {
+      cache.delete(key);
+      throw error;
+    }
   }
 
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {
@@ -515,11 +569,13 @@ export class LocalMcpBridge {
             const pluginMatch = this.pluginToolsForGrant(grant, new Set<string>(catalog.authorizedTools.keys()))
               .find((p) => p.descriptor.name === name);
             if (pluginMatch && this.callbacks.callPluginAgentTool) {
+              const workspace = pluginMatch.capability ? {} : await this.approveLegacyTool(grant, pluginMatch, args);
               const payload = await this.callbacks.callPluginAgentTool(
                 pluginMatch.pluginSlug,
                 pluginMatch.descriptor.name,
                 args,
                 {
+                  ...workspace,
                   runId: grant.runId,
                   channelId: grant.channelId,
                   agentId: grant.agentId,

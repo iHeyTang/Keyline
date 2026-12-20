@@ -1,3 +1,4 @@
+import { legacyConnectorDefaults } from "./plugins/bundled-onboarding.ts";
 import { ConnectorInbox, CONNECTOR_INBOX_SQL } from "./connector-inbox.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -390,13 +391,9 @@ export class ConnectorStore {
     const endpointId = input.endpointId?.trim() || `ep:${input.platform}:${randomUUID().slice(0, 8)}`;
     const existingEndpoint = this.getEndpoint(endpointId);
     const credentialKey = existingEndpoint?.credentialKey ?? `connector:${endpointId}`;
-    const identityKind: ConnectorIdentityKind = input.identityKind
-      ?? existingEndpoint?.identityKind
-      ?? (input.platform === "github"
-        ? "user_oauth"
-        : input.config?.useRssFallback
-          ? "feed_public"
-          : "bot");
+    if (existingEndpoint && existingEndpoint.platform !== input.platform) throw new Error("不能跨平台替换已有账号。");
+    const defaults = legacyConnectorDefaults(input);
+    const identityKind: ConnectorIdentityKind = input.identityKind ?? existingEndpoint?.identityKind ?? defaults.identityKind;
     const label = input.label.trim() || existingEndpoint?.label || `${input.platform} 连接`;
     const mergedConfig: PlatformEndpointConfig = {
       ...(existingEndpoint?.config ?? {}),
@@ -404,9 +401,7 @@ export class ConnectorStore {
     };
     const enabled = input.enabled ?? existingEndpoint?.enabled ?? true;
     const externalAppId = input.externalAppId?.trim()
-      || input.secrets?.appId?.trim()
-      || input.secrets?.clientId?.trim()
-      || input.secrets?.redditClientId?.trim()
+      || defaults.externalAppId
       || existingEndpoint?.externalAppId
       || null;
 

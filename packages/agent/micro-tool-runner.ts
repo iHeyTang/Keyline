@@ -278,6 +278,7 @@ export interface MicroToolManifest {
   engines?: { keyline?: string };
   entry: string;
   ui?: "a2ui" | "schema";
+  headless?: boolean;
   view?: string;
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown>;
@@ -532,6 +533,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     ...(engines ? { engines } : {}),
     entry,
     ...(ui ? { ui } : {}),
+    ...(raw.headless === false ? { headless:false } : {}),
     ...(view ? { view } : {}),
     inputSchema,
     outputSchema,
@@ -1190,6 +1192,7 @@ function buildImportPreview(params: {
     version: manifest.version,
     ...(manifest.author ? { author: manifest.author } : {}),
     ...(manifest.ui ? { ui: manifest.ui } : {}),
+    ...(manifest.headless === false ? { headless:false } : {}),
     entry: manifest.entry,
     permissions: manifest.permissions,
     ...(manifest.exec ? { exec: manifest.exec } : {}),
@@ -2128,6 +2131,7 @@ export async function runMicroToolSandbox(
   }
   const resolvedDir = realpathSync(tool.packageDir);
   const manifest = options.manifestOverride ?? readMicroToolManifest(resolvedDir);
+  if (manifest.headless === false) throw new Error("此小工具只提供交互面板，请使用 keyline_render_tool 打开。");
   const entryPath = realpathSync(join(resolvedDir, manifest.entry));
   if (!entryPath.startsWith(resolvedDir + sep)) {
     throw new Error("小工具入口脚本越界。");

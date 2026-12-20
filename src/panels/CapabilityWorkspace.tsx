@@ -52,7 +52,7 @@ export function CapabilityDock({workspace,onOpenTab}:{
   const [error,setError] = useState("");
   const dock = useRef<HTMLDetailsElement>(null);
   const [busy,setBusy] = useState(false);
-  const rows = snapshot?.receipts.filter(r => r.risk !== "read" ||
+  const rows = snapshot?.receipts.filter(r => r.risk !== "read" || r.reference?.linked || r.canLink ||
     (r.source === "automation" && r.showChange && r.status === "success" && r.result?.change) ||
     ((r.source === "agent" || r.source === "cli") && r.status === "success" && (safeCapabilityUrl(r.result?.url) || r.result?.links?.length))) ?? [];
   const active = rows.filter(r => ["pending","running","unknown"].includes(r.status));
@@ -75,7 +75,8 @@ export function CapabilityDock({workspace,onOpenTab}:{
     // Once collapsed, the quick action must follow the next result in this conversation.
     if (!e.currentTarget.open) { setError(""); setFocus(""); }
   }}>
-    <summary>{app?.name} · {first.result?.title || app?.actions.find(a => a.id === first.actionId)?.title}
+    <summary>{first.reference?.linked && tr("已关联 · ","Linked · ")}
+      {app?.name} · {first.result?.title || first.reference?.resourceId || app?.actions.find(a => a.id === first.actionId)?.title}
       {" · "}<strong data-status={first.status}>{capabilityStatusLabel(first.status)}</strong>
       {first.status === "success" && safeCapabilityUrl(first.result?.url) &&
         <button type="button" disabled={busy} onClick={e => {
@@ -86,6 +87,20 @@ export function CapabilityDock({workspace,onOpenTab}:{
     </summary>
     <fieldset disabled={busy}>
       {error && <p role="alert">{error}</p>}
+      {selected?.reference?.linked && <div className="kl-cap-row">
+        <small className="kl-cap-grow">{tr("已关联","Linked")} · {selected.reference.resourceId}
+          {selected.reference.version && " · " + selected.reference.version}</small>
+        <button type="button" onClick={() => void run(() => capabilities.matterResource(scope,selected.id,"refresh"))}>
+          {tr("刷新关联","Refresh")}</button>
+        {selected.reference.linked === "manual" &&
+          <button type="button" onClick={() => void run(() => capabilities.matterResource(scope,selected.id,"unlink"))}>
+            {tr("解除关联","Unlink")}</button>}
+      </div>}
+      {selected?.canLink && <button type="button" onClick={() =>
+        void run(() => capabilities.matterResource(scope,selected.id,"link"))}>
+        {tr("关联到当前事项","Link to this task")}</button>}
+      {selected?.reference?.linked && !selected.result &&
+        <p>{tr("刷新关联以查看最新内容和原网页。","Refresh to view the latest content and original page.")}</p>}
       {selected?.showChange && selected.result?.change && <p>{selected.result.change.summary}</p>}
       {selected && action && identity ?
         <CapabilityResult key={selected.id} receipt={selected} action={action} identity={identity}
@@ -100,7 +115,8 @@ export function CapabilityDock({workspace,onOpenTab}:{
         : [...active,...rows.filter(r => !active.includes(r))].map(r => {
           const p = snapshot?.plugins.find(item => item.slug === r.slug);
           return <button key={r.id} type="button" className="kl-cap-item" onClick={() => setFocus(r.id)}>
-            <strong>{p?.name} · {r.result?.title ?? p?.actions.find(a => a.id === r.actionId)?.title}</strong>
+            <strong>{p?.name} · {r.result?.title ?? r.reference?.resourceId ?? p?.actions.find(a => a.id === r.actionId)?.title}</strong>
+            {r.reference?.linked && <span>{tr("已关联","Linked")}{r.reference.version && " · " + r.reference.version}</span>}
             {r.showChange && r.result?.change && <span>{r.result.change.summary}</span>}
             <small>{capabilityStatusLabel(r.status)} · {new Date(r.updatedAt).toLocaleString()}</small>
           </button>;

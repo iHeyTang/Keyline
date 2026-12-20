@@ -27,6 +27,7 @@ export interface StagedActionExecutorDeps extends BundledStagedDeps {
     bindingId?: string;
     agentId?: string;
     externalChatId: string;
+    externalThreadId?: string;
     text: string;
     replyToMessageId?: string;
     replyContext?: Record<string, unknown>;
@@ -247,6 +248,7 @@ export class StagedActionExecutor {
           ...(asString(params.bindingId) ? { bindingId: asString(params.bindingId) } : {}),
           ...(action.agentId ? { agentId: action.agentId } : {}),
           externalChatId,
+          ...(asString(params.externalThreadId) ? { externalThreadId: asString(params.externalThreadId) } : {}),
           text,
           ...(asString(params.replyToMessageId) ? { replyToMessageId: asString(params.replyToMessageId) } : {}),
           ...(params.replyContext && typeof params.replyContext === "object"

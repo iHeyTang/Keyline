@@ -1876,6 +1876,8 @@ describe("Part D: Unified Delayed Single-Channel Remote Approval Routing", () =>
           outboundPolicy: "require_approval",
         });
 
+        // Enable the binding without starting a network stream in this fixture.
+        store.connectors.setBindingEnabled(conn.binding.id,true);
         const approval = await engine.handle("approval_create", {
           channelId: "channel:general",
           agentId: partner.id,

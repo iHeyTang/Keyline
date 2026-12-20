@@ -20,6 +20,7 @@ export type QrOnboardingPluginResolver = (
 ) => { plugin: ConnectorPlugin; meta?: ConnectorPlatformMeta } | undefined;
 
 export interface QrOnboardingBeginInput extends BundledQrOptions {
+  agentId?: string;
   platform: QrOnboardingPlatform;
   config?: PlatformEndpointConfig;
   secrets?: ConnectorSecretPayload;
@@ -50,6 +51,8 @@ export type QrOnboardingPollResult =
   | { status: "failed"; error: string };
 
 interface QrOnboardingSession {
+  agentId?: string;
+  qrImageDataUrl?: string;
   sessionId: string;
   platform: QrOnboardingPlatform;
   pollBuiltin?: BundledQrChallenge["poll"];
@@ -156,6 +159,7 @@ export class QrOnboardingService {
       this.sessions.set(sessionId, {
         sessionId,
         platform: input.platform,
+        agentId: input.agentId,
         pollBuiltin: poll,
         intervalSeconds: display.intervalSeconds,
         expiresAt: Date.now() + display.expiresInSeconds * 1000,
@@ -179,7 +183,8 @@ export class QrOnboardingService {
     });
     const externalSessionId = typeof res.sessionId === "string" ? res.sessionId.trim() : "";
     const verificationUri = typeof res.verificationUri === "string" ? res.verificationUri.trim() : "";
-    const qrImageDataUrl = typeof res.qrImageDataUrl === "string" && res.qrImageDataUrl.trim().startsWith("data:image/")
+    const qrImageDataUrl = typeof res.qrImageDataUrl === "string" && res.qrImageDataUrl.length <= 1024 * 1024
+      && /^data:image\/(png|jpeg|webp|gif);base64,[a-z0-9+/]+={0,2}$/i.test(res.qrImageDataUrl.trim())
       ? res.qrImageDataUrl.trim()
       : undefined;
     if (!externalSessionId || (!verificationUri && !qrImageDataUrl)) {
@@ -196,6 +201,8 @@ export class QrOnboardingService {
       sessionId,
       platform: input.platform,
       externalSessionId,
+      agentId: input.agentId,
+      qrImageDataUrl,
       intervalSeconds,
       expiresAt: Date.now() + expiresInSeconds * 1000,
       ...(input.config ? { initialConfig: { ...input.config } } : {}),
@@ -210,6 +217,14 @@ export class QrOnboardingService {
       expiresInSeconds,
       intervalSeconds,
     };
+  }
+
+  // The desktop retrieves QR pixels locally. They never pass through the model or chat history.
+  image(sessionId: string, platform: string, agentId: string): string | undefined {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.expiresAt <= Date.now() || session.platform !== platform ||
+        (session.agentId && session.agentId !== agentId)) return;
+    return session.qrImageDataUrl;
   }
 
   async poll(
@@ -231,6 +246,9 @@ export class QrOnboardingService {
       return { status: "expired", error: "二维码已过期，请刷新重新扫码。" };
     }
 
+    if (session.agentId && session.agentId !== input.agentId) {
+      return {status:"failed",error:"扫码会话与目标伙伴不匹配。"};
+    }
     if (session.pollBuiltin) {
       const result = await session.pollBuiltin(input);
       // Do not persist a cancelled session or a duplicate concurrent poll.
@@ -294,6 +312,10 @@ export class QrOnboardingService {
       };
     }
 
+    if (this.sessions.get(input.sessionId) !== session || Date.now() >= session.expiresAt) {
+      return this.completedSessions.get(input.sessionId)?.result ??
+        { status:"expired", error:"二维码已失效，请重新生成。" };
+    }
     if (res.status === "pending") {
       const nextInterval = typeof res.intervalSeconds === "number" && res.intervalSeconds >= 1
         ? Math.min(Math.floor(res.intervalSeconds), 30)
