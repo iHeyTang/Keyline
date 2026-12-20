@@ -71,6 +71,39 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
 });
 
+test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {
+  const bundle = {
+    ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,
+    limits:{ storageMB:1536, retentionDays:11, packTokens:123456789 },
+  };
+  const snapshot = {
+    ...bundle, version:1, active:false, name:"Earlier plan", priceFen:1983,
+    limits:{ storageMB:768, retentionDays:8, dailyTokens:87654321 },
+  };
+  const grant = { ...summary.grants[0], plan:snapshot, subjectName:"private-account-name" };
+  const view = page({plans:[bundle, {...snapshot,name:"Off shelf"}], grants:[grant], teams:[]});
+  const [active, catalog] = view.split('class="service-catalog"');
+  assert.equal(active.match(/Earlier plan/g)?.length, 1);
+  assert.equal(active.match(/19\.83/g)?.length, 1);
+  assert.equal(active.match(/到期|Expires/g)?.length, 1);
+  assert.match(active, /Keyline AI · (每日额度|Daily allowance)/);
+  assert.match(active, /(个人云服务|Personal cloud) · 768 MiB · (附件保留 8 天|Files retained for 8 days)/);
+  assert.equal(catalog.match(/Flexible plan/g)?.length, 1);
+  assert.equal(catalog.match(/25\.71/g)?.length, 1);
+  assert.match(catalog, /个人组合套餐|Personal bundles/);
+  assert.match(catalog, /43 天|43 days/);
+  assert.match(catalog, /Keyline AI · (一次性加量包|One-time boost)/);
+  assert.match(catalog, /(个人云服务|Personal cloud) · 1\.5 GiB · (附件保留 11 天|Files retained for 11 days)/);
+  assert.doesNotMatch(view, /123456789|87654321|Token|private-account-name|Off shelf|Manage services|管理增值服务/);
+  const expired = page({plans:[], grants:[{...grant,expiresAt:now}]});
+  assert.doesNotMatch(expired, /Earlier plan|19\.83/);
+});
+
+test("unknown service kinds are skipped instead of being labelled as collaboration", () => {
+  const unknown = {...plan, kind:"future", name:"Future entitlement"};
+  assert.doesNotMatch(page({plans:[unknown],grants:[{...summary.grants[0],plan:unknown}]}), /Future entitlement/);
+});
+
 test("personal benefits never offer service administration, even for legacy admin replies", () => {
   for (const origin of [serverUrl, "https://keyline.iheytang.com"]) {
     const view = html({
@@ -93,7 +126,7 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
   });
   assert.deepEqual(changed, {state:"error"});
   const success = await readEntitlements(identity, true, async path => {
-    assert.equal(path, "/v1/entitlements");
+    assert.equal(path, "/v1/entitlements?bundles=1");
     return summary;
   });
   assert.equal(success.state,"ready");

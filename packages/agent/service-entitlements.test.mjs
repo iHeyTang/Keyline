@@ -53,7 +53,7 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
   assert.equal(result.summary.account.id, user.id);
   assert.equal(queries.length, 1);
   const [[url, init]] = queries;
-  assert.equal(url, serverUrl + "/v1/entitlements");
+  assert.equal(url, serverUrl + "/v1/entitlements?bundles=1");
   assert.equal(init.method, "GET");
   assert.equal(init.headers.authorization, "Bearer test-access");
   assert.equal(init.headers["x-keyline-client-kind"], "desktop");
