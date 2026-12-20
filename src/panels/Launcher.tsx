@@ -985,7 +985,7 @@ export function Launcher() {
   const taskMode = effectiveMode === "task";
   const displayAgent = selectedAgent ?? (taskMode || shortcutToRun ? taskRoute.agent : undefined) ?? defaultAgent;
   const missingVars = pendingPlaybookVars ? unfilledShortcutFields(pendingPlaybookVars.vars, pendingPlaybookVars.values) : [];
-  const hasDraft = Boolean(text.trim() || attachments.length || pendingPlaybookVars || quickPeek);
+  const hasDraft = Boolean(text.trim() || attachments.length || materialPicker || pendingPlaybookVars || quickPeek);
   hasDraftRef.current = hasDraft;
   useEffect(() => {
     if (hasDraft && overview?.activeOrgId) {
@@ -1254,7 +1254,7 @@ export function Launcher() {
     if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
     const tool = materialTools[0];
     const materialChips: QuickChipSpec[] = tool ? [{
-      id: "tool-materials", kind: "material", actionId: tool.id,
+      id: "tool-materials", kind: "material", actionId: materialTools.length === 1 ? tool.id : "",
       label: materialTools.length === 1 ? tool.title : tr("用工具打开…", "Open with…"),
     }] : [];
     const hasOnlyImages = attachments.every((a) => a.isImage);
@@ -1389,7 +1389,7 @@ export function Launcher() {
     && !selectedTarget.label,
   );
   const showDestination = Boolean(
-    (quickPeek ? quickPeek.status === "done" : taskMode)
+    !materialPicker && (quickPeek ? quickPeek.status === "done" : taskMode)
     && !isCleanScreenshotMode && !previewAttachment && !instantLocalResult
     && (taskRoute.projects.length || taskRoute.matters.length || taskRoute.error || activeAgents.length || pendingPlaybookVars)
     && (text.trim() || pendingPlaybookVars || attachments.length || quickPeek || destination.taskId),
@@ -2453,7 +2453,7 @@ export function Launcher() {
         </div>
       )}
 
-      {!pendingPlaybookVars && <div className="dispatch-input-row search-field">
+      {!materialPicker && !pendingPlaybookVars && <div className="dispatch-input-row search-field">
         {selectedTarget.label && !showDestination ? (
           <div key={`chip:${selectedTarget.agentId ?? selectedTarget.label}`} className="dispatch-target-chip">
             <button
@@ -2595,7 +2595,7 @@ export function Launcher() {
       </div>}
 
       {/* 0-Token Instant Local Result Strip (Math / Timestamp / Color / JSON / Clipboard) */}
-      {instantLocalResult && (
+      {!materialPicker && instantLocalResult && (
         <div
           style={{
             display: "flex",
@@ -2690,7 +2690,7 @@ export function Launcher() {
       )}
 
       {/* Matched Desktop Project Quick Actions */}
-      {matchedProjectQuickStrip && (
+      {!materialPicker && matchedProjectQuickStrip && (
         <div
           style={{
             display: "flex",
@@ -2753,11 +2753,14 @@ export function Launcher() {
           items={materialItems}
           tools={materialTools}
           toolId={materialPicker.toolId}
+          returnOrgId={overview?.activeOrgId ?? undefined}
           onResize={setMaterialHeight}
           onCancel={closeMaterialPicker}
           onDone={() => { setFeedback(null); closeMaterialPicker(); }}
-          note={materialPicker.pending && feedback?.tone === "error" ? feedback.text : undefined}
-          attach={materialPicker.pending ? {
+          note={draftOrgChanged
+            ? tr("工作区已切换，请返回原工作区或取消。", "Workspace changed. Return to the original workspace or cancel.")
+            : materialPicker.pending && feedback?.tone === "error" ? feedback.text : undefined}
+          attach={materialPicker.pending && !draftOrgChanged ? {
             max: MAX_ATTACHMENTS - attachments.length,
             submit: async (selected, signal) => {
               const paths = selected.flatMap(i => i.path ? [i.path] : []);
@@ -2954,7 +2957,7 @@ export function Launcher() {
       )}
 
       {/* Inline Playbook Variable Fill Drawer */}
-      {pendingPlaybookVars && !previewAttachment && (
+      {!materialPicker && pendingPlaybookVars && !previewAttachment && (
         <form className="dispatch-playbook-vars" onSubmit={handlePlaybookVarsSubmit}>
           <div className="dispatch-playbook-vars-head">
             <span className="dispatch-playbook-vars-title">
@@ -3024,7 +3027,7 @@ export function Launcher() {
       )}
 
       {/* Seamless Immersive Quick Peek Reading Canvas (Zero Box-in-Box) */}
-      {quickPeek && !pendingPlaybookVars && !previewAttachment && (
+      {!materialPicker && quickPeek && !pendingPlaybookVars && !previewAttachment && (
         <section ref={peekBodyRef} className="dispatch-peek-canvas" aria-label={quickPeek.title}>
           <div ref={peekInnerRef} className="dispatch-peek-inner">
             {(quickPeek.displayPrompt || quickPeek.agentName) && (
