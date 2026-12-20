@@ -181,6 +181,7 @@ export interface ConnectorQrSnippetCard extends PluginQrCard {
 }
 
 export type AgentSnippetCardData =
+  | { type: "proactive" }
   | PartnerSnippetCard
   | PartnerCreationSnippetCard
   | TaskSnippetCard
@@ -275,6 +276,7 @@ function parseSingleCard(raw: unknown): AgentSnippetCardData | null {
   const rec = raw as Record<string, unknown>;
   const rawType = typeof rec.type === "string" ? rec.type.trim().toLowerCase() : "";
 
+  if (rawType === "proactive") return { type: "proactive" };
   if (rawType === "partner_creation") {
     // Markdown may reference a host task but cannot supply a draft, revision or action.
     if (Object.keys(rec).some((key) => key !== "type" && key !== "taskId" && key !== "runId")) return null;

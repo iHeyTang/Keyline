@@ -1,4 +1,5 @@
 import { partnerCreationReply } from "../../packages/agent/partner-creation-reply";
+import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { memo, useMemo, useState } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
@@ -153,8 +154,10 @@ export const ChatTurnRow = memo(function ChatTurnRow({
       const m = runMessages[i]!;
       if (m.role === "user") {
         nextPrompts.push(m);
-      } else if (m.role === "assistant" && (m.text.trim().length > 0 || (m.attachments?.length ?? 0) > 0)) {
-        nextVisibleReplies.push(m);
+      } else if (m.role === "assistant") {
+        // The same visible body feeds the transcript, copy action and external-send preview.
+        const text = stripProactiveHints(m.text, run.status === "running");
+        if (text.trim() || m.attachments?.length) nextVisibleReplies.push(text === m.text ? m : { ...m, text });
       }
     }
     const combined = logs && logs.length > 0
@@ -165,7 +168,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
       visibleReplies: nextVisibleReplies,
       combinedReplyText: combined,
     };
-  }, [runMessages, logs]);
+  }, [runMessages, logs, run.status]);
 
   const visibleArtifacts = useMemo(
     () => dedupeTurnArtifacts(run.artifacts, {

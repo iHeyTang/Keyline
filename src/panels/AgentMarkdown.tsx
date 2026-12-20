@@ -488,7 +488,7 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
 
 export const AgentMarkdown = memo(function AgentMarkdown({ text, incomplete, superseded, turnAttachments, onOpenLink, onOpenVisual }: AgentMarkdownProps) {
   const { tr } = useI18n();
-  const displayText = useMemo(() => stripAgentDirectives(text), [text]);
+  const displayText = useMemo(() => stripAgentDirectives(text, incomplete), [text, incomplete]);
   const footnotePrefix = `agent-footnote-${useId()}-`;
   const footnoteLabelId = `${footnotePrefix}label`;
   const remarkRehypeOptions = useMemo(() => ({

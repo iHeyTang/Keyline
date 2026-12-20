@@ -1815,10 +1815,12 @@ export const AgentSnippetBlock = memo(function AgentSnippetBlock({
   cards: AgentSnippetCardData[];
   onOpenLink(href: string): void;
 }) {
+  if (cards.every(card => card.type === "proactive")) return null;
   const hasWideCard = cards.some(isWideSnippetCard);
   return (
     <div className="agent-snippet-stack" data-wide={hasWideCard || undefined}>
       {cards.map((card, idx) => {
+        if (card.type === "proactive") return null;
         if (card.type === "summary") {
           return <SummaryCardView key={`summary-${card.title ?? idx}-${idx}`} card={card} />;
         }

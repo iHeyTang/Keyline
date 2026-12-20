@@ -1,3 +1,5 @@
+import { ProactiveActions, ProactiveHelp } from "./ProactiveHelp";
+import { ProactiveTool } from "./ProactiveTool";
 import { useProviderUis } from "../plugins/provider-ui";
 import { initialToolDraft, priorScheduleBindings, scheduleDestinations, scheduleEditText, scheduleEditorState, toolScheduleOptions } from "../shared/schedule-editor";
 import { scheduleBrief } from "../../packages/agent/schedule-config";
@@ -20,7 +22,7 @@ import type {
   BackgroundTask, BrowserWorkspaceSnapshot, Channel, ExecutionSafetyMode, ExtensionHandoff, FolderWatcher, InboxItem,
   MailboxMessage, MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterSummary, MatterWaitingMeta, MatterXray, Organization, PlatformEndpoint,
   PartnerCreationAction, QuickAction, QuickActionRunMode, Run, RuntimePreset, RuntimeProviderRecord, Snapshot, TaskProject, TaskProjectInput, TaskSchedule, TaskScheduleCadence,
-  ToolRegistryRecord, VibeMicroToolDraft, WorkspaceFileEntry, WorkspaceFileSearchResult,
+  ToolRegistryRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import {
@@ -2556,27 +2558,7 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const handleDistillMatterMicroTool = async (taskId: string) => {
-    try {
-      const res = await workspaceRpc<{
-        target: "micro_tool";
-        draft: VibeMicroToolDraft;
-      }>("matter_distill_draft", { taskId, target: "micro_tool" });
-      const created = await workspaceRpc<ToolRegistryRecord>("micro_tool_publish", {
-        slug: `${res.draft.slug}-${Date.now().toString(36).slice(-4)}`,
-        title: res.draft.title,
-        description: res.draft.description,
-        permissions: res.draft.permissions,
-        inputSchema: res.draft.inputSchema ?? { type: "object", properties: {} },
-        code: res.draft.code,
-      });
-      await loadBundle();
-      setActiveMicroToolId(created.id);
-      setSection("tools");
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  };
+  const [toolPreview, setToolPreview] = useState<{ orgId: string; id: string; title: string; brief: string }>();
 
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
@@ -3347,7 +3329,12 @@ export function AgentWorkspaceWindow({
           ? resolveAgentRef(bundle?.agents ?? [], internal.agentId)
           : undefined;
         if (internal.taskId && !internal.brief) {
-          void handleDistillMatterMicroTool(internal.taskId);
+          const source = matters.find(m => m.task.id === internal.taskId)?.task;
+          if (!source || !activeOrgId || source.orgId !== activeOrgId) {
+            setError(tr("请在原任务中打开", "Open the original task first"));
+            return;
+          }
+          setToolPreview({ orgId: activeOrgId, id: source.id, title: internal.title || source.title, brief: source.text.slice(0, 2000) });
           return;
         }
         const combinedBrief = internal.title && internal.brief && !internal.brief.includes(internal.title)
@@ -6414,6 +6401,30 @@ export function AgentWorkspaceWindow({
   }, [matters, mountedMatterId, xrayByMatter, activeOrgId]);
 
   return (
+    <ProactiveActions.Provider value={{
+      saved: () => { void loadBundle(); },
+      open: (kind, id) => {
+        void (async () => {
+          const current = await loadBundle();
+          if (!current || current.activeOrgId !== activeOrgId) return;
+          if (kind === "partner") {
+            const agent = current.agents.find(a => a.id === id && !a.archived);
+            if (!agent) return;
+            const direct = findCanonicalDirectChannel(current.channels, id);
+            openChannelTarget({ channelId: direct?.id ?? await ensureDirectChannel(agent) });
+          } else if (kind === "watcher" || kind === "schedule") {
+            openAutomationsNav({ ruleKey: formatAutomationRuleKey(kind, id), viewMode: "tasks" });
+          } else if (kind === "shortcut") {
+            setToolsLaunchRequest(null);
+            setPendingToolsShortcuts(true);
+            setSection("tools");
+            const action = current.quickActions?.find(a => a.id === id);
+            if (action) openEditPlaybookDraft(action);
+          } else if (kind === "skill") manageResource({ kind, id });
+          else setActiveMicroToolId(id);
+        })().catch(failure => setError(errorText(failure)));
+      },
+    }}>
     <KeylineMarkdownWorkspaceProvider
       agents={bundle?.agents ?? []}
       matters={markdownMatters}
@@ -8247,6 +8258,11 @@ export function AgentWorkspaceWindow({
                           />
                         );
                       })}
+                      {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
+                        && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
+                        && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
+                          <ProactiveHelp key={lastSnapshotRun.id} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
+                        )}
                       </MatterReplyInteractionProvider>
                     )}
                     {legacySecretGuidanceApprovals.map((ap) => {
@@ -9677,6 +9693,20 @@ export function AgentWorkspaceWindow({
         />
       )}
 
+      {toolPreview && toolPreview.orgId === activeOrgId && (
+        <Modal open title={tr("试用小工具", "Try micro-tool")} onCancel={() => setToolPreview(undefined)}>
+          <ProactiveTool orgId={toolPreview.orgId} suggestion={{
+            kind: "tool", key: toolPreview.id, title: toolPreview.title, brief: toolPreview.brief,
+            reason: "", evidence: [toolPreview.id],
+          }} onClose={() => setToolPreview(undefined)}
+            onOpen={id => { setToolPreview(undefined); setActiveMicroToolId(id); }}
+            onSaved={id => {
+              setToolPreview(undefined);
+              void loadBundle().then(() => { if (id) setActiveMicroToolId(id); });
+            }} />
+        </Modal>
+      )}
+
       {activeMicroToolId && (
         <MicroToolRunnerModal
           tool={(bundle?.tools ?? []).find((t) => t.id === activeMicroToolId) ?? null}
@@ -10076,5 +10106,6 @@ export function AgentWorkspaceWindow({
       })()}
     </div>
     </KeylineMarkdownWorkspaceProvider>
+    </ProactiveActions.Provider>
   );
 }

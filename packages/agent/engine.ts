@@ -1,3 +1,5 @@
+import { saveProactiveDraft, previewProactiveDraft } from "./proactive-drafts.ts";
+import { handleProactiveTool } from "./proactive-tool.ts";
 import { availableListings, officialKitArchive } from "./recommendation-catalog.ts";
 import { providers, providerUI } from "./connectors/provider-runtime.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
@@ -449,6 +451,7 @@ const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
+  "proactive_help", "proactive_settings", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
   "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
@@ -4504,6 +4507,19 @@ export class AgentEngine {
         }
         throw new Error("找不到该小工具对应的本地源码或包目录。");
       }
+      case "proactive_help":
+        return this.store.proactive.request(args, this.cloudService.getStatusSnapshot().user?.id ?? "local");
+      case "proactive_settings":
+        return this.store.proactive.settings(args, this.cloudService.getStatusSnapshot().user?.id ?? "local");
+      case "proactive_draft_save":
+        return saveProactiveDraft(this, this.store, args);
+      case "proactive_draft_preview":
+        return previewProactiveDraft(this, this.store, args);
+      case "proactive_tool":
+        return handleProactiveTool(this.store, args, {
+          draft: (brief, titleHint): unknown => this.handle("micro_tool_draft", { brief, titleHint }),
+          publish: (input): unknown => this.handle("micro_tool_publish", input),
+        });
       case "micro_tool_draft": {
         const brief = validation(args.brief, "小工具描述", 4_000).trim();
         const titleHint = typeof args.titleHint === "string" && args.titleHint.trim() ? args.titleHint.trim() : undefined;
@@ -5973,7 +5989,7 @@ export class AgentEngine {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
           : (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        const created = this.store.background.createWatcher({ ...watcherInput(args), ...(orgId ? { orgId } : {}) }, Date.now());
+        const created = this.store.background.createWatcher({ ...watcherInput(args), startPaused: args.startPaused === true, ...(orgId ? { orgId } : {}) }, Date.now());
         this.folderWatchers.sync();
         this.publish(this.snapshot());
         return created;
@@ -15559,9 +15575,14 @@ export class AgentEngine {
           maxExtra: builtin ? 3 : undefined,
           query: request.text,
         });
-        const autonomyGuidance = builtin ? piAutonomy(autonomyMode, effectiveTrustScope, Boolean(externalLink)) : supportsMcp ? buildAutonomyProtocolLines({
+        const proactive = !externalLink && !isMatterFanoutTurn && !isAutonomousBatonTurn
+          && !task?.scheduleId && !task?.partnerCreation && effectiveTrustScope === "owner"
+          && this.store.proactive.canHint(this.cloudService.getStatusSnapshot().user?.id ?? "local",
+            channel.orgId, taskRequestId ?? request.requestId);
+        const autonomyGuidance = builtin ? piAutonomy(autonomyMode, effectiveTrustScope, Boolean(externalLink), proactive) : supportsMcp ? buildAutonomyProtocolLines({
           mode: autonomyMode,
           trustScope: effectiveTrustScope,
+          proactive,
           isMatterFanoutTurn,
           canEscalateMatter: Boolean(rootTaskId),
           canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(currentProvider),

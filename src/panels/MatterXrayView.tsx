@@ -1,3 +1,5 @@
+import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
+import { ProactiveHelp } from "./ProactiveHelp";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   memo, useCallback, useEffect, useMemo, useRef, useState,
@@ -3018,7 +3020,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "final-report" || undefined}
                           aria-label={copiedId === "final-report" ? tr("已复制", "Copied") : tr("复制正文", "Copy text")}
-                          onClick={() => { void handleCopyText("final-report", matter.task.result?.text ?? ""); }}
+                          onClick={() => { void handleCopyText("final-report", stripProactiveHints(matter.task.result?.text ?? "")); }}
                         >
                           <CopyActionIcon copied={copiedId === "final-report"} />
                         </button>
@@ -3330,7 +3332,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               className="pp-msg-action-btn pp-msg-icon-btn"
                               data-copied={copiedId === ev.id || undefined}
                               aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制正文", "Copy text")}
-                              onClick={() => { void handleCopyText(ev.id, ev.body); }}
+                              onClick={() => { void handleCopyText(ev.id, stripProactiveHints(ev.body)); }}
                             >
                               <CopyActionIcon copied={copiedId === ev.id} />
                             </button>
@@ -3558,7 +3560,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                             className="pp-msg-action-btn pp-msg-icon-btn"
                             data-copied={copiedId === ev.id || undefined}
                             aria-label={copiedId === ev.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                            onClick={() => { void handleCopyText(ev.id, bodyText); }}
+                            onClick={() => { void handleCopyText(ev.id, stripProactiveHints(bodyText)); }}
                           >
                             <CopyActionIcon copied={copiedId === ev.id} />
                           </button>
@@ -3604,6 +3606,14 @@ export const MatterXrayView = memo(function MatterXrayView({
               </article>
             );
           })}
+          {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
+            && (interactionState === "closed" || interactionState === "needs_review")
+            && !pendingDecisions.length && !matter.pendingDecisionCount
+            && !matter.task.scheduleId && !matter.signalOrigin && (
+            <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
+                matterDocsForSidebar.filter(doc => doc.docKey.startsWith("history-")).length].join(":")}
+              orgId={matter.task.orgId} taskId={matter.task.id} />
+          )}
           </div>
         </div>
         <ConversationNavigator key={matter.task.id} turns={matterTurns.turns} scroll={threadScroll} />

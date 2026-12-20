@@ -1,0 +1,44 @@
+.ph-help {
+  --ph-secondary: color-mix(in srgb, currentColor 72%, transparent);
+  --ph-action: var(--keyline-accent, var(--accent, #2477e5));
+  width: min(100%, 580px);
+  box-sizing: border-box;
+  color: var(--keyline-text-primary, inherit);
+  margin: 8px 0 14px;
+  padding: 6px 12px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--ph-action) 45%, transparent);
+  text-align: start;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  -webkit-app-region: no-drag;
+}
+.ph-help[data-expanded] {
+  background: color-mix(in srgb, currentColor 3%, transparent);
+  border-radius: 0 10px 10px 0;
+}
+.ph-summary, .ph-feedback, .ph-summary .ph-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ph-summary button, .ph-feedback button, .ph-body > .ph-never {
+  padding: 0;
+  min-height: 26px;
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: start;
+}
+.ph-summary .ph-toggle { flex: 1; min-width: 0; flex-wrap: wrap; row-gap: 0; }
+.ph-toggle > span:first-child { font-weight: 550; }
+.ph-toggle > span:last-child, .ph-feedback button { color: var(--ph-action); }
+.ph-toggle:hover > span:last-child, .ph-feedback button:hover, .ph-never:hover { text-decoration: underline; }
+.ph-summary .ph-dismiss { font-size: 18px; width: 26px; border-radius: 6px; text-align: center; }
+.ph-dismiss:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.ph-reason, .ph-summary .ph-dismiss, .ph-body > .ph-never { color: var(--ph-secondary); }
+.ph-reason, .ph-body > .ph-never { font-size: 12px; }
+.ph-body { padding-top: 12px; }
+.ph-body > .ph-never { margin-top: 6px; }
