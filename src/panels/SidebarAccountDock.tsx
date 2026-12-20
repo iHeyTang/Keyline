@@ -21,7 +21,7 @@ export interface SidebarAccountDockProps {
   isAccountSettingsActive: boolean;
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
   onOpenAccountSettings: () => void;
-  onOpenCloudSyncSettings: () => void;
+  onOpenBackupSettings: () => void;
   onOpenServices: () => void;
 }
 
@@ -30,7 +30,7 @@ export function SidebarAccountDock({
   isAccountSettingsActive,
   onCloudStatusChange,
   onOpenAccountSettings,
-  onOpenCloudSyncSettings,
+  onOpenBackupSettings,
   onOpenServices,
 }: SidebarAccountDockProps) {
   const { tr, isEn } = useI18n();
@@ -159,13 +159,7 @@ export function SidebarAccountDock({
     }
     setLoggingOut(true);
     try {
-      const [next, syncCfg] = await Promise.all([
-        workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout"),
-        workspaceRpc<{ provider?: string }>("workspace_sync_config_get").catch(() => null),
-      ]);
-      if (syncCfg?.provider === "keyline_cloud") {
-        await workspaceRpc("workspace_sync_config_update", { config: { provider: "none" } }).catch(() => {});
-      }
+      const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
       onCloudStatusChange(next);
       setOpen(false);
     } catch {
@@ -272,7 +266,7 @@ export function SidebarAccountDock({
             <circle cx="8" cy="5.2" r="2.6" />
             <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
           </svg>
-          <span className="pp-account-pop-item-label">{tr("账号与在线设备", "Account & Online Devices")}</span>
+          <span className="pp-account-pop-item-label">{tr("账号与我的设备", "Account & My Devices")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
@@ -296,13 +290,13 @@ export function SidebarAccountDock({
           data-mobile-nav-close="true"
           onClick={() => {
             setOpen(false);
-            onOpenCloudSyncSettings();
+            onOpenBackupSettings();
           }}
         >
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
           </svg>
-          <span className="pp-account-pop-item-label">{tr("云同步设置", "Cloud Sync Settings")}</span>
+          <span className="pp-account-pop-item-label">{tr("备份与恢复", "Backup & Restore")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 

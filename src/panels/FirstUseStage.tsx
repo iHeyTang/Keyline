@@ -5,13 +5,13 @@ import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProvid
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
-import { summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
-import { useI18n } from "../shared/i18n";
+import { otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { formatDateTime, useI18n } from "../shared/i18n";
 import { keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { providerDisplayLabel } from "./runtime-provider-picker";
 import {
-  activateSync, localEngines, needsAccountChoice, otherComputers, readBackupFile,
+  localEngines, needsAccountChoice, readBackupFile,
   type BackupReview, type FirstUseRpc, type ReturningAccount,
 } from "./first-use-model";
 import "./styles/first-use.css";
@@ -22,6 +22,7 @@ interface FirstUseProps {
   cloudStatus: CloudStatusSnapshotView | null;
   onJoin: () => void;
   onOpenTeams?: () => void;
+  queuedTitles?: string[];
   onResumeCreation?: () => void;
   legacy?: {
     workspaces: Organization[];
@@ -29,28 +30,29 @@ interface FirstUseProps {
     select: (id: string) => void;
     edit: (workspace: Organization) => void;
   };
-  onSettings: (page: "runtimes" | "sync" | "account" | "services") => void;
-  onReady: (result: { orgId?: string; agentId?: string; deviceId?: string }) => void | Promise<void>;
+  onOpenDevice: (device: CloudDeviceView) => void;
+  onSettings: (page: "runtimes" | "account" | "services") => void;
+  onReady: (result: { orgId?: string; agentId?: string }) => void | Promise<void>;
 }
 
 const rpc: FirstUseRpc = (method, args = {}) => invoke("agent_workspace_rpc", { method, args });
-type Step = "home" | "cli" | "account" | "remote" | "ai" | "backup" | "sync" | "complete";
+type Step = "home" | "cli" | "account" | "ai" | "backup" | "complete";
 
-function Choice({ label, detail, icon, hint, selected, onClick }: {
-  label: string; detail?: string; icon?: ReactNode; hint?: string; selected?: boolean; onClick: () => void;
+function Choice({ label, detail, icon, hint, online, selected, onClick }: {
+  label: string; detail?: string; icon?: ReactNode; hint?: string; online?: boolean; selected?: boolean; onClick: () => void;
 }) {
   return (
     <button type="button" className="kl-start-row" onClick={onClick} aria-pressed={selected}>
       {icon}
       <span><strong>{label}</strong>{detail && <small>{detail}</small>}</span>
-      {hint && <small>{hint}</small>}
+      {hint && <small data-online={online}>{hint}</small>}
       <span aria-hidden="true">{selected === undefined ? "›" : selected ? "✓" : ""}</span>
     </button>
   );
 }
 
 /** The same first screen is used with and without a login, CLI, or team invitation. */
-export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTeams, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
+export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTeams, queuedTitles, onOpenDevice, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
   const { tr, locale } = useI18n();
   const web = typeof document !== "undefined" && document.documentElement.dataset.webShell === "true";
   const [step, setStep] = useState<Step>("home");
@@ -62,12 +64,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const [needsAuth, setNeedsAuth] = useState("");
   const [login, setLogin] = useState<RuntimeLoginJob>();
   const [account, setAccount] = useState<ReturningAccount>();
-  const [remote, setRemote] = useState<CloudDeviceView>();
   const [remaining, setRemaining] = useState<number>();
   const [exhausted, setExhausted] = useState(false);
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
-  const [folder, setFolder] = useState("");
+  const wasSignedIn = useRef(cloudStatus?.signedIn);
+  const [returnToDevices, setReturnToDevices] = useState(false);
   const [result, setResult] = useState("");
   const chooser = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
@@ -78,6 +80,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const selected = engines.find((p) => p.id === selectedId) ?? engines[0];
   const devices = account ? otherComputers(account) : [];
   const peers = cloudStatus ? otherComputers(cloudStatus) : [];
+  const webHost = peers.find(p => p.deviceId === cloudStatus?.workstationId);
+  const [queueDraft, setQueueDraft] = useState("");
+  const queueRequest = useRef<string | undefined>(undefined);
   const go = (next: Step) => { setError(""); setStep(next); };
   const run = async (message: string, action: () => Promise<void>) => {
     if (pending.current || !mounted.current) return;
@@ -125,10 +130,10 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     return () => window.clearTimeout(timer);
   }, [login]);
 
-  const begin = async (runtimeProviderId: string, deviceId?: string) => {
+  const begin = async (runtimeProviderId: string) => {
     if (!mounted.current) return;
-    const started = await rpc<{ orgId: string; agentId: string; deviceId?: string }>(
-      "first_use_begin", { orgId, runtimeProviderId, deviceId, locale },
+    const started = await rpc<{ orgId: string; agentId: string }>(
+      "first_use_begin", { orgId, runtimeProviderId, locale },
     );
     await onReady(started);
   };
@@ -150,16 +155,28 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       setExhausted(ai.remainingPercent <= 0 && !(ai.packRemainingPercent && ai.packRemainingPercent > 0));
     }
   };
-  const inspectAccount = () => run(tr("正在检查同步记录和设备…", "Checking your sync history and devices…"), async () => {
+  useEffect(() => {
+    const loggedOut = wasSignedIn.current && !cloudStatus?.signedIn;
+    wasSignedIn.current = cloudStatus?.signedIn;
+    if (account && (loggedOut || (cloudStatus?.signedIn &&
+      (cloudStatus.user?.id !== account.userId || cloudStatus.serverUrl !== account.serverUrl)))) {
+      setAccount(undefined);
+      setReturnToDevices(false);
+      setStep("home");
+    }
+  }, [cloudStatus?.signedIn, cloudStatus?.user?.id, cloudStatus?.serverUrl, account]);
+  const inspectAccount = () => run(tr("正在查找你的电脑…", "Looking for your computers…"), async () => {
     const details = await rpc<ReturningAccount>("first_use_account");
     setAccount(details);
-    if (needsAccountChoice(details)) go("account");
+    const choose = needsAccountChoice(details);
+    setReturnToDevices(choose);
+    if (choose) go("account");
     else await checkAI();
   });
   const startLogin = () => {
     if (cloudStatus?.signedIn) void inspectAccount();
     else openKeylineAccountAuthModal({
-      contextHint: tr("使用内置 AI，或接着之前的工作。", "Use Keyline AI or pick up where you left off."),
+      contextHint: tr("使用 Keyline AI，或访问自己的其他电脑。", "Use Keyline AI or access your other computers."),
       onSuccess: () => { void inspectAccount(); },
     });
   };
@@ -209,18 +226,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     setPassphrase("");
     go("complete");
   });
-  const openFolder = () => run(tr("正在选择同步位置…", "Selecting sync location…"), async () => {
-    const path = await invoke<string | null>("agent_sync_pick_folder", {
-      title: tr("选择原来的同步文件夹", "Choose your sync folder"),
-    });
-    if (path) { setFolder(path); go("sync"); }
-  });
-  const sync = () => run(tr("正在同步…", "Syncing…"), async () => {
-    const syncResult = await activateSync(rpc, folder);
-    if (syncResult.noBackup) throw new Error(tr("这个文件夹没有同步记录，请选择原来的同步文件夹。", "No sync history here. Select your original sync folder."));
-    setResult(syncResult.message);
-    go("complete");
-  });
   const openBackup = () => { setFile(undefined); setPassphrase(""); go("backup"); };
   const cliLabel = tr("选择本机 CLI", "Choose a local CLI");
   const aiLabel = tr("使用 Keyline AI", "Use Keyline AI");
@@ -235,18 +240,38 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     setLogin(undefined);
     setPassphrase("");
     setFile(undefined);
-    go((step === "remote" || (step === "sync" && !folder)) ? "account" : "home");
+    if (step !== "account" && returnToDevices && account) go("account");
+    else { setReturnToDevices(false); go("home"); }
   };
   const content = () => {
     switch (step) {
       case "home": return <>
         {heading(tr("欢迎使用 Keyline", "Welcome to Keyline"))}
         {web ? <>
-          <p>{peers.some((p) => p.online)
-            ? tr("在已连接的电脑上完成首次设置，即可在这里继续。", "Finish setup on your connected computer to continue here.")
-            : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。也可以直接加入团队。", "Open Keyline on your computer and sign in with this account. You can also join a team now.")}</p>
+          <p>{webHost
+            ? webHost.online
+              ? tr("在「{name}」上完成首次设置，即可在这里继续。", "Finish setup on {name} to continue here.", { name: webHost.name })
+              : tr("「{name}」已离线。可以把任务保存在云端，等这台电脑上线后执行。", "{name} is offline. Queue a task in the cloud for this computer.", { name: webHost.name })
+            : peers.length
+              ? tr("请从上方选择要访问的电脑，也可以直接进入团队。", "Choose a computer above or open your teams.")
+              : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。也可以直接加入团队。", "Open Keyline on your computer and sign in with this account. You can also join a team now.")}</p>
+          {webHost && !webHost.online && <>
+            {queuedTitles?.map((title, index) => <p key={index}>{tr("等待上线 · {title}", "Queued · {title}", { title })}</p>)}
+            <input className="kl-start-field" value={queueDraft} placeholder={tr("给这台电脑安排任务", "Create a task for this computer")}
+              aria-label={tr("新任务", "New task")} onChange={e => { queueRequest.current = undefined; setQueueDraft(e.target.value); setResult(""); }} />
+            {result && <p role="status">{result}</p>}
+          </>}
           <div className="kl-start-stack">
-            {button(tr("查看我的设备", "My devices"), () => onSettings("account"), "primary")}
+            {webHost && !webHost.online && button(tr("排队发送", "Queue"), () => void run(tr("正在提交…", "Sending…"), async () => {
+              const receipt = await rpc<{ queued?: boolean }>("matter_create", {
+                targetDeviceId: webHost.deviceId, text: queueDraft.trim(), requestId: queueRequest.current ??= crypto.randomUUID(),
+              });
+              setQueueDraft("");
+              queueRequest.current = undefined;
+              setResult(receipt.queued ? tr("已排队，等待这台电脑上线。", "Queued until this computer reconnects.") : tr("已提交任务。", "Task submitted."));
+              await onReady({});
+            }), "primary", !queueDraft.trim())}
+            {button(tr("查看我的设备", "My devices"), () => onSettings("account"), webHost && !webHost.online ? "secondary" : "primary")}
             {button(tr("刷新", "Refresh"), () => void run(tr("正在刷新…", "Refreshing…"), async () => {
               await rpc("cloud_devices_refresh"); await onReady({});
             }), "secondary")}
@@ -307,41 +332,31 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       </>;
       case "account": return account && <>
         {heading(account.name ? tr("欢迎回来，{name}", "Welcome back, {name}", { name: account.name }) : tr("欢迎回来", "Welcome back"))}
-        {(account.devices === null || account.syncCount === null || account.teamCount === null)
-          && <p>{tr("部分信息暂时无法读取，可稍后重新检查。", "Some information could not be loaded. Try checking again.")}</p>}
-        <div className="kl-start-list">
-          {Boolean(account.syncCount) && <Choice label={tr("在这台电脑上同步工作", "Sync to this computer")}
-            detail={account.syncedAt ? new Date(account.syncedAt).toLocaleString(locale) : "Keyline Cloud"}
-            onClick={() => { setFolder(""); go("sync"); }} />}
+        {devices.length > 0 && <p>{tr("你有 {n} 台其他电脑。选择要访问的电脑，或在本机独立开始。",
+          "You have {n} other computer(s). Open one or start fresh here.", { n: devices.length })}</p>}
+        {(account.devices === null || account.teamCount === null) &&
+          <p role="status">{tr("部分信息暂时无法读取，可重新检查。","Some information is unavailable. Try checking again.")}</p>}
+        {(devices.length > 0 || Boolean(account.teamCount)) && <div className="kl-start-list">
           {devices.map((device) => <Choice key={device.deviceId} label={device.name}
-            detail={summarizeAvailableDeviceEngines(device).join(" · ") || tr("在这台电脑上运行", "Run on this computer")}
-            hint={device.online ? tr("在线", "Online") : tr("离线", "Offline")}
-            onClick={() => { setRemote(device); go("remote"); }} />)}
+            detail={device.online
+              ? summarizeAvailableDeviceEngines(device).join(" · ") || tr("打开远程工作台", "Open remote workbench")
+              : device.lastSeenAt ? tr("最后在线 {time}", "Last online {time}", { time: formatDateTime(device.lastSeenAt, {dateStyle:"medium",timeStyle:"short"}) })
+              : tr("可查看上次保存的记录", "View previously saved records")}
+            online={device.online} hint={device.online ? tr("在线", "Online") : tr("离线", "Offline")}
+            onClick={() => onOpenDevice(device)} />)}
           {onOpenTeams && Boolean(account.teamCount) && <Choice label={tr("我的团队", "My teams")} hint={String(account.teamCount)} onClick={onOpenTeams} />}
-          <Choice label={tr("仅在这台电脑上开始", "Start on this computer")} detail={tr("使用 Keyline AI，暂不更改同步设置", "Use Keyline AI without changing sync settings")}
-            onClick={() => void run(tr("检查中…", "Checking…"), checkAI)} />
-          <Choice label={cliLabel} onClick={() => go("cli")} />
+        </div>}
+        <div className="kl-start-stack">
+          {button(tr("在这台电脑上全新开始", "Start fresh here"), () => void run(tr("检查中…", "Checking…"), checkAI), "primary")}
+          {button(cliLabel, () => go("cli"), "secondary")}
         </div>
         <div className="kl-start-links">
           {button(backupLabel, openBackup)}
-          {button(tr("其他同步位置", "Other sync locations"), () => onSettings("sync"))}
           {button(retry, inspectAccount)}
         </div>
       </>;
-      case "remote": return remote && <>
-        {heading(remote.name, remote.online
-          ? tr("发出的消息和附件会传给这台电脑运行。不会自动开启双向同步。", "Messages and attachments go to this computer for execution. This does not enable two-way sync.")
-          : tr("这台电脑已离线。请打开电脑上的 Keyline，或选择其他执行方式。", "This computer is offline. Open Keyline there or choose another option."))}
-        <div className="kl-start-stack">
-          {remote.online && button(tr("使用这台电脑继续", "Continue on this computer"), () => void run(tr("正在连接…", "Connecting…"), async () => {
-            await rpc("cloud_devices_refresh");
-            await begin("", remote.deviceId);
-          }), "primary")}
-          {button(retry, inspectAccount, remote.online ? "secondary" : "primary")}
-        </div>
-      </>;
       case "backup": return <>
-        {heading(backupLabel, tr("选择原电脑从「手动备份与恢复」导出的文件。一次性导入不会开启同步。", "Select a file exported under Backup & Restore. Importing does not enable sync."))}
+        {heading(backupLabel, tr("选择原电脑从「备份与恢复」导出的文件。导入后请检查本机引擎、项目目录和授权。", "Select a file from Backup & Restore. Check runtimes, project folders and permissions on this computer after importing."))}
         <input hidden ref={chooser} type="file" accept=".keyline-backup,.zip,.json,application/zip,application/json"
           onChange={(event) => {
             const picked = event.currentTarget.files?.[0];
@@ -358,17 +373,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         <div className="kl-start-stack">
           {file && button(tr("确认导入备份", "Import this backup"), importBackup, "primary")}
           {button(file ? tr("重新选择", "Choose another file") : tr("选择备份文件", "Choose backup file"), () => chooser.current?.click(), file ? "secondary" : "primary")}
-        </div>
-        <div className="kl-start-links">{button(tr("连接原来的同步文件夹", "Connect a sync folder"), openFolder)}</div>
-      </>;
-      case "sync": return <>
-        {heading(tr("开启双向同步", "Turn on two-way sync"), folder || "Keyline Cloud")}
-        <p>{tr("将从这里取回伙伴、项目和已同步的文字记录。之后本机和同步位置会互相更新，大附件可能需要重新获取。", "Retrieve partners, projects and synced text history. Future changes sync in both directions. Large attachments may need downloading again.")}</p>
-        <p>{tr("保留本机路径，暂停新导入的自动化，不同步凭据。", "Keep local paths, pause imported automations and exclude credentials.")}</p>
-        <div className="kl-start-stack">
-          {button(tr("确认开启双向同步", "Confirm two-way sync"), sync, "primary")}
-          {button(folder ? tr("更换文件夹", "Choose another folder") : tr("其他同步位置", "Other sync locations"),
-            folder ? openFolder : () => onSettings("sync"), "secondary")}
         </div>
       </>;
       case "complete": return <>

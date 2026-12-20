@@ -3,15 +3,14 @@ import { compilePartnerAppearance } from "./mofli-appearance.ts";
 import type { AgentStore } from "./store.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 
-/** Read only the sync directory. Browser projections and device registrations are not backups. */
+/** First use discovers devices and memberships without probing sync or importing anything. */
 export async function inspectFirstUseAccount(
-  cloud: Pick<KeylineCloudService, "getStatusSnapshot" | "authenticatedJson" | "refreshDevices">,
+  cloud: Pick<KeylineCloudService, "getStatusSnapshot" | "refreshDevices">,
   listTeams: () => Promise<unknown[]>,
 ) {
   const current = cloud.getStatusSnapshot();
   if (!current.signedIn || !current.user) throw new Error("请先登录 Keyline。");
-  const [sync, teams, devices] = await Promise.allSettled([
-    cloud.authenticatedJson<{ entries: { path: string; mtimeMs: number }[] }>("/v1/sync/list?prefix=devices"),
+  const [teams, devices] = await Promise.allSettled([
     listTeams(),
     cloud.refreshDevices(),
   ]);
@@ -19,12 +18,9 @@ export async function inspectFirstUseAccount(
   if (!updated.signedIn || updated.user?.id !== current.user.id || updated.serverUrl !== current.serverUrl) {
     throw new Error("账号已切换，请重新检查。");
   }
-  const manifests = sync.status === "fulfilled" && Array.isArray(sync.value?.entries)
-    ? sync.value.entries.filter((e) => /^devices\/[^/]+\/manifest\.json$/.test(e.path)
-      && e.path.split("/")[1] !== current.deviceId) : null;
   return {
-    syncCount: manifests?.length ?? null,
-    syncedAt: manifests?.reduce((latest, e) => Math.max(latest, Number(e.mtimeMs) || 0), 0),
+    serverUrl: current.serverUrl,
+    userId: current.user.id,
     teamCount: teams.status === "fulfilled" ? teams.value.length : null,
     devices: devices.status === "fulfilled" ? devices.value : null,
     deviceId: current.deviceId,
@@ -44,19 +40,11 @@ export function beginFirstUse(
   const target = requestedId ? workspace.getOrganization(requestedId)
     : personal.find((org) => org.id === workspace.getActiveOrganizationId()) ?? personal[0];
   if (target?.archived || target?.cloudSpaceDetached) throw new Error("无法打开已归档或已退出的工作区。");
-  const deviceId = typeof args.deviceId === "string" ? args.deviceId.trim() : "";
+  // Remote access never initializes the local workspace, even for an older UI.
+  if (args.deviceId) throw new Error("请在「我的设备」中打开远程电脑。");
   const runtimeProviderId = typeof args.runtimeProviderId === "string" ? args.runtimeProviderId.trim() : "";
-  if (deviceId) {
-    const account = cloud.getStatusSnapshot();
-    const remote = account.devices.find((d) => d.deviceId === deviceId);
-    if (!account.signedIn || !remote?.online || remote.isCurrentDevice || deviceId === account.deviceId
-      || remote.capabilities?.supportsWorkstation === false || remote.capabilities?.isWebClient
-      || /web$/i.test(remote.platform)) {
-      throw new Error("这台电脑已离线或暂不可用，请重新选择。");
-    }
-  }
   let agent = target && workspace.findSecretaryAgent(target.id);
-  if (!agent && !deviceId) {
+  if (!agent) {
     if (!runtimeProviderId || !workspace.findProvider(runtimeProviderId)?.available) {
       throw new Error("当前执行引擎不可用，请重新检查。");
     }
@@ -80,12 +68,11 @@ export function beginFirstUse(
       systemPrompt: en
         ? "Help with daily life, learning and work. Understand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission."
         : "你是用户的搭档，帮助处理生活、学习和工作中的事情。先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。",
-      // A remote engine belongs to its own workstation. Never bind its ID to a local runtime.
-      runtimeProviderId: deviceId ? "" : runtimeProviderId,
+      runtimeProviderId,
       avatar: { icon: "sparkles", color: mofli.skin.colors.body, mofli },
       workspacePolicy: "isolated_dir", memoryMode: "read_global_write_private", isSecretary: true,
     });
   }
   workspace.setActiveOrganizationId(org.id);
-  return { orgId: org.id, agentId: agent.id, ...(deviceId ? { deviceId } : {}) };
+  return { orgId: org.id, agentId: agent.id };
 }

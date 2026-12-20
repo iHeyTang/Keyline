@@ -795,3 +795,12 @@ test("manually stopped conversation turn (matterPhase=stopped) stays open in nee
   assert.equal(badge.unseenCount, 0);
   assert.equal(badge.viewedPendingCount, 1);
 });
+
+test("a cloud queue receipt is not presented as an active local task", () => {
+  const pending = resolveMatterSidebarStatus(makeMatter("queued", {
+    disposition: "in_progress", task: { status: "queued", cloudQueued: true },
+  }), "推进中");
+  assert.equal(pending.iconKind, "waiting");
+  assert.equal(pending.statusLabel, "等待电脑上线");
+  assert.equal(pending.statusTone, "muted");
+});

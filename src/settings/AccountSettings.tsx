@@ -291,8 +291,8 @@ export function AccountSettings({
             <SettingsRow
               label={tr("远程访问", "Remote Access")}
               description={tr(
-                "任务在原电脑上运行，请保持它在线并打开 Keyline。离线时只能查看已上传的记录。",
-                "Tasks run on the original computer. Keep it online with Keyline open. Only previously uploaded records are available offline.",
+                "任务在所选电脑上运行。离线时可查看已上传的记录，新任务会等它上线后执行。",
+                "Tasks run on the selected computer. While it is offline, view saved records and queue tasks until it reconnects.",
               )}
             >
               <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
@@ -378,7 +378,7 @@ export function AccountSettings({
                               detail: { deviceId: dev.deviceId },
                             }))}
                           >
-                            {dev.online ? tr("远程访问", "Remote Access") : tr("查看离线记录", "View Offline Records")}
+                            {dev.online ? tr("远程访问", "Remote Access") : tr("查看记录与排队", "Records & Queue")}
                           </Button>
                         )}
                         <Button

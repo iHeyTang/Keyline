@@ -112,6 +112,12 @@
 .kl-start-row span:last-of-type { width: 14px; font-size: 18px; color: var(--start-muted); }
 .kl-start-row strong { display: block; font-size: 14px; line-height: 21px; font-weight: 550; overflow-wrap: anywhere; }
 .kl-start-row small { display: block; color: var(--start-muted); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }
+.kl-start-row [data-online] { white-space: nowrap; }
+.kl-start-row [data-online]::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 6px; vertical-align: 1px; background: var(--start-muted);
+}
+.kl-start-row [data-online="true"]::before { background: var(--keyline-status-success); }
 .kl-start-row[aria-pressed="true"] { background: var(--start-faint); }
 .kl-start-field {
   width: min(300px, 100%);
@@ -137,4 +143,7 @@
   .kl-first-use { padding-block: 40px 24px; }
   .kl-first-use:not([data-step="home"]) .kl-start-logo { display: none; }
   .kl-start-stack { margin-top: 18px; }
+  .kl-first-use[data-step="account"] .kl-start-list { margin-top: 10px; max-height: 148px; }
+  .kl-first-use[data-step="account"] .kl-start-row { min-height: 40px; padding-block: 6px; }
+  .kl-first-use[data-step="account"] .kl-start-links { margin-top: 6px; }
 }

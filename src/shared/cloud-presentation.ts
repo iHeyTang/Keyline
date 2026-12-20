@@ -40,6 +40,7 @@ export interface CloudDeviceView {
     engines?: CloudDeviceEngineCap[];
     projects?: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
     supportsWorkstation?: boolean;
+    isWebClient?: boolean;
     appVersion?: string;
   };
   online: boolean;
@@ -84,6 +85,7 @@ export interface CloudRemoteWorkstationRunView {
 export type CloudWsStatusView = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 export interface CloudStatusSnapshotView {
+  workstationId?: string;
   projectionEnabled?: boolean;
   signedIn: boolean;
   serverUrl: string;
@@ -159,8 +161,20 @@ export function formatCloudRegionLabel(region?: string | null): string {
   return map[clean] ?? region!.trim();
 }
 
+export function isDesktopWorkstationDevice(d: Pick<CloudDeviceView, "platform" | "isCurrentDevice"> & {
+  capabilities?: Pick<NonNullable<CloudDeviceView["capabilities"]>, "supportsWorkstation" | "isWebClient">;
+}): boolean {
+  return !d.isCurrentDevice && d.capabilities?.supportsWorkstation !== false && !d.capabilities?.isWebClient
+    && !/web$|^(?:android|ios|ipados)$/i.test(d.platform);
+}
+
+export function otherComputers(account: { devices: readonly CloudDeviceView[] | null; deviceId?: string }): CloudDeviceView[] {
+  return (account.devices ?? []).filter(d => d.deviceId !== account.deviceId && isDesktopWorkstationDevice(d))
+    .sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+}
+
 export function pickOnlinePeerWorkstations(devices: readonly CloudDeviceView[]): CloudDeviceView[] {
-  return devices.filter((d) => d.online && !d.isCurrentDevice);
+  return otherComputers({ devices }).filter(d => d.online);
 }
 
 export function summarizeAvailableDeviceEngines(device: CloudDeviceView): string[] {

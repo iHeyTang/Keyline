@@ -6,44 +6,30 @@ import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
-import { activateSync, localEngines, needsAccountChoice, otherComputers, readBackupFile } from "./first-use-model.ts";
+import { otherComputers } from "../shared/cloud-presentation.ts";
+import { localEngines, needsAccountChoice, readBackupFile } from "./first-use-model.ts";
 
-const newUser = { deviceId: "current", devices: [], syncCount: 0, teamCount: 0 };
+const newUser = { deviceId: "current", devices: [], teamCount: 0 };
 const local = { id: "rt:codex", kind: "cli_process", name: "Codex", available: true };
 const cloud = { ...local, id: KEYLINE_RUNTIME_ID };
 
-test("new account, existing work, teams and unavailable sync data follow separate paths", () => {
+test("only other computers, teams or an incomplete check prompt for a choice", () => {
   assert.equal(needsAccountChoice(newUser), false);
-  for (const value of [{ syncCount: 1 }, { teamCount: 1 }, { devices: null }, { syncCount: null }, { teamCount: null }]) {
+  assert.equal(needsAccountChoice({ ...newUser, syncCount: 3 }), false);
+  for (const value of [{ teamCount: 1 }, { devices: null }, { teamCount: null }]) {
     assert.equal(needsAccountChoice({ ...newUser, ...value }), true);
   }
   const account = { ...newUser, devices: [
     { deviceId: "current" }, { deviceId: "phone", platform: "ios-web" },
+    { deviceId: "browser", platform: "darwin", capabilities: { isWebClient: true } },
+    { deviceId: "phone", platform: "android" }, { deviceId: "here", isCurrentDevice: true },
+    { deviceId: "older", platform: "darwin", online: true, lastSeenAt: 2 },
+    { deviceId: "later", platform: "linux", online: true, lastSeenAt: 5 },
     { deviceId: "remote", platform: "darwin", online: false }, { deviceId: "web", capabilities: { supportsWorkstation: false } },
   ] };
-  assert.deepEqual(otherComputers(account).map(d => d.deviceId), ["remote"]);
+  assert.deepEqual(otherComputers(account).map(d => d.deviceId), ["later", "older", "remote"]);
   assert.equal(needsAccountChoice(account), true);
   assert.deepEqual(localEngines([cloud, local, { ...local, available: false }]), [local]);
-});
-
-test("folder setup never enables sync for a blank folder, and rolls back on a failed first pull", async () => {
-  const old = { provider: "none", syncFolderPath: "" };
-  const calls = [];
-  let devices = 0;
-  const rpc = async (method, args) => {
-    calls.push([method, args]);
-    if (method === "workspace_sync_config_get") return old;
-    if (method === "workspace_sync_test_connection") return { ok: true, deviceCount: devices };
-    if (method === "workspace_sync_run") return { ok: false, message: "not synced" };
-  };
-  assert.ok((await activateSync(rpc, "/sync")).noBackup);
-  assert.equal(calls.length, 2);
-  devices = 1;
-  await assert.rejects(activateSync(rpc, "/sync"), /not synced/);
-  assert.deepEqual(calls.at(-1), ["workspace_sync_config_update", { config: old }]);
-  assert.deepEqual(calls.at(-2), ["workspace_sync_run", { action: "pull" }]);
-  assert.equal(calls.at(-3)[1].config.syncSecrets, false);
-  assert.equal(calls.at(-3)[1].config.preventAutomationDoubleRun, true);
 });
 
 test("file chooser delivers both legacy JSON and an intact binary backup", async () => {
@@ -77,7 +63,7 @@ test("one first screen for every account, with local-only choices and invitation
       assert.match(html, /选择本机 CLI|Choose a local CLI/);
       assert.match(html, /我有团队邀请|I have a team invitation/);
       assert.match(html, /导入备份|Import backup/);
-      assert.doesNotMatch(html, /创建组织|创建你的第一个组织|添加首位伙伴|Create organization/);
+      assert.doesNotMatch(html, /云同步|双向同步|workspace_sync_|创建组织|创建你的第一个组织|添加首位伙伴|Create organization/);
       if (providers.length > 1) assert.match(html, /已发现 2 个|2 found/);
     }
   }

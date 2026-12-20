@@ -440,7 +440,10 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
   "plugin-event",
 ]);
 
+// A local or web caller cannot supply this internal key through a JSON request.
+const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
+  "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
   "secret_approval_submit",
@@ -697,6 +700,7 @@ export class AgentEngine {
   private cloudProjectionRetryCount = 0;
   private cloudProjectionInFlight = false;
   private cloudJobsDrainInFlight = false;
+  private cloudJobsDrainRequested = false;
   private readonly cloudProjectionEntityHashes = new Map<string, string>();
   private readonly cloudProjectionMsgHashes = new Map<string, string>();
   private readonly cloudProjectionXrayHashes = new Map<string, string>();
@@ -5032,7 +5036,9 @@ export class AgentEngine {
             ...mentionedCreateIds,
             ...(explicitCollaborators.length === 0 ? decision.collaboratorIds : []),
           ])].filter((id) => id !== owner.id);
+          const queuedId = (args as { [queuedMatterId]?: string })[queuedMatterId];
           const task = this.store.createBackgroundTask({
+            ...(queuedId ? { queuedMatterId: queuedId } : {}),
             ...(effectiveOrgId ? { orgId: effectiveOrgId } : {}),
             ...(resolvedProject ? { projectId: resolvedProject.id } : {}),
             requestId,
@@ -6630,7 +6636,14 @@ export class AgentEngine {
           return status;
         })();
       }
+      case "cloud_remote_workspace":
+        return this.cloudService.remoteWorkspaceRpc(args);
       case "cloud_auth_logout": {
+        // A future login on this computer might belong to another account.
+        if (getBackupSyncConfig(this.store).provider === "keyline_cloud") {
+          updateBackupSyncConfig(this.store, { provider: "none" });
+          this.refreshLocalSyncFolderWatcher();
+        }
         this.keylineAI.reset();
         this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
         this.saveAiAvailability(false);
@@ -12842,14 +12855,28 @@ export class AgentEngine {
   }
 
   private async drainCloudExecutionJobs(): Promise<void> {
-    if (this.closed || this.cloudJobsDrainInFlight || !this.cloudService?.isSignedIn()) return;
+    if (this.closed || !this.cloudService?.isSignedIn()) return;
+    if (this.cloudJobsDrainInFlight) {
+      this.cloudJobsDrainRequested = true;
+      return;
+    }
     this.cloudJobsDrainInFlight = true;
     try {
-      const jobs = await this.cloudService.claimWorkspaceExecutionJobs(10);
-      for (const job of jobs) {
-        if (this.closed) break;
-        await this.executeClaimedCloudJob(job);
-      }
+      // Reconnect must drain the whole queue even if recent records are disabled.
+      const batchSize = 10;
+      const initial = this.cloudService.getStatusSnapshot();
+      do {
+        this.cloudJobsDrainRequested = false;
+        const jobs = await this.cloudService.claimWorkspaceExecutionJobs(batchSize);
+        for (const job of jobs) {
+          if (this.closed || !this.cloudService.isSignedIn()) return;
+          const current = this.cloudService.getStatusSnapshot();
+          if (current.user?.id !== initial.user?.id || current.serverUrl !== initial.serverUrl) return;
+          if (job.preferredDeviceId && job.preferredDeviceId !== current.deviceId) continue;
+          await this.executeClaimedCloudJob(job);
+        }
+        if (jobs.length < batchSize && !this.cloudJobsDrainRequested) break;
+      } while (!this.closed && this.cloudService.isSignedIn());
     } catch {
       // ignore transient network error; next reconnect or push retries
     } finally {
@@ -12874,12 +12901,17 @@ export class AgentEngine {
         || job.kind === "send"
         || job.kind === "background_submit"
       ) {
+        const taskId = job.kind === "matter_create" && job.preferredDeviceId ? job.taskId : undefined;
+        const keepTaskId = taskId && /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|matter_[a-z0-9_-]{1,48})$/i.test(taskId);
         result = await this.handleInboundCloudRpc({
           reqId: job.id,
           sourceDeviceId: job.sourceDeviceId,
           sourceDeviceName: "Keyline Cloud",
           method: job.kind,
-          args: job.requestPayload ?? {},
+          args: {
+            ...job.requestPayload,
+            ...(keepTaskId ? { [queuedMatterId]: taskId, requestId: job.requestPayload.requestId || job.id } : {}),
+          },
         });
       }
       await this.cloudService.completeWorkspaceExecutionJob(job.id, {
