@@ -1,6 +1,156 @@
 .keyline-modal.kl-team-modal {
   --keyline-modal-width: 690px;
 }
+.keyline-modal.kl-team-compact {
+  --keyline-modal-width: 416px;
+}
+.kl-team-compact > .keyline-modal-heading {
+  padding: 32px 28px 0;
+  text-align: center;
+}
+.kl-team-compact > .keyline-modal-heading .keyline-modal-title {
+  font-size: 19px;
+  line-height: 1.4;
+}
+.kl-team-compact > .keyline-modal-body {
+  padding: 6px 32px 24px;
+}
+.kl-team-close {
+  position: absolute;
+  inset: 12px 12px auto auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--keyline-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+.kl-team-close:hover {
+  color: var(--keyline-text-primary);
+  background: var(--keyline-state-hover);
+}
+.kl-team-emblem {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  margin: 0 auto 14px;
+  border-radius: 17px;
+  background: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
+  color: var(--keyline-accent);
+}
+.kl-team-welcome {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 380px;
+  margin: 0 auto;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--keyline-text-primary);
+  overflow-wrap: anywhere;
+}
+.kl-team-welcome > p {
+  margin: 0 0 22px;
+  font-size: 13px;
+  color: var(--keyline-text-secondary);
+  text-wrap: balance;
+}
+.kl-team-welcome .kl-space-error {
+  color: var(--keyline-danger, #d14136);
+}
+.kl-team-invite {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  text-align: left;
+}
+.kl-team-invite input,
+.kl-team-join,
+.kl-team-create {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 41px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+}
+.kl-team-invite input {
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 17%, transparent);
+}
+.kl-team-invite input::placeholder {
+  color: var(--keyline-text-secondary);
+  opacity: 1;
+}
+.kl-team-invite input:focus {
+  outline: 0;
+  border-color: var(--keyline-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent) 12%, transparent);
+}
+.kl-team-invite input[aria-invalid="true"] {
+  border-color: var(--keyline-danger, #d14136);
+}
+.kl-team-invite :is(.kl-space-note, .kl-space-error) {
+  font-size: 13px;
+  margin: 0;
+}
+.kl-team-join,
+.kl-team-create {
+  font-weight: 550;
+  cursor: pointer;
+}
+.kl-team-join,
+:is(.kl-team-modal, .kl-create-team, .kl-join-team) .keyline-button[data-variant="filled"]:not([data-destructive]) {
+  --team-primary-bg: var(--m-primary-bg, var(--pp-primary-bg, var(--keyline-text-primary)));
+  --team-primary-fg: var(--m-primary-fg, var(--pp-accent-fg, var(--keyline-surface-canvas)));
+  background: var(--team-primary-bg);
+  color: var(--team-primary-fg);
+}
+.kl-team-invite .kl-team-join:disabled {
+  opacity: 1;
+  color: color-mix(in srgb, var(--team-primary-fg) 68%, transparent);
+  cursor: default;
+}
+.kl-team-create {
+  margin-top: 10px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.kl-team-join:enabled:hover,
+:is(.kl-team-modal, .kl-create-team, .kl-join-team) .keyline-button[data-variant="filled"]:not([data-destructive]):enabled:hover {
+  background: var(--pp-primary-hover, color-mix(in srgb, var(--team-primary-bg) 90%, var(--team-primary-fg)));
+}
+.kl-team-create:enabled:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.m-teams .kl-team-welcome {
+  padding: clamp(16px, 6vh, 64px) 4px 0;
+  font-size: 16px;
+}
+.m-teams .kl-team-welcome > p,
+.m-teams .kl-team-welcome .kl-join-preview-name {
+  font-size: 15px;
+}
+.m-teams .kl-team-welcome .kl-join-preview-meta {
+  font-size: 13px;
+}
+.m-teams .kl-team-welcome :is(input, button) {
+  min-height: 46px;
+}
+@media (max-height: 500px) {
+  .kl-team-compact > .keyline-modal-heading {
+    padding-top: 12px;
+  }
+  .kl-team-compact .kl-team-emblem {
+    display: none;
+  }
+}
 .kl-team-body {
   display: flex;
   flex-direction: column;

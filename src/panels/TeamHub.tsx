@@ -9,7 +9,7 @@ import type {
 } from "../../packages/agent/template-marketplace-client.ts";
 import { useI18n, formatDateTime } from "../shared/i18n";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import { SpaceMembersSection } from "./SpaceCollaborationModal";
+import { InlineTeamInvite, SpaceMembersSection, type JoinedTeam } from "./SpaceCollaborationModal";
 import { sharingChanged } from "./PersonalResources";
 import { TeamFiles } from "./TeamFiles";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
@@ -32,6 +32,7 @@ export function CreateTeam({ onCreated, onCancel }: { onCreated: (team: CloudSpa
   return (
     <Modal
       open
+      className="kl-create-team"
       title={tr("创建团队", "Create a team")}
       onCancel={() => {
         if (!busy) onCancel();
@@ -95,6 +96,8 @@ type HubProps = {
   onSelect: (id: string) => void;
   onRefresh: () => void;
   onJoin: () => void;
+  onJoined: (result: JoinedTeam) => void;
+  onClose?: () => void;
   onCreated: (team: CloudSpaceSummary) => void;
   onInspect?: (target: TemplateInspectTarget) => void;
   renderManagement?: (item: MarketplaceCatalogItem) => ReactNode;
@@ -107,11 +110,87 @@ type HubProps = {
 
 export { useTeamDirectory } from "./use-team-directory";
 
+function TeamIcon() {
+  return (
+    <span className="kl-team-emblem" aria-hidden="true">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="9" cy="8" r="3.5" />
+        <path d="M2.5 20v-1.3a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5V20M15.5 4.8a3.5 3.5 0 0 1 0 6.5M17 14a5 5 0 0 1 4.5 5v1" />
+      </svg>
+    </span>
+  );
+}
+
 export function TeamHub(props: HubProps) {
   const { tr } = useI18n();
   const [create, setCreate] = useState(false);
+  const [joining, setJoining] = useState(false);
   const team = props.teams.find((t) => t.id === props.current);
-  if (team) return <TeamDetail key={team.id} team={team} {...props} />;
+  const empty = !props.teams.length;
+  const content = (
+    <>
+      {team ? (
+        <TeamDetail key={team.id} team={team} {...props} />
+      ) : empty ? (
+        <div className="kl-team-welcome">
+          {!props.onClose && <TeamIcon />}
+          {props.error ? (
+            <>
+              <p role="alert" className="kl-space-error">{props.error}</p>
+              <Button variant="glass" onClick={props.onRefresh}>{tr("重试", "Retry")}</Button>
+            </>
+          ) : props.loading ? (
+            <p role="status">{tr("正在读取团队…", "Loading teams…")}</p>
+          ) : (
+            <>
+              <p>{tr("向团队分享伙伴配置、技能和文件", "Share partner configurations, skills and files with your team")}</p>
+              <InlineTeamInvite onJoined={props.onJoined} onBusyChange={setJoining} />
+              <button type="button" className="kl-team-create" disabled={joining} onClick={() => setCreate(true)}>
+                {tr("创建团队", "Create team")}
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+        <TeamList {...props} onCreate={() => setCreate(true)} />
+      )}
+      {create && (
+        <CreateTeam
+          onCreated={(t) => {
+            setCreate(false);
+            props.onCreated(t);
+          }}
+          onCancel={() => setCreate(false)}
+        />
+      )}
+    </>
+  );
+  if (!props.onClose) return content;
+  const close = () => { if (!joining) props.onClose?.(); };
+  return (
+    <Modal
+      open
+      className={empty ? "kl-team-modal kl-team-compact" : "kl-team-modal"}
+      title={<>{empty && <TeamIcon />}{tr("团队管理", "Manage teams")}</>}
+      onCancel={close}
+      actions={empty ? null : <Button variant="glass" onClick={close}>{tr("关闭", "Close")}</Button>}
+    >
+      {empty && (
+        <button type="button" className="kl-team-close" aria-label={tr("关闭", "Close")} disabled={joining} onClick={close}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+            <path d="m3.5 3.5 9 9m0-9-9 9" />
+          </svg>
+        </button>
+      )}
+      {content}
+    </Modal>
+  );
+}
+
+function TeamList(props: HubProps & { onCreate: () => void }) {
+  const { tr } = useI18n();
   return (
     <div className="kl-team-body">
       <div className="kl-team-row">
@@ -126,7 +205,7 @@ export function TeamHub(props: HubProps) {
         <Button size="small" variant="glass" onClick={props.onJoin}>
           {tr("加入团队", "Join team")}
         </Button>
-        <Button size="small" variant="filled" onClick={() => setCreate(true)}>
+        <Button size="small" variant="filled" onClick={props.onCreate}>
           {tr("创建团队", "Create team")}
         </Button>
       </div>
@@ -136,16 +215,7 @@ export function TeamHub(props: HubProps) {
         </p>
       ) : props.loading ? (
         <p role="status">{tr("正在更新团队列表…", "Updating teams…")}</p>
-      ) : (
-        !props.teams.length && (
-          <p>
-            {tr(
-              "还没有团队。收到邀请后，粘贴链接或输入邀请码即可加入。",
-              "No teams yet. Paste an invitation link or enter a code to join.",
-            )}
-          </p>
-        )
-      )}
+      ) : null}
       {props.teams.map((t) => (
         <button type="button" className="kl-team-row kl-team-choice" key={t.id} onClick={() => props.onSelect(t.id)}>
           <span className="kl-team-mark">{Array.from(t.name)[0]}</span>
@@ -166,15 +236,6 @@ export function TeamHub(props: HubProps) {
       <Button variant="text" size="small" disabled={props.loading} onClick={props.onRefresh}>
         {tr("刷新团队", "Refresh teams")}
       </Button>
-      {create && (
-        <CreateTeam
-          onCreated={(t) => {
-            setCreate(false);
-            props.onCreated(t);
-          }}
-          onCancel={() => setCreate(false)}
-        />
-      )}
     </div>
   );
 }

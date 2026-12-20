@@ -125,7 +125,9 @@ test("only personal storage and publication allowances are offered, legacy grant
   const view = page({teams, plans:[old, cloud], grants:[{...summary.grants[0],subjectId:"space",plan:old}]});
   assert.match(view, /共用个人容量|use your storage/);
   assert.match(view, /多个团队只计一次|multiple teams counts once/);
-  assert.match(view, /我的中转文件与私有资源|My transfer files and private resources/);
+  assert.match(view, /我的共享资源|My Shared Resources/);
+  assert.doesNotMatch(view, /<details[^>]* open=""/);
+  assert.match(page({}, { resourceRequest: {} }), /<details[^>]* open=""[^>]*data-settings-target="personal-files"/);
   assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
   assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days/);
@@ -136,7 +138,7 @@ test("only personal storage and publication allowances are offered, legacy grant
   assert.match(options, /40 项私有发布|40 private publications/);
   assert.match(page({cloud:{...summary.cloud,hubItems:12}}), /5 \/ 12/);
   const previous = page({teams,cloud:{storageMB:null,usedBytes:3145728,retentionDays:6}});
-  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的中转文件与私有资源|My transfer files and private resources/);
+  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的共享资源|My Shared Resources/);
   assert.match(previous, /3 MiB \/ (不限|Unlimited)/);
   assert.match(previous, /4 \/ 12/);
 });

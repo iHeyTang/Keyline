@@ -204,6 +204,7 @@ export interface KeylineCloudPersistedState {
 export interface KeylineCloudStatusSnapshot {
   projectionEnabled: boolean;
   supportsDeviceRemarks?: boolean;
+  supportsPersonalSharing?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -594,6 +595,7 @@ export class KeylineCloudService {
       signedIn: Boolean(this.state.user),
       projectionEnabled: this.projectionEnabled(),
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
+      supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,

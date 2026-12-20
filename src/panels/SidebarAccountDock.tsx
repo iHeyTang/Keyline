@@ -20,6 +20,8 @@ export interface SidebarAccountDockProps {
   isAccountSettingsActive: boolean;
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
   onOpenAccountSettings: () => void;
+  onOpenServices: () => void;
+  onOpenResources: () => void;
   onOpenTeams: () => void;
   onOpenBackupSettings: () => void;
 }
@@ -29,6 +31,8 @@ export function SidebarAccountDock({
   isAccountSettingsActive,
   onCloudStatusChange,
   onOpenAccountSettings,
+  onOpenServices,
+  onOpenResources,
   onOpenTeams,
   onOpenBackupSettings,
 }: SidebarAccountDockProps) {
@@ -258,16 +262,34 @@ export function SidebarAccountDock({
           data-mobile-nav-close="true"
           onClick={() => {
             setOpen(false);
-            onOpenAccountSettings();
+            onOpenServices();
           }}
         >
-          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="8" cy="5.2" r="2.6" />
-            <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
           </svg>
-          <span className="pp-account-pop-item-label">{tr("账号与我的设备", "Account & My Devices")}</span>
+          <span className="pp-account-pop-item-label">{tr("云服务与用量", "Cloud Services & Usage")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
+
+        {cloudStatus?.supportsPersonalSharing === true && (
+          <button
+            type="button"
+            role="menuitem"
+            className="pp-account-pop-item"
+            data-mobile-nav-close="true"
+            onClick={() => {
+              setOpen(false);
+              onOpenResources();
+            }}
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 7V6a2 2 0 0 1 2-2H9l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7ZM3 10.5h18" />
+            </svg>
+            <span className="pp-account-pop-item-label">{tr("我的共享资源", "My Shared Resources")}</span>
+            <span className="pp-account-pop-item-end">›</span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -288,6 +310,26 @@ export function SidebarAccountDock({
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
+        <div className="pp-account-pop-divider" role="separator" />
+
+        <button
+          type="button"
+          role="menuitem"
+          className="pp-account-pop-item"
+          data-mobile-nav-close="true"
+          onClick={() => {
+            setOpen(false);
+            onOpenAccountSettings();
+          }}
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="8" cy="5.2" r="2.6" />
+            <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
+          </svg>
+          <span className="pp-account-pop-item-label">{tr("账号与我的设备", "Account & My Devices")}</span>
+          <span className="pp-account-pop-item-end">›</span>
+        </button>
+
         <button
           type="button"
           role="menuitem"
@@ -299,7 +341,8 @@ export function SidebarAccountDock({
           }}
         >
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
+            <rect x="2.5" y="3.5" width="19" height="5" rx="1" />
+            <path d="M4.5 8.5v10a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-10M10 13h4" />
           </svg>
           <span className="pp-account-pop-item-label">{tr("备份与恢复", "Backup & Restore")}</span>
           <span className="pp-account-pop-item-end">›</span>

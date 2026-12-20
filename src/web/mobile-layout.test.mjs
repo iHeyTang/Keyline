@@ -3,6 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { personalFilesPage, useMobileNavigation } from "./mobile/mobile-navigation.ts";
 import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
@@ -23,6 +26,44 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
+
+test("mobile Me keeps shared resources separate from usage and team plans without a computer", () => {
+  for (const capabilities of [undefined, [], ["team_relay.v1"]]) {
+    assert.equal(personalFilesPage(capabilities), undefined);
+  }
+  const shared = personalFilesPage(["personal_sharing.v1"]);
+  assert.deepEqual(shared, { kind: "services", target: "personal-files" });
+
+  const saved = globalThis.window;
+  const root = { accountId: "alice", tab: "me", pages: [], picker: null, rootScrollY: 0 };
+  const history = {
+    state: { keylineMobile: root },
+    replaceState(state) { this.state = state; },
+    pushState(state) { this.state = state; },
+  };
+  let navigation;
+  function Page() {
+    navigation = useMobileNavigation(root.accountId, "me");
+    return null;
+  }
+  try {
+    globalThis.window = { history, scrollY: 48 };
+    for (const page of [shared, { kind: "services" }, { kind: "services", teamId: "lab" }]) {
+      history.state = { keylineMobile: root };
+      renderToStaticMarkup(createElement(Page));
+      navigation.pushPage(page);
+      renderToStaticMarkup(createElement(Page));
+      assert.equal(navigation.location.tab, "me");
+      assert.equal(navigation.location.rootScrollY, 48);
+      const [{ key, ...restored }] = navigation.location.pages;
+      assert.ok(key);
+      assert.deepEqual(restored, page);
+    }
+  } finally {
+    if (saved === undefined) delete globalThis.window;
+    else globalThis.window = saved;
+  }
+});
 
 function makeElement({ classes = [], attrs = {}, tag = "button", parent = null } = {}) {
   const classSet = new Set(classes);

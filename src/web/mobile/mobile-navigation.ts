@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { consumeServicesLink, consumeTeamInvite } from "../services-link.ts";
-import type { MobileMePage } from "./MobileMeTab.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import type { MobileRootTab } from "./mobile-helpers.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 
 export type MobileTaskPicker = "partner" | "project";
 
+export type MobileMePage =
+  | { kind: "appearance" | "devices" }
+  | { kind: "teams"; teamId?: string; initialTab?: "plan" }
+  | { kind: "services"; teamId?: string; target?: "personal-files" };
+
+export function personalFilesPage(capabilities?: readonly string[]) {
+  return capabilities?.includes("personal_sharing.v1")
+    ? { kind: "services", target: "personal-files" } as const
+    : undefined;
+}
+
 type MobilePage =
+  | MobileMePage
   | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
   | { kind: "chat"; target: MobileChatTarget }
-  | { kind: "new-task"; projectId?: string }
-  | { kind: "teams"; teamId?: string; initialTab?: "plan" }
-  | { kind: "services"; teamId?: string }
-  | { kind: Exclude<MobileMePage, "teams" | "services"> };
+  | { kind: "new-task"; projectId?: string };
 
 type MobilePageEntry = MobilePage & { key: string };
 
