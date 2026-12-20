@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { McpAuthorization, keyOf, isCodexBinding, type CodexBinding, type McpAccount } from "./capability-mcp-auth.ts";
 import { readMcpProfile } from "./capability-mcp-profile.ts";
-import { openCodexMcp, type CodexMcpSession } from "./codex-mcp-client.ts";
+import { CodexMcpMissingUrl, openCodexMcp, type CodexMcpSession } from "./codex-mcp-client.ts";
 import { detectCodexMcp } from "./codex-mcp-options.ts";
 import { isRecord, requireCapability } from "./capability-manifest.ts";
 import { readMediaSample, verifyMediaSample } from "./capability-mcp-media.ts";
@@ -189,7 +189,18 @@ export class CapabilityMcp extends McpAuthorization {
     signal.throwIfAborted();
     requireCapability(command && sources.some(s=>s.name === server && s.provider === "codex"),
       "Codex 中的连接已变化，请检查本机授权后重试。");
-    return this.openCodex({command,server,url:a.mcpUrl,signal});
+    try {
+      return await this.openCodex({command,server,url:a.mcpUrl,signal});
+    } catch (error) {
+      // Only negotiate an older status protocol before any tool call. The
+      // installer-managed CLI must independently match the same registration.
+      if (!(error instanceof CodexMcpMissingUrl) || signal.aborted) throw error;
+      const managed = await this.detectCodex(a.mcpUrl,signal,"managed");
+      signal.throwIfAborted();
+      if (!managed.command || managed.command === command ||
+          !managed.sources.some(s=>s.name === server && s.provider === "codex")) throw error;
+      return this.openCodex({command:managed.command,server,url:a.mcpUrl,signal});
+    }
   }
 
   // A fresh, short-lived session for setup and manual tests. Never run a

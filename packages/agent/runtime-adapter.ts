@@ -263,6 +263,16 @@ export function setExtraRuntimeBinDirs(dirs: readonly string[]): void {
   extraManagedBinDirs = dirs.map((d) => d.trim()).filter(Boolean);
 }
 
+/** Only search directories registered by the runtime installer, independent of PATH order. */
+export function resolveManagedExecutable(name: string): string | undefined {
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) return;
+  for (const dir of extraManagedBinDirs) {
+    if (!isAbsolute(dir)) continue;
+    const found = resolveExecutable(join(dir, name));
+    if (found) return found;
+  }
+}
+
 export function clearLoginShellPathCache(): void {
   cachedLoginShellPaths = null;
 }

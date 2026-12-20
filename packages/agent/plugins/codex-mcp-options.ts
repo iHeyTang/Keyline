@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { isAbsolute } from "node:path";
-import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
+import { extendedEnv, resolveExecutable, resolveManagedExecutable } from "../runtime-adapter.ts";
 import { execRuntimeFile } from "../runtime-command.ts";
 import { isRecord } from "./capability-manifest.ts";
 import type { McpLocalOptions } from "./capability-types.ts";
@@ -31,12 +31,12 @@ function candidates(stdout: string, url: string): McpLocalOptions {
 }
 
 /** Always re-read when binding a source; the user can log out or change the endpoint in Codex. */
-export async function detectCodexMcp(url: string, signal?: AbortSignal): Promise<Options> {
+export async function detectCodexMcp(url: string, signal?: AbortSignal, source: "default" | "managed" = "default"): Promise<Options> {
   if (signal?.aborted || !/^https:\/\/[^\s/?#@\\]+(?:\/[^\s?#\\]*)?$/i.test(url) || !URL.canParse(url)) {
     return { sources: [] };
   }
   try {
-    const command = resolveExecutable("codex");
+    const command = source === "managed" ? resolveManagedExecutable("codex") : resolveExecutable("codex");
     if (!command || !isAbsolute(command)) return { sources: [] };
     const stdout = await new Promise<string | undefined>((resolve) => {
       execRuntimeFile(command, ["mcp", "list", "--json"], {

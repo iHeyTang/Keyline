@@ -3,24 +3,9 @@ import type {
   CapabilityAccount, CapabilityIdentity, CapabilityPlugin, McpLocalOptions,
 } from "../../packages/agent/plugins/capability-types.ts";
 import { useI18n } from "../shared/i18n";
-import { capabilityRiskLabel } from "./capability-model";
 import { capabilities } from "./capability-rpc";
 
 type Operation = "authorize" | "reuse" | "test" | "disconnect";
-
-function McpCatalog({ plugin, account }: { plugin: CapabilityPlugin; account: CapabilityAccount }) {
-  const { tr } = useI18n();
-  const tools = plugin.actions.filter(action => action.account === account.id);
-  if (!tools.length) return null;
-  return (
-    <details className="kl-mcp-catalog">
-      <summary>{tr("可用工具 · {n}", "Available tools · {n}", { n: tools.length })}</summary>
-      <ul>
-        {tools.map(tool => <li key={tool.id}>{tool.title} <small>{capabilityRiskLabel(tool.risk)}</small></li>)}
-      </ul>
-    </details>
-  );
-}
 
 function RefreshGlyph() {
   return (
@@ -164,7 +149,6 @@ export function McpAccountControls({ plugin, account, identity, run, auth }: {
             : tr("Keyline 独立授权", "Keyline authorization")}</small>
         </div>
       )}
-      {identity?.connected && <McpCatalog plugin={plugin} account={account} />}
       {identity?.error && <p role="alert">{identity.error}</p>}
       {identity?.pending ? (
         <div className="kl-mcp-local" role="status">
@@ -197,7 +181,7 @@ export function McpAccountControls({ plugin, account, identity, run, auth }: {
       ) : (
         <>
           {!identity?.reauthorize && <>
-            {test && !identity?.error && <p role="status">{tr("连接正常，已读取 {n} 个工具。", "Connected. Found {n} tools.", { n: test.toolCount })}</p>}
+            {test && !identity?.error && <p role="status">{tr("连接正常，已识别 {n} 个工具。", "Connected. Found {n} tools.", { n: test.toolCount })}</p>}
             {!label && account.mcpDiscovery && <p>{test || codex ? tr("服务未提供账号名称。", "The service did not return an account name.")
               : tr("测试连接时会尝试只读查询当前账号。", "Testing will try to read the current account name.")}</p>}
             <p>{tr("在伙伴的「应用账号与操作授权」中选择允许使用的工具。", "Choose tools under Application accounts and action grants in partner settings.")}</p>

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CapabilityHost } from "./plugins/capability-host.ts";
 import { CapabilityMcp } from "./plugins/capability-mcp.ts";
+import { CodexMcpMissingUrl } from "./plugins/codex-mcp-client.ts";
 import { parseCapabilities } from "./plugins/capability-manifest.ts";
 import { McpPreflightError } from "./plugins/capability-mcp-plan.ts";
 
@@ -88,6 +89,40 @@ test("reuse checks the exact current source, persists a reference only and leave
   assert.ok((await next.localOptions(account)).sources.length);
   assert.notEqual((await next.reuse(account,registration.name)).identity,identity);
   assert.equal(state.calls.every(c=>c.name==="who_am_i"),true);
+});
+
+test("legacy Codex may switch to the matching managed registration before reading identity, never after a call",async t=>{
+  const {mcp,state,vault}=fixture(t);
+  const detect=mcp.detectCodex, open=mcp.openCodex;
+  const managed={command:"/managed/codex",sources:[registration]};
+  let candidate, attempts=0;
+  mcp.detectCodex=async (url,signal,source)=>source==="managed" ? candidate : detect(url);
+  mcp.openCodex=async opts=>{
+    attempts++;
+    if (opts.command===managed.command) return open({...opts,command:"/private/cli-path"});
+    throw new CodexMcpMissingUrl();
+  };
+  for (candidate of [{sources:[]},{...managed,sources:[{...registration,name:"other"}]},
+    {...managed,command:"/private/cli-path"}]) {
+    await assert.rejects(mcp.reuse(account,registration.name),/完整服务地址/);
+    assert.equal(vault.size,0);
+  }
+  assert.equal(attempts,3);
+  candidate=managed;
+  await mcp.reuse(account,registration.name);
+  assert.equal(attempts,5);
+  assert.equal(state.calls.length,1);
+  assert.equal((await mcp.testConnection(account)).toolCount,3);
+  state.user="different";
+  await assert.rejects(mcp.testConnection(account),/账号已变化/);
+  attempts=0;
+  mcp.openCodex=async ()=>{ attempts++; throw new Error("service unavailable"); };
+  await assert.rejects(mcp.testConnection(account),/service unavailable/);
+  assert.equal(attempts,1);
+  let calls=0;
+  mcp.openCodex=async opts=>({...await open(opts),call:async()=>{calls++;throw new CodexMcpMissingUrl();}});
+  await assert.rejects(mcp.testConnection(account),CodexMcpMissingUrl);
+  assert.equal(calls,1);
 });
 
 test("diagnostics are generic, require a stable subject and never guess writable or ambiguous tools",async t=>{
