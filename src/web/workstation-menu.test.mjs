@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createMobileSession, mobileDraftKey } from "./mobile/mobile-session.ts";
-import { shortComputerName } from "./workstation-presentation.ts";
+import { shortComputerName, nativeComputerMenu } from "../shared/workstation-presentation.ts";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -44,17 +44,73 @@ const popup = (data, organizations) => renderToStaticMarkup(React.createElement(
   computerMenu: desktopComputerMenu(data, true), onManageComputers: () => {}, organizations, activeOrg: organizations[0], open: true,
 }));
 
-test("local workspace count and team membership control different navigation items", () => {
-  const legacy = { id: "old", name: "个人空间", slug: "gerenkongjian" };
-  const renderLocal = organizations => renderToStaticMarkup(React.createElement(OrgSwitcher, {
-    organizations, activeOrg: legacy, open: true,
-  }));
-  assert.equal(renderLocal([legacy]), "");
-  const multiple = renderLocal([legacy, { id: "other", name: "Studio" }]);
-  assert.match(multiple, /本机工作区|Local workspace/);
-  assert.match(multiple, /Studio/);
-  assert.match(multiple, /工作区设置|Workspace settings/);
-  assert.doesNotMatch(multiple, /删除|Delete/);
+const legacy = { id: "old", name: "个人空间", slug: "gerenkongjian" };
+const localStatus = {
+  deviceId: home.deviceId, deviceName: home.name, signedIn: true, wsStatus: "connected",
+  devices: [{ ...home, isCurrentDevice: true }], remotePendingApprovals: [],
+};
+const renderLocal = (status, organizations = [legacy], open = true) => renderToStaticMarkup(
+  React.createElement(OrgSwitcher, {
+    computerMenu: nativeComputerMenu(status, () => {}), onManageComputers: () => {},
+    organizations, activeOrg: organizations[0], open,
+  }),
+);
+
+test("one native computer keeps the same title and menu as web, even with one legacy workspace", () => {
+  const trigger = renderLocal(localStatus, [legacy], false);
+  assert.match(trigger, /data-computer-switcher="true"/);
+  assert.match(trigger, /data-online="true"/);
+  assert.match(trigger, />家里 Mac mini</);
+  assert.doesNotMatch(trigger, /个人空间/);
+  const single = renderLocal(localStatus);
+  assert.equal((single.match(/data-computer-id="home"/g) ?? []).length, 1);
+  assert.match(single, /本机|This computer/);
+  assert.match(single, /管理设备|Manage devices/);
+  assert.doesNotMatch(single, /个人空间|本机工作区|Local workspace|工作区设置|Workspace settings/);
+  assert.equal(nativeComputerMenu(localStatus, () => {}).shortName, desktopComputerMenu(snapshot, true).shortName);
+});
+
+test("native device remarks survive reconnects, clear on sign-out and never block local workspace switching", () => {
+  const labeled = { ...localStatus, devices: [{ ...home, remark: "书房电脑" }] };
+  assert.match(renderLocal(labeled, [legacy], false), />书房电脑</);
+  assert.match(renderLocal(labeled), /家里 Mac mini/);
+  const offline = { ...labeled, wsStatus: "reconnecting" };
+  assert.match(renderLocal(offline), /正在重连|Reconnecting/);
+  assert.match(renderLocal(offline), /data-online="false"/);
+  assert.match(renderLocal(offline), /书房电脑/);
+  const signedOut = { ...labeled, signedIn: false, devices: [...labeled.devices, office] };
+  assert.doesNotMatch(renderLocal(signedOut), /书房电脑|办公室|data-online="true"/);
+  assert.match(renderLocal(signedOut), />家里 Mac mini</);
+  assert.match(renderLocal(null, [], false), /本机|This computer/);
+  assert.match(renderLocal({ ...localStatus, devices: [] }), />家里 Mac mini</);
+  for (const state of [offline, signedOut, localStatus]) {
+    const multiple = renderLocal(state, [legacy, { id: "other", name: "Studio" }]);
+    assert.match(multiple, /本机工作区|Local workspace/);
+    assert.match(multiple, /Studio/);
+    assert.match(multiple, /工作区设置|Workspace settings/);
+    assert.doesNotMatch(multiple, /删除|Delete/);
+  }
+});
+
+test("native selection only opens other computers and keeps the local host selected", () => {
+  const opened = [];
+  const data = {
+    ...localStatus, devices: [browser, office, home, { ...office, deviceId: "phone", platform: "ios" }],
+    remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
+  };
+  const menu = nativeComputerMenu(data, d => opened.push(d));
+  assert.deepEqual(menu.options.map(d => d.deviceId), ["home", "office"]);
+  assert.equal(menu.shortName, desktopComputerMenu({ ...snapshot, devices: data.devices }, true).shortName);
+  for (const id of ["home", "web", "phone", "missing", "office"]) menu.select(id);
+  assert.deepEqual(opened, [office]);
+  assert.equal(menu.activeId, "home");
+  const view = renderLocal(data);
+  assert.match(view, /kl-workstation-request/);
+  assert.match(view, /办公室 MacBook Pro/);
+  assert.doesNotMatch(view, /Browser/);
+});
+
+test("team membership controls the footer independently of the current computer", () => {
   for (const teamCount of [0, 1, 3]) {
     const footer = renderToStaticMarkup(React.createElement(CloudNavigation, {
       teamCount, servicesActive: true, teamsOpen: false,

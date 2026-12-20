@@ -1,8 +1,7 @@
-import type { WorkspaceComputerMenu } from "../panels/workspace-window-helpers";
 import { useI18n } from "../shared/i18n";
 import { deviceDisplayName } from "../shared/cloud-presentation";
 import { cloudBridge, isDesktopWorkstationDevice, type CloudBridgeSnapshot } from "./cloud-bridge";
-import { shortComputerName } from "./workstation-presentation";
+import { shortComputerName, type WorkspaceComputerMenu } from "../shared/workstation-presentation";
 
 /** Keep selection in the existing navigation. An invalid target always requires a new choice. */
 export function desktopComputerMenu(snapshot: CloudBridgeSnapshot, allowAutoOpen: boolean): WorkspaceComputerMenu | undefined {
