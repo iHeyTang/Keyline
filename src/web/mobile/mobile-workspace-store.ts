@@ -114,7 +114,7 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
   }, [applyBundle, showToast, tr]);
 
   useEffect(() => {
-    // Account benefits do not require an online workstation.
+    // Team invitations and account benefits do not require an online workstation.
     void refreshWorkspace({ silent: silentInitialSync });
     const scheduleRefresh = () => {
       if (debounceRefreshRef.current !== null) return;
@@ -155,9 +155,10 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     [bridge.devices],
   );
 
+  const availableOrganizations = useMemo(() => organizations.filter((o) => !o.archived), [organizations]);
   const activeOrg = useMemo(
-    () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0] ?? null,
-    [organizations, activeOrgId],
+    () => availableOrganizations.find((o) => o.id === activeOrgId) ?? availableOrganizations[0] ?? null,
+    [availableOrganizations, activeOrgId],
   );
 
   const agentsById = useMemo(
@@ -387,7 +388,8 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     loading,
     refreshing,
     workspaceVersion,
-    organizations,
+    availableOrganizations,
+    canSwitchOrganization: availableOrganizations.length > 1,
     activeOrgId,
     activeOrg,
     projects,

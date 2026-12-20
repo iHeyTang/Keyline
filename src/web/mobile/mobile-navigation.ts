@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { consumeServicesLink } from "../services-link.ts";
+import { consumeServicesLink, consumeTeamInvite } from "../services-link.ts";
 import type { MobileMePage } from "./MobileMeTab.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import type { MobileRootTab } from "./mobile-helpers.ts";
@@ -10,7 +10,8 @@ type MobilePage =
   | { kind: "matter"; taskId: string }
   | { kind: "chat"; target: MobileChatTarget }
   | { kind: "new-task"; projectId?: string }
-  | { kind: MobileMePage };
+  | { kind: "teams"; teamId?: string }
+  | { kind: Exclude<MobileMePage, "teams"> };
 
 type MobilePageEntry = MobilePage & { key: string };
 
@@ -35,13 +36,19 @@ function writeLocation(location: MobileLocation, mode: "pushState" | "replaceSta
 
 export function useMobileNavigation(accountId: string) {
   const [location, setLocation] = useState(() => initialLocation(accountId));
+  // Keep invite codes out of browser history and discard them on back/forward.
+  const [teamInvite, setTeamInvite] = useState("");
   const goingBack = useRef(false);
 
   useLayoutEffect(() => {
-    if (!consumeServicesLink()) return;
-    // Build the same history as opening Services from Me so swipe and browser back work.
+    if (!accountId) return;
+    const code = consumeTeamInvite();
+    const services = consumeServicesLink();
+    if (!code && !services) return;
+    setTeamInvite(code);
+    // Recreate navigation from Me so swipe and browser back work on a deep link.
     const me: MobileLocation = { accountId, tab: "me", pages: [], picker: null, rootScrollY: 0 };
-    const next: MobileLocation = { ...me, pages: [{ kind: "services", key: crypto.randomUUID() }] };
+    const next: MobileLocation = { ...me, pages: [{ kind: code ? "teams" : "services", key: crypto.randomUUID() }] };
     writeLocation(me, "replaceState");
     writeLocation(next, "pushState");
     setLocation(next);
@@ -54,6 +61,7 @@ export function useMobileNavigation(accountId: string) {
 
     const onPop = () => {
       goingBack.current = false;
+      setTeamInvite("");
       setLocation(initialLocation(accountId));
     };
     window.addEventListener("popstate", onPop);
@@ -79,6 +87,20 @@ export function useMobileNavigation(accountId: string) {
     writeLocation(next, "pushState");
     setLocation(next);
   }, [accountId]);
+
+  const selectTeam = useCallback((teamId: string) => {
+    const current = initialLocation(accountId);
+    const page = current.pages.at(-1);
+    if (goingBack.current || page?.kind !== "teams") return;
+    if (!teamId) {
+      goBack();
+      return;
+    }
+    // The list and its detail share one directory instance, including newly joined teams.
+    const next = { ...current, pages: [...current.pages.slice(0, -1), { ...page, teamId }] };
+    writeLocation(next, page.teamId ? "replaceState" : "pushState");
+    setLocation(next);
+  }, [accountId, goBack]);
 
   const selectTab = useCallback((tab: MobileRootTab) => {
     const current = initialLocation(accountId);
@@ -112,7 +134,10 @@ export function useMobileNavigation(accountId: string) {
 
   useMobileEdgeBack(location.pages.length > 0, location.picker !== null, goBack);
 
-  return { location, selectTab, pushPage, goBack, openPicker, finishNewTask };
+  return {
+    location, selectTab, pushPage, goBack, openPicker, finishNewTask,
+    selectTeam, teamInvite, clearTeamInvite: () => setTeamInvite(""),
+  };
 }
 
 function useMobileEdgeBack(enabled: boolean, pickerOpen: boolean, goBack: () => void) {
@@ -129,6 +154,7 @@ function useMobileEdgeBack(enabled: boolean, pickerOpen: boolean, goBack: () => 
         event.touches.length !== 1
         || !touch
         || touch.clientX > 28
+        || document.querySelector("dialog[open]")
         || (target instanceof HTMLElement && target.closest("input, textarea, [contenteditable]"))
         || (document.documentElement.dataset.mobileSheetOpen === "true" && !pickerOpen)
       ) return;

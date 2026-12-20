@@ -5,7 +5,7 @@ import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
 import { ChevronRightIcon, MobileBottomSheet, MobileNavBar, MobileUserAvatar } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-export type MobileMePage = "appearance" | "devices" | "services";
+export type MobileMePage = "appearance" | "devices" | "teams" | "services";
 
 export function MobileMeTab({
   store,
@@ -59,12 +59,18 @@ export function MobileMeTab({
         )}
 
         <div className="m-list-group">
-          <button type="button" className="m-list-cell" onClick={onOpenOrgSwitcher}>
+          {store.canSwitchOrganization && (
+            <button type="button" className="m-list-cell" onClick={onOpenOrgSwitcher}>
+              <span className="m-cell-body">
+                <span className="m-cell-title">{tr("个人工作区", "Personal workspace")}</span>
+              </span>
+              <span className="m-cell-value">{store.activeOrg?.name}</span>
+              <ChevronRightIcon />
+            </button>
+          )}
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
             <span className="m-cell-body">
-              <span className="m-cell-title">{tr("工作空间", "Workspace")}</span>
-            </span>
-            <span className="m-cell-value">
-              {store.activeOrg?.name || (store.loading ? tr("正在同步…", "Syncing…") : tr("默认工作空间", "Default Workspace"))}
+              <span className="m-cell-title">{tr("团队", "Teams")}</span>
             </span>
             <ChevronRightIcon />
           </button>
