@@ -15,6 +15,7 @@ const result = await build({
     contents: `export { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./mobile/MobileComputerMenu";
                export { MobileMeTab } from "./mobile/MobileMeTab";
                export { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
+               export { CloudNavigation } from "../panels/CloudNavigation";
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
   },
   bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
@@ -28,7 +29,7 @@ const result = await build({
     },
   }],
 });
-const { desktopComputerMenu, WorkstationBar, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
+const { desktopComputerMenu, WorkstationBar, CloudNavigation, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
   "data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64")
 );
 const home = { deviceId: "home", name: "家里 Mac mini", platform: "darwin", online: true };
@@ -42,6 +43,28 @@ const bar = data => renderToStaticMarkup(React.createElement(WorkstationBar, { s
 const popup = (data, organizations) => renderToStaticMarkup(React.createElement(OrgSwitcher, {
   computerMenu: desktopComputerMenu(data, true), onManageComputers: () => {}, organizations, activeOrg: organizations[0], open: true,
 }));
+
+test("local workspace count and team membership control different navigation items", () => {
+  const legacy = { id: "old", name: "个人空间", slug: "gerenkongjian" };
+  const renderLocal = organizations => renderToStaticMarkup(React.createElement(OrgSwitcher, {
+    organizations, activeOrg: legacy, open: true,
+  }));
+  assert.equal(renderLocal([legacy]), "");
+  const multiple = renderLocal([legacy, { id: "other", name: "Studio" }]);
+  assert.match(multiple, /本机工作区|Local workspace/);
+  assert.match(multiple, /Studio/);
+  assert.match(multiple, /工作区设置|Workspace settings/);
+  assert.doesNotMatch(multiple, /删除|Delete/);
+  for (const teamCount of [0, 1, 3]) {
+    const footer = renderToStaticMarkup(React.createElement(CloudNavigation, {
+      teamCount, servicesActive: true, teamsOpen: false,
+    }));
+    assert.match(footer, /云服务|Cloud services/);
+    assert.equal((footer.match(/aria-current="page"/g) ?? []).length, 1);
+    assert.equal(/我的团队|My teams/.test(footer), teamCount > 0);
+    assert.equal(footer.includes("<small>" + teamCount + "</small>"), teamCount > 0);
+  }
+});
 
 test("desktop shows even a single computer in the existing switcher without an extra row", () => {
   assert.equal(desktopComputerMenu(snapshot, true).shortName, home.name);

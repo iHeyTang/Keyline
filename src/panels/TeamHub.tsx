@@ -96,51 +96,14 @@ type HubProps = {
   onCreated: (team: CloudSpaceSummary) => void;
   onInspect?: (target: TemplateInspectTarget) => void;
   onShare?: (team: CloudSpaceSummary) => void;
-  onServices: () => void;
+  onServices: (teamId: string) => void;
+  initialTab?: "plan" | "resources";
   refreshSeq?: number;
   loading: boolean;
   error: string;
 };
 
-export function useTeamDirectory(identity?: string) {
-  const [revision, bump] = useState(0);
-  const [state, set] = useState<{ identity?: string; teams: CloudSpaceSummary[]; loading: boolean; error: string }>({
-    teams: [],
-    loading: false,
-    error: "",
-  });
-  useEffect(() => {
-    let ignore = false;
-    if (!identity) {
-      set({ teams: [], loading: false, error: "" });
-      return;
-    }
-    set((prev) => ({ identity, teams: prev.identity === identity ? prev.teams : [], loading: true, error: "" }));
-    rpc<{ spaces: CloudSpaceSummary[] }>("team_list")
-      .then((res) => {
-        if (!ignore) set({ identity, teams: res.spaces, loading: false, error: "" });
-      })
-      .catch((e) => {
-        if (!ignore) set({ identity, teams: [], loading: false, error: String(e) });
-      });
-    return () => {
-      ignore = true;
-    };
-  }, [identity, revision]);
-  return {
-    ...(identity && state.identity === identity ? state : { teams: [], loading: !!identity, error: "" }),
-    refresh: () => bump((v) => v + 1),
-    add: (team: CloudSpaceSummary) => {
-      set((prev) => ({
-        identity,
-        teams: [team, ...(prev.identity === identity ? prev.teams : []).filter((t) => t.id !== team.id)],
-        loading: false,
-        error: "",
-      }));
-      bump((v) => v + 1);
-    },
-  };
-}
+export { useTeamDirectory } from "./use-team-directory";
 
 export function TeamHub(props: HubProps) {
   const { tr } = useI18n();
@@ -151,7 +114,6 @@ export function TeamHub(props: HubProps) {
     <div className="kl-team-body">
       <div className="kl-team-row">
         <div className="kl-team-copy">
-          <strong>{tr("我的团队", "My teams")}</strong>
           <small>
             {tr(
               "团队共享伙伴、技能和工具。成员使用自己的 AI。",
@@ -222,12 +184,13 @@ function TeamDetail({
   onSelect,
   onRefresh,
   onServices,
+  initialTab,
   onInspect,
   onShare,
   refreshSeq,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"resources" | "members" | "files" | "plan">("resources");
+  const [tab, setTab] = useState<"resources" | "members" | "files" | "plan">(initialTab ?? "resources");
   const [summary, setSummary] = useState<ServiceResult>();
   const [revision, bump] = useState(0);
   const refresh = () => {
@@ -363,7 +326,7 @@ function TeamDetail({
               {tr("刷新用量", "Refresh usage")}
             </Button>
             {team.myRole === "owner" && (
-              <Button size="small" variant="filled" onClick={onServices}>
+              <Button size="small" variant="filled" onClick={() => onServices(team.id)}>
                 {tr("查看套餐与开通方式", "View plans")}
               </Button>
             )}
@@ -374,7 +337,7 @@ function TeamDetail({
   );
 }
 
-function TeamResources({
+export function TeamResources({
   team,
   onInspect,
   refreshSeq,

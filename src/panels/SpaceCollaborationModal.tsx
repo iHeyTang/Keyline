@@ -240,7 +240,7 @@ export function SpaceMembersSection({
 
       {!isBound ? (
         <p className="kl-space-note">
-          {tr("请在云协作中选择团队。", "Select a team in Cloud collaboration.")}
+          {tr("请在「我的团队」中选择团队。", "Select a team in My teams.")}
         </p>
       ) : !cloudSignedIn ? (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
