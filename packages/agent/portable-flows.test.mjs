@@ -44,6 +44,7 @@ test("Feishu rules move without identifiers and bind only installed dependencies
   const pack = exportKpackArchive(a, {...selection,title:"工单套装",slug:"ticket-kit",includeLinkedDependencies:true,start:{kind:"automation",key:rule.id}});
   const event = pack.manifest.contents.events[0];
   assert.equal(pack.manifest.start.key,event.localKey);
+  assert.deepEqual(event.examples.map(ex => [ex.fields["状态"], ex.matches]), [["待办",true],["",false]]);
   assert.equal(pack.manifest.contents.automations.length,0);
   assert.doesNotMatch(JSON.stringify(event),/alice|secret|sender-|https:|autoApprove|flow:/);
   assert.ok(!JSON.stringify(event).includes(agent.id));

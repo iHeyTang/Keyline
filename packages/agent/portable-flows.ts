@@ -6,6 +6,8 @@ import type {
 /** A separate section keeps older readers from treating an event as a timer.
  * No source object, target parameters, source data, runtime state or capabilities travel. */
 export interface PortableFlow {
+  /** Synthetic examples only. The receiver regenerates these before showing a preview. */
+  examples?: { title: string; fields: Record<string, string>; matches?: boolean }[];
   localKey: string;
   title: string;
   sourceKind: "folder" | "web_url" | "feishu_bitable" | "micro_tool";
