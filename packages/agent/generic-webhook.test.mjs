@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { bundledFields } from "./connectors/plugins/bundled-fields.ts";
+import { CapabilityHost } from "./plugins/capability-host.ts";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { webhookBinding, webhookSlug as slug, webhookSource as sourceId } from "./connectors/plugins/webhook-capabilities.ts";
@@ -22,8 +23,11 @@ function setup(t, getCapabilityCloud) {
     hostSecretGet: async () => JSON.stringify({ webhookUrl: "https://push.invalid/never-verify-on-enable" }),
     onInboundEventObserved: event => { deliveries.push(event); },
   });
-  t.after(() => { manager.close(); store.close(); rmSync(dir, { recursive:true, force:true }); });
-  return { manager, store, deliveries, dir };
+  const host = new CapabilityHost({
+    store, connectors:manager, registry:{capabilityManifests:()=>[]}, mcp:{close(){}},
+  });
+  t.after(() => { host.close(); manager.close(); store.close(); rmSync(dir, { recursive:true, force:true }); });
+  return { manager, store, deliveries, dir, host };
 }
 
 test("feed subscriptions require explicit setup, are isolated by account and never send a verification message", async t => {
@@ -48,7 +52,7 @@ test("feed subscriptions require explicit setup, are isolated by account and nev
 test("local Cloud + generic feed: signed readback, retries, history, replay, multi-account fencing and offline removal",
   {skip:!available && "Requires a built sibling Cloud with signed feed support"}, async t => {
     let client;
-    const { manager, store, deliveries, dir } = setup(t, () => client);
+    const { host, store, deliveries, dir } = setup(t, () => client);
     const { createCloudApp } = await import(cloud.href);
     const { app, close } = await createCloudApp({config:{
       NODE_ENV:"test", DB_DRIVER:"pglite", PGLITE_DATA_DIR:"memory://", STORAGE_DRIVER:"local",
@@ -72,7 +76,16 @@ test("local Cloud + generic feed: signed readback, retries, history, replay, mul
       return Response.json({items});
     });
     const endpoint = store.connectors.upsertEndpoint({platform:"webhook",label:"Feed",config:{pollUrl}});
-    const request = (op,receipt) => manager.capabilitySubscription({slug,sourceId,endpointId:endpoint.id,op,receipt});
+    const desktop = await host.handle("plugin_capability_list",{});
+    const declared = desktop.plugins.find(plugin => plugin.slug === slug);
+    assert.equal(declared.identities[0].endpointId,endpoint.id);
+    assert.equal(declared.eventSources[0].id,sourceId);
+    await assert.rejects(host.handle("plugin_capability_subscription",{
+      slug,sourceId,endpointId:"unrelated",op:"enable",
+    }),/事件源与账号不匹配/);
+    const request = (op,receipt) => host.handle("plugin_capability_subscription",{
+      slug,sourceId,endpointId:endpoint.id,op,receipt,
+    });
     assert.equal((await request("status")).enabled,false);
     await request("sync");
     client = {
