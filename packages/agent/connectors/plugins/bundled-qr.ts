@@ -1,10 +1,7 @@
 import type { ConnectorPlatform, PartnerConnectorUpsertInput, PlatformEndpointUpsertInput } from "../types.ts";
 import type { QrOnboardingBeginInput, QrOnboardingBeginResult, QrOnboardingPollInput, QrOnboardingPollResult } from "../qr-onboarding.ts";
-import { feishuQr, type FeishuQrOptions } from "./feishu-qr.ts";
-import { dingtalkQr } from "./dingtalk-qr.ts";
-import { wechatQr } from "./wechat-qr.ts";
-
-export type BundledQrOptions = FeishuQrOptions;
+import {observeProviders,providers} from "../provider-runtime.ts";
+export type BundledQrOptions = Record<string, unknown>;
 type Registration = {
   status: "authorized";
   credentials: PlatformEndpointUpsertInput;
@@ -20,11 +17,18 @@ export interface BundledQrChallenge {
 
 export interface BundledQrProvider {
   platform: ConnectorPlatform;
+  // Older clients pass QR options at the top level. Forward only the
+  // selected provider's declared keys, independently of the combined schema.
+  options?: Record<string, { enum: readonly string[]; default: string }>;
+  cardFields?(options: BundledQrOptions, agentName: string): {
+    title: string;
+    description: string;
+    [key: string]: unknown;
+  };
   begin(input: QrOnboardingBeginInput, context: {
     fetchJson(url:string, init:RequestInit): Promise<{status:number; data:Record<string,unknown>}>;
   }): Promise<BundledQrChallenge>;
 }
 
-// In-process adapters only. Provider state and credentials never enter the
-// display object. Installed plugins keep their existing worker protocol.
-export const bundledQrProviders = [feishuQr,dingtalkQr,wechatQr];
+export const bundledQrProviders: BundledQrProvider[] = [];
+observeProviders(()=>bundledQrProviders.splice(0,Infinity,...providers.flatMap(p=>p.qr?[p.qr]:[])));

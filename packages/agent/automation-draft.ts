@@ -1,6 +1,5 @@
 import { availablePushConnection, pushDirectory, pushInfo } from "./connectors/push-directory.ts";
 import { draftBundledSource, draftBundledWriteBack, type BundledDraftHints } from "./connectors/plugins/bundled-automation.ts";
-export { extractFeishuBitableUrlFromText, type AutomationDraftFeishuSchemaHint } from "./connectors/plugins/feishu-automation.ts";
 import {
   agentNamePinyinKeys,
   extractMentionTokens,
@@ -1814,7 +1813,7 @@ export function tryDraftSignalFlowLocally(
   // 1. Source
   let source: SignalFlowRuleInput["source"];
   let triggerLabel: string;
-  const schemaFieldNames = pluginSource?.schemaFieldNames ?? [];
+  const schemaFieldNames: string[] = pluginSource?.schemaFieldNames ?? [];
   if (pluginSource) {
     ({source,triggerLabel} = pluginSource);
     warnings.push(...pluginSource.warnings);

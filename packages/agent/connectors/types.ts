@@ -782,7 +782,9 @@ export interface ConnectorPlatformMeta {
   capabilities: readonly string[];
   role: ConnectorPlatformRole;
   identities?: readonly ConnectorIdentityKind[];
+  /** Old clients may have native platforms. External providers always set this to false. */
   isBuiltin: boolean;
+  providerApi?: number;
   iconDataUrl?: string;
   supportsQrOnboarding?: boolean;
   supportsRemoteApproval?: boolean;

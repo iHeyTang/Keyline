@@ -1,5 +1,6 @@
+import { providers } from "../connectors/provider-runtime.ts";
 import {
-  connectorSchemas, connectorConfigProperties, qrDescription, qrProperties,
+  connectorSchemas, qrDescription,
 } from "../connectors/plugins/bundled-onboarding.ts";
 import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
 import { SNAPSHOT_MODES } from "../browser/types.ts";
@@ -69,8 +70,6 @@ const READONLY_HIDDEN_TOOLS = new Set([
   "connector_qr",
   "connector_qr_begin",
   "connector_qr_poll",
-  "github_issue_comment",
-  "github_issue_create",
   "keyline_save_micro_tool",
   "keyline_import_tool_package",
   "keyline_manage_tool",
@@ -162,7 +161,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     raw: McpToolDescriptor,
     opts: { expose: boolean; toolset?: McpToolsetId },
   ) => {
-    if (isReadonlyMode && READONLY_HIDDEN_TOOLS.has(raw.name)) return;
+    if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || providers.some(p => p.hiddenInReadOnly?.includes(raw.name)))) return;
     if (isReadonlyMode && opts.toolset === "browser" && browserToolAccess(raw.name) !== "read") return;
     const tool = annotateKeylineMcpTool(raw);
     if (!authorizedTools.has(tool.name)) {
@@ -718,7 +717,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "action_stage",
-        description: "Stage an external or local write side-effect action (PR creation, connector reply, GitHub comment, project Wiki write, workspace apply, or micro-tool run) into the human review queue WITHOUT blocking your turn. The owner can review, edit, and approve-execute all staged actions in one click.",
+        description: "Stage an external or local write side-effect action (PR creation, connector reply, plugin action, project Wiki write, workspace apply, or micro-tool run) into the human review queue WITHOUT blocking your turn. The owner can review, edit, and approve-execute all staged actions in one click.",
         inputSchema: {
           type: "object",
           properties: {
@@ -729,7 +728,6 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
                 "git_create_pr",
                 ...legacy.flatMap(provider => provider.stagedActions),
                 "connector_reply",
-                "github_issue_comment",
                 "project_wiki_write",
                 "micro_tool_run",
               ],
@@ -2426,7 +2424,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             bindingId: { type: "string" },
             endpointId: { type: "string" },
             platform: { type: "string", enum: [...connectors.platforms] },
-            domain: { type: "string" },
+            ...connectors.flatConfig,
             externalAppId: { type: "string" },
             secrets: connectors.secrets,
             config: connectors.config,
@@ -2450,7 +2448,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             endpointId: { type: "string" },
             label: { type: "string" },
             externalAppId: { type: "string" },
-            ...connectorConfigProperties,
+            ...connectors.flatConfig,
             secrets: connectors.secrets,
             config: connectors.config,
             ...CONNECTOR_BINDING_PROPERTIES,
@@ -2483,7 +2481,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           type: "object",
           properties: {
             action: { type: "string", enum: ["begin", "poll"] },
-            ...qrProperties,
+            ...connectors.qrProperties,
             platform: { type: "string", enum: connectors.qr },
             config: connectors.config,
             agentId: { type: "string" },

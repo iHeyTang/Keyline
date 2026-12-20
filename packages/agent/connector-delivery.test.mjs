@@ -1,3 +1,4 @@
+import "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,13 +10,14 @@ import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./connectors/external-connector-adapter.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 
-function fixture(t, policy = "auto_in_allowlist") {
+function fixture(t, policy = "auto_in_allowlist", fetchImpl) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-dispatch-"));
   const db = new AgentStore(dir), store = db.connectors;
   const agent = db.workspace.listAgents()[0];
   const turns = [], approvals = [], sends = [], observations = [], decisions = [];
   const deps = {
     store,
+    fetchImpl,
     getAgentName: () => agent.name,
     getAgentOrgId: () => agent.orgId,
     ensureChannelRecord: args => db.workspace.listChannels().find(c => c.id === args.id)
@@ -244,10 +246,9 @@ test("test deliveries pin the stored recipient and preview only a redacted origi
 });
 
 test("GitHub refuses unverified replacement credentials and incomplete comment receipts", async t => {
-  const { deps, manager } = fixture(t);
   const calls = [];
   let resume;
-  deps.fetchImpl = async (url, init) => {
+  const fetchImpl = async (url, init) => {
     if (init.method === "POST") {
       calls.push("comment");
       return Response.json({}, { status: 201 });
@@ -256,6 +257,7 @@ test("GitHub refuses unverified replacement credentials and incomplete comment r
       return new Promise(resolve => { resume = () => resolve(Response.json({}, { status: 503 })); });
     return Response.json({ id: 100, login: "user" });
   };
+  const { manager } = fixture(t, "auto_in_allowlist", fetchImpl);
   const account = { platform: "github", label: "Fixture", enabled: true, config: { githubApiBaseUrl: "https://github.invalid" } };
   const ep = await manager.upsertEndpoint({ ...account, secrets: { githubToken: "original" } });
   const post = () => manager.commentGitHubIssue({ endpointId: ep.id, repo: "a/b", issueNumber: 1, body: "test" });
@@ -268,7 +270,6 @@ test("GitHub refuses unverified replacement credentials and incomplete comment r
   assert.deepEqual(calls, []);
   assert.equal(manager.memorySecrets.get(ep.credentialKey).githubToken, "original");
   await manager.syncEndpointNow(ep.id);
-  manager.githubAccounts.deps.fetchImpl = deps.fetchImpl;
   await assert.rejects(post(), /评论 ID/);
   assert.deepEqual(calls, ["comment"]);
 });

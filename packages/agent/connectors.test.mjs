@@ -1,34 +1,36 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
+import { providerUI } from "./connectors/provider-runtime.ts";
+import { setProviderUis } from "../../src/plugins/provider-ui.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import {
+import { triageInboundEvent } from "./connectors/triage-engine.ts";
+import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
+import { AgentEngine } from "./engine.ts";
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { AgentStore } from "./store.ts";
+
+setProviderUis(providerUI());
+
+const {
   decodePbbp2Frame,
   encodePbbp2Frame,
   getPbbp2Header,
   PBBP2_METHOD_DATA,
   Pbbp2ChunkAssembler,
-} from "./connectors/pbbp2.ts";
-import {
   hasMarkdownTable,
   hasRichMarkdownSyntax,
   renderFeishuPayloads,
-} from "./connectors/outbound-renderer.ts";
-import { triageInboundEvent } from "./connectors/triage-engine.ts";
-import {
   feishuPlugin,
   parseFeishuChatMembershipEvent,
   parseFeishuReceiveEvent,
-} from "./connectors/plugins/feishu-plugin.ts";
-import { parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
-import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
-import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
-import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
-import { AgentEngine } from "./engine.ts";
-import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { AgentStore } from "./store.ts";
+} = providerExports("feishu");
+const { parseDingTalkBotCallback } = providerExports("dingtalk");
+const { parseWeChatIlinkMessage, wechatPlugin } = providerExports("wechat");
+const { parseWeComBotCallback, wecomPlugin } = providerExports("wecom");
 
 async function startMockServer(handler) {
   const server = createServer((req, res) => {
@@ -3803,7 +3805,7 @@ describe("Partner Multi-Platform Connectors", () => {
     });
 
     try {
-      const { feishuPlugin } = await import("./connectors/plugins/feishu-plugin.ts");
+      const { feishuPlugin } = providerExports("feishu");
       const ctx = {
         endpoint: {
           id: "ep_retry_230027",

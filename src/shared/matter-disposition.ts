@@ -220,7 +220,7 @@ export function isActionableUrgentInboxItem(
 
 /**
  * Pending inbox items (approvals or plan reviews) that originate outside a top-level Matter
- * (e.g. Feishu/WeChat outbound approval or partner direct chat approval/plan).
+ * (e.g. external outbound approval or partner direct chat approval/plan).
  */
 export function selectExternalPendingInboxItems(
   inboxItems: readonly InboxItem[],

@@ -1,14 +1,13 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  detectGitRemoteProvider,
-  inspectWorkspaceDeliveryProfile,
-  normalizeCiCheckState,
-} from "./workspace-delivery.ts";
+import { inspectWorkspaceDeliveryProfile } from "./workspace-delivery.ts";
+
+const { detectGitRemoteProvider, normalizeCiCheckState } = providerExports("github");
 
 test("inspectWorkspaceDeliveryProfile hides git/terminal/PR actions for ordinary non-git folders and enables them for git repos", async () => {
   const root = mkdtempSync(join(tmpdir(), "kl-delivery-test-"));

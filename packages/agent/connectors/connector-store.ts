@@ -720,7 +720,8 @@ export class ConnectorStore {
   }
 
   matchesChatOrigin(endpoint: PlatformEndpoint): boolean {
-    if (!isImChatPlatform(endpoint.platform)) return true;
+    // A stored origin remains authoritative while its connector is offline,
+    // disabled or not installed during an upgrade.
     const origin = this.db.prepare("SELECT app_id, actor_id FROM connector_chat_origins WHERE endpoint_id = ?")
       .get(endpoint.id) as { app_id?: string; actor_id?: string } | undefined;
     return (!origin?.app_id || origin.app_id === endpoint.externalAppId) &&

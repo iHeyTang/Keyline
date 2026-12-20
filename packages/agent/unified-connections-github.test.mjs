@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
@@ -7,8 +8,9 @@ import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
-import { parseGitHubRepoSlug } from "./connectors/github-workspace.ts";
 import { QrOnboardingService } from "./connectors/qr-onboarding.ts";
+
+const { parseGitHubRepoSlug } = providerExports("github");
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), "keyline-unified-conn-"));

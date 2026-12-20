@@ -1,3 +1,4 @@
+import "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -508,9 +509,13 @@ test("AgentEngine end-to-end RPCs: automation_draft_from_text -> automation_appl
 });
 
 test("explicit external push uses active provider, never another endpoint or ambiguous account", (t) => {
-  for (const slug of ["keyline-connector-slack","keyline-connector-telegram","agent-wechat"]) {
+  for (const [slug, name, shortName] of [
+    ["keyline-connector-slack", "Slack", "Slack"],
+    ["keyline-connector-telegram", "Telegram", "Telegram"],
+    ["agent-wechat", "微信（Agent WeChat）", "微信扩展"],
+  ]) {
     const platform = "ext:" + slug;
-    registerDynamicPlatformMetadata({ platform, role:"im_chat", canSendProactive:true });
+    registerDynamicPlatformMetadata({ platform, name, shortName, role:"im_chat", canSendProactive:true });
     t.after(() => unregisterDynamicPlatformMetadata(platform));
   }
   const ctx={agents:[],projects:[],playbooks:[],externalChannelLinks:[],timeZone:"Asia/Shanghai"};
@@ -522,7 +527,9 @@ test("explicit external push uses active provider, never another endpoint or amb
   assert.equal(draft("Slack",[mk(one.endpoint.platform,"off",false),hook]).notifyConnectorBindingId,undefined);
   assert.equal(draft("Slack",[one,mk(one.endpoint.platform,"two")]).notifyConnectorBindingId,undefined);
   assert.equal(draft("Telegram",[mk("ext:keyline-connector-telegram","bot")]).notifyConnectorBindingId,"binding-bot");
-  assert.equal(draft("微信",[mk("ext:agent-wechat","device")]).notifyConnectorBindingId,"binding-device");
+  for (const name of ["微信", "微信插件", "微信扩展", "Agent WeChat"]) {
+    assert.equal(draft(name,[mk("ext:agent-wechat","device")]).notifyConnectorBindingId,"binding-device");
+  }
   assert.equal(draft("微信",[mk("ext:agent-wechat","device"),mk("wechat","native")]).notifyConnectorBindingId,undefined);
   assert.equal(draft("Webhook",[hook]).notifyExternalChatId,"webhook:default");
   assert.equal(draft("Slack",[hook]).notifyConnectorBindingId,undefined);

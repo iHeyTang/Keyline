@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { syncProviderUis } from "../plugins/provider-sync";
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "../shared/panel.css";
@@ -26,18 +27,22 @@ const Launcher = lazy(() =>
 const ScreenshotOverlay = lazy(() =>
   import("../panels/ScreenshotOverlay").then(({ ScreenshotOverlay }) => ({ default: ScreenshotOverlay })),
 );
-const Settings = lazy(() =>
-  import("../settings/Settings").then(({ Settings }) => ({ default: Settings })),
-);
+const Settings = lazy(async () => {
+  const view = import("../settings/Settings").then(({ Settings }) => ({ default: Settings }));
+  await syncProviderUis();
+  return view;
+});
 const PinnedToolWindow = lazy(() =>
   import("../a2ui/PinnedToolWindow").then(({ PinnedToolWindow }) => ({ default: PinnedToolWindow })),
 );
 const PinnedScreenshotWindow = lazy(() =>
   import("../panels/PinnedScreenshotWindow").then(({ PinnedScreenshotWindow }) => ({ default: PinnedScreenshotWindow })),
 );
-const AgentWorkspaceWindow = lazy(() =>
-  import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow })),
-);
+const AgentWorkspaceWindow = lazy(async () => {
+  const view = import("../panels/AgentWorkspaceWindow").then(({ AgentWorkspaceWindow }) => ({ default: AgentWorkspaceWindow }));
+  await syncProviderUis();
+  return view;
+});
 const DesktopPetWindow = lazy(() =>
   import("../panels/DesktopPetWindow").then(({ DesktopPetWindow }) => ({ default: DesktopPetWindow })),
 );

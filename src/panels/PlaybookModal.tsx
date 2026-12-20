@@ -24,19 +24,6 @@ import { tr, useI18n } from "../shared/i18n";
 
 const SHORTCUT_APP_PRESET_LABELS = APP_RULE_PRESETS.slice(0, 6).map((p) => p.label);
 
-function localizeAppPresetLabel(label: string): string {
-  switch (label) {
-    case "飞书": return tr("飞书", "Feishu");
-    case "微信": return tr("微信", "WeChat");
-    case "浏览器": return tr("浏览器", "Browser");
-    case "代码编辑器": return tr("代码编辑器", "Code Editor");
-    case "终端": return tr("终端", "Terminal");
-    case "邮件": return tr("邮件", "Mail");
-    case "钉钉": return tr("钉钉", "DingTalk");
-    default: return label;
-  }
-}
-
 function localizeFileExtPresetLabel(label: string): string {
   switch (label) {
     case "全部文件": return tr("全部文件", "All Files");
@@ -555,7 +542,7 @@ export function PlaybookEditorModal({
                       <span className="pp-onboard-optional">{tr("选填 · 仅在指定软件里自动推荐，留空表示所有软件通用", "Optional · Auto-suggest only in these apps; leave blank for all apps")}</span>
                     </label>
                     <div className="pp-shortcut-ext-presets" role="group" aria-label={tr("常用应用预设", "Common app presets")}>
-                      {SHORTCUT_APP_PRESET_LABELS.map((label) => {
+                      {SHORTCUT_APP_PRESET_LABELS.map((label, index) => {
                         const active = matchApps.some((item) => item.toLowerCase() === label.toLowerCase());
                         return (
                           <button
@@ -571,7 +558,7 @@ export function PlaybookEditorModal({
                               );
                             }}
                           >
-                            {localizeAppPresetLabel(label)}
+                            {APP_RULE_PRESETS[index]?.label ?? label}
                           </button>
                         );
                       })}
@@ -606,7 +593,7 @@ export function PlaybookEditorModal({
                       type="text"
                       className="pp-onboard-input"
                       value={matchUrlsText}
-                      placeholder={tr("例如：github.com, feishu.cn（逗号分隔，留空不限）", "e.g., github.com, feishu.cn (comma separated, blank for any)")}
+                      placeholder={tr("例如：example.org, docs.example.com（逗号分隔，留空不限）", "e.g., example.org, docs.example.com (comma separated, blank for any)")}
                       onChange={(e) => setMatchUrlsText(e.target.value)}
                     />
                   </div>

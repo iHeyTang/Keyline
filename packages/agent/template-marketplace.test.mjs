@@ -527,6 +527,7 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
 
 test("Marketplace negotiates the same compatible artifact on every public route and guards legacy servers", async () => {
   const calls = [];
+  let connectorProvider;
   let compatibilityVersion;
   let stale = false;
   const cloud = {
@@ -541,7 +542,7 @@ test("Marketplace negotiates the same compatible artifact on every public route 
     const u = new URL(url);
     calls.push([u, "GET"]);
     if (u.pathname.endsWith("/download")) return new Response("sample");
-    return Response.json({ok: true, compatibilityVersion, items: [], template: {
+    return Response.json({ok: true, compatibilityVersion, connectorProvider, items: [], template: {
       slug: "sample", ...(stale ? {packSha256: "0".repeat(64)} : {}),
     }});
   });
@@ -553,6 +554,7 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   assert.equal(calls[3][0].searchParams.get("track"), "0");
   for (const [url] of calls) {
     assert.equal(url.searchParams.get("pluginSchema"), "3");
+    assert.equal(url.searchParams.get("connectorProvider"), "1");
     assert.equal(url.searchParams.get("startOnEnable"), "1");
     assert.equal(url.searchParams.get("os"), {darwin:"macos",win32:"windows"}[process.platform] || "linux");
   }
@@ -565,6 +567,11 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   compatibilityVersion = 1;
   await publish({pluginSchema:3});
   assert.equal(calls.filter(([,m])=>m==="POST").length,2);
+  await assert.rejects(publish({pluginSchema:3,connectorProvider:1}), /升级市场服务/);
+  assert.equal(calls.filter(([,m]) => m==="POST").length, 2);
+  connectorProvider = 1;
+  await publish({pluginSchema:3,connectorProvider:1});
+  assert.equal(calls.filter(([,m]) => m==="POST").length, 3);
   stale = true;
   await assert.rejects(client.downloadTemplateArchive("sample"), /版本不一致/);
   await client.listCatalog({spaceId:"space"});

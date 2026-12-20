@@ -435,7 +435,7 @@
   padding: 24px;
 }
 
-/* Feishu-style unified file filter bar (全部 · 文档 · 媒体 · 本地目录 + 新建) */
+/* Unified file filter bar (全部 · 文档 · 媒体 · 本地目录 + 新建) */
 .pp-ws-file-bar {
   flex: none;
   display: flex;

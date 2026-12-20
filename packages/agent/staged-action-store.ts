@@ -1,3 +1,4 @@
+import { providers } from "./connectors/provider-runtime.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -39,13 +40,10 @@ export function formatStagedActionTypeLabel(type: StagedActionType): string {
   switch (type) {
     case "workspace_apply": return "应用改动到目录";
     case "git_create_pr": return "推送分支并提 PR";
-    case "feishu_bitable_update": return "更新飞书表格";
-    case "feishu_bitable_create": return "新增飞书记录";
-    case "feishu_doc_comment": return "飞书文档评论";
     case "connector_reply": return "发送外部消息";
-    case "github_issue_comment": return "GitHub 评论";
     case "project_wiki_write": return "写入项目 Wiki";
     case "micro_tool_run": return "运行小工具动作";
+    default: return providers.find(p => p.actionLabels?.[type])?.actionLabels?.[type] ?? type;
   }
 }
 

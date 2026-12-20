@@ -1,10 +1,20 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
+import { providerUI } from "./connectors/provider-runtime.ts";
+import { setProviderUis } from "../../src/plugins/provider-ui.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
-import {
+import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
+import { AgentStore } from "./store.ts";
+import { parseAgentSnippetBlock } from "../../src/panels/agent-snippets.ts";
+
+setProviderUis(providerUI());
+
+const {
   buildOfficialLarkMcpConfig,
   clearFeishuTenantTokenCache,
   defaultLarkCliTokenStoreDir,
@@ -14,11 +24,7 @@ import {
   parseFeishuResourceRef,
   resolveLarkCliWritableDirs,
   syncFeishuConnectorToLarkCli,
-} from "./connectors/feishu-workspace.ts";
-import { LocalMcpBridge } from "./mcp-bridge.ts";
-import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
-import { AgentStore } from "./store.ts";
-import { parseAgentSnippetBlock } from "../../src/panels/agent-snippets.ts";
+} = providerExports("feishu");
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -834,18 +840,16 @@ test("readFeishuDocument honors Bitable URL ?table & ?view filters, auto-paginat
   }
 });
 
-test("builtin feishu-liaison skill guides agents to inspect lark-cli auth scopes and initiate same-turn OAuth", async () => {
-  const { readFileSync } = await import("node:fs");
-  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+test("packaged feishu-liaison skill guides agents to inspect lark-cli auth scopes and initiate same-turn OAuth", () => {
+  const skillText = providerExports("feishu").feishuLegacySkills[0].instructions;
   assert.match(skillText, /lark-cli auth scopes/);
   assert.match(skillText, /lark-cli auth login --no-wait --json/);
   assert.match(skillText, /feishu_oauth/);
   assert.match(skillText, /https:\/\/open\.feishu\.cn\/app\/<App ID>\/auth/);
 });
 
-test("builtin feishu-liaison skill guides agents to inspect thread context, handle 230027 proactively, and materialize image/file attachments instead of stopping at placeholders", async () => {
-  const { readFileSync } = await import("node:fs");
-  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+test("packaged feishu-liaison skill guides agents to inspect thread context, handle 230027 proactively, and materialize image/file attachments instead of stopping at placeholders", () => {
+  const skillText = providerExports("feishu").feishuLegacySkills[0].instructions;
   assert.match(skillText, /当前话题 \/ 被回复的上文消息/);
   assert.match(skillText, /partner_search_channel_history/);
   assert.match(skillText, /attachments\[\]\.artifactId/);
@@ -859,7 +863,7 @@ test("builtin feishu-liaison skill guides agents to inspect thread context, hand
 });
 
 test("classifyFeishuApiError handles IM 230027 with existing-app permission card and user OAuth option", async () => {
-  const { classifyFeishuApiError } = await import("./connectors/feishu-workspace.ts");
+  const { classifyFeishuApiError } = providerExports("feishu");
   const guidance = classifyFeishuApiError({
     httpStatus: 400,
     data: { code: 230027, msg: "Lack of necessary permissions" },
@@ -1104,8 +1108,8 @@ test("resolveLarkCliWritableDirs exposes ~/.lark-cli and platform token store di
   }
 });
 
-test("builtin feishu-liaison skill prevents redundant feishu_bridge_sync calls and blind member-lookup detours", () => {
-  const skillText = readFileSync(new URL("./skills/feishu-liaison/SKILL.md", import.meta.url), "utf8");
+test("packaged feishu-liaison skill prevents redundant feishu_bridge_sync calls and blind member-lookup detours", () => {
+  const skillText = providerExports("feishu").feishuLegacySkills[0].instructions;
   assert.match(skillText, /configuredForThisApp:\s*true/);
   assert.match(skillText, /严禁重复调用 `feishu_bridge_sync`/);
   assert.match(skillText, /不要为了 `lark-cli --as user` 盲调 `feishu_oauth`/);

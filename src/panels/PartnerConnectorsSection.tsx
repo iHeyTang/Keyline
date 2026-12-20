@@ -1,3 +1,4 @@
+import { providerUnavailable, useProviderUis } from "../plugins/provider-ui";
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
 import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -21,7 +22,6 @@ import type {
   PartnerConnectorUpsertInput,
   PlatformEndpointSummary,
 } from "../../packages/agent/protocol.ts";
-import { isImChatPlatform } from "../../packages/agent/connectors/types.ts";
 import {
   buildDefaultExternalConfig,
   CalloutAlertIcon,
@@ -52,6 +52,7 @@ import { connectorPlugin } from "../plugins/connectors";
 import {
   defaultPartnerPlatform, directMessageScanHint, getPartnerCatalog as getPlatformCatalog,
   getPlatformLabels, getPlatformShortLabels as getPlatformShort, PLATFORM_LOGOS, sharesAccountBridge,
+  mergePlatformCatalog, pluginVersionLabel, usesGenericFields, usesProviderUi,
   type PlatformCatalogItem as ConnectorPlatformCatalogItem,
 } from "../plugins/connector-catalog";
 
@@ -365,9 +366,10 @@ export function PartnerConnectorsSection({
   onOpenGlobalConnections?: () => void;
 }) {
   const { tr, locale } = useI18n();
-  const platformCatalog = useMemo(() => getPlatformCatalog(tr), [tr]);
-  const platformLabels = useMemo(() => getPlatformLabels(tr), [tr]);
-  const platformShort = useMemo(() => getPlatformShort(tr), [tr]);
+  const providerEntries = useProviderUis();
+  const platformCatalog = useMemo(() => getPlatformCatalog(tr), [tr,providerEntries]);
+  const platformLabels = useMemo(() => getPlatformLabels(tr), [tr,providerEntries]);
+  const platformShort = useMemo(() => getPlatformShort(tr), [tr,providerEntries]);
   const statusMeta = useMemo(() => getStatusMeta(tr), [tr]);
   const modeLabels = useMemo(() => getModeLabels(tr), [tr]);
   const groupReplyChoiceLabels = useMemo(() => getGroupReplyChoiceLabels(tr), [tr]);
@@ -397,6 +399,10 @@ export function PartnerConnectorsSection({
   const [editTab, setEditTab] = useState<"settings" | "sessions">("settings");
   const [qrOption, setQrOption] = useState("");
   const plugin = connectorPlugin(form.platform);
+  const missingPlugin = providerUnavailable(form.platform);
+  useEffect(() => {
+    if (modalOpen && missingPlugin) setModalOpen(false);
+  }, [modalOpen, missingPlugin]);
   const updatePluginFields = (patch: Record<string, string>) =>
     setForm(prev => ({ ...prev, pluginFields: { ...prev.pluginFields, ...patch } }));
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -418,18 +424,17 @@ export function PartnerConnectorsSection({
     return map;
   }, [platformCatalogMeta]);
 
-  const effectiveCatalog = useMemo<readonly ConnectorPlatformCatalogItem[]>(() => {
-    const extItems: ConnectorPlatformCatalogItem[] = platformCatalogMeta
-      .filter((m) => !m.isBuiltin && (m.role === "im_chat" || m.role === "feed"))
-      .map((m) => ({
-        platform: m.platform,
-        name: m.name,
-        category: translateExternalCategory(m.category, tr),
-        tagline: m.tagline,
-        capabilities: m.capabilities.map((cap) => translateExternalCapability(cap, tr)),
-      }));
-    return [...platformCatalog, ...extItems];
-  }, [platformCatalog, platformCatalogMeta, tr]);
+  const effectiveCatalog = useMemo(() =>
+    mergePlatformCatalog(platformCatalog, platformCatalogMeta, tr, meta => {
+      if (meta.role !== "im_chat" && meta.role !== "feed") return undefined;
+      return {
+        platform: meta.platform,
+        name: meta.name,
+        category: translateExternalCategory(meta.category, tr),
+        tagline: meta.tagline,
+        capabilities: meta.capabilities.map(cap => translateExternalCapability(cap, tr)),
+      };
+    }), [platformCatalog, platformCatalogMeta, tr]);
 
   const getLogo = useCallback((platform: ConnectorPlatform) =>
     resolvePlatformLogoSrc(platform, catalogByPlatform, PLATFORM_LOGOS), [catalogByPlatform]);
@@ -458,14 +463,18 @@ export function PartnerConnectorsSection({
     />
   ), [getLogo]);
 
+  const loadGeneration = useRef(0);
   const loadData = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     if (!agentId) {
+      setLoading(false);
       setRecords([]);
       setThreads([]);
       const [eps, catalog] = await Promise.all([
         workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []),
         workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
       ]);
+      if (generation !== loadGeneration.current) return;
       setAllEndpoints(Array.isArray(eps) ? eps : []);
       setPlatformCatalogMeta(Array.isArray(catalog) ? catalog : []);
       return;
@@ -478,6 +487,7 @@ export function PartnerConnectorsSection({
         workspaceRpc<PlatformEndpointSummary[]>("endpoints_list").catch(() => []),
         workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
       ]);
+      if (generation !== loadGeneration.current) return;
       const nextRecords = Array.isArray(list) ? list : [];
       setRecords(nextRecords);
       onCountChange?.(nextRecords.length);
@@ -485,19 +495,20 @@ export function PartnerConnectorsSection({
       setAllEndpoints(Array.isArray(eps) ? eps : []);
       setPlatformCatalogMeta(Array.isArray(catalog) ? catalog : []);
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, [agentId, onCountChange]);
 
   useEffect(() => {
     void loadData();
-  }, [loadData]);
+  }, [loadData,providerEntries]);
 
   useEffect(() => {
+    const generation = loadGeneration.current;
     const timer = window.setTimeout(() => {
       void workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list")
         .then((catalog) => {
-          if (Array.isArray(catalog)) setPlatformCatalogMeta(catalog);
+          if (generation === loadGeneration.current && Array.isArray(catalog)) setPlatformCatalogMeta(catalog);
         })
         .catch(() => {});
     }, 60);
@@ -541,7 +552,7 @@ export function PartnerConnectorsSection({
     setModalOpen(false);
   }, [activeSidecarTarget, installSnapshot]);
 
-  const isQrFlowActive = modalOpen
+  const isQrFlowActive = modalOpen && !missingPlugin
     && !form.bindingId
     && Boolean(agentId)
     && isQrPlatform(form.platform)
@@ -710,7 +721,7 @@ export function PartnerConnectorsSection({
         modes: extDefaults?.modes ?? (meta?.role === "feed" ? ["observe_and_digest"] : ["interactive","observe_and_digest"]),
         scope: {
           allowDm: extDefaults?.allowDm ?? true,
-          dmPolicy: extDefaults?.dmPolicy ?? (personalIm || meta?.isBuiltin ? "open" : "owner_only"),
+          dmPolicy: extDefaults?.dmPolicy ?? (personalIm || usesProviderUi(meta) ? "open" : "owner_only"),
           groupPolicy: extDefaults?.groupPolicy ?? (meta?.supportsGroups ? "mention_only" : "disabled"),
           groupReplyMode: extDefaults?.groupReplyMode ?? "mention_only",
         },
@@ -1141,7 +1152,7 @@ export function PartnerConnectorsSection({
             </span>
             <div className="pp-conn-tile-titles">
               <span className="pp-conn-tile-name">{item.name}</span>
-              <span className="pp-conn-tile-cat">{item.category}</span>
+              <span className="pp-conn-tile-cat">{item.category}{pluginVersionLabel(catalogByPlatform.get(item.platform), tr)}</span>
             </div>
           </div>
           <span className="pp-conn-tile-cta">
@@ -1266,10 +1277,12 @@ export function PartnerConnectorsSection({
               const { status, lastError } = getConnectorStatus(record.endpoint);
               const st = statusMeta[status] ?? statusMeta.idle;
               const busy = busyBindingId === record.binding.id;
-              const liveState = record.binding.enabled ? st.state : "offline";
+              const unavailable = providerUnavailable(record.endpoint.platform);
+              const liveState = !unavailable && record.binding.enabled ? st.state : "offline";
               const platformShort = getShort(record.endpoint.platform);
               const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
               const recMeta = catalogByPlatform.get(record.endpoint.platform);
+              const versionLabel = unavailable ? "" : pluginVersionLabel(recMeta, tr);
               const isChatPlatform = recMeta?.role === "im_chat";
               const recPersonalIm = isPersonalAccountIm(recMeta, record.endpoint.identityKind);
               const recSupportsGroups = !!recMeta?.supportsGroups;
@@ -1285,8 +1298,10 @@ export function PartnerConnectorsSection({
                       <div className="pp-conn-live-identity">
                         <div className="pp-conn-live-head">
                           <span className="pp-set-label">{record.endpoint.label}</span>
-                          {!labelIncludesPlatform && (
-                            <span className="pp-skill-source">{platformShort}</span>
+                          {(!labelIncludesPlatform || versionLabel) && (
+                            <span className="pp-skill-source">
+                              {labelIncludesPlatform ? versionLabel.replace(/^ · /, "") : platformShort + versionLabel}
+                            </span>
                           )}
                           {record.endpoint.externalActorName && (
                             <span className="pp-conn-handle">@{record.endpoint.externalActorName}</span>
@@ -1294,9 +1309,9 @@ export function PartnerConnectorsSection({
                         </div>
                         <div className="pp-conn-live-sub">
                           <span className="pp-conn-status-text" data-state={liveState}>
-                            {record.binding.enabled ? st.label : tr("已停用", "Disabled")}
+                            {unavailable ? tr("请安装或启用对应插件，原绑定已保留", "Install or enable the plugin to restore this binding") : record.binding.enabled ? st.label : tr("已停用", "Disabled")}
                           </span>
-                          {connThreads.length > 0 && (
+                          {!unavailable && connThreads.length > 0 && (
                             <>
                               <span className="pp-conn-live-stat" aria-hidden="true">·</span>
                               <button
@@ -1321,6 +1336,11 @@ export function PartnerConnectorsSection({
 
                     <div className="pp-conn-live-trail">
                       <div className="pp-conn-live-actions">
+                        {unavailable ? (
+                          onOpenGlobalConnections && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpenGlobalConnections}>
+                            {tr("管理外部连接", "Manage Connections")}
+                          </button>
+                        ) : <>
                         <button
                           type="button"
                           className="pp-conn-act-btn"
@@ -1339,6 +1359,7 @@ export function PartnerConnectorsSection({
                         >
                           {tr("配置", "Configure")}
                         </button>
+                        </>}
                         <button
                           type="button"
                           className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
@@ -1351,8 +1372,8 @@ export function PartnerConnectorsSection({
                       </div>
                       <span className="pp-conn-trail-sep" aria-hidden="true" />
                       <Switch
-                        checked={record.binding.enabled}
-                        disabled={busy}
+                        checked={!unavailable && record.binding.enabled}
+                        disabled={unavailable || busy}
                         onChange={(e) => { void handleToggle(record.binding.id, e.target.checked); }}
                       />
                     </div>
@@ -1702,7 +1723,7 @@ export function PartnerConnectorsSection({
                   "Reuse an existing {platform} connection from the app pool without scanning again or re-entering credentials.",
                   { platform: getLabel(form.platform) },
                 )}
-                {isImChatPlatform(form.platform) && tr(
+                {activePlatformMeta?.role === "im_chat" && tr(
                   "（每个 IM 机器人同时仅归属 1 个聊天伙伴，已被占用时可一键转绑）",
                   " (Each IM bot belongs to one Partner at a time; if already assigned, you can transfer it in one click.)",
                 )}
@@ -1713,7 +1734,7 @@ export function PartnerConnectorsSection({
                   const st = statusMeta[getConnectorStatus(ep).status] ?? statusMeta.idle;
                   const liveState = ep.enabled ? st.state : "offline";
                   const otherHolders = item.bindings.filter((b) => b.agentId !== agentId);
-                  const occupiedByOther = isImChatPlatform(ep.platform) && otherHolders.length > 0;
+                  const occupiedByOther = catalogByPlatform.get(ep.platform)?.role === "im_chat" && otherHolders.length > 0;
                   return (
                     <div key={ep.id} className="pp-conn-live-item">
                       <div className="pp-conn-live-top">
@@ -1913,7 +1934,7 @@ export function PartnerConnectorsSection({
                         platform: getShort(form.platform),
                       })
                     : activePlatformMeta?.shortQrPoll
-                      ? directMessageScanHint(tr)
+                      ? directMessageScanHint(tr,form.platform)
                       : tr("打开手机{platform}扫一扫，确认后自动创建并完成绑定", "Scan with mobile {platform} and confirm to automatically create and bind the bot", {
                           platform: getShort(form.platform),
                         })}
@@ -1989,7 +2010,7 @@ export function PartnerConnectorsSection({
                   </div>
                 )}
 
-                {(isExternalPlatformId(form.platform) || activePlatformMeta?.configFields) && (
+                {usesGenericFields(form.platform, activePlatformMeta) && (
                   <>
                     {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                       <div style={{ padding: "10px 14px" }}>

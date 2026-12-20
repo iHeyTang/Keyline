@@ -164,7 +164,6 @@ export function formatRemoteMatterHandoffResolutionNotice(params: {
 // Preserve existing imports for bundled and older integrations.
 export { MATTER_HANDOFF_CARD_ACTION as FEISHU_MATTER_HANDOFF_CARD_ACTION };
 export type FeishuMatterHandoffCardParams = RemoteMatterHandoffCardParams;
-export { buildFeishuMatterHandoffCard } from "./plugins/feishu-handoff-card.ts";
 
 const LEADING_TASK_CODE_RE = /^(?:(#T\d+)(?:\s*[:：,，、\-]\s*|\s+)|(T\d+)(?:\s*[:：,，、\-]\s*|\s+))(.+)$/is;
 const BARE_NUM_RE = /^(?:选\s*|选择\s*|第\s*)?(\d+)(?:\s*(?:个|项))?(?:[。！!.~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;

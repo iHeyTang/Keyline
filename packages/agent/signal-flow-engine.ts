@@ -1,3 +1,4 @@
+import { connectorHooks } from "./connectors/provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, join, relative, resolve } from "node:path";
@@ -505,6 +506,7 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
 }
 
 export class SignalFlowEngine {
+  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly deps: SignalFlowEngineDeps;
   private readonly nextDueAt = new Map<string, number>();
   private readonly inFlight = new Set<string>();
@@ -514,6 +516,7 @@ export class SignalFlowEngine {
 
   constructor(deps: SignalFlowEngineDeps) {
     this.deps = deps;
+    this.setProviderHooks = connectorHooks(deps);
   }
 
   start(): void {

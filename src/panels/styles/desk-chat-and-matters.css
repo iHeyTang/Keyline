@@ -1774,44 +1774,17 @@
   opacity: 0.85;
 }
 
-.pp-origin-pill[data-platform="feishu"] {
+.pp-origin-pill[data-scope="dm"] {
   color: #1668dc;
   background: rgba(22, 104, 220, 0.08);
   border-color: rgba(22, 104, 220, 0.16);
 }
 
-.pp-origin-pill[data-platform="feishu"][data-scope="group"],
-.pp-origin-pill[data-platform="feishu"][data-scope="relay"] {
+.pp-origin-pill[data-scope="group"],
+.pp-origin-pill[data-scope="relay"] {
   color: #0e7c7b;
   background: rgba(14, 124, 123, 0.09);
   border-color: rgba(14, 124, 123, 0.2);
-}
-
-.pp-origin-pill[data-platform="dingtalk"],
-.pp-origin-pill[data-platform="wecom"] {
-  color: #1677ff;
-  background: rgba(22, 119, 255, 0.08);
-  border-color: rgba(22, 119, 255, 0.16);
-}
-
-.pp-origin-pill[data-platform="wecom"][data-scope="group"],
-.pp-origin-pill[data-platform="wecom"][data-scope="relay"] {
-  color: #0e7c7b;
-  background: rgba(14, 124, 123, 0.09);
-  border-color: rgba(14, 124, 123, 0.2);
-}
-
-.pp-origin-pill[data-platform="wechat"],
-.pp-origin-pill[data-platform="ext:agent-wechat"] {
-  color: #06964b;
-  background: rgba(7, 193, 96, 0.1);
-  border-color: rgba(7, 193, 96, 0.22);
-}
-
-.pp-origin-pill[data-platform="reddit"] {
-  color: #c2410c;
-  background: rgba(234, 88, 12, 0.08);
-  border-color: rgba(234, 88, 12, 0.18);
 }
 
 .pp-origin-sep {
@@ -1867,25 +1840,10 @@
   border-color: rgba(14, 124, 123, 0.2);
 }
 
-.pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"],
-.pp-conv-scope-tag[data-platform="dingtalk"][data-scope="dm"],
-.pp-conv-scope-tag[data-platform="wecom"][data-scope="dm"] {
+.pp-conv-scope-tag[data-scope="dm"] {
   color: #1668dc;
   background: rgba(22, 104, 220, 0.08);
   border-color: rgba(22, 104, 220, 0.16);
-}
-
-.pp-conv-scope-tag[data-platform="wechat"],
-.pp-conv-scope-tag[data-platform="ext:agent-wechat"] {
-  color: #06964b;
-  background: rgba(7, 193, 96, 0.1);
-  border-color: rgba(7, 193, 96, 0.22);
-}
-
-.pp-conv-scope-tag[data-platform="reddit"] {
-  color: #c2410c;
-  background: rgba(234, 88, 12, 0.08);
-  border-color: rgba(234, 88, 12, 0.18);
 }
 
 /* Option A: External platform conversations nested under each partner */
@@ -2169,27 +2127,17 @@
   color: var(--keyline-text-primary);
 }
 
-.pp-ext-switcher-trigger[data-platform="feishu"],
-.pp-ext-switcher-trigger[data-platform="wecom"] {
+.pp-ext-switcher-trigger[data-scope="dm"] {
   color: #1668dc;
   background: rgba(22, 104, 220, 0.08);
   border-color: rgba(22, 104, 220, 0.18);
 }
 
-.pp-ext-switcher-trigger[data-platform="feishu"][data-scope="group"],
-.pp-ext-switcher-trigger[data-platform="feishu"][data-scope="relay"],
-.pp-ext-switcher-trigger[data-platform="wecom"][data-scope="group"],
-.pp-ext-switcher-trigger[data-platform="wecom"][data-scope="relay"] {
+.pp-ext-switcher-trigger[data-scope="group"],
+.pp-ext-switcher-trigger[data-scope="relay"] {
   color: #0e7c7b;
   background: rgba(14, 124, 123, 0.09);
   border-color: rgba(14, 124, 123, 0.22);
-}
-
-.pp-ext-switcher-trigger[data-platform="wechat"],
-.pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
-  color: #06964b;
-  background: rgba(7, 193, 96, 0.1);
-  border-color: rgba(7, 193, 96, 0.24);
 }
 
 .pp-ext-switcher-menu {
@@ -2497,48 +2445,19 @@
     border-color: rgba(255, 255, 255, 0.12);
   }
 
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="feishu"],
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="wecom"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="dingtalk"][data-scope="dm"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="wecom"][data-scope="dm"] {
+  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-scope="dm"],
+  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-scope="dm"] {
     color: #7cc0ff;
     background: rgba(59, 130, 246, 0.16);
     border-color: rgba(96, 165, 250, 0.28);
   }
 
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="feishu"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="feishu"][data-scope="relay"],
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="wecom"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="wecom"][data-scope="relay"],
+  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-scope="group"],
+  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-scope="relay"],
   :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-scope="group"] {
     color: #5eead4;
     background: rgba(20, 184, 166, 0.16);
     border-color: rgba(45, 212, 191, 0.28);
-  }
-
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="ext:agent-wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="ext:agent-wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wechat"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
-    color: #4ade80;
-    background: rgba(34, 197, 94, 0.16);
-    border-color: rgba(74, 222, 128, 0.3);
-  }
-
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="dingtalk"] {
-    color: #7cc0ff;
-    background: rgba(59, 130, 246, 0.16);
-    border-color: rgba(96, 165, 250, 0.28);
-  }
-
-  :root:not([data-keyline-appearance="light"]) .pp-origin-pill[data-platform="reddit"],
-  :root:not([data-keyline-appearance="light"]) .pp-conv-scope-tag[data-platform="reddit"] {
-    color: #fdba74;
-    background: rgba(251, 146, 60, 0.16);
-    border-color: rgba(251, 146, 60, 0.28);
   }
 
   :root:not([data-keyline-appearance="light"]) .pp-origin-handoff {
@@ -2552,25 +2471,20 @@
     border-color: rgba(255, 255, 255, 0.12);
   }
 
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="feishu"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wecom"] {
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-scope="dm"] {
     color: #7cc0ff;
     background: rgba(59, 130, 246, 0.16);
     border-color: rgba(96, 165, 250, 0.28);
   }
 
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="relay"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="relay"],
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-scope="group"],
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-scope="relay"],
   :root:not([data-keyline-appearance="light"]) .pp-partner-ext-icon[data-scope="group"] {
     color: #5eead4;
   }
 
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="relay"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="group"],
-  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="relay"] {
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-scope="group"],
+  :root:not([data-keyline-appearance="light"]) .pp-ext-switcher-trigger[data-scope="relay"] {
     background: rgba(20, 184, 166, 0.16);
     border-color: rgba(45, 212, 191, 0.28);
   }
@@ -2591,48 +2505,19 @@
   border-color: rgba(255, 255, 255, 0.12);
 }
 
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="feishu"],
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="wecom"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="feishu"][data-scope="dm"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="dingtalk"][data-scope="dm"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="wecom"][data-scope="dm"] {
+:root[data-keyline-appearance="dark"] .pp-origin-pill[data-scope="dm"],
+:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-scope="dm"] {
   color: #7cc0ff;
   background: rgba(59, 130, 246, 0.16);
   border-color: rgba(96, 165, 250, 0.28);
 }
 
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="feishu"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="feishu"][data-scope="relay"],
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="wecom"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="wecom"][data-scope="relay"],
+:root[data-keyline-appearance="dark"] .pp-origin-pill[data-scope="group"],
+:root[data-keyline-appearance="dark"] .pp-origin-pill[data-scope="relay"],
 :root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-scope="group"] {
   color: #5eead4;
   background: rgba(20, 184, 166, 0.16);
   border-color: rgba(45, 212, 191, 0.28);
-}
-
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="wechat"],
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="ext:agent-wechat"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="wechat"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="ext:agent-wechat"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wechat"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="ext:agent-wechat"] {
-  color: #4ade80;
-  background: rgba(34, 197, 94, 0.16);
-  border-color: rgba(74, 222, 128, 0.3);
-}
-
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="dingtalk"] {
-  color: #7cc0ff;
-  background: rgba(59, 130, 246, 0.16);
-  border-color: rgba(96, 165, 250, 0.28);
-}
-
-:root[data-keyline-appearance="dark"] .pp-origin-pill[data-platform="reddit"],
-:root[data-keyline-appearance="dark"] .pp-conv-scope-tag[data-platform="reddit"] {
-  color: #fdba74;
-  background: rgba(251, 146, 60, 0.16);
-  border-color: rgba(251, 146, 60, 0.28);
 }
 
 :root[data-keyline-appearance="dark"] .pp-origin-handoff {
@@ -2646,25 +2531,20 @@
   border-color: rgba(255, 255, 255, 0.12);
 }
 
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="feishu"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wecom"] {
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-scope="dm"] {
   color: #7cc0ff;
   background: rgba(59, 130, 246, 0.16);
   border-color: rgba(96, 165, 250, 0.28);
 }
 
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="relay"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="relay"],
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-scope="group"],
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-scope="relay"],
 :root[data-keyline-appearance="dark"] .pp-partner-ext-icon[data-scope="group"] {
   color: #5eead4;
 }
 
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="feishu"][data-scope="relay"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="group"],
-:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-platform="wecom"][data-scope="relay"] {
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-scope="group"],
+:root[data-keyline-appearance="dark"] .pp-ext-switcher-trigger[data-scope="relay"] {
   background: rgba(20, 184, 166, 0.16);
   border-color: rgba(45, 212, 191, 0.28);
 }

@@ -1,3 +1,4 @@
+import { useProviderUis } from "../plugins/provider-ui";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type {
@@ -220,6 +221,7 @@ export function CommandPaletteModal({
     };
   }, [open, query, canFulltext]);
 
+  const providers = useProviderUis();
   const items = useMemo<CommandPaletteActionItem[]>(() => {
     const q = query.trim().toLowerCase();
     const out: CommandPaletteActionItem[] = [];
@@ -317,7 +319,7 @@ export function CommandPaletteModal({
         id: "cmd:automations",
         group: quickCommandsGroup,
         title: tr("打开自动化工作台", "Open Automations Workspace"),
-        subtitle: tr("查看定时执行、文件夹与 GitHub 监听规则及自动拉起的任务", "View scheduled runs, folder & GitHub watchers, and auto-triggered tasks"),
+        subtitle: tr("查看定时执行、文件夹与仓库监听规则及自动拉起的任务", "View scheduled runs, folder & repository watchers, and auto-triggered tasks"),
         shortcut: `${modKey}4`,
         keywords: ["automation", "automations", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
         onSelect: () => onNavigate("automations"),
@@ -408,9 +410,10 @@ export function CommandPaletteModal({
       {
         id: "cmd:connections",
         group: quickCommandsGroup,
-        title: tr("管理外部连接（GitHub / 飞书 / 微信）", "Manage Connections (GitHub / Feishu / WeChat)"),
-        subtitle: tr("在软件层统一接入或切换 GitHub、飞书、微信、企微、钉钉等外部连接", "Connect or switch GitHub, Feishu, WeChat, WeCom, DingTalk, and other external connections"),
-        keywords: ["connection", "connections", "connector", "github", "feishu", "wechat", "wecom", "dingtalk", "webhook", "外部连接", "渠道", "飞书", "微信"],
+        title: tr("管理外部连接", "Manage Connections"),
+        subtitle: tr("管理已启用插件的账号与机器人", "Manage accounts and bots from enabled plugins"),
+        keywords: ["connection", "connections", "connector", "外部连接", "渠道",
+          ...providers.flatMap(({platform,ui}) => [platform, ...ui.name, ...ui.settings.name, ...(ui.aliases ?? [])])],
         onSelect: () => onNavigate("settings", "connections"),
       },
       {
@@ -783,6 +786,7 @@ export function CommandPaletteModal({
 
     return out;
   }, [
+    providers,
     query,
     canFulltext,
     organizations,

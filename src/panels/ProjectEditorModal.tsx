@@ -708,7 +708,7 @@ export function ProjectEditorModal({
                   className="pp-onboard-textarea"
                   rows={2}
                   value={contextUrlsText}
-                  placeholder={"github.com/your-org/your-repo\nfeishu.cn/base/..."}
+                  placeholder={"git.example.org/your-org/your-repo\ndocs.example.org/..."}
                   onChange={(e) => setContextUrlsText(e.target.value)}
                 />
               </div>

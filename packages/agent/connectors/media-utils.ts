@@ -132,14 +132,16 @@ export function defaultAttachmentName(
   kind: ConnectorAttachmentKind,
   mime: string,
   providedName?: string,
+  placeholderStem?: string,
 ): string {
   const trimmed = (providedName ?? "").replace(/[\\/:\u0000-\u001F\u007F]/g, "_").trim();
   const ext = MIME_TO_EXT[mime.toLowerCase()] ?? (kind === "image" ? ".png" : kind === "audio" ? ".ogg" : ".bin");
   if (trimmed) {
     if (/\.[a-z0-9]{1,8}$/i.test(trimmed)) {
       // If a generic placeholder like "image.png" was provided but magic bytes say JPEG, align extension
-      if (/^(?:image|wechat-image|wecom-image|dingtalk-image)\.[a-z0-9]+$/i.test(trimmed) && MIME_TO_EXT[mime.toLowerCase()]) {
-        return `${trimmed.replace(/\.[a-z0-9]+$/i, "")}${MIME_TO_EXT[mime.toLowerCase()]}`;
+      const stem = trimmed.slice(0, trimmed.lastIndexOf("."));
+      if ((stem.toLowerCase() === "image" || stem.toLowerCase() === placeholderStem?.toLowerCase()) && MIME_TO_EXT[mime.toLowerCase()]) {
+        return `${stem}${ext}`;
       }
       return trimmed.slice(0, 180);
     }

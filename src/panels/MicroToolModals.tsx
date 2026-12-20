@@ -39,7 +39,7 @@ const MICRO_TOOL_PERMISSION_EN: Record<string, string> = {
   "keyline:memory:write": "Update and delete Keyline unified memory",
   "keyline:automations:read": "Read Keyline schedules and watchers",
   "keyline:automations:write": "Manage or trigger Keyline schedules and watchers",
-  "keyline:connectors:read": "Read authorized Connections (Feishu / GitHub / Apple Calendar & Reminders)",
+  "keyline:connectors:read": "Read authorized Connections",
   "keyline:connectors:write": "Write external content via authorized Connections (GitHub / Apple / channel messages)",
   "keyline:tools:call": "Invoke other Keyline Micro-Tools",
 };

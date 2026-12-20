@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import {strict as assert} from "node:assert";
 import test from "node:test";
 import {existsSync, mkdtempSync, readFileSync, statSync, rmSync} from "node:fs";
@@ -5,7 +6,8 @@ import {join, dirname} from "node:path";
 import {tmpdir} from "node:os";
 import {AgentEngine} from "./engine.ts";
 import {AgentStore} from "./store.ts";
-import {feishuSlug} from "./connectors/plugins/feishu-capabilities.ts";
+
+const { feishuSlug } = providerExports("feishu");
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(),"kl-skill-grant-"));

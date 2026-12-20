@@ -1,6 +1,7 @@
+import "../plugins/provider-ui-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { initialWatcherTarget } from "./github/watcher.ts";
+import { initialWatcherTarget } from "./watcher.ts";
 
 test("repository watcher resolves an enabled matching origin without guessing between accounts", () => {
   const root = "https://git.example.org";
