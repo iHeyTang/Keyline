@@ -2400,15 +2400,20 @@ export class AgentStore {
         ? (enriched.status === "completed" ? 1 : 0)
         : (enriched.progressDone ?? (enriched.status === "completed" ? progressTotal : 0)));
 
-    const artifactIds = new Set<string>((enriched.result?.artifacts ?? []).map((a) => a.id));
-    const childArtRows = this.db.prepare(`SELECT a.id AS artifactId, a.run_id AS runId, u.attachments AS attachments
+    const artifactIds = new Set<string>();
+    let latestArtifact: Pick<Artifact, "id" | "name" | "createdAt"> | undefined;
+    for (const art of enriched.result?.artifacts ?? []) {
+      artifactIds.add(art.id);
+      if (!latestArtifact || art.createdAt >= latestArtifact.createdAt) latestArtifact = art;
+    }
+    const childArtRows = this.db.prepare(`SELECT a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
       FROM artifacts a
       JOIN runs r ON r.id = a.run_id
       JOIN messages u ON u.id = r.user_id
       WHERE a.run_id IN (
         SELECT run_id FROM background_tasks
         WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
-      )`).all(task.id, task.id) as { artifactId: string; runId: string; attachments: string }[];
+      )`).all(task.id, task.id) as { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[];
     if (childArtRows.length > 0) {
       const inputIdsByRun = new Map<string, Set<string>>();
       for (const row of childArtRows) {
@@ -2419,6 +2424,9 @@ export class AgentStore {
         }
         if (!inputs.has(row.artifactId)) {
           artifactIds.add(row.artifactId);
+          if (!latestArtifact || row.createdAt >= latestArtifact.createdAt) {
+            latestArtifact = { id: row.artifactId, name: row.name, createdAt: row.createdAt };
+          }
         }
       }
     }
@@ -2480,12 +2488,15 @@ export class AgentStore {
       if (row.assigneeAgentId && row.assigneeAgentId !== ownerAgentId) collaboratorSet.add(row.assigneeAgentId);
       if (row.reviewerAgentId && row.reviewerAgentId !== ownerAgentId) collaboratorSet.add(row.reviewerAgentId);
     }
-    const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId
+    let turnStartedAt = task.createdAt;
+    const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
+      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt
       FROM agent_mailbox
       WHERE root_task_id = ?`).all(task.id) as {
-      fromAgentId: string | null; toAgentId: string | null;
+      fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null;
     }[];
     for (const row of mailParticipants) {
+      if (row.instructionAt) turnStartedAt = Math.max(turnStartedAt, row.instructionAt);
       if (row.fromAgentId && row.fromAgentId !== ownerAgentId) collaboratorSet.add(row.fromAgentId);
       if (row.toAgentId && row.toAgentId !== ownerAgentId) collaboratorSet.add(row.toAgentId);
     }
@@ -2513,6 +2524,21 @@ export class AgentStore {
       ? "needs_action"
       : interactionState;
 
+    // A text-only follow-up must not advertise a previous turn's file as a new result.
+    // Only read indexed metadata of the most recent document, never its full contents.
+    let latestDeliverable: MatterSummary["latestDeliverable"];
+    if (interactionState === "needs_review" && effectiveMatterPhase === "completed") {
+      const doc = this.db.prepare(`SELECT id, title, current_revision AS revision, updated_at AS updatedAt
+        FROM matter_documents WHERE root_task_id = ? AND updated_at >= ? AND author_type != 'user'
+        ORDER BY updated_at DESC LIMIT 1`).get(task.id, turnStartedAt) as
+        { id: string; title: string; revision: number; updatedAt: number } | undefined;
+      if (doc && (!latestArtifact || doc.updatedAt > latestArtifact.createdAt)) {
+        latestDeliverable = { kind: "document", id: doc.id, title: doc.title, revision: doc.revision };
+      } else if (latestArtifact && latestArtifact.createdAt >= turnStartedAt) {
+        latestDeliverable = { kind: "artifact", id: latestArtifact.id, name: latestArtifact.name };
+      }
+    }
+
     const pendingStagedActions = this.stagedActions.list({
       matterId: task.id,
       status: ["staged", "failed"],
@@ -2539,6 +2565,7 @@ export class AgentStore {
       pendingDecisionCount,
       subtaskCount,
       artifactCount: artifactIds.size,
+      ...(latestDeliverable ? { latestDeliverable } : {}),
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
@@ -4330,7 +4357,7 @@ export class AgentStore {
     return this.snapshot(typeof cursor?.id === "string" ? cursor.id : undefined, resolvedChannel);
   }
 
-  createSchedule(input: ScheduleInput & { requestId: string }) {
+  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean }) {
     return this.transaction(() => this.background.createSchedule(input, Date.now()));
   }
 

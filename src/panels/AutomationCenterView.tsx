@@ -372,12 +372,13 @@ export function AutomationCenterView({
 
     if (rule.kind === "schedule") {
       const s = rule.schedule;
+      const needsSetup = Boolean(s.setupRequired?.length);
       const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
       const isRunningNow = runningScheduleId === s.id;
       const subParts = [
         describeScheduleRule(s),
         target ? target.name : tr("自动指派", "Auto-assign"),
-        s.enabled && s.nextAt
+        needsSetup ? tr("待配置", "Set up required") : s.enabled && s.nextAt
           ? tr("下次 {time}", "Next: {time}", { time: formatNextRunLabel(s.nextAt) })
           : tr("已暂停", "Paused"),
       ];
@@ -387,10 +388,10 @@ export function AutomationCenterView({
         subText: subParts.join(" · "),
         notifyLabel: resolveNotifyLabel(s.notifyConnectorBindingId),
         linkedProject: s.projectId ? projectsById.get(s.projectId) : undefined,
-        ...(onRunScheduleNow
+        ...(onRunScheduleNow && !needsSetup
           ? {
               runAction: {
-                label: tr("立即运行", "Run Now"),
+                label: tr("立即执行", "Run now"),
                 busyLabel: tr("派发中…", "Dispatching…"),
                 busy: isRunningNow,
                 disabled: isRunningNow,
@@ -403,7 +404,7 @@ export function AutomationCenterView({
             }
           : {}),
         ...(onEditSchedule ? { onEdit: () => onEditSchedule(s) } : {}),
-        onToggle: (enabled) => onToggleSchedule(s.id, enabled),
+        ...(!needsSetup ? { onToggle: (enabled: boolean) => onToggleSchedule(s.id, enabled) } : {}),
         onDelete: () => onDeleteSchedule(s.id),
       };
     }
@@ -942,10 +943,14 @@ export function AutomationCenterView({
                 </span>
                 <div className="pp-auto-empty-title">{tr("还没有拉起过任务", "No tasks triggered yet")}</div>
                 <p className="pp-auto-empty-desc">
-                  {!focusedRule.enabled
+                  {focusedRule.kind === "schedule" && focusedRule.schedule.setupRequired?.length
+                    ? tr("请先补齐导入的配置，保存后再开启。", "Complete the imported settings and save before enabling.")
+                    : !focusedRule.enabled && focusedRule.kind !== "schedule"
+                    ? tr("规则已暂停。开启后，符合条件的新事件会触发任务。", "Paused. Enable this rule to handle matching events.")
+                    : !focusedRule.enabled
                     ? tr(
-                        "规则当前已暂停，开启后到点或命中事件会自动触发；也可以先手动试跑一次。",
-                        "This rule is currently paused. Enable it to trigger automatically on schedule or matching events, or run a manual test now.",
+                        "规则已暂停。手动执行会实际运行，并可能按设置发送通知。可在编辑中预览配置。",
+                        "Paused. A manual run may send notifications. Preview settings in the editor.",
                       )
                     : focusedRule.kind === "schedule"
                       ? tr(
@@ -963,14 +968,16 @@ export function AutomationCenterView({
                           )}
                 </p>
                 <div className="pp-auto-empty-actions">
-                  {!focusedRule.enabled && focusedSummary.onToggle ? (
+                  {focusedRule.kind === "schedule" && focusedRule.schedule.setupRequired?.length && focusedSummary.onEdit ? (
+                    <Button variant="glass" size="small" onClick={focusedSummary.onEdit}>{tr("补齐配置", "Finish setup")}</Button>
+                  ) : !focusedRule.enabled && focusedSummary.onToggle ? (
                     <>
                       <Button variant="glass" size="small" onClick={() => focusedSummary.onToggle?.(true)}>
                         {tr("开启规则", "Enable Rule")}
                       </Button>
                       {focusedSummary.runAction && !focusedSummary.runAction.disabled && (
                         <Button variant="text" size="small" onClick={focusedSummary.runAction.run}>
-                          {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : tr("试跑一次", "Run Test")}
+                          {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : focusedSummary.runAction.label}
                         </Button>
                       )}
                     </>
@@ -1009,8 +1016,8 @@ export function AutomationCenterView({
                 <div className="pp-auto-empty-title">{tr("还没有自动化拉起的任务", "No automation-triggered tasks yet")}</div>
                 <p className="pp-auto-empty-desc">
                   {tr(
-                    "规则到点或监听到新事件后，自动拉起的任务会按时间展示在这里；也可以前往规则配置页手动试跑。",
-                    "Tasks triggered on schedule or by new events will appear here chronologically. You can also go to Rule Configuration to run a manual test.",
+                    "定时或事件触发的任务会按时间列在这里。你也可以在规则配置页立即执行。",
+                    "Scheduled and event-triggered tasks appear here in time order. You can also run a rule now from Rule Configuration.",
                   )}
                 </p>
                 <div className="pp-auto-empty-actions">

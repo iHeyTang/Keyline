@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { RuntimeProviderRecord, ScheduleSetupField } from "../../packages/agent/protocol.ts";
 import { providerDisplayLabel } from "./runtime-provider-picker";
 import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
 import { useEffect, useState, type ReactNode } from "react";
@@ -11,6 +11,7 @@ import {
 import { KEYLINE_PLUGIN_ELEVATED_PERMISSIONS } from "../../packages/agent/plugins/types.ts";
 import type {
   InstallKpackResult,
+  KpackAutomationDraftEntry,
   KpackConflictMode,
   KpackInstallPreview,
   KpackPartnerOverride,
@@ -18,6 +19,7 @@ import type {
 import type { MarketplaceTemplateDetail } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
+import { getWeekdayLabels, SCHEDULE_CADENCE_LABELS } from "../shared/schedule-helpers";
 import { resolvePluginVersionState } from "./plugin-version-state";
 import "./marketplace.css";
 
@@ -169,6 +171,7 @@ export interface TemplateRemixModalProps {
     section: "chat" | "tools" | "automations" | "plugins" | "connections";
     agentId?: string;
     toolId?: string;
+    scheduleId?: string;
     pluginSlug?: string;
   }) => void;
 }
@@ -436,6 +439,40 @@ export function TemplateRemixModal({
   }
 
   const listSep = isEn ? ", " : "、";
+  const describeAutomation = (draft: KpackAutomationDraftEntry) => {
+    const pending = new Set(Array.isArray(draft.setupRequired) ? draft.setupRequired : []);
+    if (draft.preferredPartnerKey && !selectedPartners.has(draft.preferredPartnerKey)) pending.add("agent");
+    if (draft.playbookKey && !selectedPlaybooks.has(draft.playbookKey)) pending.add("shortcut");
+    if (draft.toolSlug && contents?.tools?.some(t => t.slug === draft.toolSlug) && !selectedTools.has(draft.toolSlug)) {
+      pending.add("tool");
+    }
+    const localTime = typeof draft.localTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(draft.localTime)
+      ? draft.localTime : undefined;
+    if (!localTime || draft.cadence === "once") pending.add("time");
+    const toolOnly = draft.toolSlug && !draft.text?.trim() && (draft.useSavedPrompt || !draft.playbookKey);
+    const fields: Record<ScheduleSetupField, string> = {
+      agent: tr("执行伙伴", "Partner"), project: tr("项目", "Project"), input: tr("工具输入", "Tool input"),
+      shortcut: tr("指令或变量", "Quick Action or variables"), tool: tr("小工具", "Micro-Tool"),
+      notification: tr("通知对象", "Notification destination"), time: tr("时间", "Time"),
+    };
+    const timing = [
+      SCHEDULE_CADENCE_LABELS[draft.cadence],
+      draft.cadence === "weekly" && draft.weekday !== undefined && getWeekdayLabels()[draft.weekday],
+      localTime && (draft.cadence === "hourly"
+        ? tr("第 {minute} 分钟", "at minute {minute}", { minute: localTime.slice(-2) })
+        : localTime),
+    ].filter(Boolean).join(" ");
+    return [
+      timing,
+      toolOnly && tr("仅运行小工具", "Run the tool only"),
+      !toolOnly && draft.toolGateMode === "on_change" && tr("工具结果变化时才请伙伴处理", "Ask the Partner only when tool output changes"),
+      !toolOnly && draft.toolGateMode === "on_non_empty" && tr("工具有结果才请伙伴处理", "Ask the Partner only when the tool returns data"),
+      draft.onlyNotifyOnChange && tr("结果有变化时提醒", "Notify on result changes"),
+      pending.size > 0 && tr("安装后需配置{items}", "Set up {items} after installation", {
+        items: [...pending].map(key => fields[key]).join(listSep),
+      }),
+    ].filter(Boolean).join(" · ");
+  };
   const kindShortEntry = KIND_SHORT_LABELS[kind];
   const kindShortLabel = kindShortEntry ? tr(kindShortEntry.zh, kindShortEntry.en) : tr("套件", "Bundle");
   const kindSpecEntry = KIND_SPEC_LABELS[kind];
@@ -688,10 +725,12 @@ export function TemplateRemixModal({
                           "已挂载至 Keyline 插件宿主。前往「设置 → 插件」可查看运行状态或一键安装 Sidecar，前往「设置 → 连接器」可完成绑定配置。",
                           "Mounted to the Keyline plugin host. Go to Settings → Plugins to view runtime status or install the Sidecar in one click, or Settings → Connections to finish setup.",
                         )
-                      : tr(
-                          "已在本地自动建立伙伴、技能、快捷指令、小工具与能力插件的绑定关系，并记录 Remix 来源谱系。",
-                          "Local bindings for Partners, Skills, Quick Actions, Micro-Tools, and Plugins have been configured, and the Remix lineage has been recorded.",
-                        )}
+                      : installResult.created.automations.length
+                        ? tr(
+                            "定时任务已暂停。请检查本机配置，再按需开启。",
+                            "Imported schedules are paused. Review their settings on this device before enabling them.",
+                          )
+                        : tr("已安装所选内容并记录 Remix 来源。", "Selected items installed and Remix origin recorded.")}
                   </div>
                   <ul className="kl-pack-sanitize-list" style={{ marginTop: 4 }}>
                     {(installResult.created.plugins?.length ?? 0) > 0 && (
@@ -724,12 +763,24 @@ export function TemplateRemixModal({
                         {installResult.created.skills.map((s) => s.name).join(listSep)}
                       </li>
                     )}
-                    {installResult.created.automations.length > 0 && (
-                      <li>
-                        {tr("自动化草稿（已默认暂停）：", "Automation drafts (paused by default): ")}
-                        {installResult.created.automations.map((a) => a.title).join(listSep)}
+                    {installResult.created.automations.map(a => (
+                      <li key={a.id}>
+                        {a.title}
+                        {onJumpAfterInstall && (
+                          <Button
+                            variant="text"
+                            size="small"
+                            aria-label={tr("配置「{title}」", "Configure {title}", { title: a.title })}
+                            onClick={() => {
+                              onClose();
+                              onJumpAfterInstall({ section: "automations", scheduleId: a.id });
+                            }}
+                          >
+                            {a.setupRequired?.length ? tr("去配置", "Set up") : tr("查看设置", "Review settings")}
+                          </Button>
+                        )}
                       </li>
-                    )}
+                    ))}
                     {installResult.skipped.map((msg, i) => (
                       <li key={`skip-${i}`}>{msg}</li>
                     ))}
@@ -1071,6 +1122,7 @@ export function TemplateRemixModal({
                                   <span style={{ opacity: 0.65 }}>{tr("导入后默认暂停", "Paused on import")}</span>
                                 </div>
                                 <div className="kl-pack-check-sub">{auto.text}</div>
+                                <div className="kl-pack-check-sub">{describeAutomation(auto)}</div>
                               </div>
                             </label>
                           </div>

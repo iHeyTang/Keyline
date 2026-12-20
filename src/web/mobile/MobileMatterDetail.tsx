@@ -15,6 +15,7 @@ import {
   resolveMatterSidebarStatus,
 } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
+import { loadedDeliveryKey, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { buildMatterThreadModel, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
@@ -91,11 +92,15 @@ function MobileTraceDisclosure({
 
 export function MobileMatterDetail({
   taskId,
+  current,
+  target,
   store,
   backLabel,
   onBack,
 }: {
   taskId: string;
+  current: boolean;
+  target?: MatterAttentionTarget;
   store: MobileWorkspaceStore;
   backLabel: string;
   onBack: () => void;
@@ -107,6 +112,10 @@ export function MobileMatterDetail({
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
+  const approvalTarget = useRef<HTMLDivElement>(null);
+  const artifactTarget = useRef<HTMLButtonElement>(null);
+  const [revealedTarget, setRevealedTarget] = useState(false);
+  const lastViewedKey = useRef<string | undefined>(undefined);
   const mountedRef = useRef(true);
   const taskIdRef = useRef(taskId);
   const hasXrayRef = useRef(false);
@@ -170,8 +179,8 @@ export function MobileMatterDetail({
     setTab("thread");
     setMenuOpen(false);
     setActiveDoc(null);
+    setRevealedTarget(false);
     void loadXray(false);
-    if (store.workstationOnline) void store.markMatterViewed(taskId);
   }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -240,7 +249,8 @@ export function MobileMatterDetail({
 
   const deliverablesCount = (xray?.artifacts?.length ?? 0) + (xray?.documents?.length ?? 0);
 
-  const isThreadReady = !(loading && !xray) && !(error && !matter);
+  const showLoadError = Boolean(error && !xray && (store.workstationOnline || !matter));
+  const isThreadReady = !(loading && !xray) && !showLoadError;
   const timeline = xray?.timeline ?? [];
   const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(xray?.runsByTask ?? {})
@@ -263,6 +273,48 @@ export function MobileMatterDetail({
     resetKey: `${taskId}:${tab}:${isThreadReady ? "ready" : "loading"}`,
     contentVersion: threadContentVersion,
   });
+
+  // Only navigate after the requested detail has loaded. Files are never downloaded automatically.
+  useEffect(() => {
+    if (!current || !target || !xray || xray.matter.task.id !== taskId || revealedTarget) return;
+    const requestedDoc = target.kind === "document" ? xray.documents?.find((doc) => doc.id === target.id) : undefined;
+    if (requestedDoc) {
+      setTab("deliverables");
+      setActiveDoc(requestedDoc);
+    } else if (target.kind === "artifact" && xray.artifacts.some((art) => art.id === target.id) && tab !== "deliverables") {
+      setTab("deliverables");
+      return;
+    } else if (target.kind === "approval" && approvalTarget.current) {
+      threadScroll.unpin();
+      approvalTarget.current.scrollIntoView({ block: "start" });
+    } else {
+      artifactTarget.current?.scrollIntoView({ block: "center" });
+    }
+    setRevealedTarget(true);
+  }, [current, target, taskId, xray, tab, revealedTarget, threadScroll.unpin]);
+
+  const deliveryKey = loadedDeliveryKey(xray?.matter, fallbackMatter);
+  const latest = xray?.matter.latestDeliverable;
+  const showingDelivery = tab === "thread"
+    ? !threadScroll.showLatest && (!target || revealedTarget)
+    : tab === "deliverables" && (latest?.kind === "document"
+      ? activeDoc?.id === latest.id && activeDoc.currentRevision === latest.revision
+      : latest?.kind === "artifact" && target?.id === latest.id && revealedTarget && !activeDoc
+        && xray?.artifacts.some((artifact) => artifact.id === latest.id));
+  useEffect(() => {
+    if (!current || !showingDelivery || !deliveryKey || !store.workstationOnline || error || loading) return;
+    const markVisible = () => {
+      if (document.hidden || lastViewedKey.current === deliveryKey) return;
+      lastViewedKey.current = deliveryKey;
+      void store.markMatterViewed(taskId);
+    };
+    const frame = requestAnimationFrame(markVisible);
+    document.addEventListener("visibilitychange", markVisible);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", markVisible);
+    };
+  }, [current, deliveryKey, error, loading, showingDelivery, store.markMatterViewed, store.workstationOnline, taskId]);
 
   const handleInstruct = async (text: string, attachments: MobileUploadedAttachment[]) => {
     if (tab !== "thread") {
@@ -366,7 +418,7 @@ export function MobileMatterDetail({
                   <span className="m-spinner" />
                   <p>{tr("正在加载任务进展…", "Loading task progress…")}</p>
                 </div>
-              ) : error && !matter ? (
+              ) : showLoadError ? (
                 <div className="m-empty">
                   <h3>{tr("加载失败", "Failed to load")}</h3>
                   <p>{error}</p>
@@ -562,7 +614,9 @@ export function MobileMatterDetail({
               })}
 
               {pendingDecisions.map((ap) => (
-                <MobileApprovalCard key={ap.id} approval={ap} store={store} />
+                <div key={ap.id} ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}>
+                  <MobileApprovalCard approval={ap} store={store} />
+                </div>
               ))}
                 </>
               )}
@@ -745,6 +799,8 @@ export function MobileMatterDetail({
                   {xray!.artifacts.map((art) => (
                     <button
                       key={art.id}
+                      ref={target?.kind === "artifact" && target.id === art.id ? artifactTarget : undefined}
+                      data-target={target?.kind === "artifact" && target.id === art.id || undefined}
                       type="button"
                       className="m-list-cell"
                       disabled={!store.workstationOnline}

@@ -849,6 +849,31 @@
   padding: 10px 12px 12px;
 }
 
+.context-bg-materials {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 99px;
+  overflow-y: auto;
+}
+
+.context-bg-materials .context-bg-context {
+  cursor: pointer;
+  min-height: 28px;
+  box-sizing: border-box;
+}
+
+.context-bg-materials input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--ctx-live);
+}
+
+.context-bg-context:has(input:not(:checked)) .context-bg-context-label {
+  color: var(--ctx-ink-faint);
+  text-decoration: line-through;
+}
+
 .context-bg-context {
   display: flex;
   align-items: center;
@@ -931,6 +956,12 @@
   outline: none;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.context-bg-project .context-bg-owner-select {
+  flex: 1;
+  max-width: none;
+  min-width: 0;
 }
 
 .context-bg-owner-select:hover:not(:disabled) {

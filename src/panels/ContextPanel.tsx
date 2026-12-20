@@ -27,9 +27,10 @@ import {
   selectToolsForContextPanel,
 } from "../shared/capability-scope";
 import { detectContextResources } from "../shared/agent-context-routing";
+import { resolveTaskDestination } from "../shared/task-dispatch";
 import {
+  backgroundTaskMaterials,
   buildBackgroundTaskPayload,
-  formatBackgroundTaskContextBadge,
   getBackgroundTaskPlaceholder,
   partitionContextPartners,
   shouldAutoSendPartnerHandoff,
@@ -53,6 +54,14 @@ import "./context.css";
 
 type MenuKey = "Escape" | "ArrowDown" | "ArrowUp" | "Enter";
 type MenuPointer = { contextId: string; position: { x: number; y: number } | null };
+
+interface ContextRoutingSnapshot {
+  orgId?: string | null;
+  orgName?: string;
+  resolvedDefaultAgentId?: string | null;
+  agents: AgentProfile[];
+  projects?: TaskProject[];
+}
 
 interface QuickStreamEvent {
   streamId: string;
@@ -88,7 +97,9 @@ interface InlineRunState {
 interface BackgroundTaskComposerState {
   action: InlineContextQuickAction;
   instruction: string;
-  ownerAgentId: string;
+  ownerAgentId?: string;
+  projectId: string;
+  excluded: string[];
   submitting: boolean;
   error: string;
 }
@@ -317,6 +328,7 @@ export function ContextPanel() {
   const [projects, setProjects] = useState<TaskProject[]>([]);
   const [instantCopied, setInstantCopied] = useState(false);
   const [activeOrgLabel, setActiveOrgLabel] = useState<string>("");
+  const [activeOrgId, setActiveOrgId] = useState("");
   const [orgCount, setOrgCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -436,6 +448,12 @@ export function ContextPanel() {
       pending.current = false;
       setBusy(false);
       setSnapshot(null);
+      setActiveOrgId("");
+      setActiveOrgLabel("");
+      setAgents([]);
+      setProjects([]);
+      setPlaybooks([]);
+      setPlaybooksLoaded(false);
       setError("");
       setInlineRun(null);
       setBgTaskComposer(null);
@@ -462,24 +480,23 @@ export function ContextPanel() {
         // An unselected page needs only the browser actions. Selected text
         // also retains the usual selection tools and partner handoff below.
         if (next.browser && !next.selectedText) return;
-        const [agentList, quickActionList, routingSnap, orgList, toolList, projectList] = await Promise.all([
-          invoke<AgentProfile[]>("agent_workspace_rpc", { method: "agents_list", args: {} }).catch(() => []),
+        const [quickActionList, routingSnap, orgList, toolList] = await Promise.all([
           invoke<QuickAction[]>("agent_workspace_rpc", { method: "quick_actions_list", args: {} }).catch(() => []),
-          invoke<{ orgName?: string; resolvedDefaultAgentId?: string | null }>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
+          invoke<ContextRoutingSnapshot>("agent_workspace_rpc", { method: "quick_action_routing_get", args: {} }).catch(() => null),
           invoke<unknown[]>("agent_workspace_rpc", { method: "organizations_list", args: {} }).catch(() => []),
           invoke<ToolRegistryRecord[]>("agent_workspace_rpc", { method: "tools_list", args: {} }).catch(() => []),
-          invoke<TaskProject[]>("agent_workspace_rpc", { method: "projects_list", args: { includeArchived: true } }).catch(() => []),
         ]);
         if (!isCurrent()) return;
-        if (Array.isArray(agentList)) setAgents(agentList);
+        setAgents(routingSnap?.agents ?? []);
         if (Array.isArray(quickActionList)) {
           setPlaybooks(quickActionList);
           setPlaybooksLoaded(true);
         }
         if (Array.isArray(toolList)) setMicroTools(toolList.filter((t) => t.enabled && t.showInLauncher));
-        if (Array.isArray(projectList)) setProjects(projectList);
+        setProjects(routingSnap?.projects ?? []);
         setDefaultAgentId(routingSnap?.resolvedDefaultAgentId?.trim() || "");
         setActiveOrgLabel(routingSnap?.orgName?.trim() || "");
+        setActiveOrgId(routingSnap?.orgId || "");
         setOrgCount(Array.isArray(orgList) ? orgList.length : 0);
       } catch (failure) {
         if (isCurrent()) setError(errorMessage(failure));
@@ -727,7 +744,7 @@ export function ContextPanel() {
         }
       }
     }
-    if (backgroundTaskAction) {
+    if (backgroundTaskAction && !loading) {
       items.push({
         id: backgroundTaskAction.id,
         kind: "background_task",
@@ -752,6 +769,7 @@ export function ContextPanel() {
     matchedDesktopProject,
     detected.resources.length,
     backgroundTaskAction,
+    loading,
     tr,
   ]);
 
@@ -759,10 +777,20 @@ export function ContextPanel() {
     () => (defaultAgent ? [defaultAgent, ...otherAgents] : otherAgents),
     [defaultAgent, otherAgents],
   );
-  const bgTaskContextBadge = useMemo(
-    () => (snapshot ? formatBackgroundTaskContextBadge(snapshot) : null),
+  const materials = useMemo(
+    () => (snapshot ? backgroundTaskMaterials(snapshot) : []),
     [snapshot, locale],
   );
+  const destination = resolveTaskDestination({
+    orgId: activeOrgId,
+    projects, agents: activePartners,
+    selection: { projectId: bgTaskComposer?.projectId },
+    selectedAgentId: bgTaskComposer?.ownerAgentId,
+    defaultAgentId: defaultAgent?.id,
+  });
+  const materialOverflow = materials.filter((m) =>
+    (m.kind === "image" || m.kind === "file") && !bgTaskComposer?.excluded.includes(m.key),
+  ).length > 6;
   const inDetailView = Boolean(inlineRun || bgTaskComposer);
 
   const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
@@ -1107,7 +1135,8 @@ export function ContextPanel() {
     setBgTaskComposer({
       action,
       instruction: "",
-      ownerAgentId: defaultAgent?.id ?? activePartners[0]?.id ?? "",
+      projectId: activeProjectId ?? "",
+      excluded: [],
       submitting: false,
       error: "",
     });
@@ -1120,11 +1149,13 @@ export function ContextPanel() {
   }
 
   async function submitBackgroundTask() {
-    if (!snapshot || !bgTaskComposer || bgTaskComposer.submitting) return;
+    if (!snapshot || !bgTaskComposer || bgTaskComposer.submitting || destination.error || materialOverflow) return;
     const payload = buildBackgroundTaskPayload({
       instruction: bgTaskComposer.instruction,
       snapshot,
-      ownerAgentId: bgTaskComposer.ownerAgentId,
+      ownerAgentId: destination.agent?.id,
+      projectId: destination.projectId,
+      excluded: bgTaskComposer.excluded,
     });
     if (!payload) {
       bgTaskInputRef.current?.focus();
@@ -1141,6 +1172,8 @@ export function ContextPanel() {
         args: {
           requestId: crypto.randomUUID(),
           contextId: payload.contextId,
+          ...(activeOrgId ? { orgId: activeOrgId } : {}),
+          ...(payload.projectId ? { projectId: payload.projectId } : {}),
           title: payload.title,
           autoTitle: true,
           text: payload.text,
@@ -1524,12 +1557,30 @@ export function ContextPanel() {
           </header>
 
           <div className="context-bg-body">
-            {bgTaskContextBadge && (
-              <div className="context-bg-context" title={bgTaskContextBadge.label}>
-                <ContextResourceBadgeGlyph kind={bgTaskContextBadge.kind} />
-                <span className="context-bg-context-label">{bgTaskContextBadge.label}</span>
+            {materials.length > 0 && (
+              <div className="context-bg-materials" role="group" aria-label={tr("随任务发送的材料", "Included materials")}>
+                {materials.map((item) => (
+                  <label key={item.key} className="context-bg-context" title={item.detail}>
+                    <input
+                      type="checkbox"
+                      checked={!bgTaskComposer.excluded.includes(item.key)}
+                      disabled={bgTaskComposer.submitting}
+                      onChange={(event) => {
+                        const include = event.target.checked;
+                        setBgTaskComposer((prev) => prev && ({
+                          ...prev,
+                          excluded: include ? prev.excluded.filter((k) => k !== item.key) : [...prev.excluded, item.key],
+                          error: "",
+                        }));
+                      }}
+                    />
+                    <ContextResourceBadgeGlyph kind={item.kind} />
+                    <span className="context-bg-context-label">{item.label}</span>
+                  </label>
+                ))}
               </div>
             )}
+            {materialOverflow && <div className="context-inline-error">{tr("图片和文件合计最多勾选 6 个。", "Select up to 6 files and images.")}</div>}
             <textarea
               ref={bgTaskInputRef}
               className="context-bg-input"
@@ -1553,8 +1604,25 @@ export function ContextPanel() {
                 }
               }}
             />
-            {bgTaskComposer.error && (
-              <div className="context-inline-error" role="alert">{bgTaskComposer.error}</div>
+            {(destination.projects.length > 0 || destination.projectId) && (
+              <label className="context-bg-owner context-bg-project">
+                <span>{tr("项目", "Project")}</span>
+                <select
+                  className="context-bg-owner-select"
+                  disabled={bgTaskComposer.submitting}
+                  value={destination.projectId}
+                  onChange={(event) => {
+                    const projectId = event.target.value;
+                    setBgTaskComposer((prev) => prev && ({ ...prev, projectId, error: "" }));
+                  }}
+                >
+                  <option value="">{tr("不归入项目", "No project")}</option>
+                  {destination.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+            )}
+            {(bgTaskComposer.error || destination.error) && (
+              <div className="context-inline-error" role="alert">{bgTaskComposer.error || destination.error}</div>
             )}
           </div>
 
@@ -1566,7 +1634,7 @@ export function ContextPanel() {
                   className="context-bg-owner-select"
                   aria-label={tr("选择负责伙伴", "Select responsible partner")}
                   disabled={bgTaskComposer.submitting}
-                  value={bgTaskComposer.ownerAgentId || activePartners[0]?.id || ""}
+                  value={destination.agent?.id ?? ""}
                   onChange={(e) => {
                     const ownerAgentId = e.target.value;
                     setBgTaskComposer((prev) => (prev ? { ...prev, ownerAgentId } : prev));
@@ -1585,7 +1653,7 @@ export function ContextPanel() {
             <button
               type="submit"
               className="context-inline-btn is-primary"
-              disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting}
+              disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting || materialOverflow || Boolean(destination.error)}
             >
               {bgTaskComposer.submitting ? tr("派发中…", "Dispatching…") : tr("派发任务 ↵", "Dispatch Task ↵")}
             </button>

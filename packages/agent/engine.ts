@@ -77,6 +77,7 @@ import {
 } from "./independent-verify.ts";
 import { skillAliases } from "./skill-names.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
+import { renderSchedulePrompt } from "./schedule-config.ts";
 import {
   buildProjectLivePulseHint,
   detectStaleWikiDrifts,
@@ -552,6 +553,7 @@ interface ActiveRun {
   pendingTimeoutPauses?: number;
   inputsDir?: string;
   pendingCapabilityGrants?: PendingCapabilityGrantNotice[];
+  scheduleOutput?: { hash: string; updatedAt: number };
 }
 
 const SHUTDOWN_INTERRUPTED_MESSAGE = "应用关闭或重启，本次运行被中断。已有进展已保留。";
@@ -13332,6 +13334,7 @@ export class AgentEngine {
       const agent = this.store.workspace.getAgent(agentId);
 
       // Scheduled tasks support dynamic Playbook resolution and 0-token Micro-Tool pipelines.
+      let scheduledText = task.text;
       if (task.scheduleId) {
         let schedule;
         try {
@@ -13339,7 +13342,9 @@ export class AgentEngine {
         } catch {
           schedule = undefined;
         }
-        if (schedule && (schedule.toolId || schedule.playbookId)) {
+        if (schedule?.useSavedPrompt && !schedule.toolId) {
+          scheduledText = renderSchedulePrompt(schedule.text, schedule.variableValues ?? {}, { ...formatDateTokens(), toolOutput: "" }).text;
+        } else if (schedule && (schedule.toolId || schedule.playbookId)) {
           this.runningZeroTokenTaskIds.add(task.id);
           void this.executeScheduledPipelineTask(task, schedule, attachments, channelId, agent)
             .finally(() => {
@@ -13377,7 +13382,7 @@ export class AgentEngine {
             : undefined);
         this.startExternalRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
-          text: task.text,
+          text: scheduledText,
           attachments,
           connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
           channelId,
@@ -14551,6 +14556,7 @@ export class AgentEngine {
     failoverOptions?: {
       providerChain?: RuntimeProviderRecord[];
       preflightSwitch?: FailoverSwitchInfo;
+      scheduleOutput?: ActiveRun["scheduleOutput"];
     },
   ) {
     const submission = this.store.begin(request, request.text, backgroundTaskId);
@@ -14560,6 +14566,7 @@ export class AgentEngine {
       channelId: submission.channelId, agentId: submission.agentId,
       phase: "thinking", startedAt: submission.at, stopRequested: false, backgroundTaskId,
       externalAbort: abort,
+      scheduleOutput: failoverOptions?.scheduleOutput,
     };
     const pendingMeta = !backgroundTaskId ? this.pendingExternalMeta.get(active.channelId) : undefined;
     if (pendingMeta) {
@@ -16215,7 +16222,7 @@ export class AgentEngine {
         );
         if (!isStaleSupersededRun) {
           this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
-          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText, active.scheduleOutput);
         }
       }
       this.publish(this.snapshot(undefined, active.channelId));
@@ -17539,6 +17546,7 @@ export class AgentEngine {
   }
 
   private hydrateSchedulePlaybookArgs(args: Record<string, unknown>): Record<string, unknown> {
+    if (args.useSavedPrompt === true) return args;
     const playbookId = typeof args.playbookId === "string" && args.playbookId.trim() ? args.playbookId.trim() : undefined;
     if (!playbookId) return args;
     const pb = this.store.workspace.listQuickActions().find((q) => q.id === playbookId);
@@ -17599,7 +17607,7 @@ export class AgentEngine {
       }
     }
 
-    const playbook = schedule.playbookId
+    const playbook = schedule.playbookId && !schedule.useSavedPrompt
       ? this.store.workspace.listQuickActions().find((q) => q.id === schedule.playbookId)
       : undefined;
     const rawPrompt = [
@@ -17608,6 +17616,7 @@ export class AgentEngine {
     ].filter(Boolean).join("\n\n");
 
     // Two-stage 0-token gate: skip waking LLM agent when pre-filter micro-tool finds no change / empty output.
+    let scheduleOutput: ActiveRun["scheduleOutput"];
     if (schedule.toolId && rawPrompt) {
       const gate = evaluateTwoStageGate({
         mode: schedule.toolGateMode ?? "always",
@@ -17616,8 +17625,8 @@ export class AgentEngine {
         previousHash: schedule.lastToolOutputHash,
       });
       const now = Date.now();
-      this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, !gate.shouldWakeAgent, now);
       if (!gate.shouldWakeAgent) {
+        this.store.background.recordScheduleToolOutputHash(schedule.id, gate.hash, true, now);
         const skipSummary = gate.skipReason || "本地预筛未命中触发条件，已跳过大模型调用（0 Token）。";
         this.store.background.updateMatterMeta(task.id, {
           status: "completed",
@@ -17628,6 +17637,8 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, channelId));
         return;
       }
+      // Retry unchanged input if dispatch or analysis fails. Only a completed run consumes it.
+      scheduleOutput = { hash: gate.hash, updatedAt: schedule.updatedAt };
     }
 
     // Pure 0-token schedule: micro-tool only, no Agent prompt / Playbook needed.
@@ -17645,22 +17656,17 @@ export class AgentEngine {
       return;
     }
 
-    const interpolated = interpolateAutomationTemplate(rawPrompt || task.text, {
-      date: tokens.date,
-      time: tokens.time,
-      datetime: tokens.datetime,
-      toolOutput: toolOutputText,
-    });
+    const runtimeValues = { date: tokens.date, time: tokens.time, datetime: tokens.datetime, toolOutput: toolOutputText };
+    const interpolated = schedule.useSavedPrompt
+      ? renderSchedulePrompt(rawPrompt, schedule.variableValues ?? {}, runtimeValues)
+      : interpolateAutomationTemplate(rawPrompt || task.text, runtimeValues);
     let finalPrompt = interpolated.text.trim();
     if (toolOutputText && !interpolated.usedKeys.has("tooloutput")) {
       finalPrompt = `${finalPrompt}\n\n【本地小工具预处理结果（${toolTitle || schedule.toolId} · 0 Token）】\n${toolOutputText}`.trim();
     }
 
-    const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
-    if (!provider) {
-      return;
-    }
     try {
+      const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
       this.startExternalRun({
         requestId: `background:${task.id}:${crypto.randomUUID()}`,
         text: finalPrompt,
@@ -17668,9 +17674,10 @@ export class AgentEngine {
         connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
         channelId,
         agentId: agent.id,
-      }, agent, provider, task.id);
+      }, agent, providerChain[0]!, task.id, { providerChain, preflightSwitch, scheduleOutput });
     } catch (error) {
       this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
+      this.handleAutomationTaskFinished(task.id, "failed", errorMessage(error));
       this.publish(this.snapshot(undefined, channelId));
     }
   }
@@ -17947,7 +17954,7 @@ export class AgentEngine {
     }
   }
 
-  private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string) {
+  private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string, output?: ActiveRun["scheduleOutput"]) {
     let task: ReturnType<AgentStore["background"]["task"]> | undefined;
     try {
       task = this.store.background.task(taskId);
@@ -17966,6 +17973,9 @@ export class AgentEngine {
       }
       if (schedule) {
         if (status === "completed") {
+          if (output && schedule.updatedAt === output.updatedAt) {
+            this.store.background.recordScheduleToolOutputHash(schedule.id, output.hash, false, Date.now());
+          }
           const normalized = finalText.replace(/\s+/g, " ").trim();
           const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 24);
           const isUnchanged = Boolean(schedule.onlyNotifyOnChange && schedule.lastResultHash && schedule.lastResultHash === hash);

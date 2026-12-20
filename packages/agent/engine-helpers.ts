@@ -1,5 +1,6 @@
 import { extname } from "node:path";
 import { normalizeToolGateMode } from "./automation-pipeline.ts";
+import { scheduleConfig } from "./schedule-config.ts";
 import {
   MAX_TEXT_BYTES,
   MAX_UPLOAD_BYTES,
@@ -87,6 +88,10 @@ export function scheduleInput(args: Record<string, unknown>): TaskScheduleInput 
     : (() => { throw new Error("定时任务变化提醒选项无效。"); })();
   const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
+    ...scheduleConfig(args),
+    // In partial edits, omitted fields retain their value. Explicit empties unlink them.
+    ...Object.fromEntries(["playbookId", "toolId", "toolInputJson", "notifyConnectorBindingId", "notifyExternalChatId"]
+      .filter(key => args[key] === "" || args[key] === null).map(key => [key, ""])),
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
       ? { projectId: null }

@@ -38,6 +38,7 @@ import {
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
 } from "../shared/matter-disposition";
+import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
@@ -512,7 +513,7 @@ export const TasksView = memo(function TasksView({
   repositoryWatchers = [],
   connectors = [],
   endpoints = [],
-  approvals: _approvals,
+  approvals,
   selectedMatterId = null,
   onSelectMatter,
   showAutomations = false,
@@ -630,7 +631,7 @@ export const TasksView = memo(function TasksView({
   onEditProject?: (project: TaskProject) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
-  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; queueIds?: string[] }) => void;
+  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onRequestWaitMatter?: (matter: MatterSummary) => void;
@@ -955,6 +956,7 @@ export const TasksView = memo(function TasksView({
     [projectScopedMatters],
   );
 
+  const pendingApprovalsByMatter = useMemo(() => pendingByMatter(approvals), [approvals]);
   const agentScopedMatters = useMemo(() => {
     let list = projectScopedMatters;
     if (effectiveAgentFilter !== "all") {
@@ -971,13 +973,14 @@ export const TasksView = memo(function TasksView({
           m.task.title.toLowerCase().includes(normalizedQuery)
           || m.task.text.toLowerCase().includes(normalizedQuery)
           || stateLine.toLowerCase().includes(normalizedQuery)
+          || matterAttention(m, pendingApprovalsByMatter.get(m.task.id))?.text.toLowerCase().includes(normalizedQuery)
           || projName.toLowerCase().includes(normalizedQuery)
           || ownerName.toLowerCase().includes(normalizedQuery)
         );
       });
     }
     return list;
-  }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById]);
+  }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
 
   const railPartition = useMemo(
     () => partitionTaskRailMatters(agentScopedMatters),
@@ -1275,7 +1278,7 @@ export const TasksView = memo(function TasksView({
         title: s.title.trim() || s.text.trim() || tr("定时任务", "Scheduled Task"),
         enabled: s.enabled,
         runLabel: tr("立即运行", "Run Now"),
-        ...(onRunScheduleNow ? { onRunNow: () => runScheduleInAutomation(s.id, { focusRule: true }) } : {}),
+        ...(onRunScheduleNow && !s.setupRequired?.length ? { onRunNow: () => runScheduleInAutomation(s.id, { focusRule: true }) } : {}),
       })),
       ...filteredWatchers.map((w) => ({
         key: formatAutomationRuleKey("watcher", w.id),
@@ -1450,7 +1453,7 @@ export const TasksView = memo(function TasksView({
     }
   }, [effectiveMatterId, mattersById]);
 
-  const handleSelectMatterItem = (matterId: string) => {
+  const handleSelectMatterItem = (matterId: string, target?: MatterAttentionTarget) => {
     if (single) taskListRail.setOpen(false);
     setSelectedExternalItemId(null);
     setAutomationDetailMatterId(null);
@@ -1458,7 +1461,10 @@ export const TasksView = memo(function TasksView({
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (shortcutsActive) setShortcutsActive(false);
-    if (onSelectMatter) onSelectMatter(matterId);
+    if (target) {
+      onOpenMatterXray(matterId, target.kind === "approval" ? { approvalId: target.id }
+        : target.kind === "document" ? { documentId: target.id } : { artifactId: target.id });
+    } else if (onSelectMatter) onSelectMatter(matterId);
     else onOpenMatterXray(matterId);
   };
 
@@ -1514,8 +1520,10 @@ export const TasksView = memo(function TasksView({
 
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
     const statusTag = sidebarStatus.railTag;
+    const attention = matterAttention(matter, pendingApprovalsByMatter.get(matter.task.id));
 
     const subtitleText = (() => {
+      if (attention) return attention.text;
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
@@ -1553,9 +1561,8 @@ export const TasksView = memo(function TasksView({
       <div
         key={matter.task.id}
         className="pp-task-rail-item"
-        role="button"
-        tabIndex={0}
-        aria-selected={isSelected}
+        role="group"
+        aria-label={matter.task.title}
         data-selected={isSelected || undefined}
         data-unseen={needsAttentionBold || undefined}
         data-waiting={state === "waiting" || undefined}
@@ -1584,13 +1591,6 @@ export const TasksView = memo(function TasksView({
           setMovePopover(null);
           setConfirmPopover(null);
           setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
-        }}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget || isRenamingRow) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            handleSelectMatterItem(matter.task.id);
-          }
         }}
       >
         <span className="pp-task-rail-glyph" aria-hidden="true">
@@ -1633,7 +1633,18 @@ export const TasksView = memo(function TasksView({
                 }}
               />
             ) : (
-              <span className="pp-task-rail-title">{matter.task.title}</span>
+              <span
+                className="pp-task-rail-title"
+                role="button"
+                tabIndex={0}
+                aria-current={isSelected || undefined}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    handleSelectMatterItem(matter.task.id);
+                  }
+                }}
+              >{matter.task.title}</span>
             )}
             {!isRenamingRow && (
               <span className="pp-task-rail-time">
@@ -1645,7 +1656,20 @@ export const TasksView = memo(function TasksView({
             {statusTag && (
               <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
             )}
-            <span className="pp-task-rail-meta-text">{subtitleText}</span>
+            {attention?.target && !isRenamingRow ? (
+              <button
+                type="button"
+                className="pp-task-rail-meta-text pp-task-rail-jump"
+                title={subtitleText}
+                aria-label={tr("查看 {title}", "View {title}", { title: subtitleText })}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  handleSelectMatterItem(matter.task.id, attention.target);
+                }}
+              >{subtitleText}</button>
+            ) : (
+              <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
+            )}
           </div>
         </div>
 

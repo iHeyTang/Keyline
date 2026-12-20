@@ -1,0 +1,27 @@
+.pp-sched-fields, .pp-sched-review, .pp-sched-note {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  overflow-wrap: anywhere;
+  color: var(--keyline-text-primary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.pp-sched-fields, .pp-sched-note {
+  padding: 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.pp-sched-fields small, .pp-sched-review small {
+  color: var(--pp-ink-faint);
+  font-size: 12px;
+}
+.pp-sched-var {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pp-sched-var > * { flex: 1 1 135px; min-width: 0; }
+.pp-sched-review summary { cursor: pointer; font-weight: 500; }
+.pp-sched-review ol { padding-inline-start: 20px; margin: 8px 0; }
+.pp-sched-warning { color: var(--keyline-text-secondary); font-size: 12px; }

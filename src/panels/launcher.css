@@ -654,6 +654,44 @@
 
 /* ── Footer Bar (Calm Tinted Strip + Smooth Sliding Mode Thumb) ────────────── */
 
+.dispatch-destination {
+  display: flex;
+  flex: none;
+  height: 32px;
+  padding: 0 14px 6px;
+  box-sizing: border-box;
+  gap: 6px;
+  align-items: center;
+}
+
+.dispatch-destination select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--dl-ink-secondary);
+  background-color: var(--dl-footer-bg);
+  border: 1px solid var(--dl-hairline);
+  border-radius: 6px;
+  max-width: 32%;
+  min-width: 0;
+  height: 24px;
+  padding-inline: 6px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+
+.dispatch-destination select:hover {
+  color: var(--dl-ink);
+  background-color: var(--dl-hover-bg);
+}
+
+.dispatch-destination select.dispatch-destination-task {
+  max-width: 54%;
+}
+
+.dispatch-destination-partner {
+  margin-inline-start: auto;
+}
+
 .dispatch-footer.launcher-status-bar {
   flex: none;
   margin-top: auto;

@@ -257,6 +257,8 @@ export function computeTasksNavBadgeSummary(
   inboxItems: readonly InboxItem[],
 ): {
   total: number;
+  decisionCount: number;
+  newReplyCount: number;
   awaitingApprovalCount: number;
   unseenCount: number;
   viewedPendingCount: number;
@@ -269,14 +271,33 @@ export function computeTasksNavBadgeSummary(
     || awaitingApproval.length > 0
     || unseen.some((m) => m.matterPhase === "needs_boss" || m.matterPhase === "interrupted")
     || viewedPending.some((m) => m.matterPhase === "needs_boss");
+  const decisionCount = externalPending.length + awaitingApproval.length
+    + unseen.filter((m) => m.matterPhase === "needs_boss").length
+    + viewedPending.filter((m) => m.matterPhase === "needs_boss").length;
+  const newReplyCount = unseen.filter((m) => m.matterPhase === "completed").length;
   return {
     total: awaitingApproval.length + unseen.length + viewedPending.length + externalPending.length,
+    decisionCount,
+    newReplyCount,
     awaitingApprovalCount: awaitingApproval.length,
     unseenCount: awaitingApproval.length + unseen.length + externalPending.length,
     viewedPendingCount: viewedPending.length,
     externalPendingCount: externalPending.length,
     hasUrgent,
   };
+}
+
+/** Show actionable counts first. A read result still stays in the list until handled. */
+export function formatTasksAttentionCounts(
+  { total, decisionCount, newReplyCount }: ReturnType<typeof computeTasksNavBadgeSummary>,
+  compact = false,
+): string {
+  const labels: string[] = [];
+  if (decisionCount) labels.push(tr("{n} 待确认", "{n} to confirm", { n: decisionCount }));
+  if (newReplyCount) labels.push(tr("{n} 新回复", "{n} new", { n: newReplyCount }));
+  const rest = total - decisionCount - newReplyCount;
+  if (rest > 0 && (!compact || !labels.length)) labels.push(tr("{n} 待处理", "{n} pending", { n: rest }));
+  return labels.join(" · ");
 }
 
 export type ProjectNavActivityState = "idle" | "running" | "pending";

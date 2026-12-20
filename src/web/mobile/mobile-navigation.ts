@@ -3,11 +3,12 @@ import { consumeServicesLink, consumeTeamInvite } from "../services-link.ts";
 import type { MobileMePage } from "./MobileMeTab.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import type { MobileRootTab } from "./mobile-helpers.ts";
+import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 
 export type MobileTaskPicker = "partner" | "project";
 
 type MobilePage =
-  | { kind: "matter"; taskId: string }
+  | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
   | { kind: "chat"; target: MobileChatTarget }
   | { kind: "new-task"; projectId?: string }
   | { kind: "teams"; teamId?: string }

@@ -129,7 +129,7 @@ const KNOWN_ENTITY_KEYS: Record<Exclude<SyncUnknownEntityType, "__workspace_root
   schedule: new Set([
     "id", "orgId", "projectId", "title", "text", "startsAt", "timeZone", "cadence",
     "targetAgentId", "playbookId", "toolId", "toolInputJson", "toolGateMode",
-    "onlyNotifyOnChange", "enabled",
+    "onlyNotifyOnChange", "enabled", "setupRequired", "variableValues", "useSavedPrompt",
   ]),
   folder_watcher: new Set([
     "id", "orgId", "projectId", "title", "folderPath", "extensions", "recursive",

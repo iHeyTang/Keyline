@@ -256,4 +256,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 19,
+    name: "0019_schedule_configuration",
+    mode: "transactional",
+    up({ db }) {
+      if (!db.prepare("PRAGMA table_info(task_schedules)").all().some(c => c.name === "schedule_config_json")) {
+        db.exec("ALTER TABLE task_schedules ADD COLUMN schedule_config_json TEXT");
+      }
+    },
+  },
 ];

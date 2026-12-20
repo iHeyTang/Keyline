@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
-import { computeTasksNavBadgeSummary } from "../../shared/matter-disposition.ts";
+import { computeTasksNavBadgeSummary, formatTasksAttentionCounts } from "../../shared/matter-disposition.ts";
+import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { MobileAppearancePage } from "./MobileAppearancePage.tsx";
@@ -79,7 +80,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   }, []);
 
   const tasksBadge = useMemo(
-    () => computeTasksNavBadgeSummary(store.matters, []).total,
+    () => computeTasksNavBadgeSummary(store.matters, []),
     [store.matters],
   );
 
@@ -120,7 +121,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     if (!hasPushedPage && !rootScrollY) window.scrollTo({ top: restorePosition, behavior: "instant" });
   }, [store.loading, restorePosition, computerId, activeTab, session, hasPushedPage, rootScrollY]);
 
-  const handleOpenMatter = (taskId: string) => navigation.pushPage({ kind: "matter", taskId });
+  const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
   const handleOpenMePage = (kind: MobileMePage) => navigation.pushPage({ kind });
 
@@ -170,6 +171,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           {store.bridge.workstation && activeTab === "tasks" && (
             <MobileTasksTab
               store={store}
+              attentionCounts={formatTasksAttentionCounts(tasksBadge, true)}
               onOpenMatter={handleOpenMatter}
               onOpenNewTask={(projectId) => navigation.pushPage({ kind: "new-task", projectId })}
               leading={menu}
@@ -244,6 +246,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               {page.kind === "matter" && (
                 <MobileMatterDetail
                   taskId={page.taskId}
+                  current={current}
+                  target={page.target}
                   store={store}
                   backLabel={backLabel}
                   onBack={navigation.goBack}
@@ -277,7 +281,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
         <MobileTabBar
           activeTab={activeTab}
           onSelectTab={navigation.selectTab}
-          tasksBadge={tasksBadge}
+          tasksBadge={tasksBadge.total}
           partnersLive={partnersLive}
           partnersApprovalBadge={partnersApprovalBadge}
           approvalsBadge={store.pendingApprovals.length}

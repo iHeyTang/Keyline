@@ -2766,6 +2766,35 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
             ))
 }
 
+// Only return the active workspace's fields needed for desktop matching.
+fn context_project_choices(mut projects: Value, org_id: &str) -> Value {
+    let Some(items) = projects.as_array_mut() else {
+        return json!([]);
+    };
+    items.retain(|p| {
+        p.get("orgId").and_then(Value::as_str) == Some(org_id)
+            && p.get("archived").and_then(Value::as_bool) != Some(true)
+    });
+    for project in items {
+        if let Some(fields) = project.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "id" | "name"
+                        | "orgId"
+                        | "slug"
+                        | "defaultAgentId"
+                        | "defaultCwd"
+                        | "referencePaths"
+                        | "contextUrls"
+                        | "sortOrder"
+                )
+            });
+        }
+    }
+    projects
+}
+
 #[tauri::command]
 pub(crate) async fn agent_workspace_rpc(
     window: WebviewWindow,
@@ -2796,6 +2825,17 @@ pub(crate) async fn agent_workspace_rpc(
             "Workspace request parameters must be an object.",
         )
         .into());
+    }
+    if label == "context" && static_method == "quick_action_routing_get" {
+        let app = window.app_handle();
+        let mut routing = invoke(app.clone(), static_method, json!({})).await?;
+        if let Some(org_id) = routing.get("orgId").and_then(Value::as_str) {
+            let projects = invoke(app.clone(), "projects_list", json!({ "orgId": org_id }))
+                .await
+                .unwrap_or_else(|_| json!([]));
+            routing["projects"] = context_project_choices(projects, org_id);
+        }
+        return Ok(routing);
     }
     if label == "context" && static_method == "matter_create" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
@@ -6799,6 +6839,33 @@ pub(crate) fn serve_artifact_protocol(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_menu_only_gets_project_routing_fields() {
+        assert!(is_allowed_workspace_rpc_window(
+            "context",
+            "quick_action_routing_get"
+        ));
+        assert!(!is_allowed_workspace_rpc_window("context", "projects_list"));
+        assert!(!is_allowed_workspace_rpc_window(
+            "context",
+            "project_upsert"
+        ));
+        assert!(!is_allowed_workspace_rpc_window("context", "matter_list"));
+        let projects = context_project_choices(
+            json!([
+                {"orgId": "org", "id": "p", "defaultCwd": "/docs", "defaultAgentId": "editor",
+                 "instructions": "private", "pinnedDocIds": ["d"], "summary": "private"},
+                {"orgId": "org", "id": "old", "archived": true, "referencePaths": ["/old"]},
+                {"orgId": "other", "id": "private"}
+            ]),
+            "org",
+        );
+        assert_eq!(
+            projects,
+            json!([{"orgId": "org", "id": "p", "defaultCwd": "/docs", "defaultAgentId": "editor"}])
+        );
+    }
 
     #[test]
     fn connector_settings_can_refresh_without_a_focus_change() {

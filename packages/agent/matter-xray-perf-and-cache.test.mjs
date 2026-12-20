@@ -166,4 +166,24 @@ test("matter_xray caches completed runs, truncates oversized tool outputs identi
   const inboxReused = store.listInboxItems(false, undefined, precomputed);
   assert.deepEqual(inboxReused, inboxDirect);
   assert.equal(outputArt.name, "result.md");
+
+  // The list exposes only navigation metadata for outputs of this turn.
+  const rootTaskId = matter.task.id;
+  const latest = () => store.getMatterXray(rootTaskId).matter.latestDeliverable;
+  assert.deepEqual(precomputed.find((item) => item.task.id === rootTaskId)?.latestDeliverable, {
+    kind: "artifact", id: outputArt.id, name: outputArt.name,
+  });
+  const at = Date.now() + 100;
+  const doc = store.workspace.upsertDocument({
+    rootTaskId, docKey: "draft", title: "新方案", content: "正文", authorType: "agent",
+  }, at);
+  store.workspace.upsertDocument({
+    rootTaskId, docKey: "reference", title: "参考资料", content: "由我提供", authorType: "user",
+  }, at + 1);
+  assert.deepEqual(latest(), { kind: "document", id: doc.id, title: doc.title, revision: 1 });
+  store.workspace.sendMail({
+    channelId: matter.task.channelId, rootTaskId, taskId: rootTaskId,
+    kind: "boss_instruction", subject: "继续", body: "只回答问题",
+  }, at + 2);
+  assert.equal(latest(), undefined, "a follow-up must not surface a previous turn's document or artifact");
 });
