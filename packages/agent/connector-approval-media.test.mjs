@@ -118,7 +118,13 @@ describe("Part A: remote-approval pure formatting & parsing", () => {
       approval: { ...approval, status: "rejected", chosenOptionId: "reject" },
       source: "desktop",
     });
-    assert.ok(desktopNotice.includes("✅ 已在桌面端处理"));
+    assert.ok(desktopNotice.includes("已在桌面端驳回"));
+    assert.doesNotMatch(desktopNotice, /✅/);
+    const rejected = formatRemoteApprovalResolutionNotice({
+      shortCode: "#A2", approval: { ...approval, status: "rejected" }, source: "mobile", chosenLabel: "No",
+    });
+    assert.match(rejected, /手机端驳回.*No/);
+    assert.doesNotMatch(rejected, /✅|已通过/);
     assert.ok(desktopNotice.includes("驳回取消"));
   });
 
@@ -427,7 +433,7 @@ describe("Part A+B: ConnectorManager + TeamOrchestrator end-to-end approval sync
 
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(sentMessages.length, 4);
-      assert.ok(sentMessages[3].message.text.includes("✅ 已在桌面端处理"));
+      assert.ok(sentMessages[3].message.text.includes("已在桌面端驳回"));
       assert.ok(sentMessages[3].message.text.includes("#A2"));
       assert.ok(sentMessages[3].message.text.includes("改到下周一"));
 

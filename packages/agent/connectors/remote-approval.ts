@@ -218,7 +218,10 @@ export function formatRemoteApprovalResolutionNotice(params: {
       : approval.status === "rejected"
         ? "已驳回"
         : "已取消/过期");
-  const prefix = source === "mobile" ? "✅ 已通过手机拍板" : "✅ 已在桌面端处理";
+  const device = source === "mobile" ? "手机端" : "桌面端";
+  const prefix = approval.status === "approved"
+    ? (source === "mobile" ? "✅ 已通过手机拍板" : "✅ 已在桌面端处理")
+    : approval.status === "rejected" ? `已在${device}驳回` : "审批已结束";
   const note = approval.decisionNote?.trim();
   const base = `${prefix} [${shortCode}]「${truncateLine(approval.title, 90)}」→ ${optionLabel}`;
   return note ? `${base}\n备注：${truncateLine(note, 180)}` : base;
