@@ -72,6 +72,8 @@ export interface CloudBridgeSnapshot {
   workstation: CloudDevice | null;
   workstationState: WorkstationState;
   lastRecordAt?: number;
+  /** A presence change can arrive before the offline workspace response. */
+  offlineRecordsReady: boolean;
   meta: CloudMetaResponse | null;
   session: StoredSession | null;
   wsStatus: BridgeWsStatus;
@@ -381,6 +383,7 @@ export class CloudWebBridge {
     const selected = computers.find(d => d.deviceId === this.workstationId);
     if (previous?.online !== selected?.online) {
       this.workspaceOffline = undefined;
+      this.lastRecordAt = undefined;
       if (!selected || !previous) this.resetWorkspaceReads();
     }
   }
@@ -443,6 +446,7 @@ export class CloudWebBridge {
       const { workstation } = target;
       this.cachedSnapshot = {
         ...target,
+        offlineRecordsReady: this.workspaceOffline === true,
         meta: this.meta,
         session: this.session,
         wsStatus: this.wsStatus,

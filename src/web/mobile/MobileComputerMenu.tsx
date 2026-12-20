@@ -192,16 +192,20 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
 
 export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceStore; tab: MobileRootTab }) {
   const { tr, formatDateTime } = useI18n();
-  const saved = store.bridge.lastRecordAt;
-  return (
-    <div className="m-workstation-notice" role="status">
-      {tab === "approvals"
-        ? tr("电脑离线，暂不可审批", "Computer offline · Approvals paused")
-        : saved
-          ? tr("电脑离线 · 显示 {time} 的记录", "Computer offline · Saved {time}", {
-              time: formatDateTime(saved, { dateStyle: "short", timeStyle: "short" }),
-            })
-          : store.loading ? tr("电脑离线", "Computer offline") : tr("电脑离线 · 暂无保存的记录", "Computer offline · No saved records")}
-    </div>
-  );
+  const { lastRecordAt, offlineRecordsReady } = store.bridge;
+  let hint = tr("电脑离线", "Computer offline");
+  if (tab === "approvals") {
+    hint = tr("电脑离线，暂不可审批", "Computer offline · Approvals paused");
+  } else if (offlineRecordsReady && !store.loading) {
+    if (lastRecordAt) {
+      hint = tr("电脑离线 · 显示 {time} 的记录", "Computer offline · Saved {time}", {
+        time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }),
+      });
+    } else if (tab === "tasks" && store.matters.some(m => m.task.cloudQueued)) {
+      hint = tr("电脑离线 · 已排队的任务等待上线", "Computer offline · Queued tasks are waiting");
+    } else {
+      hint = tr("电脑离线 · 暂无保存的记录", "Computer offline · No saved records");
+    }
+  }
+  return <div className="m-workstation-notice" role="status">{hint}</div>;
 }

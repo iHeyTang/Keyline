@@ -34,11 +34,11 @@ export function WorkstationBar({ snapshot }: { snapshot: CloudBridgeSnapshot }) 
           : workstation && !workstation.online
             ? [
                 tr("{name} 离线", "{name} is offline", { name: workstation.name }),
-                lastRecordAt
+                snapshot.offlineRecordsReady && (lastRecordAt
                   ? tr("上次记录 {time}", "Saved {time}", { time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }) })
-                  : tr("暂无保存的记录", "No saved records"),
+                  : tr("暂无保存的记录", "No saved records")),
                 tr("新任务和消息等待这台电脑上线，审批和文件操作暂不可用。", "Tasks and messages wait for this computer. Approvals and files require it online."),
-              ].join(" · ")
+              ].filter(Boolean).join(" · ")
             : "";
   if (!hint) return null;
   return (

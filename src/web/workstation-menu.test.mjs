@@ -45,9 +45,10 @@ const popup = (data, organizations) => renderToStaticMarkup(React.createElement(
 test("desktop browser uses no extra row or computer menu for a single online computer", () => {
   assert.equal(desktopComputerMenu(snapshot, true), undefined);
   assert.equal(bar(snapshot), "");
-  const offline = { ...snapshot, workstation: office, devices: [office, browser] };
+  const offline = { ...snapshot, workstation: office, offlineRecordsReady: true, devices: [office, browser] };
   assert.equal(desktopComputerMenu(offline, true), undefined);
   assert.match(bar(offline), /办公室 MacBook Pro/);
+  assert.doesNotMatch(bar({ ...offline, offlineRecordsReady: false }), /暂无保存的记录|No saved records/);
   assert.match(bar(offline), /暂无保存的记录|No saved records/);
   assert.match(bar({ ...offline, lastRecordAt: office.lastSeenAt }), /上次记录|Saved /);
 });
@@ -89,7 +90,7 @@ test("desktop browser keeps unavailable targets explicit and team invitations in
 
 const renderMobile = (Component, props, tab = "tasks") => renderToStaticMarkup(React.createElement(Component, {
   tab, store: {
-    bridge: snapshot, workstations: [home], computerLabel: "家里", availableOrganizations: [], workstationOnline: true,
+    bridge: snapshot, workstations: [home], matters: [], computerLabel: "家里", availableOrganizations: [], workstationOnline: true,
     ...props,
   },
 }));
@@ -113,7 +114,11 @@ test("mobile roots show a single left title control only when there is a choice"
 });
 
 test("offline and invalid computer states stay explicit and keep teams accessible", () => {
-  const offline = { ...snapshot, workstation: office };
+  const offline = { ...snapshot, workstation: office, offlineRecordsReady: true };
+  const pending = { bridge: { ...offline, offlineRecordsReady: false } };
+  assert.doesNotMatch(renderMobile(MobileComputerNotice, pending), /暂无保存的记录|No saved records/);
+  const queued = { bridge: offline, matters: [{ task: { cloudQueued: true } }] };
+  assert.match(renderMobile(MobileComputerNotice, queued), /已排队|Queued tasks/);
   assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /暂无保存的记录|No saved records/);
   assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /暂不可审批|Approvals paused/);
   const invalid = renderMobile(MobileComputerStart, {
