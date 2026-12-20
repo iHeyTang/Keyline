@@ -8,6 +8,19 @@ function deck(...sections) {
   return createOffice({ title: "进度汇报", format: "pptx", sections });
 }
 
+test("requested slide count checks actual pagination without truncating overflow", async () => {
+  const rows = [["Item"], ...Array.from({ length: 20 }, (_, i) => [i])];
+  const args = { format: "pptx", title: "概览", sections: [{ text: "进展" }, { rows }] };
+  const actual = (await createOffice(args)).verification.slides;
+  assert.ok(actual > 2);
+  await assert.rejects(createOffice({ ...args, slideCount: 2 }), /要求 2 页，未保存.*精简/);
+  await assert.rejects(createOffice({ ...args, slideCount: actual + 1 }), /补齐/);
+  assert.equal((await createOffice({ ...args, slideCount: actual })).verification.slides, actual);
+  await assert.rejects(createOffice({ ...args, format: "docx", slideCount: 2 }), /仅用于 PPT/);
+  for (const slideCount of [0, 1.5, 101, "2"])
+    await assert.rejects(createOffice({ ...args, slideCount }), /整数/);
+});
+
 function tables(doc) {
   const zip = unzipSync(doc.bytes);
   return Array.from({ length: doc.verification.slides }, (_, i) => {

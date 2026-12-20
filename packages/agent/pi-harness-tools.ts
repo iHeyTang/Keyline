@@ -136,6 +136,10 @@ export class PiTools {
     const tabular = this.request.attachments.some(a => /\.(xlsx|csv|tsv|json)$/i.test(a.name))
       && /汇总|筛选|分组|统计|排序/.test(query) && !/ppt|docx|pdf|word|多表|图表/.test(query);
     const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
+    // The foreground desk can require a tracked handoff for formal work.
+    // Make its schema visible before the first call, not after a failed guess.
+    const handoff = this.request.systemContext.includes("matter_create") && !tabular
+      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query);
     // With only inline source material the writer verifies its own output.
     // Leave the reader discoverable for further inspection or recovery.
     const inlineDraft = !hasRecentFiles && !this.request.attachments.length
@@ -143,7 +147,8 @@ export class PiTools {
       && !/附件|读取|回读|查看|提取|检查内容|核对内容|对照|对比|修改|修订|read_document/.test(query)
       && this.catalog.get("create_document")?.annotations && INTENTS.get("create_document")!.test(query);
     const ranked = [...this.catalog.values()].map(tool => ({
-      tool, score: GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
+      tool, score: handoff && tool.name === "matter_create" && tool.annotations ? 100
+        : GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
     })).sort((a, b) => b.score - a.score);
     let remaining = MAX_INITIAL_BYTES;
     const deferred: string[] = [];
