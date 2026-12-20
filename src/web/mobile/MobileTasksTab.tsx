@@ -105,7 +105,7 @@ export function MobileTasksTab({
               aria-label={tr("新建任务", "New task")}
               onClick={() => onOpenNewTask(projectFilter)}
             >
-              <PlusIcon />
+              <PlusIcon circled />
             </button>
           </>
         }
