@@ -9,19 +9,21 @@ import "./styles/keyline-ai-access.css";
 
 export function keylineAiDisclosure() {
   return tr(
-    "对话、所选内容、相关上下文和工具结果会经 Keyline Cloud 发给 DeepSeek。工具按伙伴权限在本机执行。",
-    "Messages, selected content, relevant context and tool results go to DeepSeek via Keyline Cloud. Tools run locally with this partner’s permissions.",
+    "对话、附件和工具结果经 Keyline Cloud 发给所选模型，工具在本机执行。",
+    "Keyline Cloud sends messages, attachments and tool results to the selected model. Tools run locally.",
   );
 }
 
 export function KeylineAiAccess({
   provider,
   auth,
+  compact,
   refreshing,
   onRefresh,
 }: {
   provider: RuntimeProviderRecord;
   auth?: RuntimeAuthStateInfo;
+  compact?: boolean;
   refreshing?: boolean;
   onRefresh: () => Promise<void> | void;
 }) {
@@ -57,20 +59,26 @@ export function KeylineAiAccess({
   };
   const signIn = (anchor: HTMLButtonElement) => openKeylineAccountAuthModal({
     nativeDialog: Boolean(anchor.closest("dialog[open]")),
-    contextHint: tr("登录后即可查看 Keyline AI 是否可用，无需配置 API Key。", "Sign in to check Keyline AI access. No API key needed."),
+    contextHint: tr("登录后查看模型和额度。", "Sign in to view models and quota."),
     onSuccess: () => { void refresh(); },
   });
 
+  const detail = status?.detail;
+  const message = detail?.includes("云端版本") || detail?.includes("云端服务版本")
+    ? tr("云端版本暂不支持 AI", "Cloud update required")
+    : detail === "云端未开通 AI" ? tr("云端未开通 AI", "AI is not enabled")
+    : detail === "暂时无法连接云端" ? tr("暂时无法连接云端", "Cloud unavailable")
+    : detail === "无法读取模型和额度" ? tr("无法读取模型和额度", "Models and quota unavailable")
+    : detail || tr("服务暂不可用", "Service unavailable");
   return (
-    <div className="kl-ai-access">
+    <div className="kl-ai-access" data-compact={compact || undefined}>
       <div className="kl-ai-access-copy">
-        <strong>DeepSeek Flash</strong>
-        <span>{keylineAiDisclosure()}</span>
+        {!compact && <span>{keylineAiDisclosure()}</span>}
         {!provider.available && (
           <span role="status">
             {busy || !status ? tr("正在检查服务…", "Checking access…")
-              : needsLogin ? tr("登录 Keyline 即可检查可用额度。", "Sign in to Keyline to check your allowance.")
-              : status.detail || tr("服务暂不可用，请检查网络和账号权限后重试。", "Service unavailable. Check your connection and account access, then retry.")}
+              : needsLogin ? tr("登录后查看模型和额度", "Sign in to view models and quota")
+              : message}
           </span>
         )}
       </div>

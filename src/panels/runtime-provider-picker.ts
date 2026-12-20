@@ -1,4 +1,4 @@
-import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { RuntimeModelCatalog, RuntimeModelOption, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
 
@@ -198,10 +198,51 @@ export function filterRuntimeProviders<
       provider.preset ?? "",
       provider.command ?? "",
       provider.detectedVersion ?? "",
-      isKeylineRuntime(provider) ? "内置 DeepSeek Flash" : "",
+      isKeylineRuntime(provider) ? "内置 云端 built-in cloud" : "",
     ].join(" ").toLowerCase();
     return haystack.includes(normalizedQuery);
   });
+}
+
+/** A blank choice inherits the runtime default. Only local runtimes accept custom IDs. */
+export function runtimeModelChoice(
+  provider: Pick<RuntimeProviderRecord, "id"> | undefined,
+  catalog: RuntimeModelCatalog | null,
+  value: string,
+) {
+  const current = catalog?.providerId === provider?.id ? catalog : null;
+  const builtin = isKeylineRuntime(provider);
+  const models = current?.models ?? [];
+  const id = value.trim();
+  const match = models.find((model) => model.id === id);
+  const configured = current?.configuredDefault;
+  const fallback = configured
+    ? models.find((model) => model.id === configured)
+    : models.find((model) => model.isDefault) ?? (builtin && models.length === 1 ? models[0] : undefined);
+  const defaultUnavailable = Boolean(builtin && configured && !fallback && models.length);
+  const defaultHint = builtin ? fallback?.displayName || fallback?.id : configured || fallback?.displayName || fallback?.id;
+  const invalid = builtin && (id ? !match : defaultUnavailable);
+  const stale = invalid && models.length > 0;
+  const label = stale
+    ? tr("原模型不可用，请重新选择", "Model unavailable. Choose another.")
+    : id
+      ? (match?.displayName || id)
+      : defaultHint
+        ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
+        : tr("沿用默认模型", "Use default model");
+  return { id, label, defaultHint, defaultUnavailable, invalid, stale };
+}
+
+export function runtimeModelFromSearch(
+  provider: Pick<RuntimeProviderRecord, "id">,
+  filtered: readonly RuntimeModelOption[],
+  query: string,
+) {
+  const trimmed = query.trim();
+  if (!trimmed) return undefined;
+  if (filtered.length === 1) return filtered[0].id;
+  if (!isKeylineRuntime(provider)) return trimmed;
+  return filtered.find((model) => model.id.toLowerCase() === trimmed.toLowerCase())?.id;
 }
 
 export interface CliModelPresetSpec {

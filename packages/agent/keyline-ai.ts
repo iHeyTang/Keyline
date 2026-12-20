@@ -1,10 +1,24 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import type { RuntimeAuthStateInfo, RuntimeProviderInput, RuntimeQuotaSnapshot, RuntimeQuotaWindow } from "./protocol.ts";
+import type { RuntimeAuthStateInfo, RuntimeModelCatalog, RuntimeProviderInput, RuntimeQuotaSnapshot, RuntimeQuotaWindow } from "./protocol.ts";
 import type { AgentRuntimeAdapter, RuntimeEvent, RuntimeLaunchRequest, RuntimeProbeResult } from "./runtime-adapter.ts";
 import { KEYLINE_AI_MODEL, KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import { clearPiSessions, runPiHarness } from "./pi-harness.ts";
 
+interface CloudModel {
+  id: string;
+  displayName: string;
+  supportsImages: boolean;
+  supportsReasoning: boolean;
+}
+
+interface ModelPreferences {
+  read(account: string): string | null;
+  write(account: string, model: string): void;
+}
+
 interface AiStatus {
+  models: CloudModel[];
+  usedTokens?: number;
   enabled: boolean;
   model: string;
   limitTokens: number;
@@ -23,15 +37,39 @@ const signedOut: Availability = {
   probe: { available: false, authState: "login_required", message: "请先登录 Keyline 账号。" },
 };
 
-export function keylineProvider(available: boolean): RuntimeProviderInput {
-  const { id, name, kind, preset, command } = KEYLINE_RUNTIME;
-  return { id, name, kind, preset, command, config: { model: KEYLINE_AI_MODEL }, available };
+function readStatus(value: AiStatus): AiStatus | undefined {
+  if (![value.limitTokens, value.remainingTokens, value.limitRequests, value.remainingRequests, value.resetsAt,
+    value.usedTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    value.remainingTokens > value.limitTokens || value.remainingRequests > value.limitRequests ||
+    value.resetsAt > 8.64e15) return;
+  // A v1 deployment can advertise just its single model, with no models array.
+  const legacy = value.model === KEYLINE_AI_MODEL;
+  const models = value.models === undefined
+    ? [{ id: value.model, displayName: value.model, supportsImages: legacy, supportsReasoning: legacy }]
+    : value.models;
+  if (!Array.isArray(models) || !models.length || models.length > 128) return;
+  const ids = new Set<string>();
+  for (const model of models) {
+    if (!model || typeof model.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model.id)
+      || ids.has(model.id) || typeof model.displayName !== "string" || !model.displayName.trim()
+      || model.displayName.length > 128 || /[\x00-\x1f\x7f]/.test(model.displayName)
+      || typeof model.supportsImages !== "boolean" || typeof model.supportsReasoning !== "boolean") return;
+    ids.add(model.id);
+  }
+  if (!ids.has(value.model)) return;
+  return { ...value, models: models.map(({id, displayName, supportsImages, supportsReasoning}) =>
+    ({id, displayName, supportsImages, supportsReasoning})) };
 }
 
-function quotaWindow(id: string, label: string, remaining: number, limit: number, resetsAt: number): RuntimeQuotaWindow {
+export function keylineProvider(available: boolean, model?: string): RuntimeProviderInput {
+  const { id, name, kind, preset, command } = KEYLINE_RUNTIME;
+  return { id, name, kind, preset, command, config: model ? { model } : {}, available };
+}
+
+function quotaWindow(id: string, label: string, remaining: number, limit: number, resetsAt: number, used = limit - remaining): RuntimeQuotaWindow {
   const remainingPercent = limit > 0 ? Math.max(0, Math.min(100, 100 * remaining / limit)) : 0;
   return {
-    id, label, resetsAt, windowMinutes: 1440, remainingPercent, usedPercent: 100 - remainingPercent,
+    id, label, limit, remaining, used, resetsAt, windowMinutes: 1440, remainingPercent, usedPercent: 100 - remainingPercent,
     status: remainingPercent === 0 ? "limit_reached" : remainingPercent <= 10 ? "warning" : "ok",
   };
 }
@@ -44,7 +82,10 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   private pending?: Promise<Availability>;
   private generation = 0;
 
-  constructor(cloud: KeylineCloudService) {
+  private readonly preferences?: ModelPreferences;
+
+  constructor(cloud: KeylineCloudService, preferences?: ModelPreferences) {
+    this.preferences = preferences;
     this.cloud = cloud;
   }
 
@@ -65,22 +106,21 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   }
 
   private async load(account: string): Promise<Availability> {
+    const unavailable = (message: string): Availability =>
+      ({ probe: { available: false, authState: "unknown", message } });
+    if (!this.cloud.supports("ai.chat.v1")) return unavailable("云端版本暂不支持 AI");
     try {
       const response = await this.cloud.requestAi(account, AbortSignal.timeout(6000));
       if (response.status === 401 || response.status === 403) return signedOut;
-      if (response.status === 404) throw new Error("当前云端版本尚不支持 Keyline AI。");
-      if (!response.ok) throw new Error("Keyline AI 暂时无法连接，请稍后刷新。");
+      if (response.status === 404) return unavailable("云端版本暂不支持 AI");
+      if (!response.ok) return unavailable("暂时无法连接云端");
       const data = await response.json() as AiStatus;
-      if (!data?.enabled) throw new Error("当前云端尚未开通 Keyline AI。");
-      if (data.model !== KEYLINE_AI_MODEL || ![data.limitTokens, data.remainingTokens, data.limitRequests,
-        data.remainingRequests, data.resetsAt].every(n => Number.isSafeInteger(n) && n >= 0)) {
-        throw new Error("云端返回了不兼容的 Keyline AI 配置。");
-      }
-      return { probe: { available: true, authState: "ready", message: "已登录 Keyline，使用 DeepSeek Flash。" }, quota: data };
-    } catch (err) {
-      const message = err instanceof Error && /^(?:当前|云端|Keyline AI)/.test(err.message)
-        ? err.message : "暂时无法连接 Keyline AI，请检查网络后刷新。";
-      return { probe: { available: false, authState: "unknown", message } };
+      if (data?.enabled === false) return unavailable("云端未开通 AI");
+      const quota = data?.enabled === true && readStatus(data);
+      if (!quota) return unavailable("无法读取模型和额度");
+      return { probe: { available: true, authState: "ready", message: "已连接" }, quota };
+    } catch {
+      return unavailable("暂时无法连接云端");
     }
   }
 
@@ -92,7 +132,8 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     const generation = this.generation;
     this.pending = this.load(this.identity).then((value) => {
       if (generation !== this.generation || this.identity !== this.cloud.getAiAccountId()) return signedOut;
-      this.cached = { value, until: Date.now() + (value.quota ? 30_000 : 5_000) };
+      this.cached = { value, until: value.quota
+        ? Math.min(value.quota.resetsAt, Date.now() + 30_000) : Date.now() + 5_000 };
       return value;
     }).finally(() => {
       if (generation === this.generation) this.pending = undefined;
@@ -112,18 +153,47 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     };
   }
 
+  private catalog(quota: AiStatus): RuntimeModelCatalog {
+    const preferredModel = this.identity && this.preferences?.read(this.identity) || undefined;
+    const configuredDefault = preferredModel || quota.model;
+    return {
+      providerId: KEYLINE_RUNTIME_ID, source: "builtin_catalog", cloudDefault: quota.model,
+      preferredModel, configuredDefault,
+      models: quota.models.map(m => ({ ...m, isDefault: m.id === configuredDefault })),
+    };
+  }
+
+  currentDefault() {
+    const quota = this.cached?.value.quota;
+    return quota && this.identity === this.cloud.getAiAccountId() ? this.catalog(quota).configuredDefault : undefined;
+  }
+
+  async models(refresh = false): Promise<RuntimeModelCatalog> {
+    const { quota, probe } = await this.state(refresh);
+    return quota ? this.catalog(quota)
+      : { providerId: KEYLINE_RUNTIME_ID, source: "none", models: [], note: probe.message };
+  }
+
+  async setPreferredModel(model: string): Promise<RuntimeModelCatalog> {
+    const account = this.cloud.getAiAccountId();
+    const { quota, probe } = await this.state(true);
+    if (!account || account !== this.cloud.getAiAccountId() || !quota || !this.preferences)
+      throw new Error(probe.message || "请重新登录 Keyline。");
+    if (model && !quota.models.some(m => m.id === model)) throw new Error("模型不可用，请重新选择。");
+    this.preferences.write(account, model);
+    return this.catalog(quota);
+  }
+
   async quota(): Promise<Omit<RuntimeQuotaSnapshot, "localUsage">> {
     const { quota, probe } = await this.state(true);
     return {
       providerId: KEYLINE_RUNTIME_ID, preset: "keyline", checkedAt: Date.now(), source: "Keyline 云端",
       billingMode: "unknown", coverage: quota ? "live_quota" : "local_only",
       windows: quota ? [
-        quotaWindow("daily-tokens", "每日 Token", quota.remainingTokens, quota.limitTokens, quota.resetsAt),
+        quotaWindow("daily-tokens", "每日 Token", quota.remainingTokens, quota.limitTokens, quota.resetsAt, quota.usedTokens),
         quotaWindow("daily-requests", "每日模型请求", quota.remainingRequests, quota.limitRequests, quota.resetsAt),
       ] : [],
-      note: quota
-        ? `今日剩余 ${quota.remainingTokens.toLocaleString("zh-CN")} Token，最多 ${quota.remainingRequests} 次模型请求。一次任务可能多次请求模型。`
-        : probe.message,
+      ...(quota ? { modelCatalog: this.catalog(quota) } : { note: probe.message }),
     };
   }
 
@@ -133,10 +203,12 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     if (request.provider.id !== KEYLINE_RUNTIME_ID || request.provider.preset !== "keyline") {
       throw new Error("无效的 Keyline AI 引擎。");
     }
-    const model = typeof request.agent.runtimeOverride?.model === "string" ? request.agent.runtimeOverride.model.trim() : undefined;
-    if (model && model !== KEYLINE_AI_MODEL) throw new Error("Keyline AI 当前仅支持 DeepSeek Flash。");
-    const { probe } = await this.state();
-    if (!probe.available || account !== this.cloud.getAiAccountId()) throw new Error(probe.message || "请检查 Keyline 登录状态。");
+    const { quota, probe } = await this.state();
+    if (!quota || account !== this.cloud.getAiAccountId()) throw new Error(probe.message || "请检查 Keyline 登录状态。");
+    const override = request.agent.runtimeOverride?.model;
+    const id = (typeof override === "string" && override.trim()) || this.catalog(quota).configuredDefault;
+    const model = quota.models.find(m => m.id === id);
+    if (!model) throw new Error("所选模型已不可用，请重新选择。");
     request.signal.throwIfAborted();
     // Pi's SDK builds the completion payload. The local host replaces both the URL and all headers.
     const send: typeof fetch = async (input, init) => {
@@ -158,7 +230,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       return res;
     };
     try {
-      await runPiHarness(request, emit, { fetch: send, accountId: account });
+      await runPiHarness(request, emit, { fetch: send, accountId: account, model });
     } finally {
       this.cached = undefined;
     }

@@ -623,7 +623,7 @@ function RuntimeEnginePickerModal({
                   className="pp-runtime-tile pp-engine-picker-tile"
                   data-selected={selected || undefined}
                   data-unavailable={!ready || undefined}
-                  title={isKeylineRuntime(p) ? "Keyline AI · DeepSeek Flash" : p.command ? `${p.name} · ${p.command}` : p.name}
+                  title={isKeylineRuntime(p) ? providerDisplayLabel(p) : p.command ? `${p.name} · ${p.command}` : p.name}
                   onClick={() => {
                     onSelect(p.id);
                     onClose();
@@ -713,6 +713,7 @@ export function FirstAgentOnboardingStage({
   const [orgMenuOpen, setOrgMenuOpen] = useState(false);
   const [enginePickerOpen, setEnginePickerOpen] = useState(false);
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>({});
+  const [staleModel, setStaleModel] = useState<string | null>(null);
   const [installJob, setInstallJob] = useState<RuntimeInstallJob | null>(null);
   const [loginJob, setLoginJob] = useState<RuntimeLoginJob | null>(null);
   const [lifecycleError, setLifecycleError] = useState("");
@@ -897,7 +898,8 @@ export function FirstAgentOnboardingStage({
     () => runtimeCapabilityBadges(selectedProvider),
     [selectedProvider, locale],
   );
-  const selectedReady = Boolean(selectedProvider?.available);
+  const mustReselectModel = isKeylineRuntime(selectedProvider) && staleModel === activeModel;
+  const selectedReady = Boolean(selectedProvider?.available) && !mustReselectModel;
 
   const submit = () => {
     if (!name.trim() || !selectedProvider || !selectedReady || submitting) return;
@@ -1177,7 +1179,7 @@ export function FirstAgentOnboardingStage({
                         className="pp-runtime-tile"
                         data-selected={selected || undefined}
                         data-unavailable={!p.available || undefined}
-                        title={isKeylineRuntime(p) ? "Keyline AI · DeepSeek Flash" : p.command ? `${p.name} · ${p.command}` : p.name}
+                        title={isKeylineRuntime(p) ? providerDisplayLabel(p) : p.command ? `${p.name} · ${p.command}` : p.name}
                         onClick={() => setProviderId(p.id)}
                       >
                         <span className="pp-runtime-tile-icon" aria-hidden="true">
@@ -1285,16 +1287,19 @@ export function FirstAgentOnboardingStage({
                       )}
                     </div>
                   )}
-                  <RuntimeModelSelect
-                    provider={selectedProvider}
-                    value={activeModel}
-                    statusHint={!selectedProvider.available ? tr("未安装 — 请先一键安装或切换已就绪引擎", "Not installed — install it first or switch to a ready runtime") : undefined}
-                    statusTone={!selectedProvider.available ? "warn" : undefined}
-                    onChange={(nextModel) => {
-                      setModelByProvider((prev) => ({ ...prev, [selectedProvider.id]: nextModel }));
-                    }}
-                  />
                 </>
+              )}
+              {selectedProvider && (
+                <RuntimeModelSelect
+                  provider={selectedProvider}
+                  value={activeModel}
+                  onStaleModel={setStaleModel}
+                  statusHint={!selectedProvider.available ? tr("未安装 — 请先一键安装或切换已就绪引擎", "Not installed — install it first or switch to a ready runtime") : undefined}
+                  statusTone={!selectedProvider.available ? "warn" : undefined}
+                  onChange={(nextModel) => {
+                    setModelByProvider((prev) => ({ ...prev, [selectedProvider.id]: nextModel }));
+                  }}
+                />
               )}
               {externalProviders.every(isKeylineRuntime) && (
                 <details className="kl-ai-other-engines" open={externalProviders.length === 0}>
@@ -1385,7 +1390,7 @@ export function FirstAgentOnboardingStage({
                 {submitting
                   ? tr("正在创建…", "Creating…")
                   : !selectedReady
-                    ? tr("请先选择可用引擎", "Select an available runtime first")
+                    ? mustReselectModel ? tr("请重新选择模型", "Choose another model") : tr("请先选择可用引擎", "Select an available runtime first")
                     : tr("创建并开始对话 →", "Create & start chatting →")}
               </button>
             </div>

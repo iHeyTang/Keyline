@@ -42,7 +42,7 @@ async function signedIn(t, fetchImpl) {
   return cloud;
 }
 
-test("Keyline AI runs only on explicit selection and has a fixed provider + model", async t => {
+test("Keyline AI runs only on explicit selection and has no fabricated models before login", async t => {
   const store = freshStore(t);
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
@@ -52,7 +52,8 @@ test("Keyline AI runs only on explicit selection and has a fixed provider + mode
     const [auth] = await engine.handle("runtime_auth_status", target);
     assert.equal(auth.status, "unauthenticated");
     const catalog = await engine.handle("runtime_models", target);
-    assert.deepEqual(catalog.models.map(m => m.id), [KEYLINE_AI_MODEL]);
+    assert.deepEqual(catalog.models, []);
+    await assert.rejects(engine.handle("runtime_keyline_model_set", { model: "any" }), /登录/);
     assert.throws(() => engine.handle("runtime_provider_delete", { id: KEYLINE_RUNTIME_ID }), /不能删除/);
     assert.throws(() => engine.handle("runtime_provider_upsert", { ...builtin, command: "untrusted" }), /账号管理/);
     assert.throws(() => engine.handle("runtime_slot_delete", target), /不能删除/);
@@ -123,6 +124,8 @@ test("Built-in availability follows cloud capability, service and both account l
   const quota = await adapter.quota();
   assert.deepEqual(quota.windows.map(w => w.remainingPercent), [85, 0]);
   assert.equal(quota.windows[1].status, "limit_reached");
+  assert.deepEqual(quota.windows.map(w => [w.limit, w.remaining, w.used]), [[100000, 85000, 15000], [100, 0, 100]]);
+  assert.deepEqual(quota.modelCatalog.models.map(m => m.id), [KEYLINE_AI_MODEL]);
   cloud.applyServerCompatibility({ capabilities: ["sync"] });
   assert.equal((await adapter.probe()).available, false);
   assert.equal(checks, 3);
@@ -167,4 +170,43 @@ test("A synced partner using Keyline AI never asks to install the external Pi CL
   assert.equal(report.canInstallLocally, false);
   assert.equal(report.primaryPreset, "keyline");
   assert.match(report.message, /登录 Keyline/);
+});
+
+test("Cloud catalog preferences survive a reset, reject retired models and never expose gateway routes", async t => {
+  const def = { id: "studio-vision", displayName: "Studio", supportsImages: true, supportsReasoning: false, upstream: "sensitive/mapping" };
+  const text = { ...def, id: "text-v2", displayName: "Text", supportsImages: false };
+  const status = { enabled: true, model: def.id, models: [def, text], usedTokens: 260, limitTokens: 250,
+    remainingTokens: 0, limitRequests: 12, remainingRequests: 5, resetsAt: Date.now() + 50000 };
+  const cloud = await signedIn(t, () => Response.json(status));
+  const saved = new Map();
+  const adapter = new KeylineAiAdapter(cloud, { read: key => saved.get(key), write: (key,value) => saved.set(key,value) });
+  const initial = await adapter.models();
+  assert.equal(initial.configuredDefault, def.id);
+  assert.equal(initial.models[0].displayName, "Studio");
+  assert.doesNotMatch(JSON.stringify(initial), /sensitive|upstream/);
+  assert.equal((await adapter.quota()).windows[0].used, 260);
+  await assert.rejects(adapter.setPreferredModel("not-listed"), /模型不可用/);
+  await adapter.setPreferredModel(text.id);
+  adapter.reset();
+  assert.equal((await adapter.models()).configuredDefault, text.id);
+  status.models = [def];
+  assert.equal((await adapter.models(true)).preferredModel, text.id);
+  await assert.rejects(adapter.run({ provider: keylineProvider(true), agent: {} }, () => {}), /已不可用/);
+  assert.equal((await adapter.setPreferredModel("")).configuredDefault, def.id);
+  for (const invalid of [[def, def], [text], [{ ...def, id: "../anything" }], [], [null]]) {
+    status.models = invalid;
+    assert.equal((await adapter.auth(true)).status, "unknown");
+    assert.deepEqual((await adapter.models()).models, []);
+  }
+});
+
+test("A cloud response arriving after an account change cannot save model preferences", async () => {
+  let current = "A", release;
+  const cloud = { getAiAccountId: () => current, supports: () => true, requestAi: () => new Promise(r => { release = r; }) };
+  const adapter = new KeylineAiAdapter(cloud, { read: () => null, write: () => assert.fail("stale write") });
+  const pending = adapter.setPreferredModel("m");
+  current = "B";
+  release(Response.json({ enabled:true, model:"m", limitTokens:10, remainingTokens:5, limitRequests:3,
+    remainingRequests:2, resetsAt:Date.now()+50000 }));
+  await assert.rejects(pending, /登录/);
 });

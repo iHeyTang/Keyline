@@ -16,7 +16,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME, KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
@@ -413,7 +413,7 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
 }> = {
   keyline: {
     name: KEYLINE_RUNTIME.name, kind: KEYLINE_RUNTIME.kind, command: KEYLINE_RUNTIME.command,
-    config: { model: KEYLINE_AI_MODEL },
+    config: {},
   },
   codex: {
     name: "Codex CLI",
@@ -1152,8 +1152,8 @@ export async function discoverRuntimeModels(
 ): Promise<RuntimeModelCatalog> {
   if (provider.id === KEYLINE_RUNTIME_ID) {
     return {
-      providerId: provider.id, source: "builtin_catalog", configuredDefault: KEYLINE_AI_MODEL,
-      models: [{ id: KEYLINE_AI_MODEL, displayName: "DeepSeek Flash", isDefault: true }],
+      providerId: provider.id, source: "none", models: [],
+      note: "登录后获取云端模型。",
     };
   }
   const preset = provider.preset?.toLowerCase();

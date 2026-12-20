@@ -3,6 +3,8 @@ import test from "node:test";
 import { runPiHarness, clearPiSessions } from "./pi-harness.ts";
 
 const endpoint = { token: "local-grant-ONLY", url: "http://127.0.0.1:40001/mcp" };
+const textModel = { id: "text-only", displayName: "Text Only", supportsImages: false, supportsReasoning: false };
+const visionModel = { id: "vision", displayName: "Vision", supportsImages: true, supportsReasoning: true };
 const receipt = { prompt_tokens: 22, completion_tokens: 7, total_tokens: 29,
   prompt_tokens_details: { cached_tokens: 12 }, completion_tokens_details: { reasoning_tokens: 3 } };
 
@@ -54,14 +56,14 @@ function mcp(t, tools, output = { success: true }) {
   return executed;
 }
 
-async function run(overrides = {}, response = () => answer(), accountId = "account-A") {
+async function run(overrides = {}, response = () => answer(), { accountId = "account-A", model } = {}) {
   const events = [], requests = [], urls = [];
   await runPiHarness({
     runId: "run", agent: { id: "agent-A", orgId: "org-A" }, channelId: "ch-A", cwd: "/work",
     systemContext: "system-policy", prompt: "测试问候", attachments: [], taskDir: "/task",
     timeoutMs: 3_000, signal: new AbortController().signal, ...overrides,
   }, event => events.push(event), {
-    accountId, fetch: async (input, init) => {
+    accountId, model, fetch: async (input, init) => {
       const request = new Request(input, init);
       urls.push(request.url);
       requests.push(await request.json());
@@ -93,6 +95,80 @@ test("Pi uses one non-thinking request for simple prompts and streams text, not 
   const quick = await run({ quickMode: true, mcpEndpoint: endpoint });
   assert.equal(quick.requests[0].tools, undefined);
   assert.equal(quick.requests[0].max_tokens, 1_024);
+});
+
+test("Pi binds requests and usage to the selected model and isolates concurrent runs and recovery", async () => {
+  const first = await run({ prompt: "model-private" }, () => answer("model-answer"), { model: textModel });
+  const next = { prompt: "继续", resumeSessionId: first.id, resumeFallbackContext: "model-fallback" };
+  const [same, switched] = await Promise.all([textModel, visionModel].map(model => run(next, undefined, { model })));
+  for (const [result, model] of [[same, textModel], [switched, visionModel]]) {
+    assert.equal(result.last.type, "completed");
+    assert.equal(result.requests[0].model, model.id);
+    assert.equal(result.events.find(e => e.type === "session_bound").model, model.id);
+    assert.equal(result.events.find(e => e.type === "usage").usage.model, model.id);
+  }
+  assert.equal(same.id, first.id);
+  assert.match(JSON.stringify(same.requests), /model-answer/);
+  assert.notEqual(switched.id, first.id);
+  assert.equal(switched.events.find(e => e.type === "session_resume_status").resumed, false);
+  assert.doesNotMatch(JSON.stringify(switched.requests), /model-private|model-answer|model-fallback/);
+});
+
+test("Pi limits DeepSeek thinking and replay to compatible models across tool calls", async t => {
+  mcp(t, [descriptor("demo")]);
+  const opts = { mcpEndpoint: endpoint, prompt: "逐一对比", onPermissionRequest: async () => "approved" };
+  const deepseek = { ...visionModel, id: "deepseek-test" };
+  for (const model of [textModel, visionModel, deepseek, { ...textModel, id: "deepseek-text" }]) {
+    const { requests, events, last } = await run(opts, n => n === 1 ? useTools([["demo"]]) : answer(), { model });
+    assert.equal(last.type, "completed");
+    assert.equal(requests.length, 2);
+    for (const body of requests) {
+      assert.equal(body.model, model.id);
+      assert.equal(body.messages[0].role, "system");
+      assert.equal(body.thinking?.type, model === deepseek ? "enabled" : undefined);
+      assert.equal(body.reasoning_effort, model === visionModel ? "high" : undefined);
+    }
+    const prior = requests[1].messages.find(m => m.role === "assistant");
+    assert.equal(prior.tool_calls[0].function.name, "demo");
+    if (model === deepseek) assert.equal(prior.reasoning_content, "synthetic-replay");
+    else assert.doesNotMatch(JSON.stringify(prior), /reasoning|thinking|synthetic-replay/);
+    const usage = events.filter(e => e.type === "usage").at(-1).usage;
+    assert.equal(usage.model, model.id);
+    assert.equal(usage.inputTokens, 44);
+  }
+});
+
+test("Pi stops text-only image requests and tool results, and rejects image steering", async t => {
+  const { PNG } = await import("pngjs");
+  const base64 = PNG.sync.write(new PNG({ width: 3, height: 2 })).toString("base64");
+  const inlineImages = [{ mimeType: "image/png", base64, name: "test.png", filePath: "/test.png" }];
+  const blocked = await run({ inlineImages }, undefined, { model: textModel });
+  assert.equal(blocked.requests.length, 0);
+  assert.equal(blocked.last.type, "failed");
+  assert.match(blocked.last.error, /Text Only 不支持图片.*切换/);
+  const allowed = await run({ inlineImages }, undefined, { model: visionModel });
+  assert.ok(JSON.stringify(allowed.requests).includes(base64));
+  let steer, imageAccepted, textAccepted;
+  const steered = await run({ onSteerReady: fn => { steer = fn; } }, async n => {
+    if (n === 1) {
+      imageAccepted = await steer({ text: "看图", inlineImages });
+      textAccepted = await steer({ text: "继续" });
+    }
+    return answer();
+  }, { model: textModel });
+  assert.equal(imageAccepted, false);
+  assert.equal(textAccepted, true);
+  assert.equal(steered.requests.length, 2);
+  assert.ok(!JSON.stringify(steered.requests).includes(base64));
+
+  const executed = mcp(t, [descriptor("view_image"), descriptor("second")], { base64 });
+  const tool = await run({ mcpEndpoint: endpoint, onPermissionRequest: async () => "approved" },
+    () => useTools([["view_image"], ["second"]]), { model: textModel });
+  assert.deepEqual(executed.map(c => c.name), ["view_image"]);
+  assert.equal(tool.requests.length, 1);
+  assert.equal(tool.last.type, "failed");
+  assert.match(tool.last.error, /Text Only 不支持图片.*切换/);
+  assert.ok(!JSON.stringify(tool).includes(base64));
 });
 
 test("Pi uses validated grant tools and bounded, redacted results; count input once including cache", async t => {
@@ -192,7 +268,7 @@ test("Pi session is compact and isolated by account, partner, channel, workspace
     [{}, "account-B"], [{ agent: { id: "agent-B", orgId: "org-A" } }], [{ channelId: "ch-B" }],
     [{ cwd: "/other" }], [{ sessionTaskScope: "root-B" }], [{ agent: { id: "agent-A", orgId: "org-B" } }], [{ externalTrustScope: "trusted_external" }], [{ executionSafetyMode: "readonly" }],
   ]) {
-    const other = await run({ ...next, ...changes }, undefined, account);
+    const other = await run({ ...next, ...changes }, undefined, { accountId: account });
     assert.notEqual(other.id, original.id);
     assert.doesNotMatch(JSON.stringify(other.requests), /private-question|previous-answer|fallback/);
   }
@@ -384,7 +460,7 @@ test("Pi follows a missing delivery receipt once and only carries verified IDs a
   assert.equal(calls.length,1);
   const ids = [];
   const next = { ...opts, prompt:"修改刚才的文件",resumeSessionId:a.id,includePiDeliveries:items=>ids.push(...items) };
-  const other = await run(next,undefined,"account-B");
+  const other = await run(next, undefined, { accountId: "account-B" });
   assert.doesNotMatch(JSON.stringify(other.requests),/check-1234/);
   assert.equal(ids.length,0);
   const b = await run(next);

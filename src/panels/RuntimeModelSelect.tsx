@@ -17,6 +17,8 @@ import {
   providerDisplayLabel,
   readProviderSlotLabel,
   readProviderSlotRole,
+  runtimeModelChoice,
+  runtimeModelFromSearch,
 } from "./runtime-provider-picker";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -67,34 +69,24 @@ function catalogSourceSubtitle(
   );
 }
 
-function resolveDefaultHint(
-  catalog: RuntimeModelCatalog | null,
-): string {
-  if (catalog?.configuredDefault) return catalog.configuredDefault;
-  const flagged = catalog?.models.find((m) => m.isDefault);
-  return flagged ? (flagged.displayName || flagged.id) : "";
-}
-
-function RuntimeModelPickerModal({
-  open,
+function RuntimeModelChoices({
   provider,
   value,
   catalog,
   loading,
-  loadFailed = false,
+  loadFailed,
   onRefresh,
   onSelect,
-  onClose,
+  onCommit,
 }: {
-  open: boolean;
   provider: RuntimeProviderRecord;
   value: string;
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
-  loadFailed?: boolean;
+  loadFailed: boolean;
   onRefresh: () => void;
   onSelect: (modelId: string) => void;
-  onClose: () => void;
+  onCommit: (modelId: string) => void;
 }) {
   const { tr } = useI18n();
   const [query, setQuery] = useState("");
@@ -102,12 +94,11 @@ function RuntimeModelPickerModal({
   const searchIme = useImeCompositionGuard();
 
   useEffect(() => {
-    if (!open) return;
-    setQuery("");
     requestAnimationFrame(() => searchRef.current?.focus());
-  }, [open, provider.id]);
+  }, []);
 
-  const models: RuntimeModelOption[] = catalog?.models ?? [];
+  const builtin = isKeylineRuntime(provider);
+  const models: RuntimeModelOption[] = catalog?.providerId === provider.id ? catalog.models : [];
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
 
@@ -123,231 +114,211 @@ function RuntimeModelPickerModal({
   const exactMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
-  const defaultHint = resolveDefaultHint(catalog);
-  const selectedId = value.trim();
-
-  if (!open) return null;
+  const { id: selectedId, defaultHint, defaultUnavailable, stale, label } = runtimeModelChoice(provider, catalog, value);
+  const subtitle = builtin ? (stale ? label : "") : catalogSourceSubtitle(provider, catalog, loadFailed);
 
   return (
-    <Modal
-      open
-      className="pp-org-modal pp-model-picker-modal"
-      title={tr("选择模型 · {provider}", "Select Model · {provider}", { provider: providerDisplayLabel(provider) })}
-      description={catalogSourceSubtitle(provider, catalog, loadFailed)}
-      onCancel={onClose}
-      actions={(
+    <>
+      <div className="pp-model-picker-toolbar">
+        <div className="pp-engine-search-wrap">
+          <svg
+            className="pp-engine-search-icon"
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="7" cy="7" r="4.8" />
+            <path d="m10.7 10.7 3.1 3.1" />
+          </svg>
+          <input
+            ref={searchRef}
+            type="text"
+            className="pp-onboard-input pp-engine-search-input"
+            value={query}
+            placeholder={builtin ? tr("筛选模型…", "Filter models…") : tr("筛选模型或输入自定义模型 ID…", "Filter models or enter a custom model ID…")}
+            aria-label={builtin ? tr("筛选模型", "Filter models") : tr("筛选或输入模型 ID", "Filter or enter model ID")}
+            onChange={(e) => setQuery(e.target.value)}
+            onCompositionStart={searchIme.onCompositionStart}
+            onCompositionEnd={searchIme.onCompositionEnd}
+            onBlur={searchIme.onBlur}
+            onKeyDown={(e) => {
+              if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
+              if (e.key !== "Enter") return;
+              e.preventDefault();
+              const target = runtimeModelFromSearch(provider, filteredModels, trimmedQuery);
+              if (target) onCommit(target);
+            }}
+          />
+          {query && (
+            <Tooltip className="pp-engine-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-engine-search-clear"
+                aria-label={tr("清空搜索", "Clear search")}
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
+              >
+                ×
+              </button>
+            )} />
+          )}
+        </div>
         <button
           type="button"
-          className="pp-org-ghost-btn"
-          onClick={onClose}
+          className="pp-onboard-link-btn pp-runtime-refresh-btn"
+          disabled={loading}
+          title={tr("重新获取该引擎支持的模型列表", "Refresh supported models for this runtime")}
+          onClick={onRefresh}
         >
-          {tr("关闭", "Close")}
+          <svg
+            className={loading ? "pp-spin" : undefined}
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+            <path d="M13.5 3.2v2.9h-2.9" />
+          </svg>
+          <span>{loading ? tr("获取中…", "Loading…") : tr("刷新列表", "Refresh")}</span>
         </button>
-      )}
-    >
-      <div className="pp-model-picker-body">
-        <div className="pp-model-picker-toolbar">
-          <div className="pp-engine-search-wrap">
-            <svg
-              className="pp-engine-search-icon"
-              width="13"
-              height="13"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="7" cy="7" r="4.8" />
-              <path d="m10.7 10.7 3.1 3.1" />
-            </svg>
-            <input
-              ref={searchRef}
-              type="text"
-              className="pp-onboard-input pp-engine-search-input"
-              value={query}
-              placeholder={tr("筛选模型或直接输入自定义模型 ID…", "Filter models or enter a custom model ID…")}
-              aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
-              onChange={(e) => setQuery(e.target.value)}
-              onCompositionStart={searchIme.onCompositionStart}
-              onCompositionEnd={searchIme.onCompositionEnd}
-              onBlur={searchIme.onBlur}
-              onKeyDown={(e) => {
-                if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
-                if (e.key === "Enter" && trimmedQuery) {
-                  e.preventDefault();
-                  const target = filteredModels.length === 1 ? filteredModels[0]!.id : trimmedQuery;
-                  onSelect(target);
-                  onClose();
-                }
-              }}
-            />
-            {query && (
-              <Tooltip className="pp-engine-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
-                <button
-                  {...props}
-                  type="button"
-                  className="pp-engine-search-clear"
-                  aria-label={tr("清空搜索", "Clear search")}
-                  onClick={() => {
-                    setQuery("");
-                    searchRef.current?.focus();
-                  }}
-                >
-                  ×
-                </button>
-              )} />
-            )}
-          </div>
+      </div>
+
+      {subtitle && <div className="pp-em-model-caption" title={subtitle}>{subtitle}</div>}
+
+      <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
+        {!trimmedQuery && !defaultUnavailable && (
           <button
             type="button"
-            className="pp-onboard-link-btn pp-runtime-refresh-btn"
-            disabled={loading}
-            title={tr("重新获取该引擎支持的模型列表", "Refresh supported models for this runtime")}
-            onClick={onRefresh}
+            role="option"
+            aria-selected={!selectedId}
+            className="pp-model-option"
+            data-selected={!selectedId || undefined}
+            onClick={() => onSelect("")}
+            onDoubleClick={() => onCommit("")}
           >
-            <svg
-              className={loading ? "pp-spin" : undefined}
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
-              <path d="M13.5 3.2v2.9h-2.9" />
-            </svg>
-            <span>{loading ? tr("获取中…", "Loading…") : tr("刷新列表", "Refresh")}</span>
-          </button>
-        </div>
-
-        <div className="pp-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
-          {!trimmedQuery && (
-            <button
-              type="button"
-              role="option"
-              aria-selected={!selectedId}
-              className="pp-model-option"
-              data-selected={!selectedId || undefined}
-              onClick={() => {
-                onSelect("");
-                onClose();
-              }}
-            >
-              <span className="pp-model-option-main">
-                <span className="pp-model-option-top">
-                  <span className="pp-model-option-name">{tr("沿用默认", "Use Default")}</span>
-                  {defaultHint && (
-                    <span className="pp-model-option-id pp-mono">{defaultHint}</span>
-                  )}
-                </span>
+            <span className="pp-model-option-main">
+              <span className="pp-model-option-top">
+                <span className="pp-model-option-name">{tr("沿用默认", "Use Default")}</span>
+                {defaultHint && (
+                  <span className="pp-model-option-id pp-mono">{defaultHint}</span>
+                )}
+              </span>
+              {!builtin && (
                 <span className="pp-model-option-desc">
                   {tr("跟随该本地 CLI 自身的默认模型配置", "Follow this local CLI's own default model setting")}
                 </span>
-              </span>
-              {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
-            </button>
-          )}
+              )}
+            </span>
+            {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
+          </button>
+        )}
 
-          {selectedId && !models.some((m) => m.id === selectedId) && !trimmedQuery && (
+        {!builtin && selectedId && !models.some((m) => m.id === selectedId) && !trimmedQuery && (
+          <button
+            type="button"
+            role="option"
+            aria-selected
+            className="pp-model-option"
+            data-selected="true"
+            onClick={() => onSelect(selectedId)}
+            onDoubleClick={() => onCommit(selectedId)}
+          >
+            <span className="pp-model-option-main">
+              <span className="pp-model-option-top">
+                <span className="pp-model-option-name pp-mono">{selectedId}</span>
+                <span className="pp-model-option-tag">{tr("自定义", "Custom")}</span>
+              </span>
+              <span className="pp-model-option-desc">{tr("当前手动指定的模型 ID", "Currently manually specified model ID")}</span>
+            </span>
+            <span className="pp-model-option-check" aria-hidden="true">✓</span>
+          </button>
+        )}
+
+        {filteredModels.map((model) => {
+          const isSelected = selectedId === model.id;
+          const showIdTag = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
+          const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
+          return (
             <button
+              key={model.id}
               type="button"
               role="option"
-              aria-selected
+              aria-selected={isSelected}
               className="pp-model-option"
-              data-selected="true"
-              onClick={() => {
-                onSelect(selectedId);
-                onClose();
-              }}
+              data-selected={isSelected || undefined}
+              onClick={() => onSelect(model.id)}
+              onDoubleClick={() => onCommit(model.id)}
             >
               <span className="pp-model-option-main">
                 <span className="pp-model-option-top">
-                  <span className="pp-model-option-name pp-mono">{selectedId}</span>
-                  <span className="pp-model-option-tag">{tr("自定义", "Custom")}</span>
-                </span>
-                <span className="pp-model-option-desc">{tr("当前手动指定的模型 ID", "Currently manually specified model ID")}</span>
-              </span>
-              <span className="pp-model-option-check" aria-hidden="true">✓</span>
-            </button>
-          )}
-
-          {filteredModels.map((model) => {
-            const isSelected = selectedId === model.id;
-            const showIdTag = model.displayName.toLowerCase() !== model.id.toLowerCase();
-            const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
-            return (
-              <button
-                key={model.id}
-                type="button"
-                role="option"
-                aria-selected={isSelected}
-                className="pp-model-option"
-                data-selected={isSelected || undefined}
-                onClick={() => {
-                  onSelect(model.id);
-                  onClose();
-                }}
-              >
-                <span className="pp-model-option-main">
-                  <span className="pp-model-option-top">
-                    <span className="pp-model-option-name">{model.displayName}</span>
-                    {showIdTag && (
-                      <span className="pp-model-option-id pp-mono">{model.id}</span>
-                    )}
-                    {isDefaultTag && (
-                      <span className="pp-model-option-tag">{tr("默认", "Default")}</span>
-                    )}
-                  </span>
-                  {model.description && (
-                    <span className="pp-model-option-desc">{model.description}</span>
+                  <span className="pp-model-option-name">{model.displayName}</span>
+                  {showIdTag && (
+                    <span className="pp-model-option-id pp-mono">{model.id}</span>
+                  )}
+                  {isDefaultTag && (
+                    <span className="pp-model-option-tag">{tr("默认", "Default")}</span>
                   )}
                 </span>
-                {isSelected && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
-              </button>
-            );
-          })}
-
-          {trimmedQuery && !exactMatch && (
-            <button
-              type="button"
-              role="option"
-              aria-selected={selectedId === trimmedQuery}
-              className="pp-model-option pp-model-option-custom"
-              onClick={() => {
-                onSelect(trimmedQuery);
-                onClose();
-              }}
-            >
-              <span className="pp-model-option-main">
-                <span className="pp-model-option-top">
-                  <span className="pp-model-option-name">{tr("使用自定义模型", "Use custom model")}</span>
-                  <span className="pp-model-option-id pp-mono">{trimmedQuery}</span>
-                </span>
-                <span className="pp-model-option-desc">{tr("按回车或点击直接应用此模型 ID", "Press Enter or click to apply this model ID")}</span>
+                {model.description && (
+                  <span className="pp-model-option-desc">{model.description}</span>
+                )}
               </span>
-              <span className="pp-model-option-check" aria-hidden="true">↵</span>
+              {isSelected && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
             </button>
-          )}
+          );
+        })}
 
-          {loading && models.length === 0 && !trimmedQuery && (
-            <div className="pp-model-list-empty">{tr("正在读取可用模型列表…", "Loading available models…")}</div>
-          )}
+        {!builtin && trimmedQuery && !exactMatch && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={selectedId === trimmedQuery}
+            className="pp-model-option pp-model-option-custom"
+            onClick={() => onCommit(trimmedQuery)}
+          >
+            <span className="pp-model-option-main">
+              <span className="pp-model-option-top">
+                <span className="pp-model-option-name">{tr("使用自定义模型", "Use custom model")}</span>
+                <span className="pp-model-option-id pp-mono">{trimmedQuery}</span>
+              </span>
+              <span className="pp-model-option-desc">{tr("按回车或点击直接应用此模型 ID", "Press Enter or click to apply this model ID")}</span>
+            </span>
+            <span className="pp-model-option-check" aria-hidden="true">↵</span>
+          </button>
+        )}
 
-          {!loading && models.length === 0 && !trimmedQuery && (
-            <div className="pp-model-list-empty">
-              {tr("在上方输入框中可直接键入任意模型 ID 覆盖默认设置", "Type any model ID above to override the default setting")}
-            </div>
-          )}
-        </div>
+        {builtin && trimmedQuery && !filteredModels.length && (
+          <div className="pp-model-list-empty">{tr("没有匹配的模型", "No matching models")}</div>
+        )}
+
+        {loading && models.length === 0 && !trimmedQuery && (
+          <div className="pp-model-list-empty">{tr("正在读取可用模型列表…", "Loading available models…")}</div>
+        )}
+
+        {!loading && models.length === 0 && !trimmedQuery && (
+          <div className="pp-model-list-empty">
+            {builtin
+              ? loadFailed ? tr("模型列表加载失败，请刷新", "Couldn't load models. Refresh to retry.") : tr("暂无可选模型", "No models available")
+              : tr("在上方输入框中可直接键入任意模型 ID 覆盖默认设置", "Type any model ID above to override the default setting")}
+          </div>
+        )}
       </div>
-    </Modal>
+    </>
   );
 }
 
@@ -360,8 +331,13 @@ function compactEngineVersion(raw?: string): string {
 function useRuntimeModelCatalog(
   provider: RuntimeProviderRecord | undefined,
 ) {
+  const builtin = isKeylineRuntime(provider);
+  // The cloud catalog is scoped to the signed-in account and can change independently of the CLI version.
+  const enabled = provider && isExternalRuntimeProvider(provider) && (!builtin || provider.available);
+  const cacheKey = provider && enabled && !builtin ? cacheKeyFor(provider) : undefined;
+  const providerId = enabled ? provider.id : undefined;
   const [catalog, setCatalog] = useState<RuntimeModelCatalog | null>(() => (
-    provider && isExternalRuntimeProvider(provider) ? (catalogCache.get(cacheKeyFor(provider)) ?? null) : null
+    cacheKey ? catalogCache.get(cacheKey) ?? null : null
   ));
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -369,61 +345,46 @@ function useRuntimeModelCatalog(
 
   const fetchCatalog = useCallback((refresh = false) => {
     const seq = ++requestSeq.current;
-    if (!provider || !isExternalRuntimeProvider(provider) || isKeylineRuntime(provider)) {
-      setCatalog(null);
+    const cached = !refresh && cacheKey ? catalogCache.get(cacheKey) : undefined;
+    setLoadFailed(false);
+    if (!providerId || cached) {
+      setCatalog(cached ?? null);
       setLoading(false);
-      setLoadFailed(false);
       return;
     }
-    const key = cacheKeyFor(provider);
-    setLoadFailed(false);
-    if (!refresh) {
-      const cached = catalogCache.get(key);
-      if (cached) {
-        setCatalog(cached);
-        setLoading(false);
-        return;
-      }
-      setCatalog(null);
-    }
+    if (!refresh || builtin) setCatalog(null);
     setLoading(true);
     void invoke<RuntimeModelCatalog>("agent_workspace_rpc", {
       method: "runtime_models",
-      args: {
-        providerId: provider.id,
-        refresh,
-      },
+      args: { providerId, refresh },
     }).then((result) => {
-      catalogCache.set(key, result);
-      if (requestSeq.current === seq) {
-        setCatalog(result);
-        setLoadFailed(false);
-        setLoading(false);
-      }
+      if (requestSeq.current !== seq) return;
+      if (result.providerId !== providerId || !Array.isArray(result.models)) throw new Error("Invalid runtime model catalog");
+      if (cacheKey) catalogCache.set(cacheKey, result);
+      setCatalog(result);
+      setLoading(false);
     }).catch(() => {
-      if (requestSeq.current === seq) {
-        setCatalog({
-          providerId: provider.id,
-          source: "none",
-          models: [],
-        });
-        setLoadFailed(true);
-        setLoading(false);
-      }
+      if (requestSeq.current !== seq) return;
+      setCatalog(null);
+      setLoadFailed(true);
+      setLoading(false);
     });
-  }, [provider?.id, provider?.kind, provider?.command, provider?.detectedVersion]);
+  }, [providerId, cacheKey, builtin]);
 
+  const checkedAt = builtin ? provider?.lastCheckedAt : undefined;
   useEffect(() => {
     fetchCatalog(false);
-  }, [fetchCatalog]);
+    return () => { requestSeq.current++; };
+  }, [fetchCatalog, checkedAt]);
 
-  return { catalog, loading, loadFailed, fetchCatalog };
+  return { catalog: catalog?.providerId === providerId ? catalog : null, loading, loadFailed, fetchCatalog };
 }
 
 export function RuntimeModelSelect({
   provider,
   value,
   onChange,
+  onStaleModel,
   trailingAction,
   statusHint,
   statusTone,
@@ -431,6 +392,7 @@ export function RuntimeModelSelect({
   provider: RuntimeProviderRecord | undefined;
   value: string;
   onChange: (modelId: string) => void;
+  onStaleModel?: (id: string | null) => void;
   trailingAction?: ReactNode;
   statusHint?: string;
   statusTone?: "ready" | "warn";
@@ -439,26 +401,26 @@ export function RuntimeModelSelect({
   const [open, setOpen] = useState(false);
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(provider);
 
-  if (!provider || !isExternalRuntimeProvider(provider)) return null;
+  const builtin = isKeylineRuntime(provider);
+  const { id: selectedId, label: activeText, stale } = runtimeModelChoice(provider, catalog, value);
 
-  if (isKeylineRuntime(provider)) return null;
+  useEffect(() => {
+    if (catalog?.models.length) onStaleModel?.(stale ? selectedId : null);
+  }, [catalog, stale, selectedId, onStaleModel]);
 
-  const selectedId = value.trim();
-  const matched = selectedId ? catalog?.models.find((m) => m.id === selectedId) : undefined;
-  const defaultHint = resolveDefaultHint(catalog);
+  if (!provider || !isExternalRuntimeProvider(provider) || (builtin && !provider.available)) return null;
+
+  const select = (id: string) => {
+    if (runtimeModelChoice(provider, catalog, id).invalid) return;
+    onChange(id);
+    setOpen(false);
+  };
   const modelCount = catalog?.models.length ?? 0;
-
-  const activeText = selectedId
-    ? (matched?.displayName || selectedId)
-    : (defaultHint
-      ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
-      : tr("沿用默认模型", "Use default model"));
-
   const metaBadge = loading && modelCount === 0
     ? tr("加载中…", "Loading…")
     : modelCount > 0
       ? tr("{count} 个可选", modelCount === 1 ? "1 option" : "{count} options", { count: modelCount })
-      : tr("自定义", "Custom");
+      : builtin ? tr("刷新", "Refresh") : tr("自定义", "Custom");
 
   return (
     <div className="pp-model-picker-row">
@@ -472,7 +434,10 @@ export function RuntimeModelSelect({
             ? tr("当前模型：{id}", "Current model: {id}", { id: selectedId })
             : tr("点击选择 {provider} 使用的模型", "Click to select model for {provider}", { provider: providerDisplayLabel(provider) })
         }
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (builtin && !loading) fetchCatalog(true);
+          setOpen(true);
+        }}
       >
         <span className="pp-model-picker-kicker">{tr("模型", "Model")}</span>
         <span className="pp-model-picker-value" data-custom={selectedId ? "true" : undefined}>
@@ -493,17 +458,27 @@ export function RuntimeModelSelect({
       )}
 
       {open && (
-        <RuntimeModelPickerModal
+        <Modal
           open
-          provider={provider}
-          value={value}
-          catalog={catalog}
-          loading={loading}
-          loadFailed={loadFailed}
-          onRefresh={() => fetchCatalog(true)}
-          onSelect={onChange}
-          onClose={() => setOpen(false)}
-        />
+          className="pp-org-modal pp-model-picker-modal"
+          title={tr("选择模型 · {provider}", "Select Model · {provider}", { provider: providerDisplayLabel(provider) })}
+          onCancel={() => setOpen(false)}
+          actions={<button type="button" className="pp-org-ghost-btn" onClick={() => setOpen(false)}>{tr("关闭", "Close")}</button>}
+        >
+          <div className="pp-model-picker-body">
+            <RuntimeModelChoices
+              key={provider.id}
+              provider={provider}
+              value={value}
+              catalog={catalog}
+              loading={loading}
+              loadFailed={loadFailed}
+              onRefresh={() => fetchCatalog(true)}
+              onSelect={select}
+              onCommit={select}
+            />
+          </div>
+        </Modal>
       )}
     </div>
   );
@@ -540,9 +515,6 @@ function RuntimeEngineModelModal({
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
   }));
-  const [query, setQuery] = useState("");
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const searchIme = useImeCompositionGuard();
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -560,8 +532,6 @@ function RuntimeEngineModelModal({
     setPendingProviderId(initialId);
     setPendingPinned(pinProviderSlot);
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
-    setQuery("");
-    requestAnimationFrame(() => searchRef.current?.focus());
   }, [open, providerId, modelId, pinProviderSlot, externalProviders, pendingProviderId]);
 
   const engineGroups = useMemo(() => {
@@ -592,31 +562,8 @@ function RuntimeEngineModelModal({
   const pendingModel = pendingProvider ? (modelByProvider[pendingProvider.id] ?? "") : "";
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
 
-  const models: RuntimeModelOption[] = catalog?.models ?? [];
-  const trimmedQuery = query.trim();
-  const normalizedQuery = trimmedQuery.toLowerCase();
-
-  const filteredModels = useMemo(() => {
-    if (!normalizedQuery) return models;
-    return models.filter((m) => (
-      m.id.toLowerCase().includes(normalizedQuery)
-      || m.displayName.toLowerCase().includes(normalizedQuery)
-      || (m.description?.toLowerCase().includes(normalizedQuery) ?? false)
-    ));
-  }, [models, normalizedQuery]);
-
-  const exactMatch = Boolean(
-    trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
-  );
-  const selectedId = pendingModel.trim();
-  const defaultHint = resolveDefaultHint(catalog);
-  const matchedModel = selectedId ? models.find((m) => m.id === selectedId) : undefined;
   const builtin = isKeylineRuntime(pendingProvider);
-  const previewModelText = builtin ? "DeepSeek Flash" : selectedId
-    ? (matchedModel?.displayName || selectedId)
-    : (defaultHint
-      ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
-      : tr("沿用默认", "Use Default"));
+  const { label: previewModelText, invalid } = runtimeModelChoice(pendingProvider, catalog, pendingModel);
 
   const setPendingModel = (nextModel: string) => {
     if (!pendingProvider) return;
@@ -624,13 +571,14 @@ function RuntimeEngineModelModal({
   };
 
   const commitSelection = (overrideModel?: string) => {
-    if (!pendingProvider || (builtin && !pendingProvider.available)) return;
+    const choice = runtimeModelChoice(pendingProvider, catalog, overrideModel ?? pendingModel);
+    if (!pendingProvider || (builtin && !pendingProvider.available) || choice.invalid) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
     const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
     const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
     const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
     const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
-    onApply(targetId, builtin ? "" : overrideModel ?? pendingModel, nextPinned);
+    onApply(targetId, choice.id, nextPinned);
     onClose();
   };
 
@@ -652,7 +600,6 @@ function RuntimeEngineModelModal({
       open
       className="pp-org-modal pp-engine-model-modal"
       title={tr("选择引擎与模型", "Select Runtime & Model")}
-      description={tr("左侧选择执行引擎（多槽位引擎可选择自动轮换池或锁定单个槽位），右侧选择模型。", "Choose a runtime or specific slot on the left, then pick or enter a model on the right.")}
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
@@ -666,7 +613,7 @@ function RuntimeEngineModelModal({
           </div>
           <div className="pp-em-footer-actions">
             <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
-            <Button variant="filled" className="agent-modal-primary" disabled={builtin && !pendingProvider.available} onClick={() => commitSelection()}>
+            <Button variant="filled" className="agent-modal-primary" disabled={invalid || (builtin && !pendingProvider.available)} onClick={() => commitSelection()}>
               {tr("确定", "Confirm")}
             </Button>
           </div>
@@ -685,7 +632,8 @@ function RuntimeEngineModelModal({
                 disabled={probingCli}
                 title={tr("检查内置 AI 和本机引擎", "Check built-in AI and local runtimes")}
                 onClick={() => {
-                  void Promise.resolve(onDiscoverCli()).finally(() => fetchCatalog(true));
+                  fetchCatalog(true);
+                  void onDiscoverCli();
                 }}
               >
                 <svg
@@ -732,7 +680,6 @@ function RuntimeEngineModelModal({
                       if (p.id !== pendingProvider.id || pendingPinned) {
                         setPendingProviderId(p.id);
                         setPendingPinned(false);
-                        setQuery("");
                       }
                     }}
                   >
@@ -770,7 +717,6 @@ function RuntimeEngineModelModal({
                     onClick={() => {
                       setPendingProviderId(p.id);
                       setPendingPinned(!group.hasAutoPool);
-                      setQuery("");
                     }}
                   >
                     <span className="pp-em-engine-icon" aria-hidden="true">
@@ -806,7 +752,6 @@ function RuntimeEngineModelModal({
                           onClick={() => {
                             setPendingProviderId(slot.id);
                             setPendingPinned(true);
-                            setQuery("");
                           }}
                         >
                           <span className="pp-em-slot-dot" aria-hidden="true" />
@@ -825,208 +770,21 @@ function RuntimeEngineModelModal({
 
         {/* Right Column: Models for Selected Engine */}
         <div className="pp-em-models">
-          {builtin ? (
+          {builtin && (
             <KeylineAiAccess provider={pendingProvider} onRefresh={() => onDiscoverCli?.()} refreshing={probingCli} />
-          ) : (
-          <>
-          <div className="pp-model-picker-toolbar">
-            <div className="pp-engine-search-wrap">
-              <svg
-                className="pp-engine-search-icon"
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="7" cy="7" r="4.8" />
-                <path d="m10.7 10.7 3.1 3.1" />
-              </svg>
-              <input
-                ref={searchRef}
-                type="text"
-                className="pp-onboard-input pp-engine-search-input"
-                value={query}
-                placeholder={tr("筛选模型或输入自定义模型 ID…", "Filter models or enter a custom model ID…")}
-                aria-label={tr("筛选或输入模型 ID", "Filter or enter model ID")}
-                onChange={(e) => setQuery(e.target.value)}
-                onCompositionStart={searchIme.onCompositionStart}
-                onCompositionEnd={searchIme.onCompositionEnd}
-                onBlur={searchIme.onBlur}
-                onKeyDown={(e) => {
-                  if (searchIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
-                  if (e.key === "Enter" && trimmedQuery) {
-                    e.preventDefault();
-                    const target = filteredModels.length === 1 ? filteredModels[0]!.id : trimmedQuery;
-                    commitSelection(target);
-                  }
-                }}
-              />
-              {query && (
-                <Tooltip className="pp-engine-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
-                  <button
-                    {...props}
-                    type="button"
-                    className="pp-engine-search-clear"
-                    aria-label={tr("清空搜索", "Clear search")}
-                    onClick={() => {
-                      setQuery("");
-                      searchRef.current?.focus();
-                    }}
-                  >
-                    ×
-                  </button>
-                )} />
-              )}
-            </div>
-            <button
-              type="button"
-              className="pp-onboard-link-btn pp-runtime-refresh-btn"
-              disabled={loading}
-              title={tr("重新获取该引擎支持的模型列表", "Refresh supported models for this runtime")}
-              onClick={() => fetchCatalog(true)}
-            >
-              <svg
-                className={loading ? "pp-spin" : undefined}
-                width="12"
-                height="12"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
-                <path d="M13.5 3.2v2.9h-2.9" />
-              </svg>
-              <span>{loading ? tr("获取中…", "Loading…") : tr("刷新列表", "Refresh")}</span>
-            </button>
-          </div>
-
-          <div
-            className="pp-em-model-caption"
-            title={catalogSourceSubtitle(pendingProvider, catalog, loadFailed)}
-          >
-            {catalogSourceSubtitle(pendingProvider, catalog, loadFailed)}
-          </div>
-
-          <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
-            {!trimmedQuery && (
-              <button
-                type="button"
-                role="option"
-                aria-selected={!selectedId}
-                className="pp-model-option"
-                data-selected={!selectedId || undefined}
-                onClick={() => setPendingModel("")}
-                onDoubleClick={() => commitSelection("")}
-              >
-                <span className="pp-model-option-main">
-                  <span className="pp-model-option-top">
-                    <span className="pp-model-option-name">{tr("沿用默认", "Use Default")}</span>
-                    {defaultHint && (
-                      <span className="pp-model-option-id pp-mono">{defaultHint}</span>
-                    )}
-                  </span>
-                  <span className="pp-model-option-desc">
-                    {tr("跟随该本地 CLI 自身的默认模型配置", "Follow this local CLI's own default model setting")}
-                  </span>
-                </span>
-                {!selectedId && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
-              </button>
-            )}
-
-            {selectedId && !models.some((m) => m.id === selectedId) && !trimmedQuery && (
-              <button
-                type="button"
-                role="option"
-                aria-selected
-                className="pp-model-option"
-                data-selected="true"
-                onClick={() => setPendingModel(selectedId)}
-                onDoubleClick={() => commitSelection(selectedId)}
-              >
-                <span className="pp-model-option-main">
-                  <span className="pp-model-option-top">
-                    <span className="pp-model-option-name pp-mono">{selectedId}</span>
-                    <span className="pp-model-option-tag">{tr("自定义", "Custom")}</span>
-                  </span>
-                  <span className="pp-model-option-desc">{tr("当前手动指定的模型 ID", "Currently manually specified model ID")}</span>
-                </span>
-                <span className="pp-model-option-check" aria-hidden="true">✓</span>
-              </button>
-            )}
-
-            {filteredModels.map((model) => {
-              const isSelected = selectedId === model.id;
-              const showIdTag = model.displayName.toLowerCase() !== model.id.toLowerCase();
-              const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
-              return (
-                <button
-                  key={model.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  className="pp-model-option"
-                  data-selected={isSelected || undefined}
-                  onClick={() => setPendingModel(model.id)}
-                  onDoubleClick={() => commitSelection(model.id)}
-                >
-                  <span className="pp-model-option-main">
-                    <span className="pp-model-option-top">
-                      <span className="pp-model-option-name">{model.displayName}</span>
-                      {showIdTag && (
-                        <span className="pp-model-option-id pp-mono">{model.id}</span>
-                      )}
-                      {isDefaultTag && (
-                        <span className="pp-model-option-tag">{tr("默认", "Default")}</span>
-                      )}
-                    </span>
-                    {model.description && (
-                      <span className="pp-model-option-desc">{model.description}</span>
-                    )}
-                  </span>
-                  {isSelected && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
-                </button>
-              );
-            })}
-
-            {trimmedQuery && !exactMatch && (
-              <button
-                type="button"
-                role="option"
-                aria-selected={selectedId === trimmedQuery}
-                className="pp-model-option pp-model-option-custom"
-                onClick={() => commitSelection(trimmedQuery)}
-              >
-                <span className="pp-model-option-main">
-                  <span className="pp-model-option-top">
-                    <span className="pp-model-option-name">{tr("使用自定义模型", "Use custom model")}</span>
-                    <span className="pp-model-option-id pp-mono">{trimmedQuery}</span>
-                  </span>
-                  <span className="pp-model-option-desc">{tr("按回车或点击直接应用此模型 ID", "Press Enter or click to apply this model ID")}</span>
-                </span>
-                <span className="pp-model-option-check" aria-hidden="true">↵</span>
-              </button>
-            )}
-
-            {loading && models.length === 0 && !trimmedQuery && (
-              <div className="pp-model-list-empty">{tr("正在读取可用模型列表…", "Loading available models…")}</div>
-            )}
-
-            {!loading && models.length === 0 && !trimmedQuery && (
-              <div className="pp-model-list-empty">
-                {tr("在上方输入框中可直接键入任意模型 ID 覆盖默认设置", "Type any model ID above to override the default setting")}
-              </div>
-            )}
-          </div>
-          </>
+          )}
+          {(!builtin || pendingProvider.available) && (
+            <RuntimeModelChoices
+              key={pendingProvider.id}
+              provider={pendingProvider}
+              value={pendingModel}
+              catalog={catalog}
+              loading={loading}
+              loadFailed={loadFailed}
+              onRefresh={() => fetchCatalog(true)}
+              onSelect={setPendingModel}
+              onCommit={commitSelection}
+            />
           )}
         </div>
       </div>
@@ -1042,6 +800,7 @@ export function RuntimeEngineModelField({
   probingCli,
   onDiscoverCli,
   onChange,
+  onStaleModel,
 }: {
   providers: RuntimeProviderRecord[];
   providerId: string;
@@ -1050,6 +809,7 @@ export function RuntimeEngineModelField({
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
   onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onStaleModel?: (id: string | null) => void;
 }) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -1069,7 +829,12 @@ export function RuntimeEngineModelField({
     () => engineGroups.find((g) => g.slots.some((s) => s.id === selectedProvider?.id)),
     [engineGroups, selectedProvider?.id],
   );
-  const { catalog } = useRuntimeModelCatalog(selectedProvider);
+  const builtin = isKeylineRuntime(selectedProvider);
+  const { catalog } = useRuntimeModelCatalog(open && builtin ? undefined : selectedProvider);
+  const choice = runtimeModelChoice(selectedProvider, catalog, modelId);
+  useEffect(() => {
+    if (catalog?.models.length) onStaleModel?.(choice.stale ? choice.id : null);
+  }, [catalog, choice.stale, choice.id, onStaleModel]);
 
   if (externalProviders.length === 0) {
     return (
@@ -1101,19 +866,11 @@ export function RuntimeEngineModelField({
     );
   }
 
-  const trimmedModel = modelId.trim();
-  const matched = trimmedModel ? catalog?.models.find((m) => m.id === trimmedModel) : undefined;
-  const defaultHint = resolveDefaultHint(catalog);
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
-  const builtin = isKeylineRuntime(selectedProvider);
   const ver = selectedProvider && !builtin ? compactEngineVersion(selectedProvider.detectedVersion) : "";
-  const modelText = builtin ? "DeepSeek Flash" : !selectedProvider
-    ? tr("选择执行引擎与模型", "Choose a runtime and model")
-    : trimmedModel
-      ? (matched?.displayName || trimmedModel)
-      : (defaultHint
-        ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
-        : tr("沿用默认模型", "Use default model"));
+  const modelText = selectedProvider
+    ? choice.label
+    : tr("选择执行引擎与模型", "Choose a runtime and model");
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
   const selectedIsBindOnly = isBindOnlyOAuthSlot(selectedProvider);

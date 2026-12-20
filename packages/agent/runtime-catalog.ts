@@ -82,14 +82,14 @@ export const KEYLINE_RUNTIME = {
   // Reuse the existing local adapter storage kind. The built-in adapter never spawns a command.
   kind: "acp_local",
   command: "builtin:keyline",
-  description: "内置 Pi 引擎，通过 Keyline 云端调用 DeepSeek Flash。对话、相关上下文和工具结果会发送给模型。",
+  description: "内置引擎，使用 Keyline 账号额度。",
   installHint: "已内置，登录 Keyline 账号即可使用已开通的服务。",
   multiSlotSpec: { supported: false, unsupportedReason: "使用当前 Keyline 账号的额度。" },
   supportsResume: true,
   supportsMcp: true,
-  modelPlaceholder: "DeepSeek Flash",
-  modelSuggestions: [KEYLINE_AI_MODEL],
-  modelHint: "由 Keyline 云端提供 DeepSeek Flash。",
+  modelPlaceholder: "云端默认",
+  modelSuggestions: [],
+  modelHint: "选择账号可用的模型。",
 } as const satisfies RuntimeCatalogEntry;
 
 export const ALL_RUNTIME_PRESETS: readonly RuntimePreset[] = [

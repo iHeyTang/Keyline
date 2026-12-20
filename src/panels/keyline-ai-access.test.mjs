@@ -27,8 +27,8 @@ test("onboarding keeps the built-in engine visible without replacing a usable CL
   assert.equal(visible.length + overflowCount, all.length);
   assert.equal(onboardingRuntimeId([available, ...external]), external[0].id);
   assert.equal(onboardingRuntimeId([{...external[0], available:false}, unavailable]), KEYLINE_RUNTIME.id);
-  assert.deepEqual(filterRuntimeProviders(all, "deepseek", "all"), [unavailable]);
-  assert.deepEqual(filterRuntimeProviders(all, "deepseek", "ready"), []);
+  assert.deepEqual(filterRuntimeProviders(all, "内置", "all"), [unavailable]);
+  assert.deepEqual(filterRuntimeProviders(all, "云端", "ready"), []);
   assert.doesNotMatch(runtimeCapabilityBadges(available)[0].label, /ACP|CLI/);
 });
 
@@ -36,7 +36,7 @@ async function loadUi() {
   const require = createRequire(import.meta.url);
   const result = await build({
     stdin: {
-      contents: 'export { KeylineAiAccess } from "./KeylineAiAccess.tsx"; export { FirstAgentOnboardingStage } from "./OnboardingFlow.tsx";',
+      contents: 'export { KeylineAiAccess } from "./KeylineAiAccess.tsx"; export { KeylineRuntimePanel } from "../settings/KeylineRuntimePanel.tsx"; export { FirstAgentOnboardingStage } from "./OnboardingFlow.tsx";',
       resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     },
     bundle:true,
@@ -73,12 +73,46 @@ test("Keyline AI uses the account flow for sign-in and shows service details whe
     }));
     assert.match(page, /Keyline AI/);
     assert.match(page, /Keyline Cloud/);
-    assert.match(page, /DeepSeek Flash/);
+    assert.doesNotMatch(page, /DeepSeek Flash/);
     const [builtin, otherEngines] = page.split('<details class="kl-ai-other-engines"');
-    assert.doesNotMatch(builtin, /builtin:keyline|未安装|一键安装|Not installed|Install Keyline AI|pp-model-picker-trigger/);
+    assert.doesNotMatch(builtin, /builtin:keyline|未安装|一键安装|Not installed|Install Keyline AI/);
+    assert.equal(builtin.includes("pp-model-picker-trigger"), provider.available);
     assert.match(otherEngines, /Codex/);
     const create = page.match(/<button type="submit"[^>]+>/)?.[0];
     assert.ok(create);
     assert.equal(create.includes("disabled"), !provider.available);
   }
+});
+
+test("Built-in settings show live remaining, usage, reset and a cloud-only selector without boilerplate", async () => {
+  const { KeylineRuntimePanel } = await loadUi();
+  const modelCatalog = { cloudDefault: "v", models: [{ id: "v", displayName: "Vista" }, { id: "t", displayName: "Text" }] };
+  const quota = {
+    coverage: "live_quota", modelCatalog, localUsage: { todayRuns: 3, monthRuns: 9 },
+    windows: [
+      { id: "daily-tokens", used: 55, remaining: 945, limit: 1000, remainingPercent: 94.5 },
+      { id: "daily-requests", used: 10, remaining: 0, limit: 10, remainingPercent: 0 },
+    ], limitReached: true,
+  };
+  const render = (props = {}) => renderToStaticMarkup(React.createElement(KeylineRuntimePanel,
+    { provider: available, quota, busy: false, resetText: "08:00", ...props }));
+  const ready = render();
+  assert.match(ready, /945 \/ 1,?000/);
+  assert.match(ready, /0 \/ 10/);
+  assert.match(ready, /已用 55|55 used/);
+  assert.match(ready, /今日 3 次|Today 3/);
+  assert.match(ready, /本月 9 次|This month 9/);
+  assert.match(ready, /08:00/);
+  assert.match(ready, /value="t">Text/);
+  assert.match(ready, /今日请求已用完|Daily request limit reached/);
+  assert.match(ready, /一次运行可能请求模型多次|multiple model requests/);
+  const normal = render({quota:{...quota, limitReached:false, windows:[quota.windows[0], {...quota.windows[1], used:2, remaining:8, remainingPercent:80}]}});
+  assert.match(normal, /请求详情|Request details/);
+  assert.doesNotMatch(normal, /8 \/ 10/);
+  assert.doesNotMatch(ready, /DeepSeek|无需安装|手动输入/);
+  const retired = render({quota:{...quota, modelCatalog:{...modelCatalog, preferredModel:"retired"}}});
+  assert.match(retired, /模型已下线|Model unavailable/);
+  const old = render({ provider:unavailable, auth:{status:"unknown",detail:"当前连接的云端服务版本暂不支持「Keyline AI」，请升级云端服务后重试。"} });
+  assert.match(old, /云端版本暂不支持 AI|Cloud update required/);
+  assert.doesNotMatch(old, /请升级|0 \/ 10|Vista|额度已用完|Limit reached/);
 });

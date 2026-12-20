@@ -12,13 +12,6 @@ import { boundText, type RunUsage } from "./protocol.ts";
 import type { RuntimeEvent, RuntimeInlineImage, RuntimeLaunchRequest } from "./runtime-adapter.ts";
 import { formatRuntimeTimeoutError, PauseableTimeout } from "./runtime-permissions.ts";
 
-const MODEL: Model<"openai-completions"> = {
-  id: KEYLINE_AI_MODEL, name: "DeepSeek Flash", provider: "deepseek", api: "openai-completions",
-  // Transport is supplied by the authenticated Keyline Cloud client. No upstream credentials in Pi.
-  baseUrl: "https://keyline.invalid/v1", reasoning: true, input: ["text", "image"],
-  contextWindow: 128_000, maxTokens: 8_192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-  compat: { supportsReasoningEffort: false, supportsStore: false, maxTokensField: "max_tokens" },
-};
 const MAX_SESSION_BYTES = 24_000;
 const MAX_SESSIONS = 32;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -26,6 +19,21 @@ const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 interface PiTransport {
   accountId: string;
   fetch: typeof fetch;
+  model?: { id: string; displayName: string; supportsImages: boolean; supportsReasoning: boolean };
+}
+
+function piModel(selection: PiTransport["model"]): Model<"openai-completions"> {
+  const { id, displayName, supportsImages, supportsReasoning } = selection ?? {
+    id: KEYLINE_AI_MODEL, displayName: KEYLINE_AI_MODEL, supportsImages: true, supportsReasoning: true,
+  };
+  const deepseek = /^deepseek-/i.test(id);
+  return {
+    id, name: displayName, provider: deepseek ? "deepseek" : "keyline", api: "openai-completions",
+    // The authenticated Keyline Cloud transport owns the upstream endpoint and credentials.
+    baseUrl: "https://keyline.invalid/v1", reasoning: supportsReasoning, input: supportsImages ? ["text", "image"] : ["text"],
+    contextWindow: 128_000, maxTokens: 8_192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    compat: { supportsReasoningEffort: supportsReasoning && !deepseek, supportsStore: false, maxTokensField: "max_tokens" },
+  };
 }
 
 interface Turn {
@@ -51,8 +59,8 @@ function saveTurn(id: string, scope: string, history: Turn[], question: string, 
   if (CREDENTIAL_IN_MEMORY.test(question) || CREDENTIAL_IN_MEMORY.test(text)) return;
   const user: UserMessage = { role: "user", content: userText, timestamp: Date.now() };
   const assistant: AssistantMessage = {
-    role: "assistant", content: [{ type: "text", text }], api: MODEL.api, provider: MODEL.provider,
-    model: MODEL.id, timestamp: answer.timestamp, usage: answer.usage, stopReason: "stop",
+    role: "assistant", content: [{ type: "text", text }], api: answer.api, provider: answer.provider,
+    model: answer.model, timestamp: answer.timestamp, usage: answer.usage, stopReason: "stop",
   };
   const outputs = [...files].slice(-6).filter(([, name]) => !CREDENTIAL_IN_MEMORY.test(name));
   const turns = [...history.slice(-11), { user, assistant, outputs,
@@ -103,13 +111,14 @@ function prompt(request: RuntimeLaunchRequest, allowRecovery: boolean): string {
 type ChatMessage = {
   role: string;
   content?: unknown;
+  tool_calls?: unknown;
   reasoning_details?: Array<{ type?: string; text?: string }>;
   reasoning_content?: string;
 };
 
 // Bifrost may return both reasoning_content and reasoning_details. Pi prioritizes
 // the structured copy. DeepSeek tool continuations require the original text.
-function preparePayload(raw: unknown) {
+function preparePayload(raw: unknown, replayReasoning: boolean) {
   const payload = raw as { messages: ChatMessage[] };
   let resultBytes = 0;
   let retainedImages = 0;
@@ -129,7 +138,11 @@ function preparePayload(raw: unknown) {
       retainedImages += current.length;
       message.content = [message.content[0], ...current];
     }
-    if (message.role === "assistant" && message.reasoning_details?.length) {
+    if (message.role === "assistant" && !replayReasoning) {
+      // The SDK can replay provider-specific thinking fields even when reasoning is off.
+      const { role, content, tool_calls } = message;
+      payload.messages[i] = { role, content, tool_calls };
+    } else if (message.role === "assistant" && message.reasoning_details?.length) {
       const details = message.reasoning_details;
       if (!message.reasoning_content) {
         if (!details.every(d => d.type === "reasoning.text" && typeof d.text === "string")) {
@@ -185,12 +198,18 @@ export async function runPiHarness(
     emit({ type: "failed", error: cloudError(401) });
     return;
   }
+  const model = piModel(options.model);
+  const imageError = model.input.includes("image") ? undefined : `${model.name} 不支持图片，请切换到支持图片的模型后重试。`;
+  if (imageError && request.inlineImages?.length) {
+    emit({ type: "failed", error: imageError });
+    return;
+  }
   // A persisted id may outlive a login, task or runtime restart. Only use the
   // host's recovery summary for the same authorized scope, even on cache miss.
   const scope = createHash("sha256").update(JSON.stringify([
     options.accountId, request.agent.id, request.channelId, request.agent.orgId,
     request.externalTrustScope, request.executionSafetyMode ?? request.agent.executionSafetyMode,
-    request.sessionTaskScope, request.cwd,
+    request.sessionTaskScope, request.cwd, model.id,
   ])).digest("hex");
   const prefix = "pi_" + scope + "_";
   const sameScope = !!request.resumeSessionId?.startsWith(prefix) && !request.quickMode;
@@ -227,7 +246,6 @@ export async function runPiHarness(
     await Promise.race([tools.load(recent.length > 0), cancelled]);
     signal.throwIfAborted();
     const budget = piBudget(request);
-    const { thinking } = budget;
     const contextFiles = recent.length && tools.hasNative("read_document")
       ? "同一会话已校验文件 [id, 文件名]，按需查看或编辑副本 " + JSON.stringify(recent) + "\n" : "";
     let repaired = false;
@@ -243,12 +261,17 @@ export async function runPiHarness(
     agent = new Agent({
       initialState: {
         systemPrompt: systemPrompt(request, tools),
-        model: MODEL, tools: tools.current(), thinkingLevel: thinking ? "high" : "off",
+        model, tools: tools.current(), thinkingLevel: model.reasoning && budget.thinking ? "high" : "off",
         messages: history.flatMap(turn => [turn.user, turn.assistant]),
       },
       identity: { attribution: null },
       toolExecution: "sequential",
       beforeToolCall: ({ toolCall, args }) => tools.before(toolCall.name, args),
+      afterToolCall: async ({ result }) => {
+        if (!imageError || !result.content.some(block => block.type === "image")) return;
+        tools.stopped = imageError;
+        return { content: [{ type: "text", text: imageError }], isError: true, terminate: true };
+      },
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: tools.current() } }),
       finishTurn: ({ message, toolResults }) => {
         if (tools.stopped || signal.aborted) return { action: "end" };
@@ -282,11 +305,11 @@ export async function runPiHarness(
       streamFn: (_, context, opts) => {
         signal.throwIfAborted();
         if (++calls > budget.model || tools.stopped) throw new Error("本轮已停止。");
-        return streamSimple(MODEL, context, {
+        return streamSimple(model, context, {
           ...opts, apiKey: "keyline-cloud", fetch: transport, maxRetries: 0,
           maxTokens: budget.output,
           onPayload: raw => {
-            const payload = preparePayload(raw);
+            const payload = preparePayload(raw, model.reasoning && model.provider === "deepseek");
             if (Buffer.byteLength(JSON.stringify(payload)) > MAX_PAYLOAD_BYTES) {
               failure = cloudError(413);
               throw new Error(failure);
@@ -310,7 +333,7 @@ export async function runPiHarness(
           if (message.role !== "assistant") break;
           const u = message.usage;
           usage = accumulateUsage(usage, {
-            model: MODEL.id, inputTokens: u.input + u.cacheRead + u.cacheWrite,
+            model: model.id, inputTokens: u.input + u.cacheRead + u.cacheWrite,
             cachedInputTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite,
             outputTokens: u.output, reasoningTokens: u.reasoning,
           });
@@ -334,9 +357,10 @@ export async function runPiHarness(
     if (request.resumeSessionId) emit({
       type: "session_resume_status", resumed, requestedSessionId: request.resumeSessionId, activeSessionId: sessionId,
     });
-    emit({ type: "session_bound", externalSessionId: sessionId, model: MODEL.id });
+    emit({ type: "session_bound", externalSessionId: sessionId, model: model.id });
     request.onSteerReady?.(async ({ text, inlineImages: images }) => {
       if (!agent?.state.isStreaming || signal.aborted || tools.stopped || tools.handoff) return false;
+      if (imageError && images?.length) return false; // Host requeues this as a separate request.
       const message: AgentMessage = { role: "user", timestamp: Date.now(), content: [{ type: "text", text }, ...inlineImages(images)] };
       agent.steer(message);
       question += "\n" + text;

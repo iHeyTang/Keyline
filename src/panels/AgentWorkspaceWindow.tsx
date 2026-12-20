@@ -670,7 +670,7 @@ export function AgentWorkspaceWindow({
   const [partnerConfigMode, setPartnerConfigMode] = useState<
     | null
     | { mode: "edit"; agentId: string }
-    | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string }
+    | { mode: "create"; initialDraft?: PartnerArchitectDraft; initialProviderId?: string; initialModelId?: string }
   >(null);
   const partnerCategories = useWindowsCategories(partnerConfigMode);
   const partnerConfigOpenRef = useRef(false);
@@ -7207,6 +7207,7 @@ export function AgentWorkspaceWindow({
                   startInCreateMode={partnerConfigMode.mode === "create"}
                   initialArchitectDraft={partnerConfigMode.mode === "create" ? partnerConfigMode.initialDraft : undefined}
                   initialProviderId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialProviderId : undefined}
+                  initialModelId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialModelId : undefined}
                   onClose={() => setPartnerConfigMode(null)}
                   onSavedAgent={(saved, wasCreating) => {
                     if (wasCreating) {
@@ -9621,9 +9622,9 @@ export function AgentWorkspaceWindow({
         isFirstPartner={activeAgents.length === 0}
         onDiscoverRuntimes={handleDiscoverCli}
         onClose={() => setModal(null)}
-        onOpenDetailedConfig={(initialDraft, initialProviderId) => {
+        onOpenDetailedConfig={(initialDraft, initialProviderId, initialModelId) => {
           setSection("chat");
-          setPartnerConfigMode({ mode: "create", initialDraft, initialProviderId });
+          setPartnerConfigMode({ mode: "create", initialDraft, initialProviderId, initialModelId });
         }}
         onSaveAgent={handleSavePartner}
         onCreated={(saved) => {

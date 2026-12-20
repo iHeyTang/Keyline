@@ -1145,6 +1145,10 @@ export type RuntimeQuotaCoverage = "live_quota" | "stream_quota" | "official_pla
 export type RuntimeBillingMode = "subscription" | "api_key" | "enterprise" | "free" | "mixed" | "unknown";
 
 export interface RuntimeQuotaWindow {
+  /** Native units for providers that publish exact counters. */
+  limit?: number;
+  remaining?: number;
+  used?: number;
   id: string;
   group?: string;
   label: string;
@@ -1175,6 +1179,7 @@ export interface RuntimeRateLimitAlert {
 }
 
 export interface RuntimeQuotaSnapshot {
+  modelCatalog?: RuntimeModelCatalog;
   providerId: string;
   preset?: RuntimePreset;
   coverage: RuntimeQuotaCoverage;
@@ -1474,6 +1479,8 @@ export interface ActivityFeedItem {
 }
 
 export interface RuntimeModelOption {
+  supportsImages?: boolean;
+  supportsReasoning?: boolean;
   id: string;
   displayName: string;
   description?: string;
@@ -1481,6 +1488,8 @@ export interface RuntimeModelOption {
 }
 
 export interface RuntimeModelCatalog {
+  cloudDefault?: string;
+  preferredModel?: string;
   providerId: string;
   source: "live_cli" | "local_config" | "builtin_catalog" | "preset" | "none";
   configuredDefault?: string;

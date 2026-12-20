@@ -700,6 +700,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         // sit around 10–30s or perform multi-step disk/git/network I/O.
         "runtime_probe"
         | "runtime_models"
+        | "runtime_keyline_model_set"
         | "runtime_slot_create"
         | "runtime_slot_update"
         | "runtime_terminal_login_command"
@@ -2149,6 +2150,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_login_cancel",
     "runtime_terminal_login_command",
     "runtime_models",
+    "runtime_keyline_model_set",
     "agents_list",
     "agent_get",
     "agent_workspace_info",
