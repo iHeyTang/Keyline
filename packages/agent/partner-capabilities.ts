@@ -1,3 +1,5 @@
+import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getDynamicPlatformMetadata } from "./connectors/types.ts";
 import {
   boundText,
   type AgentProfile,
@@ -43,15 +45,6 @@ export interface BuildPartnerCapabilitiesInput {
   providers: readonly RuntimeProviderRecord[];
   getRuntimeHealth?: (provider?: RuntimeProviderRecord | null) => RuntimeQuickHealth;
 }
-
-const PLATFORM_LABELS: Record<string, string> = {
-  feishu: "飞书",
-  wechat: "微信",
-  wecom: "企业微信",
-  dingtalk: "钉钉",
-  reddit: "Reddit",
-  webhook: "Webhook",
-};
 
 const MODE_LABELS: Record<string, string> = {
   listen_only: "旁听",
@@ -216,7 +209,7 @@ export function formatPartnerRosterLine(
     const connText = capability.connectors
       .slice(0, 4)
       .map((c) => {
-        const p = PLATFORM_LABELS[c.platform] ?? c.platform;
+        const p = connectorProviders.find(p => p.meta.platform === c.platform)?.meta.shortName ?? getDynamicPlatformMetadata(c.platform)?.shortName ?? c.platform;
         const m = c.modes.map((mode) => MODE_LABELS[mode] ?? mode).join("/");
         const base = m ? `${p}(${m})` : p;
         const details: string[] = [];

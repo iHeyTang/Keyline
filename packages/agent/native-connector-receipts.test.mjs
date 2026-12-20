@@ -1,10 +1,12 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCipheriv } from "node:crypto";
-import { wechatPlugin, parseWeChatIlinkMessage } from "./connectors/plugins/wechat-plugin.ts";
-import { wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
-import { dingtalkPlugin } from "./connectors/plugins/dingtalk-plugin.ts";
-import { webhookPlugin } from "./connectors/plugins/webhook-plugin.ts";
+
+const { wechatPlugin, parseWeChatIlinkMessage } = providerExports("wechat");
+const { wecomPlugin } = providerExports("wecom");
+const { dingtalkPlugin } = providerExports("dingtalk");
+const { webhookPlugin } = providerExports("webhook");
 
 const chat = { externalChatId: "room", sourceKind: "group" };
 const mention = { text: "check", mentions: [{ name: "Ada", openId: "u123" }] };

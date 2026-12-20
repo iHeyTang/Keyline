@@ -1,20 +1,18 @@
-import { feishuLegacyRpc } from "./feishu-legacy-bridge.ts";
+import { providers,observeProviders } from "../provider-runtime.ts";
 import { bundledCapabilityProviders } from "./bundled-capabilities.ts";
-export {
-  feishuLegacyCallbacks as bundledConnectorCallbacks,
-  feishuStagedCallbacks as bundledStagedCallbacks,
-  feishuSignalCallbacks as bundledSignalCallbacks,
-} from "./feishu-legacy-bridge.ts";
-import type { McpRunGrant, McpToolContext, McpToolDescriptor, McpToolsetId } from "../../mcp/types.ts";
-import { githubLegacyTools } from "./github-legacy-mcp.ts";
-import { feishuLegacyTools } from "./feishu-legacy-mcp.ts";
-
-export type LegacyToolRegistration = (tool: McpToolDescriptor, opts: {expose:boolean; toolset?:McpToolsetId}) => void;
-
-// Only trusted first-party connectors can supply old tool names. Third-party
-// manifests cannot change the built-in catalog or reserve an existing name.
-export const bundledLegacyProviders = [feishuLegacyTools,githubLegacyTools];
-
+import type { ConnectorManager } from "../connector-manager.ts";
+import type { McpRunGrant, McpToolContext } from "../../mcp/types.ts";
+export const bundledLegacyProviders: any[] = [];
+observeProviders(()=>bundledLegacyProviders.splice(0,Infinity,...providers.flatMap(p=>p.tools?[p.tools]:[])));
+export function bundledConnectorCallbacks(context:{runtime:(id:string)=>unknown;connectors:ConnectorManager;workspace:object;saveServer:(input:any)=>unknown;changed:()=>void}){
+  return Object.assign({},...providers.map(p=>p.callbacks?.({...context,runtime:()=>context.runtime(p.meta.platform)})));
+}
+export function bundledStagedCallbacks(manager:ConnectorManager){
+  return Object.assign({},...providers.map(p=>p.stagedCallbacks?.(manager)));
+}
+export function bundledSignalCallbacks(manager:ConnectorManager){
+  return Object.assign({},...providers.map(p=>p.signalCallbacks?.(manager)));
+}
 export function legacyActionDisabled(ctx: McpToolContext, grant: McpRunGrant, provider:{slug:string}) {
   return (grant.externalTrustScope ?? "owner") === "owner" &&
     ctx.callbacks.managesProvider?.(provider.slug, grant.agentId) === true;
@@ -25,7 +23,7 @@ export function activeLegacyProviders(ctx: McpToolContext, grant: McpRunGrant) {
 }
 
 export function bundledConnectorRpc(method:string) {
-  return [feishuLegacyRpc].find(extension => extension.methods.includes(method));
+  return providers.find(p=>p.rpc?.methods.includes(method))?.rpc;
 }
 
 export function allowPartnerServer(server:{id:string;args?:readonly string[]}, managed:(slug:string)=>boolean) {

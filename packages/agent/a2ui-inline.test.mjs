@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -24,7 +25,9 @@ import {
   resolveKeyValueListPresentation,
 } from "./a2ui.ts";
 import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
-import { renderFeishuPayloads, renderWeChatPayloads } from "./connectors/outbound-renderer.ts";
+
+const { renderFeishuPayloads } = providerExports("feishu");
+const { renderWeChatPayloads } = providerExports("wechat");
 
 test("isA2UIFenceLanguage accepts a2ui and keyline-a2ui case-insensitively", () => {
   assert.equal(isA2UIFenceLanguage("a2ui"), true);

@@ -1,3 +1,4 @@
+import { providerUnavailable, useProviderUis } from "../plugins/provider-ui";
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
 import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -44,7 +45,7 @@ import { connectorPlugin } from "../plugins/connectors";
 import {
   accountPlugin, connectionLabelExample, defaultSettingsPlatform, getPlatformCatalog,
   getPlatformLabels, getPlatformShortLabels, PLATFORM_LOGOS, settingsDescription,
-  type PlatformCatalogItem,
+  mergePlatformCatalog, pluginVersionLabel, usesGenericFields,
 } from "../plugins/connector-catalog";
 import { SettingsHeading } from "./controls";
 
@@ -178,6 +179,7 @@ export function ConnectionsSettings({
   onConsumePendingConnect?: () => void;
 }) {
   const { tr: t, isEn, locale } = useI18n();
+  const providerEntries = useProviderUis();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const getConnectorStatus = useConnectorStatus();
   const accounts = useConnectionAccounts(isTauri());
@@ -210,6 +212,10 @@ export function ConnectionsSettings({
   const [setupMode, setSetupMode] = useState<"qr" | "manual">("manual");
   const [qrOption, setQrOption] = useState("");
   const plugin = connectorPlugin(form.platform);
+  const missingPlugin = providerUnavailable(form.platform);
+  useEffect(() => {
+    if (modalOpen && missingPlugin) setModalOpen(false);
+  }, [modalOpen, missingPlugin]);
   const updatePluginFields = (patch: Record<string, string>) =>
     setForm(prev => ({ ...prev, pluginFields: { ...prev.pluginFields, ...patch } }));
   const [qrState, setQrState] = useState<QrUiState>({ phase: "idle" });
@@ -233,27 +239,13 @@ export function ConnectionsSettings({
     return map;
   }, [platformCatalog]);
 
-  const platformLabels = useMemo(() => getPlatformLabels(t), [t]);
-  const platformShorts = useMemo(() => getPlatformShortLabels(t), [t]);
+  const platformLabels = useMemo(() => getPlatformLabels(t), [t,providerEntries]);
+  const platformShorts = useMemo(() => getPlatformShortLabels(t), [t,providerEntries]);
 
-  const combinedCatalog = useMemo(() => {
-    const builtins: Array<PlatformCatalogItem & { isExtension?: boolean; riskLevel?: "standard" | "elevated"; version?: string }> =
-      getPlatformCatalog(t).map((item) => ({ ...item }));
-    const externalMetas = platformCatalog.filter((m) => !m.isBuiltin);
-    for (const ext of externalMetas) {
-      builtins.push({
-        platform: ext.platform,
-        name: ext.name,
-        category: ext.category || t("连接器插件", "Connector Plugin"),
-        tagline: ext.tagline,
-        capabilities: ext.capabilities,
-        isExtension: true,
-        riskLevel: ext.riskLevel,
-        version: ext.pluginVersion,
-      });
-    }
-    return builtins;
-  }, [platformCatalog, t]);
+  const combinedCatalog = useMemo(
+    () => mergePlatformCatalog(getPlatformCatalog(t), platformCatalog, t),
+    [platformCatalog, t, providerEntries],
+  );
 
   const supportsQrPlatform = useCallback((platform: ConnectorPlatform) => {
     return Boolean(catalogByPlatform.get(platform)?.supportsQrOnboarding);
@@ -270,7 +262,9 @@ export function ConnectionsSettings({
     (!isExternalPlatformId(platform) && platformShorts[platform])
       || resolvePlatformShortLabel(platform, catalogByPlatform, platformShorts), [catalogByPlatform, platformShorts]);
 
+  const loadGeneration = useRef(0);
   const loadSummaries = useCallback(async (initial = false) => {
+    const generation = ++loadGeneration.current;
     if (!initial) void refreshAccounts();
     setLoading(true);
     try {
@@ -278,24 +272,26 @@ export function ConnectionsSettings({
         workspaceRpc<PlatformEndpointSummary[]>("endpoints_list"),
         workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
       ]);
+      if (generation !== loadGeneration.current) return;
       setSummaries(Array.isArray(list) ? list : []);
       setPlatformCatalog(Array.isArray(catalog) ? catalog : []);
     } catch (err) {
-      setError(errorText(err));
+      if (generation === loadGeneration.current) setError(errorText(err));
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, [refreshAccounts]);
 
   useEffect(() => {
     void loadSummaries(true);
-  }, [loadSummaries]);
+  }, [loadSummaries,providerEntries]);
 
   useEffect(() => {
+    const generation = loadGeneration.current;
     const timer = window.setTimeout(() => {
       void workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list")
         .then((catalog) => {
-          if (Array.isArray(catalog)) setPlatformCatalog(catalog);
+          if (generation === loadGeneration.current && Array.isArray(catalog)) setPlatformCatalog(catalog);
         })
         .catch(() => {});
     }, 60);
@@ -337,7 +333,7 @@ export function ConnectionsSettings({
     && !activeExtMeta?.sidecarInstalled
     && isSidecarToggleEnabled,
   );
-  const isQrFlowActive = modalOpen
+  const isQrFlowActive = modalOpen && !missingPlugin
     && !form.endpointId
     && supportsQrPlatform(form.platform)
     && setupMode === "qr";
@@ -538,7 +534,7 @@ export function ConnectionsSettings({
   const buildPayload = (): PlatformEndpointUpsertInput => {
     const ownerIds = splitCsv(form.ownerCanonicalIds);
     const meta = catalogByPlatform.get(form.platform);
-    if (isExternalPlatformId(form.platform) || meta?.configFields || meta?.secretFields) {
+    if (usesGenericFields(form.platform, meta)) {
       const { config:extConfig, secrets:extSecrets, externalAppId } = serializeConnectorFields(form,meta);
       const resolvedIdentityKind: ConnectorIdentityKind = meta?.identities?.length === 1
         ? meta.identities[0]
@@ -713,7 +709,8 @@ export function ConnectionsSettings({
                 const accountView = accountPlugin(endpoint.platform);
                 const { status, lastError } = getConnectorStatus(endpoint);
                 const st = getStatusMeta(status, t);
-                const liveState = endpoint.enabled ? st.state : "offline";
+                const unavailable = providerUnavailable(endpoint.platform);
+                const liveState = !unavailable && endpoint.enabled ? st.state : "offline";
                 const busy = busyId === endpoint.id;
                 const platformShort = getShort(endpoint.platform);
                 const actorHandle = accountView?.actorHandle(endpoint) || endpoint.externalActorName;
@@ -729,14 +726,14 @@ export function ConnectionsSettings({
                         <div className="pp-conn-live-identity">
                           <div className="pp-conn-live-head">
                             <span className="pp-set-label">{endpoint.label}</span>
-                            <span className="pp-skill-source">{platformShort}</span>
+                            <span className="pp-skill-source">{platformShort}{!unavailable && pluginVersionLabel(catalogByPlatform.get(endpoint.platform), t)}</span>
                             {actorHandle && (
                               <span className="pp-conn-handle">@{actorHandle}</span>
                             )}
                           </div>
                           <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
                             <span className="pp-conn-status-text" data-state={liveState}>
-                              {endpoint.enabled ? st.label : t("已停用", "Disabled")}
+                              {unavailable ? t("请安装或启用对应插件，原账号已保留", "Install or enable the plugin to restore this saved account") : endpoint.enabled ? st.label : t("已停用", "Disabled")}
                             </span>
                             {accountView ? <accountView.LiveStats item={item} /> : (
                               <>
@@ -775,6 +772,11 @@ export function ConnectionsSettings({
 
                       <div className="pp-conn-live-trail">
                         <div className="pp-conn-live-actions">
+                          {unavailable ? (
+                            onOpenMarketplace && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpenMarketplace}>
+                              {t("打开插件广场", "Open Marketplace")}
+                            </button>
+                          ) : <>
                           <button
                             type="button"
                             className="pp-conn-act-btn"
@@ -793,6 +795,7 @@ export function ConnectionsSettings({
                           >
                             {t("配置", "Configure")}
                           </button>
+                          </>}
                           <button
                             type="button"
                             className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
@@ -804,8 +807,8 @@ export function ConnectionsSettings({
                         </div>
                         <span className="pp-conn-trail-sep" aria-hidden="true" />
                         <Switch
-                          checked={endpoint.enabled}
-                          disabled={busy}
+                          checked={!unavailable && endpoint.enabled}
+                          disabled={unavailable || busy}
                           onChange={(e) => { void handleToggle(endpoint.id, e.target.checked); }}
                         />
                       </div>
@@ -856,7 +859,7 @@ export function ConnectionsSettings({
                         <span className="pp-conn-tile-name">{item.name}</span>
                         <span className="pp-conn-tile-cat">
                           {item.category}
-                          {item.isExtension ? t(" · 插件 v{version}", " · Plugin v{version}", { version: item.version ?? "" }) : ""}
+                          {pluginVersionLabel(catalogByPlatform.get(item.platform), t)}
                         </span>
                       </div>
                     </div>
@@ -877,7 +880,7 @@ export function ConnectionsSettings({
           </div>
           {onOpenMarketplace && (
             <div className="pp-set-inline-actions">
-              <span className="pp-set-hint">{t("更多连接方式", "More ways to connect")}</span>
+              <span className="pp-set-hint">{combinedCatalog.length ? t("更多连接方式", "More ways to connect") : t("安装或启用连接器插件后可添加账号", "Install or enable a connector plugin to add accounts")}</span>
               <button type="button" className="pp-set-inline-btn" onClick={onOpenMarketplace}>
                 {t("插件广场 →", "Plugin Marketplace →")}
               </button>
@@ -1158,7 +1161,7 @@ export function ConnectionsSettings({
                 hasExistingSecret={form.hasExistingSecret} onChange={updatePluginFields} />}
 
 
-              {(isExternalPlatformId(form.platform) || catalogByPlatform.get(form.platform)?.configFields) && (
+              {usesGenericFields(form.platform, catalogByPlatform.get(form.platform)) && (
                 <>
                   {needsSidecarInstall && activeSidecarTarget && activeExtMeta && (
                     <SidecarInstallerBanner
@@ -1183,6 +1186,9 @@ export function ConnectionsSettings({
                     onChangeSecret={(key, value) =>
                       setForm((p) => ({ ...p, extSecrets: { ...p.extSecrets, [key]: value } }))}
                   />
+                </>
+              )}
+              {!account && (
                   <div className="pp-onboard-field">
                     <label className="pp-onboard-label">
                       {t("本人账号标识（Owner IDs）", "Owner Account IDs")}
@@ -1196,9 +1202,7 @@ export function ConnectionsSettings({
                       placeholder={t("用于识别你的私聊与远程审批权限", "Used to recognize your DMs and remote approval permissions")}
                     />
                   </div>
-                </>
               )}
-
 
               {modalOpen && form.endpointId && isTauri() && (
                 <ConnectionAccountControls state={accounts} target={{ endpointId: form.endpointId }} />

@@ -1,3 +1,5 @@
+import type { RepositoryWatcher } from "../plugins/watcher.ts";
+import { repositoryProvider } from "../plugins/provider-ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
@@ -5,7 +7,6 @@ import { useI18n } from "../shared/i18n";
 import type {
   AgentProfile,
   FolderWatcher,
-  GitHubWatcher,
   MatterSummary,
   PlatformEndpoint,
   ScheduleRunHistoryItem,
@@ -35,8 +36,8 @@ import {
   countAutomationMattersByRule,
   formatAutomationRuleKindLabel,
   formatAutomationTriggerTime,
-  formatGitHubReplyModeLabel,
-  formatGitHubWatchEventsLabel,
+  formatRepositoryReplyModeLabel,
+  formatRepositoryWatchEventsLabel,
   formatSignalSourceKindLabel,
   formatSignalTargetKindLabel,
   formatWatcherExtensionsLabel,
@@ -65,16 +66,9 @@ function FolderGlyph() {
   );
 }
 
-function GitHubGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M8 1.5a6.5 6.5 0 0 0-2.055 12.668c.325.06.444-.14.444-.312 0-.154-.006-.562-.009-1.103-1.808.393-2.19-.871-2.19-.871-.296-.752-.722-.952-.722-.952-.59-.403.045-.395.045-.395.653.046.996.67.996.67.58.994 1.522.707 1.893.541.059-.42.227-.707.413-.87-1.443-.164-2.961-.722-2.961-3.212 0-.71.254-1.29.67-1.744-.067-.165-.29-.826.063-1.721 0 0 .546-.175 1.788.666a6.23 6.23 0 0 1 1.628-.219c.552.003 1.108.075 1.628.219 1.241-.841 1.786-.666 1.786-.666.355.895.132 1.556.065 1.72.417.455.669 1.035.669 1.745 0 2.496-1.52 3.046-2.968 3.206.233.201.441.598.441 1.204 0 .869-.008 1.57-.008 1.783 0 .173.117.375.447.311A6.501 6.501 0 0 0 8 1.5Z"
-      />
-    </svg>
-  );
+function RepositoryGlyph() {
+  const icon=repositoryProvider()?.icon;
+  return icon ? <img width="14" height="14" src={icon} alt="" /> : <span aria-hidden="true">◈</span>;
 }
 
 function MoreDotsGlyph() {
@@ -119,7 +113,7 @@ function getRuleTitle(rule: UnifiedAutomationRule): string {
   if (rule.kind === "signal_flow") return rule.flow.title;
   if (rule.kind === "schedule") return rule.schedule.title;
   if (rule.kind === "watcher") return rule.watcher.title;
-  return rule.githubWatcher.title;
+  return rule.repositoryWatcher.title;
 }
 
 export interface AutomationCenterViewProps {
@@ -132,7 +126,7 @@ export interface AutomationCenterViewProps {
   loadingTriggeredMatters?: boolean;
   schedules: readonly TaskSchedule[];
   watchers: readonly FolderWatcher[];
-  githubWatchers?: readonly GitHubWatcher[];
+  repositoryWatchers?: readonly RepositoryWatcher[];
   signalFlows?: readonly SignalFlowRule[];
   agentsById: ReadonlyMap<string, AgentProfile>;
   projectsById: ReadonlyMap<string, TaskProject>;
@@ -155,10 +149,10 @@ export interface AutomationCenterViewProps {
   onDeleteWatcher?: (watcherId: string) => void;
   onEditWatcher?: (watcher: FolderWatcher) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
-  onToggleGitHubWatcher?: (watcherId: string, enabled: boolean) => void;
-  onDeleteGitHubWatcher?: (watcherId: string) => void;
-  onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
-  onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onToggleRepositoryWatcher?: (watcherId: string, enabled: boolean) => void;
+  onDeleteRepositoryWatcher?: (watcherId: string) => void;
+  onEditRepositoryWatcher?: (watcher: RepositoryWatcher) => void;
+  onPollRepositoryWatcherNow?: (watcherId: string) => Promise<void> | void;
   onToggleSignalFlow?: (flowId: string, enabled: boolean) => void;
   onDeleteSignalFlow?: (flowId: string) => void;
   onEditSignalFlow?: (flow: SignalFlowRule) => void;
@@ -179,7 +173,7 @@ export function AutomationCenterView({
   loadingTriggeredMatters = false,
   schedules,
   watchers,
-  githubWatchers = [],
+  repositoryWatchers = [],
   signalFlows = [],
   agentsById,
   projectsById,
@@ -202,10 +196,10 @@ export function AutomationCenterView({
   onDeleteWatcher,
   onEditWatcher,
   onScanWatcherNow,
-  onToggleGitHubWatcher,
-  onDeleteGitHubWatcher,
-  onEditGitHubWatcher,
-  onPollGitHubWatcherNow,
+  onToggleRepositoryWatcher,
+  onDeleteRepositoryWatcher,
+  onEditRepositoryWatcher,
+  onPollRepositoryWatcherNow,
   onToggleSignalFlow,
   onDeleteSignalFlow,
   onEditSignalFlow,
@@ -235,8 +229,8 @@ export function AutomationCenterView({
   };
 
   const unifiedRules = useMemo(
-    () => sortUnifiedAutomationRules(schedules, watchers, githubWatchers, signalFlows),
-    [schedules, watchers, githubWatchers, signalFlows, locale],
+    () => sortUnifiedAutomationRules(schedules, watchers, repositoryWatchers, signalFlows),
+    [schedules, watchers, repositoryWatchers, signalFlows, locale],
   );
   const rulesByKey = useMemo(
     () => new Map(unifiedRules.map((rule) => [rule.id, rule])),
@@ -298,10 +292,10 @@ export function AutomationCenterView({
     () => analyzeAutomationOptimizationInsights({
       schedules,
       watchers,
-      githubWatchers,
+      githubWatchers: repositoryWatchers,
       historyByScheduleId: derivedScheduleHistoryMap,
     }),
-    [schedules, watchers, githubWatchers, derivedScheduleHistoryMap, locale],
+    [schedules, watchers, repositoryWatchers, derivedScheduleHistoryMap, locale],
   );
 
   const normalizedQuery = searchQuery.trim();
@@ -415,13 +409,13 @@ export function AutomationCenterView({
     }
 
     if (rule.kind === "github_watcher") {
-      const gw = rule.githubWatcher;
+      const gw = rule.repositoryWatcher;
       const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
       const isPolling = pollingGhId === gw.id;
       const subParts = [
         gw.repo,
-        formatGitHubWatchEventsLabel(gw.events),
-        formatGitHubReplyModeLabel(gw.replyMode),
+        formatRepositoryWatchEventsLabel(gw.events),
+        formatRepositoryReplyModeLabel(gw.replyMode),
         target ? target.name : tr("自动指派", "Auto-assign"),
         gw.lastError
           ? tr("异常：{err}", "Error: {err}", { err: gw.lastError.slice(0, 48) })
@@ -430,14 +424,14 @@ export function AutomationCenterView({
             : gw.enabled ? tr("监听中", "Watching") : tr("已暂停", "Paused"),
       ];
       return {
-        icon: <GitHubGlyph />,
+        icon: <RepositoryGlyph />,
         iconKind: "watcher",
         subText: subParts.join(" · "),
         subTitle: gw.lastError || gw.repo,
         notifyLabel: resolveNotifyLabel(gw.notifyConnectorBindingId),
         linkedProject: gw.projectId ? projectsById.get(gw.projectId) : undefined,
         ghEndpointLabel: endpointsById?.get(gw.endpointId)?.label,
-        ...(onPollGitHubWatcherNow
+        ...(onPollRepositoryWatcherNow
           ? {
               runAction: {
                 label: tr("立即检查", "Check Now"),
@@ -446,15 +440,15 @@ export function AutomationCenterView({
                 disabled: isPolling || !gw.enabled,
                 run: () => {
                   setPollingGhId(gw.id);
-                  void Promise.resolve(onPollGitHubWatcherNow(gw.id))
+                  void Promise.resolve(onPollRepositoryWatcherNow(gw.id))
                     .finally(() => setPollingGhId((curr) => (curr === gw.id ? null : curr)));
                 },
               },
             }
           : {}),
-        ...(onEditGitHubWatcher ? { onEdit: () => onEditGitHubWatcher(gw) } : {}),
-        ...(onToggleGitHubWatcher ? { onToggle: (enabled) => onToggleGitHubWatcher(gw.id, enabled) } : {}),
-        ...(onDeleteGitHubWatcher ? { onDelete: () => onDeleteGitHubWatcher(gw.id) } : {}),
+        ...(onEditRepositoryWatcher ? { onEdit: () => onEditRepositoryWatcher(gw) } : {}),
+        ...(onToggleRepositoryWatcher ? { onToggle: (enabled) => onToggleRepositoryWatcher(gw.id, enabled) } : {}),
+        ...(onDeleteRepositoryWatcher ? { onDelete: () => onDeleteRepositoryWatcher(gw.id) } : {}),
       };
     }
 
@@ -997,8 +991,8 @@ export function AutomationCenterView({
                 <div className="pp-auto-empty-title">{tr("还没有配置自动化规则", "No automation rules configured yet")}</div>
                 <p className="pp-auto-empty-desc">
                   {tr(
-                    "配置定时执行、文件夹或 GitHub 监听后，伙伴会自动拉起任务并将全部运行记录汇总在这里。",
-                    "Configure schedules, folder watchers, or GitHub watchers so Partners can automatically trigger tasks and collect all run records here.",
+                    "配置定时执行、文件夹或插件监听后，伙伴会自动拉起任务并将全部运行记录汇总在这里。",
+                    "Configure schedules, folder watchers, or plugin watchers so Partners can automatically trigger tasks and collect all run records here.",
                   )}
                 </p>
                 <div className="pp-auto-empty-actions">

@@ -1,10 +1,12 @@
+import type { RepositoryWatcher } from "../plugins/watcher.ts";
+import { repositoryWatcherTitle } from "./automation-view-model";
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
-  AgentProfile, ApprovalRequest, BackgroundTask, Channel, DecisionOption, FolderWatcher, GitHubWatcher, InboxItem,
+  AgentProfile, ApprovalRequest, BackgroundTask, Channel, DecisionOption, FolderWatcher, InboxItem,
   MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { filterPlaybooksForProject } from "../shared/capability-scope";
@@ -510,7 +512,7 @@ export const TasksView = memo(function TasksView({
   inboxItems = [],
   schedules,
   watchers = [],
-  githubWatchers = [],
+  repositoryWatchers = [],
   connectors = [],
   endpoints = [],
   approvals: _approvals,
@@ -567,11 +569,11 @@ export const TasksView = memo(function TasksView({
   onToggleWatcher,
   onDeleteWatcher,
   onScanWatcherNow,
-  onCreateGitHubWatcher,
-  onEditGitHubWatcher,
-  onToggleGitHubWatcher,
-  onDeleteGitHubWatcher,
-  onPollGitHubWatcherNow,
+  onCreateRepositoryWatcher,
+  onEditRepositoryWatcher,
+  onToggleRepositoryWatcher,
+  onDeleteRepositoryWatcher,
+  onPollRepositoryWatcherNow,
   activeChannelId,
   onAutomationApplied,
   onFineTuneAutomationDraft,
@@ -586,7 +588,7 @@ export const TasksView = memo(function TasksView({
   inboxItems?: InboxItem[];
   schedules: TaskSchedule[];
   watchers?: FolderWatcher[];
-  githubWatchers?: GitHubWatcher[];
+  repositoryWatchers?: RepositoryWatcher[];
   connectors?: PartnerConnectorRecord[];
   endpoints?: PlatformEndpoint[];
   approvals: ApprovalRequest[];
@@ -659,11 +661,11 @@ export const TasksView = memo(function TasksView({
   onToggleWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteWatcher?: (watcherId: string) => void;
   onScanWatcherNow?: (watcherId: string) => Promise<void> | void;
-  onCreateGitHubWatcher?: (projectId?: string) => void;
-  onEditGitHubWatcher?: (watcher: GitHubWatcher) => void;
-  onToggleGitHubWatcher?: (watcherId: string, enabled: boolean) => void;
-  onDeleteGitHubWatcher?: (watcherId: string) => void;
-  onPollGitHubWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onCreateRepositoryWatcher?: (projectId?: string) => void;
+  onEditRepositoryWatcher?: (watcher: RepositoryWatcher) => void;
+  onToggleRepositoryWatcher?: (watcherId: string, enabled: boolean) => void;
+  onDeleteRepositoryWatcher?: (watcherId: string) => void;
+  onPollRepositoryWatcherNow?: (watcherId: string) => Promise<void> | void;
   activeChannelId?: string;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
@@ -1045,8 +1047,8 @@ export const TasksView = memo(function TasksView({
     });
   }, [watchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
-  const filteredGitHubWatchers = useMemo(() => {
-    return githubWatchers.filter((gw) => {
+  const filteredRepositoryWatchers = useMemo(() => {
+    return repositoryWatchers.filter((gw) => {
       if (effectiveProjectFilter === "unassigned") {
         if (gw.projectId && projectsById.has(gw.projectId)) return false;
       } else if (effectiveProjectFilter !== "all") {
@@ -1065,7 +1067,7 @@ export const TasksView = memo(function TasksView({
       }
       return true;
     });
-  }, [githubWatchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
+  }, [repositoryWatchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
   const connectorsByBindingId = useMemo(
     () => new Map(connectors.map((c) => [c.binding.id, c])),
@@ -1077,8 +1079,8 @@ export const TasksView = memo(function TasksView({
   );
 
   const unifiedAutomationRules = useMemo(
-    () => sortUnifiedAutomationRules(filteredSchedules, filteredWatchers, filteredGitHubWatchers),
-    [filteredSchedules, filteredWatchers, filteredGitHubWatchers],
+    () => sortUnifiedAutomationRules(filteredSchedules, filteredWatchers, filteredRepositoryWatchers),
+    [filteredSchedules, filteredWatchers, filteredRepositoryWatchers],
   );
   const focusedAutomationRule = useMemo(
     () => (selectedRailAutomationKey
@@ -1091,7 +1093,7 @@ export const TasksView = memo(function TasksView({
     if (focusedAutomationRule.kind === "signal_flow") return focusedAutomationRule.flow.title;
     if (focusedAutomationRule.kind === "schedule") return focusedAutomationRule.schedule.title;
     if (focusedAutomationRule.kind === "watcher") return focusedAutomationRule.watcher.title;
-    return focusedAutomationRule.githubWatcher.title;
+    return focusedAutomationRule.repositoryWatcher.title;
   }, [focusedAutomationRule]);
 
   const prevAutomationProjectFilterRef = useRef(effectiveProjectFilter);
@@ -1164,9 +1166,9 @@ export const TasksView = memo(function TasksView({
     const map = new Map<string, string>();
     for (const s of schedules) map.set(formatAutomationRuleKey("schedule", s.id), s.title);
     for (const w of watchers) map.set(formatAutomationRuleKey("watcher", w.id), w.title);
-    for (const gw of githubWatchers) map.set(formatAutomationRuleKey("github_watcher", gw.id), gw.title);
+    for (const gw of repositoryWatchers) map.set(formatAutomationRuleKey("github_watcher", gw.id), gw.title);
     return map;
-  }, [schedules, watchers, githubWatchers]);
+  }, [schedules, watchers, repositoryWatchers]);
 
   const mergedAutomationMatters = useMemo(
     () => mergeAutomationTriggeredMatters(
@@ -1248,11 +1250,11 @@ export const TasksView = memo(function TasksView({
     setAutomationFetchNonce((n) => n + 1);
   }, [onScanWatcherNow]);
 
-  const pollGitHubWatcherInAutomation = useCallback(async (watcherId: string) => {
-    if (!onPollGitHubWatcherNow) return;
-    await Promise.resolve(onPollGitHubWatcherNow(watcherId));
+  const pollRepositoryWatcherInAutomation = useCallback(async (watcherId: string) => {
+    if (!onPollRepositoryWatcherNow) return;
+    await Promise.resolve(onPollRepositoryWatcherNow(watcherId));
     setAutomationFetchNonce((n) => n + 1);
-  }, [onPollGitHubWatcherNow]);
+  }, [onPollRepositoryWatcherNow]);
 
   const projectPlaybooks = useMemo(
     () => (selectedProject ? filterPlaybooksForProject(playbooks, selectedProject.id) : []),
@@ -1287,14 +1289,14 @@ export const TasksView = memo(function TasksView({
         runLabel: tr("立即扫描", "Scan Now"),
         ...(onScanWatcherNow ? { onRunNow: () => scanWatcherInAutomation(w.id) } : {}),
       })),
-      ...filteredGitHubWatchers.map((gw) => ({
+      ...filteredRepositoryWatchers.map((gw) => ({
         key: formatAutomationRuleKey("github_watcher", gw.id),
         id: gw.id,
         kind: "github_watcher" as const,
-        title: gw.title.trim() || gw.repo.trim() || tr("GitHub 监听", "GitHub Watcher"),
+        title: gw.title.trim() || gw.repo.trim() || repositoryWatcherTitle(),
         enabled: gw.enabled,
         runLabel: tr("立即检查", "Check Now"),
-        ...(onPollGitHubWatcherNow ? { onRunNow: () => pollGitHubWatcherInAutomation(gw.id) } : {}),
+        ...(onPollRepositoryWatcherNow ? { onRunNow: () => pollRepositoryWatcherInAutomation(gw.id) } : {}),
       })),
     ];
     items.sort((a, b) => (a.enabled === b.enabled ? 0 : a.enabled ? -1 : 1));
@@ -1303,13 +1305,13 @@ export const TasksView = memo(function TasksView({
     selectedProject,
     filteredSchedules,
     filteredWatchers,
-    filteredGitHubWatchers,
+    filteredRepositoryWatchers,
     onRunScheduleNow,
     onScanWatcherNow,
-    onPollGitHubWatcherNow,
+    onPollRepositoryWatcherNow,
     runScheduleInAutomation,
     scanWatcherInAutomation,
-    pollGitHubWatcherInAutomation,
+    pollRepositoryWatcherInAutomation,
     tr,
   ]);
   const openTasksCount = scopedExternalPending.length + railPartition.activeOrdered.length;
@@ -1915,7 +1917,7 @@ export const TasksView = memo(function TasksView({
                   {tr("规则配置", "Rules")}
                 </Button>
               </SegmentedCapsule>
-              {(onCreateWatcher || onCreateGitHubWatcher) ? (
+              {(onCreateWatcher || onCreateRepositoryWatcher) ? (
                 <Menu
                   open={createAutoMenuOpen}
                   onOpenChange={setCreateAutoMenuOpen}
@@ -1934,9 +1936,9 @@ export const TasksView = memo(function TasksView({
                           title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
                           onSelect: () => onCreateWatcher(activeProjectIdForCreate),
                         }] : []),
-                        ...(onCreateGitHubWatcher ? [{
-                          title: tr("GitHub 仓库有新 Issue / PR 时", "When a GitHub repo gets a new Issue / PR"),
-                          onSelect: () => onCreateGitHubWatcher(activeProjectIdForCreate),
+                        ...(onCreateRepositoryWatcher ? [{
+                          title: repositoryWatcherTitle(true),
+                          onSelect: () => onCreateRepositoryWatcher(activeProjectIdForCreate),
                         }] : []),
                       ],
                     },
@@ -2289,9 +2291,9 @@ export const TasksView = memo(function TasksView({
                       title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
                       onSelect: () => onCreateWatcher(selectedProject.id),
                     }] : []),
-                    ...(onCreateGitHubWatcher ? [{
-                      title: tr("GitHub 仓库有新 Issue / PR 时", "When a GitHub repo gets a new Issue / PR"),
-                      onSelect: () => onCreateGitHubWatcher(selectedProject.id),
+                    ...(onCreateRepositoryWatcher ? [{
+                      title: repositoryWatcherTitle(true),
+                      onSelect: () => onCreateRepositoryWatcher(selectedProject.id),
                     }] : []),
                     ...(projectRailAutomations.length > 0 ? [{
                       title: tr("管理全部规则（{count}）", "Manage all rules ({count})", { count: projectRailAutomations.length }),
@@ -2655,7 +2657,7 @@ export const TasksView = memo(function TasksView({
               loadingTriggeredMatters={loadingAutomationMatters}
               schedules={filteredSchedules}
               watchers={filteredWatchers}
-              githubWatchers={filteredGitHubWatchers}
+              repositoryWatchers={filteredRepositoryWatchers}
               agentsById={agentsById}
               projectsById={projectsById}
               mattersById={automationMattersById}
@@ -2677,10 +2679,10 @@ export const TasksView = memo(function TasksView({
               onDeleteWatcher={onDeleteWatcher}
               onEditWatcher={onEditWatcher}
               onScanWatcherNow={onScanWatcherNow ? (watcherId) => scanWatcherInAutomation(watcherId) : undefined}
-              onToggleGitHubWatcher={onToggleGitHubWatcher}
-              onDeleteGitHubWatcher={onDeleteGitHubWatcher}
-              onEditGitHubWatcher={onEditGitHubWatcher}
-              onPollGitHubWatcherNow={onPollGitHubWatcherNow ? (watcherId) => pollGitHubWatcherInAutomation(watcherId) : undefined}
+              onToggleRepositoryWatcher={onToggleRepositoryWatcher}
+              onDeleteRepositoryWatcher={onDeleteRepositoryWatcher}
+              onEditRepositoryWatcher={onEditRepositoryWatcher}
+              onPollRepositoryWatcherNow={onPollRepositoryWatcherNow ? (watcherId) => pollRepositoryWatcherInAutomation(watcherId) : undefined}
               onOpenAutomationMatter={openAutomationMatterDetail}
               onAutomationApplied={onAutomationApplied}
               onFineTuneAutomationDraft={onFineTuneAutomationDraft}

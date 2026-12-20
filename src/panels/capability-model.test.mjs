@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feishuBinding } from "../../packages/agent/connectors/plugins/feishu-capabilities.ts";
+import { providerExports } from "../../packages/agent/connectors/provider-test-fixture.mjs";
 import { coerceFormValues } from "../shared/tool-schema-form.ts";
 import {
   managedAccountPlugins, actionFields, declaredViews, viewKey, capabilityCitation, choiceAction, choiceValues, resourcePreview, safeCapabilityUrl, singleFieldUpdate,
 } from "./capability-model.ts";
 
+const { feishuBinding } = providerExports("feishu");
 const actions = feishuBinding({ store: { listEndpoints: () => [] } }).plugin.actions
   .filter((action) => action.account === "bot");
 const pick = (input) => ({ id: "row", title: "row", input });

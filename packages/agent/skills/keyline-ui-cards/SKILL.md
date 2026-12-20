@@ -179,7 +179,7 @@ Keyline 内置工具与自定义小工具均基于同一套 A2UI 协议，可以
 
 - **何时使用**：回复中需要向用户展示**结构化 JSON 配置/接口载荷**（如已安装的 `json-viewer`）、**两段文本/配置差异**（`text-diff`）、**可扫二维码**（`qr-code`）、**色值与对比度**（`color-picker`）、**单位换算/计算结果**（`calc-converter`），或任何已安装的 **A2UI 小工具**时（先通过 `keyline_list_tools` 确认已安装），**不要直接把整段单行 JSON 或原始 diff 甩在普通代码块里**。
 - **调用方式**：调用 `keyline_render_tool({ toolId, input, title?, inputFilePath?, height? })`，然后把返回的 1 行 `embedSnippet`（标准 ```` ```a2ui ```` 块）**原样贴在正文对应位置**即可（无需手工转义或重复输出原始 JSON，也支持通过 `inputFilePath` 直接读取本地文件零冗余 Token）。
-- **外部渠道兼容**：同一段 `embedSnippet` 在 Keyline 桌面端渲染为实时可交互的 A2UI 工具小窗；发送到飞书/微信/钉钉等外部渠道时，宿主会自动降级为美观的格式化 JSON/diff/摘要文本，不会泄露原始协议 JSON。
+- **外部渠道兼容**：同一段 `embedSnippet` 在 Keyline 桌面端渲染为实时可交互的 A2UI 工具小窗；发送到外部渠道时，宿主会自动降级为美观的格式化 JSON/diff/摘要文本，不会泄露原始协议 JSON。
 
 示例（先调用 `keyline_render_tool({ toolId: "keyline.json-viewer", title: "android_manifest_official", input: { text: "..." } })`，再在正文对应位置粘贴返回的 `embedSnippet`）：
 
@@ -253,5 +253,5 @@ Keyline 内置工具与自定义小工具均基于同一套 A2UI 协议，可以
 
 ### 工具 / 扫码接入卡片
 
-- 调用 `team_upsert_agent`、`keyline_save_micro_tool`、`keyline_import_tool_package`、`connector_qr_begin`、`feishu_oauth_begin` 或飞书文档权限诊断返回 `cardSnippet` 后，工具返回值里已包含现成的卡片代码块。
-- **直接将返回的 `cardSnippet` 原样输出在回复中**即可渲染原生工具卡片、伙伴卡片、飞书权限直达按钮卡（`type: "action"`）或对话流高清二维码扫码卡（`type: "connector_qr"`，支持渠道接入与飞书个人身份授权），无需手工改写 JSON。
+- 调用 `team_upsert_agent`、`keyline_save_micro_tool`、`keyline_import_tool_package`、`connector_qr_begin` 或已启用的连接器授权工具返回 `cardSnippet` 后，工具返回值里已包含现成的卡片代码块。
+- **直接将返回的 `cardSnippet` 原样输出在回复中**即可渲染原生工具卡片、伙伴卡片、权限直达按钮卡（`type: "action"`）或对话流高清二维码扫码卡（`type: "connector_qr"`，支持渠道接入与个人身份授权），无需手工改写 JSON。

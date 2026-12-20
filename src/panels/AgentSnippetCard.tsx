@@ -1,4 +1,5 @@
-import { qrPresentation } from "../plugins/connector-model";
+import { useProviderUis } from "../plugins/provider-ui";
+import { onboardingPlatform, qrPresentation } from "../plugins/connector-model";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
@@ -906,8 +907,11 @@ export function ConnectorQrCardView({
   const resolvedAgent = card.agentId ? resolveAgentRef(agents, card.agentId) : undefined;
   const targetAgentId = resolvedAgent?.id ?? card.agentId;
   const targetAgentName = resolvedAgent?.name ?? card.agentName;
+  useProviderUis();
   const plugin = connectorPlugin(card.platform);
   const authorization = plugin && card.flow === plugin.qrFlow ? plugin.authorization : undefined;
+  // A suspended account authorization must never fall back to onboarding.
+  const unavailable = card.flow && card.flow !== "onboarding" ? !authorization : !onboardingPlatform(card.platform);
   const meta = getQrPlatformMeta(card.platform, tr);
   const platformName = plugin?.cardName(card) ?? meta.name;
   const defaultHint = authorization?.hint(platformName) ?? meta.scanHint;
@@ -941,14 +945,14 @@ export function ConnectorQrCardView({
   }, [card.sessionId, card.verificationUri, card.userCode]);
 
   useEffect(() => {
-    if (!card.sessionImage || sessionId !== card.sessionId) return;
+    if (unavailable || !card.sessionImage || sessionId !== card.sessionId) return;
     let cancelled = false;
     void invoke<{qrImageDataUrl?:string}>("agent_workspace_rpc", {
       method:"connector_qr_image", args:{sessionId,platform:card.platform,agentId:targetAgentId},
     }).then(res => { if (!cancelled) setSessionImage(res.qrImageDataUrl); })
       .catch(() => { if (!cancelled) setPhase("failed"); });
     return () => { cancelled = true; };
-  }, [card.sessionImage, card.sessionId, card.platform, sessionId, targetAgentId]);
+  }, [unavailable, card.sessionImage, card.sessionId, card.platform, sessionId, targetAgentId]);
 
   const qrImageUrl = useMemo(() => {
     try {
@@ -959,7 +963,7 @@ export function ConnectorQrCardView({
   }, [verificationUri, sessionImage]);
 
   useEffect(() => {
-    if (!sessionId || (!authorization && !targetAgentId)) return;
+    if (unavailable || !sessionId || (!authorization && !targetAgentId)) return;
     const runToken = ++pollRunRef.current;
     let cancelled = false;
 
@@ -1041,7 +1045,7 @@ export function ConnectorQrCardView({
     return () => {
       cancelled = true;
     };
-  }, [sessionId, targetAgentId, authorization, card.platform, card.label]);
+  }, [unavailable, sessionId, targetAgentId, authorization, card.platform, card.label]);
 
   const handleRegenerate = useCallback(async () => {
     setRegenerating(true);
@@ -1076,6 +1080,10 @@ export function ConnectorQrCardView({
       setRegenerating(false);
     }
   }, [authorization, card, plugin, targetAgentId]);
+
+  if (unavailable) {
+    return <span className="pp-set-hint">{tr("请安装并启用对应插件后重新扫码。", "Install and enable this plugin to scan again.")}</span>;
+  }
 
   const connectedLabel = phase === "success"
     ? authorization?.connectedLabel(platformName) ?? successInfo?.epLabel

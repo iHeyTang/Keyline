@@ -266,7 +266,6 @@ test("SkillStore ships only Keyline built-in skills by default and preserves pre
   const expectedBuiltins = [
     "data-charts",
     "mermaid-diagrams",
-    "feishu-liaison",
     "keyline-micro-tools",
     "keyline-partner-admin",
     "keyline-connectors",

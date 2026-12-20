@@ -41,10 +41,10 @@
     - `keyline:projects:write`（高风险）：写入项目 Wiki、创建/更新版本化文档及状态
     - `keyline:workspace:read`（标准）：全工作台全文检索、读取伙伴/工具/技能/快捷指令/统一记忆
     - `keyline:memory:write`（高风险）：更新与删除统一记忆
-    - `keyline:automations:read`（标准）：读取定时任务、文件夹/GitHub/网页监听器及触发任务
+    - `keyline:automations:read`（标准）：读取定时任务、文件夹/仓库/网页监听器及触发任务
     - `keyline:automations:write`（高风险）：创建、更新、启停或立即触发定时任务与监听器
-    - `keyline:connectors:read`（标准）：复用 Keyline 已授权连接器读取飞书文档/知识库/云盘、GitHub 仓库/Issue/PR、Apple 日历/提醒/邮件
-    - `keyline:connectors:write`（高风险）：写入 GitHub Issue/评论、创建 Apple 日历/提醒、向外部绑定渠道发消息
+    - `keyline:connectors:read`（标准）：复用 Keyline 已授权连接器读取已启用平台的文档、仓库或系统日历等信息
+    - `keyline:connectors:write`（高风险）：写入仓库工单或评论、创建 Apple 日历/提醒、向外部绑定渠道发消息
     - `keyline:tools:call`（高风险）：无头调用其他已启用 Keyline 小工具（最大递归深度 3）
 - **exec 白名单规则**（仅当声明 `process:exec` 时生效）：
   - `exec.scripts`：包内相对路径（支持 `.mjs`/`.js`/`.cjs`、`.py`、`.sh` 或具可执行权限脚本），禁止 `..` 与符号链接。
@@ -175,22 +175,20 @@ export function onAction(action, state, ctx) {
 - **自动化（定时任务与监听器）**：
   - `keyline:automations:read`：
     - `await ctx.keyline.schedules.list()` / `await ctx.keyline.schedules.history(scheduleId)`
-    - `await ctx.keyline.watchers.list()` / `await ctx.keyline.githubWatchers.list()` / `await ctx.keyline.webWatchers.list()`
+    - `await ctx.keyline.watchers.list()` / `await ctx.keyline.webWatchers.list()`
     - `await ctx.keyline.automations.tasks({ projectId?, ruleKind?, ruleId?, limit? })`
   - `keyline:automations:write`：
     - `await ctx.keyline.schedules.{ create, update, setEnabled, runNow }`
     - `await ctx.keyline.watchers.{ create, update, setEnabled, scanNow }`
-    - `await ctx.keyline.githubWatchers.{ setEnabled, pollNow }` / `await ctx.keyline.webWatchers.{ setEnabled, pollNow }`
+    - `await ctx.keyline.webWatchers.{ setEnabled, pollNow }`
 - **已授权外部连接器与 Apple 生态（直接复用 Keyline 授权，免重配 Token）**：
   - `keyline:connectors:read`：
     - `await ctx.keyline.connectors.list({ agentId? })` / `listChats({ agentId, platform? })` / `searchHistory({ agentId, query, platform?, channelId?, limit? })`
-    - `await ctx.keyline.feishu.{ status, docRead, docSearch, wikiList, driveList }`
-    - `await ctx.keyline.github.{ status, repoList, issueList, issueRead, prRead, issueSearch }`
     - `await ctx.keyline.apple.{ status, calendarEvents, remindersList, mailSearch }`
   - `keyline:connectors:write`：
     - `await ctx.keyline.connectors.sendToChannel({ channelId, text })`
-    - `await ctx.keyline.github.{ issueCreate, issueComment }`
     - `await ctx.keyline.apple.{ calendarCreate, remindersCreate }`
+- 用 `await ctx.keyline.capabilities()` 查询已启用插件授予的接口和参数，使用 `ctx.keyline.call(method, params)` 调用。
 - **跨工具组合调用**：
   - `keyline:tools:call`：`await ctx.keyline.tools.run(toolId, input)`
 

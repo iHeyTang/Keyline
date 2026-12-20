@@ -327,7 +327,6 @@ function verifyAgentRuntimes(bundle, work) {
   };
   const snapshot = check("Agent", [
     "--max-old-space-size=256", `--allow-fs-read=${agent}`, `--allow-fs-read=${data}`,
-    `--allow-fs-read=${join(resources, "plugin-skills")}`,
     `--allow-fs-write=${data}`, agent, "--data-dir", data,
   ], JSON.stringify({ id: 1, method: "snapshot", args: {} }));
   if (snapshot.id !== 1 || !snapshot.ok || !Array.isArray(snapshot.result?.messages)) {

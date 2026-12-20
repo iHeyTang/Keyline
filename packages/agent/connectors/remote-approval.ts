@@ -531,4 +531,3 @@ export interface RemoteApprovalCardParams {
 // Preserve existing imports for bundled and older integrations.
 export { APPROVAL_CARD_ACTION as FEISHU_APPROVAL_CARD_ACTION };
 export type FeishuApprovalCardParams = RemoteApprovalCardParams;
-export { buildFeishuApprovalCard } from "./plugins/feishu-approval-card.ts";

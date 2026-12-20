@@ -59,7 +59,7 @@ function hasInterveningTimestamp(sortedTimes: number[], startMs: number, endMs: 
  *   with no intervening conversation turns.
  * - Rollback revisions render as quiet undo notices and clear the "undoable" flag
  *   on earlier update receipts they superseded.
- * - Executed non-wiki staged actions (PR, Feishu Bitable, comments, etc.) render
+ * - Executed non-wiki staged actions (repository, table, comments, etc.) render
  *   as action receipts; executed `project_wiki_write` actions are excluded when
  *   project wiki revisions represent them so approvals never split into two cards.
  * - Rejected/cancelled actions are intentionally omitted so the thread stays clean.

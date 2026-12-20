@@ -1,3 +1,4 @@
+import { connectorHooks } from "./connectors/provider-runtime.ts";
 import {
   errorMessage,
   type StagedActionBatchResult,
@@ -58,10 +59,12 @@ function asRecord(v: unknown): Record<string, unknown> {
 }
 
 export class StagedActionExecutor {
+  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly deps: StagedActionExecutorDeps;
 
   constructor(deps: StagedActionExecutorDeps) {
     this.deps = deps;
+    this.setProviderHooks = connectorHooks(deps);
   }
 
   async executeSingle(

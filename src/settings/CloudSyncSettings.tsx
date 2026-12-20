@@ -269,7 +269,7 @@ function formatExecutableKindLabel(kind: SyncExecutionOwnershipView["kind"]): st
   switch (kind) {
     case "schedule": return tr("定时任务", "Scheduled Task");
     case "watcher": return tr("文件夹监听", "Folder Watcher");
-    case "github_watcher": return tr("GitHub 监听", "GitHub Watcher");
+    case "github_watcher": return tr("仓库监听", "Repository Watcher");
     case "connector_endpoint": return tr("外部连接器", "External Connector");
   }
 }

@@ -1,3 +1,4 @@
+import { rows } from "../plugins/provider-ui-fixture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -48,12 +49,13 @@ test("legacy and declared QR cards only invoke the plugin's fixed authorization 
 
 async function loadComponents(path) {
   const {outputFiles} = await build({
-    entryPoints: [new URL(path,import.meta.url).pathname],
+    stdin:{contents:'export * from '+JSON.stringify(path)+'; export {setProviderUis} from "../plugins/provider-ui.ts"',resolveDir:new URL(".",import.meta.url).pathname},
     bundle:true, write:false, format:"cjs", platform:"node", jsx:"automatic", external:["react","react-dom"],
     loader:{".css":"empty",".svg":"empty",".png":"empty"}, logLevel:"silent", define:{"import.meta.env.DEV":"false"},
   });
   const module = {exports:{}};
   new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
+  module.exports.setProviderUis(rows);
   return module.exports;
 }
 

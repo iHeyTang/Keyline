@@ -17,7 +17,7 @@ export interface ExternalOriginBadge {
   platformKey: ConnectorPlatform | "external";
   platformLabel: string;
   scopeKind: ExternalOriginScopeKind;
-  /** Primary short badge label, e.g. "飞书群聊" / "飞书私聊" / "飞书群接力" */
+  /** Primary short badge label, e.g. "平台群聊" / "平台私聊" / "平台群接力" */
   scopeLabel: string;
   /** Meaningful group / thread name when distinct from generic fallback */
   chatName?: string;
@@ -145,7 +145,7 @@ function parseLegacyExternalPrefix(
   const inner = firstLine.slice(1, -1).trim();
   let rest = text.slice(nlIdx + 1);
 
-  // Legacy relay prefix: "[飞书 群内接力 · 来自伙伴「X」· 第 1/2 跳]"
+  // Legacy relay prefix: "[平台 群内接力 · 来自伙伴「X」· 第 1/2 跳]"
   const relayMatch = inner.match(/^(.+?)\s+群内接力\s*·\s*来自伙伴「([^」]+)」(?:\s*·\s*第\s*(\d+)\/(\d+)\s*跳)?$/);
   if (relayMatch) {
     const platformLabel = relayMatch[1]!.trim();
@@ -163,7 +163,7 @@ function parseLegacyExternalPrefix(
     }
     return {
       origin: {
-        platform: platform === "external" ? "feishu" : platform,
+        platform: platform === "external" ? "ext:unknown" : platform,
         platformLabel,
         sourceKind: "group",
         ...(channelLink?.externalTitle ? { chatTitle: cleanExternalChannelTitle(channelLink.externalTitle, platformLabel) } : {}),
@@ -176,7 +176,7 @@ function parseLegacyExternalPrefix(
     };
   }
 
-  // Legacy standard prefix: "[飞书 · [飞书] 我的单聊 · 发送者: ou_...]"
+  // Legacy standard prefix: "[平台 · [平台] 我的单聊 · 发送者: ou_...]"
   const stdMatch = inner.match(/^([^·]+?)\s*·\s*(.+?)\s*·\s*发送者:\s*(.+)$/);
   if (!stdMatch) return null;
 
@@ -191,7 +191,7 @@ function parseLegacyExternalPrefix(
 
   return {
     origin: {
-      platform: platformKey === "external" ? "feishu" : platformKey,
+      platform: platformKey === "external" ? "ext:unknown" : platformKey,
       platformLabel,
       sourceKind,
       ...(cleanTitle ? { chatTitle: cleanTitle } : {}),
@@ -232,7 +232,7 @@ export function formatExternalChannelBadge(
   platformLabel: string;
   scopeKind: ExternalOriginScopeKind;
   scopeTag: string;
-  /** Combined channel + intra-channel type label, e.g. "飞书群聊" / "飞书私聊" / "钉钉群聊" / "Reddit 帖子" */
+  /** Combined channel + intra-channel type label, e.g. "平台群聊" / "平台私聊" / "平台群聊" / "平台 帖子" */
   channelScopeLabel: string;
   cleanTitle: string;
   isPlaceholderTitle: boolean;
@@ -240,9 +240,10 @@ export function formatExternalChannelBadge(
 } {
   const fromId = platformLabelFromId(channel.id);
   const platformKey = channelLink?.platform ?? fromId.platformKey;
+  const storedLabel = (channel.title || channelLink?.externalTitle || "").match(/^\[([^\]\n]{1,80})\]/)?.[1];
   const dynamicExtLabel = typeof platformKey === "string" && platformKey.startsWith("ext:")
-    ? (platformMeta?.shortName?.trim() || platformMeta?.name?.trim())
-    : undefined;
+    ? (platformMeta?.shortName?.trim() || platformMeta?.name?.trim() || storedLabel)
+    : storedLabel;
   const platformLabel = platformKey === "external" ? fromId.platformLabel : localizePlatformLabel(platformKey, dynamicExtLabel);
   const rawCleanTitle = cleanExternalChannelTitle(channelLink?.externalTitle || channel.title, platformLabel)
     || channel.title;

@@ -1,6 +1,8 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commentGitHubIssue } from "./connectors/plugins/github-workspace.ts";
+
+const { commentGitHubIssue } = providerExports("github");
 
 const base = "https://example.invalid/api/v3";
 const issue = base + "/repos/team/repo/issues/7";

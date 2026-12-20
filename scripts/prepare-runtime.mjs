@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -80,34 +80,12 @@ const runtimeBuildOptions = {
 const builtinSkillIds = [
   "data-charts",
   "mermaid-diagrams",
-  "feishu-liaison",
   "keyline-micro-tools",
   "keyline-partner-admin",
   "keyline-connectors",
   "keyline-browser",
   "keyline-ui-cards",
 ];
-// Provider guides belong to their plugin, never to the global built-in catalog.
-const providers = path.join("packages", "agent", "connectors", "plugins");
-const pluginSkills = path.join(resources, "plugin-skills");
-rmSync(pluginSkills, { recursive: true, force: true });
-for (const entry of readdirSync(providers, { withFileTypes: true })) {
-  if (!entry.isDirectory() || !entry.name.endsWith("-skills")) continue;
-  cpSync(path.join(providers, entry.name), path.join(pluginSkills, entry.name), { recursive: true });
-}
-// The updater keys its runtime cache by the runner and MCP bridge bytes.
-// Changing only a guide or reference must also invalidate that cache.
-const pluginSkillHash = createHash("sha256");
-function hashSkillTree(directory, prefix = "") {
-  for (const name of readdirSync(directory).sort()) {
-    const file = path.join(directory, name);
-    const entry = lstatSync(file);
-    if (entry.isDirectory()) hashSkillTree(file, prefix + name + "/");
-    else if (entry.isFile()) pluginSkillHash.update(prefix + name + "\0" + entry.size + "\0").update(readFileSync(file));
-    else throw new Error(`Unexpected plugin skill resource: ${file}`);
-  }
-}
-if (existsSync(pluginSkills)) hashSkillTree(pluginSkills);
 const compiled = await Promise.all([
   build({
     ...runtimeBuildOptions,
@@ -121,7 +99,6 @@ const compiled = await Promise.all([
       KEYLINE_BUILTIN_SKILLS: JSON.stringify(builtinSkillIds.map((id) =>
         readFileSync(path.join("packages", "agent", "skills", id, "SKILL.md"), "utf8"))),
     },
-    footer: { js: `// plugin-skills: ${pluginSkillHash.digest("hex")}` },
     format: "esm",
     outExtension: { ".js": ".mjs" },
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
@@ -141,8 +118,10 @@ rmSync(builtinSkillsDest, { recursive: true, force: true });
 if (existsSync(builtinSkillsSrc)) {
   cpSync(builtinSkillsSrc, builtinSkillsDest, { recursive: true, force: true });
 }
-// Clean up any stale curated-skills folder left over from older builds.
-rmSync(path.join(resources, "curated-skills"), { recursive: true, force: true });
+// Remove obsolete skill directories left by older builds.
+for (const obsolete of ["curated-skills", "plugin-skills"]) {
+  rmSync(path.join(resources, obsolete), { recursive: true, force: true });
+}
 
 const packages = new Set(["node_modules/tinyld"]);
 for (const input of compiled.flatMap((result) => Object.keys(result.metafile.inputs))) {

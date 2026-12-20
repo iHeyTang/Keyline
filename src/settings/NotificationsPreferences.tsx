@@ -1,3 +1,4 @@
+import { useProviderUis } from "../plugins/provider-ui";
 import { approvalHint, REMOTE_APPROVAL_PLATFORM_ZH, getRemoteApprovalPlatformLabel } from "../plugins/notification-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -84,6 +85,7 @@ export function NotificationsPreferences({
   onOpenPermissions: () => void;
   onOpenConnections?: () => void;
 }) {
+  useProviderUis();
   const { tr } = useI18n();
   const caps = usePlatformCapabilities();
   const [enabled, setEnabled] = useState(true);

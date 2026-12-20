@@ -1,18 +1,20 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { bundledFields } from "./connectors/plugins/bundled-fields.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
-import { webhookBinding, webhookSlug as slug, webhookSource as sourceId } from "./connectors/plugins/webhook-capabilities.ts";
 
-const cloud = new URL("../../../Keyline-Cloud/dist/src/app.js", import.meta.url);
-const available = existsSync(new URL("./plugins/generic-webhook.js", cloud)) &&
-  existsSync(new URL("../../node_modules/@electric-sql/pglite", cloud));
+const { webhookBinding, webhookSlug: slug, webhookSource: sourceId } = providerExports("webhook");
+
+const cloud = ["../../../Keyline-Cloud/", "../../../../dev/Keyline-Cloud/"]
+  .map(path => new URL(path + "dist/src/app.js", import.meta.url))
+  .find(url => existsSync(new URL("./plugins/generic-webhook.js", url)) &&
+    existsSync(new URL("../../node_modules/@electric-sql/pglite", url)));
 
 function setup(t, getCapabilityCloud) {
   const dir = mkdtempSync(join(tmpdir(),"keyline-signed-feed-"));
@@ -44,13 +46,14 @@ test("feed subscriptions require explicit setup, are isolated by account and nev
   assert.equal(plugin.identities.find(item => item.endpointId === endpoint.id).connected,false);
   assert.equal(plugin.eventSources[0].id,sourceId);
   assert.equal(plugin.actions.length,0);
-  assert.equal(bundledFields.webhook.secretFields.some(field => field.required),false);
+  const webhook = manager.listPlatformCatalog({ includeSidecarProbe: false }).find(item => item.platform === "webhook");
+  assert.equal(webhook.secretFields.some(field => field.required), false);
   assert.equal(plugin.eventSources[0].delivery.includes("webhook"),true);
   assert.equal(JSON.stringify(plugin).includes("feed.invalid"),false);
 });
 
 test("local Cloud + generic feed: signed readback, retries, history, replay, multi-account fencing and offline removal",
-  {skip:!available && "Requires a built sibling Cloud with signed feed support"}, async t => {
+  {skip:!cloud && "Requires a built sibling Cloud with signed feed support"}, async t => {
     let client;
     const { host, store, deliveries, dir } = setup(t, () => client);
     const { createCloudApp } = await import(cloud.href);

@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -5,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Script } from "node:vm";
-import { feishuDocumentLinks } from "./connectors/plugins/feishu-im.ts";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
-import { feishuBinding, feishuSlug } from "./connectors/plugins/feishu-capabilities.ts";
+
+const { feishuDocumentLinks, feishuBinding, feishuSlug } = providerExports("feishu");
 
 function fixture(t, handler) {
   const dataDir = mkdtempSync(join(tmpdir(), "keyline-feishu-"));

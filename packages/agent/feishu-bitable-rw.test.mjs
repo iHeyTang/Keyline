@@ -1,12 +1,14 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+
+const {
   createFeishuBitableRecord,
   createFeishuDocComment,
   inspectFeishuBitableSchema,
   listFeishuBitableRecords,
   updateFeishuBitableRecord,
-} from "./connectors/feishu-workspace.ts";
+} = providerExports("feishu");
 
 function makeMockFeishuCtx(fetchImpl) {
   return {

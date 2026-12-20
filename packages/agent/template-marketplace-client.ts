@@ -96,6 +96,7 @@ export interface MarketplaceCatalogListResult {
 function forPluginHost(path: string): string {
   const query = new URLSearchParams({
     pluginSchema: String(MAX_SUPPORTED_PLUGIN_SCHEMA),
+    connectorProvider: "1",
     os: currentOsTag(),
     startOnEnable: "1",
   });
@@ -353,12 +354,12 @@ export class TemplateMarketplaceClient {
       : "/v1/marketplace/templates";
     const target = payload.manifest.compatibility;
     const platformSpecific = target?.os && new Set(target.os).size < 3;
-    if (!spaceId && target && (target.pluginSchema > 1 || target.startOnEnable || platformSpecific)) {
+    if (!spaceId && target && (target.pluginSchema > 1 || target.connectorProvider || target.startOnEnable || platformSpecific)) {
       // A legacy server would replace the only download for the slug, even for older clients.
-      const capabilities = await this.fetchJson<{ compatibilityVersion?: number }>(
+      const capabilities = await this.fetchJson<{ compatibilityVersion?: number; connectorProvider?: number }>(
         forPluginHost("/v1/marketplace/templates?limit=1"), { auth: "none", timeoutMs: 8_000 },
       );
-      if ((capabilities.compatibilityVersion ?? 0) < 1) {
+      if ((capabilities.compatibilityVersion ?? 0) < 1 || (target.connectorProvider && (capabilities.connectorProvider ?? 0) < target.connectorProvider)) {
         throw new Error("当前市场尚不支持按宿主能力分发此包，请先升级市场服务。已保留原版本。");
       }
     }

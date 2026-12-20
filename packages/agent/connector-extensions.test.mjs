@@ -28,6 +28,7 @@ const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
 function resolveAgentWeChatPluginDir() {
   const candidates = [
     join(resolve(REPO_ROOT, ".."), "Keyline-Agent-WeChat"),
+    join(PARENT_WORKSPACE, ".worktrees/dev/Keyline-Agent-WeChat"),
     join(PARENT_WORKSPACE, "Keyline-Agent-WeChat"),
   ];
   for (const dir of candidates) {
