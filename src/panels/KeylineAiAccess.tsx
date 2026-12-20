@@ -9,8 +9,8 @@ import "./styles/keyline-ai-access.css";
 
 export function keylineAiDisclosure() {
   return tr(
-    "对话、附件和工具结果经 Keyline Cloud 发给所选模型，工具在本机执行。",
-    "Keyline Cloud sends messages, attachments and tool results to the selected model. Tools run locally.",
+    "对话、附件和工具结果经 Keyline Cloud 发给模型服务，工具在本机执行。",
+    "Keyline Cloud sends messages, attachments and tool results to the model service. Tools run locally.",
   );
 }
 
@@ -59,7 +59,7 @@ export function KeylineAiAccess({
   };
   const signIn = (anchor: HTMLButtonElement) => openKeylineAccountAuthModal({
     nativeDialog: Boolean(anchor.closest("dialog[open]")),
-    contextHint: tr("登录后查看模型和额度。", "Sign in to view models and quota."),
+    contextHint: tr("登录后查看额度。", "Sign in to view quota."),
     onSuccess: () => { void refresh(); },
   });
 
@@ -67,11 +67,11 @@ export function KeylineAiAccess({
   const versionMismatch = detail === "云端版本暂不支持 AI" || detail?.includes("云端服务版本暂不支持「Keyline AI」");
   const message = provider.available ? null
     : busy || !status ? tr("正在检查服务…", "Checking access…")
-    : needsLogin ? tr("登录后查看模型和额度", "Sign in to view models and quota")
+    : needsLogin ? tr("登录后查看额度", "Sign in to view quota")
     : versionMismatch ? null
     : detail === "云端未开通 AI" ? tr("云端未开通 AI", "AI is not enabled")
     : detail === "暂时无法连接云端" ? tr("暂时无法连接云端", "Cloud unavailable")
-    : detail === "无法读取模型和额度" ? tr("无法读取模型和额度", "Models and quota unavailable")
+    : detail === "无法读取模型和额度" ? tr("额度暂不可用", "Quota unavailable")
     : detail || tr("服务暂不可用", "Service unavailable");
   return (
     <div className="kl-ai-access" data-compact={compact || undefined}>

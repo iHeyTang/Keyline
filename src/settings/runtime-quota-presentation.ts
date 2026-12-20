@@ -51,6 +51,11 @@ export function shouldShowPlanBadge(planLabel?: string, displayTitle?: string): 
   return true;
 }
 
+export function formatQuotaPercent(value: number): string {
+  const safe = Math.max(0, Math.min(100, value));
+  return Number.isInteger(safe) ? `${safe}%` : `${safe.toFixed(1).replace(/\.0$/, "")}%`;
+}
+
 export function quotaWindowTone(win: RuntimeQuotaWindow): QuotaWindowTone {
   if (win.status === "limit_reached" || win.remainingPercent <= 0) return "danger";
   if (win.status === "warning" || win.remainingPercent <= 20) return "warn";

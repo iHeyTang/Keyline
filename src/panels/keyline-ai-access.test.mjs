@@ -66,7 +66,7 @@ test("Keyline AI uses the account flow for sign-in and shows service details whe
   const html = (provider, auth) => renderToStaticMarkup(React.createElement(KeylineAiAccess, {provider, auth}));
   const signedOut = html(unavailable, {status:"unauthenticated", detail:cloudVersionDetails[0]});
   assert.match(signedOut, /登录 Keyline|Sign in to Keyline/);
-  assert.match(signedOut, /登录后查看模型和额度|Sign in to view models and quota/);
+  assert.match(signedOut, /登录后查看额度|Sign in to view quota/);
   const offline = html(unavailable, {status:"unknown", detail:"暂时无法连接云端"});
   assert.match(offline, /暂时无法连接云端|Cloud unavailable/);
   for (const detail of cloudVersionDetails) {
@@ -97,7 +97,7 @@ test("Keyline AI uses the account flow for sign-in and shows service details whe
   }
 });
 
-test("Built-in settings show live remaining, usage, reset and a cloud-only selector without boilerplate", async () => {
+test("Built-in settings show one shared percentage and run counts without exposing cloud models", async () => {
   const { KeylineRuntimePanel } = await loadUi();
   const modelCatalog = { cloudDefault: "v", models: [{ id: "v", displayName: "Vista" }, { id: "t", displayName: "Text" }] };
   const quota = {
@@ -108,19 +108,27 @@ test("Built-in settings show live remaining, usage, reset and a cloud-only selec
   const render = (props = {}) => renderToStaticMarkup(React.createElement(KeylineRuntimePanel,
     { provider: available, quota, busy: false, resetText: "08:00", ...props }));
   const ready = render();
-  assert.match(ready, /945 \/ 1,?000/);
+  assert.match(ready, /class="rt-quota-row-pct"[^>]*>94\.5%<\/span>/);
+  assert.match(ready, /aria-valuenow="94\.5"/);
+  assert.match(ready, /刷新额度|Refresh quota/);
+  assert.doesNotMatch(ready, /945|1,?000|已用 55|55 used|Token|Vista|<select|rt-ai-model/);
   assert.match(ready, /今日模型请求 101 次|Model requests today 101/);
-  assert.match(ready, /已用 55|55 used/);
   assert.match(ready, /今日 3 次|Today 3/);
   assert.match(ready, /本月 9 次|This month 9/);
   assert.match(ready, /08:00/);
-  assert.match(ready, /value="t">Text/);
   assert.doesNotMatch(ready, /请求已用完|请求详情|额度已用完|Limit reached|DeepSeek|无需安装|手动输入/);
   assert.equal(ready.match(/role="meter"/g)?.length, 1);
   const empty = render({quota:{...quota, limitReached:true, windows:[{...quota.windows[0], used:1000, remaining:0, remainingPercent:0}]}});
   assert.match(empty, /额度已用完|Limit reached/);
+  assert.match(empty, /data-tone="danger">0%<\/span>/);
+  const full = render({quota:{...quota,
+    modelCatalog:{cloudDefault:"deepseek-flash",models:[{id:"deepseek-flash",displayName:"DeepSeek Flash"}]},
+    windows:[{...quota.windows[0], used:0, remaining:300000, limit:300000, remainingPercent:100}],
+  }});
+  assert.match(full, />100%<\/span>/);
+  assert.doesNotMatch(full, /300,?000|已用 0|0 used|deepseek|Token|rt-ai-model/i);
   const retired = render({quota:{...quota, modelCatalog:{...modelCatalog, preferredModel:"retired"}}});
-  assert.match(retired, /模型已下线|Model unavailable/);
+  assert.equal(retired, ready);
   for (const detail of cloudVersionDetails) {
     const old = render({ provider:unavailable, auth:{status:"unknown", detail} });
     assert.match(old, /重新检查|Check again/);
