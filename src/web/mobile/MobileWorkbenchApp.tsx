@@ -30,6 +30,11 @@ import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
 import type { MobileSession } from "./mobile-session.ts";
 import { isServicesLink } from "../services-link.ts";
+import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
+import { agentExternalUrl, agentInternalLink } from "../../panels/agent-links.ts";
+import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
+import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
+import { MobileCardWorkspace } from "./mobile-card-context.ts";
 import "./mobile.css";
 
 const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
@@ -108,6 +113,41 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
 
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
+  const openCardTask = (prefill: MatterNewTaskPrefill) => {
+    const projectId = store.projects.find(p => !p.archived && p.id === prefill.projectId)?.id;
+    const ownerAgentId = store.agents.find(a => !a.archived && a.id === prefill.agentId)?.id;
+    const { cache, key } = store.draftSlot("new", projectId ?? "");
+    const draft = cache.get(key);
+    const merged = mergePrefillIntoDraft(draft?.text ?? "", prefill.text || prefill.title || "");
+    cache.set(key, {
+      projectId, ownerAgentId, attachments: [], ...draft, text: merged?.text ?? draft?.text ?? "",
+    });
+    navigation.pushPage({ kind: "new-task", projectId });
+  };
+  const openCardLink = (href: string) => {
+    const link = agentInternalLink(href);
+    if (link?.kind === "task") return handleOpenMatter(link.id);
+    if (link?.kind === "task_new") return openCardTask(link);
+    if (link?.kind === "agent" && link.view === "chat") {
+      const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
+      if (agent) {
+        const channelId = findCanonicalDirectChannel(store.channels, agent.id)?.id || `channel:${agent.id}`;
+        if (link.prefill) {
+          const { cache, key } = store.draftSlot("chat", channelId);
+          const draft = cache.get(key);
+          const merged = mergePrefillIntoDraft(draft?.text ?? "", link.prefill);
+          if (merged) cache.set(key, { attachments: [], ...draft, text: merged.text });
+        }
+        return handleOpenChat({ channelId, agentId: agent.id, title: agent.name, subtitle: agent.roleTitle });
+      }
+    }
+    const url = agentExternalUrl(link?.kind === "browser" && link.url ? link.url : href);
+    if (url) {
+      window.open(url.href, "_blank", "noopener,noreferrer");
+      return;
+    }
+    store.showToast(tr("请在电脑端打开此链接", "Open this link on your computer"));
+  };
   const handleOpenMePage = (page: MobileMePage) => {
     if (page.kind === "teams") directory.refresh();
     navigation.pushPage(page);
@@ -144,7 +184,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     store.bridge.wsStatus === "disconnected"
     || store.bridge.wsStatus === "reconnecting";
 
-  return (
+  const workbench = (
     <div className="m-app" data-mobile-pwa="true">
       <div className="m-stage">
         <div className="m-root-body" hidden={hasPushedPage}>
@@ -302,5 +342,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />
     </div>
+  );
+
+  return (
+    <MobileCardWorkspace.Provider value={{
+      agents: store.agents, matters: store.matters, onOpenLink: openCardLink, onOpenNewTask: openCardTask,
+    }}>
+      {workbench}
+    </MobileCardWorkspace.Provider>
   );
 }

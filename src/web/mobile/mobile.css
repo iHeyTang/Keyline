@@ -1432,6 +1432,8 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 /* ---------- Mobile Markdown (Desktop agent.css Typography & Light/Dark Code Cards) ---------- */
 .m-md {
+  min-width: 0;
+  max-width: 100%;
   font-size: var(--m-font-body);
   line-height: 1.66;
   color: inherit;
@@ -1441,7 +1443,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-md > :first-child { margin-top: 0; }
 .m-md > :last-child { margin-bottom: 0; }
 
-.m-md p { margin: 0 0 10px; }
+.m-md p:where(:not(.a2ui-root *)) { margin: 0 0 10px; }
 
 .m-md h1,
 .m-md h2,
@@ -1473,14 +1475,14 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text-2);
 }
 
-.m-md a {
+.m-md a:where(:not(.a2ui-root *)) {
   color: var(--m-text);
   text-decoration: underline;
   text-decoration-color: var(--m-text-3);
   text-underline-offset: 2px;
 }
 
-.m-md code {
+.m-md code:where(:not(.a2ui-root *)) {
   font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12.5px;
   padding: 1.5px 5px;
@@ -1551,21 +1553,21 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   border: 0.5px solid var(--m-hairline-strong);
 }
 
-.m-md table {
+.m-md-table-wrap table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
 }
 
-.m-md th,
-.m-md td {
+.m-md-table-wrap th,
+.m-md-table-wrap td {
   padding: 7px 10px;
   border-bottom: 0.5px solid var(--m-hairline);
   text-align: left;
   white-space: nowrap;
 }
 
-.m-md th {
+.m-md-table-wrap th {
   background: var(--m-surface-subtle);
   font-weight: 580;
 }
@@ -1691,7 +1693,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 /* Reclaim vertical space while editing in landscape or split screen. */
 @container mobile-page (max-height: 280px) {
-  .m-pushed-page:has(.m-composer-dock:focus-within, .m-composer-dock:active, .m-approval-note-input:focus)
+  .m-pushed-page:has(.m-composer-dock:focus-within, .m-composer-dock:active, .m-approval-note-input:focus, .a2ui-root :is(input, textarea, select):focus)
     :is(.m-segmented-wrap, .m-task-jump-notice) {
     display: none;
   }
@@ -1717,8 +1719,8 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   .m-composer-box { grid-column: 1 / -1; }
 }
 
-/* Keep the floating "Latest" shortcut off an inline approval being edited. */
-.m-chat-stream-stage:has(.m-approval-note-input:focus) .m-scroll-bottom-btn {
+/* Keep the "Latest" shortcut off inline fields being edited. */
+.m-chat-stream-stage:has(.m-approval-note-input:focus, .a2ui-root :is(input, textarea, select):focus) .m-scroll-bottom-btn {
   display: none;
 }
 

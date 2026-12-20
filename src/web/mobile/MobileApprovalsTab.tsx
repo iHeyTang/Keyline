@@ -14,7 +14,7 @@ import {
   MobileNavBar,
   RefreshIcon,
 } from "./MobilePrimitives.tsx";
-import { formatMobileTime } from "./mobile-helpers.ts";
+import { formatMobileTime, mobileCardSummary } from "./mobile-helpers.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalsTab({
@@ -91,7 +91,7 @@ export function MobileApprovalsTab({
               ?? (typeof (ap as unknown as Record<string, unknown>).agentName === "string"
                 ? String((ap as unknown as Record<string, unknown>).agentName)
                 : undefined);
-            const preview = ap.summary || detail.instantSummary || detail.reason || detail.command || "";
+            const preview = mobileCardSummary(ap.summary || detail.instantSummary || detail.reason || "") || detail.command || "";
 
             return (
               <button

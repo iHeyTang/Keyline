@@ -177,7 +177,7 @@ function useMobileEdgeBack(enabled: boolean, pickerOpen: boolean, goBack: () => 
         || !touch
         || touch.clientX > 28
         || document.querySelector("dialog[open]")
-        || (target instanceof HTMLElement && target.closest("input, textarea, [contenteditable]"))
+        || (target instanceof Element && target.closest("input, textarea, [contenteditable], .a2ui-table-scroll, .a2ui-markdown-table, .m-md-table-wrap, .m-md-code-card pre"))
         || (document.documentElement.dataset.mobileSheetOpen === "true" && !pickerOpen)
       ) return;
 

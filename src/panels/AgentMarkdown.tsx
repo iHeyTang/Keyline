@@ -5,13 +5,11 @@ import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { AgentVisual, type AgentVisualSpec } from "./AgentVisual";
 import { AgentSnippetBlock } from "./AgentSnippetCard";
-import { isSnippetFenceLanguage, parseAgentSnippetBlock } from "./agent-snippets";
+import { parseAgentSnippetBlock } from "./agent-snippets";
 import { A2UIErrorBoundary } from "../a2ui/A2UIErrorBoundary";
 import { InlineA2UICard } from "../a2ui/InlineA2UICard";
 import { InlineA2UIToolWindow } from "../a2ui/InlineA2UIToolWindow";
 import {
-  isA2UIFenceLanguage,
-  isA2UIToolFenceLanguage,
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
 } from "../../packages/agent/a2ui.ts";
@@ -23,9 +21,9 @@ import {
   shouldAutoFormatCode,
 } from "../../packages/agent/code-syntax.ts";
 import { agentInternalLink, agentExternalUrl } from "./agent-links";
+import { isUnclosedFence, richFenceKind } from "./agent-markdown-fence";
 import { pendingInlineBlockLabel } from "./agent-markdown-pending";
 import { AgentReferenceLink } from "./AgentReferenceLink";
-import { visualKind } from "./agent-visual-source";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
@@ -60,13 +58,6 @@ const VisualContext = createContext<{
   footnotePrefix: "",
   footnoteLabelId: "",
 });
-
-function isUnclosedFence(lines: string[] | undefined, startLine?: number, endLine?: number): boolean {
-  if (!lines || !startLine || !endLine) return false;
-  const opening = lines[startLine - 1]?.match(/(`{3,}|~{3,})/)?.[1];
-  const closing = lines[endLine - 1]?.match(/^[\s>]*(`{3,}|~{3,})\s*$/)?.[1];
-  return !opening || !closing || closing[0] !== opening[0] || closing.length < opening.length;
-}
 
 function MarkdownCodeBlock({
   source,
@@ -195,13 +186,12 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const unclosed = isUnclosedFence(lines, node?.position?.start.line, node?.position?.end.line);
 
   // 0. Native Inline A2UI Surfaces & Embedded A2UI Tool Mini-Windows (```a2ui / ```keyline-a2ui / ```keyline-tool)
-  const isToolFence = languages.some(isA2UIToolFenceLanguage);
-  const isA2UIFence = languages.some(isA2UIFenceLanguage);
-  if (isA2UIFence || isToolFence) {
+  const kind = languages.map(richFenceKind).find(Boolean);
+  if (kind === "a2ui" || kind === "tool") {
     if (unclosed) {
       return (
         <p className="agent-visual-pending" role="status">
-          {pendingInlineBlockLabel(isToolFence ? "tool" : "a2ui", source)}
+          {pendingInlineBlockLabel(kind, source)}
         </p>
       );
     }
@@ -215,12 +205,13 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
         />
       );
     }
-    if (isA2UIFence) {
+    if (kind === "a2ui") {
       const surface = parseInlineA2UIBlock(source, `inline-${node?.position?.start.line ?? 0}`);
       if (surface && onOpenLink) {
         return (
           <InlineA2UICard
             surface={surface}
+            renderToolEmbed={(spec) => <InlineA2UIToolWindow spec={spec} onOpenLink={onOpenLink} />}
             onOpenLink={onOpenLink}
             superseded={superseded}
             turnAttachments={turnAttachments}
@@ -233,7 +224,7 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   }
 
   // 1. Keyline Custom Interactive Snippet Cards (```keyline-card / ```keyline-snippet / ```keyline)
-  if (languages.some(isSnippetFenceLanguage)) {
+  if (kind === "card") {
     if (unclosed) {
       return (
         <p className="agent-visual-pending" role="status">
@@ -257,7 +248,6 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   }
 
   // 2. Mermaid / Vega-Lite visual blocks
-  const kind = languages.map((lang) => visualKind(lang)).find(Boolean);
   if (kind) {
     if (unclosed) {
       return (

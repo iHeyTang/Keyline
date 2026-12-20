@@ -8,17 +8,21 @@ import type {
 } from "../../../packages/agent/protocol.ts";
 import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
 import { LiveAiUpgrade } from "../../shared/PlanGuide";
+import { MobileCardInteraction } from "./mobile-card-context.ts";
+import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   canMarkMatterComplete,
+  canShelveMatter,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
 } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
-import { buildMatterThreadModel, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
+import { buildMatterThreadModel, isActiveFollowupItem, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
+import { hasSubsequentConversationAfter } from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
@@ -26,6 +30,7 @@ import {
   formatMobileBytes,
   formatMobileTime,
   mergePendingApprovals,
+  mobileCardSummary,
   type MobileMatterDetailTab,
 } from "./mobile-helpers.ts";
 import {
@@ -114,6 +119,8 @@ export function MobileMatterDetail({
   const [error, setError] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
+  const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
+  const [updating, setUpdating] = useState(false);
   const approvalTarget = useRef<HTMLDivElement>(null);
   const artifactTarget = useRef<HTMLButtonElement>(null);
   const [revealedTarget, setRevealedTarget] = useState(false);
@@ -233,6 +240,7 @@ export function MobileMatterDetail({
 
   const queued = matter?.task.cloudQueued === true;
   const isRunning = store.workstationOnline && !queued && interactionState === "in_progress";
+  const summary = useMemo(() => mobileCardSummary(matter?.bossSummary ?? ""), [matter?.bossSummary]);
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
   const owner = store.agentsById.get(ownerId);
   const projectName = findProjectName(store.projects, matter?.task.projectId);
@@ -334,18 +342,52 @@ export function MobileMatterDetail({
       setTab("thread");
     }
     threadScroll.scrollToBottom("instant");
-    await store.instructMatter({ taskId, text, attachments });
-    await loadXray(true);
+    setUpdating(true);
+    try {
+      await store.instructMatter({ taskId, text, attachments });
+      await loadXray(true);
+    } finally {
+      setUpdating(false);
+    }
     window.requestAnimationFrame(() => {
       threadScroll.scrollToBottom("instant");
     });
   };
 
-  const handleToggleClose = async () => {
+  const changeDisposition = async (disposition: "closed" | "needs_action" | "waiting", reason?: string) => {
     setMenuOpen(false);
-    const nextDisp = interactionState === "closed" ? "needs_action" : "closed";
-    await store.setMatterDisposition(taskId, nextDisp);
-    await loadXray(true);
+    setUpdating(true);
+    try {
+      await store.setMatterDisposition(taskId, disposition, reason ? { reason, setAt: Date.now() } : undefined);
+      await loadXray(true);
+    } finally {
+      setUpdating(false);
+    }
+  };
+  const handleToggleClose = async () => {
+    const reopening = interactionState === "closed";
+    try {
+      await changeDisposition(reopening ? "needs_action" : "closed");
+      store.showToast(reopening ? tr("任务已重新打开", "Task reopened") : tr("任务已标记完成", "Marked task complete"), "ok");
+    } catch (err) {
+      store.showToast(err instanceof Error ? err.message : tr("更新任务状态失败", "Failed to update task status"), "error");
+    }
+  };
+
+  const cardBusy = !current || !store.workstationOnline || xray?.matter.task.id !== taskId
+    || loading || !!error || updating || queued || isRunning || interactionState === "awaiting_approval";
+  const cardInteraction: MatterReplyInteractionState = {
+    matterId: taskId,
+    projectId: matter?.task.projectId,
+    matterClosed: interactionState === "closed",
+    matterWaiting: interactionState === "waiting",
+    busy: cardBusy,
+    onSendPrompt: prompt => handleInstruct(prompt, []),
+    onPrefillPrompt: prompt => prefillRef.current?.(prompt),
+    onOpenLedger: () => { setTab("overview"); setRevealedTarget(true); },
+    // A split action can also request closing or shelving the original task.
+    onCloseMatter: !cardBusy && canMarkMatterComplete(interactionState) ? () => changeDisposition("closed") : undefined,
+    onWaitMatter: !cardBusy && canShelveMatter(interactionState) ? preset => changeDisposition("waiting", preset?.reason) : undefined,
   };
 
   return (
@@ -454,7 +496,7 @@ export function MobileMatterDetail({
                   </button>
                 </div>
               ) : (
-                <>
+                <MobileCardInteraction.Provider value={cardInteraction}>
                   {matter?.task.text && (
                 <div className="m-msg-row is-user">
                   <div className="m-msg-meta">
@@ -482,7 +524,7 @@ export function MobileMatterDetail({
                 </div>
               )}
 
-              {threadModel?.entries.map((entry) => {
+              {threadModel?.entries.map((entry, entryIndex, entries) => {
                 if (entry.kind === "root_report" && matter?.task.result?.text) {
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
@@ -496,7 +538,11 @@ export function MobileMatterDetail({
                           tools={entry.runSegment?.tools}
                           thinking={entry.runSegment?.thinking}
                         />
-                        <MobileMarkdown text={matter.task.result.text} />
+                        <MobileMarkdown
+                          text={matter.task.result.text}
+                          streaming={matter.task.status === "running" || matter.task.status === "queued"}
+                          superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(entries, entryIndex)}
+                        />
                         {(matter.task.result.artifacts?.length ?? 0) > 0 && (
                           <div className="m-att-list">
                             {matter.task.result.artifacts.map((art) => (
@@ -520,7 +566,7 @@ export function MobileMatterDetail({
                 if (entry.kind === "root_interim") {
                   if (queued || !store.workstationOnline) {
                     return <div key={entry.id} className="m-bubble-system">
-                      {matter?.bossSummary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
+                      {summary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
                     </div>;
                   }
                   return (
@@ -538,7 +584,7 @@ export function MobileMatterDetail({
                         <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
                           <span className="m-spinner is-sm" />
                           <span>
-                            {matter?.bossSummary
+                            {summary
                               || tr("伙伴正在电脑上推进任务…", "Partner is working on this task…")}
                           </span>
                         </div>
@@ -550,7 +596,7 @@ export function MobileMatterDetail({
                 if (entry.kind === "root_terminal") {
                   return (
                     <div key={entry.id} className="m-bubble-system">
-                      {matter?.task.error || matter?.bossSummary || tr("任务已中止", "Task stopped")}
+                      {matter?.task.error || summary || tr("任务已中止", "Task stopped")}
                       {matter?.task.error === AI_ACCOUNT_LIMIT && <LiveAiUpgrade />}
                     </div>
                   );
@@ -605,7 +651,11 @@ export function MobileMatterDetail({
                             thinking={entry.runSegment?.thinking}
                           />
                           {item.body?.trim() ? (
-                            <MobileMarkdown text={item.body} />
+                            <MobileMarkdown
+                              text={item.body}
+                              streaming={isActiveFollowupItem(item) || item.metadata?.status === "running" || item.metadata?.status === "queued"}
+                              superseded={hasSubsequentConversationAfter(entries, entryIndex)}
+                            />
                           ) : (
                             <div>{item.title}</div>
                           )}
@@ -653,7 +703,7 @@ export function MobileMatterDetail({
                   }} />
                 </div>
               ))}
-                </>
+                </MobileCardInteraction.Provider>
               )}
             </div>
           </div>
@@ -704,7 +754,7 @@ export function MobileMatterDetail({
                   <span>{tr("最新进展摘要", "Latest Summary")}</span>
                 </div>
                 <div className="m-card m-card-pad">
-                  <MobileMarkdown text={matter.bossSummary} />
+                  <MobileMarkdown text={matter.bossSummary} superseded />
                 </div>
               </>
             )}
@@ -874,6 +924,7 @@ export function MobileMatterDetail({
       )}
 
       <MobileComposer
+        prefillRef={prefillRef}
         draftSlot={store.draftSlot("task", taskId)}
         placeholder={
           isRunning
@@ -937,13 +988,13 @@ export function MobileMatterDetail({
           </button>
         )}
 
-        {matter?.bossSummary && (
+        {summary && (
           <button
             type="button"
             className="m-action-item"
             onClick={() => {
               setMenuOpen(false);
-              void navigator.clipboard?.writeText(matter.bossSummary).then(() => {
+              void navigator.clipboard?.writeText(summary).then(() => {
                 store.showToast(tr("已复制进展摘要", "Summary copied"), "ok");
               }).catch(() => {});
             }}
@@ -959,7 +1010,7 @@ export function MobileMatterDetail({
         title={activeDoc ? `${activeDoc.title} · v${activeDoc.currentRevision ?? 1}` : undefined}
         onClose={() => setActiveDoc(null)}
       >
-        {activeDoc && <MobileMarkdown text={activeDoc.content} />}
+        {activeDoc && <MobileMarkdown text={activeDoc.content} superseded />}
       </MobileBottomSheet>
     </section>
   );

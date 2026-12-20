@@ -1,0 +1,159 @@
+/* Messages and document sheets both host cards inside .m-md. */
+.m-md .a2ui-root {
+  --a2ui-surface-input: var(--m-canvas);
+  --a2ui-surface-muted: var(--m-surface-subtle);
+  --a2ui-border-soft: var(--m-hairline);
+  --a2ui-border-crisp: var(--m-hairline-strong);
+  --a2ui-primary-bg: var(--m-primary-bg);
+  --a2ui-primary-fg: var(--m-primary-fg);
+  --keyline-status-success: color-mix(in srgb, var(--m-success) 46%, var(--m-text));
+  --keyline-status-warning: color-mix(in srgb, var(--m-warn) 46%, var(--m-text));
+  --keyline-status-destructive: color-mix(in srgb, var(--m-danger) 52%, var(--m-text));
+  --keyline-font-size-body: 15px;
+  --keyline-font-size-label: var(--m-font-summary);
+  --keyline-font-size-caption: var(--m-font-meta);
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* The conversation owns vertical scrolling. Give inline blocks their natural height. */
+.m-md .a2ui-inline-host :is(.a2ui-surface, .a2ui-col, .a2ui-card-body) > :is(.a2ui-grow, [data-grow="true"]) {
+  flex: none;
+}
+
+.m-md .a2ui-root :is(.a2ui-row, .a2ui-callout, .a2ui-field-header) {
+  flex-wrap: wrap;
+}
+
+.m-md .a2ui-root :is(.a2ui-row, .a2ui-col, .a2ui-toolbar, .a2ui-toolbar-slot) > *,
+.m-md .a2ui-root :is(.a2ui-action-tooltip-anchor, .a2ui-image-qr-card) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.m-md .a2ui-root :is(.a2ui-chart-card, .a2ui-table-wrap) {
+  width: 100%;
+}
+
+@media (max-width: 600px) {
+  .m-md .a2ui-root .a2ui-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    height: auto;
+  }
+}
+
+.m-md .a2ui-root :is(.a2ui-markdown, .a2ui-callout, .a2ui-collapsible-title, .a2ui-list-title) {
+  font-size: var(--m-font-summary);
+}
+
+.m-md .a2ui-root .a2ui-kv[data-layout="grid"] {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+}
+
+.m-md .a2ui-root .a2ui-kv[data-layout="inline"] .a2ui-kv-item {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.m-md .a2ui-root .a2ui-kv :is(.a2ui-kv-label, .a2ui-kv-value, .a2ui-kv-note) {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+}
+
+.m-md .a2ui-root .a2ui-kv[data-layout="grid"] .a2ui-kv-value {
+  font-size: var(--m-font-body);
+}
+
+.m-md .a2ui-root .a2ui-kv[data-layout="inline"] .a2ui-kv-value {
+  white-space: pre-wrap;
+}
+
+/* Wide tables pan inside the card. Cap prose cells so each is readable in one view. */
+.m-md .a2ui-root :is(.a2ui-table, .a2ui-markdown-table table) {
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+}
+
+.m-md .a2ui-root :is(.a2ui-table, .a2ui-markdown-table) td {
+  max-width: min(62vw, 32ch);
+  overflow-wrap: anywhere;
+}
+
+.m-md .a2ui-root :is(th[data-sortable="true"], tr[data-clickable="true"] td) {
+  height: 44px;
+}
+
+/* Use the same input scale as the composer to avoid iOS focus zoom. */
+.m-md .a2ui-root :is(.keyline-input, .a2ui-textarea, .keyline-select, .keyline-capsule-select-measure) {
+  font-size: 16px;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.m-md .a2ui-root .a2ui-textarea {
+  max-height: clamp(84px, calc(var(--m-vvh, 100dvh) * 0.35), 320px);
+}
+
+.m-md .a2ui-root .a2ui-table-search .keyline-input {
+  width: 100%;
+  padding-inline: 10px;
+}
+
+.m-md .a2ui-root .a2ui-search-box { height: 44px; }
+.m-md .a2ui-root .a2ui-search-box .keyline-input { padding-right: 44px; }
+.m-md .a2ui-root .a2ui-search-clear { width: 36px; height: 36px; }
+
+.m-md .a2ui-root.a2ui-inline-host button.keyline-button:not([data-icon-only]),
+.m-md .a2ui-root :is(.a2ui-list-row, .a2ui-collapsible-trigger, .a2ui-switch-label) {
+  min-height: 44px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  font-size: var(--m-font-summary);
+  line-height: 1.4;
+}
+
+.m-md .m-card-note {
+  margin-block: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--m-surface-subtle);
+  overflow-wrap: anywhere;
+  font-size: var(--m-font-summary);
+}
+
+.m-md .m-card-note > :last-child {
+  font-size: var(--m-font-meta);
+  color: var(--m-text-2);
+}
+
+.m-md .a2ui-root .a2ui-kv-head-title {
+  font-size: var(--m-font-meta);
+  color: var(--m-text);
+}
+
+.m-md .agent-snippet-stack {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.m-md .agent-summary-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+}
+
+/* In card conversations a floating shortcut can intercept a tap on an input
+   or action before it gets focus. Give it its own row above the composer. */
+.m-chat-stream-stage:has(.a2ui-root, .agent-snippet-stack) .m-scroll-bottom-btn {
+  position: static;
+  flex: none;
+  align-self: center;
+  transform: none;
+  margin: 4px auto 8px;
+  box-shadow: none;
+}

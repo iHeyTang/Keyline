@@ -247,12 +247,8 @@ function parseCellValue(raw: unknown): TableCellValue {
   return { text: "" };
 }
 
-const SNIPPET_LANGUAGES = new Set(["keyline-card", "keyline-snippet", "keyline"]);
+export { isSnippetFenceLanguage } from "./agent-markdown-fence.ts";
 const MAX_CARDS_PER_BLOCK = 8;
-
-export function isSnippetFenceLanguage(language: string): boolean {
-  return SNIPPET_LANGUAGES.has(language.trim().toLowerCase());
-}
 
 function cleanString(value: unknown, maxLen: number): string | undefined {
   if (typeof value !== "string") return undefined;

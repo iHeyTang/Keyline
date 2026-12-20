@@ -5,6 +5,8 @@ import type {
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { MobileCardInteraction } from "./mobile-card-context.ts";
+import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
 import { KEYLINE_RUNTIME_ID } from "../../../packages/agent/runtime-catalog.ts";
 import { LiveAiUpgrade } from "../../shared/PlanGuide";
@@ -90,6 +92,7 @@ export function MobilePartnerChat({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
+  const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
 
   const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
 
@@ -194,6 +197,7 @@ export function MobilePartnerChat({
   const isChatReady = !loading;
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const latestRun = lastMsg?.runId ? runsById.get(lastMsg.runId) : undefined;
+  const latestRunId = snapshot?.runs?.at(-1)?.id ?? lastMsg?.runId;
   const activeRunScrollSignature = activeRuns
     .map((r) => `${r.id}:${r.phase ?? ""}:${r.draftText?.length ?? 0}:${r.tools?.length ?? 0}:${r.thinking?.length ?? 0}`)
     .join(",");
@@ -244,6 +248,13 @@ export function MobilePartnerChat({
       setOptimisticMsgs((prev) => prev.filter((m) => m.id !== tempId));
       throw err;
     }
+  };
+
+  const cardInteraction: MatterReplyInteractionState = {
+    busy: !active || !store.workstationOnline || isRunning
+      || refreshing || optimisticMsgs.length > 0 || channelApprovals.length > 0,
+    onSendPrompt: prompt => handleSend(prompt, []),
+    onPrefillPrompt: prompt => prefillRef.current?.(prompt),
   };
 
   const quickPrompts = [
@@ -333,7 +344,7 @@ export function MobilePartnerChat({
             </div>
           </div>
         ) : (
-          <>
+          <MobileCardInteraction.Provider value={cardInteraction}>
             {messages.map((msg) => {
               const isUser = msg.role === "user";
               const run = msg.runId ? runsById.get(msg.runId) : undefined;
@@ -372,7 +383,11 @@ export function MobilePartnerChat({
                   ) : (
                     <div className="m-bubble-assistant">
                       <RunTraceCollapsible run={run} />
-                      <MobileMarkdown text={msg.text} />
+                      <MobileMarkdown
+                        text={msg.text}
+                        streaming={run?.status === "running" && msg === lastMsg}
+                        superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
+                      />
                       {(msg.attachments?.length ?? 0) > 0 && (
                         <div className="m-att-list">
                           {msg.attachments.map((att) => (
@@ -426,7 +441,7 @@ export function MobilePartnerChat({
                 </div>
               );
             })}
-          </>
+          </MobileCardInteraction.Provider>
         )}
             {channelApprovals.map((ap) => (
               <MobileApprovalCard
@@ -451,6 +466,7 @@ export function MobilePartnerChat({
       </div>
 
       <MobileComposer
+        prefillRef={prefillRef}
         draftSlot={store.draftSlot("chat", target.channelId)}
         placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}
         running={isRunning}

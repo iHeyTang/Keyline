@@ -7,6 +7,7 @@ import { attentionActionLabel, matterAttention, pendingByMatter, type MatterAtte
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
+  mobileCardSummary,
   findProjectName,
   formatMobileTime,
   type MobileTaskFilter,
@@ -225,14 +226,14 @@ export function MobileTasksTab({
                     <button
                       type="button"
                       className="m-task-summary m-task-jump"
-                      aria-label={attentionActionLabel(attention.target.kind, attention.text)}
+                      aria-label={attentionActionLabel(attention.target.kind, mobileCardSummary(attention.text))}
                       onClick={(event) => {
                         event.stopPropagation();
                         onOpenMatter(matter.task.id, attention.target);
                       }}
-                    >{attention.text} ›</button>
+                    >{mobileCardSummary(attention.text)} ›</button>
                   ) : (matter.bossSummary || matter.task.text || attention?.text) ? (
-                    <p className="m-task-summary">{attention?.text || matter.bossSummary || matter.task.text}</p>
+                    <p className="m-task-summary">{mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text}</p>
                   ) : null}
 
                   <div className="m-task-foot">

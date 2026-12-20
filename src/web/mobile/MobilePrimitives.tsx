@@ -1,6 +1,11 @@
 import {
+  createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
+  useContext,
+  useImperativeHandle,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,6 +15,7 @@ import {
   type ComponentProps,
   type FormEvent,
   type ReactNode,
+  type Ref,
   type TouchEvent,
 } from "react";
 import { useMobileDraft, type DraftSlot } from "./mobile-draft.ts";
@@ -18,6 +24,10 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
+import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
+import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fence.ts";
+import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
+import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
 import {
@@ -583,6 +593,34 @@ function MobileCodeCard({ language, code }: { language: string; code: string }) 
   );
 }
 
+const MobileRichBlock = lazy(() => import("./MobileRichBlock.tsx"));
+const MobileMarkdownContext = createContext<{ lines?: string[]; superseded: boolean }>({ superseded: true });
+
+const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
+  const { lines, superseded } = useContext(MobileMarkdownContext);
+  const code = node?.children.length === 1 ? node.children[0] : undefined;
+  if (code?.type !== "element" || code.tagName !== "code") return <pre {...props}>{children}</pre>;
+  const classes = code.properties.className;
+  const language = Array.isArray(classes) ? String(classes[0] ?? "").replace(/^language-/, "") : "";
+  const source = code.children.map(part => part.type === "text" ? part.value : "").join("").replace(/\n$/, "");
+  const fallback = <MobileCodeCard language={language} code={source} />;
+  const kind = richFenceKind(language);
+  if (!kind) return fallback;
+
+  const pending = (
+    <p role="status">{pendingInlineBlockLabel(kind === "mermaid" || kind === "vega-lite" ? "visual" : kind, source)}</p>
+  );
+  const line = node?.position?.start.line;
+  if (isUnclosedFence(lines, line, node?.position?.end.line)) return pending;
+  return (
+    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={fallback}>
+      <Suspense fallback={pending}>
+        <MobileRichBlock kind={kind} source={source} line={line} superseded={superseded} fallback={fallback} />
+      </Suspense>
+    </A2UIErrorBoundary>
+  );
+};
+
 const MOBILE_MD_COMPONENTS: Components = {
   a: ({ href, children, ...rest }) => {
     const safeHref = href ? sanitizeExternalHref(href) : null;
@@ -593,21 +631,7 @@ const MOBILE_MD_COMPONENTS: Components = {
       </a>
     );
   },
-  pre: ({ node, children, ...props }) => {
-    const codeNode = node?.children.length === 1 ? node.children[0] : undefined;
-    if (codeNode?.type === "element" && codeNode.tagName === "code") {
-      const cls = codeNode.properties?.className;
-      const rawLang = Array.isArray(cls)
-        ? String(cls[0] ?? "").replace(/^language-/, "")
-        : "";
-      const text = codeNode.children
-        .map((part) => (part.type === "text" ? part.value : ""))
-        .join("")
-        .replace(/\n$/, "");
-      return <MobileCodeCard language={rawLang} code={text} />;
-    }
-    return <pre {...props}>{children}</pre>;
-  },
+  pre: MobileMarkdownPre,
   table: ({ children, ...props }) => (
     <div className="m-md-table-wrap">
       <table {...props}>{children}</table>
@@ -618,22 +642,28 @@ const MOBILE_MD_COMPONENTS: Components = {
 export const MobileMarkdown = memo(function MobileMarkdown({
   text,
   streaming = false,
+  superseded = false,
 }: {
   text: string;
   streaming?: boolean;
+  superseded?: boolean;
 }) {
-  const cleaned = useMemo(() => {
-    const stripped = stripAgentDirectives(text || "");
-    return streaming ? remend(stripped) : stripped;
-  }, [text, streaming]);
+  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
+  const cleaned = useMemo(() => streaming ? remend(stripped) : stripped, [stripped, streaming]);
+  const context = useMemo(() => ({
+    lines: streaming ? stripped.split("\n") : undefined,
+    superseded: superseded || streaming,
+  }), [stripped, streaming, superseded]);
 
   if (!cleaned.trim()) return null;
 
   return (
     <div className="m-md">
-      <Markdown remarkPlugins={MOBILE_REMARK_PLUGINS} components={MOBILE_MD_COMPONENTS}>
-        {cleaned}
-      </Markdown>
+      <MobileMarkdownContext.Provider value={context}>
+        <Markdown remarkPlugins={MOBILE_REMARK_PLUGINS} components={MOBILE_MD_COMPONENTS}>
+          {cleaned}
+        </Markdown>
+      </MobileMarkdownContext.Provider>
     </div>
   );
 });
@@ -651,6 +681,7 @@ export interface MobileUploadedAttachment {
 
 export function MobileComposer({
   draftSlot,
+  prefillRef,
   placeholder,
   disabled,
   running,
@@ -660,6 +691,7 @@ export function MobileComposer({
   onUploadFiles,
 }: {
   draftSlot: DraftSlot;
+  prefillRef?: Ref<(prompt: string) => ComposerPrefillOutcome | void>;
   placeholder: string;
   disabled?: boolean;
   running?: boolean;
@@ -675,6 +707,23 @@ export function MobileComposer({
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const lastPrefill = useRef<string | undefined>(undefined);
+  useImperativeHandle(prefillRef, () => (prompt: string) => {
+    if (disabled || sending) return;
+    const merged = mergePrefillIntoDraft(text, prompt, lastPrefill.current);
+    if (!merged) return;
+    lastPrefill.current = merged.nextLastPrefilledText;
+    edit({ text: merged.text });
+    // iOS requires focus in the tap handler. Position the caret after React commits.
+    textareaRef.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      if (textareaRef.current === document.activeElement) {
+        applyPrefillFocusToComposer(textareaRef.current, merged.cursorOffset);
+      }
+    });
+    return merged.mode;
+  });
 
   const adjustHeight = useCallback(() => {
     const el = textareaRef.current;
