@@ -3,9 +3,8 @@ import { formatCloudRegionLabel, formatCloudWsStatusLabel } from "../../shared/c
 import { useI18n } from "../../shared/i18n.ts";
 import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
 import { ChevronRightIcon, MobileBottomSheet, MobileNavBar, MobileUserAvatar } from "./MobilePrimitives.tsx";
+import { personalFilesPage, type MobileMePage } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
-
-export type MobileMePage = "appearance" | "devices" | "teams" | "services";
 
 export function MobileMeTab({
   store,
@@ -24,6 +23,7 @@ export function MobileMeTab({
   const session = store.bridge.session;
   const wsStatus = store.bridge.wsStatus;
   const displayName = session?.user.displayName || session?.user.email;
+  const files = personalFilesPage(store.bridge.meta?.capabilities);
 
   const handleConfirmLogout = async () => {
     setBusyAction(true);
@@ -59,20 +59,28 @@ export function MobileMeTab({
         )}
 
         <div className="m-list-group">
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage("services")}>
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "services" })}>
             <span className="m-cell-body">
-              <span className="m-cell-title">{tr("云服务", "Cloud services")}</span>
+              <span className="m-cell-title">{tr("云服务与用量", "Cloud Services & Usage")}</span>
             </span>
             <ChevronRightIcon />
           </button>
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage("teams")}>
+          {files && (
+            <button type="button" className="m-list-cell" onClick={() => onOpenPage(files)}>
+              <span className="m-cell-body">
+                <span className="m-cell-title">{tr("我的共享资源", "My Shared Resources")}</span>
+              </span>
+              <ChevronRightIcon />
+            </button>
+          )}
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "teams" })}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("团队管理", "Manage teams")}</span>
             </span>
             {teamCount > 0 && <span className="m-cell-value">{teamCount}</span>}
             <ChevronRightIcon />
           </button>
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage("devices")}>
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "devices" })}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("设备管理", "Devices")}</span>
             </span>
@@ -86,7 +94,7 @@ export function MobileMeTab({
             </span>
             <ChevronRightIcon />
           </button>
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage("appearance")}>
+          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "appearance" })}>
             <span className="m-cell-body">
               <span className="m-cell-title">{tr("外观与语言", "Appearance & Language")}</span>
             </span>
