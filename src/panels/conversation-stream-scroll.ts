@@ -150,6 +150,8 @@ export interface UseConversationStreamScrollOptions {
 }
 
 export interface ConversationStreamScrollController {
+  streamEl: HTMLDivElement | null;
+  contentEl: HTMLDivElement | null;
   streamRef: (el: HTMLDivElement | null) => void;
   contentRef: (el: HTMLDivElement | null) => void;
   showLatest: boolean;
@@ -300,6 +302,8 @@ export function useConversationStreamScroll({
   }, [streamEl, contentEl, snapToBottomNow, threshold]);
 
   return {
+    streamEl,
+    contentEl,
     streamRef,
     contentRef,
     showLatest,

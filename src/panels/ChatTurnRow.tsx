@@ -197,6 +197,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   return (
     <div
       className="agent-turn pp-paperclip-turn"
+      data-nav-turn={prompts.length ? run.id : undefined}
       data-historical={isHistorical ? "true" : undefined}
     >
       {prompts.map((msg) => {

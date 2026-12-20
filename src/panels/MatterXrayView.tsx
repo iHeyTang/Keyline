@@ -38,7 +38,6 @@ import {
   type MatterRunTraceSegment,
 } from "../shared/matter-thread-order";
 import {
-  classifyMatterTimelineItem,
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
@@ -59,7 +58,7 @@ import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentAr
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import { agentInternalLink } from "./agent-links";
 import type { ToolImageTarget } from "./agent-image";
-import { UserMessageAttachments, stripLegacyAttachmentDisplayText } from "./UserMessageAttachments";
+import { UserMessageAttachments } from "./UserMessageAttachments";
 import {
   IsolatedAgentComposer,
   useIsolatedAgentDraft,
@@ -119,6 +118,8 @@ import {
   resolveSidebarTransitionOnMatterSwitch,
 } from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
+import { ConversationNavigator } from "./ConversationNavigator";
+import { prepareMatterTurns } from "./matter-turn-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
@@ -1398,6 +1399,22 @@ export const MatterXrayView = memo(function MatterXrayView({
     return result;
   }, [threadModel, matter, foldedApprovals.approvalsByRunId, rootRunSummary?.runId, runsByTask]);
 
+  const presentationCtx = useMemo(() => ({
+    rootTaskId: matter?.task.id ?? "",
+    matterTitle: matter?.task.title,
+    decisions: xray?.decisions,
+    timeline: visibleTimeline,
+    foldedDecisionIds: foldedApprovals.foldedDecisionIds,
+    agentsById,
+  }), [matter?.task.id, matter?.task.title, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, agentsById]);
+
+  const matterTurns = useMemo(
+    () => matter && threadModel
+      ? prepareMatterTurns(matter.task, threadModel.entries, presentationCtx, inputArtifactsById, artifactsById)
+      : null,
+    [matter, threadModel, presentationCtx, inputArtifactsById, artifactsById],
+  );
+
   const entryDocsById = useMemo(
     () => (threadModel && matter
       ? groupMatterDocsByThreadEntry({
@@ -1406,14 +1423,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           rootTaskId: matter.task.id,
           rootRunId: rootRunSummary?.runId ?? matter.task.runId,
           runsByTask,
-          presentationCtx: {
-            rootTaskId: matter.task.id,
-            matterTitle: matter.task.title,
-            decisions: xray?.decisions,
-            timeline: visibleTimeline,
-            foldedDecisionIds: foldedApprovals.foldedDecisionIds,
-            agentsById,
-          },
+          presentationCtx,
         })
       : new Map<string, MatterDocument[]>()),
     [
@@ -1422,10 +1432,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       matterDocsForSidebar,
       rootRunSummary?.runId,
       runsByTask,
-      xray?.decisions,
-      visibleTimeline,
-      foldedApprovals.foldedDecisionIds,
-      agentsById,
+      presentationCtx,
     ],
   );
 
@@ -1811,7 +1818,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!headerLayout.compact) setHeaderMoreOpen(false);
   }, [headerLayout.compact]);
 
-  if (!matter || !threadModel) {
+  if (!matter || !threadModel || !matterTurns) {
     if (embedded) {
       return (
         <div className="pp-xray-embedded">
@@ -2633,12 +2640,9 @@ export const MatterXrayView = memo(function MatterXrayView({
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
           {/* Initial User Prompt */}
           {(() => {
-            const initialAttachments = (matter.task.attachmentIds ?? [])
-              .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
-              .filter((a): a is Artifact => Boolean(a));
-            const initialText = stripLegacyAttachmentDisplayText(matter.task.text ?? "", initialAttachments.length > 0);
+            const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
             return (
-              <article className="pp-user-msg-wrap" aria-label={tr("任务要求", "Task brief")}>
+              <article className="pp-user-msg-wrap" data-nav-turn={matter.task.id} aria-label={tr("任务要求", "Task brief")}>
                 {initialAttachments.length > 0 && (
                   <UserMessageAttachments
                     attachments={initialAttachments}
@@ -3045,14 +3049,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
             if (entry.kind !== "timeline") return null;
             const ev = entry.item;
-            const presentation = classifyMatterTimelineItem(ev, {
-              rootTaskId: matter.task.id,
-              matterTitle: matter.task.title,
-              decisions: xray?.decisions,
-              timeline: visibleTimeline,
-              foldedDecisionIds: foldedApprovals.foldedDecisionIds,
-              agentsById,
-            });
+            const presentation = matterTurns.presentations.get(ev.id)!;
 
             if (presentation.kind === "hidden") {
               return null;
@@ -3063,19 +3060,10 @@ export const MatterXrayView = memo(function MatterXrayView({
             }
 
             if (presentation.kind === "user_bubble") {
-              const rawBossText = ev.body || ev.title;
-              const bossAttachments = (ev.artifactIds ?? [])
-                .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
-                .filter((a): a is Artifact => Boolean(a));
-              const bossText = stripLegacyAttachmentDisplayText(
-                rawBossText,
-                bossAttachments.length > 0,
-                ev.metadata?.emptyText === true,
-              );
+              const { attachments: bossAttachments, text: bossText, at: bossDisplayAt } = presentation;
               const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
-              const bossDisplayAt = typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at;
               return (
-                <article key={ev.id} className="pp-user-msg-wrap" aria-label={tr("补充说明", "Follow-up message")}>
+                <article key={ev.id} className="pp-user-msg-wrap" data-nav-turn={ev.id} aria-label={tr("补充说明", "Follow-up message")}>
                   {bossAttachments.length > 0 && (
                     <UserMessageAttachments
                       attachments={bossAttachments}
@@ -3085,7 +3073,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {(bossText.trim() || bossAttachments.length === 0) && (
                     <div className="pp-chat-user-bubble">
                       <UserMessageText
-                        text={bossText || rawBossText}
+                        text={bossText || ev.body || ev.title}
                         agents={agents}
                         commands={BUILTIN_SLASH_COMMANDS}
                         playbooks={playbooks}
@@ -3614,6 +3602,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           })}
           </div>
         </div>
+        <ConversationNavigator key={matter.task.id} turns={matterTurns.turns} scroll={threadScroll} />
         {threadScroll.showLatest && (
           <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
         )}

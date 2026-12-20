@@ -232,6 +232,8 @@ import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { useWindowsCategories, useWindowsNavigation } from "./windows-workspace";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
+import { ConversationNavigator } from "./ConversationNavigator";
+import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { nativeComputerMenu } from "../shared/workstation-presentation";
@@ -697,8 +699,35 @@ export function AgentWorkspaceWindow({
   const partnerConfigOpenRef = useRef(false);
   partnerConfigOpenRef.current = Boolean(partnerConfigMode);
 
-  const snapshotRuns = bundle?.snapshot.runs;
-  const snapshotMessages = bundle?.snapshot.messages;
+  const [chatHistory, setChatHistory] = useState<ChatPage>();
+  const historyRequest = useRef(0);
+  useEffect(() => {
+    historyRequest.current++;
+    setChatHistory(undefined);
+  }, [bundle?.snapshot.channelId]);
+  const chatPage = useMemo(
+    () => bundle && withChatHistory(bundle.snapshot, chatHistory),
+    [bundle?.snapshot, chatHistory],
+  );
+  const loadEarlierTurns = async () => {
+    const beforeRunId = chatPage?.runs[0]?.id;
+    if (!chatPage?.channelId || !beforeRunId) return;
+    const request = ++historyRequest.current;
+    try {
+      const older = await workspaceRpc<Snapshot>("snapshot", { channelId: chatPage.channelId, beforeRunId });
+      if (request !== historyRequest.current || older.channelId !== chatPage.channelId) return;
+      setChatHistory({
+        channelId: chatPage.channelId,
+        runs: [...older.runs, ...chatPage.runs],
+        messages: [...older.messages, ...chatPage.messages],
+        hasEarlier: older.hasEarlier,
+      });
+    } catch (failure) {
+      if (request === historyRequest.current) setError(errorText(failure));
+    }
+  };
+  const snapshotRuns = chatPage?.runs;
+  const snapshotMessages = chatPage?.messages;
   const lastSnapshotRun = snapshotRuns && snapshotRuns.length > 0 ? snapshotRuns[snapshotRuns.length - 1] : undefined;
   const lastSnapshotMsg = snapshotMessages && snapshotMessages.length > 0 ? snapshotMessages[snapshotMessages.length - 1] : undefined;
   const chatContentVersion = [
@@ -1454,7 +1483,7 @@ export function AgentWorkspaceWindow({
   const prevMessagesByRunRef = useRef<Map<string, Snapshot["messages"]>>(new Map());
   const messagesByRun = useMemo(() => {
     const grouped = new Map<string, Snapshot["messages"]>();
-    const list = bundle?.snapshot.messages;
+    const list = snapshotMessages;
     if (!list) {
       prevMessagesByRunRef.current = grouped;
       return grouped;
@@ -1468,7 +1497,7 @@ export function AgentWorkspaceWindow({
     const stabilized = stabilizeGroupedMap(prevMessagesByRunRef.current, grouped);
     prevMessagesByRunRef.current = stabilized;
     return stabilized;
-  }, [bundle?.snapshot.messages]);
+  }, [snapshotMessages]);
   useEffect(() => {
     let active = true;
     void workspaceRpc<CloudStatusSnapshotView>("cloud_status_get")
@@ -5082,6 +5111,10 @@ export function AgentWorkspaceWindow({
     return grouped;
   }, [externalChannels]);
   const currentExternalLink = currentChannel ? externalChannelLinksById.get(currentChannel.id) : undefined;
+  const chatTurns = useMemo(
+    () => chatNavigationTurns(snapshotRuns ?? [], messagesByRun, currentExternalLink),
+    [snapshotRuns, messagesByRun, currentExternalLink, locale],
+  );
   const currentExternalHeaderBadge = useMemo(
     () => (currentChannel && isExternalChannel(currentChannel)
       ? formatChannelExternalBadge(currentChannel)
@@ -7944,7 +7977,7 @@ export function AgentWorkspaceWindow({
                           return merged.mode;
                         }}
                       >
-                      {bundle!.snapshot.runs.map((run: Run, runIdx: number, allRuns: Run[]) => {
+                      {snapshotRuns?.map((run: Run, runIdx: number, allRuns: Run[]) => {
                         const runMessages = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
                         const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? primaryAgent ?? secretaryAgent;
                         const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
@@ -8109,6 +8142,12 @@ export function AgentWorkspaceWindow({
                   </div>
                 </div>
 
+                    <ConversationNavigator
+                      key={stageChannelId}
+                      turns={chatTurns}
+                      scroll={chatScroll}
+                      onLoadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
+                    />
                     {chatScroll.showLatest && hasRuns && (
                       <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
                     )}
