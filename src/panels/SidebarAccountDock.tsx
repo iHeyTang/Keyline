@@ -272,22 +272,24 @@ export function SidebarAccountDock({
           <span className="pp-account-pop-item-end">›</span>
         </button>
 
-        <button
-          type="button"
-          role="menuitem"
-          className="pp-account-pop-item"
-          data-mobile-nav-close="true"
-          onClick={() => {
-            setOpen(false);
-            onOpenResources();
-          }}
-        >
-          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M2.5 7V6a2 2 0 0 1 2-2H9l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7ZM3 10.5h18" />
-          </svg>
-          <span className="pp-account-pop-item-label">{tr("我的共享资源", "My Shared Resources")}</span>
-          <span className="pp-account-pop-item-end">›</span>
-        </button>
+        {cloudStatus?.supportsPersonalSharing === true && (
+          <button
+            type="button"
+            role="menuitem"
+            className="pp-account-pop-item"
+            data-mobile-nav-close="true"
+            onClick={() => {
+              setOpen(false);
+              onOpenResources();
+            }}
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.5 7V6a2 2 0 0 1 2-2H9l3 3h7.5a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2V7ZM3 10.5h18" />
+            </svg>
+            <span className="pp-account-pop-item-label">{tr("我的共享资源", "My Shared Resources")}</span>
+            <span className="pp-account-pop-item-end">›</span>
+          </button>
+        )}
 
         <button
           type="button"
