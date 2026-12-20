@@ -1,54 +1,17 @@
 import type { ReactNode } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
-import type { RuntimeAuthStateInfo, RuntimeModelCatalog, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
+import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { useI18n } from "../shared/i18n";
-import { SettingsSelect } from "./controls";
-import { quotaWindowTone } from "./runtime-quota-presentation";
+import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
-export function CloudModelSelect({ catalog, value, onChange, disabled, assistant }: {
-  catalog?: RuntimeModelCatalog;
-  value: string;
-  onChange: (model: string) => void;
-  disabled: boolean;
-  assistant?: boolean;
-}) {
-  const { tr } = useI18n();
-  const models = catalog?.models ?? [];
-  const inherited = assistant ? catalog?.configuredDefault : catalog?.cloudDefault;
-  const fallback = models.find(m => m.id === inherited)?.displayName;
-  const current = models.find(m => m.id === value);
-  const unavailable = tr("模型已下线", "Model unavailable");
-  const label = assistant ? tr("引擎默认", "Runtime default") : tr("云端默认", "Cloud default");
-  const defaultLabel = fallback ? `${label} · ${fallback}` : label;
-  if (!models.length && !value) return <span className="rt-installed-meta">{tr("暂无可用模型", "No available models")}</span>;
-  if (models.length === 1 && !value && !assistant) {
-    return <span className="rt-ai-model-name" title={models[0].id}>{models[0].displayName}</span>;
-  }
-  return (
-    <SettingsSelect
-      aria-label={assistant ? tr("系统辅助模型", "System assistant model") : tr("Keyline AI 默认模型", "Keyline AI default model")}
-      className="rt-ai-model"
-      disabled={disabled}
-      value={value}
-      selectedLabel={value ? current?.displayName ?? unavailable : defaultLabel}
-      onChange={event => onChange(event.target.value)}
-    >
-      <option value="">{defaultLabel}</option>
-      {value && !current && <option value={value} disabled>{unavailable}</option>}
-      {models.map(m => <option key={m.id} value={m.id}>{m.displayName}</option>)}
-    </SettingsSelect>
-  );
-}
-
-export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, onModel, resetText, refreshIcon }: {
+export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, resetText, refreshIcon }: {
   provider: RuntimeProviderRecord;
   quota?: RuntimeQuotaSnapshot;
   auth?: RuntimeAuthStateInfo;
   busy: boolean;
   onRefresh: () => Promise<void>;
-  onModel: (model: string) => void;
   resetText: string;
   refreshIcon: ReactNode;
 }) {
@@ -57,10 +20,9 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
   const live = ready && quota?.coverage === "live_quota";
   const tokens = live ? quota.windows.find(win => win.id === "daily-tokens") : undefined;
   const requests = live ? quota.todayModelRequests : undefined;
-  const catalog = quota?.modelCatalog;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
-  const refreshLabel = tr("刷新模型和额度", "Refresh models and quota");
+  const refreshLabel = tr("刷新额度", "Refresh quota");
   return (
     <div className="rt-installed-row rt-ai-panel">
       <div className="rt-installed-main">
@@ -80,7 +42,6 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
         {!ready
           ? <KeylineAiAccess compact provider={provider} auth={auth} refreshing={busy} onRefresh={onRefresh} />
           : <div className="rt-ai-actions">
-              {catalog && <CloudModelSelect catalog={catalog} value={catalog.preferredModel ?? ""} disabled={busy} onChange={onModel} />}
               <Tooltip content={refreshLabel} placement="up" renderAnchor={props => (
                 <button {...props} type="button" className="rt-quota-icon-btn" aria-label={refreshLabel} disabled={busy} onClick={() => void onRefresh()}>
                   {refreshIcon}
@@ -94,15 +55,14 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
             <span className="rt-quota-head-label">{tr("剩余额度", "Remaining quota")}</span>
             <span className="rt-quota-head-label">{resetText}</span>
           </div>
-          <div className="rt-ai-counter" title={tr("已扣除处理中请求预占的额度。", "Excludes tokens reserved for active requests.")}>
-            <span className="rt-quota-row-label">Token</span>
-            <div className="rt-quota-bar-track" role="meter" aria-label="Token" aria-valuenow={Number(tokens.remainingPercent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
+          <div className="rt-ai-counter" title={tr("所有模型共用额度，已扣除处理中请求预占的部分。", "All models share this quota. Reservations for active requests are excluded.")}>
+            <span className="rt-quota-row-label">{tr("今日", "Today")}</span>
+            <div className="rt-quota-bar-track" role="meter" aria-label={tr("今日剩余额度", "Remaining quota today")} aria-valuenow={Number(tokens.remainingPercent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
               <div className="rt-quota-bar-fill" data-tone={quotaWindowTone(tokens)} style={{width: tokens.remainingPercent + "%"}} />
             </div>
-            <span className="rt-ai-remaining" data-tone={quotaWindowTone(tokens)}>
-              {tokens.remaining != null && tokens.limit != null ? `${count(tokens.remaining)} / ${count(tokens.limit)}` : `${Math.round(tokens.remainingPercent)}%`}
+            <span className="rt-quota-row-pct" data-tone={quotaWindowTone(tokens)}>
+              {formatQuotaPercent(tokens.remainingPercent)}
             </span>
-            {tokens.used != null && <span className="rt-ai-used">{tr("已用 {n}", "{n} used", { n: count(tokens.used) })}</span>}
           </div>
         </div>
       ) : ready && <span className="rt-installed-meta">{busy ? tr("正在读取额度…", "Loading quota…") : tr("额度暂不可用", "Quota unavailable")}</span>}

@@ -37,7 +37,7 @@ import {
   runtimeProviderReadinessRank,
   sortRuntimeProvidersByReadiness,
 } from "../panels/runtime-provider-picker";
-import { CloudModelSelect, KeylineRuntimePanel } from "./KeylineRuntimePanel";
+import { KeylineRuntimePanel } from "./KeylineRuntimePanel";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { tr, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -62,6 +62,7 @@ import {
 } from "./runtime-install-presentation";
 import {
   buildLocalUsageMetrics,
+  formatQuotaPercent,
   groupQuotaWindows,
   shouldShowPlanBadge,
 } from "./runtime-quota-presentation";
@@ -101,11 +102,6 @@ function findCatalogForProvider(provider: RuntimeProviderRecord): RuntimeCatalog
   return RUNTIME_ENGINE_CATALOG.find(
     (entry) => entry.id === provider.id || (provider.preset && entry.preset === provider.preset),
   );
-}
-
-function formatQuotaPercent(value: number): string {
-  const safe = Math.max(0, Math.min(100, value));
-  return Number.isInteger(safe) ? `${safe}%` : `${safe.toFixed(1).replace(/\.0$/, "")}%`;
 }
 
 function formatQuotaResetTime(resetsAt?: number): string {
@@ -460,21 +456,6 @@ export default function AgentRuntimeSettings({
       setRefreshingQuotaId(prev => prev === providerId ? null : prev);
     }
   }, [load]);
-
-  const changeBuiltinModel = async (model: string) => {
-    setRefreshingQuotaId(KEYLINE_RUNTIME_ID);
-    setError("");
-    try {
-      const modelCatalog = await workspaceRpc<RuntimeModelCatalog>("runtime_keyline_model_set", { model });
-      setQuotaById(prev => ({ ...prev, [KEYLINE_RUNTIME_ID]: { ...prev[KEYLINE_RUNTIME_ID], modelCatalog } }));
-      await load();
-    } catch (failure) {
-      await refreshBuiltin();
-      setError(errorMessage(failure));
-    } finally {
-      setRefreshingQuotaId(prev => prev === KEYLINE_RUNTIME_ID ? null : prev);
-    }
-  };
 
   const selectedAuxProviderId = systemAssistant?.settings.providerId ?? "";
   const selectedAuxModel = systemAssistant?.settings.model ?? "";
@@ -1142,7 +1123,8 @@ export default function AgentRuntimeSettings({
     if (!resolved || resolved.source === "none" || !resolved.providerName) {
       return tr("未启用辅助引擎", "No assistant runtime enabled");
     }
-    const modelPart = resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
+    const modelPart = resolved.providerId === KEYLINE_RUNTIME_ID ? ""
+      : resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
     const sourceTag = resolved.source === "configured"
       ? tr("已手动指定", "Manual")
       : resolved.source === "economy_policy"
@@ -1206,17 +1188,6 @@ export default function AgentRuntimeSettings({
             </SettingsSelect>
           </SettingsRow>
 
-          {selectedAuxProvider?.available && isKeylineRuntime(selectedAuxProvider) && (
-            <SettingsRow label={tr("辅助模型", "Assistant model")} description={tr("共用账号额度", "Uses account quota")}>
-              <CloudModelSelect
-                assistant
-                catalog={quotaById[KEYLINE_RUNTIME_ID]?.modelCatalog}
-                value={selectedAuxModel}
-                disabled={systemAssistantSaving || quotaLoading}
-                onChange={model => void saveSystemAssistantPatch({ model: model || null })}
-              />
-            </SettingsRow>
-          )}
           {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
             <SettingsRow
               label={tr("指定轻量模型", "Lightweight Model")}
@@ -1655,7 +1626,6 @@ export default function AgentRuntimeSettings({
                   auth={authById[provider.id]}
                   busy={refreshing || scanning || quotaLoading}
                   onRefresh={refreshBuiltin}
-                  onModel={model => void changeBuiltinModel(model)}
                   resetText={formatQuotaResetTime(quota?.windows[0]?.resetsAt)}
                   refreshIcon={<RefreshIcon spinning={refreshing || quotaLoading} />}
                 />
