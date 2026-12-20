@@ -209,6 +209,27 @@ const renderMobile = (Component, props, tab = "tasks", extra = {}) => renderToSt
   },
 }));
 
+test("inactive personal cloud keeps local work, team membership and free receiving", () => {
+  const menu = nativeComputerMenu({
+    ...localStatus, personalCloudEnabled: false, devices: [home, office],
+    remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
+  }, () => assert.fail("Remote access must not start"));
+  assert.deepEqual(menu.options.map(device => device.deviceId), ["home"]);
+  assert.equal(menu.approvalDeviceIds.size, 0);
+  menu.select(office.deviceId);
+  const inactive = { ...snapshot, personalCloudEnabled: false, workstation: null, workstationState: "inactive" };
+  assert.equal(desktopComputerMenu(inactive, true), undefined);
+  assert.equal(bar(inactive), "");
+  const panel = renderMobile(MobileComputerStart, { bridge: inactive }, "tasks", { onTeams() {} });
+  assert.match(panel, /开通个人云服务|Activate personal cloud/);
+  assert.match(panel, /查看套餐|View plans/);
+  assert.match(panel, /团队管理|Manage teams/);
+  assert.doesNotMatch(panel, /选择电脑|Choose computer|电脑离线|Computer offline/);
+  const hub = renderToStaticMarkup(React.createElement(TeamHub, { teams: [], current: "", canShare: false }));
+  assert.match(hub, /免费接收|for free/);
+  assert.match(hub, /kl-team-invite.*kl-team-create/);
+});
+
 test("mobile roots identify the current computer even when it is the only one", () => {
   assert.equal(renderMobile(MobileComputerMenu, { bridge: { ...snapshot, workstation: null } }), "");
   const only = renderMobile(MobileComputerMenu, { computerLabel: home.name });

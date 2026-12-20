@@ -51,14 +51,14 @@ export function nativeComputerMenu(
     online: account?.wsStatus === "connected",
     lastSeenAt: 0,
   };
-  const peers = account ? otherComputers(account) : [];
+  const peers = account && account.personalCloudEnabled !== false ? otherComputers(account) : [];
   const options = [local, ...peers];
   return {
     activeId: local.deviceId,
     shortName: shortComputerName(local, options),
     openInitially: false,
     options,
-    approvalDeviceIds: new Set(account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
+    approvalDeviceIds: new Set(account?.personalCloudEnabled === false ? [] : account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
     localStatus: account?.wsStatus ?? (status ? "signed-out" : "local"),
     select: id => {
       const target = peers.find(device => device.deviceId === id);

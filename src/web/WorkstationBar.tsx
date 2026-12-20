@@ -23,7 +23,9 @@ export function desktopComputerMenu(snapshot: CloudBridgeSnapshot, allowAutoOpen
 export function WorkstationBar({ snapshot }: { snapshot: CloudBridgeSnapshot }) {
   const { tr, formatDateTime } = useI18n();
   const { workstation, workstationState: state, lastRecordAt } = snapshot;
-  const hint = state === "unsupported"
+  const hint = state === "entitlementError"
+    ? tr("暂时无法确认个人云服务状态。", "Could not check your personal cloud subscription.")
+    : state === "unsupported"
     ? tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection.")
     : state === "error"
       ? tr("暂时无法读取电脑列表", "Unable to load computers")

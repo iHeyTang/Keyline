@@ -266,11 +266,13 @@ function draftToConfigPatch(draft: SyncSetupDraft): Partial<WorkspaceBackupSyncC
 
 export function CloudSyncPreferences({
   onOpenAccount,
+  onOpenServices,
   workspaceRpc,
   remoteName,
   onStatusChange,
 }: {
   onOpenAccount?: () => void;
+  onOpenServices?: () => void;
   workspaceRpc: <T>(method: string, args?: Record<string, unknown>) => Promise<T>;
   remoteName?: string;
   onStatusChange: (status: SyncStatus) => void;
@@ -368,7 +370,7 @@ export function CloudSyncPreferences({
 
   const handleOpenUnifiedAccountAuth = () => {
     openKeylineAccountAuthModal({
-      contextHint: tr("登录后可选择是否在自己的电脑间双向同步资料。", "After signing in, choose whether to sync data between your computers."),
+      contextHint: tr("开通个人云服务后，可选择是否在自己的电脑间双向同步资料。", "Activate personal cloud to set up two-way sync between your computers."),
       onSuccess: (next) => {
         setCloudStatus(next);
         setShowKeylineCloudPanel(true);
@@ -402,7 +404,7 @@ export function CloudSyncPreferences({
   };
 
   const handleActivateKeylineCloudSync = async () => {
-    if (!cloudStatus?.signedIn || enabling || busy) return;
+    if (!cloudStatus?.signedIn || cloudStatus.personalCloudEnabled === false || enabling || busy) return;
     setEnabling(true);
     setError("");
     showNotice("");
@@ -819,6 +821,14 @@ export function CloudSyncPreferences({
   );
   const draftIsGit = Boolean(draft && draft.provider === "self_hosted" && draft.selfHostedTransport === "git");
   const cloudSignedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
+  const cloudInactive = cloudSignedIn && cloudStatus?.personalCloudEnabled === false;
+  const cloudPaused = activeIsKeylineCloud && cloudInactive;
+  const cloudPrompt = (
+    <div className="sync-confirm-bar">
+      <span>{tr("Keyline 官方云同步需开通个人云服务。本机备份和其他云盘仍可使用。", "Keyline Cloud sync requires personal cloud. Local backups and other providers remain available.")}</span>
+      {onOpenServices && <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看套餐", "View plans")}</Button>}
+    </div>
+  );
   const desktopOnly = remoteName && tr("请在「{name}」的桌面端操作。", "Use Keyline Desktop on “{name}” for this step.", { name: remoteName });
 
   return (
@@ -840,19 +850,19 @@ export function CloudSyncPreferences({
                   <span className="sync-hero-title">{getProviderTitle(config.provider)}</span>
                   <span
                     className={`sync-dot-pill ${
-                      config.lastSyncStatus === "error"
+                      cloudPaused ? "is-idle" : config.lastSyncStatus === "error"
                         ? "is-error"
                         : "is-ok"
                     }`}
                   >
                     <span className="sync-dot" aria-hidden="true" />
-                    {config.lastSyncStatus === "error"
+                    {cloudPaused ? tr("同步已暂停", "Sync paused") : config.lastSyncStatus === "error"
                       ? tr("同步异常", "Sync Error")
                       : config.lastSyncAt
                         ? tr("已开启 · {time}同步", "On · Synced {time}", { time: formatRelativeTime(config.lastSyncAt) })
                         : tr("已开启", "On")}
                   </span>
-                  {activeIsKeylineCloud && cloudStatus && (
+                  {activeIsKeylineCloud && !cloudPaused && cloudStatus && (
                     <span className={`sync-dot-pill ${cloudStatus.wsStatus === "connected" ? "is-ok" : "is-idle"}`}>
                       <span className="sync-dot" aria-hidden="true" />
                       {formatCloudWsStatusLabel(cloudStatus.wsStatus)}
@@ -869,7 +879,7 @@ export function CloudSyncPreferences({
                   )}
                 </div>
                 <div className="sync-hero-sub">
-                  {config.lastSyncMessage
+                  {!cloudPaused && config.lastSyncMessage
                     ? config.lastSyncMessage
                     : activeIsKeylineCloud && cloudStatus?.user
                       ? tr("{email} · {region} · 「{device}」", "{email} · {region} · {device}", {
@@ -885,7 +895,7 @@ export function CloudSyncPreferences({
               </div>
             </div>
             <div className="sync-hero-actions">
-              <Button variant="filled" size="small" disabled={busy || enabling} onClick={() => void handleRunSync("both")}>
+              <Button variant="filled" size="small" disabled={cloudPaused || busy || enabling} onClick={() => void handleRunSync("both")}>
                 {busy ? tr("同步中…", "Syncing…") : tr("立即同步", "Sync Now")}
               </Button>
               <Button
@@ -913,6 +923,7 @@ export function CloudSyncPreferences({
             </div>
           </div>
 
+          {cloudPaused && cloudPrompt}
           {activeIsKeylineCloud && !cloudSignedIn && (
             <div className="sync-confirm-bar">
               <span>{tr("当前未登录统一的 Keyline 账号，官方云同步已暂停。", "Not signed in to your Keyline account. Keyline Cloud Sync is paused.")}</span>
@@ -1053,7 +1064,9 @@ export function CloudSyncPreferences({
                 <div className="sync-provider-card-head">
                   <span className="sync-provider-card-title">{tr("Keyline 官方云", "Keyline Cloud")}</span>
                   <span className="sync-provider-card-head-right">
-                    {activeIsKeylineCloud ? (
+                    {cloudInactive ? (
+                      <span className="sync-pill">{tr("未开通", "Inactive")}</span>
+                    ) : activeIsKeylineCloud ? (
                       <span className="sync-pill is-accent">{tr("当前使用", "Active")}</span>
                     ) : cloudSignedIn ? (
                       <span className="sync-pill is-green">
@@ -1065,19 +1078,19 @@ export function CloudSyncPreferences({
                   </span>
                 </div>
                 <span className="sync-provider-card-desc">
-                  {cloudSignedIn && cloudStatus?.user
+                  {!cloudInactive && cloudSignedIn && cloudStatus?.user
                     ? tr("将资料同步到 {email}（{region}），确认后开始合并数据。", "Sync data with {email} ({region}). Merging starts after confirmation.", {
                       email: cloudStatus.user.email,
                       region: formatCloudRegionLabel(cloudStatus.user.region),
                     })
-                    : tr("通过 Keyline 账号在自己的电脑间同步资料。远程访问和近期记录可单独使用。", "Sync data across your computers. Remote access and recent activity work independently.")}
+                    : tr("开通个人云服务后，可选择在自己的电脑间同步资料。", "Activate personal cloud to sync data across your computers.")}
                 </span>
               </div>
             </button>
 
             {showKeylineCloudPanel && !cloudSignedIn && (
               <div className="sync-confirm-bar">
-                <span>{tr("登录 Keyline 后再选择是否开启双向同步。", "Sign in to Keyline to set up two-way sync.")}</span>
+                <span>{tr("请先登录 Keyline。官方云同步需开通个人云服务。", "Sign in to Keyline. Cloud sync requires personal cloud.")}</span>
                 <div className="sync-inline-controls">
                   <Button variant="filled" size="small" onClick={handleOpenUnifiedAccountAuth}>
                     {tr("登录 Keyline 账号", "Sign In to Keyline")}
@@ -1086,7 +1099,8 @@ export function CloudSyncPreferences({
               </div>
             )}
 
-            {showKeylineCloudPanel && cloudSignedIn && !activeIsKeylineCloud && (
+            {showKeylineCloudPanel && cloudInactive && !activeIsKeylineCloud && cloudPrompt}
+            {showKeylineCloudPanel && cloudSignedIn && !cloudInactive && !activeIsKeylineCloud && (
               <div className="sync-confirm-bar">
                 <span>
                   {isActive
@@ -1407,7 +1421,7 @@ export function CloudSyncPreferences({
       )}
 
       {/* Active provider settings (only shown when sync is ON and not currently in switch picker) */}
-      {isActive && !switching && (
+      {isActive && !switching && !cloudPaused && (
         <>
           <SettingsGroup title={tr("当前连接", "Active Connection")}>
             {activeIsKeylineCloud && (

@@ -68,6 +68,7 @@ export default function MobileTeamsPage({
               error={directory.error}
               current={teamId ?? ""}
               personalSharing={personalSharing}
+              canShare={store.bridge.personalCloudEnabled !== false}
               onRefresh={directory.refresh}
               onSelect={onSelect}
               onJoin={() => setJoining(true)}

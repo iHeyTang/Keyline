@@ -156,7 +156,10 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
   const state = store.bridge.workstationState;
   const [open, setOpen] = useState(() => autoOpen && state === "choose");
   const canSelect = store.workstations.length > 0 && (state === "choose" || state === "unavailable");
-  const title = state === "unsupported" ? tr("云服务需要升级", "Service update required")
+  const inactive = state === "inactive";
+  const title = inactive ? tr("开通个人云服务", "Activate personal cloud")
+    : state === "entitlementError" ? tr("暂时无法确认云服务状态", "Unable to check your plan")
+    : state === "unsupported" ? tr("云服务需要升级", "Service update required")
     : state === "error" ? tr("暂时无法读取电脑列表", "Unable to load computers")
     : state === "unavailable" ? tr("指定的电脑不可用", "Computer unavailable")
     : canSelect ? tr("选择要访问的电脑", "Choose a computer")
@@ -175,19 +178,21 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
       <div className="m-empty">
         <div className="m-empty-icon"><ComputerIcon /></div>
         <h3>{title}</h3>
-        <p>{state === "unsupported"
+        <p>{inactive
+          ? tr("开通后可从手机查看电脑上的任务、与伙伴对话和处理审批。接收团队分享无需开通。", "Activate to view tasks, chat with partners and review approvals remotely. Receiving team shares is free.")
+          : state === "unsupported"
           ? tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection.")
           : canSelect
             ? tr("任务、伙伴和审批来自你选择的电脑。", "Tasks, partners and approvals belong to the selected computer.")
-            : state === "error"
-              ? tr("请稍后刷新。你仍可访问云服务。", "Try refreshing later. Cloud services remain available.")
-              : tr("在电脑上打开 Keyline 并登录同一账号。未连接电脑时也能使用云服务。", "Open Keyline on your computer and sign in with this account. Cloud services are available without a computer.")}</p>
+            : state === "error" || state === "entitlementError"
+              ? tr("请稍后刷新。你仍可查看套餐和团队。", "Try refreshing later. Plans and teams are still available.")
+              : tr("在电脑上打开 Keyline，登录同一账号后即可连接。", "Open Keyline on your computer and sign in with this account to connect.")}</p>
         {canSelect && <button type="button" className="m-btn m-btn-primary" onClick={() => setOpen(true)}>
           {tr("选择电脑", "Choose computer")}
         </button>}
         <div className="m-computer-cloud-actions">
-          <button type="button" className="m-btn m-btn-secondary" onClick={onServices}>
-            {tr("套餐与用量", "Plans & Usage")}
+          <button type="button" className={inactive ? "m-btn m-btn-primary" : "m-btn m-btn-secondary"} onClick={onServices}>
+            {inactive ? tr("查看套餐", "View plans") : tr("套餐与用量", "Plans & Usage")}
           </button>
           {onTeams && <button type="button" className="m-btn m-btn-secondary" onClick={onTeams}>
             {tr("团队管理", "Manage teams")}

@@ -189,7 +189,7 @@ export function MobileDevicesPage({
                       <div className="m-device-actions">
                         {store.bridge.workstation?.deviceId === dev.deviceId
                           ? <span className="m-cell-sub">{tr("当前电脑", "Selected computer")}</span>
-                          : store.bridge.workstationState !== "unsupported" && store.bridge.workstationState !== "error" && (
+                          : ["selected", "choose", "unavailable"].includes(store.bridge.workstationState) && (
                             <button type="button" className="m-text-link-btn" onClick={() => onSelectComputer(dev.deviceId)}>
                               {tr("切换至这台电脑", "Use this computer")}
                             </button>

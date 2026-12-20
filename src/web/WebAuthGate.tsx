@@ -314,7 +314,7 @@ export function WebAuthGate({
           <div className="kl-web-auth-head">
             <img src="/icon.svg" alt="Keyline" className="kl-web-auth-emblem" />
             <h1>{tr("登录 Keyline 官方云工作台", "Sign in to Keyline Cloud Workspace")}</h1>
-            <p>{tr("统一账号，直连你电脑上的完整 Keyline 工作台、实时事项与跨设备审批", "One account to access your full Keyline workspace, live matters, and cross-device approvals.")}</p>
+            <p>{tr("登录后可免费接收团队分享。开通个人云服务，即可远程访问电脑和处理审批。", "Sign in to receive team shares for free. Activate personal cloud for remote access and approvals.")}</p>
             {inviteRequired && (
               <span className="kl-web-beta-pill">{tr("官方云内测中 · 新用户需邀请码，已注册账号直接登录", "Cloud Beta · Invite code required for new accounts; existing users sign in directly")}</span>
             )}
@@ -508,7 +508,7 @@ export function WebAuthGate({
           )}
 
           <div className="kl-web-auth-foot">
-            {tr("Keyline 桌面客户端可免费本地使用，无需登录官方云；同账号通用桌面端、网页端与手机 PWA。", "The Keyline desktop app is free to use locally without signing in. One account works across Desktop, Web, and Mobile PWA.")}
+            {tr("Keyline 桌面端可免费在本机使用，无需登录。一个账号通用桌面端、网页端与手机端。", "The Keyline desktop app is free to use locally without signing in. One account works across Desktop, Web, and Mobile PWA.")}
           </div>
         </div>
       </main>

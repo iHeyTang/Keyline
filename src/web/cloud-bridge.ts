@@ -67,11 +67,12 @@ export interface StoredSession {
 
 export type BridgeWsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
-export type WorkstationState = "loading" | "unsupported" | "error" | "unavailable" | "choose" | "none" | "selected";
+export type WorkstationState = "loading" | "inactive" | "entitlementError" | "unsupported" | "error" | "unavailable" | "choose" | "none" | "selected";
 
 export interface CloudBridgeSnapshot {
   workstation: CloudDevice | null;
   workstationState: WorkstationState;
+  personalCloudEnabled?: boolean;
   lastRecordAt?: number;
   /** A presence change can arrive before the offline workspace response. */
   offlineRecordsReady: boolean;
@@ -243,6 +244,10 @@ export class CloudWebBridge {
   private deviceListFailed = false;
   private deviceRequest = 0;
   private workstationEpoch = 0;
+  private personalCloudEnabled?: boolean;
+  private accessRequest = 0;
+  private accessFailed = false;
+  private accessTimer?: number;
   private lastRecordAt?: number;
   private workspaceOffline?: boolean;
   private pendingApprovals: Array<Record<string, unknown>> = [];
@@ -307,6 +312,7 @@ export class CloudWebBridge {
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
           nudgeReconnect();
+          if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
         }
       });
     }
@@ -339,6 +345,11 @@ export class CloudWebBridge {
 
   // Remember the target per tab and account. Presence updates must never redirect a task.
   private resetWorkstation(): void {
+    this.accessRequest++;
+    this.personalCloudEnabled = undefined;
+    this.accessFailed = false;
+    if (this.accessTimer !== undefined) window.clearTimeout(this.accessTimer);
+    this.accessTimer = undefined;
     this.deviceRequest++;
     this.deviceListLoaded = false;
     this.deviceListFailed = false;
@@ -390,7 +401,7 @@ export class CloudWebBridge {
   }
 
   selectWorkstation(deviceId: string): void {
-    if (!this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
+    if (this.personalCloudEnabled === false || !this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
     const selected = this.devices.find(d => d.deviceId === deviceId && isDesktopWorkstationDevice(d));
     if (!selected || this.workstationId === selected.deviceId) return;
     this.resetWorkspaceReads();
@@ -400,6 +411,11 @@ export class CloudWebBridge {
   }
 
   private getWorkstation(): Pick<CloudBridgeSnapshot, "workstation" | "workstationState" | "lastRecordAt"> {
+    // Keep the account, devices and inbound shares available even without a paid workstation.
+    if (this.personalCloudEnabled === false) return { workstation: null, workstationState: "inactive" };
+    if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1") && !this.personalCloudEnabled) {
+      return { workstation: null, workstationState: this.accessFailed ? "entitlementError" : "loading" };
+    }
     if (!this.deviceListLoaded) {
       return { workstation: null, workstationState: this.deviceListFailed ? "error" : "loading" };
     }
@@ -447,6 +463,7 @@ export class CloudWebBridge {
       const { workstation } = target;
       this.cachedSnapshot = {
         ...target,
+        personalCloudEnabled: this.personalCloudEnabled,
         offlineRecordsReady: this.workspaceOffline === true,
         meta: this.meta,
         session: this.session,
@@ -501,6 +518,7 @@ export class CloudWebBridge {
       latestSyncSeq: 0,
       devices,
       supportsDeviceRemarks: this.supportsDeviceRemarks,
+      personalCloudEnabled: this.personalCloudEnabled,
       supportsPersonalSharing: this.meta?.capabilities?.includes("personal_sharing.v1") === true,
       onlineWorkstationCount: onlineWorkstations.length,
       workstationId: workstation?.deviceId,
@@ -549,14 +567,45 @@ export class CloudWebBridge {
     }
   }
 
+  private applyCloudAccess(enabled: boolean): void {
+    if (enabled === this.personalCloudEnabled && !this.accessFailed) return;
+    this.accessFailed = false;
+    this.personalCloudEnabled = enabled;
+    if (!enabled) {
+      this.pendingApprovals = [];
+      this.resetWorkspaceReads();
+    }
+    this.emitState();
+  }
+
   async getEntitlements() {
+    const request = ++this.accessRequest;
     const capability = "entitlements.v1";
     if (this.session && !this.meta?.capabilities?.includes(capability)) await this.refreshMeta();
-    return readEntitlements(
+    const result = await readEntitlements(
       () => ({ userId: this.session?.user.id, serverUrl: window.location.origin }),
       this.meta?.capabilities?.includes(capability) ?? true,
       path => this.authedJson<ServiceSummary>(path),
     );
+    if (request !== this.accessRequest) return result;
+    if (result.state === "ready") {
+      const { cloud, grants } = result.summary;
+      // A pre-subscription server does not send enabled. Its existing access remains unchanged.
+      if (cloud.enabled !== undefined || this.meta?.capabilities?.includes("personal_cloud.v1")) {
+        this.applyCloudAccess(cloud.enabled !== false);
+        if (this.accessTimer !== undefined) window.clearTimeout(this.accessTimer);
+        const now = Date.now();
+        const delay = Math.min(...grants.filter(g => g.plan.kind === "cloud" || g.plan.kind === "bundle")
+          .flatMap(g => [g.startsAt, g.expiresAt]).filter(t => t > now)) - now;
+        if (Number.isFinite(delay)) {
+          this.accessTimer = window.setTimeout(() => void this.getEntitlements(), Math.min(delay, 2_147_483_647));
+        }
+      }
+    } else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1")) {
+      this.accessFailed = true;
+      this.emitState();
+    }
+    return result;
   }
 
   async init(): Promise<void> {
@@ -725,25 +774,23 @@ export class CloudWebBridge {
 
   async authedJson<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
     const active = await this.ensureFreshSession();
+    const isCurrent = () => this.session?.user.id === active.user.id && this.session.deviceId === active.deviceId;
+    const send = (token: string) => rawRequest<T>(path, {
+      ...init,
+      headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
+    }).catch(err => {
+      if (isCurrent() && err instanceof CloudApiError && err.code === "CLOUD_SERVICE_REQUIRED") {
+        this.accessRequest++;
+        this.applyCloudAccess(false);
+      }
+      throw err;
+    });
     try {
-      return await rawRequest<T>(path, {
-        ...init,
-        headers: {
-          ...(init.headers as Record<string, string> | undefined),
-          Authorization: `Bearer ${active.accessToken}`,
-        },
-      });
+      return await send(active.accessToken);
     } catch (err) {
-      if (err instanceof CloudApiError && err.status === 401
-        && this.session?.user.id === active.user.id && this.session.deviceId === active.deviceId) {
+      if (err instanceof CloudApiError && err.status === 401 && isCurrent()) {
         const refreshed = await this.ensureFreshSession({ forceRefresh: true });
-        return rawRequest<T>(path, {
-          ...init,
-          headers: {
-            ...(init.headers as Record<string, string> | undefined),
-            Authorization: `Bearer ${refreshed.accessToken}`,
-          },
-        });
+        return send(refreshed.accessToken);
       }
       throw err;
     }
@@ -762,6 +809,11 @@ export class CloudWebBridge {
           mailbox: [], matters: [], projects: [], documents: [], activeRunCounts: { total: 0, byAgent: {} },
           snapshot: { messages: [], memory: [], runs: [], tasks: [], approvals: [] },
         } as T;
+      }
+      if (this.personalCloudEnabled === false) {
+        throw new CloudApiError(tr("远程访问需开通个人云服务。", "Remote access requires personal cloud."), {
+          status: 403, code: "CLOUD_SERVICE_REQUIRED",
+        });
       }
       throw new Error(tr("请先选择要访问的电脑。", "Choose a computer first."));
     }
@@ -874,10 +926,12 @@ export class CloudWebBridge {
     try {
       if (!this.meta?.capabilities?.includes("workspace_device.v1")) await this.refreshMeta();
       if (request !== this.deviceRequest) return this.buildCloudStatusSnapshot();
-      const res = await this.authedJson<{ devices: CloudDevice[] }>("/v1/devices", { timeoutMs: 8_000 });
+      const res = await this.authedJson<{ devices: CloudDevice[]; personalCloudEnabled?: boolean }>("/v1/devices", { timeoutMs: 8_000 });
       if (request !== this.deviceRequest) return this.buildCloudStatusSnapshot();
       if (!Array.isArray(res.devices)) throw new Error("Missing device list");
       this.applyDevices(res.devices);
+      if (typeof res.personalCloudEnabled === "boolean") this.applyCloudAccess(res.personalCloudEnabled);
+      else if (this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
       this.emitState();
       if (this.session && (!this.ws || this.ws.readyState > WebSocket.OPEN) && !this.wsOpening) {
         if (this.reconnectTimer !== null) {
@@ -890,6 +944,7 @@ export class CloudWebBridge {
     } catch {
       if (request === this.deviceRequest && !this.deviceListLoaded) {
         this.deviceListFailed = true;
+        if (this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
         this.emitState();
       }
     }
@@ -1207,14 +1262,22 @@ export class CloudWebBridge {
   private handleWsFrame(msg: Record<string, unknown>): void {
     const type = String(msg.type || "");
     if (type === "pong") {
+      if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
+      return;
+    }
+    if (msg.code === "CLOUD_SERVICE_REQUIRED") {
+      this.accessRequest++;
+      this.applyCloudAccess(false);
       return;
     }
     if (type === "welcome") {
+      if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
+      else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
       if (Array.isArray(msg.devices)) {
         this.deviceRequest++;
         this.applyDevices(msg.devices as CloudDevice[]);
       }
-      if (Array.isArray(msg.pendingApprovals)) {
+      if (this.personalCloudEnabled !== false && Array.isArray(msg.pendingApprovals)) {
         this.pendingApprovals = (msg.pendingApprovals as Array<Record<string, unknown>>)
           .filter((a) => Boolean(a && typeof a === "object"))
           .map((a) => this.normalizePendingApproval(a));
@@ -1243,6 +1306,8 @@ export class CloudWebBridge {
       }
       return;
     }
+
+    if (this.personalCloudEnabled === false && type !== "device:kicked") return;
 
     if (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event")) {
       if (!msg.sourceDeviceId || msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;

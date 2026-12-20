@@ -211,3 +211,42 @@ test("A cloud response arriving after an account change cannot save model prefer
   release(Response.json({ enabled:true, model:"m", limitTokens:10, remainingTokens:5, usedRequests:1, resetsAt:Date.now()+50000 }));
   await assert.rejects(pending, /登录/);
 });
+
+test("weekly AI quota is available before first use and independent of personal cloud", async t => {
+  let resetsAt = null;
+  const cloud = await signedIn(t, async (url, init) => {
+    assert.equal(url, "https://cloud.test/v1/ai/status");
+    assert.equal(init.headers["x-keyline-ai-period-days"], "7");
+    return Response.json({
+      enabled: true, model: KEYLINE_AI_MODEL, limitTokens: 700, remainingTokens: resetsAt ? 630 : 700,
+      usedRequests: resetsAt ? 1 : 0, resetsAt, resetPeriodDays: 7,
+    });
+  });
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "welcome", capabilities: ["ai.chat.v1", "personal_cloud.v1"], personalCloudEnabled: false,
+  }));
+  assert.equal(cloud.getStatusSnapshot().personalCloudEnabled, false);
+  assert.equal(cloud.canUsePersonalCloud(), false);
+  assert.throws(() => cloud.setProjectionEnabled(true, "test-1", "https://cloud.test"), /开通个人云服务/);
+  assert.deepEqual(await cloud.claimWorkspaceExecutionJobs(), []);
+  const ai = new KeylineAiAdapter(cloud);
+  const first = await ai.quota();
+  assert.equal(first.coverage, "live_quota");
+  assert.equal(first.windows[0].id, "weekly-tokens");
+  assert.equal(first.windows[0].windowMinutes, 10080);
+  assert.equal(first.windows[0].resetsAt, undefined);
+  assert.equal(first.windows[0].remainingPercent, 100);
+  resetsAt = Date.now() + 604800000;
+  await ai.auth(true);
+  const current = await ai.quota();
+  assert.equal(current.windows[0].resetsAt, resetsAt);
+  assert.equal(current.windows[0].remainingPercent, 90);
+  await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: true }));
+  assert.ok(cloud.canUsePersonalCloud());
+  cloud.setProjectionEnabled(true, "test-1", "https://cloud.test");
+  assert.ok(cloud.projectionEnabled());
+  await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: false }));
+  assert.equal(cloud.projectionEnabled(), false);
+  await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: true }));
+  assert.ok(cloud.projectionEnabled());
+});

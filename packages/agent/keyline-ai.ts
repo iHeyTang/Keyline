@@ -24,7 +24,8 @@ interface AiStatus {
   limitTokens: number;
   remainingTokens: number;
   usedRequests?: number;
-  resetsAt: number;
+  resetsAt: number | null;
+  resetPeriodDays?: number;
 }
 
 interface Availability {
@@ -38,9 +39,11 @@ const signedOut: Availability = {
 
 function readStatus(value: AiStatus & { limitRequests?: number; remainingRequests?: number }): AiStatus | undefined {
   const counter = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-  if (![value.limitTokens, value.remainingTokens, value.resetsAt].every(counter) ||
+  const waitingForFirstUse = value.resetPeriodDays === 7 && value.resetsAt === null;
+  if (![value.limitTokens, value.remainingTokens].every(counter) ||
+    (!waitingForFirstUse && (!counter(value.resetsAt) || value.resetsAt > 8.64e15)) ||
     (value.usedTokens !== undefined && !counter(value.usedTokens)) ||
-    value.remainingTokens > value.limitTokens || value.resetsAt > 8.64e15) return;
+    value.remainingTokens > value.limitTokens) return;
   // Old servers only reported the remaining count. Never convert it to a quota window.
   let usedRequests = value.usedRequests;
   if (usedRequests === undefined && counter(value.limitRequests) && counter(value.remainingRequests)) {
@@ -71,10 +74,14 @@ export function keylineProvider(available: boolean, model?: string): RuntimeProv
   return { id, name, kind, preset, command, config: model ? { model } : {}, available };
 }
 
-function quotaWindow(id: string, label: string, remaining: number, limit: number, resetsAt: number, used = limit - remaining): RuntimeQuotaWindow {
+function quotaWindow({ remainingTokens: remaining, limitTokens: limit, usedTokens: used = limit - remaining, resetsAt, resetPeriodDays }: AiStatus): RuntimeQuotaWindow {
+  const weekly = resetPeriodDays === 7;
   const remainingPercent = limit > 0 ? Math.max(0, Math.min(100, 100 * remaining / limit)) : 0;
   return {
-    id, label, limit, remaining, used, resetsAt, windowMinutes: 1440, remainingPercent, usedPercent: 100 - remainingPercent,
+    id: weekly ? "weekly-tokens" : "daily-tokens",
+    label: weekly ? "7 天 Token" : "每日 Token",
+    limit, remaining, used, ...(resetsAt == null ? {} : { resetsAt }),
+    windowMinutes: (weekly ? 7 : 1) * 1440, remainingPercent, usedPercent: 100 - remainingPercent,
     status: remainingPercent === 0 ? "limit_reached" : remainingPercent <= 10 ? "warning" : "ok",
   };
 }
@@ -138,7 +145,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     this.pending = this.load(this.identity).then((value) => {
       if (generation !== this.generation || this.identity !== this.cloud.getAiAccountId()) return signedOut;
       this.cached = { value, until: value.quota
-        ? Math.min(value.quota.resetsAt, Date.now() + 30_000) : Date.now() + 5_000 };
+        ? Math.min(value.quota.resetsAt ?? Infinity, Date.now() + 30_000) : Date.now() + 5_000 };
       return value;
     }).finally(() => {
       if (generation === this.generation) this.pending = undefined;
@@ -195,7 +202,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       providerId: KEYLINE_RUNTIME_ID, preset: "keyline", checkedAt: Date.now(), source: "Keyline 云端",
       billingMode: "unknown", coverage: quota ? "live_quota" : "local_only",
       windows: quota ? [
-        quotaWindow("daily-tokens", "每日 Token", quota.remainingTokens, quota.limitTokens, quota.resetsAt, quota.usedTokens),
+        quotaWindow(quota),
       ] : [],
       ...(quota ? { modelCatalog: this.catalog(quota), todayModelRequests: quota.usedRequests } : { note: probe.message }),
     };

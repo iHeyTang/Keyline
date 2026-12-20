@@ -33,9 +33,9 @@ export interface ServiceSummary {
     expiresAt: number;
     status: "active" | "expired" | "revoked";
   }>;
-  ai: { enabled: boolean; remainingPercent: number; resetsAt: number; packRemainingPercent: number | null };
+  ai: { enabled: boolean; remainingPercent: number; resetsAt: number | null; resetPeriodDays?: number; packRemainingPercent: number | null };
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
-  cloud: { storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
+  cloud: { enabled?: boolean; storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
   // Older cloud versions also send membership and team usage alongside the account.
   teams?: Array<{
     id: string;

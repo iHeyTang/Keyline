@@ -508,6 +508,85 @@ test("web add-on services recheck the server capability and use the current brow
   }
 });
 
+test("inactive cloud keeps the web account and devices but blocks remote reads until activation", async () => {
+  const calls = [];
+  const env = installMockBrowserEnv({ fetchImpl: async path => {
+    calls.push(path);
+    if (path === "/v1/entitlements?bundles=1") return Response.json({
+      ok: true, account: webUser.user, plans: [], grants: [],
+      ai: { enabled: true, remainingPercent: 100, resetPeriodDays: 7, resetsAt: null },
+      cloud: { enabled: true },
+    });
+    return Response.json({ code: "CLOUD_SERVICE_REQUIRED" }, { status: 403 });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    bridge.meta = { capabilities: ["workspace_device.v1", "entitlements.v1", "personal_cloud.v1"] };
+    bridge.handleWsFrame({ type: "welcome", personalCloudEnabled: false, devices: [mac] });
+    assert.equal(bridge.getSnapshot().workstationState, "inactive");
+    assert.equal(bridge.getSnapshot().devices[0].deviceId, mac.deviceId);
+    assert.equal(bridge.buildCloudStatusSnapshot().signedIn, true);
+    assert.equal(bridge.buildCloudStatusSnapshot().personalCloudEnabled, false);
+    assert.deepEqual((await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle")).agents, []);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"), { code: "CLOUD_SERVICE_REQUIRED" });
+    assert.deepEqual(calls, []);
+    assert.equal((await bridge.getEntitlements()).state, "ready");
+    assert.equal(bridge.getSnapshot().workstationState, "selected");
+    assert.equal(bridge.getSnapshot().workstation.deviceId, mac.deviceId);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("snapshot"));
+    assert.deepEqual(calls, ["/v1/entitlements?bundles=1", "/v1/workspace/rpc"]);
+    assert.equal(bridge.getSnapshot().workstationState, "inactive");
+    assert.equal(bridge.getSnapshot().workstation, null);
+    assert.equal(bridge.getSnapshot().session.user.id, webUser.user.id);
+    bridge.handleWsFrame({ type: "pong", personalCloudEnabled: true });
+    assert.equal(bridge.getSnapshot().workstationState, "selected");
+    bridge.handleWsFrame({ type: "pong", personalCloudEnabled: false });
+    assert.equal(bridge.getSnapshot().workstationState, "inactive");
+  } finally {
+    env.restore();
+  }
+});
+
+test("free accounts receive team shares and retrieve or revoke their own originals without a workstation", async () => {
+  const requests = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
+    requests.push([init.method || "GET", path]);
+    return Response.json({ ok: true, items: [{ id: "shared" }], downloadUrl: "https://files.test/shared" });
+  } });
+  const { cloudBridge } = await import("./cloud-bridge.ts");
+  const { invoke } = await import("./tauri-core-shim.ts");
+  try {
+    cloudBridge.session = webUser;
+    cloudBridge.resetWorkstation();
+    cloudBridge.meta = { capabilities: ["personal_cloud.v1", "workspace_device.v1", "team_relay.v1", "personal_sharing.v1"] };
+    cloudBridge.handleWsFrame({ type: "welcome", personalCloudEnabled: false, devices: [] });
+    const call = (method, args = {}) => invoke("agent_workspace_rpc", { method, args });
+    assert.equal((await call("cloud_status_get")).personalCloudEnabled, false);
+    const shared = { spaceId: "lab", attachmentId: "file" };
+    await call("team_list");
+    assert.equal((await call("marketplace_catalog_list", shared)).items[0].id, "shared");
+    assert.equal((await call("team_file_download", shared)).downloadUrl, "https://files.test/shared");
+    await call("personal_file_download", shared);
+    await call("personal_resource_unshare", { spaceId: "lab", id: "original" });
+    await call("personal_file_remove", shared);
+    assert.deepEqual(requests, [
+      ["GET", "/v1/spaces"],
+      ["GET", "/v1/spaces/lab/templates?"],
+      ["POST", "/v1/spaces/lab/attachments/file/presign-download"],
+      ["POST", "/v1/me/shared-files/file/presign-download"],
+      ["DELETE", "/v1/marketplace/personal/original/shares/lab"],
+      ["DELETE", "/v1/me/shared-files/file"],
+    ]);
+  } finally {
+    cloudBridge.session = null;
+    cloudBridge.meta = null;
+    cloudBridge.resetWorkstation();
+    cloudBridge.emitState();
+    env.restore();
+  }
+});
+
 test("personal requests and events follow the selected computer, including when it goes offline or is removed", async () => {
   const calls = [];
   const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
