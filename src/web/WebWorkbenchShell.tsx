@@ -1,10 +1,11 @@
-import { lazy, Suspense, useMemo, useSyncExternalStore } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { WindowErrorBoundary } from "../app/WindowErrorBoundary";
 import { NoticeProvider } from "../shared/FloatingNotice";
 import { WorkspaceLoading } from "../shared/WorkspaceLoading";
 import { useMobileWebViewport } from "../shared/mobile-web";
 import { cloudBridge } from "./cloud-bridge";
 import { createMobileSession } from "./mobile/mobile-session";
+import { bindMobileViewport } from "./mobile/visual-viewport";
 import { WebAuthGate } from "./WebAuthGate";
 
 const DesktopWebWorkbench = lazy(() =>
@@ -29,6 +30,10 @@ export function WebWorkbenchShell() {
   const snap = useSyncExternalStore(cloudBridge.subscribeState, cloudBridge.getSnapshot);
   const isMobileWeb = useMobileWebViewport();
   const mobileSession = useMemo(createMobileSession, [snap.session?.user.id, snap.session?.deviceId]);
+
+  useLayoutEffect(() => {
+    if (isMobileWeb) return bindMobileViewport();
+  }, [isMobileWeb]);
 
   if (!snap.session) {
     return <WebAuthGate meta={snap.meta} kickedReason={snap.kickedReason} isMobileWeb={isMobileWeb} />;

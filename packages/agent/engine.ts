@@ -213,6 +213,7 @@ import {
 } from "./runtime-adapter.ts";
 import { piAutonomy, piCapabilities } from "./pi-context.ts";
 import { KeylineAiAdapter, keylineProvider } from "./keyline-ai.ts";
+import { AI_ACCOUNT_EMPTY } from "./service-entitlements.ts";
 import { RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import { DEFAULT_TASK_IDLE_TIMEOUT_MS } from "./workspace-store-mappers.ts";
 import {
@@ -2204,7 +2205,7 @@ export class AgentEngine {
           const status = await this.keylineAI.quota();
           if (!this.closed) this.saveAiAvailability(Boolean(status.modelCatalog));
           if (!status.modelCatalog) return { issue: status.note ?? "请登录 Keyline 账号并检查模型权限。" };
-          if (status.windows.some(w => w.status === "limit_reached")) return { issue: "Keyline AI 额度已用完，请稍后重试或手动更换引擎。" };
+          if (status.windows.some(w => w.status === "limit_reached")) return { issue: AI_ACCOUNT_EMPTY };
           return { catalog: status.modelCatalog };
         }
         const provider = store.workspace.getProvider(id);

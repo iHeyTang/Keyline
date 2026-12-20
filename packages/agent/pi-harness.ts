@@ -7,6 +7,7 @@ import { piBudget } from "./pi-policy.ts";
 import { preview } from "./pi-vision.ts";
 import { accumulateUsage } from "./execution-trace.ts";
 import { KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
+import { AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "./service-entitlements.ts";
 import { PiTools } from "./pi-harness-tools.ts";
 import { boundText, type RunUsage } from "./protocol.ts";
 import type { RuntimeEvent, RuntimeInlineImage, RuntimeLaunchRequest } from "./runtime-adapter.ts";
@@ -256,6 +257,13 @@ export async function runPiHarness(
       const response = await Promise.race([options.fetch(input, init), cancelled]);
       if (!response) throw new Error("内置 AI 请求已停止。");
       if (!response.ok) failure = cloudError(response.status);
+      if (response.status === 429) {
+        // Only use structured fields. SDK errors, server text and platform limits never trigger an offer.
+        const denied = await response.clone().json().catch(() => null);
+        if (denied?.code === "AI_QUOTA_EXCEEDED" && denied.scope === "account") {
+          failure = denied.upgradeAvailable === true ? AI_ACCOUNT_LIMIT : AI_REQUEST_TOO_LARGE;
+        }
+      }
       return response;
     };
     agent = new Agent({

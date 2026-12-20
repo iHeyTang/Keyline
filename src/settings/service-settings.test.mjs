@@ -185,6 +185,19 @@ test("unknown service kinds are skipped instead of being labelled as collaborati
   assert.doesNotMatch(page({plans:[unknown],grants:[{...summary.grants[0],plan:unknown}]}), /Future entitlement/);
 });
 
+test("active cloud gifts show expiry and no auto renewal without implying a purchase", () => {
+  for (const kind of ["cloud", "bundle"]) {
+    const plan = { kind, name:"Gifted access", priceFen:1990, limits:{ storageMB:2048, retentionDays:30 } };
+    const grant = { ...summary.grants[0], plan, gift:true };
+    const view = (patch = {}) => page({plans:[], grants:[{...grant,...patch}]});
+    assert.match(view(), /赠送 · 到期不自动续费|Gift · No automatic renewal/);
+    assert.match(view(), /到期<|Expires /);
+    assert.doesNotMatch(view(), /19\.9/);
+    assert.doesNotMatch(view({gift:false}), /赠送|No automatic renewal/);
+    assert.doesNotMatch(view({expiresAt:now}), /Gifted access|赠送|No automatic renewal/);
+  }
+});
+
 test("plan details use only the official public URL without client parameters or referrers", () => {
   const render = serverUrl => html({ state:"ready", serverUrl, summary });
   const official = render("https://keyline.iheytang.com/app/?settings=services#private");
@@ -205,6 +218,50 @@ test("personal benefits never offer service administration, even for legacy admi
     assert.match(view, /刷新|Refresh/);
     assert.doesNotMatch(view, /管理增值服务|Manage services|admin\/services/);
   }
+});
+
+test("AI Plus is only offered on an eligible personal shortfall, keeping active grants and unrelated packs", () => {
+  const upgrade = { ...plan, id:"plus", kind:"ai", name:"AI 进阶", placement:"ai-upgrade", priceFen:1490, durationDays:30 };
+  const pro = { ...plan, id:"pro", kind:"bundle", name:"个人专业版", priceFen:1990, durationDays:30,
+    limits:{ dailyTokens:987654321, storageMB:2048, retentionDays:30 } };
+  const cloud = { ...plan, id:"cloud", kind:"cloud", name:"个人云服务", priceFen:690, durationDays:30,
+    limits:{ storageMB:2048, retentionDays:30 } };
+  const ai = { ...summary.ai, remainingPercent:0, packRemainingPercent:null, upgradeAvailable:true };
+  const offer = (patch={}, resultPatch={}) => html({
+    state:"ready", serverUrl:"https://keyline.iheytang.com/app?private=1",
+    summary:{ ...summary, ai, plans:[pro, upgrade, cloud], grants:[], ...patch }, ...resultPatch,
+  });
+  const link = /href="https:\/\/keyline\.iheytang\.com\/services#ai-upgrade" target="_blank" rel="noopener noreferrer"/;
+  const exhausted = offer();
+  const [usage, catalog] = exhausted.split('class="service-catalog"');
+  assert.match(usage, link);
+  assert.match(usage, /14\.9/);
+  assert.doesNotMatch(usage, /private=1|987654321/);
+  assert.doesNotMatch(catalog, /AI 进阶|ai-upgrade|14\.9/);
+  assert.match(catalog, /个人专业版/);
+  assert.match(catalog, /个人云服务/);
+  assert.doesNotMatch(offer({ ai:{...ai, remainingPercent:0.000001} }), /AI 进阶|ai-upgrade|14\.9/);
+  assert.doesNotMatch(offer({ ai:{...ai, packRemainingPercent:1} }), link);
+  assert.doesNotMatch(offer({ ai:{...ai, enabled:false} }), link);
+  assert.doesNotMatch(offer({ ai:{...ai, upgradeAvailable:false} }), link);
+  assert.doesNotMatch(offer({ ai:{...ai, resetsAt:now-1} }), link);
+  assert.doesNotMatch(offer({ plans:[{ ...upgrade, active:false }] }), link);
+  assert.doesNotMatch(offer({}, { serverUrl:"https://cloud.test" }), link);
+  const positive = { ai:{...ai, remainingPercent:10} };
+  assert.match(offer({ ai:{...positive.ai, requestBlockedUntil:now+60000} }), link);
+  assert.doesNotMatch(offer({ ai:{...positive.ai, requestBlockedUntil:now-1} }), link);
+  const old = { ...upgrade, placement:undefined };
+  const legacy = { plans:[old], ai:{...ai, upgradeAvailable:undefined} };
+  assert.match(offer(legacy), link);
+  assert.doesNotMatch(offer({plans:[old], ...positive}), /AI 进阶|ai-upgrade|14\.9/);
+  for (const existing of [old, pro]) {
+    const paid = offer({ ...legacy, grants:[{ ...summary.grants[0], plan:existing }] });
+    assert.doesNotMatch(paid, link);
+    assert.ok(paid.includes(existing.name));
+  }
+  const boost = { ...old, name:"Boost", limits:{ packTokens:10000 } };
+  assert.match(offer({plans:[boost], ...positive}), /Boost/);
+  assert.match(offer({plans:[{...upgrade, name:"Adjusted", priceFen:1790}]}), /17\.9/);
 });
 
 test("entitlements gate missing sessions and capabilities, and reject stale account results", async () => {

@@ -160,7 +160,12 @@ test("WebWorkbenchShell cleanly splits desktop 1:1 workbench and pure mobile PWA
   assert.match(mobileCss, /:where\(\.m-app,\s*\.m-sheet-portal\)\s*:where\(button/);
   assert.match(mobileCss, /env\(safe-area-inset-bottom/);
   assert.match(mobileCss, /env\(safe-area-inset-top/);
-  assert.match(mobileCss, /var\(--m-vvh/);
+  // Keep the offset and the height on the same fixed surface. Height alone
+  // would put the whole task above the keyboard-panned iOS visual viewport.
+  const shellCss = fs.readFileSync(path.join(repoRoot, "src/web/web-shell.css"), "utf8");
+  assert.match(shellSrc, /if \(isMobileWeb\) return bindMobileViewport\(\)/);
+  assert.match(mobileCss, /\.m-pushed-page,\s*\.m-sheet-portal\s*\{[^}]*inset:\s*var\(--m-vv-top[^}]*height:\s*var\(--m-vvh/);
+  assert.match(shellCss, /\.kl-web-auth-page\s*\{[^}]*inset:\s*var\(--m-vv-top[^}]*height:\s*var\(--m-vvh/);
   assert.match(mobileCss, /font-size:\s*16px/);
   assert.match(webHtml, /interactive-widget=resizes-content/);
 });

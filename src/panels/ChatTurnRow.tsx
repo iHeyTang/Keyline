@@ -654,6 +654,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             <RuntimeRecoveryCard
               status={run.status}
               error={run.error}
+              currentProviderId={run.runtimeProviderId ?? runProvider?.id}
               onContinue={() => onRecoverRun(
                 run,
                 prompts.map((p) => p.text.trim()).filter(Boolean).join("\n"),

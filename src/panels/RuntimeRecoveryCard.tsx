@@ -1,5 +1,8 @@
 import { useState } from "react";
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
+import { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
+import { LiveAiUpgrade } from "../shared/PlanGuide";
 import { useI18n } from "../shared/i18n";
 import {
   StreamCard,
@@ -126,6 +129,8 @@ export function RuntimeRecoveryCard({
             {playGlyph}
             <span>{activeKey === "continue" ? tr("恢复中…", "Resuming…") : info.primaryLabel}</span>
           </StreamCardAction>
+          {status === "failed" && error === AI_ACCOUNT_LIMIT &&
+            (!currentProviderId || currentProviderId === KEYLINE_RUNTIME_ID) && <LiveAiUpgrade />}
           {canSwitchEngine && (
             <StreamCardAction
               tone="secondary"

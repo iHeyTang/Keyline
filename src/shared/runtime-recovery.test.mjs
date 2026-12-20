@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CONTENT_FILTER_REASON } from "../../packages/agent/protocol.ts";
+import { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
 import {
   buildDirectChatResumePrompt,
   classifyRuntimeAnomaly,
@@ -43,6 +44,10 @@ test("classifyRuntimeAnomaly distinguishes interrupted restarts, network hiccups
   const rateLimit = classifyRuntimeAnomaly("failed", "HTTP 429 rate_limit_exceeded");
   assert.equal(rateLimit.kind, "rate_limit");
   assert.equal(rateLimit.pillLabel, "引擎受限");
+  const accountLimit = classifyRuntimeAnomaly("failed", AI_ACCOUNT_LIMIT);
+  assert.equal(accountLimit.pillLabel, "个人额度");
+  assert.match(accountLimit.description, /缩短上下文/);
+  assert.equal(accountLimit.technicalDetail, undefined);
 
   const filter = classifyRuntimeAnomaly("failed", CONTENT_FILTER_REASON);
   assert.equal(filter.kind, "runtime_error");

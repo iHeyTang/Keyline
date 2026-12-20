@@ -5,6 +5,9 @@ import type {
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
+import { KEYLINE_RUNTIME_ID } from "../../../packages/agent/runtime-catalog.ts";
+import { LiveAiUpgrade } from "../../shared/PlanGuide";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -190,6 +193,7 @@ export function MobilePartnerChat({
 
   const isChatReady = !loading;
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
+  const latestRun = lastMsg?.runId ? runsById.get(lastMsg.runId) : undefined;
   const activeRunScrollSignature = activeRuns
     .map((r) => `${r.id}:${r.phase ?? ""}:${r.draftText?.length ?? 0}:${r.tools?.length ?? 0}:${r.thinking?.length ?? 0}`)
     .join(",");
@@ -389,6 +393,13 @@ export function MobilePartnerChat({
               );
             })}
 
+            {!isRunning && latestRun?.status === "failed" && latestRun.error === AI_ACCOUNT_LIMIT &&
+              latestRun.runtimeProviderId === KEYLINE_RUNTIME_ID && (
+                <div className="m-bubble-system">
+                  <div>{tr("Keyline AI 剩余额度不足，请缩短上下文或等待额度重置。", "Insufficient Keyline AI allowance. Shorten the context or wait for a reset.")}</div>
+                  <LiveAiUpgrade />
+                </div>
+              )}
             {activeRuns.map((run) => {
               const activeTool = [...(run.tools ?? [])].reverse().find((t) => t.status === "running");
               return (

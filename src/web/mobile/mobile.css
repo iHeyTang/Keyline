@@ -57,6 +57,8 @@
   --m-navbar-h: 44px;
   --m-navbar-total: calc(var(--m-navbar-h) + env(safe-area-inset-top, 0px));
   --m-tabbar-h: 54px;
+  /* A docked keyboard already covers the bottom safe area. */
+  --m-safe-bottom: clamp(0px, env(safe-area-inset-bottom, 0px) + var(--m-vvh, 100dvh) - 100dvh, env(safe-area-inset-bottom, 0px));
 }
 
 @media (prefers-color-scheme: dark) {
@@ -157,8 +159,7 @@ html[data-web-mobile-pwa="true"][data-mobile-sheet-open="true"] body {
 html[data-web-mobile-pwa="true"][data-mobile-pushed="true"],
 html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] body,
 html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] #root {
-  height: var(--m-vvh, 100dvh) !important;
-  max-height: var(--m-vvh, 100dvh) !important;
+  height: 100dvh !important;
   overflow: hidden !important;
   background: var(--m-canvas) !important;
 }
@@ -179,8 +180,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] #root {
 }
 
 html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
-  height: var(--m-vvh, 100dvh);
-  max-height: var(--m-vvh, 100dvh);
+  height: 100%;
   min-height: 0;
   overflow: hidden;
 }
@@ -482,7 +482,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-scroll-pad {
-  padding: 12px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 16px calc(18px + var(--m-safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -495,11 +495,16 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 14px;
 }
 
-.m-pushed-page {
+/* Both layers are fixed to the layout viewport, including portals outside #root. */
+.m-pushed-page,
+.m-sheet-portal {
   position: fixed;
-  inset: 0;
+  inset: var(--m-vv-top, 0px) 0 auto;
   height: var(--m-vvh, 100dvh);
-  max-height: var(--m-vvh, 100dvh);
+}
+
+.m-pushed-page {
+  container: mobile-page / size;
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -687,6 +692,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-search-box input {
+  scroll-margin-top: calc(var(--m-navbar-total) + 12px);
   flex: 1;
   min-width: 0;
   border: 0;
@@ -1577,7 +1583,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   z-index: 22;
   background: var(--m-canvas);
   border-top: 0.5px solid var(--m-hairline);
-  padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 12px calc(10px + var(--m-safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1675,11 +1681,45 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text);
   font-size: 16px;
   line-height: 1.4;
-  max-height: 120px;
+  max-height: clamp(24px, var(--m-vvh, 100dvh) - var(--m-navbar-total) - 220px, 120px);
+  overflow-y: auto;
   resize: none;
   outline: none;
   padding: 0;
   margin: 0;
+}
+
+/* Reclaim vertical space while editing in landscape or split screen. */
+@container mobile-page (max-height: 280px) {
+  .m-pushed-page:has(.m-composer-dock:focus-within, .m-composer-dock:active, .m-approval-note-input:focus)
+    :is(.m-segmented-wrap, .m-task-jump-notice) {
+    display: none;
+  }
+
+  .m-composer-dock {
+    padding-block: 4px;
+    gap: 4px;
+  }
+
+  .m-composer-hint > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@container mobile-page (max-height: 200px) {
+  .m-composer-dock:has(.m-composer-hint + .m-composer-files) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .m-composer-box { grid-column: 1 / -1; }
+}
+
+/* Keep the floating "Latest" shortcut off an inline approval being edited. */
+.m-chat-stream-stage:has(.m-approval-note-input:focus) .m-scroll-bottom-btn {
+  display: none;
 }
 
 .m-composer-send-btn {
@@ -1988,8 +2028,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 /* ---------- Bottom Sheet (Crisp Opaque Paper Sheet) ---------- */
 .m-sheet-portal {
-  position: fixed;
-  inset: 0;
   z-index: 200;
   display: flex;
   flex-direction: column;
@@ -2019,7 +2057,8 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   position: relative;
   z-index: 1;
   width: 100%;
-  max-height: min(88dvh, calc(var(--m-vvh, 100dvh) - env(safe-area-inset-top, 0px) - 20px));
+  --m-sheet-limit: min(88dvh, calc(var(--m-vvh, 100dvh) - env(safe-area-inset-top, 0px) - 20px));
+  max-height: var(--m-sheet-limit);
   background: var(--m-surface-elevated);
   border-radius: var(--m-radius-sheet) var(--m-radius-sheet) 0 0;
   border-top: 0.5px solid var(--m-hairline-strong);
@@ -2031,7 +2070,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-sheet.is-tall {
-  min-height: 60dvh;
+  min-height: min(60dvh, var(--m-sheet-limit));
 }
 
 @keyframes m-sheet-up {
@@ -2087,19 +2126,25 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-sheet-body {
+  overscroll-behavior-y: contain;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 14px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 16px calc(18px + var(--m-safe-bottom));
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
+/* Scroll the body instead of shrinking and clipping a long option group. */
+.m-sheet-body > * {
+  flex-shrink: 0;
+}
+
 .m-sheet-footer {
   flex: none;
-  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px calc(12px + var(--m-safe-bottom));
   border-top: 0.5px solid var(--m-hairline);
   background: var(--m-surface-elevated);
 }
@@ -2158,7 +2203,8 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-new-task-form .m-textarea {
-  min-height: 152px;
+  min-height: clamp(48px, var(--m-vvh, 100dvh) - var(--m-navbar-total) - 118px, 152px);
+  max-height: max(48px, var(--m-vvh, 100dvh) - var(--m-navbar-total) - 84px);
 }
 
 .m-new-task-attachments {
@@ -2170,9 +2216,18 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-new-task-footer {
   flex: none;
-  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 16px calc(12px + var(--m-safe-bottom));
   border-top: 0.5px solid var(--m-hairline);
   background: var(--m-canvas);
+}
+
+@container mobile-page (max-height: 200px) {
+  .m-new-task-footer { padding-block: 3px; }
+  .m-new-task-form .m-textarea {
+    min-height: 44px;
+    max-height: 44px;
+    padding-block: 8px;
+  }
 }
 
 /* ---------- Empty State & Loading ---------- */
@@ -2710,7 +2765,25 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-teams .kl-space-invite-code { white-space: normal; overflow-wrap: anywhere; }
 .m-teams .kl-space-invite-banner .kl-space-invite-code { flex-basis: 100%; }
 .m-teams .kl-space-role-select, .m-teams .kl-team-body input { font-size: 16px; min-height: 42px; }
-.m-teams .keyline-modal { max-block-size: calc(var(--m-vvh, 100dvh) - 32px); }
+/* Native dialogs are in the top layer, outside the fixed page's geometry. */
+:is(.m-teams, .m-services) .keyline-modal {
+  top: var(--m-vv-top, 0px);
+  bottom: calc(100% - var(--m-vv-top, 0px) - var(--m-vvh, 100dvh));
+  max-block-size: calc(var(--m-vvh, 100dvh) - 32px);
+}
+/* When fixed headings and actions would squeeze out the field, scroll the dialog as a unit. */
+@container mobile-page (max-height: 340px) {
+  :is(.m-teams, .m-services) .keyline-modal {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  :is(.m-teams, .m-services) .keyline-modal-body {
+    flex: none;
+    overflow: visible;
+  }
+}
+
 @media (min-width: 521px) {
   .m-teams .kl-join-team .pp-org-modal-form { display: grid; gap: 12px; }
   .m-teams .kl-join-team .pp-onboard-input {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { runPiHarness, clearPiSessions } from "./pi-harness.ts";
+import { AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "./service-entitlements.ts";
 
 const endpoint = { token: "local-grant-ONLY", url: "http://127.0.0.1:40001/mcp" };
 const textModel = { id: "text-only", displayName: "Text Only", supportsImages: false, supportsReasoning: false };
@@ -284,6 +285,21 @@ test("Pi does not retry quota failures or surface provider diagnostics", async (
   assert.match(result.last.error, /额度/);
   assert.doesNotMatch(JSON.stringify(result.events), /sensitive/);
   assert.equal(result.requests.length, 1);
+});
+
+test("Pi distinguishes personal AI shortfalls from platform throttling without using error text", async () => {
+  const rejection = { code:"AI_QUOTA_EXCEEDED", scope:"account", upgradeAvailable:true, message:"upstream-secret" };
+  for (const [patch, expected] of [
+    [{}, AI_ACCOUNT_LIMIT], [{upgradeAvailable:false}, AI_REQUEST_TOO_LARGE],
+    [{scope:"requests"}], [{scope:undefined}], [{code:"AI_BUSY"}], [{code:"UPSTREAM_ERROR"}],
+  ]) {
+    const result = await run({}, () => Response.json({ ...rejection, ...patch }, { status:429 }));
+    assert.equal(result.last.type, "failed");
+    assert.doesNotMatch(JSON.stringify(result.events), /upstream-secret/);
+    assert.equal(result.requests.length, 1);
+    if (expected) assert.equal(result.last.error, expected);
+    else assert.ok(![AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE].includes(result.last.error));
+  }
 });
 
 test("Logout cancels an in-flight request, discards pending work and closes timeout hooks", async () => {
