@@ -197,6 +197,7 @@ export function ToolPanelHost({
               setForward({ effect: eff, materials, selected: [] });
             } else {
               await invoke("agent_workspace_open", { target: {
+                toolHandoffId: crypto.randomUUID(),
                 toolNewTask: { projectId: eff.projectId }, agentId: eff.agentId, draftText: eff.text ?? "", returnOrgId,
               } });
             }
@@ -225,6 +226,7 @@ export function ToolPanelHost({
             : undefined;
           await invoke("agent_workspace_open", {
             target: {
+              toolHandoffId: crypto.randomUUID(),
               ...(toolReturnRoute(returnScope, returnOrgId) ?? { section: "chat" }),
               draftText: eff.text ?? "",
               ...(attachments ? { attachments } : {}),
@@ -746,6 +748,7 @@ export function ToolPanelHost({
                 };
               });
               await invoke("agent_workspace_open", { target: {
+                toolHandoffId: crypto.randomUUID(),
                 toolNewTask: { projectId: effect.projectId }, agentId: effect.agentId,
                 draftText: effect.text ?? "", attachments, returnOrgId,
               } });
