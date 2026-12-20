@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
+import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
@@ -175,10 +176,7 @@ export function MobileTasksTab({
       </div>
 
       {store.loading ? (
-        <div className="m-empty">
-          <span className="m-spinner" />
-          <p>{tr("正在同步云端任务…", "Syncing tasks…")}</p>
-        </div>
+        <WorkspaceLoading label={tr("正在同步云端任务", "Syncing tasks")} />
       ) : items.length === 0 ? (
         <div className="m-empty">
           <div className="m-empty-icon">

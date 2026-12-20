@@ -11,6 +11,7 @@ import "../../packages/ui/tooltip.css";
 import { LauncherFrame } from "./LauncherFrame";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { NoticeProvider } from "../shared/FloatingNotice";
+import { WorkspaceLoading } from "../shared/WorkspaceLoading";
 import { initI18nSync } from "../shared/i18n-sync";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { initThemeRuntime } from "../shared/theme-runtime";
@@ -159,7 +160,7 @@ if (isTauri()) {
 createRoot(root).render(
   <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label}>
     <NoticeProvider>
-      <Suspense fallback={null}>
+      <Suspense fallback={label === "agent-workspace" ? <WorkspaceLoading /> : null}>
         {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
           label === "agent-workspace" ? <AgentWorkspaceWindow /> :
           label === "desktop-pet" ? <DesktopPetWindow /> :
