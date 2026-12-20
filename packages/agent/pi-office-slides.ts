@@ -1,8 +1,9 @@
 import PptxGenJS from "pptxgenjs";
-import { contain, units, widths, type DocumentData, type Section } from "./pi-office.ts";
+import { contain, units, widths, type Cell, type DocumentData, type Section } from "./pi-office.ts";
 
 const ink = "162D48", accent = "11675F", fontFace = "Microsoft YaHei";
 const left = 0.72, width = 11.88, top = 1.88, bottom = 6.95;
+const cellInset = 0.1;
 
 // Compute breaks before constructing the slides. The library's automatic
 // pagination does not account for CJK glyph widths or our repeated title.
@@ -27,6 +28,42 @@ function wrap(text: string, inches: number, size: number) {
     lines.push(line);
   }
   return lines;
+}
+
+// Native CJK wrapping uses roughly one em per glyph. Avoid enlarging
+// into a final line with only a character and its punctuation.
+function shortLastLine(value: Cell, inches: number, size: number) {
+  if (typeof value !== "string" || !/\p{Script=Han}/u.test(value)) return false;
+  const capacity = Math.floor((inches - 2 * cellInset) * 72 / size);
+  return value.split("\n").some(p => {
+    const length = units(p) / 2;
+    const tail = length % capacity;
+    return length > capacity && tail > 0 && tail <= 2;
+  });
+}
+
+function tableLayout(rows: Cell[][], colW: number[], y: number) {
+  const measure = (size: number) => rows.map(row => {
+    const lines = row.map((v, c) => wrap(String(v), colW[c] - 2 * cellInset - 0.06, size).length);
+    return Math.max(...lines) * size * 1.52 / 72 + 0.19;
+  });
+  const base = colW.length > 5 ? 13 : 15;
+  const heights = measure(base);
+  const original = { fontSize: base, heights };
+  if (rows.length < 2 || rows.length > 6 || colW.length > 5) return original;
+
+  // Enlarge only if the entire table fits where the first two rows would
+  // normally start. Never move a table away from its text to enlarge it.
+  const room = bottom - (y + heights[0] + heights[1] > bottom ? top : y);
+  for (let size = 22; size >= base; size--) {
+    const measured = size === base ? heights : measure(size);
+    const spare = room - measured.reduce((sum, h) => sum + h, 0);
+    if (spare < 0) continue;
+    if (size > base && rows.some(row => row.some((v, c) => shortLastLine(v, colW[c], size)))) continue;
+    const padding = Math.max(0, Math.min(0.6, (spare - 0.3) / rows.length));
+    return { fontSize: size, heights: measured.map(h => h + padding) };
+  }
+  return original;
 }
 
 export async function slides({ title, sections }: DocumentData) {
@@ -85,9 +122,7 @@ export async function slides({ title, sections }: DocumentData) {
     }
     if (rows.length) {
       const colW = widths(rows, width);
-      const fontSize = colW.length > 5 ? 13 : 15;
-      const values = rows.map(row => row.map((v, i) => wrap(String(v), colW[i] - 0.26, fontSize)));
-      const heights = values.map(row => Math.max(...row.map(cell => cell.length)) * fontSize * 1.52 / 72 + 0.19);
+      const { fontSize, heights } = tableLayout(rows, colW, y);
       let i = 1;
       do {
         if (y + heights[0] + (heights[i] ?? 0) > bottom) {
@@ -101,14 +136,17 @@ export async function slides({ title, sections }: DocumentData) {
           indices.push(i);
           h += heights[i++];
         }
-        slide.addTable(indices.map(r => values[r].map((cell, c) => ({
-          text: cell.join("\n"),
+        // Keep the original text searchable. Estimated breaks would become
+        // hard paragraphs, bypassing PowerPoint's punctuation rules.
+        slide.addTable(indices.map(r => rows[r].map(cell => ({
+          text: String(cell),
           options: {
             fill: { color: !r ? accent : r % 2 ? "EDF5F4" : "F8FAFA" }, bold: !r, color: r ? ink : "FFFFFF",
-            align: typeof rows[r][c] === "number" ? "right" as const : "left" as const,
+            lang: /\p{Script=Han}/u.test(String(cell)) ? "zh-CN" : undefined,
+            align: typeof cell === "number" ? "right" as const : "left" as const,
           },
         }))), {
-          x: left, y, w: width, h, colW, rowH: indices.map(r => heights[r]), margin: [0.05, 0.1, 0.05, 0.1],
+          x: left, y, w: width, h, colW, rowH: indices.map(r => heights[r]), margin: [0.05, cellInset, 0.05, cellInset],
           fontFace, fontSize, autoPage: false, border: { color: "FFFFFF", pt: 1 }, valign: "middle",
         });
         y = bottom;

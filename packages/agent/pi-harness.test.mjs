@@ -422,7 +422,32 @@ test("Pi trims large schemas on tabular tasks while keeping explicit tool discov
   const r = await run({mcpEndpoint:endpoint, prompt:"筛选并汇总为订单.xlsx",attachments:[{id:"orders",name:"订单.csv"}]});
   const names=r.requests[0].tools.map(tool=>tool.function.name);
   assert.deepEqual(names,["analyze_data","keyline_find_tools"]);
+  assert.doesNotMatch(r.requests[0].messages[0].content, /日期精度|网页先读快照/);
   assert.ok(Buffer.byteLength(JSON.stringify(r.requests[0].tools)) < Buffer.byteLength(JSON.stringify(tools)) * 0.65);
+});
+
+test("Pi keeps inline documents grounded and defers the reader only when source files are absent", async t => {
+  const tools = [descriptor("create_document", { annotations: { readOnlyHint: false } }),
+    descriptor("read_document", { annotations: { readOnlyHint: true } })];
+  mcp(t, tools, { savedAndChecked: true, artifact: { id: "doc1", name: "概要.docx" } });
+  const opts = { mcpEndpoint: endpoint, prompt: "将以下内容整理成 Word 纪要，检查保存结果。三月已开工。" };
+  const names = request => request.tools.map(tool => tool.function.name);
+  const draft = await run(opts, n => n === 1 ? useTools([["create_document"]]) : answer());
+  const first = draft.requests[0];
+  assert.deepEqual(names(first), ["create_document", "keyline_find_tools"]);
+  assert.match(first.messages[0].content, /保留日期精度/);
+  assert.match(first.messages[0].content, /区分进展与待办/);
+  assert.doesNotMatch(first.messages[0].content, /网页先读快照/);
+  const discovery = await run(opts, n => n === 1 ? useTools([["keyline_find_tools", { query: "read_document" }]]) : answer());
+  assert.ok(names(discovery.requests[1]).includes("read_document"));
+  for (const extra of [
+    { prompt: opts.prompt + "保存后回读正文" },
+    { attachments: [{ id: "input", name: "记录.docx" }] },
+    { resumeSessionId: draft.id, includePiDeliveries: ids => assert.deepEqual(ids, ["doc1"]) },
+  ]) {
+    const next = await run({ ...opts, ...extra });
+    assert.ok(names(next.requests[0]).includes("read_document"));
+  }
 });
 
 test("Pi allows bounded scrolling, records rejected browser actions and deduplicates direct versus gateway writes", async t => {
