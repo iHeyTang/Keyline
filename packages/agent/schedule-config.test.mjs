@@ -114,3 +114,17 @@ test("Omitted fields keep existing settings; explicit removals clear both persis
   for (const k of ["playbookId","toolId","toolInputJson","notifyConnectorBindingId","notifyExternalChatId","onlyNotifyOnChange",
     "lastResultHash","lastToolOutputHash"]) assert.equal(cleared[k], undefined, k);
 });
+
+test("Schedule handoffs save paused and cannot silently edit a changed or activated rule", t => {
+  const { engine, store } = fixture(t);
+  const s = engine.handle("schedule_create", { ...base, startPaused: true });
+  assert.equal(s.enabled, false);
+  const edit = patch => engine.handle("schedule_update", { ...base, scheduleId: s.id, pausedRevision: s.updatedAt, ...patch });
+  assert.throws(() => edit({ pausedRevision: s.updatedAt - 1 }), /变化/);
+  assert.throws(() => edit({ orgId: "different" }), /变化/);
+  const saved = edit({ title: "库存" });
+  assert.equal(saved.enabled, false);
+  engine.handle("schedule_set_enabled", { scheduleId: s.id, enabled: true });
+  assert.throws(() => edit({ pausedRevision: store.background.schedule(s.id).updatedAt }), /变化/);
+  assert.equal(store.background.schedule(s.id).title, "库存");
+});

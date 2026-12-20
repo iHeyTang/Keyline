@@ -198,6 +198,7 @@ export function ToolsWorkspaceView({
   playbooks = [],
   agents = [],
   revealListSeq = 0,
+  activeOrgId,
   launchRequest,
   onConsumeManageRequest,
   onDiscover,
@@ -222,6 +223,7 @@ export function ToolsWorkspaceView({
   playbooks?: readonly QuickAction[];
   agents?: readonly AgentProfile[];
   revealListSeq?: number;
+  activeOrgId?: string;
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
   onConsumeManageRequest?: () => void;
   onDiscover?: (kind: "tool" | "playbook") => void;
@@ -1158,7 +1160,8 @@ export function ToolsWorkspaceView({
                 ) : supportsA2UI ? (
                   <div className="tools-ws-a2ui-frame">
                     <ToolPanelHost
-                      key={activeHostKey}
+                      key={activeHostKey + ":" + (activeOrgId ?? "")}
+                      returnOrgId={activeOrgId}
                       toolId={selectedTool.id}
                       title={selectedTool.title}
                       uiKind={selectedTool.uiKind}
