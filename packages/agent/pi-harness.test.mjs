@@ -429,11 +429,36 @@ test("Pi trims large schemas on tabular tasks while keeping explicit tool discov
 test("Pi exposes the granted desk handoff schema up front for reports only when instructed", async t => {
   const tools = ["create_document", "matter_create", ...Array.from({ length: 8 }, (_, n) => "other_" + n)];
   mcp(t, tools.map(name => descriptor(name, { annotations: { readOnlyHint: false } })));
-  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", systemContext: "正式交付调用 matter_create" };
+  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };
   const available = async params => (await run(params)).requests[0].tools.some(tool => tool.function.name === "matter_create");
   assert.equal(await available(opts), true);
-  assert.equal(await available({ ...opts, systemContext: "执行已有任务" }), false);
+  assert.equal(await available({ ...opts, piForegroundDesk: false, systemContext: "调用 matter_create" }), false);
   assert.equal(await available({ ...opts, prompt: "看图识别" }), false);
+});
+
+test("Pi ends a verified foreground handoff without duplicating work in the batch or a paid follow-up", async t => {
+  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "planning" };
+  const tools = ["matter_create", "create_document"].map(name => descriptor(name, { annotations: {readOnlyHint:false} }));
+  const calls = mcp(t, tools, receipt);
+  const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };
+  const draft = await run(opts, n => n === 1 ? useTools([["matter_create"],["create_document"]]) : answer("错误的重复执行"));
+  assert.equal(draft.requests.length, 1);
+  assert.deepEqual(calls.map(c => c.name), ["matter_create"]);
+  assert.equal(draft.last.type, "completed");
+  assert.match(draft.last.finalText, /已启动后台任务，由小舟负责/);
+  assert.doesNotMatch(draft.last.finalText, /已生成|已交付/);
+  const next = await run({ ...opts, resumeSessionId: draft.id, prompt: "刚才的任务" });
+  const history = next.requests[0].messages.find(m => m.role === "assistant");
+  assert.ok(JSON.stringify(history).includes(draft.last.finalText));
+  assert.ok(!history.tool_calls?.length);
+
+  const continueRun = overrides => run({ ...opts, ...overrides }, n => n === 1 ? useTools([["matter_create"]]) : answer("继续处理中"));
+  const bg = await continueRun({ sessionTaskScope: "scope" });
+  assert.equal(bg.last.finalText, "继续处理中");
+  receipt.matterId = "";
+  const invalid = await continueRun({});
+  assert.equal(invalid.requests.length, 2);
+  assert.equal(invalid.last.finalText, "继续处理中");
 });
 
 test("Pi keeps inline documents grounded and defers the reader only when source files are absent", async t => {

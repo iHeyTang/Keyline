@@ -109,6 +109,7 @@ export class PiTools {
   private readonly changedAt = new Map<string, number>();
   private changes = 0;
   stopped?: string;
+  handoff?: string;
 
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
@@ -138,7 +139,7 @@ export class PiTools {
     const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
     // The foreground desk can require a tracked handoff for formal work.
     // Make its schema visible before the first call, not after a failed guess.
-    const handoff = this.request.systemContext.includes("matter_create") && !tabular
+    const handoff = this.request.piForegroundDesk && !tabular
       && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query);
     // With only inline source material the writer verifies its own output.
     // Leave the reader discoverable for further inspection or recovery.
@@ -223,6 +224,18 @@ export class PiTools {
           const canView = tool.annotations && this.catalog.get("view_image")?.annotations?.readOnlyHint;
           ({ text, images } = await unpackToolResult(actual, result, canView ? id => call("view_image", { id }) : undefined));
           if (!failed && tool.annotations) {
+            if ((actual === "matter_create" || actual === "secretary_create_matter")
+                && this.request.piForegroundDesk && !this.request.sessionTaskScope) {
+              const receipt = JSON.parse(text);
+              if (typeof receipt?.matterId === "string" && receipt.matterId.trim()
+                  && typeof receipt.ownerAgentId === "string" && receipt.ownerAgentId.trim()
+                  && receipt.matterPhase === "planning" && receipt.ok !== false) {
+                const owner = typeof receipt.ownerName === "string"
+                  ? boundText(redact(receipt.ownerName, endpoint.token).replace(/\s+/g, " ").trim(), 90) : "";
+                this.handoff = owner ? `已启动后台任务，由${owner}负责。完成后可在任务中查看结果。`
+                  : "已启动后台任务，完成后可在任务中查看结果。";
+              }
+            }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
               const receipt = JSON.parse(text);
               if (receipt?.ok === false) failed = true;
@@ -255,6 +268,7 @@ export class PiTools {
 
   async before(name: string, args: unknown) {
     this.signal.throwIfAborted();
+    if (this.handoff) return { block: true, terminate: true, reason: "已交接后台，跳过重复的前台操作。" };
     if (this.stopped) return this.block(this.stopped);
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;

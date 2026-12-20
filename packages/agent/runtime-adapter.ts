@@ -89,6 +89,8 @@ export type RuntimeBrokerDetachHook = () => BrokerAdapterAttachState | null;
 export interface RuntimeLaunchRequest {
   externalTrustScope?: string;
   sessionTaskScope?: string;
+  /** On the foreground desk a confirmed matter handoff ends Pi's current turn. */
+  piForegroundDesk?: boolean;
   runId: string;
   channelId: string;
   taskId?: string;

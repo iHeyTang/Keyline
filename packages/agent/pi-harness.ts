@@ -252,6 +252,12 @@ export async function runPiHarness(
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: tools.current() } }),
       finishTurn: ({ message, toolResults }) => {
         if (tools.stopped || signal.aborted) return { action: "end" };
+        // A native matter receipt confirms assignment, never file delivery.
+        // Don't pay for a second agent to repeat the work in the foreground.
+        if (tools.handoff) {
+          if (!agent!.hasQueuedMessages()) return { action: "end" };
+          tools.handoff = undefined; // An accepted steer still needs processing.
+        }
         if (message.stopReason === "length") {
           failure = "本轮已达到输出上限，请缩小范围后继续。";
           return { action: "end" };
@@ -330,7 +336,7 @@ export async function runPiHarness(
     });
     emit({ type: "session_bound", externalSessionId: sessionId, model: MODEL.id });
     request.onSteerReady?.(async ({ text, inlineImages: images }) => {
-      if (!agent?.state.isStreaming || signal.aborted || tools.stopped) return false;
+      if (!agent?.state.isStreaming || signal.aborted || tools.stopped || tools.handoff) return false;
       const message: AgentMessage = { role: "user", timestamp: Date.now(), content: [{ type: "text", text }, ...inlineImages(images)] };
       agent.steer(message);
       question += "\n" + text;
@@ -339,7 +345,11 @@ export async function runPiHarness(
     signal.throwIfAborted();
     await Promise.race([agent.prompt(contextFiles + prompt(request, sameScope && !resumed), inlineImages(request.inlineImages)), cancelled]);
     signal.throwIfAborted();
-    const last = final as AssistantMessage | undefined;
+    let last = final as AssistantMessage | undefined;
+    if (last && tools.handoff && !tools.stopped && !failure) {
+      answer = tools.handoff;
+      last = { ...last, content: [{ type: "text", text: answer }], stopReason: "stop" };
+    }
     if (tools.stopped || failure || !last || last.stopReason !== "stop" || !answer.trim()) {
       emit({ type: "failed", error: tools.stopped ?? failure ?? "内置 AI 未返回完整答复，请检查网络与云服务状态。" });
       return;
