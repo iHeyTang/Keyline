@@ -131,8 +131,10 @@ function startMockAgentWeChatApi(token) {
       } else {
         res.end(JSON.stringify({
           status: "confirmed",
-          userId: "wxid_owner_1",
-          nickname: "Boss",
+          // The device confirmed by QR must be the same one returned by /api/status.
+          // Its conversation peer is separately authorized in the binding below.
+          userId: "wxid_bot_self",
+          nickname: "WeChatBot",
           token,
         }));
       }
@@ -200,6 +202,22 @@ function startMockAgentWeChatApi(token) {
     });
   });
 }
+
+test("a real personal connector cannot send from a different logged-in account", async t => {
+  if (!AGENT_WECHAT_PLUGIN_DIR) return t.skip("Standalone checkout without the personal connector");
+  const api = await startMockAgentWeChatApi("");
+  t.after(() => api.close());
+  const { store, manager, registry } = createHarness(t);
+  const packageData = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
+  await registry.importPlugin({archiveBuffer:packageData.archive});
+  const endpoint = store.connectors.upsertEndpoint({
+    platform:"ext:agent-wechat", label:"Other", enabled:true, identityKind:"user_oauth",
+    externalAppId:"wxid_other", config:{baseUrl:api.baseUrl,manageSidecar:false},
+  });
+  await assert.rejects(manager.sendViaEndpoint(endpoint.id,{externalChatId:"wxid_owner_1"},{text:"must not send"}),
+    /账号身份|个人账号|账号不匹配/);
+  assert.equal(api.sent.length,0);
+});
 
 test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
   if (!AGENT_WECHAT_PLUGIN_DIR) {
@@ -280,6 +298,7 @@ test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboa
   assert.equal(qrPoll2.endpoint.platform, "ext:agent-wechat");
   assert.equal(qrPoll2.endpoint.identityKind, "user_oauth");
   assert.ok(qrPoll2.record);
+  assert.equal(qrPoll2.endpoint.externalAppId, "wxid_bot_self");
   // Personal-account IM defaults: open friend DMs + disabled groups + approval required before outbound replies
   assert.equal(qrPoll2.record.binding.scope.dmPolicy, "open");
   assert.equal(qrPoll2.record.binding.scope.groupPolicy, "disabled");
