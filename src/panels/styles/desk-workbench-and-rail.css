@@ -5890,19 +5890,51 @@
 }
 
 .pp-task-rail-jump {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   padding: 0;
   border: 0;
   background: transparent;
   font: inherit;
   text-align: left;
-  color: var(--keyline-text-secondary);
+  color: var(--keyline-accent);
   cursor: pointer;
+}
+
+.pp-task-rail-jump > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-task-rail-item:not([data-unseen]):not(:hover) .pp-task-rail-jump:not(:focus-visible) {
+  color: var(--keyline-text-secondary);
 }
 
 .pp-task-rail-jump:is(:hover, :focus-visible) {
   color: var(--keyline-accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.pp-task-jump-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  padding: 10px 16px;
+  color: var(--keyline-text-secondary);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  font-size: 13px;
+}
+
+.pp-task-jump-notice button {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--keyline-accent);
+  cursor: pointer;
 }
 
 .pp-task-rail-hover-actions {

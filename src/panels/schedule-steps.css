@@ -24,4 +24,55 @@
 .pp-sched-var > * { flex: 1 1 135px; min-width: 0; }
 .pp-sched-review summary { cursor: pointer; font-weight: 500; }
 .pp-sched-review ol { padding-inline-start: 20px; margin: 8px 0; }
-.pp-sched-warning { color: var(--keyline-text-secondary); font-size: 12px; }
+.pp-schedule-editor .pp-sched-minute { flex: 0 0 116px; }
+.pp-schedule-editor .pp-auto-advanced-badge {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.pp-schedule-editor .pp-project-advanced-toggle { max-width: 100%; }
+.pp-schedule-editor .pp-project-advanced-toggle > span:first-of-type { white-space: nowrap; }
+.pp-sched-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pp-sched-inputs:empty { display: none; }
+.pp-sched-inputs > :is([data-kind="json"], [data-kind="textarea"], :only-child, :first-child:nth-last-child(odd)) { grid-column: 1 / -1; }
+.pp-sched-inputs .pp-onboard-field { min-width: 0; }
+.pp-schedule-editor .pp-sched-fields :is(.pp-onboard-input, .pp-onboard-textarea, .pp-onboard-select.keyline-capsule-select) {
+  background-color: var(--pp-paper-bg);
+}
+.pp-sched-review details { scroll-margin-bottom: 16px; }
+.pp-sched-review .pp-sched-prompt { max-height: 6em; overflow-y: auto; white-space: pre-wrap; }
+.pp-schedule-editor .pp-org-modal-footer > * { flex-shrink: 0; }
+.pp-schedule-editor .pp-org-modal-footer > :is(.pp-sched-jump, .pp-sched-state) {
+  min-width: 0;
+  flex-shrink: 1;
+  margin-right: auto;
+}
+.pp-sched-state {
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pp-sched-jump {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  color: var(--desktop-accent, #1675df);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.pp-sched-jump span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-sched-jump:hover span:first-child { text-decoration: underline; }
+@media (max-width: 480px) {
+  .pp-sched-inputs, .pp-schedule-editor .pp-auto-modal-grid { grid-template-columns: minmax(0, 1fr); }
+  .pp-schedule-editor .pp-sched-timing-row { flex-wrap: wrap; }
+}

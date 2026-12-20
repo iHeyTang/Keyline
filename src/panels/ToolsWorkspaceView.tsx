@@ -293,6 +293,7 @@ export function ToolsWorkspaceView({
   const setError = useNotice("error");
   const showNotice = useNotice();
   const [schemaRunning, setSchemaRunning] = useState(false);
+  const runGeneration = useRef(0);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
   const [lastRunInput, setLastRunInput] = useState<{ toolId: string; input: Record<string, unknown> } | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
@@ -428,6 +429,7 @@ export function ToolsWorkspaceView({
     setMenuOpen(false);
     setSettingsModalOpen(false);
     setToolDataInfo(null);
+    runGeneration.current++;
     setSchemaRunning(false);
     setSchemaResult(null);
     setLastRunInput(null);
@@ -694,6 +696,7 @@ export function ToolsWorkspaceView({
 
   const handleSchemaRun = async (args: Record<string, unknown>) => {
     if (!selectedTool || schemaRunning) return;
+    const generation = ++runGeneration.current;
     setSchemaRunning(true);
     setSchemaError(null);
     try {
@@ -705,6 +708,7 @@ export function ToolsWorkspaceView({
           actor: "human",
         },
       });
+      if (generation !== runGeneration.current) return;
       setLastRunInput({ toolId: selectedTool.id, input: args });
       setSchemaResult({
         output: res.output,
@@ -716,9 +720,11 @@ export function ToolsWorkspaceView({
       void loadTools();
       onToolsChanged?.();
     } catch (failure) {
+      if (generation !== runGeneration.current) return;
+      setLastRunInput(null);
       setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : tr("运行小工具失败。", "Failed to run Micro-Tool."));
     } finally {
-      setSchemaRunning(false);
+      if (generation === runGeneration.current) setSchemaRunning(false);
     }
   };
 
@@ -1146,6 +1152,7 @@ export function ToolsWorkspaceView({
                   <div className="tools-ws-schema-scroll">
                     <div className="tools-ws-schema-inner">
                       <ToolSchemaForm
+                        key={selectedTool.id}
                         schema={selectedTool.inputSchema}
                         submitLabel={tr("运行", "Run")}
                         running={schemaRunning}
@@ -1153,6 +1160,9 @@ export function ToolsWorkspaceView({
                         result={schemaResult}
                         error={schemaError}
                         onRun={handleSchemaRun}
+                        onScheduleResult={onToolToSchedule && selectedTool.enabled && selectedTool.sourceKind !== "builtin" && lastRunInput?.toolId === selectedTool.id
+                          ? () => onToolToSchedule(selectedTool, lastRunInput.input)
+                          : undefined}
                         onOpenLink={onOpenLink}
                       />
                     </div>

@@ -38,7 +38,7 @@ import {
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
 } from "../shared/matter-disposition";
-import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../shared/matter-attention";
+import { attentionActionLabel, matterAttention, pendingByMatter, type MatterAttentionTarget } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
@@ -1660,13 +1660,15 @@ export const TasksView = memo(function TasksView({
               <button
                 type="button"
                 className="pp-task-rail-meta-text pp-task-rail-jump"
-                title={subtitleText}
-                aria-label={tr("查看 {title}", "View {title}", { title: subtitleText })}
+                data-no-task-drag="true"
+                title={attentionActionLabel(attention.target.kind, subtitleText)}
+                aria-label={attentionActionLabel(attention.target.kind, subtitleText)}
+                onPointerDown={(event) => event.stopPropagation()}
                 onClick={(event) => {
                   event.stopPropagation();
                   handleSelectMatterItem(matter.task.id, attention.target);
                 }}
-              >{subtitleText}</button>
+              ><span>{subtitleText}</span><span aria-hidden="true">›</span></button>
             ) : (
               <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
             )}

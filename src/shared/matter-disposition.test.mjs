@@ -302,7 +302,7 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
     "待确认",
   );
   assert.equal(decision.iconTone, "warn");
-  assert.deepEqual(decision.railTag, { label: "待拍板", tone: "warn" });
+  assert.deepEqual(decision.railTag, { label: "待确认", tone: "warn" });
 
   const interrupted = resolveMatterSidebarStatus(
     makeMatter("interrupted", { disposition: "needs_action", matterPhase: "interrupted" }),

@@ -30,8 +30,10 @@ import { detectContextResources } from "../shared/agent-context-routing";
 import { resolveTaskDestination } from "../shared/task-dispatch";
 import {
   backgroundTaskMaterials,
+  backgroundTaskSelection,
   buildBackgroundTaskPayload,
   getBackgroundTaskPlaceholder,
+  selectTaskMaterials,
   partitionContextPartners,
   shouldAutoSendPartnerHandoff,
 } from "../shared/context-panel-model";
@@ -336,6 +338,7 @@ export function ContextPanel() {
   const [activeId, setActiveId] = useState<string>();
   const [inlineRun, setInlineRun] = useState<InlineRunState | null>(null);
   const [bgTaskComposer, setBgTaskComposer] = useState<BackgroundTaskComposerState | null>(null);
+  const bgTaskDraft = useRef<BackgroundTaskComposerState | null>(null);
   const [tweakText, setTweakText] = useState("");
 
   const panel = useRef<HTMLElement>(null);
@@ -445,6 +448,7 @@ export function ContextPanel() {
     const clear = () => {
       abortActiveStream();
       ++generation.current;
+      bgTaskDraft.current = null;
       pending.current = false;
       setBusy(false);
       setSnapshot(null);
@@ -788,9 +792,8 @@ export function ContextPanel() {
     selectedAgentId: bgTaskComposer?.ownerAgentId,
     defaultAgentId: defaultAgent?.id,
   });
-  const materialOverflow = materials.filter((m) =>
-    (m.kind === "image" || m.kind === "file") && !bgTaskComposer?.excluded.includes(m.key),
-  ).length > 6;
+  const { summary: materialSummary, count: materialCount, overflow: materialOverflow } =
+    backgroundTaskSelection(materials, bgTaskComposer?.excluded ?? []);
   const inDetailView = Boolean(inlineRun || bgTaskComposer);
 
   const choices = useMemo(() => menuItems.map((m) => m.id), [menuItems]);
@@ -1132,7 +1135,7 @@ export function ContextPanel() {
     setError("");
     setTweakText("");
     setInlineRun(null);
-    setBgTaskComposer({
+    setBgTaskComposer(bgTaskDraft.current ?? {
       action,
       instruction: "",
       projectId: activeProjectId ?? "",
@@ -1146,6 +1149,12 @@ export function ContextPanel() {
         requestAnimationFrame(() => bgTaskInputRef.current?.focus());
       })
       .catch(() => {});
+  }
+
+  function leaveBackgroundTask() {
+    if (!bgTaskComposer || bgTaskComposer.submitting) return;
+    bgTaskDraft.current = { ...bgTaskComposer, error: "" };
+    setBgTaskComposer(null);
   }
 
   async function submitBackgroundTask() {
@@ -1186,6 +1195,7 @@ export function ContextPanel() {
       const ownerName = (payload.ownerAgentId ? agentsById.get(payload.ownerAgentId)?.name : undefined)
         ?? defaultAgent?.name
         ?? tr("伙伴", "Partner");
+      bgTaskDraft.current = null;
       setBgTaskComposer(null);
       setInlineRun({
         action,
@@ -1195,9 +1205,9 @@ export function ContextPanel() {
         status: "done",
         history: [],
         output: tr(
-          "已派发后台任务「{title}」，{owner} 正在后台推进，完成后将通过系统通知与桌宠提醒你。",
-          "Dispatched background task \"{title}\". {owner} is working on it in the background and will notify you via system notification and Desktop Pet when done.",
-          { title: payload.title, owner: ownerName },
+          "已将「{title}」交给{owner}。{summary}",
+          "Assigned “{title}” to {owner}. {summary}",
+          { title: payload.title, owner: ownerName, summary: [destination.project?.name, materialSummary].filter(Boolean).join(" · ") },
         ),
       });
     } catch (failure) {
@@ -1437,9 +1447,7 @@ export function ContextPanel() {
     if (key === "Escape") {
       if (!repeat) {
         if (bgTaskComposer) {
-          if (!bgTaskComposer.submitting) {
-            setBgTaskComposer(null);
-          }
+          leaveBackgroundTask();
         } else if (inlineRun) {
           if (inlineRun.status === "running" || inlineRun.status === "streaming") {
             abortActiveStream();
@@ -1537,7 +1545,7 @@ export function ContextPanel() {
     >
       {bgTaskComposer ? (
         <form
-          className="context-inline-result"
+          className="context-inline-result context-bg-form"
           aria-label={tr("新建后台任务", "New background task")}
           onSubmit={(e) => {
             e.preventDefault();
@@ -1549,7 +1557,7 @@ export function ContextPanel() {
               type="button"
               className="context-inline-back"
               disabled={bgTaskComposer.submitting}
-              onClick={() => setBgTaskComposer(null)}
+              onClick={leaveBackgroundTask}
             >
               {tr("← 返回", "← Back")}
             </button>
@@ -1557,6 +1565,22 @@ export function ContextPanel() {
           </header>
 
           <div className="context-bg-body">
+            {materials.length > 1 && (
+              <div className="context-bg-summary">
+                <span role="status">
+                  {materialCount
+                    ? tr("已选 {n}/{total} · {items}", "{n}/{total} · {items}",
+                      { n: materialCount, total: materials.length, items: materialSummary })
+                    : tr("未选材料，仅发送要求", "Instructions only")}
+                </span>
+                <button type="button" disabled={bgTaskComposer.submitting}
+                  onClick={() => setBgTaskComposer(prev => prev && ({
+                    ...prev, error: "", excluded: materialCount ? materials.map(m => m.key) : [],
+                  }))}>
+                  {materialCount ? tr("清空选择", "Clear") : tr("全选", "Select all")}
+                </button>
+              </div>
+            )}
             {materials.length > 0 && (
               <div className="context-bg-materials" role="group" aria-label={tr("随任务发送的材料", "Included materials")}>
                 {materials.map((item) => (
@@ -1580,14 +1604,18 @@ export function ContextPanel() {
                 ))}
               </div>
             )}
-            {materialOverflow && <div className="context-inline-error">{tr("图片和文件合计最多勾选 6 个。", "Select up to 6 files and images.")}</div>}
+            {materialOverflow > 0 && <div className="context-inline-error" role="alert">
+              {tr("图片和文件最多 6 个，请再取消 {n} 个。", "Deselect {n} more. Maximum 6 files and images.", { n: materialOverflow })}
+            </div>}
             <textarea
               ref={bgTaskInputRef}
               className="context-bg-input"
               rows={3}
               value={bgTaskComposer.instruction}
               disabled={bgTaskComposer.submitting}
-              placeholder={snapshot ? getBackgroundTaskPlaceholder(snapshot) : tr("说说希望后台怎么处理…", "Describe what should happen in the background…")}
+              placeholder={!materialCount ? tr("输入任务要求，不附带材料…", "Enter instructions without materials…")
+                : materialCount === 1 && snapshot ? getBackgroundTaskPlaceholder(selectTaskMaterials(snapshot, bgTaskComposer.excluded))
+                : tr("希望伙伴怎样处理这些材料？", "What should the partner do with these materials?")}
               aria-label={tr("后台任务处理要求", "Background task instructions")}
               onCompositionStart={bgTaskIme.onCompositionStart}
               onCompositionEnd={bgTaskIme.onCompositionEnd}
@@ -1637,7 +1665,7 @@ export function ContextPanel() {
                   value={destination.agent?.id ?? ""}
                   onChange={(e) => {
                     const ownerAgentId = e.target.value;
-                    setBgTaskComposer((prev) => (prev ? { ...prev, ownerAgentId } : prev));
+                    setBgTaskComposer((prev) => (prev ? { ...prev, ownerAgentId, error: "" } : prev));
                   }}
                 >
                   {activePartners.map((agent) => (
@@ -1653,7 +1681,7 @@ export function ContextPanel() {
             <button
               type="submit"
               className="context-inline-btn is-primary"
-              disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting || materialOverflow || Boolean(destination.error)}
+              disabled={!bgTaskComposer.instruction.trim() || bgTaskComposer.submitting || materialOverflow > 0 || Boolean(destination.error)}
             >
               {bgTaskComposer.submitting ? tr("派发中…", "Dispatching…") : tr("派发任务 ↵", "Dispatch Task ↵")}
             </button>

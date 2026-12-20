@@ -1,4 +1,4 @@
-import type { ApprovalRequest, MatterSummary } from "../../packages/agent/protocol.ts";
+import type { ApprovalRequest, MatterSummary, MatterXray } from "../../packages/agent/protocol.ts";
 import { formatApprovalDisplayTitle } from "./approval-presentation.ts";
 import { tr } from "./i18n.ts";
 import { getMatterDeliveredTimestamp, isMatterUnseen, resolveMatterInteractionState } from "./matter-disposition.ts";
@@ -11,6 +11,38 @@ export interface MatterAttention {
   target?: MatterAttentionTarget;
 }
 
+/** A link may survive deletion or a refresh. Do not acknowledge a different delivery while resolving it. */
+export function deliveryJumpState(
+  target: MatterAttentionTarget | undefined, detail: MatterXray | null | undefined, listed?: MatterSummary | null,
+) {
+  if (!target || target.kind === "approval") return "none";
+  if (!detail || (listed && listed.task.id !== detail.matter.task.id)) return "loading";
+  if ((listed?.lastDeliveredAt ?? 0) > getMatterDeliveredTimestamp(detail.matter)) return "outdated";
+  if (target.kind === "artifact") return detail.artifacts?.some(item => item.id === target.id) ? "ready" : "missing";
+  const doc = detail.documents?.find(item => item.id === target.id);
+  if (!doc) return "missing";
+  const latest = listed?.latestDeliverable;
+  return latest?.kind === "document" && latest.id === doc.id && doc.currentRevision < latest.revision
+    ? "outdated" : "ready";
+}
+
+export function missingTargetLabel(kind: MatterAttentionTarget["kind"] | "outdated") {
+  switch (kind) {
+    case "outdated": return tr("最新内容尚未同步。", "The latest content has not synced yet.");
+    case "approval": return tr("这项确认已不在待处理列表中。", "This decision is no longer pending.");
+    case "document": return tr("暂时找不到这份文档。", "This document is unavailable.");
+    case "artifact": return tr("暂时找不到这个文件。", "This file is unavailable.");
+  }
+}
+
+export function attentionActionLabel(kind: MatterAttentionTarget["kind"], title: string) {
+  switch (kind) {
+    case "approval": return tr("查看待确认事项「{title}」", "View decision {title}", { title });
+    case "document": return tr("阅读文档「{title}」", "Read document {title}", { title });
+    case "artifact": return tr("查看文件「{title}」", "View file {title}", { title });
+  }
+}
+
 /** A list preview or cached detail predating the listed result cannot acknowledge it. */
 export function loadedDeliveryKey(
   detail: MatterSummary | null | undefined,
@@ -18,7 +50,8 @@ export function loadedDeliveryKey(
 ): string | undefined {
   if (!detail || !isMatterUnseen(detail)) return;
   const at = getMatterDeliveredTimestamp(detail);
-  if (listed && (listed.task.id !== detail.task.id || (listed.lastDeliveredAt ?? 0) > at)) return;
+  if (listed && (listed.task.id !== detail.task.id || (listed.lastDeliveredAt ?? 0) > at
+    || (listed.lastViewedAt ?? 0) >= at || listed.pendingDecisionCount > 0)) return;
   return `${detail.task.id}:${at}`;
 }
 
@@ -31,6 +64,22 @@ export function pendingByMatter(approvals: readonly ApprovalRequest[]) {
     if (!first || first.createdAt > approval.createdAt) result.set(id, approval);
   }
   return result;
+}
+
+/** Keep the row, its filter, and the navigation count in sync if approvals arrive before task summaries. */
+export function withPendingApprovals(matters: readonly MatterSummary[], approvals: readonly ApprovalRequest[]) {
+  const ids = new Map<string, Set<string>>();
+  for (const approval of approvals) {
+    const taskId = approval.rootTaskId || approval.taskId;
+    if (!taskId || approval.status !== "pending") continue;
+    const group = ids.get(taskId) ?? new Set<string>();
+    group.add(approval.id);
+    ids.set(taskId, group);
+  }
+  return matters.map(matter => {
+    const count = ids.get(matter.task.id)?.size ?? 0;
+    return count > (matter.pendingDecisionCount ?? 0) ? { ...matter, pendingDecisionCount: count } : matter;
+  });
 }
 
 export function matterAttention(matter: MatterSummary, approval?: ApprovalRequest): MatterAttention | undefined {

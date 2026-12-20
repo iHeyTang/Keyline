@@ -13349,7 +13349,7 @@ export class AgentEngine {
           schedule = undefined;
         }
         if (schedule?.useSavedPrompt && !schedule.toolId) {
-          scheduledText = renderSchedulePrompt(schedule.text, schedule.variableValues ?? {}, { ...formatDateTokens(), toolOutput: "" }).text;
+          scheduledText = renderSchedulePrompt(schedule.text, schedule.variableValues ?? {}, { ...formatDateTokens(new Date(task.createdAt)), toolOutput: "" }).text;
         } else if (schedule && (schedule.toolId || schedule.playbookId)) {
           this.runningZeroTokenTaskIds.add(task.id);
           void this.executeScheduledPipelineTask(task, schedule, attachments, channelId, agent)
@@ -17577,7 +17577,7 @@ export class AgentEngine {
     channelId: string,
     agent: AgentProfile,
   ) {
-    const tokens = formatDateTokens();
+    const tokens = formatDateTokens(schedule.useSavedPrompt ? new Date(task.createdAt) : undefined);
     let toolOutputText = "";
     let toolRawOutput: unknown = undefined;
     let toolTitle = "";

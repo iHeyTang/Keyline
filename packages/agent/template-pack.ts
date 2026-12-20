@@ -20,7 +20,9 @@ import {
 import {
   exportMicroToolPackage,
   importMicroToolArchive,
+  importMicroToolPackage,
   inspectMicroToolImport,
+  MICRO_TOOL_MANIFEST_FILE,
 } from "./micro-tool-runner.ts";
 import { MICRO_TOOL_ELEVATED_PERMISSIONS } from "./micro-tool-host-api.ts";
 import {
@@ -1047,8 +1049,11 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     }
   }
 
+  const scheduleOwners = new Set([...scheduleIds].map(id => scheduleById.get(id)?.targetAgentId));
   for (const agentId of agentIds) {
     collectPartnerCapabilities(agentId);
+    // Adding a schedule's partner should not offer that person's unrelated work on the next preflight.
+    if (scheduleOwners.has(agentId)) continue;
     for (const pb of allPlaybooks) {
       if (!pb.isBuiltin && pb.agentId === agentId && !playbookIds.has(pb.id)) {
         linkedPlaybookIds.add(pb.id);
@@ -1237,8 +1242,10 @@ export function buildPackDraftPreflight(
     && counts.automations === 0;
 
   const firstPlugin = resolvedPlugins[0]?.preview;
+  const focusSchedule = !firstPlugin && counts.automations === 1 ? resolved.schedules[0] : undefined;
   const firstTitle =
     firstPlugin?.name
+    || focusSchedule?.title
     || resolved.partners[0]?.name
     || resolved.playbooks[0]?.title
     || resolved.tools[0]?.title
@@ -1246,11 +1253,18 @@ export function buildPackDraftPreflight(
     || resolved.schedules[0]?.title
     || "我的 Keyline 套件";
   const suggestedTitle =
-    suggestedKind === "bundle" && (counts.partners + counts.playbooks + counts.tools + counts.skills + (counts.plugins ?? 0)) > 1
+    suggestedKind === "bundle" && !focusSchedule && (counts.partners + counts.playbooks + counts.tools + counts.skills + (counts.plugins ?? 0)) > 1
       ? `${firstTitle} 套件`
       : firstTitle;
   const suggestedSummary =
     firstPlugin?.tagline
+    || (counts.automations ? [
+      `${counts.automations} 个定时任务`,
+      counts.partners && `${counts.partners} 个伙伴`,
+      counts.playbooks && `${counts.playbooks} 条指令`,
+      counts.tools && `${counts.tools} 个小工具`,
+      counts.skills && `${counts.skills} 项技能`,
+    ].filter(Boolean).join("、") + "，定时任务导入后暂停" : "")
     || resolved.partners[0]?.description
     || resolved.playbooks[0]?.description
     || resolved.tools[0]?.description
@@ -1272,7 +1286,7 @@ export function buildPackDraftPreflight(
       firstPlugin?.slug || resolved.tools[0]?.slug || resolved.skills[0]?.id || resolved.partners[0]?.slug || suggestedTitle,
     ),
     suggestedSummary: suggestedSummary.slice(0, 300),
-    suggestedCategory: firstPlugin ? mapPluginCategoryToKpackCategory(firstPlugin.category) : "engineering",
+    suggestedCategory: firstPlugin ? mapPluginCategoryToKpackCategory(firstPlugin.category) : counts.automations ? "ops" : "engineering",
     ...(firstPlugin?.version ? { suggestedVersion: firstPlugin.version } : {}),
     ...(firstPlugin?.iconDataUrl ? { suggestedIcon: firstPlugin.iconDataUrl } : {}),
     isStandalonePlugin,
@@ -1860,11 +1874,12 @@ export function inspectKpackArchive(
     warnings.push("该 .kpack 文件未包含完整性校验清单，安装前请确认来源可信。");
   }
 
-  const existingAgents = store.workspace.listAgents(false);
+  const previewOrgId = store.workspace.getActiveOrganizationId() ?? store.workspace.listOrganizations()[0]?.id;
+  const existingAgents = store.workspace.listAgents(false, previewOrgId);
   const existingPlaybooks = store.workspace.listQuickActions();
   const existingTools = store.workspace.listTools();
   const existingSkills = store.skills.list();
-  const existingSchedules = store.background.schedules();
+  const existingSchedules = store.background.schedules(undefined, previewOrgId);
 
   const agentSlugSet = new Set(existingAgents.map((a) => a.slug.toLowerCase()));
   const agentNameSet = new Set(existingAgents.map((a) => a.name.trim().toLowerCase()));
@@ -1978,6 +1993,17 @@ function uniqueSlug(base: string, existingSet: Set<string>): string {
   const fallback = `${clean}-${randomUUID().slice(0, 4)}`;
   existingSet.add(fallback);
   return fallback;
+}
+
+function copyTitle(title: string, names: Set<string>, maxLength = 120) {
+  for (let i = 1; ; i++) {
+    const suffix = i === 1 ? " (Remix)" : ` (Remix ${i})`;
+    const next = title.slice(0, maxLength - suffix.length) + suffix;
+    if (!names.has(next.toLowerCase())) {
+      names.add(next.toLowerCase());
+      return next;
+    }
+  }
 }
 
 export async function installKpackArchive(
@@ -2195,6 +2221,8 @@ export async function installKpackArchive(
   // 2. Install .ktool Micro-Tools next so Partners can bind them
   const existingTools = new Map(store.workspace.listTools().map((t) => [t.slug.toLowerCase(), t]));
   const rootToolsDir = join(store.dataDir, "micro-tools");
+  const usedToolNames = new Set([...existingTools.values()].map(t => t.title.trim().toLowerCase()));
+  const usedToolSlugs = new Set([...existingTools.keys(), ...(existsSync(rootToolsDir) ? readdirSync(rootToolsDir).map(s => s.toLowerCase()) : [])]);
   for (const toolRef of manifest.contents.tools ?? []) {
     if (selectedTools && !selectedTools.has(toolRef.slug)) continue;
     const toolBuf = entryMap.get(toolRef.archivePath);
@@ -2208,20 +2236,40 @@ export async function installKpackArchive(
       skipped.push(`小工具「${toolRef.title}」已存在，已跳过`);
       continue;
     }
+    // The importer replaces its destination. Resolve the copy's identity in a
+    // temporary directory first so an existing tool's files stay untouched.
+    const stagingRoot = mkdtempSync(join(tmpdir(), "keyline-remix-tool-"));
     try {
-      const toolInput = importMicroToolArchive(toolBuf, rootToolsDir, "community_package");
-      if (existing && conflictMode === "rename_copy") {
-        const remixedSlug = uniqueSlug(`${toolInput.slug}-remix`, new Set(existingTools.keys()));
-        toolInput.id = `tool:${remixedSlug}`;
-        toolInput.slug = remixedSlug;
-        toolInput.title = `${toolInput.title} (Remix)`;
+      const staged = importMicroToolArchive(toolBuf, stagingRoot, "community_package");
+      if (!staged.packageDir || staged.slug !== toolRef.slug) throw new Error("小工具标识与套装清单不一致。");
+      if (existing?.sourceKind === "builtin") throw new Error("不能替换内置小工具。");
+      const metadataPath = join(staged.packageDir, MICRO_TOOL_MANIFEST_FILE);
+      const metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+      if (usedToolSlugs.has(staged.slug) && conflictMode === "rename_copy") {
+        metadata.slug = uniqueSlug(`${staged.slug.slice(0, 40)}-remix`, usedToolSlugs);
+        metadata.id = `tool:${metadata.slug}`;
+        metadata.title = copyTitle(staged.title, usedToolNames);
+      } else if (existing) {
+        metadata.id = existing.id;
       }
+      const sameId = store.workspace.findTool(metadata.id?.trim() || `tool:${metadata.slug}`);
+      if (sameId && sameId.slug !== metadata.slug) {
+        throw new Error("该标识已被其他小工具使用。");
+      }
+      if (metadata.slug !== staged.slug || (existing && metadata.id !== staged.id)) {
+        writeFileSync(metadataPath, JSON.stringify(metadata, null, 2));
+      }
+      const toolInput = importMicroToolPackage(staged.packageDir, rootToolsDir, "community_package", undefined, { sourceRef: null });
       const saved = store.workspace.upsertTool(toolInput);
+      usedToolSlugs.add(saved.slug);
+      usedToolNames.add(saved.title.trim().toLowerCase());
       installedToolIdMap.set(toolRef.slug, saved.id);
       existingTools.set(saved.slug.toLowerCase(), saved);
       created.tools.push({ id: saved.id, slug: saved.slug, title: saved.title });
     } catch (err) {
       warnings.push(`安装小工具「${toolRef.title}」失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      rmSync(stagingRoot, { recursive: true, force: true });
     }
   }
 
@@ -2239,6 +2287,7 @@ export async function installKpackArchive(
   // 3. Install Partners (rewiring skills & tools, respecting Remix overrides)
   const existingAgents = store.workspace.listAgents(false, orgId);
   const existingAgentSlugs = new Set(existingAgents.map((a) => a.slug.toLowerCase()));
+  const existingAgentNames = new Set(existingAgents.map(a => a.name.trim().toLowerCase()));
   const existingAgentBySlug = new Map(existingAgents.map((a) => [a.slug.toLowerCase(), a]));
 
   for (const p of manifest.contents.partners ?? []) {
@@ -2257,14 +2306,16 @@ export async function installKpackArchive(
     const mappedSkillIds = Array.from(
       new Set(
         (p.boundSkillSlugs ?? [])
-          .map((sid) => installedSkillIdMap.get(sid) ?? (store.skills.get(sid)?.id))
+          .map(sid => installedSkillIdMap.get(sid) ?? (manifest.contents.skills?.some(s => s.id === sid)
+            ? undefined : store.skills.get(sid)?.id))
           .filter((id): id is string => Boolean(id)),
       ),
     );
     const mappedToolIds = Array.from(
       new Set(
         (p.boundToolSlugs ?? [])
-          .map((slug) => installedToolIdMap.get(slug) ?? existingTools.get(slug.toLowerCase())?.id)
+          .map(slug => installedToolIdMap.get(slug) ?? (manifest.contents.tools?.some(t => t.slug === slug)
+            ? undefined : existingTools.get(slug.toLowerCase())?.id))
           .filter((id): id is string => Boolean(id)),
       ),
     );
@@ -2277,7 +2328,7 @@ export async function installKpackArchive(
     const isOverwrite = Boolean(existing && conflictMode === "overwrite");
     const finalName =
       existing && conflictMode === "rename_copy" && desiredName === p.name
-        ? `${desiredName} (Remix)`
+        ? copyTitle(desiredName, existingAgentNames, 80)
         : desiredName;
     const finalSlug = isOverwrite ? existing!.slug : uniqueSlug(p.localKey, existingAgentSlugs);
 
@@ -2306,6 +2357,7 @@ export async function installKpackArchive(
   // 4. Install Playbooks (rewiring preferredPartnerKey -> installed agentId)
   const existingPlaybooks = store.workspace.listQuickActions();
   const existingPbByTitle = new Map(existingPlaybooks.map((p) => [p.title.trim().toLowerCase(), p]));
+  const usedShortcutTitles = new Set(existingPbByTitle.keys());
   for (const pb of manifest.contents.playbooks ?? []) {
     if (selectedPlaybooks && !selectedPlaybooks.has(pb.localKey)) continue;
     const existing = existingPbByTitle.get(pb.title.trim().toLowerCase());
@@ -2318,7 +2370,7 @@ export async function installKpackArchive(
     }
     const isOverwrite = Boolean(existing && !existing.isBuiltin && conflictMode === "overwrite");
     const finalTitle =
-      existing && conflictMode === "rename_copy" ? `${pb.title} (Remix)` : pb.title;
+      existing && conflictMode === "rename_copy" ? copyTitle(pb.title, usedShortcutTitles) : pb.title;
     const boundAgentId = pb.preferredPartnerKey ? installedPartnerIdMap.get(pb.preferredPartnerKey) : undefined;
 
     const saved = store.workspace.upsertQuickAction({
@@ -2352,6 +2404,7 @@ export async function installKpackArchive(
   // 5. Install Automation Drafts (ALWAYS disabled on import for safety!)
   const existingSchedules = store.background.schedules(undefined, orgId);
   const existingSchByTitle = new Map(existingSchedules.map((s) => [s.title.trim().toLowerCase(), s]));
+  const usedScheduleTitles = new Set(existingSchByTitle.keys());
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
   for (const auto of manifest.contents.automations ?? []) {
     if (selectedAutomations && !selectedAutomations.has(auto.localKey)) continue;
@@ -2360,7 +2413,9 @@ export async function installKpackArchive(
       skipped.push(`自动化草稿「${auto.title}」已存在，已跳过`);
       continue;
     }
-    const finalTitle = existing && conflictMode === "rename_copy" ? `${auto.title} (Remix)` : auto.title;
+    // Never replace a local schedule's bindings or pause an existing running rule on import.
+    const finalTitle = usedScheduleTitles.has(auto.title.trim().toLowerCase()) ? copyTitle(auto.title, usedScheduleTitles, 320) : auto.title;
+    usedScheduleTitles.add(finalTitle.trim().toLowerCase());
     const boundAgentId = auto.preferredPartnerKey ? installedPartnerIdMap.get(auto.preferredPartnerKey) : undefined;
     try {
       // Resolve only explicitly installed dependencies, including renamed copies.
@@ -2410,6 +2465,10 @@ export async function installKpackArchive(
   // 6. Record installation & Remix genealogy in local ledger
   const installedRecordId = randomUUID();
   const templateSlug = options.sourceSlug || manifest.slug;
+  if (!Object.values(created).some(list => list.length)) {
+    // A no-op should not replace an earlier installation's link to its original assets.
+    return { installedRecordId: "", templateSlug, templateTitle: manifest.title, created, skipped, warnings };
+  }
   const computedSha = options.packSha256 || sha256Hex(archiveBuf);
   const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
   upsertRemixLedgerRecord(store, {

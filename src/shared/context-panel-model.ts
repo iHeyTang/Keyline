@@ -145,6 +145,19 @@ export function selectTaskMaterials(snapshot: ContextTaskSnapshotInput, excluded
   };
 }
 
+export function backgroundTaskSelection(materials: ReturnType<typeof backgroundTaskMaterials>, excluded: readonly string[]) {
+  const selected = materials.filter(m => !excluded.includes(m.key));
+  const attachments = selected.filter(m => m.kind === "file" || m.kind === "image").length;
+  const folders = selected.filter(m => m.kind === "folder").length;
+  // Folders and selected text may be below the fold. Call them out separately from attachments.
+  const summary = [
+    attachments && tr("{n} 个附件", "{n} attachment(s)", { n: attachments }),
+    folders && tr("{n} 个文件夹", "{n} folder(s)", { n: folders }),
+    selected.some(m => m.kind === "text") && tr("文字", "Text"),
+  ].filter(Boolean).join(" · ");
+  return { summary, count: selected.length, overflow: Math.max(0, attachments - 6) };
+}
+
 export function buildBackgroundTaskPayload(params: {
   instruction: string;
   snapshot: ContextTaskSnapshotInput;

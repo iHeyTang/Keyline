@@ -1163,7 +1163,37 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-flat-row.is-task button.m-task-jump {
   color: var(--m-accent);
-  min-height: 28px;
+  min-height: 32px;
+  width: 100%;
+}
+
+.m-task-jump-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding: 6px 16px;
+  background: var(--m-surface-subtle);
+  color: var(--m-text-2);
+  font-size: var(--m-font-summary);
+}
+
+.m-task-jump-notice button {
+  color: var(--m-accent);
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+}
+
+.m-chat-stream-inner [data-approval-target] {
+  scroll-margin-top: 12px;
+}
+
+.m-chat-stream-inner [data-approval-target] .m-approval-card {
+  outline: 2px solid var(--m-accent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--m-accent) 5%, var(--m-surface-subtle));
 }
 
 .m-task-title {
