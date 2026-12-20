@@ -614,11 +614,6 @@
   color: var(--keyline-text-secondary);
 }
 
-.pp-composer-routing-strip[data-tone="purple"] {
-  background: color-mix(in srgb, #8b5cf6 9%, var(--pp-paper-bg));
-  border-color: color-mix(in srgb, #8b5cf6 24%, transparent);
-}
-
 .pp-composer-routing-badge {
   flex: none;
   font-weight: var(--keyline-font-weight-semibold);
@@ -626,25 +621,11 @@
   white-space: nowrap;
 }
 
-.pp-composer-routing-badge[data-tone="purple"] {
-  color: #7c3aed;
-}
-
 .pp-composer-routing-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-composer-routing-badge[data-tone="purple"] {
-    color: #c4b5fd;
-  }
-}
-
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-composer-routing-badge[data-tone="purple"] {
-  color: #c4b5fd;
 }
 
 .pp-xray-embedded .pp-composer-routing-strip {

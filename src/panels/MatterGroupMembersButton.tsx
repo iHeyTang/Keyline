@@ -349,11 +349,9 @@ export const MatterComposerRoutingStrip = memo(function MatterComposerRoutingStr
   });
   if (!hint) return null;
   return (
-    <div className="pp-composer-routing-strip" data-tone={hint.tone} role="status">
-      <span className="pp-composer-routing-badge" data-tone={hint.tone}>
-        {hint.badge}
-      </span>
-      <span className="pp-composer-routing-text">{hint.text}</span>
+    <div className="pp-composer-routing-strip" role="status">
+      <span className="pp-composer-routing-badge">{hint.badge}</span>
+      <span className="pp-composer-routing-text" title={hint.text}>{hint.text}</span>
     </div>
   );
 });

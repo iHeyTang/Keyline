@@ -7,7 +7,7 @@ export const DEFAULT_MATTER_RELAY_MAX_HOPS = 10;
 
 export const MATTER_RELAY_INTENT_LABELS: Record<MatterRelayIntent, string> = {
   collaborate: "协同协助",
-  review: "独立复核",
+  review: "复核",
   revision: "打回修改",
   report_back: "回传结果",
 };
@@ -64,23 +64,23 @@ export function normalizeMatterContextMode(value: unknown): MatterContextMode | 
 /**
  * Harness-level context hygiene policy (domain-agnostic):
  * - Explicit `contextMode` / `freshContext` always wins.
- * - Cross-member handoff to a partner who has not yet built their own session in this task
- *   (or any fresh-eyes request) defaults to `"clean"` (isolated clean context, zero peer noise).
- * - Returning to a partner who already has their own task session defaults to `"continue"`
- *   (resuming only that partner's own session while still receiving only public group updates).
+ * - A new partner starts their own session. A returning partner can resume it,
+ *   including when asked to check a revision.
+ * - Self-review still needs a separate turn to avoid re-entering the caller.
  */
 export function resolveMatterRelayContextMode(params: {
   explicitContextMode?: unknown;
   explicitFreshContext?: unknown;
   intent?: MatterRelayIntent;
   targetHasPriorRunInMatter?: boolean;
+  selfHandoff?: boolean;
 }): MatterContextMode {
   const explicit = normalizeMatterContextMode(params.explicitContextMode);
   if (explicit) return explicit;
   if (typeof params.explicitFreshContext === "boolean") {
     return params.explicitFreshContext ? "clean" : "continue";
   }
-  if (params.intent === "review") return "clean";
+  if (params.selfHandoff) return params.intent === "review" ? "clean" : "continue";
   if (params.intent === "revision" || params.intent === "report_back") return "continue";
   return params.targetHasPriorRunInMatter ? "continue" : "clean";
 }
@@ -98,6 +98,21 @@ export function isDirectMentionFanoutRequestId(requestId?: string | null): boole
 export function isFreshContextRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
   return /^(?:relay|fanout):[^:]+:(?:fresh|clean):/.test(requestId);
+}
+
+/**
+ * Starting with no prior conversation and discarding a session are separate decisions.
+ * Fanout's "clean" marks a first participant, whose session must remain resumable.
+ * A review relay without an explicit fresh marker uses the partner's normal session.
+ * Slash reviews, independent verification and formal review rounds stay isolated.
+ */
+export function usesTemporaryMatterSession(
+  kind: BackgroundTask["taskKind"] | undefined,
+  requestId?: string | null,
+): boolean {
+  if (requestId && isDirectMentionFanoutRequestId(requestId)) return /^fanout:[^:]+:fresh:/.test(requestId);
+  if (isFreshContextRequestId(requestId)) return true;
+  return kind === "review" && !requestId?.startsWith("relay:review:");
 }
 
 export function isMatterRelayMail(mail: Pick<MailboxMessage, "kind" | "hopCount" | "metadata">): boolean {
@@ -161,10 +176,10 @@ export function extractMatterRelayInfoFromMail(mail: MailboxMessage): MatterRela
   const hop = asPositiveInt(meta.relayHop) ?? (mail.hopCount > 0 ? mail.hopCount : 1);
   const maxHops = asPositiveInt(meta.relayMaxHops) ?? DEFAULT_MATTER_RELAY_MAX_HOPS;
   const wokenTaskId = asTrimmed(meta.wokenTaskId) ?? asTrimmed(meta.reviewTaskId);
-  const freshContext = meta.contextMode === "clean"
-    || meta.freshContext === true
-    || (meta.contextMode !== "continue" && intent === "review");
-  const contextMode: MatterContextMode = freshContext ? "clean" : "continue";
+  // Older review requests did not carry a context mode.
+  const legacyFresh = typeof meta.freshContext === "boolean" ? meta.freshContext : intent === "review";
+  const contextMode = normalizeMatterContextMode(meta.contextMode) ?? (legacyFresh ? "clean" : "continue");
+  const freshContext = contextMode === "clean";
   return {
     mailId: mail.id,
     intent,
@@ -200,6 +215,24 @@ export function findRelayInfoForTask(
     if (wokenId !== taskId) continue;
     const info = extractMatterRelayInfoFromMail(mail);
     if (info) return info;
+  }
+  return undefined;
+}
+
+/** Follow the actual dispatch chain. A newer instruction may already be queued. */
+export function findRelayUserInstruction(mails: readonly MailboxMessage[], sourceTaskId?: string): string | undefined {
+  const visited = new Set<string>();
+  let taskId = sourceTaskId;
+  while (taskId && !visited.has(taskId)) {
+    visited.add(taskId);
+    const instruction = mails.find(({ kind, fromAgentId, metadata }) =>
+      kind === "boss_instruction" && !fromAgentId && (
+        metadata?.followupTaskId === taskId || metadata?.reviewTaskId === taskId
+        || (Array.isArray(metadata?.fanoutTaskIds) && metadata.fanoutTaskIds.includes(taskId))
+      ),
+    );
+    if (instruction) return instruction.body.trim();
+    taskId = findRelayInfoForTask(mails, taskId)?.sourceTaskId;
   }
   return undefined;
 }
@@ -343,11 +376,11 @@ export function formatRelayHopGuidance(params: {
 
   if (params.intent === "review") {
     lines.push(
-      "- 复核质量准则：首轮请做全方位系统排查，一次性列全真正影响正确性、完整性、兼容性或安全性的实质问题；现实场景极难触发的纯理论极端边界、风格/偏好类意见只列为非阻塞建议，避免反复揪无意义细枝末节；若是复审，优先验证前序阻塞项是否闭环及本次改动有无新回归。",
+      "- 按用户要求对照原件核查。首轮列全实质问题，复验聚焦上次问题与新增风险。给出位置、证据、影响和建议，区分已核实与未核实项。只要求检查时不改成果、不转派返工。",
     );
   } else if (params.intent === "revision") {
     lines.push(
-      "- 整改质量准则：修复反馈问题时请一并通盘检查同类路径、上下游衔接与边界回归，一次性改彻底并做完关键验证，避免只打局部补丁导致反复返工。",
+      "- 仅修正用户明确授权的问题，通盘检查同类路径和上下游影响，验证后说明结果。只要求检查时给出意见即可。",
     );
   }
 
@@ -357,11 +390,11 @@ export function formatRelayHopGuidance(params: {
       : params.returnToAgentId;
     lines.push(
       `- 自动回传约定：你完成本步并在群聊汇报后，若未继续交接给其他伙伴，系统会自动将你的完整结论交回 ${returnDisplay} 收尾（无需再手动交回对方）。`,
-      `- 受众提醒：本步结果将交由 ${returnDisplay} 消费，请面向同伴给出精准、无损的事实/工程细节（无需输出面向用户的 \`\`\`a2ui 推进卡）。`,
+      `- 受众提醒：向${returnDisplay} 说明结论、依据、未核实项和待办，无需面向用户发推进卡。`,
     );
   } else {
     lines.push(
-      "- 自主推进与受众区分：当前执行权在你手中，不绑死回传——① 若你办完后整件事已具备交付条件或需要老板验收/处理，直接由你按面向老板的清晰排版总结回复用户（结论先行、一事一段、技术细节折叠、末尾附精简 ```a2ui 推进卡），无需多此一举再回传给前序伙伴复读；② 若卡在外部审批、对方回复或接口状态等待，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑，无需直接结束会话；③ 若后续还需其他伙伴的专长/通道，或确需交回交接链路中的前序伙伴继续处理，主动调用 `team_handoff` 交给对应伙伴（完整工程细节写入交接简报/文档，群聊仅简短交代动作、不发用户推进卡）；启动 `async_command_start` / `wakeup_watch_create` 待自动续跑时同样简短同步即可。",
+      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序伙伴转述。仅当用户要求协作或确需补足专长、工具或通道时用 `team_handoff`，写清授权范围、材料和待办。交接或通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只需简述进展和去向，无需发推进卡。",
     );
   }
 

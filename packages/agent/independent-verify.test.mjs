@@ -73,11 +73,13 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
     resolvedRolePrompt: "重点关注商业逻辑与客户体验",
     sameAgentAsCaller: true,
   });
-  assert.match(sysPrompt, /无污染独立复核/);
-  assert.match(sysPrompt, /默认专注客观核查并输出结构化复核意见/);
+  assert.match(sysPrompt, /从新会话开始.*任务摘要/);
+  assert.match(sysPrompt, /默认只给核查意见.*用户明确授权修改/);
   assert.match(sysPrompt, /方案、文档、报告、调研结论/);
-  assert.match(sysPrompt, /一次性全面排查与复审聚焦/);
-  assert.match(sysPrompt, /切勿把现实中极难触发的纯理论极端边界/);
+  assert.match(sysPrompt, /首轮查全实质问题.*复验聚焦上次问题/);
+  assert.match(sysPrompt, /未能核实/);
+  assert.match(sysPrompt, /风格偏好与低概率推测不要列为阻塞项/);
+  assert.doesNotMatch(sysPrompt, /无污染|纯净上下文/);
   assert.doesNotMatch(sysPrompt, /git diff|SQL 注入/i);
 
   const strictReadOnlyPrompt = buildIndependentVerifySystemPrompt({
@@ -85,7 +87,8 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
     sameAgentAsCaller: true,
     readOnly: true,
   });
-  assert.match(strictReadOnlyPrompt, /严格只读模式/);
+  assert.match(strictReadOnlyPrompt, /严格只读模式.*禁止.*转派修改/);
+  assert.doesNotMatch(strictReadOnlyPrompt, /可在范围内修正/);
 
   const userPrompt = buildIndependentVerifyUserPrompt({
     objective: normalized.objective,
@@ -102,10 +105,10 @@ test("independent-verify prompts are domain-agnostic and normalize inputs strict
   assert.match(userPrompt, /原始目标与要求/);
   assert.match(userPrompt, /用户特别关注的检查点/);
   assert.match(userPrompt, /Q4 续约方案/);
-  assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "独立上下文复核 · 核查逻辑漏洞");
+  assert.equal(summarizeToolCallLabel("mcp__keyline__independent_verify", { focusPoints: "核查逻辑漏洞" }), "独立复核 · 核查逻辑漏洞");
 });
 
-test("/review command and autonomy protocol guide partners to use clean-context independent_verify", () => {
+test("/review explicitly starts a fresh check while ordinary checks stay with the named partner", () => {
   const reviewCmd = BUILTIN_SLASH_COMMANDS.find((c) => c.id === "review");
   assert.ok(reviewCmd);
   assert.equal(reviewCmd.title, "独立复核");
@@ -114,20 +117,83 @@ test("/review command and autonomy protocol guide partners to use clean-context 
 
   const emptyComposed = composeComposerPrompt({ text: "", command: reviewCmd });
   assert.match(emptyComposed, /independent_verify/);
-  assert.match(emptyComposed, /无当前对话污染的独立上下文/);
+  assert.match(emptyComposed, /新会话/);
+  assert.match(emptyComposed, /只做检查.*不修改.*转派/);
+  assert.doesNotMatch(emptyComposed, /污染/);
 
-  const ownerRules = buildAutonomyProtocolLines({
-    mode: "foreground_chat",
-    trustScope: "owner",
-  }).join("\n");
-  assert.match(ownerRules, /independent_verify/);
-  assert.match(ownerRules, /无污染独立上下文/);
+  for (const mode of ["foreground_chat", "matter_owner", "matter_followup", "subtask"]) {
+    const rules = buildAutonomyProtocolLines({ mode, trustScope: "owner" }).join("\n");
+    assert.match(rules, /用户 @ 点名你时，由你直接处理/);
+    assert.match(rules, /普通检查.*沿用自己在本任务的会话/);
+    assert.match(rules, /只要求检查时不改成果、不转派返工/);
+    assert.doesNotMatch(rules, /无污染|优先调用 .independent_verify/);
+    if (mode !== "subtask") {
+      assert.match(rules, /仅在用户明确要求从头独立评估时.*independent_verify/);
+    }
+  }
 
   const untrustedRules = buildAutonomyProtocolLines({
     mode: "foreground_chat",
     trustScope: "untrusted_external",
   });
   assert.equal(untrustedRules.length, 0);
+});
+
+test("ordinary review prompts respect the partner's task session, return path and authorization", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-ordinary-review-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const owner = store.workspace.getSecretaryAgent();
+    const reviewer = store.workspace.upsertAgent({
+      id: "agent:finance",
+      orgId: owner.orgId,
+      name: "财务伙伴",
+      mcpPolicy: { ...owner.mcpPolicy, team: true },
+    });
+    const matter = store.createBackgroundTask({
+      orgId: owner.orgId,
+      requestId: "req-financial-forecast",
+      title: "预算复验",
+      text: "核对修订后的预算表，列出剩余差异。",
+      channelId: DEFAULT_CHANNEL_ID,
+      assigneeAgentId: owner.id,
+      ownerAgentId: owner.id,
+      taskKind: "matter",
+      workspacePath: dir,
+    });
+    for (const team of [true, false]) {
+      const profile = { ...owner, mcpPolicy: { ...owner.mcpPolicy, team } };
+      const instructions = engine.v2PromptLines(profile, true, matter.id, DEFAULT_CHANNEL_ID).join("\n");
+      assert.match(instructions, /普通检查和复验沿用自己在本任务的会话/);
+      assert.match(instructions, /只要求检查时不改成果、不转派返工/);
+      assert.match(instructions, /用户明确要求从头独立评估时.*independent_verify/);
+      if (!team) assert.doesNotMatch(instructions, /team_handoff/);
+    }
+
+    const handoff = engine.orchestrator.dispatchMatterHandoff({
+      channelId: DEFAULT_CHANNEL_ID,
+      rootTaskId: matter.id,
+      sourceTaskId: matter.id,
+      fromAgentId: owner.id,
+      toAgentId: reviewer.id,
+      subject: "预算复验",
+      summary: "请核对调整后的税费口径，列出仍存在的差异。",
+      intent: "review",
+      contextMode: "continue",
+      returnToAgentId: owner.id,
+      deferTick: true,
+    });
+    const prompt = engine.v2PromptLines(reviewer, true, handoff.wokenTaskId, DEFAULT_CHANNEL_ID).join("\n");
+    assert.match(prompt, /沿用自己在本任务中的会话/);
+    assert.match(prompt, /默认只给核查意见/);
+    assert.match(prompt, /已设置自动回传.*无需手动转派/);
+    assert.doesNotMatch(prompt, /从新会话开始|无污染|干净上下文|intent: "revision"/);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("independent_verify runs in a blank read-only session without inheriting or overwriting parent sessions (same or different partner/engine)", async () => {
@@ -407,6 +473,11 @@ console.log(JSON.stringify({
       runtimeProviderId: "rt:codex",
     });
 
+    const prompt = engine.v2PromptLines(specialist, true, reviewTask.id, DEFAULT_CHANNEL_ID).join("\n");
+    assert.match(prompt, /从新会话开始/);
+    assert.match(prompt, /严格只读模式/);
+    assert.doesNotMatch(prompt, /intent: "revision"/);
+
     engine.tickBackground();
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
@@ -501,6 +572,9 @@ test("independent_verify inside a Matter dispatches a non-blocking visible group
     assert.equal(reviewTask.taskKind, "review");
     assert.equal(reviewTask.assigneeAgentId, reviewer.id);
     assert.equal(reviewTask.executionSafetyMode, undefined);
+    const prompt = engine.v2PromptLines(reviewer, true, reviewTask.id, DEFAULT_CHANNEL_ID).join("\n");
+    assert.match(prompt, /从新会话开始/);
+    assert.doesNotMatch(prompt, /无污染|干净上下文/);
 
     const xray = store.getMatterXray(matter.id);
     assert.ok(xray.matter.collaboratorIds.includes(reviewer.id));

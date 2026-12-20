@@ -816,7 +816,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "independent_verify",
-        description: "Invite an independent reviewer into a fresh, unpolluted context to objectively audit a deliverable/code/doc. Inside a Matter, dispatches non-blocking by default (inform user and end turn); outside a Matter or with `synchronous: true`, blocks and returns the report directly.",
+        description: "Use only for an explicit fresh assessment. Supply original goals and sources and set `reviewerAgentId` for a named reviewer. Handle ordinary checks yourself. In a Matter, inform the user and end your turn after dispatch. Outside a Matter or with `synchronous: true`, wait for the report.",
         inputSchema: {
           type: "object",
           properties: {
@@ -849,7 +849,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "team_handoff",
-        description: "Hand the turn in this Matter to a teammate under their own identity (`autoWake` defaults true). Cross-member handoffs default to `contextMode='clean'`; returning to an existing session defaults to `'continue'`. Leave `returnToAgentId` unset unless local follow-up must return to you; finish your turn right after calling.",
+        description: "Hand off for requested collaboration or missing expertise, tools or access (`autoWake` defaults true). Pass the scope and source references. Use `intent=review` to request findings and `revision` only for authorized fixes. Leave `returnToAgentId` unset unless you need to resume. End your turn after dispatch.",
         inputSchema: {
           type: "object",
           properties: {
@@ -859,7 +859,11 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             subject: { type: "string" },
             summary: { type: "string" },
             nextAction: { type: "string" },
-            contextMode: { type: "string", enum: ["clean", "continue"] },
+            contextMode: {
+              type: "string",
+              enum: ["clean", "continue"],
+              description: "Use the recipient's own Matter session by default, including rechecks. Choose clean only for an explicitly requested fresh session.",
+            },
             intent: { type: "string", enum: ["collaborate", "review", "revision", "report_back"] },
             freshContext: { type: "boolean" },
             returnToAgentId: { type: "string" },
@@ -948,7 +952,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "team_submit_review",
-          description: "Submit a formal review verdict (`approved`, `changes_requested`, or `escalated`) for a task under review.",
+          description: "Submit a verdict (`approved`, `changes_requested`, or `escalated`) only for a task in the formal review workflow. Give ordinary feedback directly.",
           inputSchema: {
             type: "object",
             properties: {

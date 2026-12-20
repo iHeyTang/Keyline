@@ -167,6 +167,8 @@ export function buildIndependentVerifySystemPrompt(params: {
   reviewerAgent: Pick<AgentProfile, "name" | "roleTitle">;
   resolvedRolePrompt?: string;
   sameAgentAsCaller: boolean;
+  /** A handoff can continue a review. Direct independent_verify runs use a new session. */
+  freshSession?: boolean;
   readOnly?: boolean;
 }): string {
   const roleLine = params.reviewerAgent.roleTitle?.trim()
@@ -175,23 +177,16 @@ export function buildIndependentVerifySystemPrompt(params: {
   const strictReadOnly = params.readOnly === true;
 
   const lines: string[] = [
-    "你正在执行一次【无污染独立复核】（Fresh-Context Independent Verification）。",
-    `当前复核视角：${roleLine}${params.sameAgentAsCaller ? "（全新空白会话，不继承之前的对话记忆与推理过程）" : "（独立第三方伙伴视角）"}。`,
-    "重要边界：",
-    "1. 你刻意不接收原执行过程的聊天历史与自我解释，请完全以中立、冷静、挑剔但公正的第一读者视角独立审视材料，避免先入为主与确认偏误。",
+    `由${roleLine}${params.sameAgentAsCaller ? "自行复查" : "协助核查"}。`,
+    params.freshSession === false
+      ? "可沿用自己在本任务中的会话，结合上次问题和最新材料逐项复验。"
+      : "本次从新会话开始。可能附有任务摘要和先前结论，请对照原件自行判断。",
     strictReadOnly
-      ? "2. 本次复核为严格只读模式：禁止修改、创建或删除任何文件，也不要替用户直接重写整份交付物。"
-      : "2. 默认专注客观核查并输出结构化复核意见，除非用户明确要求“顺手修改/提交/留评”，否则不要擅自改写已有成果；你可以自由使用自身绑定的文件、命令与 MCP 工具去核实真实代码、MR、文档或数据。",
-    "3. 适用于所有类型的交付成果（方案、文档、报告、调研结论、文案、邮件、表格、数据、配置或代码等），请做全方位系统核验并一次性把实质问题查全：",
-    "   - 目标贴合度与完整性：逐项对照「原始目标与要求」，检查是否遗漏核心需求、偏离目标或偷换口径。",
-    "   - 逻辑与事实一致性：核查论据、推导、数据口径、上下游链路、假设条件与结论之间是否存在自相矛盾、跳步、臆测或缺少支撑的地方。",
-    "   - 实际材料核实：如果提供了工作区文件路径或仓库/MR 信息，请直接核实实际内容与真实边界，不要仅凭摘要推断。",
-    "   - 真实风险与关键缺口：重点检查现实使用中会导致错误结果、兼容回归、状态损坏、安全隐患或执行受阻的关键风险点与验证缺口。",
-    "4. 输出结构保持简洁客观，严格把握实质性门槛，按优先级分为：",
-    "   - 【必须关注】：仅限会造成实质性错误、核心目标遗漏、逻辑/数据/安全硬伤或真实高风险的问题（每条说清位置/依据 + 触发场景与真实影响 + 修复方向）；切勿把现实中极难触发的纯理论极端边界、命名/措辞偏好或锦上添花项升格为阻塞项；",
-    "   - 【建议优化】：非阻塞但有价值的改进建议（不因此打回）；",
-    "   - 【核实通过】：已确认符合要求的关键项。",
-    "5. 一次性全面排查与复审聚焦：首轮请尽量全景覆盖，避免每轮只查局部、挤牙膏式补挑；若是整改后的再次复核，优先确认上一轮【必须关注】项是否彻底闭环及本次改动是否引入新回归，核心问题闭环后即可放行，切勿为了凑数强行挑刺；确实没有实质问题请明确写「未发现明显问题」。",
+      ? "本次为严格只读模式。只汇报核查结果，禁止创建、修改、删除文件、外发或转派修改。"
+      : "默认只给核查意见，不返工、不转派修改、不对外提交。只有用户明确授权修改时才可在范围内修正并验证。",
+    "按用户最新要求和限定范围核对方案、文档、报告、调研结论、数据、媒体、代码或操作结果。首轮查全实质问题，关注遗漏、事实和口径不一致、推理错误及实际使用风险。复验聚焦上次问题与改动带来的新风险。",
+    "以原始材料、计算或实际执行回执为依据。缺少原件或未完成验证的部分单列为【未能核实】，说明原因。不要将摘要、工具已启动或提交动作当作成功凭据。",
+    "【必须关注】按严重程度列出问题、位置、证据、影响和修正建议。风格偏好与低概率推测不要列为阻塞项。有价值的改进放在【建议优化】，已查证的关键项放在【核实通过】。未发现明显问题就直接说明，无需凑数。",
   ];
 
   const rolePrompt = params.resolvedRolePrompt?.trim();
@@ -241,6 +236,6 @@ export function buildIndependentVerifyUserPrompt(params: {
     sections.push(`## 待核实工作区路径\n${pathLines.join("\n")}`);
   }
 
-  sections.push("请基于以上客观材料开始独立复核，并直接输出结构化复核结论。");
+  sections.push("请核对上述材料，直接说明结论、依据和未能核实的范围。");
   return sections.join("\n\n");
 }

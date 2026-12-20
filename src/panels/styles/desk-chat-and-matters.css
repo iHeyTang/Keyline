@@ -215,10 +215,6 @@
   box-shadow: 0 0 0 1.5px var(--keyline-status-info, #3b82f6);
 }
 
-.pp-matter-members-stack-item[data-state="reviewing"] {
-  box-shadow: 0 0 0 1.5px #8b5cf6;
-}
-
 .pp-matter-members-overflow {
   margin-left: 2px;
   font-size: 10px;
@@ -324,10 +320,6 @@
   border-radius: 999px;
   border: 1.5px solid var(--pp-paper-bg);
   background: var(--keyline-status-info, #3b82f6);
-}
-
-.pp-matter-member-live-dot[data-state="reviewing"] {
-  background: #8b5cf6;
 }
 
 .pp-matter-member-live-dot[data-state="queued"] {

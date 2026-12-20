@@ -21,6 +21,14 @@ const samplePlaybooks = [
   { id: "pb:weekly", title: "生成周报", slashSlug: "weekly" },
 ];
 
+test("historical review commands keep their label and body while plain partner requests stay plain", () => {
+  const body = "@财务伙伴 帮我检查预算";
+  const historical = parseUserBubbleContent(`[指令 /review：旧版指令]\n\n${body}`);
+  assert.equal(historical.body, body);
+  assert.deepEqual(historical.directives.map(({ token, label }) => [token, label]), [["/review", "独立复核"]]);
+  assert.deepEqual(parseUserBubbleContent(body).directives, []);
+});
+
 test("tokenizeComposerSyntax highlights multi-word partner mentions, files, commands, and skills accurately", () => {
   const text = "后面如果在飞书，你可以自行去联系 @superun 代码审查 和 @superun 开发工程师，顺便看看 @src/panels/AgentComposer.tsx";
   const segments = tokenizeComposerSyntax(text, {

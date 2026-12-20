@@ -319,10 +319,10 @@ export async function handleWorkspaceMcpTool(
 
       case "independent_verify": {
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
-          throw new Error("当前信任域不允许发起独立上下文复核。");
+          throw new Error("当前信任域不允许发起独立复核。");
         }
         if (!ctx.callbacks.onIndependentVerify) {
-          throw new Error("当前运行环境暂不支持独立上下文复核。");
+          throw new Error("当前运行环境暂不支持独立复核。");
         }
         const input = normalizeIndependentVerifyInput(args);
         return await ctx.callbacks.onIndependentVerify(grant, input);

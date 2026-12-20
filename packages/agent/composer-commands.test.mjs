@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BUILTIN_SLASH_COMMANDS,
+  SUGGESTED_SLASH_COMMANDS,
   composeComposerPrompt,
   composerSkillDisplay,
   findActiveComposerTrigger,
   matchSkillQuery,
   matchSlashCommand,
   parseLeadingSlashInput,
+  parseMatterReviewInstruction,
   searchComposerSkills,
 } from "./composer-commands.ts";
 import { searchWorkspaceFiles } from "./workspace-files.ts";
@@ -142,6 +144,37 @@ test("parseLeadingSlashInput and composeComposerPrompt handle builtin commands, 
     command: BUILTIN_SLASH_COMMANDS.find((c) => c.id === "summarize"),
   });
   assert.match(bareSummarize, /总结本轮对话/);
+});
+
+test("review stays available by explicit command and in history without a menu recommendation", () => {
+  const modes = SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode");
+  assert.ok(modes.some((cmd) => cmd.id === "plan"));
+  assert.ok(modes.some((cmd) => cmd.id === "summarize"));
+  assert.ok(SUGGESTED_SLASH_COMMANDS.some((cmd) => cmd.id === "task"));
+  assert.ok(!SUGGESTED_SLASH_COMMANDS.some((cmd) => cmd.id === "review"));
+
+  const focusText = "@财务伙伴 核对预算金额";
+  const expected = { isReview: true, focusText };
+  for (const alias of ["review", "audit", "复核", "审查", "检查", "复盘"]) {
+    const raw = `/${alias} ${focusText}`;
+    assert.equal(findActiveComposerTrigger(`/${alias}`), null);
+    assert.equal(parseLeadingSlashInput(raw)?.command?.id, "review");
+    assert.deepEqual(parseMatterReviewInstruction(raw), expected);
+  }
+  assert.equal(findActiveComposerTrigger("/review @财务")?.trigger, "@");
+  assert.equal(findActiveComposerTrigger("/review-notes")?.trigger, "/");
+  assert.equal(findActiveComposerTrigger("$review")?.trigger, "$");
+  const command = parseLeadingSlashInput("/review")?.command;
+  for (const text of ["", focusText]) {
+    const composed = composeComposerPrompt({ command, text });
+    assert.match(composed, /independent_verify/);
+    assert.doesNotMatch(composed, /污染/);
+    assert.deepEqual(parseMatterReviewInstruction(composed), { isReview: true, focusText: text });
+  }
+  assert.deepEqual(parseMatterReviewInstruction(`[指令 /review：旧版指令]\n\n${focusText}`), expected);
+  assert.equal(parseMatterReviewInstruction("@财务伙伴 帮我检查").isReview, false);
+  const skill = { id: "review", name: "审校报告" };
+  assert.equal(parseLeadingSlashInput("/review 预算", [skill], modes)?.skill, skill);
 });
 
 test("searchWorkspaceFiles performs bounded fuzzy & pinyin search and blocks escaping symlinks", () => {

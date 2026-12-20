@@ -174,6 +174,14 @@ test("3-tier MCP catalog enforces strict tool-count and schema-size guardrails a
   assert.ok(chiefMatterBytes <= 28_000, `default Matter schema is ${chiefMatterBytes} bytes (expected <= 28000)`);
   const chiefMatterNames = new Set(chiefMatterTools.map((x) => x.name));
   assert.ok(chiefMatterNames.has("team_handoff"));
+  const handoff = chiefMatterTools.find((tool) => tool.name === "team_handoff");
+  assert.match(handoff.description, /revision.*only for authorized fixes/);
+  const contextGuide = handoff.inputSchema.properties.contextMode.description;
+  assert.match(contextGuide, /own Matter session by default, including rechecks/);
+  assert.match(contextGuide, /clean only for an explicitly requested fresh session/);
+  const verify = chiefMatterTools.find((tool) => tool.name === "independent_verify");
+  assert.match(verify.description, /explicit fresh assessment.*reviewerAgentId/);
+  assert.doesNotMatch(verify.description, /unpolluted/);
   assert.ok(chiefMatterNames.has("matter_overview_curate"));
   assert.equal(chiefMatterNames.has("matter_create"), false);
 

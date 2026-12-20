@@ -502,8 +502,8 @@ test("relay guidance improves holistic review/revision discipline without reduci
     intent: "review",
     fromAgentName: "开发工程师",
   });
-  assert.match(reviewGuide, /全方位系统排查/);
-  assert.match(reviewGuide, /避免反复揪无意义细枝末节/);
+  assert.match(reviewGuide, /首轮列全实质问题.*复验聚焦上次问题/);
+  assert.match(reviewGuide, /只要求检查时不改成果、不转派返工/);
 
   const revisionGuide = formatRelayHopGuidance({
     hop: 2,
@@ -511,5 +511,5 @@ test("relay guidance improves holistic review/revision discipline without reduci
     intent: "revision",
     fromAgentName: "代码审查",
   });
-  assert.match(revisionGuide, /通盘检查同类路径/);
+  assert.match(revisionGuide, /仅修正用户明确授权的问题.*通盘检查同类路径/);
 });
