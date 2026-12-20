@@ -33,6 +33,7 @@ type Props = {
   tools: readonly ToolRegistryRecord[];
   manual?: boolean;
   pickOnly?: boolean;
+  referenceToNewTask?: boolean;
   pickLimits?: {limit: number; extensions?: readonly string[]; bytes?:number};
   onClose: () => void;
   onVisible?: (visible: boolean) => void;
@@ -133,7 +134,7 @@ function History(props: Props) {
           const args: WorkSearchInput = {
             orgId, projectId, locale,
             ...(search && !relatedOnly ? {manual: true, query: query.trim()} : {
-              question: automaticQuery, toolId, excludeTaskId: currentTaskId,
+              question: automaticQuery, toolId, onlyTaskId: currentTaskId,
               materials: items.map(i => ({name: i.name, size: i.size ?? i.file?.size, hash: hashes!.get(i.id), keys: i.keys})),
             }),
           };
@@ -172,7 +173,8 @@ function History(props: Props) {
         <small>{more ? candidates.map(t => t.title).join(" · ") : [best.reason, best.owner, displayDate(best.updatedAt,locale)].filter(Boolean).join(" · ")}</small>
       </button>
       <button type="button" data-link onClick={() => more ? list() : show(best.id)}>
-        {more ? tr("选择任务", "Choose") : best.status === "closed" || best.status === "cancelled"
+        {best.id === currentTaskId ? tr("核对材料", "Check files") :
+          more ? tr("选择任务", "Choose") : best.status === "closed" || best.status === "cancelled"
           ? tr("查看上次结果", "View previous") : tr("接着做", "Continue")}
       </button>
       <button type="button" aria-label={tr("忽略历史建议", "Dismiss history")} onClick={close}>×</button>
@@ -490,7 +492,8 @@ function Selection(props: ReviewProps & {
       {!pickOnly && <select aria-label={tr("处理方式","Action")} value={action} disabled={busy}
         onChange={e => { setAction(e.target.value as WorkChoice["action"]); setError(""); }}>
         {tool && <option value="tool">{tool.title}</option>}
-        <option value="reference">{tr("引用到当前草稿","Quote in draft")}</option>
+        <option value="reference">{props.referenceToNewTask
+          ? tr("引用到新任务草稿","Quote in new task draft") : tr("引用到当前草稿","Quote in draft")}</option>
         <option value="new">{tr("按上次方式新建","Start a similar task")}</option>
         {!cancelled && task.agentId && <option value="continue">{tr("继续原任务","Continue task")}</option>}
       </select>}

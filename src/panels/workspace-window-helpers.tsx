@@ -108,11 +108,12 @@ export interface WorkspaceOpenTarget {
   toolHandoffId?: string;
   installContinuation?: import("../shared/install-continuation.ts").InstallContinuation;
   toolReturn?: boolean;
+  historySource?: {taskId:string;updatedAt:number};
   toolSchedule?: { toolId: string; input: Record<string, unknown> };
   returnOrgId?: string;
   toolNewTask?: { projectId?: string };
   sendImmediately?: boolean;
-  attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
+  attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string; artifactId?: string; size?:number; workRelation?:import("./agent-draft").AgentDraftAttachment["workRelation"] }[];
 }
 
 export const DEFAULT_CHANNEL = "channel:general";

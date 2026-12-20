@@ -2499,6 +2499,12 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "space_invite_revoke",
     "space_invite_preview",
     "space_invite_accept",
+    "work_history_scope",
+    "work_history_search",
+    "work_history_get",
+    "work_history_read",
+    "work_history_document",
+    "work_history_save",
     "recommendation_catalog",
     "official_kit_archive",
     "marketplace_catalog_list",
@@ -2766,6 +2772,11 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                 | "context_quick_run"
                 | "context_quick_abort"
                 | "matter_create"
+                | "work_history_search"
+                | "work_history_get"
+                | "work_history_document"
+                | "work_history_read"
+                | "tool_extract_table"
                 | "recommendation_catalog"
                 | "tools_list"
                 | "tool_run"
@@ -2775,6 +2786,11 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                 method,
                 "tools_list"
                     | "tool_run"
+                    | "work_history_scope"
+                    | "work_history_search"
+                    | "work_history_get"
+                    | "work_history_read"
+                    | "work_history_save"
                     | "tool_embed_get"
                     | "tool_extract_table"
                     | "tool_a2ui_init"
@@ -6951,6 +6967,9 @@ mod tests {
             "project_upsert"
         ));
         assert!(!is_allowed_workspace_rpc_window("context", "matter_list"));
+        assert!(is_allowed_workspace_rpc_window("context", "work_history_read"));
+        assert!(!is_allowed_workspace_rpc_window("context", "work_history_save"));
+        assert!(!is_allowed_workspace_rpc_window("context", "artifact_read"));
         let projects = context_project_choices(
             json!([
                 {"orgId": "org", "id": "p", "defaultCwd": "/docs", "defaultAgentId": "editor",

@@ -94,6 +94,7 @@ export class WorkHistory {
     const orgId = this.active(input.orgId);
     const project = optional(input.projectId);
     const exclude = optional(input.excludeTaskId);
+    const only = optional(input.onlyTaskId);
     const manual = input.manual === true;
     const query = normalize(optional(input.query, 1024) ?? "");
     const ask = normalize(optional(input.question, 128 * 1024) ?? "").slice(0, 4096);
@@ -108,8 +109,9 @@ export class WorkHistory {
     }));
     if (!manual && !continuing && !materials.length) return [];
     const filter = visibility + (project ? " AND t.project_id=?" : "") + (exclude ? " AND t.id<>?" : "")
+      + (only ? " AND t.id=?" : "")
       + (manual ? "" : " AND t.matter_phase IS NOT 'cancelled'");
-    const params = [orgId, ...(project ? [project] : []), ...(exclude ? [exclude] : [])];
+    const params = [orgId, ...(project ? [project] : []), ...(exclude ? [exclude] : []), ...(only ? [only] : [])];
 
     // Manual lookups include every accessible task, not just the first page of the workspace.
     if (manual) {

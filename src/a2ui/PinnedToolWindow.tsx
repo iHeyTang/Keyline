@@ -11,6 +11,7 @@ interface PinnedToolBoot {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
+  workBinding?: import("../shared/work-save.ts").WorkBinding;
   returnScope?: string;
   returnOrgId?: string;
   alwaysOnTop?: boolean;
@@ -104,6 +105,7 @@ export function PinnedToolWindow() {
             toolId={boot.toolId}
             title={boot.title}
             initialInput={boot.initialInput}
+            workBinding={boot.workBinding}
             returnScope={boot.returnScope}
             returnOrgId={boot.returnOrgId}
           />

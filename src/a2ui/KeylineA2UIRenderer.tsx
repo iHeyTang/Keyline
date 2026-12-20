@@ -85,6 +85,8 @@ export interface A2UIResolvedActionState {
 }
 
 export interface KeylineA2UIRendererProps {
+  rememberDrop?: (file: File) => string | undefined;
+  pickHistory?: (accept: (files: File[]) => Promise<void>, limit?:number, extensions?:string[], bytes?:number) => void;
   surface: A2UISurfaceState;
   onDataChange: (nextDataModel: Record<string, unknown>) => void;
   onUserAction: (action: A2UIUserAction) => void;
@@ -653,7 +655,11 @@ function A2UIFileDropView({
   onClear,
   footer,
   onFileData,
+  rememberDrop,
+  pickHistory,
 }: {
+  rememberDrop?: KeylineA2UIRendererProps["rememberDrop"];
+  pickHistory?: KeylineA2UIRendererProps["pickHistory"];
   accept?: "image" | "text" | "any";
   label?: string;
   hint?: string;
@@ -736,7 +742,12 @@ function A2UIFileDropView({
       const contents = await readTextDrop(files, {
         maxFiles, maxBytes, extensions, extract: extractTables ? extractTableBytes : undefined,
       });
-      if (id === readId.current) onFileData({ files: contents });
+      if (id === readId.current) {
+        if (rememberDrop) contents.forEach((entry, index) => {
+          if (!entry.error) entry.dropId = rememberDrop(files[index]);
+        });
+        onFileData({ files: contents });
+      }
     } catch (error) {
       if (id === readId.current) setFileError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -857,6 +868,9 @@ function A2UIFileDropView({
       <div className={previewSrc ? "a2ui-empty-desc" : "a2ui-empty-title"}>
         {label || tr("拖入或点击选择文件", "Drop a file here or click to choose")}
       </div>
+      {batch && pickHistory && !reading && <button className="work-pick-button" type="button"
+        onClick={e=>{e.stopPropagation();pickHistory(readFiles,maxFiles,extensions,maxBytes);}}>
+        {tr("引用历史材料","Use previous files")}</button>}
       {reading ? <div role="status">{tr("正在读取文件…", "Reading files…")}</div>
         : fileError ? <div role="alert" className="a2ui-secret-error">{fileError}</div>
         : hint && <div className="a2ui-empty-desc">{hint}</div>}
@@ -1112,6 +1126,8 @@ function A2UICollapsibleView({
 }
 
 export function KeylineA2UIRenderer({
+  rememberDrop,
+  pickHistory,
   surface,
   onDataChange,
   onUserAction,
@@ -2088,6 +2104,8 @@ export function KeylineA2UIRenderer({
         return (
           <A2UIFileDropView
             key={comp.id}
+            rememberDrop={rememberDrop}
+            pickHistory={pickHistory}
             accept={comp.accept}
             label={label}
             hint={hint}

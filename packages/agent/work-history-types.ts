@@ -52,6 +52,7 @@ export interface WorkSearchInput {
   locale?: string;
   materials?: {name: string; size?: number; hash?: string; keys?: string[]}[];
   excludeTaskId?: string;
+  onlyTaskId?: string;
   toolId?: string;
 }
 

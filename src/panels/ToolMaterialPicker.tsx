@@ -136,7 +136,8 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
             ...(input?.extractTables && keylineMaterials.length ? { keylineExtractTables: true } : {}),
             ...(prompt ? { keylineQuestion: prompt } : {}),
           };
-          const handoff = { toolId: tool.id, initialInput, returnScope, returnOrgId };
+          const handoff = { toolId: tool.id, initialInput, returnScope, returnOrgId,
+            ...(projectId ? { workBinding: { projectId } } : {}) };
           if (onTool) onTool(handoff);
           else await openPinnedToolWindow({ ...handoff, title: tool.title });
         }

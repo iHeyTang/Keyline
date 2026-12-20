@@ -1,3 +1,4 @@
+import "./work-history-actions.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Fragment,
@@ -446,6 +447,8 @@ export const AgentComposer = memo(function AgentComposer({
   const [activeIdx, setActiveIdx] = useState(0);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ResourceCategoryTab>("all");
+  const [historyMode, setHistoryMode] = useState<"search" | "versions">();
+  useLayoutEffect(() => { setHistoryMode(undefined); }, [returnOrgId,browserScopeId,pending]);
   const [plusPickerOpen, setPlusPickerOpen] = useState(false);
   const [plusQuery, setPlusQuery] = useState("");
   const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFileEntry[]>([]);
@@ -470,7 +473,7 @@ export const AgentComposer = memo(function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
-  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled);
+  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId));
 
   const canSend =
     available
@@ -1512,6 +1515,14 @@ export const AgentComposer = memo(function AgentComposer({
                   }}
                 />
               )}
+              {returnOrgId && isTauri() && paletteMode === "plus" && !activeQuery && (activeTab === "all" || activeTab === "file") &&
+                <div className="work-history-actions">
+                  <button type="button" onClick={()=>{setPlusPickerOpen(false);setHistoryMode("search");}}>
+                    {tr("引用历史工作", "Use previous work")}</button>
+                  {browserScopeId?.startsWith("task:") &&
+                    <button type="button" onClick={()=>{setPlusPickerOpen(false);setHistoryMode("versions");}}>
+                      {tr("本任务的材料与版本", "Files and versions")}</button>}
+                </div>}
               {paletteItems.length === 0 ? (
                 <div className="agent-cmd-empty">
                   {searchingFiles
@@ -1962,10 +1973,26 @@ export const AgentComposer = memo(function AgentComposer({
           </div>
         )}
 
-        {(draft.attachments.length > 0 || (returnOrgId && draft.text.trim().length > 1)) && !pending && !picking && (
+        {(historyMode || draft.attachments.length > 0 || (returnOrgId && draft.text.trim().length > 1)) && !pending && !picking && (
           <ComposerMaterialTools
             key={JSON.stringify([returnOrgId, browserScopeId, ...draft.attachments.map(a => a.id)])}
             items={draft.attachments}
+            projectId={activeProjectId ?? undefined}
+            historyMode={historyMode}
+            disableHistory={Boolean(draft.task || draft.replyTo)}
+            onHistoryClose={()=>{setHistoryMode(undefined);composer.current?.focus({preventScroll:true});}}
+            onReference={(items,text)=>{
+              const attachments: AgentDraftAttachment[]=items.map(item=>{
+                const existing=draft.attachments.find(a=>a.id===item.id);
+                if (existing && historyMode!=="search" && browserScopeId?.startsWith("task:")) {
+                  return {...existing,workRelation:item.previousId || item.batch ?
+                    {taskId:browserScopeId.slice(5),previousId:item.previousId,batch:item.batch} : undefined};
+                }
+                return existing ?? {id:item.id,name:item.name,type:item.type||item.mime,
+                  artifactId:item.artifactId,size:item.size};
+              });
+              onDraftChange(current=>({...addAgentDraftInput(current,text,[]),attachments,requestId:crypto.randomUUID()}));
+            }}
             question={draft.text}
             suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length)}
             mentionIds={mentionAgents.map(a => a.id)}

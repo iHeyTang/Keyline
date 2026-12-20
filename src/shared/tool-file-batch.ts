@@ -2,7 +2,7 @@ import { MAX_TOOL_FILES, MAX_TOOL_INPUT_BYTES } from "../../packages/agent/mater
 import type { TableSheet } from "../../packages/agent/table-layout.ts";
 import { tr } from "./i18n.ts";
 
-export type TextDropFile = { name: string; mime: string; text?: string; sheets?: TableSheet[]; error?: string };
+export type TextDropFile = { dropId?: string; name: string; mime: string; text?: string; sheets?: TableSheet[]; error?: string };
 export type TextDropLimits = {
   maxFiles?: number; maxBytes?: number; extensions?: string[];
   extract?: (name: string, mime: string, bytes: Uint8Array) => Promise<TextDropFile>;

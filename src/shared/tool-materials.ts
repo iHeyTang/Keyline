@@ -12,6 +12,9 @@ export interface MaterialItem {
   contextId?: string;
   nativeId?: string;
   artifactId?: string;
+  previousId?: string;
+  keys?: string[];
+  batch?: string;
   file?: File;
   path?: string;
   selectedText?: string;

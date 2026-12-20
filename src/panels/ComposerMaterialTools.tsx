@@ -6,7 +6,12 @@ import { CapabilitySuggestion } from "./CapabilitySuggestion";
 import { ToolMaterialPicker } from "./ToolMaterialPicker";
 
 export function ComposerMaterialTools({ items, question, returnScope, returnOrgId, onMention,
-  mentionIds, projectAgentId, currentAgentId, suggest }: {
+  mentionIds, projectAgentId, currentAgentId, suggest, historyMode, onReference, onHistoryClose, projectId, disableHistory }: {
+  historyMode?: "search" | "versions";
+  projectId?:string;
+  disableHistory?:boolean;
+  onHistoryClose:()=>void;
+  onReference:import("../shared/work-handoff").WorkReference;
   items: readonly MaterialItem[];
   question: string;
   returnScope?: string;
@@ -24,11 +29,13 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
   const registry = workspace.tools ?? [];
   const tools = items.length ? registry.filter(t => matchesMaterials(t, items)) : [];
   const onTool = returnScope && returnOrgId ? workspace.onOpenToolInSidebar : undefined;
-  if (open) return <ToolMaterialPicker items={items} tools={tools} returnScope={returnScope}
-    returnOrgId={returnOrgId} question={question} onTool={onTool}
+  if (open && !historyMode) return <ToolMaterialPicker items={items} tools={tools} returnScope={returnScope}
+    returnOrgId={returnOrgId} projectId={projectId} question={question} onTool={onTool}
     onCancel={() => setOpen(false)} onDone={() => setOpen(false)} />;
   return <>
-    {suggest && <CapabilitySuggestion
+    {(suggest || historyMode) && <CapabilitySuggestion
+      projectId={projectId} historyMode={historyMode} onHistoryClose={onHistoryClose}
+      onReference={onReference} disableHistory={disableHistory}
       items={items} tools={registry} question={question} returnOrgId={returnOrgId} returnScope={returnScope}
       agents={workspace.agents.filter(a => mentionIds.includes(a.id) && a.orgId === returnOrgId)}
       projectAgentId={projectAgentId ?? undefined} currentAgentId={currentAgentId}

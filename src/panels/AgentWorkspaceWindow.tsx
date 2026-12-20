@@ -77,6 +77,7 @@ import { incomingDraftAttachments, rememberToolHandoff, validToolReturn } from "
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import {
   addAgentDraftInput,
+  draftWorkRelations,
   emptyAgentDraft,
   type AgentDraft,
   type AgentDraftAttachment,
@@ -2155,6 +2156,20 @@ export function AgentWorkspaceWindow({
     const { target, merge } = pendingTarget;
     setPendingTarget(null);
     void (async () => {
+      if (target.historySource) {
+        const source = target.historySource;
+        const task = await invoke<import("../../packages/agent/work-history-types").WorkDetail>("agent_workspace_rpc", {
+          method: "work_history_get", args: {orgId:target.returnOrgId,taskId:source.taskId},
+        });
+        if (target.toolHandoffId && recentToolHandoffs.current.at(-1) !== target.toolHandoffId) return;
+        const files = [...task.materials,...task.outputs,...task.snapshots.flatMap(s=>s.materials)];
+        if (!target.returnOrgId || target.returnOrgId !== continuationOrg.current ||
+            task.updatedAt !== source.updatedAt || task.id !== source.taskId ||
+            (target.taskId && target.taskId !== task.id) ||
+            target.attachments?.some(a=>a.artifactId && !files.some(m=>m.id===a.artifactId && !m.missing))) {
+          throw new Error(tr("原任务或工作区已变化，请重新选择。","Task or workspace changed. Select again."));
+        }
+      }
       if (target.installContinuation) {
         const request = target.installContinuation;
         const contextHandoffId = request.origin === "context" ? target.toolHandoffId : undefined;
@@ -2220,6 +2235,10 @@ export function AgentWorkspaceWindow({
           setError(tr("原草稿最多保留 6 个附件。请移除部分附件后重试。", "The original draft supports six attachments. Remove some and try again."));
           return;
         }
+        if (target.historySource && composerDraftCache.hasNonEmpty(key) && !merge) {
+          setPendingToolMerge(target);
+          return;
+        }
         const append = (draft: AgentDraft) => addAgentDraftInput(draft, draftText, incomingAttachments);
         if (target.taskId) {
           composerDraftCache.update(key, append, { immediate: true });
@@ -2231,7 +2250,8 @@ export function AgentWorkspaceWindow({
           setSection("chat");
           requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
         }
-        showDotWhisper(tr("工具结果已加入草稿，确认后发送", "Result added to draft. Review before sending."));
+        showDotWhisper(target.historySource ? tr("已带入任务草稿，确认后发送","Added to the task draft. Review before sending.") :
+          tr("工具结果已加入草稿，确认后发送", "Result added to draft. Review before sending."));
         return;
       }
       if (target.toolNewTask) {
@@ -3725,6 +3745,7 @@ export function AgentWorkspaceWindow({
       const hasOptimisticSafety = Object.prototype.hasOwnProperty.call(optimisticTaskSafetyOverrides, rootTaskId);
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
         taskId: rootTaskId,
+        ...draftWorkRelations(rootTaskId,attachments),
         instruction,
         ...(priorMatter?.task.partnerCreation && !priorMatter.task.partnerCreation.replyRunId
           ? { draftRevision: priorMatter.task.partnerCreation.revision } : {}),
@@ -9931,7 +9952,7 @@ export function AgentWorkspaceWindow({
       {pendingToolMerge && (
         <ConfirmModal
           open
-          title={tr("新任务已有草稿", "A new task draft already exists")}
+          title={pendingToolMerge.taskId ? tr("原任务已有草稿","This task already has a draft") : tr("新任务已有草稿", "A new task draft already exists")}
           confirmLabel={tr("合并到草稿", "Add to draft")}
           onCancel={() => setPendingToolMerge(null)}
           onConfirm={() => {
@@ -9940,7 +9961,7 @@ export function AgentWorkspaceWindow({
           }}
         >
           <div className="pp-confirm-modal-body">
-            <p>{tr("将保留原来的文字和附件，追加工具结果，并沿用本次选择的伙伴和项目。请在派发前核对全部内容。", "Keep existing text and attachments, append this result and use the partner and project selected in the tool. Review everything before dispatch.")}</p>
+            <p>{pendingToolMerge.historySource ? tr("保留原来的文字和附件，追加本次选中的内容。请在发送前核对。","Keep the original draft and append the selected content. Review before sending.") : tr("将保留原来的文字和附件，追加工具结果，并沿用本次选择的伙伴和项目。请在派发前核对全部内容。", "Keep existing text and attachments, append this result and use the partner and project selected in the tool. Review everything before dispatch.")}</p>
           </div>
         </ConfirmModal>
       )}

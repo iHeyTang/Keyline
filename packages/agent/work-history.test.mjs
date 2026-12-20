@@ -193,3 +193,13 @@ test("Period, project, and identifying words work without opening a tool. Missin
   assert.notEqual(next.materials[0].id,item.id);
   assert.equal(next.snapshots[1].materials[0].missing,true);
 });
+
+test("An automatic file check inside a task can only match that task", t => {
+  const {call,fileArgs}=fixture(t);
+  const first=call("save",fileArgs);
+  const second=call("save",{...fileArgs,title:"另一个采购",requestId:randomUUID()});
+  const args={materials:[{name:"甲.txt",hash:hash("30"),size:2}]};
+  assert.deepEqual(call("search",{...args,onlyTaskId:first.id}).map(t=>t.id),[first.id]);
+  assert.deepEqual(call("search",{...args,onlyTaskId:second.id}).map(t=>t.id),[second.id]);
+  assert.deepEqual(call("search",{...args,onlyTaskId:randomUUID()}),[]);
+});

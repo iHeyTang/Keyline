@@ -22,12 +22,14 @@ export function validToolReturn(target: WorkspaceOpenTarget, workspace: {
 }
 
 export function incomingDraftAttachments(attachments: WorkspaceOpenTarget["attachments"]): AgentDraftAttachment[] {
-  return (attachments ?? []).map(({ id, name, type = "application/octet-stream", base64, contextId }) => {
+  return (attachments ?? []).map(({ id, name, type = "application/octet-stream", base64, contextId, artifactId, size, workRelation }) => {
+    const extra = workRelation ? {workRelation} : {};
+    if (artifactId && size) return {id, name, type, artifactId, size, ...extra};
     if (base64 == null) return { id, name, type, ...(contextId ? { contextId } : {}) };
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return { id, name, type, size: bytes.length, file: new File([bytes], name, { type }) };
+    return { id, name, type, ...extra, size: bytes.length, file: new File([bytes], name, { type }) };
   });
 }
 
