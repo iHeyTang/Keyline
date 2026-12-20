@@ -1,10 +1,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { tr, useI18n } from "../shared/i18n";
 import { bytesToBase64, openPinnedToolWindow } from "../shared/tool-launcher";
 import {
-  acceptsMaterial, materialDisplayNames, matchesMaterials, materialLimitError, prepareToolMaterials, type MaterialItem,
+  acceptsMaterial, initialMaterialTarget, materialSelection, materialDisplayNames, matchesMaterials, materialLimitError, prepareToolMaterials, type MaterialItem,
 } from "../shared/tool-materials";
 import { readAgentArtifactBytes, readDraftAttachmentBytes } from "./agent-image";
 import "./tool-material-picker.css";
@@ -36,23 +36,37 @@ interface MaterialPickerProps {
 
 export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOrgId, onCancel, onDone, attach, onResize, note }: MaterialPickerProps) {
   const { tr } = useI18n();
-  const [target, setTarget] = useState(toolId ?? tools[0]?.id ?? "");
-  const [excluded, setExcluded] = useState(() => new Set<string>());
+  const [target, setTarget] = useState(() =>
+    initialMaterialTarget(tools.map(tool => tool.id), !!attach, toolId));
+  const tool = tools.find(t => t.id === target);
+  const input = tool?.materialInput;
+  const attaching = target === "" ? attach : undefined;
+  const choosing = !input && !attaching;
+  const compatible = (item: MaterialItem) => input ? acceptsMaterial(input, item)
+    : !!attach || tools.some(t => t.materialInput && acceptsMaterial(t.materialInput, item));
+  const [picked, setPicked] = useState(() => materialSelection(items.filter(compatible)));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const active = useRef<AbortController | null>(null);
   const panel = useRef<HTMLDivElement>(null);
-  const tool = tools.find(t => t.id === target);
-  const input = tool?.materialInput;
-  const attaching = !target && attach;
-  const compatible = (item: MaterialItem) => !!attaching || (!!input && acceptsMaterial(input, item));
-  const selected = items.filter(item => !excluded.has(item.id) && compatible(item));
+  const available = items.filter(compatible);
+  const selected = available.filter(item => picked.has(item.id));
   const labels = materialDisplayNames(items);
-  const max = input?.maxFiles ?? attach?.max ?? 0;
-  const reason = input ? materialLimitError(input, selected)
-    : !attaching ? tr("工具已不可用。", "Tool unavailable.")
-    : selected.length > max ? tr("最多添加 {n} 项，请取消部分勾选。", "Choose up to {n} items.", { n: max }) : "";
-  useEffect(() => () => active.current?.abort(), []);
+  const max = input?.maxFiles ?? attaching?.max;
+  const reason = choosing ? ""
+    : attaching?.max === 0 ? tr("附件已满，请取消并先移除已有附件。", "Attachment limit reached. Cancel and remove an attachment first.")
+    : !selected.length ? ""
+    : input ? materialLimitError(input, selected)
+    : max != null && selected.length > max ? tr("最多添加 {n} 项，请取消部分勾选。", "Choose up to {n} items.", { n: max }) : "";
+  const selectionKey = JSON.stringify([returnOrgId, returnScope, tool?.id, input, !!attaching, items.map(i => i.id)]);
+  useLayoutEffect(() => {
+    setBusy(false);
+    setError("");
+    return () => active.current?.abort();
+  }, [selectionKey]);
+  useLayoutEffect(() => {
+    panel.current?.querySelector<HTMLElement>("select, input:enabled")?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     const node = panel.current;
     if (!node || !onResize) return;
@@ -67,7 +81,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
   };
 
   async function submit() {
-    if (reason || !selected.length || busy) return;
+    if (choosing || reason || !selected.length || busy) return;
     setError("");
     setBusy(true);
     const controller = new AbortController();
@@ -87,7 +101,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
         signal.throwIfAborted();
         await openPinnedToolWindow({
           toolId: tool.id, title: tool.title, initialInput: { keylineMaterials },
-          ...(returnScope ? { returnScope, returnOrgId } : {}),
+          returnScope, returnOrgId,
         });
       }
       if (!signal.aborted) onDone();
@@ -105,30 +119,41 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
         if (e.key === "Escape") { e.preventDefault(); cancel(); }
       }}>
       <div className="tool-material-row">
-        {tools.length + Number(!!attach) > 1 ? (
-          <select aria-label={tr("处理方式", "Open with")} value={target} disabled={busy}
-            onChange={e => { setTarget(e.target.value); setError(""); }}>
+        {tools.length + Number(!!attach) > 1 || choosing ? (
+          <select aria-label={tr("处理方式", "Open with")} value={choosing ? "__choose__" : target} disabled={busy || (!tools.length && !attach)}
+            onChange={e => {
+              const next = e.target.value;
+              const nextInput = tools.find(t => t.id === next)?.materialInput;
+              setPicked(materialSelection(available, nextInput, picked));
+              setTarget(next);
+              setError("");
+            }}>
+            {choosing && <option value="__choose__" disabled>
+              {target ? tr("工具已失效，请重新选择", "Tool unavailable. Choose another")
+                : attach ? tr("选择处理方式…", "Open with…") : tr("选择工具…", "Choose a tool…")}
+            </option>}
             {tools.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
             {attach && <option value="">{tr("作为闪派附件", "Attach to dispatch")}</option>}
           </select>
         ) : <strong>{tool?.title || tr("作为闪派附件", "Attach to dispatch")}</strong>}
-        <span>{tr("已选 {n} / {max}", "{n} / {max} selected", { n: selected.length, max })}</span>
-        {items.length > 1 && <button type="button" disabled={busy}
+        <span aria-live="polite">{tr("已选 {n} / {total}", "{n} / {total} selected", { n: selected.length, total: items.length })}</span>
+        {items.length > 1 && <button type="button" disabled={busy || !available.length || max === 0}
           onClick={() => {
-            setExcluded(new Set(selected.length ? items.map(i => i.id) : []));
+            setPicked(selected.length ? new Set() : materialSelection(available.slice(0, max)));
             setError("");
-          }}>{selected.length ? tr("清空", "Clear") : tr("全选", "Select all")}</button>}
+          }}>{selected.length ? tr("清空", "Clear")
+            : max != null && available.length > max ? tr("选前 {n} 项", "First {n}", { n: max }) : tr("全选", "Select all")}</button>}
       </div>
       {note && <small>{note}</small>}
       <div className="tool-material-list">
         {items.map((item, index) => (
           <label key={item.id} data-unsupported={!compatible(item) || undefined}>
             <input type="checkbox" disabled={busy || !compatible(item)}
-              checked={compatible(item) && !excluded.has(item.id)} onChange={e => {
-                const next = new Set(excluded);
-                if (e.target.checked) next.delete(item.id);
-                else next.add(item.id);
-                setExcluded(next);
+              checked={compatible(item) && picked.has(item.id)} onChange={e => {
+                const next = new Set(picked);
+                if (e.target.checked) next.add(item.id);
+                else next.delete(item.id);
+                setPicked(next);
                 setError("");
               }} />
             <span title={labels[index]}>{item.selectedText ?? labels[index]}</span>
@@ -138,10 +163,13 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
       </div>
       {(reason || error) && <div role="alert">{reason || error}</div>}
       <div className="tool-material-row">
-        <small>{attaching ? tr("仅添加勾选的文件", "Only checked files are attached") : tr("仅将勾选的内容交给工具", "Only checked content is shared")}</small>
+        <small>{choosing ? tr("选择处理方式后再确认", "Choose how to open these items")
+          : !selected.length ? tr("请勾选要处理的材料", "Check the items to use")
+          : attaching ? tr("仅添加勾选的文件", "Only checked files are attached")
+          : tr("仅将勾选的内容交给工具", "Only checked content is shared")}</small>
         <button type="button" onClick={cancel}>{tr("取消", "Cancel")}</button>
-        <button type="button" data-primary disabled={!!reason || busy || !selected.length} onClick={() => void submit()}>
-          {busy ? tr("读取中…", "Reading…") : error ? tr("重试", "Retry") : attaching ? tr("添加", "Attach") : tr("打开工具", "Open tool")}
+        <button type="button" data-primary disabled={choosing || !!reason || busy || !selected.length} onClick={() => void submit()}>
+          {busy ? tr("读取中…", "Reading…") : error ? tr("重试", "Retry") : choosing ? tr("确认", "Confirm") : attaching ? tr("添加", "Attach") : tr("打开工具", "Open tool")}
         </button>
       </div>
     </div>

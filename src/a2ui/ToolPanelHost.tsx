@@ -186,6 +186,16 @@ export function ToolPanelHost({
           if (saved) showToast(trCurrent("已保存 {filename}", "Saved {filename}", { filename: eff.filename }), "ok");
         } else if (eff.type === "open_url") {
           await handleOpenUrl(eff.url);
+        } else if (eff.type === "configure_schedule") {
+          if (!isTauri()) throw new Error(trCurrent("请在桌面版配置定时规则。", "Configure a schedule in the desktop app."));
+          if (!eff.input || typeof eff.input !== "object" || Array.isArray(eff.input)
+              || new TextEncoder().encode(JSON.stringify(eff.input)).byteLength > 32_000) {
+            throw new Error(trCurrent("定时输入无效或过长，请使用快照。", "Invalid or oversized input. Use a snapshot."));
+          }
+          await invoke("agent_workspace_open", { target: {
+            toolHandoffId: crypto.randomUUID(), returnOrgId,
+            toolSchedule: { toolId, input: eff.input },
+          } });
         } else if (eff.type === "open_new_task") {
           if (Array.isArray(eff.materialIndices) && isTauri()) {
             const indices = new Set(eff.materialIndices);
@@ -388,7 +398,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
       }
     }
-  }, [handleOpenUrl, showToast, returnScope, returnOrgId]);
+  }, [handleOpenUrl, showToast, returnScope, returnOrgId, toolId]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -401,8 +411,10 @@ export function ToolPanelHost({
   }, [runEffects]);
 
   // Serialize initialInput so memoized callers don't unnecessarily re-init
+  const origin = toolReturnRoute(returnScope);
   const inputSignature = JSON.stringify({
-    ...initialInput, keylineReturnAvailable: toolReturnRoute(returnScope) ? true : undefined,
+    ...initialInput, keylineReturnAvailable: origin ? true : undefined,
+    keylineReturnKind: origin?.taskId ? "task" : origin?.channelId ? "channel" : undefined,
   });
 
   useEffect(() => {

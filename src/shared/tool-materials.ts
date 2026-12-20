@@ -38,6 +38,20 @@ export function matchesMaterials(tool: ToolRegistryRecord, items: readonly Mater
     && items.filter(item => acceptsMaterial(input, item)).length >= (input.minFiles ?? 1));
 }
 
+// An explicit action in the context menu may preselect a tool. With several
+// destinations, do not guess from registry order which tool should get the data.
+export function initialMaterialTarget(toolIds: readonly string[], attach: boolean, requested?: string) {
+  if (requested) return toolIds.includes(requested) ? requested : undefined;
+  if (attach && !toolIds.length) return "";
+  return !attach && toolIds.length === 1 ? toolIds[0] : undefined;
+}
+
+/** Changing destination may narrow a selection. Only a user gesture may widen it. */
+export function materialSelection(items: readonly MaterialItem[], input?: MaterialInput, previous?: ReadonlySet<string>) {
+  return new Set(items.filter(item => (!previous || previous.has(item.id)) &&
+    (!input || acceptsMaterial(input, item))).map(item => item.id));
+}
+
 export function materialLimitError(input: MaterialInput, selected: readonly MaterialItem[]): string {
   const min = input.minFiles ?? 1;
   if (selected.length < min) return tr("至少选择 {n} 项。", "Choose at least {n} items.", { n: min });

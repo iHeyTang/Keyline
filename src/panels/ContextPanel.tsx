@@ -1585,6 +1585,7 @@ export function ContextPanel() {
                 : undefined}
             tools={matchedMicroTools.filter(t => t.materialInput)}
             toolId={materialTool}
+            returnOrgId={activeOrgId}
             onCancel={() => setMaterialTool(undefined)}
             onDone={dismiss}
           />

@@ -32,9 +32,8 @@ export async function openPinnedToolWindow(options: {
       width: options.width ?? builtin?.defaultWindowSize.width ?? 880,
       height: options.height ?? builtin?.defaultWindowSize.height ?? 620,
       initialInput: options.initialInput ?? {},
-      ...(toolReturnRoute(options.returnScope) ? {
-        returnScope: options.returnScope, returnOrgId: options.returnOrgId,
-      } : {}),
+      ...(toolReturnRoute(options.returnScope) ? { returnScope: options.returnScope } : {}),
+      ...(options.returnOrgId ? { returnOrgId: options.returnOrgId } : {}),
       ...(options.alwaysOnTop !== undefined ? { alwaysOnTop: options.alwaysOnTop } : {}),
     },
   });

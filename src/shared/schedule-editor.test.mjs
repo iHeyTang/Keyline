@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { initialToolDraft, scheduleEditorState, scheduleEditText, scheduleDestinations } from "./schedule-editor.ts";
+import { initialToolDraft, scheduleEditorState, scheduleEditText, scheduleDestinations, toolScheduleOptions } from "./schedule-editor.ts";
 import { renderSchedulePrompt } from "../../packages/agent/schedule-config.ts";
 
 const tool = {
@@ -67,4 +67,20 @@ test("A saved schedule keeps its original prompt after the shortcut is edited", 
   const out = renderSchedulePrompt(prompt, { 门店: "乙店{{date}}", 资料: "{{toolOutput}}" }, { date: "今天", toolOutput: "{{门店}} 400" });
   assert.equal(out.text, "核对 乙店{{date}} 和 {{门店}} 400，截止 今天");
   assert.ok(out.usedKeys.has("tooloutput"));
+});
+
+test("A tool can prefill its own paused pack rule without overwriting a different local configuration", () => {
+  const rule = { id: "one", enabled: false, toolId: "tool:stock", orgId: "west", setupRequired: ["input"], packRuleId: "pack" };
+  const options = rules => toolScheduleOptions(rules, "west", rule.toolId, { snapshot: "西湖" });
+  const other = [{ orgId: "east" }, { orgId: undefined }, { toolId: "other" }, { packRuleId: undefined },
+    { setupRequired: ["agent"] }, { enabled: true }, { toolInputJson: "invalid" }, { toolInputJson: '{"snapshot":"东湖"}' },
+    { toolInputJson: '{"snapshot":"西湖","text":"abc"}' }].map(change => ({ ...rule, ...change }));
+  assert.deepEqual(options(other).choices, []);
+  assert.deepEqual(options([...other, rule]).choices, [rule]);
+  const second = { ...rule, id: "two" };
+  assert.deepEqual(options([rule, second]).choices, [rule, second]);
+  const saved = { ...second, toolInputJson: '{ "snapshot": "西湖" }', setupRequired: [] };
+  assert.deepEqual(options([rule, saved]).choices, [saved]);
+  const active = { ...saved, enabled: true };
+  assert.deepEqual(options([rule, active]), { active, choices: [] });
 });
