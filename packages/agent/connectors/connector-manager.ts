@@ -3,6 +3,7 @@ import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../proto
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
 import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
+import { connectorPrincipal } from "./connector-inbox.ts";
 import { ConnectorStore } from "./connector-store.ts";
 import { FeishuAccounts } from "./plugins/feishu-accounts.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
@@ -237,6 +238,24 @@ export interface ConnectorManagerDeps {
   fetchImpl?: typeof fetch;
 }
 
+interface ConnectorTestParams {
+  bindingId?: string;
+  endpointId?: string;
+  platform?: ConnectorPlatform;
+  config?: PlatformEndpoint["config"];
+  secrets?: ConnectorSecretPayload;
+  externalAppId?: string;
+  verificationKey?: string;
+}
+
+type PendingSendApproval = Parameters<ConnectorManagerDeps["onRequestExternalSendApproval"]>[0];
+type DeliveryCheckpoint = {
+  bindingId: string;
+  scope: string;
+  stage: "turn" | "approval" | "sending";
+  approval?: PendingSendApproval;
+};
+
 interface RunningEndpoint {
   endpointId: string;
   abort: AbortController;
@@ -244,6 +263,8 @@ interface RunningEndpoint {
 }
 
 interface RemoteApprovalDelivery {
+  bindingId?: string;
+  principal: string;
   approvalId: string;
   shortCode: string;
   approval: ApprovalRequest;
@@ -290,6 +311,8 @@ function stableChannelId(platform: ConnectorPlatform, endpointId: string, extern
 }
 
 interface RemoteMatterHandoffDelivery {
+  bindingId?: string;
+  principal: string;
   rootTaskId: string;
   shortCode: string;
   taskTitle: string;
@@ -330,6 +353,7 @@ export class ConnectorManager {
   private readonly memorySecrets = new Map<string, ConnectorSecretPayload>();
   private readonly lastRelayAtByChat = new Map<string, number>();
   private readonly channelTriggerQueue = new Map<string, Promise<void>>();
+  private readonly verifyingAccounts = new Set<string>();
   private readonly identityRetryAt = new Map<string, number>();
   private readonly chatTitleCache = new Map<string, { title?: string; checkedAt: number }>();
   private readonly remoteApprovalsById = new Map<string, RemoteApprovalDelivery[]>();
@@ -382,6 +406,7 @@ export class ConnectorManager {
           name: meta.name,
           shortName: meta.shortName,
           role: meta.role,
+          canSendProactive: plugin.capabilities.outbound.canSendProactive,
           supportsRemoteApproval: Boolean(meta.supportsRemoteApproval),
           supportsQrOnboarding: Boolean(meta.supportsQrOnboarding),
           supportsGroups: Boolean(meta.supportsGroups),
@@ -541,7 +566,11 @@ export class ConnectorManager {
       onChatDiscovered: (chat) => {
         void this.registerDiscoveredChat(endpoint.id, chat);
       },
-      onCardAction: (action) => this.handleCardAction(action),
+      onCardAction: async (action) => {
+        if (action.endpointId !== endpoint.id || action.platform !== endpoint.platform) return;
+        this.assertDispatchCurrent(endpoint, this.getPlugin(endpoint.platform));
+        return this.handleCardAction(action);
+      },
     };
   }
 
@@ -701,13 +730,26 @@ export class ConnectorManager {
 
   async upsertEndpoint(input: PlatformEndpointUpsertInput): Promise<PlatformEndpoint> {
     await this.checkEndpointChange(input);
+    const existing = input.endpointId && this.store.getEndpoint(input.endpointId);
+    if (existing && existing.platform === input.platform && existing.enabled &&
+        input.enabled !== false && this.plugins.get(existing.platform)?.accountOnly) {
+      // Keep the active credentials and identity together until the candidate verifies.
+      await this.verifyAccount(existing, input);
+      const updated = this.store.getEndpoint(existing.id);
+      if (!updated) throw new Error("原连接已移除。");
+      return { ...updated, hasSecret: await this.hasStoredSecrets(updated) };
+    }
     const saved = this.store.upsertEndpoint(input);
+    if (saved.enabled && this.plugins.get(saved.platform)?.accountOnly) {
+      this.store.updateEndpointStatus(saved.id, "connecting");
+    }
     if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
       await this.saveSecrets(saved.credentialKey, input.secrets);
     }
     let refreshed = this.store.getEndpoint(saved.id) ?? saved;
     if (refreshed.enabled) {
       if (this.plugins.get(refreshed.platform)?.accountOnly) await this.verifyAccount(refreshed);
+      else if (!refreshed.externalActorId) await this.restartEndpoint(refreshed.id);
       else void this.restartEndpoint(refreshed.id);
     } else {
       this.stopEndpoint(refreshed.id);
@@ -748,17 +790,41 @@ export class ConnectorManager {
     return { ok: true };
   }
 
-  private async verifyAccount(endpoint: PlatformEndpoint) {
+  private async verifyAccount(endpoint: PlatformEndpoint, input?: PlatformEndpointUpsertInput) {
+    if (this.verifyingAccounts.has(endpoint.id)) {
+      if (input) throw new Error("该账号正在验证，请稍后重试。");
+      return { ok: false, eventsIngested: 0, message: "该账号正在验证。" };
+    }
+    if (!endpoint.enabled) throw new Error("该账号已停用。");
+    this.verifyingAccounts.add(endpoint.id);
+    this.store.updateEndpointStatus(endpoint.id, "connecting");
     try {
       const plugin = this.getPlugin(endpoint.platform);
+      const candidate = input ? {
+        ...endpoint, config: { ...endpoint.config, ...input.config },
+        externalAppId: input.externalAppId ?? endpoint.externalAppId,
+      } : endpoint;
+      const credentials: ConnectorSecretPayload = { ...input?.secrets };
+      const config: PlatformEndpoint["config"] = {};
       const verified = await plugin.verify({
-        ...await this.buildPluginContext(endpoint), fetchImpl:this.deps.fetchImpl,
-        saveSecrets:patch => this.saveSecrets(endpoint.credentialKey,patch),
-        patchEndpointConfig:patch => this.store.patchEndpointConfig(endpoint.id,patch),
+        ...await this.buildPluginContext(candidate, input?.secrets), fetchImpl: this.deps.fetchImpl,
+        saveSecrets: async patch => { Object.assign(credentials, patch); },
+        patchEndpointConfig: patch => { Object.assign(config, patch); },
       });
-      const current = this.store.getEndpoint(endpoint.id);
-      if (!current?.enabled || current.credentialKey !== endpoint.credentialKey) throw new Error("原连接已失效。");
+      const checkCurrent = () => {
+        const current = this.store.getEndpoint(endpoint.id);
+        if (this.closed || this.plugins.get(endpoint.platform) !== plugin || !current?.enabled ||
+            current.status !== "connecting" || current.credentialKey !== endpoint.credentialKey ||
+            connectorPrincipal(current) !== connectorPrincipal(endpoint)) throw new Error("原连接已失效。");
+      };
+      checkCurrent();
       if (verified.ok) {
+        if (Object.keys(credentials).length) {
+          await this.saveSecrets(endpoint.credentialKey, credentials);
+          checkCurrent();
+        }
+        if (input) this.store.upsertEndpoint(input);
+        if (Object.keys(config).length) this.store.patchEndpointConfig(endpoint.id, config);
         this.store.updateEndpointIdentity(endpoint.id, {
           ...(verified.externalActorId ? { externalActorId: verified.externalActorId } : {}),
           ...(verified.externalActorName ? { externalActorName: verified.externalActorName } : {}),
@@ -768,8 +834,10 @@ export class ConnectorManager {
       return {ok:verified.ok, eventsIngested:0, message:verified.message};
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (this.store.getEndpoint(endpoint.id)?.enabled) this.setEndpointStatus(endpoint.id, "error",message);
+      if (!this.closed && this.store.getEndpoint(endpoint.id)?.enabled) this.setEndpointStatus(endpoint.id, "error",message);
       return {ok:false,eventsIngested:0,message};
+    } finally {
+      this.verifyingAccounts.delete(endpoint.id);
     }
   }
 
@@ -807,13 +875,18 @@ export class ConnectorManager {
     }
     await this.checkEndpointChange({...input, endpointId:input.endpointId ?? binding?.endpointId});
     const saved = this.store.upsertPartnerConnector(input);
+    if (saved.endpoint.enabled && this.plugins.get(saved.endpoint.platform)?.accountOnly) {
+      this.store.updateEndpointStatus(saved.endpoint.id, "connecting");
+    }
     if (input.secrets && Object.values(input.secrets).some((v) => typeof v === "string" && v.trim())) {
       await this.saveSecrets(saved.endpoint.credentialKey, input.secrets);
     }
     const refreshed = this.store.getEndpoint(saved.endpoint.id) ?? saved.endpoint;
     const hasSecret = await this.hasStoredSecrets(refreshed);
     if (refreshed.enabled) {
-      void this.restartEndpoint(refreshed.id);
+      // Resolve first-use identity before callers can request an approval.
+      if (!refreshed.externalActorId) await this.restartEndpoint(refreshed.id);
+      else void this.restartEndpoint(refreshed.id);
     } else {
       this.stopEndpoint(refreshed.id);
     }
@@ -826,6 +899,7 @@ export class ConnectorManager {
   async refreshEndpointAfterBlindSecretSave(endpointId: string): Promise<void> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) return;
+    if (endpoint.enabled && this.plugins.get(endpoint.platform)?.accountOnly) this.store.updateEndpointStatus(endpointId, "connecting");
     this.memorySecrets.delete(endpoint.credentialKey);
     const hasSecret = await this.hasStoredSecrets(endpoint);
     if (endpoint.enabled && hasSecret) {
@@ -855,14 +929,7 @@ export class ConnectorManager {
     return { ok: true };
   }
 
-  async testConnector(params: {
-    bindingId?: string;
-    endpointId?: string;
-    platform?: ConnectorPlatform;
-    config?: PlatformEndpoint["config"];
-    secrets?: ConnectorSecretPayload;
-    externalAppId?: string;
-  }): Promise<ConnectorVerifyResult> {
+  private async prepareConnectorTest(params: ConnectorTestParams) {
     let endpoint: PlatformEndpoint | undefined;
     if (params.bindingId) {
       const b = this.store.getBinding(params.bindingId);
@@ -895,9 +962,42 @@ export class ConnectorManager {
         updatedAt: Date.now(),
       };
     const plugin = this.getPlugin(platform);
+    if (plugin.verifySendsMessage && endpoint &&
+        (!endpoint.enabled || (params.bindingId && !this.store.getBinding(params.bindingId)?.enabled))) {
+      throw new Error("该连接已停用，请启用后再试发。");
+    }
     const ctx = await this.buildPluginContext(ephemeralEndpoint, params.secrets);
+    let preview;
+    if (plugin.verifySendsMessage) {
+      if (endpoint) this.assertDispatchCurrent(endpoint, plugin);
+      const { target, summary } = plugin.previewVerification?.(ctx) ?? { target: ephemeralEndpoint.label, summary: "连接测试消息" };
+      // Compare an opaque digest internally, never include raw URLs or credentials in prompts.
+      const verificationKey = createHash("sha256").update(JSON.stringify([
+        connectorPrincipal(ephemeralEndpoint), endpoint?.updatedAt, ephemeralEndpoint.config, ctx.secrets, target, summary,
+      ])).digest("hex");
+      preview = { target, summary, verificationKey };
+    }
+    return { ctx, endpoint, plugin, preview };
+  }
+
+  async previewConnectorTest(params: ConnectorTestParams) {
+    const { preview } = await this.prepareConnectorTest(params);
+    if (!preview) throw new Error("连接测试能力已变更。");
+    return preview;
+  }
+
+  async testConnector(params: ConnectorTestParams): Promise<ConnectorVerifyResult> {
+    const { ctx, endpoint, plugin, preview } = await this.prepareConnectorTest(params);
+    if (params.verificationKey && params.verificationKey !== preview?.verificationKey) {
+      throw new Error("连接测试目标已变更，请重新确认试发。");
+    }
+    if (endpoint && plugin.verifySendsMessage) {
+      this.assertDispatchCurrent(endpoint, plugin);
+      if (params.bindingId && !this.store.getBinding(params.bindingId)?.enabled) throw new Error("绑定已停用。");
+    }
     const result = await plugin.verify(ctx);
-    if (result.ok && endpoint) {
+    if (result.ok && endpoint && !params.config && !params.secrets && !params.externalAppId &&
+        this.store.getEndpoint(endpoint.id)?.updatedAt === endpoint.updatedAt) {
       if (plugin instanceof ExternalConnectorPluginAdapter && (plugin.usesCapabilityAccounts || this.isPersonalConnector(plugin))) {
         try { this.checkCapabilityIdentity(endpoint, result); }
         catch (err) {
@@ -1295,6 +1395,11 @@ export class ConnectorManager {
         await this.checkPersonalAccount(plugin, ctx);
         if (state.abort.signal.aborted) break;
         await plugin.startStream!(ctx, async (event) => {
+          if (this.closed || state.abort.signal.aborted || this.running.get(endpointId) !== state ||
+              this.plugins.get(endpoint.platform) !== plugin || event.endpointId !== endpointId ||
+              event.platform !== endpoint.platform) return;
+          const current = this.store.getEndpoint(endpointId);
+          if (!current?.enabled || this.outboundPrincipal(current) !== this.outboundPrincipal(endpoint)) return;
           await this.handleInboundEvent(event);
         }, state.abort.signal);
         attempt = 0;
@@ -1389,9 +1494,21 @@ export class ConnectorManager {
       for (const row of inbox.pending(endpointId)) {
         if (!active() || (lease && !lease.valid())) break;
         try {
-          const event: NormalizedInboundEvent = JSON.parse(row.payload);
-          if (event.endpointId !== endpointId || event.platform !== endpoint.platform) {
+          const { _principal, _delivery, ...event } = JSON.parse(row.payload) as NormalizedInboundEvent & {
+            _principal?: string; _delivery?: DeliveryCheckpoint;
+          };
+          if (event.endpointId !== endpointId || event.platform !== endpoint.platform ||
+              (_principal !== undefined && _principal !== connectorPrincipal(endpoint))) {
             throw new Error("收件箱账号已变更。");
+          }
+          // Delivery may have succeeded remotely. Never resend on an unknown result.
+          if (_delivery?.stage === "sending") throw new Error("请先核对原消息的发送结果。");
+          if (_delivery) {
+            const binding = this.store.getBinding(_delivery.bindingId);
+            if (!binding?.enabled || binding.endpointId !== endpointId ||
+                this.bindingScope(endpoint, binding) !== _delivery.scope) {
+              throw new Error("重试所用绑定已变更。");
+            }
           }
           if (!inbox.isCurrent(event)) {
             inbox.complete(endpointId, row.event_id);
@@ -1399,6 +1516,8 @@ export class ConnectorManager {
           }
           const processed = await this.handleInboundEvent(event, {
             alreadyObserved: Boolean(row.observed),
+            delivery: _delivery,
+            checkpoint: value => inbox.checkpoint(endpointId, row.event_id, value),
             flowDelivery: inbox.flowDelivery(endpointId, row.event_id),
             observed: () => inbox.observe(endpointId, row.event_id),
           });
@@ -1460,7 +1579,7 @@ export class ConnectorManager {
     if (event.senderCanonicalId && ownerCanonical.has(event.senderCanonicalId)) return true;
     if (event.senderUserId && ownerCanonical.has(event.senderUserId)) return true;
     if (event.senderOpenId && (ownerOpens.has(event.senderOpenId) || ownerCanonical.has(event.senderOpenId))) return true;
-    if (this.store.isKnownOwnerByCanonical(event.platform, event.senderCanonicalId, event.senderUserId)) return true;
+    // A historical alias is descriptive data, never an authorization grant.
     return false;
   }
 
@@ -1509,12 +1628,6 @@ export class ConnectorManager {
     const title = event.externalTitle?.trim()
       || endpoint.config.ownerDmTitle?.trim()
       || `[${platLabel}] 我的单聊`;
-    const nextOwnerOpenIds = event.senderOpenId
-      ? [...new Set([...(endpoint.config.ownerOpenIds ?? []), event.senderOpenId])]
-      : endpoint.config.ownerOpenIds;
-    const nextOwnerCanonicalIds = event.senderCanonicalId
-      ? [...new Set([...(endpoint.config.ownerCanonicalIds ?? []), event.senderCanonicalId])]
-      : endpoint.config.ownerCanonicalIds;
     const nextReplyContext = event.replyContext
       ? { ...(endpoint.config.ownerDmReplyContext ?? {}), ...event.replyContext }
       : endpoint.config.ownerDmReplyContext;
@@ -1522,8 +1635,6 @@ export class ConnectorManager {
       ownerDmChatId: event.externalChatId,
       ownerDmTitle: title,
       ...(nextReplyContext ? { ownerDmReplyContext: nextReplyContext } : {}),
-      ...(nextOwnerOpenIds?.length ? { ownerOpenIds: nextOwnerOpenIds } : {}),
-      ...(nextOwnerCanonicalIds?.length ? { ownerCanonicalIds: nextOwnerCanonicalIds } : {}),
     }) ?? endpoint;
     return { isFirstDiscovery: !hadOwnerDm, endpoint: updated };
   }
@@ -1658,10 +1769,16 @@ export class ConnectorManager {
    */
   async handleInboundEvent(
     rawEvent: NormalizedInboundEvent,
-    receipt?: { alreadyObserved: boolean; observed(): void; flowDelivery?: ConnectorEventObservation["flowDelivery"] },
+    receipt?: {
+      alreadyObserved: boolean;
+      observed(): void;
+      flowDelivery?: ConnectorEventObservation["flowDelivery"];
+      delivery?: DeliveryCheckpoint;
+      checkpoint(value: DeliveryCheckpoint): void;
+    },
   ): Promise<boolean> {
     let endpoint = this.store.getEndpoint(rawEvent.endpointId);
-    if (!endpoint || endpoint.platform !== rawEvent.platform) return false;
+    if (this.closed || !endpoint?.enabled || endpoint.platform !== rawEvent.platform) return false;
 
     // Opportunistically resolve bot identity if missing when group mentions arrive (prevents stale startup snapshot bug)
     if (!this.plugins.get(endpoint.platform)?.verifySendsMessage && !endpoint.externalActorId && rawEvent.sourceKind === "group" && rawEvent.mentions.length > 0) {
@@ -1718,9 +1835,16 @@ export class ConnectorManager {
     // Mention policy governs replies, not observation. Never route excluded groups to
     // automation. An explicitly subscribed feed need not have a chat binding.
     const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
-    const observable = event.sourceKind !== "group" || bindings.some(({ scope }) =>
-      scope.groupPolicy !== "disabled" &&
-      (scope.groupPolicy !== "allowlist" || scope.allowChatIds?.includes(event.externalChatId)));
+    const isDmEvent = event.sourceKind === "owner_dm" || event.sourceKind === "peer_dm";
+    const observable = isDmEvent
+      ? bindings.some(binding => {
+          const owner = this.resolveIsOwner(endpoint!, binding, event);
+          return binding.scope.allowDm && (owner || binding.scope.dmPolicy === "open" ||
+            (binding.scope.dmPolicy === "allowlist" && this.resolveTrustScope("peer_dm", false, binding, event) === "trusted_external"));
+        })
+      : event.sourceKind !== "group" || bindings.some(({ scope }) =>
+          scope.groupPolicy !== "disabled" &&
+          (scope.groupPolicy !== "allowlist" || scope.allowChatIds?.includes(event.externalChatId)));
     if (observable && !receipt?.alreadyObserved && this.deps.onInboundEventObserved) {
       try {
         const knownPeer = this.store.findManagedAgentByActor({
@@ -1764,7 +1888,6 @@ export class ConnectorManager {
 
     // 1.5 Software-level Owner DM registration & standalone system command/approval handling
     // Runs even when 0 partners are bound to this endpoint so standalone notification bots work seamlessly.
-    const isDmEvent = event.sourceKind === "owner_dm" || event.sourceKind === "peer_dm";
     // An unbound bot may be shared. First contact alone is not proof of ownership.
     const endpointLevelOwner = isDmEvent && this.resolveIsOwnerForEndpoint(endpoint, event);
     if (endpointLevelOwner) {
@@ -1993,7 +2116,22 @@ export class ConnectorManager {
         triageReason: relayContext ? `来自伙伴「${relayContext.fromAgentName}」的同群接力 (第 ${relayContext.hopCount}/${relayContext.maxHops} 跳)` : triage.reason,
         createdAt: event.timestamp,
       });
-      if (!inserted) continue;
+      if (!inserted) {
+        if (!receipt?.delivery || receipt.delivery.bindingId !== binding.id || record.handledAt) continue;
+        if (receipt.delivery.stage === "approval") {
+          const pending = receipt.delivery.approval;
+          if (!pending || pending.channelId !== channelLink.channelId || pending.agentId !== binding.agentId ||
+              pending.detail.principal !== connectorPrincipal(endpoint) ||
+              pending.detail.channelLinkId !== channelLink.id || pending.detail.eventRecordId !== record.id) {
+            throw new Error("待重试审批的目标已变更。");
+          }
+          if (this.assertReplyBinding(endpoint, binding, channelLink).outboundPolicy === "read_only")
+            throw new Error("原会话已禁止发送。");
+          await this.deps.onRequestExternalSendApproval(pending);
+          this.store.markEventHandled(record.id);
+          return true;
+        }
+      }
       anyInserted = true;
 
       // 7.5 Mobile IM Remote Approval, Remote Task Commands & Handoff Reply interception (owner DM)
@@ -2092,6 +2230,15 @@ export class ConnectorManager {
       if (!shouldWake) continue;
 
       const activeEndpoint = endpoint;
+      const scope = this.bindingScope(activeEndpoint, binding);
+      const checkpoint = (stage: DeliveryCheckpoint["stage"], approval?: PendingSendApproval) =>
+        receipt?.checkpoint({ stage, approval, bindingId: binding.id, scope });
+      const activePlugin = this.plugins.get(activeEndpoint.platform);
+      const validate = () => {
+        if (!activePlugin) throw new Error("连接插件已停用。");
+        this.assertDispatchCurrent(activeEndpoint, activePlugin);
+        return this.assertReplyBinding(activeEndpoint, binding, channelLink);
+      };
       const shouldShowTyping = binding.scope.typingReaction !== false && Boolean(event.externalMessageId);
       const typingHandlePromise = shouldShowTyping
         ? this.startTypingIndicator(activeEndpoint, event.externalChatId, event.externalMessageId!, event.replyContext)
@@ -2099,6 +2246,8 @@ export class ConnectorManager {
       await this.enqueueChannelTask(channelLink.channelId, async () => {
         try {
           if (this.closed) return;
+          validate();
+          checkpoint("turn");
           const hydrated = await this.resolveReferencedContextAndAttachments(
             activeEndpoint,
             channelLink,
@@ -2106,6 +2255,7 @@ export class ConnectorManager {
             recentGroupEvents,
           );
           const downloadedAttachments = hydrated.attachments;
+          validate();
           const outcome = await this.deps.onTriggerPartnerTurn({
             channelId: channelLink.channelId,
             agentId: binding.agentId,
@@ -2123,19 +2273,29 @@ export class ConnectorManager {
             ...(downloadedAttachments.length > 0 ? { attachments: downloadedAttachments } : {}),
           });
 
-          this.store.markEventHandled(record.id);
-
           const replyText = outcome?.replyText?.trim() ?? "";
           const outboundAttachments = (outcome?.attachments ?? []).slice(0, MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE);
-          if ((!replyText && outboundAttachments.length === 0) || outcome?.alreadySentExternally) return;
+          if ((!replyText && outboundAttachments.length === 0) || outcome?.alreadySentExternally) {
+            this.store.markEventHandled(record.id);
+            return;
+          }
 
-          // Re-read binding so mid-turn outboundPolicy updates (e.g. approve_and_auto_send) take effect immediately
-          const latestBinding = this.store.getBinding(binding.id) ?? binding;
+          // Recheck recipient and principal after generation, preserving policy changes.
+          let latestBinding: PartnerBinding;
+          try {
+            latestBinding = validate();
+          } catch (error) {
+            this.store.markEventHandled(record.id);
+            throw error;
+          }
 
           // 9. Outbound Policy Gate (read_only / require_approval / auto_in_allowlist)
           // Owner 1:1 DM replies directly unless explicitly set to read_only;
           // outbound approval applies only to non-owner destinations and is governed solely by outboundPolicy.
-          if (latestBinding.outboundPolicy === "read_only") return;
+          if (latestBinding.outboundPolicy === "read_only") {
+            this.store.markEventHandled(record.id);
+            return;
+          }
 
           const isOwnerDm = effectiveSourceKind === "owner_dm";
           const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
@@ -2165,7 +2325,7 @@ export class ConnectorManager {
             const approvalSummary = replyText
               ? replyText.slice(0, 500)
               : `发送 ${outboundAttachments.length} 个附件：${outboundAttachments.map((a) => a.name).join("、")}`.slice(0, 500);
-            await this.deps.onRequestExternalSendApproval({
+            const approval: PendingSendApproval = {
               channelId: channelLink.channelId,
               agentId: latestBinding.agentId,
               title: `确认发送${platformDisplayName(event.platform)}回复${effectiveSourceKind === "group" ? formatReplyModeApprovalTag(resolvedReplyMode) : ""}：${channelLink.externalTitle}`,
@@ -2174,6 +2334,7 @@ export class ConnectorManager {
                 endpointId: activeEndpoint.id,
                 bindingId: latestBinding.id,
                 principal: this.outboundPrincipal(activeEndpoint),
+                scope,
                 channelLinkId: channelLink.id,
                 platform: event.platform,
                 externalChatId: event.externalChatId,
@@ -2187,8 +2348,11 @@ export class ConnectorManager {
                 ...(persistedAttachments.length > 0 ? { attachments: persistedAttachments } : {}),
                 eventRecordId: record.id,
               },
-            });
+            };
+            checkpoint("approval", approval);
+            await this.deps.onRequestExternalSendApproval(approval);
           } else {
+            checkpoint("sending");
             try {
               await this.sendViaEndpoint(
                 activeEndpoint.id,
@@ -2204,6 +2368,10 @@ export class ConnectorManager {
                   text: replyText,
                   format: "markdown",
                   ...(outboundAttachments.length > 0 ? { attachments: outboundAttachments } : {}),
+                },
+                () => {
+                  if (validate().outboundPolicy !== latestBinding.outboundPolicy)
+                    throw new Error("外发策略已变更，请重新确认。");
                 },
               );
             } catch (err) {
@@ -2222,6 +2390,7 @@ export class ConnectorManager {
               throw err;
             }
           }
+          this.store.markEventHandled(record.id);
         } finally {
           if (typingHandlePromise) {
             const handle = await typingHandlePromise;
@@ -2602,7 +2771,7 @@ export class ConnectorManager {
       const matched = deliveries.find(
         (d) => d.endpointId === endpointId && d.externalChatId === externalChatId,
       );
-      if (matched) {
+      if (matched && this.remoteTargetCurrent(matched)) {
         pending.push({ shortCode: matched.shortCode, approval: matched.approval });
       }
     }
@@ -2805,7 +2974,7 @@ export class ConnectorManager {
 
   private async dispatchRemoteApprovalNow(
     approval: ApprovalRequest,
-    target: { endpoint: PlatformEndpoint; link: OwnerDmDestination },
+    target: { endpoint: PlatformEndpoint; binding?: PartnerBinding; link: OwnerDmDestination },
   ): Promise<void> {
     if (this.closed || approval.status !== "pending") return;
     if (this.remoteApprovalsById.has(approval.id)) return;
@@ -2822,6 +2991,8 @@ export class ConnectorManager {
     const totalPendingCount = existingCount + 1;
     const replyContext = this.buildProactiveReplyContext(endpoint.platform, link.metadata);
     const delivery: RemoteApprovalDelivery = {
+      principal: connectorPrincipal(endpoint),
+      bindingId: target.binding?.id,
       approvalId: approval.id,
       shortCode,
       approval,
@@ -2917,6 +3088,7 @@ export class ConnectorManager {
 
     const chosenLabel = approval.options?.find((o) => o.id === approval.chosenOptionId)?.label;
     for (const delivery of deliveries) {
+      if (!this.remoteTargetCurrent(delivery)) continue;
       const noticeText = formatRemoteApprovalResolutionNotice({
         shortCode: delivery.shortCode,
         approval,
@@ -2982,18 +3154,26 @@ export class ConnectorManager {
     }
   }
 
+  private remoteTargetCurrent(delivery: RemoteApprovalDelivery | RemoteMatterHandoffDelivery) {
+    const { target } = this.resolveDesignatedOwnerDmTarget(this.readRemoteApprovalSettings());
+    return Boolean(target && target.endpoint.enabled && target.endpoint.platform === delivery.platform &&
+      target.endpoint.id === delivery.endpointId && connectorPrincipal(target.endpoint) === delivery.principal &&
+      target.link.externalChatId === delivery.externalChatId && target.link.externalThreadId === delivery.externalThreadId &&
+      target.binding?.id === delivery.bindingId && (!target.binding || target.binding.enabled));
+  }
+
   private isAuthorizedCardActionOperator(
     action: ConnectorCardActionEvent,
-    target: { externalChatId: string; externalMessageId?: string },
+    target: RemoteApprovalDelivery | RemoteMatterHandoffDelivery,
   ): boolean {
     const endpoint = this.store.getEndpoint(action.endpointId);
-    if (!endpoint) return true;
-    const bindings = this.store.listBindingsForEndpoint(endpoint.id).filter((b) => b.enabled);
-    const hasExplicitOwnerIds = Boolean(
-      endpoint.config.ownerOpenIds?.length
-      || endpoint.config.ownerCanonicalIds?.length
-      || bindings.some((b) => b.scope.ownerCanonicalIds?.length),
-    );
+    if (!endpoint?.enabled || target.endpointId !== action.endpointId || target.platform !== action.platform ||
+        !target.isInteractiveCard || !this.remoteTargetCurrent(target) ||
+        (!action.externalMessageId && !action.externalChatId) ||
+        (action.externalChatId && action.externalChatId !== target.externalChatId) ||
+        (action.externalMessageId && action.externalMessageId !== target.externalMessageId) ||
+        (action.externalThreadId && action.externalThreadId !== target.externalThreadId)) return false;
+    const binding = target.bindingId ? this.store.getBinding(target.bindingId) : undefined;
     const syntheticEvent: NormalizedInboundEvent = {
       externalEventId: action.eventId ?? `card-${Date.now()}`,
       platform: action.platform,
@@ -3009,20 +3189,7 @@ export class ConnectorManager {
       mentionsAll: false,
       timestamp: action.timestamp,
     };
-    const matchedOwner = bindings.some((binding) => this.resolveIsOwner(endpoint, binding, syntheticEvent));
-    if (hasExplicitOwnerIds && !matchedOwner) {
-      return false;
-    }
-    if (!hasExplicitOwnerIds && !matchedOwner) {
-      const sameTarget = Boolean(
-        (action.externalChatId && action.externalChatId === target.externalChatId)
-        || (action.externalMessageId && target.externalMessageId && action.externalMessageId === target.externalMessageId),
-      );
-      if (!sameTarget) {
-        return false;
-      }
-    }
-    return true;
+    return this.resolveIsOwnerForEndpoint(endpoint, syntheticEvent, binding);
   }
 
   /**
@@ -3041,18 +3208,13 @@ export class ConnectorManager {
       return { toast: { type: "warning", content: "该审批卡片已失效" } };
     }
 
+    this.pruneStaleRemoteApprovals();
     const deliveries = this.remoteApprovalsById.get(approvalId);
     if (!deliveries || deliveries.length === 0) {
       return { toast: { type: "info", content: "该待拍板已处理或已过期" } };
     }
 
-    const matchedDelivery = deliveries.find((d) =>
-      d.endpointId === action.endpointId
-      && (
-        (action.externalMessageId && d.externalMessageId === action.externalMessageId)
-        || (action.externalChatId && d.externalChatId === action.externalChatId)
-      ),
-    ) ?? deliveries.find((d) => d.endpointId === action.endpointId);
+    const matchedDelivery = deliveries.find(d => d.endpointId === action.endpointId);
 
     if (!matchedDelivery) {
       return { toast: { type: "warning", content: "未找到对应的待拍板记录" } };
@@ -3070,6 +3232,10 @@ export class ConnectorManager {
     const matchedOption = optionId
       ? matchedDelivery.approval.options?.find((o) => o.id === optionId)
       : undefined;
+    if ((optionId && !matchedOption && matchedDelivery.approval.options?.length) ||
+        (!matchedOption && rawStatus !== "approved" && rawStatus !== "rejected")) {
+      return { toast: { type: "warning", content: "无效的审批操作" } };
+    }
     const status: "approved" | "rejected" = rawStatus === "rejected"
       || matchedOption?.tone === "destructive"
       || optionId === "reject"
@@ -3142,7 +3308,7 @@ export class ConnectorManager {
     if (!delivery) {
       return { toast: { type: "info", content: "该待处理任务已处理或已过期" } };
     }
-    if (delivery.endpointId !== action.endpointId) {
+    if (delivery.createdAt < Date.now() - 24 * 60 * 60 * 1000 || delivery.endpointId !== action.endpointId) {
       return { toast: { type: "warning", content: "未找到对应的待处理任务" } };
     }
     if (action.externalMessageId && delivery.externalMessageId && action.externalMessageId !== delivery.externalMessageId) {
@@ -3403,7 +3569,7 @@ export class ConnectorManager {
 
   private async dispatchRemoteMatterHandoffNow(
     matter: MatterSummary,
-    target: { endpoint: PlatformEndpoint; link: OwnerDmDestination },
+    target: { endpoint: PlatformEndpoint; binding?: PartnerBinding; link: OwnerDmDestination },
   ): Promise<void> {
     if (this.closed) return;
     const rootTaskId = matter.task.id;
@@ -3420,6 +3586,8 @@ export class ConnectorManager {
     const totalPendingCount = existingOtherCount + 1;
     const replyContext = this.buildProactiveReplyContext(target.endpoint.platform, target.link.metadata);
     const delivery: RemoteMatterHandoffDelivery = {
+      principal: connectorPrincipal(target.endpoint),
+      bindingId: target.binding?.id,
       rootTaskId,
       shortCode,
       taskTitle: matter.task.title,
@@ -3525,7 +3693,7 @@ export class ConnectorManager {
         this.remoteHandoffsByTaskId.delete(taskId);
         continue;
       }
-      if (d.endpointId === endpointId && d.externalChatId === externalChatId) {
+      if (d.endpointId === endpointId && d.externalChatId === externalChatId && this.remoteTargetCurrent(d)) {
         out.push({
           shortCode: d.shortCode,
           rootTaskId: d.rootTaskId,
@@ -3901,6 +4069,10 @@ export class ConnectorManager {
           format: "text",
           mentions: peerOpenId ? [{ openId: peerOpenId, name: peer.agentName }] : undefined,
         },
+        () => {
+          if (!fromEndpoint || !this.assertReplyBinding(fromEndpoint, fromBinding, link).relayPolicy.allowInGroupRelay)
+            throw new Error("原群聊接力权限已失效。");
+        },
       );
       this.store.updateRelaySentMessageId(chain.id, sent.externalMessageId);
       return {
@@ -3958,14 +4130,44 @@ export class ConnectorManager {
   }
 
   private outboundPrincipal(endpoint: PlatformEndpoint) {
-    return JSON.stringify([endpoint.platform, endpoint.id, endpoint.externalAppId, endpoint.externalActorId]);
+    return connectorPrincipal(endpoint);
+  }
+
+  private bindingScope(endpoint: PlatformEndpoint, binding: PartnerBinding) {
+    return createHash("sha256").update(JSON.stringify([
+      binding.id, binding.agentId, binding.createdAt, binding.scope, binding.modes,
+      endpoint.config.ownerCanonicalIds, endpoint.config.ownerOpenIds,
+    ])).digest("hex");
+  }
+
+  assertActiveBinding(binding: PartnerBinding) {
+    const current = this.store.getBinding(binding.id);
+    if (!current?.enabled || current.endpointId !== binding.endpointId || current.agentId !== binding.agentId ||
+        current.updatedAt !== binding.updatedAt || current.outboundPolicy === "read_only" ||
+        current.outboundPolicy !== binding.outboundPolicy || JSON.stringify(current.scope) !== JSON.stringify(binding.scope))
+      throw new Error("原绑定或外发权限已变更，请重新确认。");
+  }
+
+  private assertReplyBinding(endpoint: PlatformEndpoint, binding: PartnerBinding, link: ExternalChannelLink) {
+    const current = this.store.getBinding(binding.id);
+    const currentEndpoint = this.store.getEndpoint(endpoint.id);
+    const currentLink = this.store.findChannelLinkByChannelId(link.channelId);
+    if (!current?.enabled || current.endpointId !== endpoint.id || !currentEndpoint?.enabled ||
+        connectorPrincipal(endpoint) !== connectorPrincipal(currentEndpoint) ||
+        this.bindingScope(endpoint, binding) !== this.bindingScope(currentEndpoint, current) ||
+        currentLink?.id !== link.id || currentLink.agentId !== current.agentId ||
+        currentLink.endpointId !== endpoint.id || currentLink.externalChatId !== link.externalChatId ||
+        currentLink.externalThreadId !== link.externalThreadId || currentLink.sourceKind !== link.sourceKind) {
+      throw new Error("原会话的发送授权已失效。");
+    }
+    return current;
   }
 
   private assertDispatchCurrent(expected: PlatformEndpoint, plugin: ConnectorPlugin) {
     const current = this.store.getEndpoint(expected.id);
     if (this.closed || !current?.enabled || this.plugins.get(expected.platform) !== plugin ||
-        current.platform !== expected.platform || (expected.externalAppId && current.externalAppId !== expected.externalAppId) ||
-        (expected.externalActorId && current.externalActorId !== expected.externalActorId) || current.credentialKey !== expected.credentialKey) {
+        connectorPrincipal(expected) !== connectorPrincipal(current) || current.credentialKey !== expected.credentialKey ||
+        (plugin.accountOnly && current.status !== "connected")) {
       throw new Error("连接已停用或身份已变更，请重新选择账号。");
     }
   }
@@ -3974,6 +4176,7 @@ export class ConnectorManager {
     endpointId: string,
     target: OutboundTarget,
     message: OutboundMessage,
+    beforeSend?: () => void,
   ): Promise<{ externalMessageId: string; chunksSent: number }> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (!endpoint) throw new Error(`未找到平台端点：${endpointId}`);
@@ -3985,6 +4188,7 @@ export class ConnectorManager {
     const ctx = await this.buildPluginContext(endpoint);
     await this.checkPersonalAccount(plugin, ctx);
     this.assertDispatchCurrent(endpoint, plugin);
+    beforeSend?.();
     // The strict path must submit the exact body the owner inspected.
     return plugin.send(ctx, target, target.strictReply ? message : this.prepareOutboundMessage(message));
   }
@@ -4050,6 +4254,7 @@ export class ConnectorManager {
         ...(replyContext ? { replyContext } : {}),
       },
       { text: cleanText, format: "markdown" },
+      () => this.assertReplyBinding(endpoint, matchingBinding, link),
     );
     return {
       ok: true,
@@ -4116,9 +4321,11 @@ export class ConnectorManager {
         (typeof detail.principal === "string" && detail.principal !== this.outboundPrincipal(endpoint))) {
       throw new Error("审批所用账号已停用或身份发生变更。");
     }
-    if (typeof detail.bindingId === "string") {
+    const validate = () => {
+      if (typeof detail.bindingId !== "string") return;
       const binding = this.store.getBinding(detail.bindingId);
       if (!binding?.enabled || binding.endpointId !== endpointId || binding.outboundPolicy === "read_only" ||
+          (typeof detail.scope === "string" && detail.scope !== this.bindingScope(this.store.getEndpoint(endpoint.id) ?? endpoint, binding)) ||
           (options?.agentId && binding.agentId !== options.agentId)) throw new Error("原会话的发送授权已失效。");
       if (detail.channelLinkId) {
         const link = this.store.listChannelLinksForEndpoint(endpointId).find(l => l.id === detail.channelLinkId);
@@ -4126,7 +4333,8 @@ export class ConnectorManager {
             (link.externalThreadId && link.externalThreadId !== detail.externalThreadId))
           throw new Error("审批目标会话已变更，请重新确认。");
       }
-    }
+    };
+    validate();
     const replyMode = normalizeReplyMode(detail.replyMode);
     const result = await this.sendViaEndpoint(
       endpointId,
@@ -4147,6 +4355,7 @@ export class ConnectorManager {
         format: "markdown",
         ...(attachments.length > 0 ? { attachments } : {}),
       },
+      validate,
     );
     if (typeof detail.eventRecordId === "string") {
       this.store.markEventHandled(detail.eventRecordId);

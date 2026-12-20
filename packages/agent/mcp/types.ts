@@ -353,7 +353,16 @@ export interface McpBridgeCallbacks {
   onConnectorQrBegin?: (params: BundledQrInput) => Promise<unknown>;
   onConnectorQrPoll?: (params: { sessionId: string; agentId: string; label?: string }) => Promise<unknown>;
   onConnectorUpsert?: (input: PartnerConnectorUpsertInput) => Promise<PartnerConnectorRecord>;
+  previewConnectorTest?: (params: {
+    bindingId?: string;
+    endpointId?: string;
+    platform?: ConnectorPlatform;
+    config?: Record<string, unknown>;
+    secrets?: ConnectorSecretPayload;
+    externalAppId?: string;
+  }) => Promise<{ target: string; summary: string; verificationKey: string }>;
   onConnectorTest?: (params: {
+    verificationKey?: string;
     bindingId?: string;
     endpointId?: string;
     platform?: ConnectorPlatform;

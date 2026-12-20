@@ -77,6 +77,11 @@ export interface WebhookSettings {
   last_sync_at: number | null;
 }
 
+// Part of the stored envelope only, never supplied by an event provider.
+export function connectorPrincipal(endpoint: PlatformEndpoint) {
+  return JSON.stringify([endpoint.platform, endpoint.id, endpoint.externalAppId, endpoint.externalActorId]);
+}
+
 export class ConnectorInbox {
   private readonly db: DatabaseSync;
 
@@ -117,7 +122,10 @@ export class ConnectorInbox {
         if (sourceId && legacy.get(endpoint.id, externalEventId, endpoint.id, externalEventId)) continue;
         if (sourceId && resourceId && resourceVersion !== undefined &&
             !advance.run(endpoint.id, sourceId, resourceId, resourceVersion).changes) continue;
-        insert.run(endpoint.id, id, JSON.stringify({ ...event, externalEventId: id, rawContent: undefined }),
+        insert.run(endpoint.id, id, JSON.stringify({
+          ...event, externalEventId: id, rawContent: undefined,
+          _principal: connectorPrincipal(endpoint), _delivery: undefined,
+        }),
           now, endpoint.id, id);
       }
       commitCursors();
@@ -155,6 +163,11 @@ export class ConnectorInbox {
           .run(flowId, endpointId, eventId);
       },
     };
+  }
+
+  checkpoint(endpointId: string, eventId: string, delivery: object) {
+    this.db.prepare("UPDATE connector_inbox SET payload=json_set(payload, '$._delivery', json(?)) WHERE endpoint_id=? AND event_id=? AND payload IS NOT NULL")
+      .run(JSON.stringify(delivery), endpointId, eventId);
   }
 
   observe(endpointId: string, eventId: string) {

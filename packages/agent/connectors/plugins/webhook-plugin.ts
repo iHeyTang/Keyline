@@ -115,6 +115,14 @@ async function readWebhookReceipt(res: Response, format: WebhookPayloadFormat) {
     || (typeof data?.id === "string" ? data.id : null);
 }
 
+function verificationMessage(ctx: ConnectorPluginContext): OutboundMessage {
+  return {
+    title: "Keyline Webhook 连通性测试",
+    text: `来自 Keyline「${ctx.endpoint.label || "Webhook"}」的连接验证消息。`,
+    format: "text",
+  };
+}
+
 export const webhookPlugin: ConnectorPlugin = {
   defaultPushTarget: "webhook:default",
   verifySendsMessage: true,
@@ -132,6 +140,11 @@ export const webhookPlugin: ConnectorPlugin = {
     },
   },
 
+  previewVerification(ctx) {
+    const url = new URL(resolveWebhookUrl(ctx));
+    return { target: url.origin, summary: `${resolveFormat(ctx)} · ${verificationMessage(ctx).text}` };
+  },
+
   async verify(ctx: ConnectorPluginContext): Promise<ConnectorVerifyResult> {
     let url: string;
     try {
@@ -143,18 +156,14 @@ export const webhookPlugin: ConnectorPlugin = {
     const body = JSON.stringify(buildWebhookPayload(
       format,
       { externalChatId: "webhook:verify" },
-      {
-        title: "Keyline Webhook 连通性测试",
-        text: `来自 Keyline「${ctx.endpoint.label || "Webhook"}」的连接验证消息。`,
-        format: "text",
-      },
+      verificationMessage(ctx),
       { label: ctx.endpoint.label },
     ));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8_000);
     try {
       const res = await fetch(url, {
-        method: "POST",
+        method: "POST", redirect: "error",
         headers: buildHeaders(ctx, body),
         body,
         signal: controller.signal,
@@ -206,7 +215,7 @@ export const webhookPlugin: ConnectorPlugin = {
       const timer = setTimeout(() => controller.abort(), 12_000);
       try {
         const res = await fetch(url, {
-          method: "POST",
+          method: "POST", redirect: "error",
           headers: buildHeaders(ctx, body),
           body,
           signal: controller.signal,

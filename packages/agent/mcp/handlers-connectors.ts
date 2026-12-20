@@ -415,17 +415,7 @@ export async function handleConnectorsMcpTool(
           declaredConfig(provider,rawConfig);
           if (Object.keys(secrets ?? {}).some(k => !provider.secretFields?.some(f => f.key === k))) throw new Error("插件未声明此凭据字段。");
         }
-        if (provider?.verifySendsMessage) {
-          const decision = await ctx.callbacks.requestApproval({
-            channelId:grant.channelId,taskId:grant.taskId,runId:grant.runId,agentId:grant.agentId,
-            actionKind:"external_send", title:`确认向 ${endpoint?.label ?? provider.name} 发送连接测试消息`,
-            detail:{toolName:name, platform:provider.platform, endpointId:id},
-          });
-          if (decision !== "approved") throw new Error("已取消试发。");
-          if (endpoint && ctx.store.connectors.getEndpoint(endpoint.id)?.updatedAt !== endpoint.updatedAt)
-            throw new Error("连接已变更，请重新确认试发。");
-        }
-        return ctx.callbacks.onConnectorTest({
+        const testInput = {
           ...(bindingId ? { bindingId } : {}),
           ...(endpointId ? { endpointId } : {}),
           ...(platform ? { platform } : {}),
@@ -439,7 +429,26 @@ export async function handleConnectorsMcpTool(
             : {}),
           ...(typeof args.externalAppId === "string" && args.externalAppId.trim() ? { externalAppId: args.externalAppId.trim() } : {}),
           ...(secrets ? { secrets } : {}),
+        };
+        if (!provider?.verifySendsMessage) return ctx.callbacks.onConnectorTest(testInput);
+        if (endpoint && (!endpoint.enabled || (binding && !binding.enabled))) throw new Error("连接或绑定已停用，不能试发。");
+        // Never label a temporary destination with the saved account's name.
+        if (endpoint && (testInput.config || secrets || testInput.externalAppId)) {
+          throw new Error("试发已保存的账号时不能临时替换目标，请先保存配置或单独测试新连接。");
+        }
+        const preview = await ctx.callbacks.previewConnectorTest?.(testInput);
+        const recipient = preview?.target ?? endpoint?.label ?? provider.name;
+        const decision = await ctx.callbacks.requestApproval({
+          channelId:grant.channelId,taskId:grant.taskId,runId:grant.runId,agentId:grant.agentId,
+          actionKind:"external_send", title:`确认向 ${recipient} 发送连接测试消息`,
+          ...(preview ? {summary:preview.summary} : {}),
+          detail:{toolName:name, platform:provider.platform, endpointId:id, target:recipient},
         });
+        if (decision !== "approved") throw new Error("已取消试发。");
+        if ((endpoint && ctx.store.connectors.getEndpoint(endpoint.id)?.updatedAt !== endpoint.updatedAt) ||
+            (binding && ctx.store.connectors.getBinding(binding.id)?.updatedAt !== binding.updatedAt))
+          throw new Error("连接已变更，请重新确认试发。");
+        return ctx.callbacks.onConnectorTest({...testInput, verificationKey:preview?.verificationKey});
       }
 
       case "connector_delete": {

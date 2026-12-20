@@ -50,6 +50,7 @@ export class GitHubAccounts {
 
   private async buildGitHubWorkspaceContext(endpoint: PlatformEndpoint): Promise<GitHubWorkspaceContext> {
     const secrets = await this.deps.loadSecrets(endpoint.credentialKey);
+    this.deps.confirm(endpoint);
     return {
       endpoint,
       secrets,
