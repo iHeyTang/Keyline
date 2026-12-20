@@ -21,26 +21,38 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
   const showNotice = useNotice();
   const latest = useRef(0);
 
-  const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2]) => {
+  const update = useCallback(async (op: Parameters<typeof capabilities.subscription>[2], receipt?: string) => {
     const request = ++latest.current;
     setWaiting(true);
     setConfirm(undefined);
     setError("");
     showNotice("");
     try {
-      const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op);
+      const { verificationToken, ...next } = await capabilities.subscription({ slug, endpointId }, sourceId, op, receipt);
       if (request !== latest.current) return;
       setStatus(next);
+      if (op === "replay") {
+        showNotice(tr("已重新排队。同步时将回读订阅源，已处理的记录自动去重。",
+          "Requeued. Sync to read from the source again. Processed items are deduplicated."));
+      }
       if (op === "verify") {
         if (verificationToken) {
           // The one-time secret must not enter React state, DOM, logs or persistent storage.
           await copyTextToClipboard(verificationToken);
           if (request !== latest.current) return;
-          showNotice(tr("验证码已复制，请粘贴到服务商的订阅设置。", "Paste the copied code in the provider’s subscription settings."));
+          showNotice(next.usesSigningKey
+            ? tr("签名密钥已复制。请保存到发送服务，收到首条签名通知后无法再次复制。",
+              "Signing key copied. Save it on the sender before the first signed notification arrives.")
+            : tr("验证码已复制，请粘贴到服务商的订阅设置。", "Paste the copied code in the provider’s subscription settings."));
         } else showNotice(tr("暂未收到验证码。", "No verification code yet."), { tone: "info" });
       }
     } catch (failure) {
       if (request !== latest.current) return;
+      if (op === "disable") {
+        const current = await capabilities.subscription({ slug, endpointId }, sourceId, "status").catch(() => undefined);
+        if (request !== latest.current) return;
+        if (current) setStatus(current);
+      }
       if (op === "status") setError(String(failure));
       else showNotice(String(failure), { tone: "error" });
     } finally {
@@ -71,9 +83,26 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
           )}
           {status.enabled && !status.verified && (
             <button type="button" disabled={waiting} onClick={() => void update("verify")}>
-              {tr("获取并复制验证码", "Get and copy verification code")}
+              {status.usesSigningKey ? tr("复制签名密钥", "Copy signing key") : tr("获取并复制验证码", "Get and copy verification code")}
             </button>
           )}
+          {status.enabled && status.supportsHistory && <>
+            <button type="button" disabled={waiting} onClick={() => void update("history")}>
+              {tr("查看近七天的投递记录", "View deliveries from the past seven days")}
+            </button>
+            {status.history && <div style={{ maxHeight: 240, overflowY: "auto" }}>
+              {!status.history.length && <small>{tr("暂无投递记录", "No deliveries yet")}</small>}
+              {status.history.map(item => <div key={item.receipt} className="kl-cap-row">
+                <small>
+                  {formatDateTime(item.receivedAt)} · {item.acknowledged ? tr("已接收", "Received") : tr("待接收", "Pending")}
+                  {" · "}{tr("尝试 {n} 次 · 重投 {replays} 次", "{n} attempts · {replays} replays", {n:item.attempts, replays:item.replays})}
+                </small>
+                {item.acknowledged && <button type="button" disabled={waiting} onClick={() => void update("replay", item.receipt)}>
+                  {tr("重新接收", "Replay")}
+                </button>}
+              </div>)}
+            </div>}
+          </>}
           <p>{tr("待处理 {pending} · 失败 {failed}", "Pending {pending} · Failed {failed}", { pending: status.pending, failed: status.failed })}
             {status.lastSyncAt ? " · " + formatDateTime(status.lastSyncAt) : ""}
           </p>
@@ -97,8 +126,9 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
               {status.enabled ? tr("停用云端回调", "Disable webhook") : tr("启用云端回调", "Enable webhook")}
             </button>
           )}
-          <button type="button" disabled={waiting} onClick={() => void update(status ? "sync" : "status")}>
-            {waiting ? tr("检查中…", "Checking…") : status ? tr("同步并重试", "Sync and retry") : tr("刷新", "Refresh")}
+          <button type="button" disabled={waiting} onClick={() => void update(status?.pendingRemoval ? "disable" : status ? "sync" : "status")}>
+            {waiting ? tr("检查中…", "Checking…") : status?.pendingRemoval ? tr("重试退订", "Retry removal")
+              : status ? tr("同步并重试", "Sync and retry") : tr("刷新", "Refresh")}
           </button>
         </div>
       )}

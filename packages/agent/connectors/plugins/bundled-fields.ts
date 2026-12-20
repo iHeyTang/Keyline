@@ -35,9 +35,10 @@ export const bundledFields: Partial<Record<ConnectorPlatform,Fields>> = {
     configFields:[
       {key:"webhookFormat",label:"Payload",type:"select",defaultValue:"generic",options:[
         {value:"generic",label:"JSON"},{value:"slack",label:"Slack"},{value:"discord",label:"Discord"},{value:"wecom",label:"WeCom"}]},
-      {key:"pollUrl",label:"Polling URL",type:"url"},
+      {key:"pollUrl",label:"Polling URL",type:"url",
+        help:"只接收订阅时填写此项即可。可在插件账号与订阅设置中启用签名回调。"},
     ],
-    secretFields:[{key:"webhookUrl",label:"Webhook URL",required:true},{key:"webhookSecret",label:"Signing Secret"}],
+    secretFields:[{key:"webhookUrl",label:"Webhook URL（出站）"},{key:"webhookSecret",label:"Signing Secret（出站）"}],
     defaultPolicies:{allowDm:false,groupPolicy:"disabled",modes:["observe_and_digest"],outboundPolicy:"auto_in_allowlist"},
   },
 };

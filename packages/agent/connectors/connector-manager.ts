@@ -598,32 +598,56 @@ export class ConnectorManager {
     const endpoint = this.store.getEndpoint(endpointId);
     if (this.closed || !endpoint) throw new Error("账号已失效。");
     const plugin = this.getPlugin(endpoint.platform);
-    if (!(plugin instanceof ExternalConnectorPluginAdapter) || !plugin.supportsWebhook(slug, sourceId)) {
+    if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, sourceId)) {
       throw new Error("此账号不支持所选事件源。");
     }
-    if (op === "status") return this.webhooks.status(endpointId, sourceId);
+    const status = () => ({ ...this.webhooks.status(endpointId, sourceId),
+      ...(plugin.webhookSigningKey ? { usesSigningKey: true } : {}),
+      ...(plugin.webhookHistory ? { supportsHistory: true } : {}) });
+    if (op === "status") return status();
     if (op === "disable") {
       await this.webhooks.revoke(endpointId, sourceId);
-      return this.webhooks.status(endpointId, sourceId);
+      return status();
     }
     if (!endpoint.enabled) throw new Error("请启用此账号。");
+    const existing = this.store.inbox.webhook(endpointId, sourceId);
+    if (existing && plugin.subscriptionIdentity) {
+      const identity = plugin.subscriptionIdentity(endpoint);
+      if (existing.workspace !== identity.externalAppId || existing.actor !== identity.externalActorId) {
+        throw new Error("订阅源已变更，请停用原订阅后重新启用。");
+      }
+    }
     switch (op) {
       case "enable": {
-        const verified = await plugin.verify(await this.buildPluginContext(endpoint));
-        if (!verified.ok || !verified.externalAppId || !verified.externalActorId || !this.store.getEndpoint(endpointId)?.enabled) {
-          throw new Error("请先校验当前账号的工作区身份。");
+        let principal = plugin.subscriptionIdentity?.(endpoint);
+        if (!principal) {
+          if (plugin.verifySendsMessage) throw new Error("订阅需要独立的只读身份校验。");
+          const verified = await plugin.verify(await this.buildPluginContext(endpoint));
+          if (!verified.ok || !verified.externalAppId || !verified.externalActorId || !this.store.getEndpoint(endpointId)?.enabled) {
+            throw new Error("请先校验当前账号的工作区身份。");
+          }
+          this.checkCapabilityIdentity(endpoint, verified);
+          this.store.updateEndpointIdentity(endpointId, verified);
+          principal = { externalAppId: verified.externalAppId, externalActorId: verified.externalActorId };
         }
-        this.checkCapabilityIdentity(endpoint, verified);
-        this.store.updateEndpointIdentity(endpointId, verified);
-        await this.webhooks.subscribe({ ...endpoint, externalAppId: verified.externalAppId, externalActorId: verified.externalActorId }, slug, sourceId);
-        if (this.closed || !this.store.getEndpoint(endpointId)?.enabled || this.plugins.get(endpoint.platform) !== plugin) {
+        await this.webhooks.subscribe({ ...endpoint, ...principal }, slug, sourceId);
+        const latest = this.store.getEndpoint(endpointId);
+        if (this.closed || !latest?.enabled || this.plugins.get(endpoint.platform) !== plugin ||
+            JSON.stringify(latest.config) !== JSON.stringify(endpoint.config)) {
           await this.webhooks.revoke(endpointId, sourceId);
           throw new Error("账号或插件已停用。");
         }
         break;
       }
       case "verify":
-        return this.webhooks.verify(endpointId, sourceId);
+        return { ...status(), ...await this.webhooks.verify(endpointId, sourceId) };
+      case "history":
+      case "replay": {
+        if (!plugin.webhookHistory) throw new Error("此订阅没有重放记录。");
+        const history = await this.webhooks.history(endpointId, sourceId,
+          op === "replay" ? String(args.receipt || "") : undefined);
+        return { ...status(), history };
+      }
       case "sync":
         this.store.inbox.retryNow(endpointId);
         await this.pollEndpointOnce(endpointId);
@@ -631,7 +655,7 @@ export class ConnectorManager {
       default:
         throw new Error("未知订阅操作。");
     }
-    return this.webhooks.status(endpointId, sourceId);
+    return status();
   }
 
   private setEndpointStatus(endpointId: string, status: ConnectorEndpointStatus, error?: string) {
@@ -1486,7 +1510,8 @@ export class ConnectorManager {
       if (this.closed || signal?.aborted || this.plugins.get(endpoint.platform) !== plugin) return false;
       const latest = this.store.getEndpoint(endpointId);
       return Boolean(latest?.enabled && latest.platform === endpoint.platform &&
-        latest.externalAppId === endpoint.externalAppId && latest.externalActorId === endpoint.externalActorId);
+        latest.externalAppId === endpoint.externalAppId && latest.externalActorId === endpoint.externalActorId &&
+        (!plugin.subscriptionIdentity || JSON.stringify(latest.config) === JSON.stringify(endpoint.config)));
     };
     const inbox = this.store.inbox;
     let ingested = 0;
@@ -1535,13 +1560,14 @@ export class ConnectorManager {
     // fallback poll. Unsubscribed connectors make no cloud requests.
     const ctx = await this.buildPluginContext(endpoint);
     if (!active()) return ingested;
-    if (plugin instanceof ExternalConnectorPluginAdapter && inbox.webhook(endpointId)) {
+    if (inbox.webhook(endpointId)) {
+      const slug = plugin.subscriptionSlug ?? plugin.platform.split(":")[1];
       lease = await this.webhooks.receive(endpoint, active, async (source, id) => {
-        if (!plugin.supportsWebhook(plugin.platform.split(":")[1], source)) throw new Error("插件已停用事件源。");
+        if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, source)) throw new Error("插件已停用事件源。");
         return plugin.readWebhookEvent(ctx, source, id, () => {
           if (active()) this.deps.onCapabilityResourceUnavailable?.(endpointId, id);
         });
-      });
+      }, plugin.subscriptionIdentity?.(endpoint));
     }
     // Recover committed events even if the next platform poll will fail.
     await drain();

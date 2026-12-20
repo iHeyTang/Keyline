@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomUUID } from "node:crypto";
+import { webhookSlug, webhookSource } from "./webhook-capabilities.ts";
 import { chunkText } from "../outbound-renderer.ts";
 import type {
   ConnectorPlugin,
@@ -123,7 +124,41 @@ function verificationMessage(ctx: ConnectorPluginContext): OutboundMessage {
   };
 }
 
+// The manager creates one context per batch. Invalidation lookups share a cursor-free snapshot.
+const snapshots = new WeakMap<ConnectorPluginContext, Promise<NormalizedInboundEvent[]>>();
+
 export const webhookPlugin: ConnectorPlugin = {
+  subscriptionSlug: webhookSlug,
+  webhookHistory: true,
+  webhookSigningKey: true,
+  supportsWebhook: (slug, sourceId) => slug === webhookSlug && sourceId === webhookSource,
+  subscriptionIdentity(endpoint) {
+    const raw = endpoint.config.pollUrl?.trim();
+    if (!raw || !URL.canParse(raw)) throw new Error("请先配置订阅源（Polling URL）。");
+    const url = new URL(raw);
+    const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if ((!local && url.protocol !== "https:") || url.username || url.password) {
+      throw new Error("签名回调需要使用不含账号和密码的 HTTPS 订阅源。");
+    }
+    return {
+      externalAppId: createHash("sha256").update(url.href).digest("hex"),
+      externalActorId: createHash("sha256").update(endpoint.id).digest("hex"),
+    };
+  },
+  async readWebhookEvent(ctx, sourceId, resourceId) {
+    if (sourceId !== webhookSource) throw new Error("订阅源不匹配。");
+    let snapshot = snapshots.get(ctx);
+    if (!snapshot) {
+      snapshot = webhookPlugin.poll!({
+        ...ctx, getCursor: () => null, setCursor: () => {}, onStatus: undefined,
+      }, AbortSignal.timeout(15_000));
+      snapshots.set(ctx, snapshot);
+    }
+    const event = (await snapshot).find(item => item.externalMessageId === resourceId);
+    if (!event) throw new Error("尚未读到签名通知对应的订阅记录，等待重试。");
+    // Preserve the polling event ID so simultaneous polls and replays cannot deliver twice.
+    return event;
+  },
   defaultPushTarget: "webhook:default",
   verifySendsMessage: true,
   platform: "webhook",
@@ -247,7 +282,7 @@ export const webhookPlugin: ConnectorPlugin = {
       if (visited.has(url) || visited.size >= 50) throw new Error("Webhook 订阅分页循环或页数过多，未提交进度。");
       visited.add(url);
       const res = await fetch(url, {
-        method: "GET",
+        method: "GET", redirect: "error",
         headers: { Accept: "application/json", "User-Agent": ctx.endpoint.config.userAgent?.trim() || "Keyline-Webhook/1.0" },
         signal,
       });

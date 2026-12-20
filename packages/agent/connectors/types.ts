@@ -881,6 +881,14 @@ export interface ConnectorPlugin {
   readonly defaultPushTarget?: string;
   readonly accountOnly?: boolean;
   readonly verifySendsMessage?: boolean;
+  /** A subscription may have its own read-only identity. Never use a send test to obtain it. */
+  readonly subscriptionSlug?: string;
+  readonly webhookHistory?: boolean;
+  readonly webhookSigningKey?: boolean;
+  subscriptionIdentity?(endpoint: PlatformEndpoint): {externalAppId:string; externalActorId:string};
+  supportsWebhook?(slug: string, sourceId: string): boolean;
+  readWebhookEvent?(ctx: ConnectorPluginContext, sourceId: string, resourceId: string,
+    onUnavailable?: () => void): Promise<NormalizedInboundEvent | null>;
   previewVerification?(ctx: ConnectorPluginContext): { target: string; summary: string };
   proactiveContext?(metadata: Record<string, unknown>): Record<string, unknown>;
   readonly remoteCards?: ConnectorRemoteCards;
