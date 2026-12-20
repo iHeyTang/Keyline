@@ -136,7 +136,10 @@ function ManageResources({ items, onManage }: {
         onSelect: () => onManage(item),
       })) }]}
       renderAnchor={props => (
-        <Button {...props} size="small" variant="glass">{tr("管理 ▾", "Manage ▾")}</Button>
+        <Button {...props} size="small" variant="glass">
+          {tr("管理", "Manage")}
+          <span className="keyline-disclosure-chevron" data-direction="down" aria-hidden="true" />
+        </Button>
       )}
     />
   );

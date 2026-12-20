@@ -179,6 +179,32 @@ test("KeylineA2UIRenderer renders rich Markdown syntax (GFM tables, fenced code 
   assert.match(html, /<a[^>]+href="https:\/\/docs\.example\.com\/ddl"[^>]*>DDL 规范<\/a>/);
 });
 
+test("JsonTree uses decorative chevrons and exposes each node's expanded state on its button", async () => {
+  const { KeylineA2UIRenderer } = await loadKeylineA2UIRenderer();
+  const surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "JsonTree",
+    data: { group: { nested: { value: 42 } } },
+  }), "json-tree");
+
+  assert.ok(surface);
+  const html = renderToStaticMarkup(
+    React.createElement(KeylineA2UIRenderer, {
+      surface,
+      onDataChange: () => {},
+      onUserAction: () => {},
+      inline: false,
+    }),
+  );
+
+  const toggles = html.match(/<button[^>]*class="a2ui-json-toggle"[^>]*>.*?<\/button>/g) ?? [];
+  assert.equal(toggles.length, 3);
+  for (const [depth, toggle] of toggles.entries()) {
+    assert.match(toggle, /aria-label="[^"]+"/);
+    assert.ok(toggle.includes(`aria-expanded="${depth < 2}"`));
+    assert.match(toggle, /^<button[^>]*><span class="keyline-disclosure-chevron" aria-hidden="true"><\/span><\/button>$/);
+  }
+});
+
 test("KeylineA2UIRenderer preserves standalone non-inline JSON CodeBlock without auto-expanding minified JSON", async () => {
   const { KeylineA2UIRenderer } = await loadKeylineA2UIRenderer();
 

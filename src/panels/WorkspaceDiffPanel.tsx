@@ -544,7 +544,7 @@ export function WorkspaceDiffPanel({
             aria-expanded={false}
             onClick={() => openPanel()}
           >
-            <span className="pp-diff-chev" aria-hidden="true">›</span>
+            <span className="keyline-disclosure-chevron pp-diff-chev" aria-hidden="true" />
             <span className="pp-diff-title">{panelTitle}</span>
             <span className="pp-diff-stats">
               <span>{tr("{count} 个文件", summary.files.length === 1 ? "{count} file" : "{count} files", { count: summary.files.length })}</span>
@@ -556,9 +556,11 @@ export function WorkspaceDiffPanel({
             <button
               type="button"
               className="pp-text-link"
+              aria-expanded={false}
               onClick={() => openPanel()}
             >
-              {tr("查看与批注 ▾", "Review & Annotate ▾")}
+              {tr("查看与批注", "Review & Annotate")}
+              <span className="keyline-disclosure-chevron" data-direction="down" aria-hidden="true" />
             </button>
             {summary.canApply && (
               <Button
@@ -635,7 +637,8 @@ export function WorkspaceDiffPanel({
                     setCollapsed(true);
                   }}
                 >
-                  {tr("收起 ▴", "Collapse ▴")}
+                  {tr("收起", "Collapse")}
+                  <span className="keyline-disclosure-chevron" data-direction="down" aria-hidden="true" />
                 </button>
               )}
               {!isReviewable && notice && (
@@ -788,7 +791,7 @@ export function WorkspaceDiffPanel({
                           aria-expanded={isExpanded}
                           onClick={() => toggleExpand(file.path)}
                         >
-                          <span className="pp-diff-chev" data-open={isExpanded || undefined} aria-hidden="true">›</span>
+                          <span className="keyline-disclosure-chevron pp-diff-chev" aria-hidden="true" />
                           {file.groupLabel && (
                             <span className="pp-diff-status-tag" data-tone="mod" title={file.groupLabel}>{file.groupLabel}</span>
                           )}
