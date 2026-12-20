@@ -23,7 +23,7 @@ import {
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
 } from "./automation-view-model";
-import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
+import { MatterStatusGlyph, PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 export { MatterStatusGlyph };
 import {
   canMarkMatterComplete,
@@ -1729,10 +1729,7 @@ export const TasksView = memo(function TasksView({
                   toggleRailActionConfirm(matter.task.id, "shelve", e.currentTarget);
                 }}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.7" />
-                  <path d="M8 5v3.1l2.1 1.2" />
-                </svg>
+                <PauseCircleGlyph size={13} />
               </button>
             )} />
           )}
@@ -2830,10 +2827,7 @@ export const TasksView = memo(function TasksView({
                   setConfirmPopover({ matterId: ctxMatter.task.id, kind: "shelve", anchorPoint: pt });
                 }}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.7" />
-                  <path d="M8 5v3.1l2.1 1.2" />
-                </svg>
+                <PauseCircleGlyph size={13} />
                 <span className="pp-task-filter-label">{tr("搁置任务", "Shelve task")}</span>
               </button>
             )}
@@ -2884,10 +2878,7 @@ export const TasksView = memo(function TasksView({
                   onRequestWaitMatter(ctxMatter);
                 }}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.7" />
-                  <path d="M8 5v3.1l2.1 1.2" />
-                </svg>
+                <PauseCircleGlyph size={13} />
                 <span className="pp-task-filter-label">{tr("修改搁置条件", "Edit shelve condition")}</span>
               </button>
             )}

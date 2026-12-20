@@ -1,5 +1,18 @@
 import type { MatterStatusIconKind } from "./matter-disposition";
 
+export function PauseCircleGlyph({ size, className, tone }: {
+  size: number;
+  className?: string;
+  tone?: "muted" | "warn";
+}) {
+  return (
+    <svg className={className} data-tone={tone} width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+      <circle cx="8" cy="8" r="6.25" strokeWidth="1.45" />
+      <path d="M6.4 5.5v5M9.6 5.5v5" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
   if (kind === "closed") {
     return (
@@ -33,13 +46,8 @@ export function MatterStatusGlyph({ kind }: { kind: MatterStatusIconKind }) {
       </svg>
     );
   }
-  if (kind === "interrupted") {
-    return (
-      <svg className="pp-subtask-status-icon" data-tone="warn" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.45" />
-        <path d="M6.4 5.5v5M9.6 5.5v5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      </svg>
-    );
+  if (kind === "shelved" || kind === "interrupted") {
+    return <PauseCircleGlyph className="pp-subtask-status-icon" size={15} tone={kind === "shelved" ? "muted" : "warn"} />;
   }
   if (kind === "waiting") {
     return (
