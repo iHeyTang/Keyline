@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,14 +9,13 @@ import {
   buildAutonomyProtocolLines,
   buildCapabilityRequestTurnGuidance,
 } from "./autonomy-protocol.ts";
-import {
-  buildFeishuApprovalCard,
-  formatRemoteApprovalPrompt,
-} from "./connectors/remote-approval.ts";
+import { formatRemoteApprovalPrompt } from "./connectors/remote-approval.ts";
 import { AgentEngine } from "./engine.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
+
+const { buildFeishuApprovalCard } = providerExports("feishu");
 
 function tempDir(t, prefix = "keyline-cap-grant-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));

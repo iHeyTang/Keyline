@@ -1,3 +1,7 @@
+import { providers } from "../connectors/provider-runtime.ts";
+import { readProvider, verifyProviderPackage, packageDigest as installedPackageDigest } from "../connectors/provider-loader.ts";
+import { providerPins } from "../connectors/provider-trust.ts";
+import { type ConnectorPlatform as ProviderPlatform } from "../connectors/types.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -734,6 +738,14 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   }
   const rawC = raw.contributes;
   const contributes: KeylinePluginContributes = {};
+  const pin = providerPins.find(p=>p.slug===slug);
+  if (rawC.provider !== undefined || pin) {
+    if (!pin || raw.schemaVersion!==3 || !isPlainObject(rawC.provider) || pin.id!==rawC.provider.id ||
+        rawC.provider.entry!==entry || mode!=="sandbox-fn" || sidecar || Object.keys(rawC).length!==1) {
+      throw new Error("此连接器未获授权或声明不匹配，无法接管已有账号。");
+    }
+    contributes.provider = {id:pin.id,entry};
+  }
 
   if (Array.isArray(rawC.connectors) && rawC.connectors.length > 0) {
     contributes.connectors = parseConnectorContributions(rawC.connectors);
@@ -743,7 +755,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     const ids = (contributes.connectors ?? []).map(c => c.id ?? "default");
     if (new Set(ids).size !== ids.length) throw new Error("连接器标识重复。");
     if (!permissions.includes("net:all")) throw new Error("外部能力需要 net:all 权限。");
-    Object.assign(contributes, parseCapabilities(rawC, ids));
+    if (!contributes.provider) Object.assign(contributes, parseCapabilities(rawC, ids));
   }
 
   if (Array.isArray(rawC.workspaceHooks) && rawC.workspaceHooks.length > 0) {
@@ -1192,14 +1204,6 @@ function collectPluginDirectoryEntries(dirPath: string, mode: "source" | "skills
   return entries;
 }
 
-// Use the imported bytes, including manifest and checksums. A checksums.json
-// subsequently found inside a package cannot establish its own provenance.
-function installedPackageDigest(entries: ZipReadEntry[]): string {
-  const files = entries.map(({ name, data }) => [name, createHash("sha256").update(data).digest("hex")]);
-  files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  return createHash("sha256").update(JSON.stringify(files)).digest("hex");
-}
-
 function inspectPanels(manifest: KeylinePluginManifest, entries: ZipReadEntry[]) {
   const panelDigests: Record<string,string> = {};
   for (const { view } of manifest.contributes.resources ?? []) {
@@ -1318,6 +1322,7 @@ export interface KeylinePluginRegistryOptions {
   capabilityUpgradeImpact?: (slug:string) => KeylinePluginImportPreview["upgradeImpact"];
   dataDir: string;
   connectorManager?: ConnectorManager;
+  onProviderChange?: (id:string,active:boolean)=>void;
   nodePath?: string;
   disableSandbox?: boolean;
   onEvent?: (event: PluginRuntimeEvent) => void;
@@ -1674,6 +1679,7 @@ export class KeylinePluginRegistry {
   private readonly workspaceContextCache = new Map<string, { at: number; value: AggregatedWorkspaceContextResult }>();
   private readonly bindingsPath: string;
   private readonly connectorManager?: ConnectorManager;
+  private readonly onProviderChange?: KeylinePluginRegistryOptions["onProviderChange"];
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
   private readonly onEvent?: (event: PluginRuntimeEvent) => void;
@@ -1711,6 +1717,7 @@ export class KeylinePluginRegistry {
     this.registryMetadataPath = join(this.pluginsRoot, ".registry-metadata.json");
     this.bindingsPath = join(this.pluginsRoot, KEYLINE_PLUGIN_BINDINGS_FILE);
     this.connectorManager = options.connectorManager;
+    this.onProviderChange = options.onProviderChange;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
     this.onEvent = options.onEvent;
@@ -2020,6 +2027,9 @@ export class KeylinePluginRegistry {
   }
 
   capabilityIcon(slug: string): string | undefined {
+    // Provider capabilities keep their original identity for persisted grants.
+    const providerIcon = providers.find(p => p.capability?.slug === slug)?.meta.iconDataUrl;
+    if (providerIcon) return providerIcon;
     const manifest = this.manifests.get(slug);
     if (!manifest?.icon || !this.state.get(slug)?.enabled) return undefined;
     const cached = this.capabilityIcons.get(manifest);
@@ -2032,7 +2042,7 @@ export class KeylinePluginRegistry {
   capabilityManifests() {
     return [...this.manifests.entries()].flatMap(([slug, manifest]) => {
       const entry = this.state.get(slug);
-      if (!entry?.enabled || manifest.schemaVersion < 2 || (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
+      if (!entry?.enabled || manifest.contributes.provider || manifest.schemaVersion < 2 || (manifest.os && !manifest.os.includes(currentOsTag()))) return [];
       const connectors = manifest.contributes.connectors ?? [];
       const platforms = this.connectorPlatformsForManifest(slug, manifest);
       return [{ manifest, generation: entry.updatedAt, platforms: new Map(connectors.map((c, i) => [c.id ?? "default", platforms[i]])) }];
@@ -2199,6 +2209,13 @@ export class KeylinePluginRegistry {
     } catch { return false; }
   }
 
+  private providerFromDisk(manifest:KeylinePluginManifest) {
+    if (!manifest.contributes.provider) return;
+    const dir=this.packageDirFor(manifest.slug);
+    if (!lstatSync(dir).isDirectory()) throw new Error("连接器插件路径无效");
+    return readProvider(dir,collectPluginDirectoryEntries(dir,"installed"));
+  }
+
   loadInstalledPlugins(): KeylinePluginRecord[] {
     let migrated = false;
     for (const [slug, entry] of this.state.entries()) {
@@ -2208,6 +2225,16 @@ export class KeylinePluginRegistry {
       if (this.preserveLegacySkills(slug, entry, manifest)) migrated = true;
       if (!entry.enabled) continue;
       if (manifest.os && !manifest.os.includes(currentOsTag())) continue;
+      if (manifest.contributes.provider) {
+        try {
+          const provider=this.providerFromDisk(manifest);
+          if (provider) this.connectorManager?.registerProvider(provider);
+        } catch(error) {
+          this.onLog?.(slug,"warn",String(error));
+          this.manifests.delete(slug);
+        }
+        continue;
+      }
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
         this.createHostForPlugin(slug, manifest);
       }
@@ -2297,6 +2324,7 @@ export class KeylinePluginRegistry {
       throw new Error("manifest.json 解析失败，不是合法的 JSON。");
     }
     const manifest = validateKeylinePluginManifest(rawManifest);
+    verifyProviderPackage(manifest.slug,manifest.contributes.provider?.id,entries);
     const { digest: skillDigest } = inspectPluginSkills(manifest, entries);
     const panelDigests = inspectPanels(manifest, entries);
 
@@ -2377,6 +2405,7 @@ export class KeylinePluginRegistry {
     return {
       format: parsed.format,
       pluginSchema: manifest.schemaVersion,
+      ...(c.provider ? { connectorProvider: 1 as const } : {}),
       ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
       ...this.upgradeReview(existing ?? undefined,parsed.manifest),
       ...(upgradeImpact ? {upgradeImpact} : {}),
@@ -2399,7 +2428,7 @@ export class KeylinePluginRegistry {
           accounts: c.accounts?.length ?? 0, resources: c.resources?.length ?? 0,
           actions: c.actions?.length ?? 0, eventSources: c.eventSources?.length ?? 0, webApps: c.webApps?.length ?? 0,
         } : {}),
-        connectors: c.connectors?.length ?? 0,
+        connectors: c.provider ? 1 : c.connectors?.length ?? 0,
         workspaceHooks: c.workspaceHooks?.length ?? 0,
         workspaceDiff: c.workspaceDiff?.length ?? 0,
         projectSettings: c.projectSettings?.length ?? 0,
@@ -2508,7 +2537,7 @@ export class KeylinePluginRegistry {
       const enabled = source.enable ?? existing?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
-        ...(parsed.panelDigests || parsed.skillDigest || parsed.publisherFingerprint || primaryConnector
+        ...(manifest.contributes.provider || parsed.panelDigests || parsed.skillDigest || parsed.publisherFingerprint || primaryConnector
           ? { installDigest: installedPackageDigest(parsed.entries) } : {}),
         ...(parsed.panelDigests ? {panelDigests:parsed.panelDigests} : {}),
         ...(parsed.skillDigest ? { skillDigest: parsed.skillDigest } : {}),
@@ -2539,7 +2568,14 @@ export class KeylinePluginRegistry {
 
       const record = this.getPlugin(manifest.slug);
       if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
-      if (previous && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) await this.onCapabilityRetired?.(previous,false,false,true);
+      if (manifest.contributes.provider && this.connectorManager) {
+        const provider=enabled ? this.providerFromDisk(manifest) : undefined;
+        const platform=manifest.contributes.provider.id as ProviderPlatform;
+        if (this.connectorManager.hasPlatform(platform)) await this.connectorManager.detachProvider(platform);
+        if (provider) this.connectorManager.registerProvider(provider,true);
+        this.onProviderChange?.(platform,enabled);
+      }
+      if (previous && !manifest.contributes.provider && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) await this.onCapabilityRetired?.(previous,false,false,true);
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
     } catch (err) {
@@ -2570,11 +2606,19 @@ export class KeylinePluginRegistry {
     if (!entry || !manifest) {
       throw new Error(`未找到已安装的插件：${slug}`);
     }
+    const nextProvider=enabled ? this.providerFromDisk(manifest) : undefined;
+    const wasEnabled=entry.enabled;
     this.legacyInstallKeys.delete(entry);
     entry.enabled = enabled;
     entry.updatedAt = Date.now();
     this.saveRegistryFile();
-    if (!enabled && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,false);
+    if (manifest.contributes.provider && this.connectorManager && wasEnabled!==enabled) {
+      const id=manifest.contributes.provider.id as ProviderPlatform;
+      if (nextProvider) this.connectorManager.registerProvider(nextProvider,true);
+      else await this.connectorManager.detachProvider(id);
+      this.onProviderChange?.(id,enabled);
+    }
+    if (!enabled && !manifest.contributes.provider && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,false);
 
     if (enabled) {
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
@@ -2607,7 +2651,14 @@ export class KeylinePluginRegistry {
 
   async uninstallPlugin(slug: string, options?: { purgeData?: boolean }): Promise<{ removed: boolean }> {
     const manifest = this.manifests.get(slug);
-    if (manifest && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
+    if (manifest?.contributes.provider) {
+      const id=manifest.contributes.provider.id as ProviderPlatform;
+      // A user removal must not be undone by the next cold-start migration.
+      mkdirSync(this.pluginDataRoot,{recursive:true,mode:0o700});
+      writeFileSync(join(this.pluginDataRoot,".removed-"+slug),"1",{mode:0o600});
+      await this.connectorManager?.detachProvider(id);
+      this.onProviderChange?.(id,false);
+    } else if (manifest && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
     this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {

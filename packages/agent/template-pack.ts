@@ -1,3 +1,4 @@
+import { verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -170,6 +171,7 @@ export interface KpackAutomationDraftEntry {
 }
 
 export interface KpackCompatibility {
+  connectorProvider?: 1;
   pluginSchema: KeylinePluginManifest["schemaVersion"];
   os?: KeylinePluginOs[];
   startOnEnable?: true;
@@ -182,6 +184,7 @@ function pluginRequirements(previews: KeylinePluginImportPreview[]): KpackCompat
     if (preview.pluginSchema && preview.pluginSchema > requirements.pluginSchema) {
       requirements.pluginSchema = preview.pluginSchema;
     }
+    if (preview.connectorProvider) requirements.connectorProvider = 1;
     if (preview.startOnEnable) requirements.startOnEnable = true;
     if (preview.os?.length) {
       const supported = preview.os;
@@ -750,6 +753,7 @@ function inspectPluginArchiveBuffer(
   const manifest: KeylinePluginManifest = validateKeylinePluginManifest(
     JSON.parse(manifestEntry.data.toString("utf8")),
   );
+  verifyProviderPackage(manifest.slug, manifest.contributes.provider?.id, entries);
   const checksumEntry = entries.find((e) => e.name === KTOOL_CHECKSUMS_FILE);
   let checksumVerified = false;
   if (checksumEntry) {
@@ -770,6 +774,7 @@ function inspectPluginArchiveBuffer(
   return {
     format: "kplugin-zip-v1",
     pluginSchema: manifest.schemaVersion,
+    ...(c.provider ? { connectorProvider: 1 as const } : {}),
     ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
     slug: manifest.slug,
     name: manifest.name,
@@ -785,7 +790,7 @@ function inspectPluginArchiveBuffer(
     riskLevel: manifest.riskLevel,
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
     contributionSummary: {
-      connectors: c.connectors?.length ?? 0,
+      connectors: c.provider ? 1 : c.connectors?.length ?? 0,
       workspaceHooks: c.workspaceHooks?.length ?? 0,
       projectSettings: c.projectSettings?.length ?? 0,
       statusBadges: c.statusBadges?.length ?? 0,

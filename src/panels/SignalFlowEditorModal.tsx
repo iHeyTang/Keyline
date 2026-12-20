@@ -1,5 +1,6 @@
+import { useProviderUis } from "../plugins/provider-ui";
 import { automationSource, automationSources } from "../plugins/automation.ts";
-import { automationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
+import { AutomationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -78,7 +79,7 @@ function getAiInspirationPills(t: typeof i18nTr): string[] {
       "工作日早上 9:00 汇总昨日重要进展",
       "Summarize yesterday's key updates every weekday at 9:00 AM",
     ),
-    ...automationSources.flatMap(source => "inspiration" in source ? [source.inspiration()] : []),
+    ...automationSources.flatMap(source => source.inspiration ? [source.inspiration()] : []),
   ];
 }
 
@@ -192,8 +193,9 @@ export function SignalFlowEditorModal({
   onOpenMatter,
 }: SignalFlowEditorModalProps) {
   const { tr, isEn } = useI18n();
-  const aiInspirationPills = useMemo(() => getAiInspirationPills(tr), [tr]);
-  const sourceOptions = useMemo(() => getSourceOptions(tr), [tr]);
+  const providerEntries = useProviderUis();
+  const aiInspirationPills = useMemo(() => getAiInspirationPills(tr), [tr,providerEntries]);
+  const sourceOptions = useMemo(() => getSourceOptions(tr), [tr,providerEntries]);
   const fieldOps = useMemo(() => getFieldOps(tr), [tr]);
   const dedupOptions = useMemo(() => getDedupOptions(tr), [tr]);
   const targetModeOptions = useMemo(() => getTargetModeOptions(tr), [tr]);
@@ -221,7 +223,6 @@ export function SignalFlowEditorModal({
   // Source-specific fields
   const [pluginSource, setPluginSource] = useState<SignalSourceConfig>();
   const sourceEditor = automationSource(sourceKind);
-  const SourceFields = automationFields[sourceKind];
 
   const [connectorEndpointId, setConnectorEndpointId] = useState("");
   const [connectorChatId, setConnectorChatId] = useState("");
@@ -436,12 +437,14 @@ export function SignalFlowEditorModal({
         kind: "folder",
         folderPath: folderPath.trim(),
       };
-    } else {
+    } else if (sourceKind === "webhook") {
       source = {
         kind: "webhook",
         pathSlug: webhookSlug.trim() || `hook-${Date.now().toString(36).slice(-5)}`,
         ...(webhookSecret.trim() ? { secretToken: webhookSecret.trim() } : {}),
       };
+    } else {
+      throw new Error(tr("请先安装并启用该自动化来源的插件。","Enable the plugin for this source first."));
     }
 
     let target: SignalTargetConfig;
@@ -538,6 +541,7 @@ export function SignalFlowEditorModal({
   const handleNlApply = async () => {
     if (!nlDraft || nlApplying) return;
     const src = nlDraft.signalFlow?.source;
+    if (src && !sourceOptions.some(option=>option.value===src.kind)) return setNlError(tr("请先启用此来源的插件。","Enable the source plugin first."));
     const pluginError = src && automationSource(src.kind)?.validate(src, endpoints);
     if (pluginError) return setNlError(pluginError);
     const finalTitle = nlEditedTitle.trim() || nlDraft.title;
@@ -679,10 +683,11 @@ export function SignalFlowEditorModal({
     }
   };
 
-  const canManualDryRun = sourceKind !== "connector_event" && sourceKind !== "webhook";
+  const canManualDryRun = sourceOptions.some(option => option.value === sourceKind) && sourceKind !== "connector_event" && sourceKind !== "webhook";
   const canNlDryRun = Boolean(
     nlDraft?.kind === "signal_flow"
     && nlDraft.signalFlow
+    && sourceOptions.some(option => option.value === nlDraft.signalFlow?.source.kind)
     && nlDraft.signalFlow.source.kind !== "connector_event"
     && nlDraft.signalFlow.source.kind !== "webhook"
     && !automationSource(nlDraft.signalFlow.source.kind)?.validate(nlDraft.signalFlow.source, endpoints),
@@ -1106,7 +1111,7 @@ export function SignalFlowEditorModal({
               ))}
             </CapsuleSelect>
 
-            {SourceFields && <SourceFields {...fieldProps} />}
+            {sourceEditor && <AutomationFields key={sourceKind} editor={sourceEditor} {...fieldProps} />}
 
             {sourceKind === "connector_event" && (
               <div className="pp-auto-modal-grid">
@@ -1520,7 +1525,7 @@ export function SignalFlowEditorModal({
                   </div>
                 )}
 
-                {SourceFields && <SourceFields {...fieldProps} advanced />}
+                {sourceEditor && <AutomationFields key={sourceKind} editor={sourceEditor} {...fieldProps} advanced />}
 
                 {sourceKind === "webhook" && (
                   <div className="pp-auto-modal-grid">

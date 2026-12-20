@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { generateKeyPairSync } from "node:crypto";
@@ -10,7 +11,8 @@ import { KeylinePluginRegistry, packKeylinePluginDir } from "./plugins/plugin-re
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
 import { collectWorkspaceBackupV2Entries, restoreWorkspaceBackupV2FromFileMap } from "./workspace-backup-v2.ts";
 import { matchComposerSkill } from "./skill-names.ts";
-import { feishuSlug as slug } from "./connectors/plugins/feishu-capabilities.ts";
+
+const { feishuSlug: slug } = providerExports("feishu");
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(),"kl-plugin-hardening-"));

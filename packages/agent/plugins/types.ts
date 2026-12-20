@@ -413,6 +413,8 @@ export interface PluginIslandSnapshotResponse {
 }
 
 export interface KeylinePluginContributes extends Partial<CapabilityDeclarations> {
+  /** Privileged connector ABI. Installing requires a matching host trust pin. */
+  provider?: {id:string;entry:string};
   connectors?: readonly PluginConnectorContribution[];
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
   workspaceDiff?: readonly PluginWorkspaceDiffContribution[];
@@ -448,6 +450,7 @@ export interface KeylinePluginManifest {
 
 export interface KeylinePluginImportPreview {
   pluginSchema?: KeylinePluginManifest["schemaVersion"];
+  connectorProvider?: 1;
   startOnEnable?: boolean;
   upgradeImpact?: { grants:number; partners:number; pending:number };
   addedPermissions?: KeylinePluginPermission[];

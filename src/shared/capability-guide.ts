@@ -72,7 +72,7 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
     get examples(): readonly CapabilityGuideExample[] {
       return [
         { scope: tr("日常通用", "Everyday"), label: tr("翻译并润色选中段落", "Translate and polish selected text") },
-        { scope: tr("限定应用", "App-Specific"), label: tr("仅在飞书里显示「整理成会议纪要」", "Show \"Format as Meeting Notes\" only in Feishu") },
+        { scope: tr("限定应用", "App-Specific"), label: tr("仅在指定应用里显示「整理成会议纪要」", "Show \"Format as Meeting Notes\" only in the selected app") },
         { scope: tr("项目专属", "Project-Only"), label: tr("按本项目规范生成发版检查清单", "Generate a release checklist from project standards") },
       ];
     },
@@ -180,7 +180,7 @@ export const CAPABILITY_GUIDE_ITEMS: readonly CapabilityGuideItem[] = [
     },
     get examples(): readonly CapabilityGuideExample[] {
       return [
-        { scope: tr("协作规范", "Collaboration"), label: tr("飞书协作与文档输出规范", "Feishu collaboration & document formatting standards") },
+        { scope: tr("协作规范", "Collaboration"), label: tr("团队协作与文档输出规范", "Team collaboration & document formatting standards") },
         { scope: tr("绘制标准", "Diagramming"), label: tr("图表与 Mermaid 绘制规范", "Chart & Mermaid diagram guidelines") },
         { scope: tr("研发手册", "Engineering"), label: tr("团队代码评审手册与脚本", "Team code review playbook & scripts") },
       ];

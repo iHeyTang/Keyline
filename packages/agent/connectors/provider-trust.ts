@@ -1,0 +1,45 @@
+export interface ProviderPin { id: string; slug: string; digest: string; sha256: string; filename: string }
+export const providerPins: readonly ProviderPin[] = [
+  {
+    "id": "github",
+    "slug": "keyline-provider-github",
+    "filename": "keyline-provider-github.kplugin",
+    "sha256": "2caaa3de9e3e803de6c818ccafa3916f7661e8971a14860a644f85bb8f8ca4f9",
+    "digest": "4806c4c0a346521584d80ed1ab05a8f6cfc853f3547ee6047ee3231fd10fc997"
+  },
+  {
+    "id": "feishu",
+    "slug": "keyline-provider-feishu",
+    "filename": "keyline-provider-feishu.kplugin",
+    "sha256": "f7a5ba928be4f806eec688d00bad53c3d402f1ed3dc4435d3ee668e61d906dd8",
+    "digest": "0526412937b977701764e11886549430648f321afb7ffc99a3ef3d8a6606427e"
+  },
+  {
+    "id": "wechat",
+    "slug": "keyline-provider-wechat",
+    "filename": "keyline-provider-wechat.kplugin",
+    "sha256": "386da11aba3b9b23964b392601b0c18dc80086aaa18a6f2c20041dcdb61c582e",
+    "digest": "9c7904996e181929dce62f2bf6039e69c218908655d35b75ebcf91e872005531"
+  },
+  {
+    "id": "wecom",
+    "slug": "keyline-provider-wecom",
+    "filename": "keyline-provider-wecom.kplugin",
+    "sha256": "57fdfa49a8d17fbfd480568d0aede97bafd28635bae976c4aef6c89508b4f28a",
+    "digest": "09bcf122f0abbba6397d0028d2506c117f0a94b3ad71f98d96280f0fa8d3a220"
+  },
+  {
+    "id": "dingtalk",
+    "slug": "keyline-provider-dingtalk",
+    "filename": "keyline-provider-dingtalk.kplugin",
+    "sha256": "63374a7074f5ac9a32e27163114ed76478d5f53f5cb5801876ff29c17cec09e8",
+    "digest": "8da022091be916d1fe5d589a348ee70f15db3497d24262a5f9ca8f7fcad0086a"
+  },
+  {
+    "id": "webhook",
+    "slug": "keyline-provider-webhook",
+    "filename": "keyline-provider-webhook.kplugin",
+    "sha256": "9faa6236a9b0c4c19e32f67b1d961c0641177884738d73064e83291d8c40fd10",
+    "digest": "373b9dfd355467f89fbb4d263dbc78b5c9af66de142a677307e7aa8f3b07d4d1"
+  }
+];

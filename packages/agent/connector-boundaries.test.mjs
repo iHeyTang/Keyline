@@ -1,3 +1,6 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
+import { providerUI } from "./connectors/provider-runtime.ts";
+import { setProviderUis } from "../../src/plugins/provider-ui.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -7,8 +10,11 @@ import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
-import { githubWatchTask } from "./connectors/plugins/github-watch.ts";
 import { parseAgentSnippetBlock } from "../../src/panels/agent-snippets.ts";
+
+setProviderUis(providerUI());
+
+const { githubWatchTask } = providerExports("github");
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(),"keyline-connector-policy-"));

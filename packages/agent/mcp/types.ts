@@ -1,3 +1,4 @@
+import { observeProviders, providers } from "../connectors/provider-runtime.ts";
 import type { BundledQrInput } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -601,7 +602,7 @@ export interface McpToolDescriptor {
   annotations?: McpToolAnnotations;
 }
 
-export const MCP_READ_ONLY_TOOLS = new Set([
+const CORE_READ_ONLY_TOOLS = new Set([
   "keyline_toolset_help",
   "keyline_toolset_read",
   "team_list_agents",
@@ -642,22 +643,6 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "mcp_server_test",
   "connector_list",
   "connector_list_chats",
-  "feishu_workspace_status",
-  "feishu_doc_read",
-  "feishu_doc_search",
-  "feishu_wiki_list",
-  "feishu_drive_list",
-  "feishu_bitable_inspect",
-  "feishu_oauth",
-  "feishu_oauth_begin",
-  "feishu_oauth_poll",
-  "github_connections_status",
-  "github_repo_list",
-  "github_issue_list",
-  "github_issue_read",
-  "github_pr_read",
-  "github_issue_search",
-  "github_watcher_list",
   "web_watcher_list",
   "signal_flow_list",
   "signal_flow_dry_run",
@@ -674,6 +659,15 @@ export const MCP_READ_ONLY_TOOLS = new Set([
   "async_command_status",
   "wakeup_watch_list",
 ]);
+export const MCP_READ_ONLY_TOOLS = new Set<string>();
+observeProviders(() => {
+  MCP_READ_ONLY_TOOLS.clear();
+  for (const name of CORE_READ_ONLY_TOOLS) MCP_READ_ONLY_TOOLS.add(name);
+  for (const provider of providers) {
+    for (const name of provider.readOnlyTools ?? []) MCP_READ_ONLY_TOOLS.add(name);
+  }
+});
+
 
 export const MCP_OPEN_WORLD_TOOLS = new Set([
   "external_group_relay",

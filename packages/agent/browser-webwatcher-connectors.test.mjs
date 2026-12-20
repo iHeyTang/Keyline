@@ -1,3 +1,4 @@
+import "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -178,7 +179,7 @@ test("WebWatcher: 0-Token extractor, baseline seeding, unchanged skip & change d
   }
 });
 
-test("Connector registry registers the 6 core built-in platforms and leaves long-tail platforms for .kplugin plugins", () => {
+test("The six provider packages register only their own platforms", () => {
   const byPlatform = new Map(DEFAULT_CONNECTOR_PLUGINS.map((p) => [p.platform, p]));
   for (const platform of ["github", "feishu", "wechat", "wecom", "dingtalk", "webhook"]) {
     const plugin = byPlatform.get(platform);

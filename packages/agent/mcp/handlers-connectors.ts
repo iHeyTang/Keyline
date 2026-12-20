@@ -1,5 +1,5 @@
 import {
-  allowedSecretKeys, declaredConfig, connectorConfig, connectorLinkPlatform, defaultConnectorScope, externalAppId, parseQrInput, qrCardFields,
+  allowedSecretKeysFor, declaredConfig, connectorConfig, connectorLinkPlatform, defaultConnectorScope, externalAppId, parseQrInput, qrCardFields, usesProviderApi,
 } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -266,7 +266,7 @@ export async function handleConnectorsMcpTool(
         const catalog = ctx.callbacks.connectorCatalog?.();
         const provider = catalog?.find(p => p.platform === platform);
         if (catalog && !provider) throw new Error("连接器未安装或已停用。");
-        if (provider?.isBuiltin && provider.role === "account_bridge") throw new Error("请在连接设置中管理该账号。");
+        if (provider && usesProviderApi(provider) && provider.role === "account_bridge") throw new Error("请在连接设置中管理该账号。");
         const { modes, outboundPolicy, ...scopeDefaults } = provider?.defaultPolicies ?? {};
         const rawSecrets = args.secrets && typeof args.secrets === "object"
           ? (args.secrets as Record<string, unknown>)
@@ -281,7 +281,7 @@ export async function handleConnectorsMcpTool(
               }
             }
           } else {
-            for (const key of allowedSecretKeys) {
+            for (const key of allowedSecretKeysFor(platform, provider)) {
               const val = rawSecrets[key];
               if (typeof val === "string" && val.trim()) {
                 cleanSecrets[key] = val.trim();
@@ -313,7 +313,7 @@ export async function handleConnectorsMcpTool(
         const nextConfig: NonNullable<PartnerConnectorUpsertInput["config"]> = {
           ...(existingEndpoint?.config ?? {}),
           ...(isExternalConnectorPlatform(platform) ? (provider ? declared : extraConfig)
-            : { ...connectorConfig(args, cleanSecrets), ...declared }),
+            : { ...connectorConfig(args, cleanSecrets, platform), ...declared }),
         };
 
         const rawScope = args.scope && typeof args.scope === "object"
@@ -411,22 +411,16 @@ export async function handleConnectorsMcpTool(
         const provider = catalog?.find(p => p.platform === (endpoint?.platform ?? platform));
         if (catalog && (!provider || (bindingId && !binding) || (id && !endpoint) ||
           (endpointId && endpointId !== id) || (platform && provider.platform !== platform))) throw new Error("连接目标已失效，请重新选择。");
-        if (provider && !provider.isBuiltin) {
+        if (provider && !usesProviderApi(provider)) {
           declaredConfig(provider,rawConfig);
           if (Object.keys(secrets ?? {}).some(k => !provider.secretFields?.some(f => f.key === k))) throw new Error("插件未声明此凭据字段。");
         }
+        const flatConfig = connectorConfig(args, {}, provider?.platform ?? platform);
         const testInput = {
           ...(bindingId ? { bindingId } : {}),
           ...(endpointId ? { endpointId } : {}),
           ...(platform ? { platform } : {}),
-          ...(rawConfig || (typeof args.domain === "string" && args.domain.trim())
-            ? {
-              config: {
-                ...(rawConfig ?? {}),
-                ...(typeof args.domain === "string" && args.domain.trim() ? { domain: args.domain.trim() } : {}),
-              },
-            }
-            : {}),
+          ...(rawConfig || Object.keys(flatConfig).length ? { config: { ...rawConfig, ...flatConfig } } : {}),
           ...(typeof args.externalAppId === "string" && args.externalAppId.trim() ? { externalAppId: args.externalAppId.trim() } : {}),
           ...(secrets ? { secrets } : {}),
         };

@@ -1,11 +1,11 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  FEISHU_MATTER_HANDOFF_CARD_ACTION,
-  buildFeishuMatterHandoffCard,
+  MATTER_HANDOFF_CARD_ACTION as FEISHU_MATTER_HANDOFF_CARD_ACTION,
   buildRemoteHandoffOptions,
   formatRemoteDigestSummary,
   formatRemoteMatterHandoffPrompt,
@@ -13,9 +13,10 @@ import {
   parseOwnerHandoffReply,
   parseOwnerRemoteCommand,
 } from "./connectors/remote-task-control.ts";
-import { parseFeishuCardActionEvent } from "./connectors/plugins/feishu-plugin.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { AgentStore } from "./store.ts";
+
+const { buildFeishuMatterHandoffCard, parseFeishuCardActionEvent } = providerExports("feishu");
 
 function makeMatter(overrides = {}) {
   const now = Date.now();

@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,14 +11,12 @@ import {
   inferDecisionQuestionKind,
   normalizeStructuredDecisionOptions,
 } from "./autonomy-protocol.ts";
-import {
-  buildFeishuApprovalCard,
-  formatRemoteApprovalPrompt,
-  parseOwnerApprovalReply,
-} from "./connectors/remote-approval.ts";
+import { formatRemoteApprovalPrompt, parseOwnerApprovalReply } from "./connectors/remote-approval.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
+
+const { buildFeishuApprovalCard } = providerExports("feishu");
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-autonomy-"));

@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { createCipheriv, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -6,13 +7,8 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import { ConnectorManager } from "./connectors/connector-manager.ts";
-import { dingtalkPlugin, parseDingTalkBotCallback } from "./connectors/plugins/dingtalk-plugin.ts";
-import { feishuPlugin, parseFeishuCardActionEvent, parseFeishuReceiveEvent } from "./connectors/plugins/feishu-plugin.ts";
-import { parseWeChatIlinkMessage, wechatPlugin } from "./connectors/plugins/wechat-plugin.ts";
-import { parseWeComBotCallback, wecomPlugin } from "./connectors/plugins/wecom-plugin.ts";
 import {
-  FEISHU_APPROVAL_CARD_ACTION,
-  buildFeishuApprovalCard,
+  APPROVAL_CARD_ACTION as FEISHU_APPROVAL_CARD_ACTION,
   formatRemoteApprovalPrompt,
   formatRemoteApprovalResolutionNotice,
   parseOwnerApprovalReply,
@@ -20,6 +16,16 @@ import {
 import { AgentEngine } from "./engine.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { AgentStore } from "./store.ts";
+
+const { dingtalkPlugin, parseDingTalkBotCallback } = providerExports("dingtalk");
+const {
+  feishuPlugin,
+  parseFeishuCardActionEvent,
+  parseFeishuReceiveEvent,
+  buildFeishuApprovalCard,
+} = providerExports("feishu");
+const { parseWeChatIlinkMessage, wechatPlugin } = providerExports("wechat");
+const { parseWeComBotCallback, wecomPlugin } = providerExports("wecom");
 
 const tempDirs = [];
 after(() => {

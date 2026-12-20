@@ -13,7 +13,7 @@ export function isTopicChannel(ch: Pick<Channel, "id" | "kind">): boolean {
 }
 
 /**
- * An external IM conversation channel synced from Feishu / DingTalk / Reddit (`ext:...`).
+ * An external IM conversation channel synced from a connector (`ext:...`).
  * Lives nested under its bound partner and NEVER hijacks the partner's local 1:1 primary chat.
  */
 export function isExternalChannel(ch: Pick<Channel, "id">): boolean {
@@ -144,7 +144,7 @@ export interface PartnerExternalListExpansionInput {
 
 /**
  * Determines whether a partner's nested external platform conversations
- * (e.g. Feishu group chats / DMs) should be expanded in the sidebar.
+ * (e.g. group chats / DMs) should be expanded in the sidebar.
  *
  * Collapsed by default so the partner list stays compact; expands when
  * explicitly toggled open by the user, when a search query matches, or

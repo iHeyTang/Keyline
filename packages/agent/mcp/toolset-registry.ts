@@ -1,3 +1,4 @@
+import {observeProviders} from "../connectors/provider-runtime.ts";
 import type { PartnerCapabilityKey } from "../protocol.ts";
 import {
   bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool, wantsBrowserForUrl,
@@ -18,13 +19,13 @@ export interface McpToolsetMeta {
   capabilityHint?: PartnerCapabilityKey;
 }
 
-export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>> = {
+const baseMetadata: Partial<Record<McpToolsetId,McpToolsetMeta>> = {
   browser: {
     id: "browser",
     summary: "embedded web browser (open, snapshot, click, type, screenshot, takeover)",
     skillHint: "keyline-browser",
   },
-  ...bundledLegacyToolsets,
+
   automation: {
     id: "automation",
     summary: "scheduled tasks, folder/web watchers & launcher quick actions",
@@ -66,9 +67,9 @@ export const MCP_TOOLSET_METADATA: Readonly<Record<McpToolsetId, McpToolsetMeta>
   },
 };
 
-export const MCP_TOOLSET_ORDER: readonly McpToolsetId[] = [
+const baseOrder: McpToolsetId[] = [
   "browser",
-  ...Object.values(bundledLegacyToolsets).map(toolset => toolset.id),
+
   "automation",
   "micro_tool_dev",
   "partner_admin",
@@ -83,7 +84,7 @@ export const MCP_TOOLSET_ORDER: readonly McpToolsetId[] = [
  * Legacy or merged alias -> canonical tool name exposed in the tiered catalog.
  * Preserves 100% backward compatibility for existing Skills, prompts, automations, and tests.
  */
-export const LEGACY_TO_CANONICAL_TOOL: Readonly<Record<string, string>> = {
+const baseAliases: Readonly<Record<string,string>> = {
   secretary_create_matter: "matter_create",
   team_escalate_to_boss: "boss_ask_decision",
   team_retry_subtask: "team_subtask_recover",
@@ -98,11 +99,24 @@ export const LEGACY_TO_CANONICAL_TOOL: Readonly<Record<string, string>> = {
   browser_list_tabs: "browser_tabs",
   browser_switch_tab: "browser_tabs",
   browser_close: "browser_tabs",
-  ...bundledLegacyAliases,
+
   connector_qr_begin: "connector_qr",
   connector_qr_poll: "connector_qr",
   connector_update_binding: "connector_upsert",
 };
+export const MCP_TOOLSET_METADATA = Object.create(null) as Record<McpToolsetId,McpToolsetMeta>;
+export const LEGACY_TO_CANONICAL_TOOL:Record<string,string> = Object.create(null);
+export const MCP_TOOLSET_ORDER:McpToolsetId[]=[];
+observeProviders(()=>{
+  for(const table of [MCP_TOOLSET_METADATA,LEGACY_TO_CANONICAL_TOOL]) {
+    for(const key of Object.keys(table)) Reflect.deleteProperty(table,key);
+  }
+  Object.assign(MCP_TOOLSET_METADATA,baseMetadata,bundledLegacyToolsets);
+  Object.assign(LEGACY_TO_CANONICAL_TOOL,baseAliases,bundledLegacyAliases);
+  MCP_TOOLSET_ORDER.splice(0,Infinity,...baseOrder);
+  MCP_TOOLSET_ORDER.splice(1,0,...Object.values(bundledLegacyToolsets).map(t=>t.id));
+});
+
 
 export function resolveCanonicalToolName(name: string): string {
   return LEGACY_TO_CANONICAL_TOOL[name] ?? name;
@@ -454,7 +468,7 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   const legacyHints: McpHotContextHints = {};
   for (const { id, skillHint, matches } of Object.values(bundledLegacyToolsets)) {
     if (skillHint && skillSet.has(skillHint)) unlocked.add(id);
-    if (input.externalPlatform === id || (skillHint && skillSet.has(skillHint)) || matches(prompt, projectUrls)) legacyHints[id] = true;
+    if (input.externalPlatform === id || (skillHint && skillSet.has(skillHint)) || matches(prompt, projectUrls)) Object.assign(legacyHints, { [id]: true });
   }
 
   return {

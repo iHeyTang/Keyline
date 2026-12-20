@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +19,8 @@ import {
   matchesWatcherGlob,
   shouldIgnoreWatchFileName,
 } from "./folder-watcher.ts";
-import { buildWebhookPayload, signWebhookBody } from "./connectors/plugins/webhook-plugin.ts";
+
+const { buildWebhookPayload, signWebhookBody } = providerExports("webhook");
 
 test("vibe micro-tool draft, publish, and sandbox execution round-trip", async () => {
   const root = mkdtempSync(join(tmpdir(), "keyline-vibe-tool-test-"));

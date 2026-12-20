@@ -2509,7 +2509,7 @@ export function PartnerSettingsView({
                 </>
               )}
 
-              {/* Section 6: 外部平台连接（飞书 / 钉钉 / Reddit） */}
+              {/* Section 6: 外部平台连接 */}
               {activeSection === "connectors" && (
                 <PartnerConnectorsSection
                   agentId={creating ? undefined : selectedAgent?.id}

@@ -1,3 +1,4 @@
+import "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";

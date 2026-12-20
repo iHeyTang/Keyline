@@ -1,3 +1,4 @@
+import {observeProviders} from "./connectors/provider-runtime.ts";
 import { bundledMicroToolMethods, bundledMicroToolHandler, type BundledMicroToolServices } from "./connectors/plugins/bundled-micro-tools.ts";
 import type { AuditCategory, SecurityAuditEventInput } from "./audit-store.ts";
 import type {
@@ -86,7 +87,7 @@ export interface MicroToolHostMethodSpec {
   description: string;
 }
 
-export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
+const coreHostMethods: readonly MicroToolHostMethodSpec[] = [
   // Introspection (no extra permission required)
   {
     method: "keyline.capabilities",
@@ -349,12 +350,6 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     description: "列出本地文件夹监听规则",
   },
   {
-    method: "keyline.githubWatchers.list",
-    permission: "keyline:automations:read",
-    kind: "read",
-    description: "列出 GitHub 监听规则",
-  },
-  {
     method: "keyline.webWatchers.list",
     permission: "keyline:automations:read",
     kind: "read",
@@ -425,20 +420,6 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     description: "立即扫描一次文件夹监听规则",
   },
   {
-    method: "keyline.githubWatchers.setEnabled",
-    permission: "keyline:automations:write",
-    kind: "write",
-    auditCategory: "capability_grant",
-    description: "启用或停用 GitHub 监听规则",
-  },
-  {
-    method: "keyline.githubWatchers.pollNow",
-    permission: "keyline:automations:write",
-    kind: "write",
-    auditCategory: "capability_grant",
-    description: "立即轮询一次 GitHub 监听规则",
-  },
-  {
     method: "keyline.webWatchers.setEnabled",
     permission: "keyline:automations:write",
     kind: "write",
@@ -472,7 +453,6 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     kind: "read",
     description: "搜索指定伙伴的外部频道历史消息",
   },
-  ...bundledMicroToolMethods.filter(m => m.kind === "read"),
   {
     method: "keyline.flows.list",
     permission: "keyline:automations:read",
@@ -502,43 +482,6 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     permission: "keyline:tasks:write",
     kind: "write",
     description: "将一个外部/本地写操作暂存到待确认动作清单等待人类拍板",
-  },
-  ...bundledMicroToolMethods.filter(m => m.kind === "write"),
-  {
-    method: "keyline.github.status",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "查询 Keyline 已绑定的 GitHub 连接状态",
-  },
-  {
-    method: "keyline.github.repoList",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "复用 Keyline GitHub 授权列出仓库",
-  },
-  {
-    method: "keyline.github.issueList",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "复用 Keyline GitHub 授权列出仓库 Issue/PR",
-  },
-  {
-    method: "keyline.github.issueRead",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "复用 Keyline GitHub 授权读取 Issue 详情与评论",
-  },
-  {
-    method: "keyline.github.prRead",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "复用 Keyline GitHub 授权读取 Pull Request 详情与变更文件",
-  },
-  {
-    method: "keyline.github.issueSearch",
-    permission: "keyline:connectors:read",
-    kind: "read",
-    description: "复用 Keyline GitHub 授权搜索 Issue/PR",
   },
   {
     method: "keyline.apple.status",
@@ -574,20 +517,6 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
     description: "向已绑定的外部渠道发送消息",
   },
   {
-    method: "keyline.github.issueCreate",
-    permission: "keyline:connectors:write",
-    kind: "write",
-    auditCategory: "external_send",
-    description: "复用 Keyline GitHub 授权创建新 Issue",
-  },
-  {
-    method: "keyline.github.issueComment",
-    permission: "keyline:connectors:write",
-    kind: "write",
-    auditCategory: "external_send",
-    description: "复用 Keyline GitHub 授权在 Issue/PR 下发表评论",
-  },
-  {
     method: "keyline.apple.calendarCreate",
     permission: "keyline:connectors:write",
     kind: "write",
@@ -612,9 +541,13 @@ export const MICRO_TOOL_HOST_API_SPECS: readonly MicroToolHostMethodSpec[] = [
   },
 ];
 
-export const MICRO_TOOL_HOST_API_BY_METHOD = new Map<string, MicroToolHostMethodSpec>(
-  MICRO_TOOL_HOST_API_SPECS.map((spec) => [spec.method, spec]),
-);
+export const MICRO_TOOL_HOST_API_SPECS: MicroToolHostMethodSpec[] = [];
+export const MICRO_TOOL_HOST_API_BY_METHOD = new Map<string, MicroToolHostMethodSpec>();
+observeProviders(()=>{
+  MICRO_TOOL_HOST_API_SPECS.splice(0,Infinity,...coreHostMethods,...bundledMicroToolMethods);
+  MICRO_TOOL_HOST_API_BY_METHOD.clear();
+  for(const spec of MICRO_TOOL_HOST_API_SPECS) MICRO_TOOL_HOST_API_BY_METHOD.set(spec.method,spec);
+});
 
 export function normalizeHostApiMethodName(raw: string): string {
   const trimmed = String(raw ?? "").trim();
@@ -638,6 +571,7 @@ export interface MicroToolHostApiCall {
 export type MicroToolHostApiBridge = (call: MicroToolHostApiCall) => Promise<unknown>;
 
 export interface MicroToolHostApiRuntimeDeps extends BundledMicroToolServices {
+  providerServices?: () => BundledMicroToolServices;
   callEngine: (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
   getActiveOrgId: () => string | undefined;
   listProjects: (includeArchived?: boolean) => Array<Record<string, unknown>>;
@@ -672,16 +606,6 @@ export interface MicroToolHostApiRuntimeDeps extends BundledMicroToolServices {
     base64: string;
   };
   listSchedules: () => unknown[];
-  github?: {
-    status: (params: Record<string, unknown>) => Promise<unknown>;
-    repoList: (params: Record<string, unknown>) => Promise<unknown>;
-    issueList: (params: Record<string, unknown>) => Promise<unknown>;
-    issueRead: (params: Record<string, unknown>) => Promise<unknown>;
-    prRead: (params: Record<string, unknown>) => Promise<unknown>;
-    issueSearch: (params: Record<string, unknown>) => Promise<unknown>;
-    issueCreate: (params: Record<string, unknown>) => Promise<unknown>;
-    issueComment: (params: Record<string, unknown>) => Promise<unknown>;
-  };
   runTool?: (params: {
     toolId: string;
     input: Record<string, unknown>;
@@ -896,7 +820,7 @@ async function dispatchHostMethod(
   const { method, params, projectContext, declaredPermissions } = call;
 
   const handle = bundledMicroToolHandler(method);
-  if (handle) return handle(deps,method,params,{trimmedString,isPlainObject});
+  if (handle) return handle({ ...deps, ...deps.providerServices?.() },method,params,{trimmedString,isPlainObject});
 
   switch (method) {
     /* ---------- Introspection ---------- */
@@ -1366,10 +1290,6 @@ async function dispatchHostMethod(
       return { watchers: await deps.callEngine("watcher_list", {}) };
     }
 
-    case "keyline.githubWatchers.list": {
-      return { watchers: await deps.callEngine("github_watchers_list", {}) };
-    }
-
     case "keyline.webWatchers.list": {
       return { watchers: await deps.callEngine("web_watcher_list", {}) };
     }
@@ -1444,20 +1364,6 @@ async function dispatchHostMethod(
       return await deps.callEngine("watcher_scan_now", { watcherId });
     }
 
-    case "keyline.githubWatchers.setEnabled": {
-      const watcherId = trimmedString(params.watcherId ?? params.id, 120);
-      if (!watcherId || typeof params.enabled !== "boolean") {
-        throw new Error("请提供 watcherId 和布尔值 enabled。");
-      }
-      return await deps.callEngine("github_watcher_set_enabled", { watcherId, enabled: params.enabled });
-    }
-
-    case "keyline.githubWatchers.pollNow": {
-      const watcherId = trimmedString(params.watcherId ?? params.id, 120);
-      if (!watcherId) throw new Error("请提供 watcherId。");
-      return await deps.callEngine("github_watcher_poll_now", { watcherId });
-    }
-
     case "keyline.webWatchers.setEnabled": {
       const id = trimmedString(params.id ?? params.watcherId, 120);
       if (!id || typeof params.enabled !== "boolean") {
@@ -1502,52 +1408,6 @@ async function dispatchHostMethod(
         ...(trimmedString(params.channelId, 160) ? { channelId: trimmedString(params.channelId, 160) } : {}),
         limit: clampInt(params.limit, 15, 1, 60),
       });
-    }
-
-    case "keyline.github.status": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      return await deps.github.status({
-        ...(trimmedString(params.endpointId, 120) ? { endpointId: trimmedString(params.endpointId, 120) } : {}),
-      });
-    }
-
-    case "keyline.github.repoList": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      return await deps.github.repoList(params);
-    }
-
-    case "keyline.github.issueList": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const repo = trimmedString(params.repo, 200);
-      if (!repo) throw new Error("请提供仓库名称（repo，格式 owner/repo）。");
-      return await deps.github.issueList({ ...params, repo });
-    }
-
-    case "keyline.github.issueRead": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const repo = trimmedString(params.repo, 200);
-      const issueNumber = Number(params.issueNumber);
-      if (!repo || !Number.isFinite(issueNumber) || issueNumber <= 0) {
-        throw new Error("请提供有效的 repo 和 issueNumber。");
-      }
-      return await deps.github.issueRead({ ...params, repo, issueNumber: Math.floor(issueNumber) });
-    }
-
-    case "keyline.github.prRead": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const repo = trimmedString(params.repo, 200);
-      const pullNumber = Number(params.pullNumber);
-      if (!repo || !Number.isFinite(pullNumber) || pullNumber <= 0) {
-        throw new Error("请提供有效的 repo 和 pullNumber。");
-      }
-      return await deps.github.prRead({ ...params, repo, pullNumber: Math.floor(pullNumber) });
-    }
-
-    case "keyline.github.issueSearch": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const query = trimmedString(params.query, 240);
-      if (!query) throw new Error("请提供搜索关键词（query）。");
-      return await deps.github.issueSearch({ ...params, query });
     }
 
     case "keyline.apple.status": {
@@ -1611,25 +1471,6 @@ async function dispatchHostMethod(
       const title = trimmedString(params.title, 160);
       if (!actionType || !title) throw new Error("请提供 actionType 和 title。");
       return await deps.callEngine("staged_action_create", { ...params, actionType, title });
-    }
-
-    case "keyline.github.issueCreate": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const repo = trimmedString(params.repo, 200);
-      const title = trimmedString(params.title, 240);
-      if (!repo || !title) throw new Error("请提供 repo（owner/repo）和 Issue 标题 title。");
-      return await deps.github.issueCreate({ ...params, repo, title });
-    }
-
-    case "keyline.github.issueComment": {
-      if (!deps.github) throw new Error("当前运行环境未挂载 GitHub 桥接。");
-      const repo = trimmedString(params.repo, 200);
-      const issueNumber = Number(params.issueNumber);
-      const body = trimmedString(params.body, 20_000);
-      if (!repo || !Number.isFinite(issueNumber) || issueNumber <= 0 || !body) {
-        throw new Error("请提供有效的 repo、issueNumber 和评论内容 body。");
-      }
-      return await deps.github.issueComment({ ...params, repo, issueNumber: Math.floor(issueNumber), body });
     }
 
     case "keyline.apple.calendarCreate": {

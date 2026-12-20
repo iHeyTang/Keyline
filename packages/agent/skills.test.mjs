@@ -230,17 +230,17 @@ test("promotes a previously custom skill to built-in cleanly and enforces always
     id TEXT PRIMARY KEY, name TEXT, description TEXT, instructions TEXT, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
   ) STRICT`);
   db.prepare("INSERT INTO agent_skills (id, name, description, instructions, enabled) VALUES (?, ?, ?, ?, 0)")
-    .run("feishu-liaison", "旧自定义飞书技能", "旧简介", "旧内容");
+    .run("data-charts", "旧自定义图表技能", "旧简介", "旧内容");
 
   const store = new SkillStore(db, managedDir);
   store.initialize();
 
-  const list = store.list().filter((s) => s.id === "feishu-liaison");
+  const list = store.list().filter((s) => s.id === "data-charts");
   assert.equal(list.length, 1);
   assert.equal(list[0].source, "builtin");
-  assert.equal(list[0].name, "飞书联络与代办");
+  assert.equal(list[0].name, "数据图表");
   assert.equal(list[0].enabled, true);
   const rawRow = db.prepare("SELECT name, description, instructions, enabled FROM agent_skills WHERE id = ?")
-    .get("feishu-liaison");
+    .get("data-charts");
   assert.deepEqual({ ...rawRow }, { name: null, description: null, instructions: null, enabled: 1 });
 });

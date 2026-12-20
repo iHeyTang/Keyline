@@ -1,6 +1,6 @@
-import { useRepositoryWatcher } from "../plugins/github/RepositoryWatcher";
+import { useProviderUis } from "../plugins/provider-ui";
+import { useRepositoryWatcher } from "../plugins/RepositoryWatcher";
 import { getPlatformShortLabels } from "../plugins/connector-catalog";
-import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "../../packages/agent/connectors/plugins/bundled-catalog";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -368,6 +368,7 @@ export function AgentWorkspaceWindow({
   draft: controlledDraft,
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
+  const providerEntries = useProviderUis();
   const { tr, locale } = useI18n();
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
@@ -551,7 +552,7 @@ export function AgentWorkspaceWindow({
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [chatPreviewToolImage, setChatPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const [chatComposerPreviewOpen, setChatComposerPreviewOpen] = useState(false);
-  const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "github_watcher" | "create-partner" | null>(null);
+  const [modal, setModal] = useState<"task" | "schedule" | "watcher" | "repository_watcher" | "create-partner" | null>(null);
   const [taskModalIntent, setTaskModalIntent] = useState<"task" | "micro_tool">("task");
   const [taskModalSourceContext, setTaskModalSourceContext] = useState("");
   const [pendingSplitCleanup, setPendingSplitCleanup] = useState<{ matterId: string; driftId: string } | null>(null);
@@ -4977,8 +4978,7 @@ export function AgentWorkspaceWindow({
     () => new Map((bundle?.connectorPlatforms ?? []).map((meta) => [meta.platform, meta])),
     [bundle?.connectorPlatforms],
   );
-  const connectionMeta = (id: ConnectorPlatform) => connectorPlatformsByKey.get(id) ??
-    BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(p => p.platform === id);
+  const connectionMeta = (id: ConnectorPlatform) => connectorPlatformsByKey.get(id);
   const pushEndpoints = (bundle?.endpoints ?? []).filter(ep => {
     const meta = connectionMeta(ep.platform);
     return ep.enabled && ep.status !== "disabled" && (meta?.canSendProactive ?? meta?.role === "im_chat");
@@ -4995,7 +4995,7 @@ export function AgentWorkspaceWindow({
       const meta = link ? connectorPlatformsByKey.get(link.platform) : undefined;
       return formatExternalChannelBadge(channel, link, meta);
     },
-    [connectorPlatformsByKey, externalChannelLinksById, locale],
+    [connectorPlatformsByKey, externalChannelLinksById, locale,providerEntries],
   );
   const externalChannelsByAgentId = useMemo(() => {
     const grouped = new Map<string, Channel[]>();
@@ -6540,7 +6540,7 @@ export function AgentWorkspaceWindow({
             inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
-            githubWatchers={bundle?.githubWatchers ?? []}
+            repositoryWatchers={bundle?.githubWatchers ?? []}
             connectors={bundle?.connectors ?? []}
             endpoints={bundle?.endpoints ?? []}
             approvals={pendingApprovals}
@@ -6755,7 +6755,7 @@ export function AgentWorkspaceWindow({
             projects={projects}
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
-            githubWatchers={bundle?.githubWatchers ?? []}
+            repositoryWatchers={bundle?.githubWatchers ?? []}
             signalFlows={bundle?.signalFlows ?? []}
             tools={bundle?.tools ?? []}
             connectors={bundle?.connectors ?? []}

@@ -1,8 +1,10 @@
+import "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { bundledConnectorRpc } from "./connectors/plugins/bundled-legacy.ts";
+import { providers } from "./connectors/provider-runtime.ts";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -72,6 +74,16 @@ test("Rust WORKSPACE_RPC_METHODS allowlist stays in sync with frontend calls and
   // Check the live resolver and the dispatch site instead of excluding names.
   assert.match(engineTs, /const extension = bundledConnectorRpc\(method\)/);
   assert.match(engineTs, /return extension\.call\(this\.connectors,\s*method,/);
+  assert.match(engineTs, /runtimeMethods\?\.includes\(method\)/);
+  assert.match(engineTs, /providerRuntimes\.get\(serviceProvider\.meta\.platform\)\?\.handle\(method,\s*args\)/);
+  for (const { runtime, runtimeMethods } of providers) {
+    for (const name of runtimeMethods ?? []) {
+      assert.equal(typeof runtime?.prototype.handle, "function", "Missing runtime handler for " + name);
+      assert.ok(rustSet.has(name), "Unexpected runtime method " + name);
+      assert.equal(engineSet.has(name), false, "Duplicate workspace RPC handler for " + name);
+      engineSet.add(name);
+    }
+  }
   for (const name of rustList) {
     const handler = bundledConnectorRpc(name);
     if (handler) {

@@ -1,3 +1,12 @@
+import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+
+// Pass data only. The same wrappers are used in headless tools and A2UI.
+function providerMethods() {
+  return connectorProviders.flatMap(provider =>
+    (provider.microTools?.methods ?? []).map(({method}) => ({
+      method, keys: provider.microToolArgs?.[method] ?? [],
+    })));
+}
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -1829,7 +1838,7 @@ function __createHostSecrets(perms) {
     },
   });
 }
-function __createHostKeyline() {
+function __createHostKeyline(methods) {
   const invoke = (method, params) => {
     const raw = String(method ?? "").trim();
     const full = raw.startsWith("keyline.") ? raw : "keyline." + raw;
@@ -1838,7 +1847,19 @@ function __createHostKeyline() {
   const wrapId = (arg, key) => (
     typeof arg === "string" ? { [key]: arg } : (arg && typeof arg === "object" ? arg : {})
   );
+  const plugins = Object.create(null);
+  for (const {method, keys} of methods || []) {
+    const [prefix, group, name] = method.split(".");
+    if (prefix !== "keyline" || !group || !name) continue;
+    const api = plugins[group] ||= Object.create(null);
+    api[name] = (...args) => invoke(method,
+      keys.length && typeof args[0] === "string"
+        ? Object.fromEntries(keys.map((k, i) => [k, args[i]]))
+        : args[0]);
+  }
+  for (const api of Object.values(plugins)) Object.freeze(api);
   return Object.freeze({
+    ...plugins,
     call: invoke,
     capabilities: () => invoke("keyline.capabilities", {}),
     search: (queryOrOpts) => invoke("keyline.search", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
@@ -1962,14 +1983,6 @@ function __createHostKeyline() {
       ),
       scanNow: (idOrOpts) => invoke("keyline.watchers.scanNow", wrapId(idOrOpts, "watcherId")),
     }),
-    githubWatchers: Object.freeze({
-      list: (opts) => invoke("keyline.githubWatchers.list", opts),
-      setEnabled: (idOrOpts, enabled) => invoke(
-        "keyline.githubWatchers.setEnabled",
-        typeof idOrOpts === "string" ? { watcherId: idOrOpts, enabled } : idOrOpts,
-      ),
-      pollNow: (idOrOpts) => invoke("keyline.githubWatchers.pollNow", wrapId(idOrOpts, "watcherId")),
-    }),
     webWatchers: Object.freeze({
       list: (opts) => invoke("keyline.webWatchers.list", opts),
       setEnabled: (idOrOpts, enabled) => invoke(
@@ -1986,23 +1999,6 @@ function __createHostKeyline() {
       listChats: (opts) => invoke("keyline.connectors.listChats", opts),
       searchHistory: (opts) => invoke("keyline.connectors.searchHistory", opts),
       sendToChannel: (opts) => invoke("keyline.connectors.sendToChannel", opts),
-    }),
-    feishu: Object.freeze({
-      status: (opts) => invoke("keyline.feishu.status", opts),
-      docRead: (urlOrOpts) => invoke("keyline.feishu.docRead", wrapId(urlOrOpts, "urlOrToken")),
-      docSearch: (queryOrOpts) => invoke("keyline.feishu.docSearch", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
-      wikiList: (opts) => invoke("keyline.feishu.wikiList", opts),
-      driveList: (opts) => invoke("keyline.feishu.driveList", opts),
-    }),
-    github: Object.freeze({
-      status: (opts) => invoke("keyline.github.status", opts),
-      repoList: (opts) => invoke("keyline.github.repoList", opts),
-      issueList: (opts) => invoke("keyline.github.issueList", opts),
-      issueRead: (opts) => invoke("keyline.github.issueRead", opts),
-      prRead: (opts) => invoke("keyline.github.prRead", opts),
-      issueSearch: (queryOrOpts) => invoke("keyline.github.issueSearch", typeof queryOrOpts === "string" ? { query: queryOrOpts } : queryOrOpts),
-      issueCreate: (opts) => invoke("keyline.github.issueCreate", opts),
-      issueComment: (opts) => invoke("keyline.github.issueComment", opts),
     }),
     apple: Object.freeze({
       status: (opts) => invoke("keyline.apple.status", opts),
@@ -2057,7 +2053,7 @@ rl.on("line", (line) => {
           storage: __createManagedStorage(payload.dataDir),
           secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
-          keyline: __createHostKeyline(),
+          keyline: __createHostKeyline(payload.providerMethods),
           clipboard: {
             writeText: async (text) => {
               if (!perms.has("clipboard:write")) {
@@ -2211,6 +2207,7 @@ export async function runMicroToolSandbox(
     slug: tool.slug,
     actor: options.actor ?? "human",
     permissions: [...declaredPermissions],
+    providerMethods: providerMethods(),
   };
 
   return new Promise<MicroToolExecutionOutput>((resolveRun, rejectRun) => {
@@ -2777,7 +2774,7 @@ rl.on("line", (line) => {
           storage: __createManagedStorage(req.dataDir),
           secrets: __createHostSecrets(perms),
           exec: __createHostExec(perms),
-          keyline: __createHostKeyline(),
+          keyline: __createHostKeyline(req.providerMethods),
           update: __pushUpdate,
         });
         process.stdout.write(JSON.stringify({ id: "__boot__", ok: true }) + "\\n");
@@ -3160,6 +3157,7 @@ export class MicroToolA2UISessionManager {
       toolId: tool.id,
       slug: tool.slug,
       permissions: [...declaredPermissions],
+      providerMethods: providerMethods(),
     })}\n`);
 
     await bootPromise;

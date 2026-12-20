@@ -12,12 +12,10 @@ import {
   type PluginConnectorContribution,
 } from "./types.ts";
 
-const BUILTIN_CATALOG_BY_PLATFORM = new Map<BuiltinConnectorPlatform, ConnectorPlatformMeta>(
-  BUILTIN_CONNECTOR_PLATFORM_CATALOG.map((item) => [item.platform as BuiltinConnectorPlatform, item]),
-);
+
 
 export function getBuiltinPlatformMeta(platform: BuiltinConnectorPlatform): ConnectorPlatformMeta {
-  return BUILTIN_CATALOG_BY_PLATFORM.get(platform)!;
+  return BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(p=>p.platform===platform)!;
 }
 
 export function buildExternalPlatformMeta(

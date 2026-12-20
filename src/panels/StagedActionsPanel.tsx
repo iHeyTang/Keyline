@@ -1,3 +1,4 @@
+import { message, providers } from "../plugins/provider-ui";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -18,14 +19,13 @@ export function getActionTypeLabel(actionType: StagedActionType): string {
   switch (actionType) {
     case "workspace_apply": return tr("应用本地改动", "Apply local changes");
     case "git_create_pr": return tr("推送分支并提 PR", "Push branch & open PR");
-    case "feishu_bitable_update": return tr("更新飞书表格", "Update Feishu Bitable");
-    case "feishu_bitable_create": return tr("新增飞书记录", "Add Feishu record");
-    case "feishu_doc_comment": return tr("飞书文档评论", "Comment on Feishu Doc");
     case "connector_reply": return tr("发送外部消息", "Send external message");
-    case "github_issue_comment": return tr("GitHub 评论", "GitHub comment");
     case "project_wiki_write": return tr("写入项目资料库", "Update Project Library");
     case "micro_tool_run": return tr("运行小工具", "Run Micro-Tool");
-    default: return actionType;
+    default: {
+      const label=providers().find(entry=>entry.ui.staged?.[actionType])?.ui.staged?.[actionType];
+      return label ? message(label) : actionType;
+    }
   }
 }
 

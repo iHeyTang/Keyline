@@ -2206,6 +2206,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "endpoint_delete",
     "endpoint_sync_now",
     "connector_platforms_list",
+    "connector_provider_ui_list",
     "plugins_list",
     "plugin_capability_list",
     "plugin_capability_dismiss_reminders",

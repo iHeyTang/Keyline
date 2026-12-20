@@ -1,3 +1,4 @@
+import { providerExports } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -7,7 +8,8 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { feishuSlug } from "./connectors/plugins/feishu-capabilities.ts";
+
+const { feishuSlug } = providerExports("feishu");
 
 const im = "plugin:" + feishuSlug + ":lark-im";
 const pluginTree = taskDir => join(taskDir, "skills", ".plugins");

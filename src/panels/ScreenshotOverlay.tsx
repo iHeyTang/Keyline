@@ -906,7 +906,7 @@ export function ScreenshotOverlay() {
     };
   }, [drag]);
 
-  // Keyboard shortcuts (Feishu muscle memory + annotation/pin + Keyline AI shortcuts).
+  // Keyboard shortcuts (annotation/pin + Keyline AI shortcuts).
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || ime.isComposing(event)) return;

@@ -1,3 +1,4 @@
+import { useProviderUis } from "../plugins/provider-ui";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
@@ -39,7 +40,8 @@ export function SettingsRail({ page, onNavigate }: {
   const list = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const targets = useMemo(() => catalogTargets(plugins), [plugins]);
+  const providerEntries = useProviderUis();
+  const targets = useMemo(() => catalogTargets(plugins), [plugins,providerEntries]);
   const results = searching ? searchSettings(query, locale, targets) : [];
   const selected = Math.min(index, results.length - 1);
 

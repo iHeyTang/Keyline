@@ -1,15 +1,48 @@
+import { providerExports, providerPacks, providerRoot } from "./connectors/provider-test-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
-import { feishuBinding } from "./connectors/plugins/feishu-capabilities.ts";
-import { computeSkillPackageContentHash } from "./skills.ts";
+import { fileURLToPath } from "node:url";
+import { extractZipArchive } from "./ktool-zip.ts";
+import { providers, replaceProvider } from "./connectors/provider-runtime.ts";
+import { computeSkillPackageContentHash, SkillStore } from "./skills.ts";
+
+const { feishuBinding, feishuLegacySkills } = providerExports("feishu");
 
 const binding = feishuBinding({store:{listEndpoints: () => []}});
+
+test("the liaison skill follows provider activation without deleting a personal skill with the same ID", t => {
+  const id = "feishu-liaison";
+  const provider = providers.find(p => p.meta.platform === "feishu");
+  assert.ok(provider);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => {
+    replaceProvider("feishu", provider);
+    db.close();
+  });
+  const store = new SkillStore(db);
+  store.initialize();
+  assert.equal(store.get(id).name, "飞书联络与代办");
+  assert.equal(store.get(id).source, "builtin");
+  assert.match(store.readPackageFile(id, "SKILL.md").content, /feishu_workspace_status/);
+  assert.throws(() => store.setEnabled(id, false), /内置技能/);
+  replaceProvider("feishu");
+  assert.equal(store.get(id), undefined);
+  assert.equal(store.list().some(s => s.id === id), false);
+  store.import("---\nname: feishu-liaison\ndescription: personal\n---\nMy private instructions.");
+  store.setEnabled(id, false);
+  replaceProvider("feishu", provider);
+  store.syncBuiltinSkills();
+  assert.equal(store.list().filter(s => s.id === id).length, 1);
+  assert.equal(store.get(id).source, "builtin");
+  assert.equal(store.get(id).enabled, true);
+  replaceProvider("feishu");
+  assert.equal(store.get(id).instructions, "My private instructions.");
+  assert.equal(store.get(id).enabled, false);
+});
 
 test("Feishu guides are linked only to agent actions of their matching resource", () => {
   const resources = {
@@ -34,29 +67,44 @@ test("Feishu guides are linked only to agent actions of their matching resource"
   assert.deepEqual(linked.sort(), actions.map(a=>a.id).sort());
 });
 
-test("Feishu guides and sibling references survive bundling without the source checkout", async t => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "kl-feishu-skills-")));
-  t.after(() => rmSync(dir, {recursive:true, force:true}));
-  const entry = fileURLToPath(new URL("./connectors/plugins/feishu-skills.ts", import.meta.url));
-  const script = join(dir, "agent-runner.mjs");
-  await build({
-    entryPoints:[entry], platform:"node", bundle:true, format:"esm", outfile:script,
-    define: {KEYLINE_BUILTIN_SKILLS:"[]"},
-    banner:{ js:'import {createRequire} from "node:module"; const require = createRequire(import.meta.url);' },
-  });
-  const dest = join(dir, "plugin-skills", "feishu-skills");
-  cpSync(new URL("./connectors/plugins/feishu-skills/", import.meta.url), dest, {recursive:true});
-  const restrictedCount = (...permissions) => execFileSync(process.execPath, [
-    "--permission", "--allow-fs-read=" + script, ...permissions, "--input-type=module", "-e",
-    `import { feishuSkills } from ${JSON.stringify(pathToFileURL(script).href)}; console.log(feishuSkills.length);`,
-  ], { encoding: "utf8" }).trim();
-  assert.equal(restrictedCount(), "0");
-  assert.equal(restrictedCount("--allow-fs-read=" + join(dir, "plugin-skills")), String(binding.skills.length));
-  const {feishuSkills} = await import(pathToFileURL(script).href);
-  assert.equal(feishuSkills.length, binding.skills.length);
-  for (const original of binding.skills) {
-    const guide = feishuSkills.find(s => s.id === original.id);
-    assert.equal(guide.directory, join(dest, original.id));
-    assert.equal(computeSkillPackageContentHash(guide.directory), computeSkillPackageContentHash(original.directory));
+test("Feishu guides and references are loaded from the verified plugin without a source checkout", () => {
+  const dir = realpathSync(join(providerRoot, "keyline-provider-feishu"));
+  const pack = realpathSync(join(providerPacks, "keyline-provider-feishu.kplugin"));
+  const dest = join(dir, "feishu-skills");
+  const entries = extractZipArchive(readFileSync(pack));
+  const guides = [...binding.skills, ...feishuLegacySkills.map(skill => ({id:skill.id, directory:skill.packageDir}))];
+  assert.equal(guides.length, 7);
+  for (const skill of guides) {
+    assert.equal(realpathSync(skill.directory), join(dest, skill.id));
+    const prefix = "feishu-skills/" + skill.id + "/";
+    const files = entries.filter(file => file.name.startsWith(prefix));
+    assert.ok(files.some(file => file.name === prefix + "SKILL.md"));
+    for (const file of files) {
+      assert.deepEqual(readFileSync(join(dir, file.name)), file.data, file.name);
+    }
   }
+  assert.ok(entries.some(file => file.name.includes("/references/")));
+
+  // Run the production loader from a fresh process with access to the package,
+  // but do not grant access to its unpacked skill files until the second run.
+  const host = realpathSync(fileURLToPath(new URL("../../", import.meta.url)));
+  const script = `
+    import { readFileSync } from "node:fs";
+    import { extractZipArchive } from "./ktool-zip.ts";
+    import { readProvider } from "./connectors/provider-loader.ts";
+    import { computeSkillPackageContentHash } from "./skills.ts";
+    const provider = readProvider(process.argv[1], extractZipArchive(readFileSync(process.argv[2])));
+    const skills = [...provider.exports.feishuSkills, ...provider.legacySkills]
+      .map(s => [s.id, computeSkillPackageContentHash(s.directory ?? s.packageDir)]);
+    process.stdout.write(JSON.stringify(skills));
+  `;
+  function readSkills(...permissions) {
+    return JSON.parse(execFileSync(process.execPath, [
+      "--permission", "--allow-fs-read=" + host, "--allow-fs-read=" + realpathSync(join(host, "node_modules")),
+      "--allow-fs-read=" + pack, ...permissions, "--input-type=module", "-e", script, dir, pack,
+    ], { cwd: fileURLToPath(new URL(".", import.meta.url)), encoding: "utf8", stdio: "pipe" }));
+  }
+  assert.deepEqual(readSkills(), []);
+  assert.deepEqual(readSkills("--allow-fs-read=" + realpathSync(dest)),
+    guides.map(skill => [skill.id, computeSkillPackageContentHash(skill.directory)]));
 });

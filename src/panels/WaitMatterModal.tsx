@@ -415,7 +415,7 @@ export function WaitMatterModal({
             type="text"
             className="pp-wait-note-input"
             value={reason}
-            placeholder={t("例如：等飞书上产品确认文案、晚上真机测一下…", "e.g. Waiting for copy approval on Feishu, test on device tonight…")}
+            placeholder={t("例如：等产品确认文案、晚上真机测一下…", "e.g. Waiting for copy approval, test on device tonight…")}
             onChange={(e) => setReason(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {

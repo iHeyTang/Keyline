@@ -1,3 +1,4 @@
+import {observeProviders,providers,replaceProvider,type ConnectorProvider} from "./provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
@@ -5,17 +6,9 @@ import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts"
 import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
 import { connectorPrincipal } from "./connector-inbox.ts";
 import { ConnectorStore } from "./connector-store.ts";
-import { FeishuAccounts } from "./plugins/feishu-accounts.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
 import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./platform-catalog.ts";
-import { dingtalkPlugin } from "./plugins/dingtalk-plugin.ts";
-import { feishuPlugin } from "./plugins/feishu-plugin.ts";
-import { githubPlugin } from "./plugins/github-plugin.ts";
-import { wechatPlugin } from "./plugins/wechat-plugin.ts";
-import { webhookPlugin } from "./plugins/webhook-plugin.ts";
-import { wecomPlugin } from "./plugins/wecom-plugin.ts";
-import { GitHubAccounts } from "./plugins/github-accounts.ts";
 import {
   APPROVAL_CARD_ACTION,
   formatRemoteApprovalPrompt,
@@ -42,7 +35,6 @@ import { buildCrossPlatformDigest, triageInboundEvent } from "./triage-engine.ts
 import {
   DEFAULT_REMOTE_APPROVAL_DELIVERY_SETTINGS,
   MAX_HARD_GROUP_RELAY_HOPS,
-  isBuiltinConnectorPlatform,
   isExternalConnectorPlatform,
   isExternalMessageInThread,
   normalizeRemoteApprovalDeliverySettings,
@@ -333,18 +325,11 @@ interface RemoteMatterHandoffDelivery {
   createdAt: number;
 }
 
-export const DEFAULT_CONNECTOR_PLUGINS: readonly ConnectorPlugin[] = [
-  feishuPlugin,
-  dingtalkPlugin,
-  wechatPlugin,
-  wecomPlugin,
-  githubPlugin,
-  webhookPlugin,
-];
+export const DEFAULT_CONNECTOR_PLUGINS: ConnectorPlugin[] = [];
+observeProviders(()=>DEFAULT_CONNECTOR_PLUGINS.splice(0,Infinity,...providers.map(p=>p.plugin)));
 
 export class ConnectorManager {
   readonly store: ConnectorStore;
-  private readonly githubAccounts: GitHubAccounts;
   private readonly deps: ConnectorManagerDeps;
   private readonly plugins = new Map<ConnectorPlatform, ConnectorPlugin>();
   private readonly platformMeta = new Map<ConnectorPlatform, ConnectorPlatformMeta>();
@@ -365,17 +350,10 @@ export class ConnectorManager {
   private readonly remoteHandoffsByTaskId = new Map<string, RemoteMatterHandoffDelivery>();
   private readonly pendingHandoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private nextRemoteHandoffSeq = 1;
-  private readonly feishuAccounts: FeishuAccounts;
   private closed = false;
 
   constructor(deps: ConnectorManagerDeps) {
     this.store = deps.store;
-    this.githubAccounts = new GitHubAccounts({
-      store:this.store, fetchImpl:deps.fetchImpl,
-      loadSecrets:key => this.loadSecrets(key),
-      saveSecrets:(key,patch) => this.saveSecrets(key,patch),
-      confirm:ep => this.assertDispatchCurrent(ep,this.getPlugin(ep.platform)),
-    });
     this.webhooks = new CapabilityWebhooks(deps.store.inbox, () => deps.getCapabilityCloud?.());
     this.deps = deps;
     // Uninstalled/disabled plugins have no poll loop. Offline removals still
@@ -384,12 +362,7 @@ export class ConnectorManager {
       if (!this.closed) void this.webhooks.retryRemovals().catch(() => {});
     }, 60_000);
     this.removalTimer.unref();
-    this.feishuAccounts = new FeishuAccounts({
-      store: this.store,
-      getAgentName: id => deps.getAgentName(id),
-      context: endpoint => this.buildWorkspaceContext(endpoint),
-      fetchImpl: deps.fetchImpl,
-    });
+    for(const provider of providers) this.attachAccountService(provider);
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
     for (const builtinMeta of BUILTIN_CONNECTOR_PLATFORM_CATALOG) {
       this.platformMeta.set(builtinMeta.platform, builtinMeta);
@@ -465,7 +438,7 @@ export class ConnectorManager {
       if (meta && this.plugins.has(platform)) ordered.push(this.plugins.get(platform)?.verifySendsMessage ? { ...meta, verifySendsMessage: true } : meta);
     }
     const externals = [...this.platformMeta.values()]
-      .filter((item) => !item.isBuiltin && this.plugins.has(item.platform))
+      .filter((item) => !item.isBuiltin && !item.providerApi && this.plugins.has(item.platform))
       .map((item) => {
         if (!includeSidecarProbe || !item.supportsSidecar) return item;
         const sidecarStatus = this.plugins.get(item.platform)?.getSidecarStatus?.();
@@ -1268,6 +1241,11 @@ export class ConnectorManager {
   close() {
     this.closed = true;
     clearInterval(this.removalTimer);
+    for (const { plugin } of [...providers]) {
+      if (this.ownedProviders.has(plugin)) replaceProvider(plugin.platform);
+    }
+    this.ownedProviders.clear();
+    this.accountServices.clear();
     for (const timer of this.pendingApprovalTimers.values()) {
       clearTimeout(timer);
     }
@@ -1304,11 +1282,7 @@ export class ConnectorManager {
       this.setEndpointStatus(
         endpointId,
         "error",
-        isExternalConnectorPlatform(endpoint.platform)
-          ? `未安装或已停用连接器扩展（${endpoint.platform}），请在「外部连接」中重新启用或导入。`
-          : !isBuiltinConnectorPlatform(endpoint.platform)
-            ? `「${endpoint.platform}」缺少对应连接器，请在模板广场安装相应的 .kplugin 插件后重新配置。`
-            : `不支持的连接平台：${endpoint.platform}`,
+        `连接器插件（${endpoint.platform}）缺失或已停用。在插件广场安装或启用后将恢复原账号和绑定。`,
       );
       return;
     }
@@ -4506,7 +4480,7 @@ export class ConnectorManager {
     const endpoint = this.store.getEndpoint(endpointId);
     if (this.closed || !endpoint?.enabled || endpoint.platform !== platform ||
         !DEFAULT_CONNECTOR_PLUGINS.includes(this.getPlugin(platform))) {
-      throw new Error("当前连接与已授权的内置账号不匹配。");
+      throw new Error("当前连接与已授权的插件账号不匹配。");
     }
     return run(await this.buildWorkspaceContext(endpoint));
   }
@@ -4524,68 +4498,6 @@ export class ConnectorManager {
     };
   }
 
-  // Preserve existing desktop, micro-tool and partner APIs. Argument types and
-  // responses follow the bundled provider without repeating its account logic.
-  getFeishuWorkspaceStatus(...args: Parameters<FeishuAccounts["getFeishuWorkspaceStatus"]>) {
-    return this.feishuAccounts.getFeishuWorkspaceStatus(...args);
-  }
-
-  readFeishuDocument(...args: Parameters<FeishuAccounts["readFeishuDocument"]>) {
-    return this.feishuAccounts.readFeishuDocument(...args);
-  }
-
-  searchFeishuDocs(...args: Parameters<FeishuAccounts["searchFeishuDocs"]>) {
-    return this.feishuAccounts.searchFeishuDocs(...args);
-  }
-
-  listFeishuWiki(...args: Parameters<FeishuAccounts["listFeishuWiki"]>) {
-    return this.feishuAccounts.listFeishuWiki(...args);
-  }
-
-  listFeishuDrive(...args: Parameters<FeishuAccounts["listFeishuDrive"]>) {
-    return this.feishuAccounts.listFeishuDrive(...args);
-  }
-
-  inspectFeishuBitableSchema(...args: Parameters<FeishuAccounts["inspectFeishuBitableSchema"]>) {
-    return this.feishuAccounts.inspectFeishuBitableSchema(...args);
-  }
-
-  listFeishuBitableRecords(...args: Parameters<FeishuAccounts["listFeishuBitableRecords"]>) {
-    return this.feishuAccounts.listFeishuBitableRecords(...args);
-  }
-
-  updateFeishuBitableRecord(...args: Parameters<FeishuAccounts["updateFeishuBitableRecord"]>) {
-    return this.feishuAccounts.updateFeishuBitableRecord(...args);
-  }
-
-  createFeishuBitableRecord(...args: Parameters<FeishuAccounts["createFeishuBitableRecord"]>) {
-    return this.feishuAccounts.createFeishuBitableRecord(...args);
-  }
-
-  createFeishuDocComment(...args: Parameters<FeishuAccounts["createFeishuDocComment"]>) {
-    return this.feishuAccounts.createFeishuDocComment(...args);
-  }
-
-  beginFeishuUserOAuth(...args: Parameters<FeishuAccounts["beginFeishuUserOAuth"]>) {
-    return this.feishuAccounts.beginFeishuUserOAuth(...args);
-  }
-
-  pollFeishuUserOAuth(...args: Parameters<FeishuAccounts["pollFeishuUserOAuth"]>) {
-    return this.feishuAccounts.pollFeishuUserOAuth(...args);
-  }
-
-  getFeishuBridgeCredentials(...args: Parameters<FeishuAccounts["getFeishuBridgeCredentials"]>) {
-    return this.feishuAccounts.getFeishuBridgeCredentials(...args);
-  }
-
-  inspectFeishuLarkCliSync(...args: Parameters<FeishuAccounts["inspectFeishuLarkCliSync"]>) {
-    return this.feishuAccounts.inspectFeishuLarkCliSync(...args);
-  }
-
-  syncFeishuToLarkCli(...args: Parameters<FeishuAccounts["syncFeishuToLarkCli"]>) {
-    return this.feishuAccounts.syncFeishuToLarkCli(...args);
-  }
-
   hasPostedExternalItem(endpointId: string, externalItemId: string): boolean {
     return this.store.hasPostedExternalItem(endpointId, externalItemId);
   }
@@ -4594,40 +4506,76 @@ export class ConnectorManager {
     this.store.recordPostedExternalItem(endpointId, externalItemId);
   }
 
-  // Preserve the original connector API for installed clients.
-  getGitHubWorkspaceStatus(...args: Parameters<GitHubAccounts["getGitHubWorkspaceStatus"]>) {
-    return this.githubAccounts.getGitHubWorkspaceStatus(...args);
+
+  private accountServices = new Map<string,Record<string, (...args:any[])=>any>>();
+  private attachAccountService(provider: ConnectorProvider) {
+    if(!provider.accounts) return;
+    const instance = new provider.accounts({
+      store: this.store, fetchImpl:this.deps.fetchImpl,
+      getAgentName: (id:string)=>this.deps.getAgentName(id),
+      context: (endpoint: PlatformEndpoint)=>this.buildWorkspaceContext(endpoint),
+      loadSecrets:(key:string)=>this.loadSecrets(key),
+      saveSecrets:(key:string,patch:ConnectorSecretPayload)=>this.saveSecrets(key,patch),
+      confirm:(ep:PlatformEndpoint)=>this.assertDispatchCurrent(ep,this.getPlugin(ep.platform)),
+    }) as Record<string,(...args:any[])=>any>;
+    const platform=provider.plugin.platform;
+    this.accountServices.set(platform,instance);
+    // Pre-plugin desktop and MCP methods retain their exact call signatures.
+    for (const method of provider.accountMethods??[]) {
+      if(method in this || typeof instance[method]!=="function") continue;
+      Object.defineProperty(this,method,{configurable:true,value:(...args:unknown[])=>{
+        const current=this.accountServices.get(platform);
+        if(!current || !this.hasPlatform(platform)) throw new Error("请先启用连接器插件 "+platform);
+        return current[method](...args);
+      }});
+    }
   }
 
-  listGitHubRepos(...args: Parameters<GitHubAccounts["listGitHubRepos"]>) {
-    return this.githubAccounts.listGitHubRepos(...args);
+  private readonly ownedProviders = new Set<ConnectorPlugin>();
+  registerProvider(provider: ConnectorProvider, restart=false) {
+    this.ownedProviders.add(provider.plugin);
+    const id=provider.plugin.platform;
+    replaceProvider(id,provider);
+    this.attachAccountService(provider);
+    this.registerPlugin(provider.plugin,provider.meta);
+    if(restart) for(const ep of this.store.listEndpoints(id)){
+      if(ep.enabled) void this.restartEndpoint(ep.id).catch(()=>{});
+    }
   }
 
-  listGitHubIssues(...args: Parameters<GitHubAccounts["listGitHubIssues"]>) {
-    return this.githubAccounts.listGitHubIssues(...args);
+  async detachProvider(platform: ConnectorPlatform) {
+    const current = this.plugins.get(platform);
+    if (current) this.ownedProviders.delete(current);
+    this.accountServices.delete(platform);
+    replaceProvider(platform);
+    await this.unregisterPlugin(platform,{preserveSubscriptions:true});
   }
+}
 
-  listGitHubRepoComments(...args: Parameters<GitHubAccounts["listGitHubRepoComments"]>) {
-    return this.githubAccounts.listGitHubRepoComments(...args);
-  }
-
-  getGitHubIssue(...args: Parameters<GitHubAccounts["getGitHubIssue"]>) {
-    return this.githubAccounts.getGitHubIssue(...args);
-  }
-
-  getGitHubPullRequest(...args: Parameters<GitHubAccounts["getGitHubPullRequest"]>) {
-    return this.githubAccounts.getGitHubPullRequest(...args);
-  }
-
-  searchGitHubIssues(...args: Parameters<GitHubAccounts["searchGitHubIssues"]>) {
-    return this.githubAccounts.searchGitHubIssues(...args);
-  }
-
-  commentGitHubIssue(...args: Parameters<GitHubAccounts["commentGitHubIssue"]>) {
-    return this.githubAccounts.commentGitHubIssue(...args);
-  }
-
-  createGitHubIssue(...args: Parameters<GitHubAccounts["createGitHubIssue"]>) {
-    return this.githubAccounts.createGitHubIssue(...args);
-  }
+// Public compatibility surface. Implementations are provided by the owning package.
+export interface ConnectorManager {
+  getFeishuWorkspaceStatus(...args:any[]):any;
+  readFeishuDocument(...args:any[]):any;
+  searchFeishuDocs(...args:any[]):any;
+  listFeishuWiki(...args:any[]):any;
+  listFeishuDrive(...args:any[]):any;
+  inspectFeishuBitableSchema(...args:any[]):any;
+  listFeishuBitableRecords(...args:any[]):any;
+  updateFeishuBitableRecord(...args:any[]):any;
+  createFeishuBitableRecord(...args:any[]):any;
+  createFeishuDocComment(...args:any[]):any;
+  beginFeishuUserOAuth(...args:any[]):any;
+  pollFeishuUserOAuth(...args:any[]):any;
+  getFeishuBridgeCredentials(...args:any[]):any;
+  inspectFeishuLarkCliSync(...args:any[]):any;
+  syncFeishuToLarkCli(...args:any[]):any;
+  getGitHubWorkspaceStatus(...args:any[]):any;
+  listGitHubRepos(...args:any[]):any;
+  listGitHubIssues(...args:any[]):any;
+  listGitHubRepoComments(...args:any[]):any;
+  getGitHubIssue(...args:any[]):any;
+  getGitHubPullRequest(...args:any[]):any;
+  searchGitHubIssues(...args:any[]):any;
+  commentGitHubIssue(...args:any[]):any;
+  createGitHubIssue(...args:any[]):any;
 }

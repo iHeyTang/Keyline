@@ -106,15 +106,17 @@ test("scheduled refresh shares an in-flight poll, and cancellation or provider f
 
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)), "../../..");
 const official = join(process.env.KEYLINE_OFFICIAL_PLUGINS_DIR || join(root, "Keyline-Official-Plugins"), "capabilities/notion");
-const cloud = join(root, "Keyline-Cloud/dist/src/app.js");
-const available = existsSync(join(official, "bridge.mjs")) && existsSync(cloud) &&
-  existsSync(join(root, "Keyline-Cloud/dist/src/routes/plugin-webhooks.js")) &&
-  existsSync(join(root, "Keyline-Cloud/node_modules/@electric-sql/pglite"));
+const cloudRoot = [root, resolve(root, "../dev")]
+  .map(dir => join(dir, "Keyline-Cloud"))
+  .find(dir => existsSync(join(dir, "dist/src/app.js")) &&
+    existsSync(join(dir, "dist/src/routes/plugin-webhooks.js")) &&
+    existsSync(join(dir, "node_modules/@electric-sql/pglite")));
+const available = existsSync(join(official, "bridge.mjs")) && Boolean(cloudRoot);
 
 test("local Cloud + real Notion bridge: opt-in, signed notification, durable readback, overlapping poll, revocation",
   { skip: !available && "Requires built sibling Cloud with dependencies and the Notion bridge" }, async (t) => {
     const dir = fixture(t);
-    const { createCloudApp } = await import(pathToFileURL(cloud).href);
+    const { createCloudApp } = await import(pathToFileURL(join(cloudRoot, "dist/src/app.js")).href);
     const { app, close } = await createCloudApp({ config: {
       NODE_ENV: "test", DB_DRIVER: "pglite", PGLITE_DATA_DIR: "memory://", STORAGE_DRIVER: "local",
       LOCAL_STORAGE_DIR: dir, EXPOSE_DEV_EMAIL_CODE: true,
