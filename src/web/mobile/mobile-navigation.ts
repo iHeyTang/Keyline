@@ -8,8 +8,8 @@ export type MobileTaskPicker = "partner" | "project";
 
 export type MobileMePage =
   | { kind: "appearance" | "devices" }
-  | { kind: "teams"; teamId?: string; initialTab?: "plan" }
-  | { kind: "services"; teamId?: string; target?: "personal-files" };
+  | { kind: "teams"; teamId?: string }
+  | { kind: "services"; target?: "personal-files" };
 
 export function personalFilesPage(capabilities?: readonly string[]) {
   return capabilities?.includes("personal_sharing.v1")
@@ -35,9 +35,21 @@ interface MobileLocation {
 
 function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"): MobileLocation {
   const location = window.history.state?.keylineMobile as MobileLocation | undefined;
-  return location?.accountId === accountId
-    ? location
-    : { accountId, tab: fallbackTab, pages: [], picker: null, rootScrollY: 0 };
+  if (location?.accountId !== accountId || !Array.isArray(location.pages)) {
+    return { accountId, tab: fallbackTab, pages: [], picker: null, rootScrollY: 0 };
+  }
+  // Old history can contain a team-only plan page or a link to its former plan tab.
+  // Restore the regular membership view instead of substituting a personal purchase page.
+  const pages = location.pages.map(page => {
+    if (page.kind === "services" && "teamId" in page && typeof page.teamId === "string") {
+      return { kind: "teams" as const, key: page.key, teamId: page.teamId };
+    }
+    if (page.kind === "teams" && "initialTab" in page) {
+      return { kind: "teams" as const, key: page.key, teamId: page.teamId };
+    }
+    return page;
+  });
+  return { ...location, pages };
 }
 
 function writeLocation(location: MobileLocation, mode: "pushState" | "replaceState") {
@@ -90,12 +102,7 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   const pushPage = useCallback((page: MobilePage) => {
     if (goingBack.current) return;
     const current = initialLocation(accountId);
-    let from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
-    const previous = current.pages.at(-1);
-    // Back should reopen the team's usage tab even if the plan page was reloaded.
-    if (page.kind === "services" && page.teamId && previous?.kind === "teams" && page.teamId === previous.teamId) {
-      from = { ...current, pages: [...current.pages.slice(0, -1), { ...previous, initialTab: "plan" }] };
-    }
+    const from = current.pages.length === 0 ? { ...current, rootScrollY: window.scrollY } : current;
     if (from !== current) writeLocation(from, "replaceState");
 
     const next = { ...from, pages: [...from.pages, { ...page, key: crypto.randomUUID() }], picker: null };

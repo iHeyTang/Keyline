@@ -127,21 +127,23 @@ test("an empty team directory accepts invitations inline with creation below, an
   assert.doesNotMatch(error, /kl-team-invite/);
 });
 
-test("team management opens on membership and always offers shared files before quota loads", () => {
+test("team management opens on membership with shared files and resources independent of billing", () => {
   const teams = [{ id: "lab", name: "Lab", myRole: "owner", memberCount: 2, templateCount: 7 }];
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
   assert.match(detail, /共享文件|>Files</);
-  assert.match(detail, /席位与套餐|Seats &amp; plans/);
+  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
+  assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
   const list = view({current: ""});
   assert.match(list, /2 人|2 members/);
   assert.doesNotMatch(list, /7 项资源|7 resources/);
-  const plan = view({initialTab: "plan"});
-  assert.match(plan, /aria-pressed="true"[^>]*>(席位与套餐|Seats &amp; plans)/);
-  assert.match(plan, /团队编号|Team ID/);
+  const oldTab = view({initialTab: "plan", personalSharing: true});
+  assert.match(oldTab, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.doesNotMatch(oldTab, /团队编号|Team ID|席位|套餐|[Ss]eats|[Pp]lans/);
+  assert.match(oldTab, /资源和文件归分享者|Members own what they share/);
   const membership = personalSharing => renderToStaticMarkup(React.createElement(SpaceMembersSection, {
     cloudSignedIn: true, personalSharing, organization: { id: "lab", cloudSpaceId: "lab", cloudSpaceRole: "member" },
   }));

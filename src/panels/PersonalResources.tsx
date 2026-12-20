@@ -28,6 +28,12 @@ export function ResourceAccess({ grants, onSet, disabled }: {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
   const directory = useTeamDirectory(open ? "sharing" : undefined);
+  // Joining or leaving a team no longer remounts the account's cloud services page.
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener("keyline-sharing-change", directory.refresh);
+    return () => window.removeEventListener("keyline-sharing-change", directory.refresh);
+  }, [open, directory.refresh]);
   const teamCount = new Set(grants.map(g => g.spaceId)).size;
   return (
     <>

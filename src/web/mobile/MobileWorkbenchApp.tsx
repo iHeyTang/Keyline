@@ -237,13 +237,12 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                     store={store}
                     directory={directory}
                     teamId={page.teamId}
-                    initialTab={page.initialTab}
+                    personalSharing={canShare}
                     inviteCode={navigation.teamInvite}
                     onDismissInvite={navigation.clearTeamInvite}
                     backLabel={backLabel}
                     onBack={navigation.goBack}
                     onSelect={navigation.selectTeam}
-                    onServices={teamId => navigation.pushPage({ kind: "services", teamId })}
                   />
                 </Suspense>
               )}
@@ -259,9 +258,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                     <div className="m-scroll-pad">
                       <Suspense fallback={<p role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
                         {current && <ServiceSettings
-                          teamId={page.teamId}
                           resourceRequest={page.target === "personal-files" && canShare ? page : undefined}
-                          onOpenTeams={page.teamId ? undefined : openTeams}
                         />}
                       </Suspense>
                     </div>

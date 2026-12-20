@@ -36,7 +36,8 @@ export interface ServiceSummary {
   ai: { enabled: boolean; remainingPercent: number; resetsAt: number; packRemainingPercent: number | null };
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
   cloud: { storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
-  teams: Array<{
+  // Older cloud versions also send membership and team usage alongside the account.
+  teams?: Array<{
     id: string;
     name: string;
     role: string;
@@ -49,6 +50,23 @@ export interface ServiceSummary {
     teamRetentionDays?: number;
     teamUsedBytes?: number;
   }>;
+}
+
+export const personalPlanKinds = ["ai", "cloud", "bundle"] as const satisfies readonly ServiceKind[];
+type PersonalPlan = Extract<ServicePlan, { kind: typeof personalPlanKinds[number] }>;
+
+function isPersonalPlan(plan: ServicePlan): plan is PersonalPlan {
+  return personalPlanKinds.some(kind => kind === plan?.kind);
+}
+
+// Both an older cloud and a still-running desktop daemon can return retired team plans.
+export function personalOffers({ account, plans, grants }: ServiceSummary) {
+  type Grant = ServiceSummary["grants"][number];
+  return {
+    plans: plans.filter(isPersonalPlan),
+    grants: grants.filter((grant): grant is Grant & { plan: PersonalPlan } =>
+      grant.subjectId === account.id && isPersonalPlan(grant.plan)),
+  };
 }
 
 export type ServiceResult =
@@ -70,12 +88,12 @@ export async function readEntitlements(
     if (!current.userId) return { state: "signedOut" };
     if (current.userId !== userId || current.serverUrl !== serverUrl || summary?.account?.id !== userId ||
         summary.ok !== true || !Array.isArray(summary.plans) || !Array.isArray(summary.grants) ||
-        !Array.isArray(summary.teams) || !summary.ai || !summary.cloud) {
+        (summary.teams !== undefined && !Array.isArray(summary.teams)) || !summary.ai || !summary.cloud) {
       return { state: "error" };
     }
     // Older servers may include administrator metadata. The user session only exposes personal benefits.
-    const { account, ai, cloud, teams, grants, plans } = summary;
-    return { state: "ready", summary: { ok: true, account, ai, cloud, teams, grants, plans, isAdmin: false }, serverUrl };
+    const { account, ai, cloud, teams = [] } = summary;
+    return { state: "ready", summary: { ok: true, account, ai, cloud, ...personalOffers(summary), teams, isAdmin: false }, serverUrl };
   } catch (error) {
     const failure = error as { statusCode?: number; status?: number };
     const status = failure?.statusCode ?? failure?.status;

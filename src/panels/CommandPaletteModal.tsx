@@ -401,7 +401,7 @@ export function CommandPaletteModal({
         id: "cmd:services",
         group: quickCommandsGroup,
         title: tr("打开云服务", "Open cloud services"),
-        subtitle: tr("查看个人额度、管理分享和团队席位", "View personal usage, manage sharing and team seats"),
+        subtitle: tr("查看 AI 额度、个人云服务和共享资源", "View your AI allowance, personal cloud and shared resources"),
         keywords: ["云服务", "增值服务", "套餐", "中转", "额度", "cloud", "services", "plans", "quota"],
         onSelect: () => onNavigate("settings", "services"),
       },
