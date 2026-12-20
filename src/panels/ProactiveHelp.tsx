@@ -7,7 +7,7 @@ import { ProactiveTool } from "./ProactiveTool";
 import { ProactiveDraft } from "./ProactiveDraft";
 import "./proactive-help.css";
 
-type Source = { orgId?: string; runId?: string; taskId?: string };
+type Source = { orgId?: string; runId?: string; taskId?: string; stream?: HTMLElement | null };
 type Offer = {
   ticket: string;
   collapsed?: boolean;
@@ -29,7 +29,7 @@ function request<T>(args: Record<string, unknown>) {
 
 // Only the current, completed turn mounts this. No subscription to keystrokes,
 // polling or background generation. An old reply cannot update a new thread.
-export function ProactiveHelp({ orgId, runId, taskId }: Source) {
+export function ProactiveHelp({ orgId, runId, taskId, stream }: Source) {
   const { locale } = useI18n();
   const [offer, setOffer] = useState<Offer | null>(null);
   useEffect(() => {
@@ -57,21 +57,53 @@ export function ProactiveHelp({ orgId, runId, taskId }: Source) {
       void listening.then(stop => stop?.()).catch(() => {});
     };
   }, [orgId, runId, taskId, locale]);
-  return orgId && offer ? <Suggestion key={offer.ticket} orgId={orgId} offer={offer} /> : null;
+  return orgId && offer ? <Suggestion key={offer.ticket} orgId={orgId} offer={offer} stream={stream} /> : null;
 }
 
-function Suggestion({ orgId, offer }: { orgId: string; offer: Offer }) {
+function Suggestion({ orgId, offer, stream }: { orgId: string; offer: Offer; stream?: HTMLElement | null }) {
   const { tr } = useI18n();
   const actions = useContext(ProactiveActions);
   const { suggestion, ticket } = offer;
   const { kind, title, reason } = suggestion;
-  const [expanded, setExpanded] = useState(!offer.collapsed && (kind === "calculator" || offer.mode === "prepare"));
+  // Keep the answer in sight in shallow panes, even for a live calculation.
+  const [expanded, setExpanded] = useState(() => !offer.collapsed
+    && (offer.mode === "prepare" || (kind === "calculator" && (stream?.clientHeight ?? window.innerHeight) >= 480)));
   const [visited, setVisited] = useState(expanded);
   const [hidden, setHidden] = useState(false);
   const [saved, setSaved] = useState<{ kind: ProactiveKind; id?: string }>();
   const [error, setError] = useState(false);
   const badge = useRef<HTMLDivElement>(null);
   const touched = useRef(false);
+  const revealUntil = useRef(0);
+
+  // A trial or editor can grow after its RPC completes. Only reveal content
+  // the user just requested. A wheel or touch scroll immediately takes priority.
+  useEffect(() => {
+    const panel = badge.current?.parentElement;
+    if (!stream || !panel || !expanded || hidden || saved) return;
+    const cancel = () => { revealUntil.current = 0; };
+    const resize = new ResizeObserver(() => {
+      if (performance.now() >= revealUntil.current || document.hidden) return;
+      const viewport = stream.getBoundingClientRect();
+      const box = panel.getBoundingClientRect();
+      if (box.top >= viewport.bottom || box.bottom <= viewport.top) return;
+      const overflow = box.bottom - viewport.bottom + 18;
+      if (overflow <= 0) return;
+      // For a tall editor keep the first fields visible on opening. A trial
+      // requested from within the editor reveals its result and actions.
+      const opening = badge.current?.contains(document.activeElement);
+      const room = Math.max(0, box.top - viewport.top - 12);
+      stream.scrollTop += opening ? Math.min(overflow, room) : overflow;
+    });
+    resize.observe(panel);
+    stream.addEventListener("wheel", cancel, { passive: true });
+    stream.addEventListener("touchmove", cancel, { passive: true });
+    return () => {
+      resize.disconnect();
+      stream.removeEventListener("wheel", cancel);
+      stream.removeEventListener("touchmove", cancel);
+    };
+  }, [stream, expanded, hidden, saved]);
 
   // Opening the window or scrolling past an off-screen result isn't an impression.
   useEffect(() => {
@@ -143,7 +175,10 @@ function Suggestion({ orgId, offer }: { orgId: string; offer: Offer }) {
     onClose: () => { setVisited(false); collapse(); },
     onOpen: actions ? (id: string) => actions.open("tool", id) : undefined,
   };
-  return <section className="ph-help" data-expanded={expanded || undefined} aria-label={title}>
+  return <section className="ph-help" data-expanded={expanded || undefined} aria-label={title}
+    onClickCapture={event => {
+      if ((event.target as Element).closest("button,summary")) revealUntil.current = performance.now() + 2200;
+    }}>
     <div className="ph-summary" ref={badge}>
       <button type="button" className="ph-toggle" aria-expanded={expanded} onClick={() => {
         if (expanded) return collapse();

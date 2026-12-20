@@ -8261,7 +8261,7 @@ export function AgentWorkspaceWindow({
                       {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
                         && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
                         && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
-                          <ProactiveHelp key={lastSnapshotRun.id} orgId={activeOrgId} runId={lastSnapshotRun.id} />
+                          <ProactiveHelp key={lastSnapshotRun.id} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
                         )}
                       </MatterReplyInteractionProvider>
                     )}
