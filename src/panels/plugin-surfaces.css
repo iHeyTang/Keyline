@@ -1008,6 +1008,20 @@ button.kl-plugin-badge:hover {
 
 .kplugin-detail-modal.keyline-modal {
   --keyline-modal-width: 820px;
+  block-size: min(680px, calc(100vh - 76px));
+}
+
+.kplugin-detail-modal .keyline-modal-body,
+.kplugin-detail-modal .kl-pd-shell {
+  flex: 1;
+  min-height: 0;
+}
+
+.kplugin-detail-modal .kl-pd-hero-main {
+  flex-basis: 0;
+  max-height: min(240px, 35vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .kplugin-pd-danger-btn:hover:not(:disabled) {
