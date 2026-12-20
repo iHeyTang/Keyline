@@ -762,8 +762,13 @@ export class AgentStore {
       this.transaction(() => {
         const at = Date.now();
         // A host-only job has no agent run to resume. Never pass its brief to the recovery scheduler.
-        const state = this.background.findTask(orphan.id)?.partnerCreation;
+        const orphanTask = this.background.findTask(orphan.id);
+        const state = orphanTask?.partnerCreation;
         if (state) {
+          if (state.phase === "saved" || state.phase === "cancelled") {
+            this.background.savePartnerCreation(orphan.id, state, orphanTask.finishedAt ?? at);
+            return;
+          }
           this.background.savePartnerCreation(orphan.id, {
             ...state, revision: state.revision + 1, phase: state.draft ? "draft" : "failed",
             issue: "上次操作因重启中断，已保留你的要求。请核对或重新生成。",
@@ -1986,7 +1991,9 @@ export class AgentStore {
       const target = this.background.task(taskOrRootId);
       const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
       const root = rootId === target.id ? target : this.background.task(rootId);
-      if (root.partnerCreation) throw new Error("请在伙伴名片中确认或取消创建。");
+      if (root.partnerCreation && root.partnerCreation.phase !== "saved") {
+        throw new Error("请在伙伴名片中确认或取消创建。");
+      }
       const patch: Parameters<BackgroundStore["updateMatterMeta"]>[1] = {
         disposition,
         ...(opts?.bossSummary !== undefined ? { bossSummary: opts.bossSummary } : {}),
@@ -1998,6 +2005,9 @@ export class AgentStore {
           : {}),
       };
       if (disposition === "waiting") {
+        if (root.partnerCreation && opts?.waitingMeta?.onWakeAction === "auto_resume" && !this.background.hasPartnerContinuation(rootId)) {
+          throw new Error("请先在任务对话中发送第一条消息，再设置自动续跑。");
+        }
         patch.waitingMeta = opts?.waitingMeta ?? { setAt: at };
         patch.closedAt = null;
       } else if (disposition === "closed") {

@@ -178,7 +178,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
     [run.artifacts, combinedReplyText, visibleReplies],
   );
 
-  const isPartnerSetup = runMatters.some(matter => matter.task.partnerCreation);
+  const isPartnerSetup = !run.runtimeProviderId && !run.tools.length && runMatters.some(matter => matter.task.partnerCreation);
   const runAgentName = isPartnerSetup ? "Keyline" : runAgent?.name ?? tr("伙伴", "Partner");
   const headerLeading = useMemo(
     () => <strong className="pp-assistant-name">{runAgentName}</strong>,
@@ -403,7 +403,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
       {hasAssistantTurn && (
         <div className="agent-reply pp-assistant-turn" aria-label={runAgentName}>
-          {!isPartnerSetup && <RunExecutionTrace
+          <RunExecutionTrace
             run={run}
             provider={runProvider}
             cliLogs={logs}
@@ -414,7 +414,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             onPreviewArtifact={onPreviewArtifact}
             onPreviewToolImage={onPreviewToolImage}
             headerLeading={headerLeading}
-          />}
+          />
 
           {!isPartnerSetup && visibleReplies.map((msg, replyIdx) => {
             const isGuidanceMsg = Boolean(guidanceMessageIds?.has(msg.id));
