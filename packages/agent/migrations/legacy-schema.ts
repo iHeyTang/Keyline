@@ -735,3 +735,19 @@ export function runConsolidatedLegacyDataRepairs(ctx: LocalMigrationContext): vo
     ) STRICT;
   `);
 }
+
+// Some pre-runner connector tables kept bot_open_id even after the workspace
+// itself had reached v16. Repair in place to retain foreign keys and chat IDs.
+export function migrateLegacyEndpointIdentities(db: DatabaseSync) {
+  const added = ensureColumnsForTable(db, "platform_endpoints", [
+    ["credential_key", "TEXT"], ["external_app_id", "TEXT"], ["external_actor_id", "TEXT"],
+    ["external_actor_name", "TEXT"], ["last_connected_at", "INTEGER"], ["last_error", "TEXT"],
+    ["config_json", "TEXT NOT NULL DEFAULT '{}'"],
+  ]);
+  if (added.has("credential_key")) {
+    db.exec("UPDATE platform_endpoints SET credential_key = 'connector:' || id WHERE credential_key IS NULL");
+  }
+  if (added.has("external_actor_id") && tableColumns(db, "platform_endpoints").has("bot_open_id")) {
+    db.exec("UPDATE platform_endpoints SET external_actor_id = NULLIF(trim(bot_open_id), '') WHERE external_actor_id IS NULL");
+  }
+}

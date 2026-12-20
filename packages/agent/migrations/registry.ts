@@ -1,6 +1,6 @@
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
-import { runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
+import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
 
 /**
@@ -229,6 +229,20 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
           AND c.id = json_extract(CASE WHEN json_valid(f.target_json) THEN f.target_json END, '$.plugin.channelId');
         UPDATE signal_flow_rules SET enabled = 0
         WHERE org_id IS NULL AND id LIKE 'flow:plugin:%' AND enabled <> 0;
+      `);
+    },
+  },
+  {
+    version: 17,
+    name: "0017_bind_existing_chats_to_endpoint_identities",
+    mode: "transactional",
+    up({ db }) {
+      migrateLegacyEndpointIdentities(db);
+      db.exec(`
+        INSERT OR IGNORE INTO connector_chat_origins(endpoint_id, app_id, actor_id)
+          SELECT e.id, e.external_app_id, e.external_actor_id FROM platform_endpoints e
+          WHERE EXISTS (SELECT 1 FROM external_channel_links l WHERE l.endpoint_id = e.id)
+            OR CASE WHEN json_valid(e.config_json) THEN json_extract(e.config_json, '$.ownerDmChatId') IS NOT NULL ELSE 0 END;
       `);
     },
   },

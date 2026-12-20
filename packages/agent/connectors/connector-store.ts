@@ -106,10 +106,6 @@ export class ConnectorStore {
         app_id TEXT,
         actor_id TEXT
       ) STRICT;
-      INSERT OR IGNORE INTO connector_chat_origins(endpoint_id, app_id, actor_id)
-        SELECT e.id, e.external_app_id, e.external_actor_id FROM platform_endpoints e
-        WHERE EXISTS (SELECT 1 FROM external_channel_links l WHERE l.endpoint_id = e.id)
-          OR CASE WHEN json_valid(e.config_json) THEN json_extract(e.config_json, '$.ownerDmChatId') IS NOT NULL ELSE 0 END;
 
       CREATE TABLE IF NOT EXISTS external_actor_aliases (
         id TEXT PRIMARY KEY,

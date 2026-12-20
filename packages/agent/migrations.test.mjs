@@ -290,3 +290,31 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
   assert.deepEqual(store.signalFlows.listFlows({orgId:"unrelated"}).map(r=>r.id),[global.id]);
   assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
+
+test("v17 backs up an older endpoint table, keeps original account across restarts and refuses swapped actors", t => {
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const source = old.connectors.upsertEndpoint({platform:"feishu",identityKind:"bot",label:"Original",
+    externalAppId:"app:1",enabled:true,config:{ownerDmChatId:"original-chat"}});
+  old.db.exec(`
+    DROP TABLE connector_chat_origins;
+    ALTER TABLE platform_endpoints RENAME COLUMN external_actor_id TO bot_open_id;
+    UPDATE platform_endpoints SET bot_open_id='original-bot';
+    DELETE FROM schema_migrations WHERE version>16;
+    UPDATE schema_meta SET value='16' WHERE key='schema_version';
+    PRAGMA user_version=16;
+  `);
+  old.close();
+  const migrated = new AgentStore(dir);
+  assert.ok(migrated.migrationReport.backupPath);
+  assert.ok(migrated.migrationReport.appliedVersions.includes(17));
+  assert.equal(migrated.connectors.getEndpoint(source.id).externalActorId,"original-bot");
+  assert.equal(migrated.connectors.getEndpoint(source.id).credentialKey,source.credentialKey);
+  migrated.connectors.updateEndpointIdentity(source.id,{externalActorId:"replacement-bot"});
+  migrated.close();
+  const reopened = new AgentStore(dir);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.migrationReport.appliedVersions,[]);
+  assert.equal(reopened.connectors.matchesChatOrigin(reopened.connectors.getEndpoint(source.id)),false);
+  assert.deepEqual(reopened.db.prepare("PRAGMA foreign_key_check").all(),[]);
+});
