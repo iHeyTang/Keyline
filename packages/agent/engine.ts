@@ -1491,6 +1491,7 @@ export class AgentEngine {
         let source: "cloud" | "file" = "file";
         let sourceSlug = params.slug?.trim() || undefined;
         let sourceAuthorName: string | undefined;
+        let templateId: string | undefined;
         if (params.archivePath?.trim()) {
           archiveBuf = readLocalArchiveFile(params.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024).data;
           source = "file";
@@ -1505,6 +1506,7 @@ export class AgentEngine {
           source = downloaded.source;
           sourceSlug = slug;
           sourceAuthorName = downloaded.detail?.authorName || undefined;
+          templateId = downloaded.detail?.id;
         }
         const installed = await installKpackArchive(
           this.store,
@@ -1520,6 +1522,7 @@ export class AgentEngine {
             source,
             sourceSlug,
             sourceAuthorName,
+            ...(source === "cloud" ? { originServerUrl: this.spaceClient.getServerUrl(), templateId } : {}),
           },
           this.plugins,
         );
@@ -1529,7 +1532,7 @@ export class AgentEngine {
         if (installed.created.plugins.length > 0) {
           this.pluginCatalogChanged();
         }
-        if (source === "cloud" && sourceSlug) {
+        if (installed.installedRecordId && source === "cloud" && sourceSlug) {
           void this.marketplaceClient.recordCloudInstall(sourceSlug);
         }
         this.publish(this.snapshot());
@@ -7431,7 +7434,7 @@ export class AgentEngine {
           if (installed.created.plugins.length > 0) {
             this.pluginCatalogChanged();
           }
-          if (source === "cloud" && sourceSlug) {
+          if (installed.installedRecordId && source === "cloud" && sourceSlug) {
             void this.marketplaceClient.recordCloudInstall(sourceSlug, { spaceId });
           }
           this.publish(this.snapshot());

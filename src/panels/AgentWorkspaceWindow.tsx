@@ -216,6 +216,7 @@ import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
 import { TeamHub, useTeamDirectory } from "./TeamHub";
 import { consumeTeamInvite } from "../web/services-link";
 import { JoinSpaceModal } from "./SpaceCollaborationModal";
+import type { ResourceTarget } from "./marketplace-resources";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
@@ -388,8 +389,10 @@ export function AgentWorkspaceWindow({
   const winNav = useWindowsNavigation(section);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
+  const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
+    setSettingsResource(null);
   }, []);
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
   const [pendingConnectorConnectRequest, setPendingConnectorConnectRequest] = useState<{ platform: ConnectorPlatform; nonce: number } | null>(null);
@@ -479,6 +482,7 @@ export function AgentWorkspaceWindow({
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
     if (next !== "chat") setPartnerConfigMode(null);
+    if (next !== "settings") setSettingsResource(null);
     try { localStorage.setItem(LAST_SECTION_KEY, next); } catch { /* ignore */ }
   }, []);
 
@@ -512,6 +516,12 @@ export function AgentWorkspaceWindow({
   const [marketplaceInitialKind, setMarketplaceInitialKind] = useState<string | null>(null);
   const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
   const [marketplacePlugins, setMarketplacePlugins] = useState<KeylinePluginRecord[]>([]);
+
+  const openMarketplace = (kind?: string) => {
+    setXrayMatterId(null);
+    setMarketplaceInitialKind(kind ?? null);
+    setSection("marketplace");
+  };
 
   const openTemplateShareModal = useCallback((initial?: TemplateShareInitialSelection) => {
     setMarketplaceShareInitial(initial ?? null);
@@ -1716,7 +1726,7 @@ export function AgentWorkspaceWindow({
   );
   const showOrgOnboarding = Boolean(bundle && needsFirstOrg && section !== "settings");
   const showFirstAgentOnboarding = Boolean(
-    bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask && section !== "settings" && section !== "tools",
+    bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask && section !== "settings" && section !== "tools" && section !== "marketplace",
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
@@ -5679,6 +5689,48 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
+  // A management jump always targets a concrete local ID, including copies created by Remix.
+  const manageResource = ({ kind, id }: ResourceTarget) => {
+    setTeamHub(null);
+    if (kind === "plugin" || kind === "skill") {
+      setSettingsPage(kind === "plugin" ? "plugins" : "skills");
+      setSettingsResource({ kind, id });
+      setSection("settings");
+      return;
+    }
+    const navigate = (current: WorkspaceBundle | null) => {
+      if (kind === "partner" && current?.agents.some(agent => agent.id === id && !agent.archived)) {
+        setPartnerConfigMode({ mode: "edit", agentId: id });
+        setSection("chat");
+        return;
+      }
+      if (kind === "tool" && current?.tools?.some(tool => tool.id === id)) {
+        setPendingToolsShortcuts(false);
+        setToolsLaunchRequest({ toolId: id, nonce: Date.now(), intent: "manage" });
+        setSection("tools");
+        return;
+      }
+      const schedule = kind === "automation" && current?.schedules?.find(item => item.id === id);
+      if (schedule) {
+        openAutomationsNav({ ruleKey: "schedule:" + id, viewMode: "config" });
+        openEditScheduleModal(schedule, current);
+        return;
+      }
+      const playbook = kind === "playbook" && current?.quickActions?.find(item => item.id === id);
+      if (playbook) {
+        setToolsLaunchRequest(null);
+        setPendingToolsShortcuts(true);
+        setSection("tools");
+        openEditPlaybookDraft(playbook);
+        return;
+      }
+      setError(tr("当前工作区未找到该资源，请刷新后重试。", "Resource not found in this workspace. Refresh and try again."));
+    };
+    // An install can finish before the new workspace snapshot is rendered.
+    if (marketplaceInspectTarget) void loadBundle().then(navigate);
+    else navigate(bundle);
+  };
+
   const handleDeletePlaybook = useCallback(async (playbookId: string) => {
     try {
       await workspaceRpc("quick_action_delete", { id: playbookId });
@@ -6142,12 +6194,7 @@ export function AgentWorkspaceWindow({
               className="pp-nav-item"
               title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
-              onClick={() => {
-                setXrayMatterId(null);
-                setPartnerConfigMode(null);
-                setMarketplaceInitialKind(null);
-                setSection("marketplace");
-              }}
+              onClick={() => openMarketplace()}
             >
               <NavIcon kind="marketplace" />
               <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
@@ -6657,10 +6704,13 @@ export function AgentWorkspaceWindow({
               setPendingConnectorConnectRequest({ platform, nonce: Date.now() });
               setSettingsPage("connections");
             }}
-            onOpenMarketplace={(kind) => {
-              setMarketplaceInitialKind(kind ?? null);
-              setSection("marketplace");
-            }}
+            onOpenMarketplace={openMarketplace}
+            focusResource={settingsResource}
+            onConsumeResource={() => setSettingsResource(null)}
+            onManagePlugin={id => manageResource({ kind: "plugin", id })}
+            onSharePlugin={slug => openTemplateShareModal({ pluginSlugs: [slug] })}
+            onUpdatePlugin={(slug, spaceId, expectedTemplateId) =>
+              setMarketplaceInspectTarget({ slug, spaceId, expectedTemplateId, preferOverwrite: true })}
           />
         )}
 
@@ -6672,6 +6722,8 @@ export function AgentWorkspaceWindow({
             agents={bundle?.agents ?? []}
             revealListSeq={toolsRailRevealSeq}
             launchRequest={toolsLaunchRequest}
+            onDiscover={openMarketplace}
+            onConsumeManageRequest={() => setToolsLaunchRequest(null)}
             openShortcuts={pendingToolsShortcuts}
             onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}
             onCreateMicroTool={() => openNewMicroToolTask()}
@@ -6704,6 +6756,9 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
           <MarketplaceWorkspaceView
+            workspace={{ partners: activeAgents, playbooks: agentPlaybooks, tools: bundle.tools ?? [], automations: bundle.schedules ?? [] }}
+            serverUrl={cloudStatus?.serverUrl}
+            onManage={manageResource}
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
             onOpenTeams={openTeams}
             refreshSeq={marketplaceRefreshSeq}
@@ -6717,6 +6772,8 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "automations" && (
           <AutomationsWorkspaceView
+            onDiscover={() => openMarketplace("automation")}
+            onShareSchedule={schedule => openTemplateShareModal({ scheduleIds: [schedule.id] })}
             orgId={activeOrgId}
             matters={matters}
             agents={bundle?.agents ?? []}
@@ -7234,9 +7291,14 @@ export function AgentWorkspaceWindow({
                   <div className="pp-conv-group">
                     <div className="pp-rail-group-head">
                       <span>{tr("伙伴", "Partners")}</span>
-                      <Button variant="text" size="small" onClick={openCreatePartner}>
-                        {tr("+ 新建", "+ New")}
-                      </Button>
+                      <div className="pp-partner-list-actions">
+                        <Button variant="text" size="small" onClick={() => openMarketplace("partner")}>
+                          {tr("去广场发现", "Discover")}
+                        </Button>
+                        <Button variant="text" size="small" onClick={openCreatePartner}>
+                          {tr("+ 新建", "+ New")}
+                        </Button>
+                      </div>
                     </div>
                     {directChatAgents.length === 0 ? (
                       <div className="pp-empty-note" style={{ padding: "12px 8px" }}>{tr("未找到匹配的伙伴", "No matching partners")}</div>
@@ -9472,39 +9534,11 @@ export function AgentWorkspaceWindow({
         onInstalled={() => {
           setMarketplaceRefreshSeq((n) => n + 1);
           void loadBundle();
-          showDotWhisper(tr("模板已安装并 Remix 到本地工作台", "Template installed and remixed into your local Workspace"));
         }}
-        onJumpAfterInstall={({ section: dest, agentId, toolId, scheduleId }) => {
+        onManage={manageResource}
+        onConfigureConnections={() => {
           setTeamHub(null);
-          if (dest === "chat") {
-            setSection("chat");
-            if (agentId) {
-              void loadBundle().then((next) => {
-                const ag = next?.agents.find((a) => a.id === agentId);
-                if (ag) void ensureDirectChannel(ag);
-              });
-            }
-          } else if (dest === "tools") {
-            setSection("tools");
-            if (toolId) {
-              setToolsLaunchRequest({ toolId, nonce: Date.now() });
-            }
-          } else if (dest === "plugins") {
-            setSettingsPage("plugins");
-            setSection("settings");
-          } else if (dest === "connections") {
-            setSettingsPage("connections");
-            setSection("settings");
-          } else {
-            openAutomationsNav();
-            if (scheduleId) {
-              void loadBundle().then(next => {
-                const schedule = next?.schedules?.find(s => s.id === scheduleId);
-                if (schedule && next) openEditScheduleModal(schedule, next);
-                else setError(tr("未找到刚安装的定时任务，请刷新重试。", "Imported schedule not found. Refresh and try again."));
-              }).catch(err => setError(errorText(err)));
-            }
-          }
+          openCapabilitySettings("connections");
         }}
       />
       {taskProjectDrag.dragState && typeof document !== "undefined" && (() => {

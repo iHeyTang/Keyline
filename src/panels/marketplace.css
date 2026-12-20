@@ -33,6 +33,7 @@
 
 .kl-market-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 3px;
@@ -168,11 +169,12 @@
 
 .kl-market-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(292px, 100%), 1fr));
   gap: 14px;
 }
 
 .kl-market-card {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -239,6 +241,39 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+}
+
+.kl-market-source-link {
+  border: 0;
+  padding: 0;
+  font-family: inherit;
+  background: none;
+  text-align: start;
+  cursor: pointer;
+}
+
+.kl-market-source-link:hover {
+  text-decoration: underline;
+}
+
+.kl-market-record-meta {
+  display: grid;
+  gap: 4px;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.kl-market-acquired-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.kl-market-acquired-item button {
+  flex-shrink: 0;
 }
 
 .kl-market-badge {
@@ -308,6 +343,7 @@
 
 .kl-market-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -326,6 +362,7 @@
 
 .kl-market-card-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -1102,6 +1139,7 @@
 
 .kl-pd-installed-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;

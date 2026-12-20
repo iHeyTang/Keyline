@@ -40,6 +40,7 @@ import {
 } from "../shared/connector-extension-ui";
 import { tr as translate, useI18n } from "../shared/i18n";
 import { SettingsHeading } from "./controls";
+import { checkPluginUpdates, type PluginUpdate } from "./plugin-management";
 import {
   isSidecarQueued,
   isSidecarRunning,
@@ -403,9 +404,17 @@ function RefreshGlyph({ spinning }: { spinning?: boolean }) {
 export function PluginsSettings({
   onConnectPlatform,
   onOpenMarketplace,
+  focusPluginSlug,
+  onConsumeFocusPlugin,
+  onUpdatePlugin,
+  onSharePlugin,
 }: {
   onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
+  focusPluginSlug?: string;
+  onConsumeFocusPlugin?: () => void;
+  onUpdatePlugin?: (slug: string, spaceId?: string, expectedTemplateId?: string) => void;
+  onSharePlugin?: (slug: string) => void;
 }) {
   const { tr, isEn, locale } = useI18n();
   const [rawPlugins, setRawPlugins] = useState<KeylinePluginRecord[] | null>(null);
@@ -421,6 +430,12 @@ export function PluginsSettings({
   );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<{
+    catalog: KeylinePluginRecord[];
+    updates: Map<string, PluginUpdate>;
+    failed: boolean;
+  }>();
+  const availableUpdates = updateCheck?.catalog === rawPlugins ? updateCheck.updates : undefined;
   const setError = useNotice("error");
   const showNotice = useNotice();
   const [busySlug, setBusySlug] = useState<string | null>(null);
@@ -485,6 +500,18 @@ export function PluginsSettings({
       void unlisten.then(off => off()).catch(() => {});
     };
   }, [loadPlugins]);
+
+  const canUpdate = Boolean(onUpdatePlugin);
+  useEffect(() => {
+    if (!canUpdate || !rawPlugins?.length) return;
+    let active = true;
+    void checkPluginUpdates(rawPlugins, workspaceRpc).then(result => {
+      if (active) setUpdateCheck({ catalog: rawPlugins, ...result });
+    }).catch(() => {
+      if (active) setUpdateCheck({ catalog: rawPlugins, updates: new Map(), failed: true });
+    });
+    return () => { active = false; };
+  }, [canUpdate, rawPlugins]);
 
   // Resolve both built-in and installed views from the same capability snapshot.
   useEffect(() => {
@@ -712,6 +739,34 @@ export function PluginsSettings({
     setDetailSlug(slug);
   }, []);
 
+  useEffect(() => {
+    if (!focusPluginSlug || !rawPlugins || loading || refreshing) return;
+    if (rawPlugins.some(plugin => plugin.slug === focusPluginSlug)) {
+      openPluginDetails(focusPluginSlug);
+    } else {
+      setError(translate("未找到已安装的插件「{slug}」", "Installed plugin “{slug}” was not found", { slug: focusPluginSlug }));
+    }
+    onConsumeFocusPlugin?.();
+  }, [focusPluginSlug, rawPlugins, loading, refreshing, openPluginDetails, onConsumeFocusPlugin, setError]);
+
+  const renderUpdate = (plugin: KeylinePluginRecord, inDetail = false) => {
+    const update = availableUpdates?.get(plugin.slug);
+    if (!update || !onUpdatePlugin) return null;
+    return (
+      <button
+        type="button"
+        className={inDetail ? "kl-pd-ghost-btn" : "kplugin-act-btn is-primary"}
+        disabled={busySlug === plugin.slug}
+        onClick={() => {
+          if (inDetail) setDetailSlug(null);
+          onUpdatePlugin(update.slug, update.spaceId, update.templateId);
+        }}
+      >
+        {tr("更新到 v{version}", "Update to v{version}", { version: update.version })}
+      </button>
+    );
+  };
+
   const handleOpenExternalLink = useCallback((href: string) => {
     if (!href) return;
     if (isTauri()) {
@@ -759,16 +814,16 @@ export function PluginsSettings({
             )}
           </div>
           <div className="kplugin-toolbar-actions">
-            <Tooltip content={tr("刷新列表", "Refresh list")} placement="down" renderAnchor={(props) => (
+            <Tooltip content={tr("刷新列表并检查更新", "Refresh list and check for updates")} placement="down" renderAnchor={(props) => (
               <button
                 {...props}
                 type="button"
                 className="kplugin-tool-icon-btn"
-                aria-label={tr("刷新插件列表", "Refresh plugin list")}
+                aria-label={tr("刷新插件列表并检查更新", "Refresh plugin list and check for updates")}
                 disabled={loading || refreshing}
                 onClick={() => { void loadPlugins({ silent: plugins.length > 0 }); }}
               >
-                <RefreshGlyph spinning={refreshing} />
+                <RefreshGlyph spinning={refreshing || (canUpdate && plugins.length > 0 && !availableUpdates)} />
               </button>
             )} />
             {plugins.length > 0 && (
@@ -794,6 +849,9 @@ export function PluginsSettings({
           </div>
         </div>
 
+        {updateCheck?.catalog === rawPlugins && updateCheck.failed && (
+          <p className="pp-set-desc" role="status">{tr("暂时无法检查插件更新，请稍后刷新。", "Could not check plugin updates. Refresh to retry.")}</p>
+        )}
         <div
           className="kplugin-drop-surface"
           data-dragging={draggingArchive ? "true" : undefined}
@@ -934,14 +992,16 @@ export function PluginsSettings({
                               {tr("接入", "Connect")}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className="kplugin-act-btn"
-                            disabled={busy}
-                            onClick={() => openPluginDetails(plugin.slug)}
-                          >
-                            {tr("详情", "Details")}
-                          </button>
+                          {renderUpdate(plugin) ?? (
+                            <button
+                              type="button"
+                              className="kplugin-act-btn"
+                              disabled={busy}
+                              onClick={() => openPluginDetails(plugin.slug)}
+                            >
+                              {tr("详情", "Details")}
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="kplugin-act-btn is-danger"
@@ -1038,7 +1098,7 @@ export function PluginsSettings({
                   className="pp-set-inline-btn"
                   onClick={onOpenMarketplace}
                 >
-                  {tr("前往插件广场 →", "Browse Marketplace →")}
+                  {tr("去广场发现 →", "Explore Marketplace →")}
                 </button>
               </div>
             )}
@@ -1077,7 +1137,7 @@ export function PluginsSettings({
             className="pp-set-inline-btn"
             onClick={onOpenMarketplace}
           >
-            {tr("前往插件广场 →", "Browse Marketplace →")}
+            {tr("去广场发现 →", "Explore Marketplace →")}
           </button>
         </div>
       )}
@@ -1399,6 +1459,7 @@ export function PluginsSettings({
                     <span>{m.category}</span>
                     <span className="kl-pd-dot">·</span>
                     <span>v{m.version}</span>
+                    {renderUpdate(detailPlugin, true)}
                     {m.author && (
                       <>
                         <span className="kl-pd-dot">·</span>
@@ -1421,7 +1482,16 @@ export function PluginsSettings({
                 </div>
 
                 <div className="kl-pd-hero-actions">
-                  {sidecarInstalling || sidecarQueued ? (
+                  {!detailPlugin.enabled ? (
+                    <button
+                      type="button"
+                      className="kl-pd-primary-btn"
+                      disabled={isBusy}
+                      onClick={() => void handleToggle(detailPlugin.slug, true)}
+                    >
+                      {tr("启用插件", "Enable")}
+                    </button>
+                  ) : sidecarInstalling || sidecarQueued ? (
                     <button
                       type="button"
                       className="kl-pd-primary-btn"
@@ -1439,7 +1509,7 @@ export function PluginsSettings({
                     >
                       {tr("安装 {command}", "Install {command}", { command: sidecarTarget.command })}
                     </button>
-                  ) : detailPlugin.enabled && primaryPlatform && onConnectPlatform ? (
+                  ) : primaryPlatform && onConnectPlatform ? (
                     <button
                       type="button"
                       className="kl-pd-primary-btn"
@@ -1450,18 +1520,22 @@ export function PluginsSettings({
                     >
                       {tr("接入连接", "Connect")}
                     </button>
-                  ) : !detailPlugin.enabled ? (
-                    <button
-                      type="button"
-                      className="kl-pd-primary-btn"
-                      disabled={isBusy}
-                      onClick={() => void handleToggle(detailPlugin.slug, true)}
-                    >
-                      {tr("启用插件", "Enable")}
-                    </button>
                   ) : null}
 
                   <div className="kl-pd-hero-sub-actions">
+                    {onSharePlugin && (
+                      <button
+                        type="button"
+                        className="kl-pd-ghost-btn"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setDetailSlug(null);
+                          onSharePlugin(detailPlugin.slug);
+                        }}
+                      >
+                        {tr("打包分享", "Share")}
+                      </button>
+                    )}
                     {detailPlugin.enabled && (
                       <button
                         type="button"

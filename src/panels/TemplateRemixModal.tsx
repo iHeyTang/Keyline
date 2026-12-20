@@ -21,6 +21,7 @@ import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
 import { getWeekdayLabels, SCHEDULE_CADENCE_LABELS } from "../shared/schedule-helpers";
 import { resolvePluginVersionState } from "./plugin-version-state";
+import { createdResources, type ResourceTarget } from "./marketplace-resources";
 import "./marketplace.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -155,6 +156,7 @@ export interface TemplateInspectTarget {
   spaceId?: string;
   spaceName?: string;
   preferOverwrite?: boolean;
+  expectedTemplateId?: string;
   archiveBase64?: string;
   filename?: string;
 }
@@ -167,13 +169,8 @@ export interface TemplateRemixModalProps {
   onClose: () => void;
   onOpenRelatedSlug?: (slug: string) => void;
   onInstalled?: (result: InstallKpackResult) => void;
-  onJumpAfterInstall?: (dest: {
-    section: "chat" | "tools" | "automations" | "plugins" | "connections";
-    agentId?: string;
-    toolId?: string;
-    scheduleId?: string;
-    pluginSlug?: string;
-  }) => void;
+  onManage?: (target: ResourceTarget) => void;
+  onConfigureConnections?: () => void;
 }
 
 interface InspectRpcResponse {
@@ -191,7 +188,8 @@ export function TemplateRemixModal({
   onClose,
   onOpenRelatedSlug,
   onInstalled,
-  onJumpAfterInstall,
+  onManage,
+  onConfigureConnections,
 }: TemplateRemixModalProps) {
   const { tr, isEn } = useI18n();
   const [loading, setLoading] = useState(false);
@@ -227,6 +225,7 @@ export function TemplateRemixModal({
     }
     let cancelled = false;
     setLoading(true);
+    setData(null);
     setError(null);
     setInstallResult(null);
     setEditingPartnerKey(null);
@@ -239,6 +238,9 @@ export function TemplateRemixModal({
     })
       .then((res) => {
         if (cancelled) return;
+        if (target.expectedTemplateId && res.detail?.id !== target.expectedTemplateId) {
+          throw new Error(tr("模板来源已变更，请返回广场重新选择。", "The template source changed. Select it again in the marketplace."));
+        }
         setData(res);
         const contents = res.preview.manifest.contents;
         setSelectedPartners(new Set((contents.partners ?? []).map((p) => p.localKey)));
@@ -372,6 +374,10 @@ export function TemplateRemixModal({
         selectedPluginSlugs: [...selectedPlugins],
         partnerOverrides,
       });
+      if (!createdResources(res).length) {
+        setError([...res.skipped, ...res.warnings].join(" · ") || tr("未获取任何资源。", "No resources were acquired."));
+        return;
+      }
       setInstallResult(res);
       onInstalled?.(res);
     } catch (err) {
@@ -486,7 +492,11 @@ export function TemplateRemixModal({
   const hasScripts = Boolean(
     manifest?.securitySummary.hasMicroToolScripts || manifest?.securitySummary.hasSkillScripts,
   );
-  const firstInstalledPlugin = installResult?.created.plugins?.[0];
+  const acquired = installResult ? createdResources(installResult) : [];
+  const manage = (item: ResourceTarget) => {
+    onClose();
+    onManage?.(item);
+  };
 
   const primaryPluginVersionState = isStandalonePlugin
     ? resolvePluginVersionState(
@@ -500,7 +510,8 @@ export function TemplateRemixModal({
     && isCloudStandalonePlugin
     && (primaryPluginVersionState === "up_to_date" || primaryPluginVersionState === "local_newer"),
   );
-  const primaryCtaDisabled = installing || totalChecked === 0 || isPrimaryCtaMuted;
+  const canManagePlugin = isPrimaryCtaMuted && onManage && primaryPluginEntry;
+  const primaryCtaDisabled = installing || totalChecked === 0 || (isPrimaryCtaMuted && !canManagePlugin);
 
   const primaryCtaLabel = installing
     ? tr("安装中…", "Installing…")
@@ -654,12 +665,14 @@ export function TemplateRemixModal({
                   <button
                     type="button"
                     className="kl-pd-primary-btn"
-                    data-tone={isPrimaryCtaMuted ? "muted" : undefined}
+                    data-tone={isPrimaryCtaMuted && !canManagePlugin ? "muted" : undefined}
                     title={primaryCtaTitle}
                     disabled={primaryCtaDisabled}
-                    onClick={() => void handleInstall()}
+                    onClick={() => canManagePlugin
+                      ? manage({ kind: "plugin", id: canManagePlugin.slug })
+                      : void handleInstall()}
                   >
-                    {primaryCtaLabel}
+                    {canManagePlugin ? tr("管理插件", "Manage plugin") : primaryCtaLabel}
                   </button>
                   <div className="kl-pd-hero-sub-actions">
                     {data.source === "cloud" && (
@@ -717,66 +730,30 @@ export function TemplateRemixModal({
                   <div style={{ fontWeight: 600, fontSize: 13.5, color: "#059669" }}>
                     {isStandalonePlugin
                       ? tr("能力插件已安装并启用", "Plugin Installed & Enabled")
-                      : tr("模板套件已安装完成", "Template Bundle Installed")}
+                      : tr("已获取所选资源", "Selected resources acquired")}
                   </div>
                   <div style={{ fontSize: 12.5, color: "var(--keyline-text-secondary)", lineHeight: 1.55 }}>
                     {isStandalonePlugin
                       ? tr(
-                          "已挂载至 Keyline 插件宿主。前往「设置 → 插件」可查看运行状态或一键安装 Sidecar，前往「设置 → 连接器」可完成绑定配置。",
-                          "Mounted to the Keyline plugin host. Go to Settings → Plugins to view runtime status or install the Sidecar in one click, or Settings → Connections to finish setup.",
+                          "可在「设置 → 插件」管理权限、依赖与更新。",
+                          "Manage permissions, dependencies, and updates in Settings → Plugins.",
                         )
                       : installResult.created.automations.length
                         ? tr(
                             "定时任务已暂停。请检查本机配置，再按需开启。",
                             "Imported schedules are paused. Review their settings on this device before enabling them.",
                           )
-                        : tr("已安装所选内容并记录 Remix 来源。", "Selected items installed and Remix origin recorded.")}
+                        : tr("可以直接前往对应页面管理，来源和版本保存在广场的「获取记录」中。", "Manage each resource in its own view. History shows the source and version.")}
                   </div>
                   <ul className="kl-pack-sanitize-list" style={{ marginTop: 4 }}>
-                    {(installResult.created.plugins?.length ?? 0) > 0 && (
-                      <li>
-                        {tr("能力插件：", "Plugins: ")}
-                        {installResult.created.plugins!.map((p) => `${p.name} (v${p.version})`).join(listSep)}
-                      </li>
-                    )}
-                    {installResult.created.partners.length > 0 && (
-                      <li>
-                        {tr("AI 伙伴：", "AI Partners: ")}
-                        {installResult.created.partners.map((p) => p.name).join(listSep)}
-                      </li>
-                    )}
-                    {installResult.created.playbooks.length > 0 && (
-                      <li>
-                        {tr("快捷指令：", "Quick Actions: ")}
-                        {installResult.created.playbooks.map((p) => p.title).join(listSep)}
-                      </li>
-                    )}
-                    {installResult.created.tools.length > 0 && (
-                      <li>
-                        {tr("小工具：", "Micro-Tools: ")}
-                        {installResult.created.tools.map((t) => t.title).join(listSep)}
-                      </li>
-                    )}
-                    {installResult.created.skills.length > 0 && (
-                      <li>
-                        {tr("技能：", "Skills: ")}
-                        {installResult.created.skills.map((s) => s.name).join(listSep)}
-                      </li>
-                    )}
-                    {installResult.created.automations.map(a => (
-                      <li key={a.id}>
-                        {a.title}
-                        {onJumpAfterInstall && (
-                          <Button
-                            variant="text"
-                            size="small"
-                            aria-label={tr("配置「{title}」", "Configure {title}", { title: a.title })}
-                            onClick={() => {
-                              onClose();
-                              onJumpAfterInstall({ section: "automations", scheduleId: a.id });
-                            }}
-                          >
-                            {a.setupRequired?.length ? tr("去配置", "Set up") : tr("查看设置", "Review settings")}
+                    {acquired.map(item => (
+                      <li key={item.kind + ":" + item.id} className="kl-market-acquired-item">
+                        <span>{item.kind === "automation" ? tr("自动化", "Automation") : tr(KIND_SHORT_LABELS[item.kind].zh, KIND_SHORT_LABELS[item.kind].en)} · {item.name}</span>
+                        {onManage && acquired.length > 1 && (
+                          <Button variant="text" size="small"
+                            aria-label={tr("管理「{name}」", "Manage {name}", { name: item.name })}
+                            onClick={() => manage(item)}>
+                            {tr("管理", "Manage")}
                           </Button>
                         )}
                       </li>
@@ -792,53 +769,16 @@ export function TemplateRemixModal({
 
                 <div className="kl-pd-installed-actions">
                   <Button variant="text" onClick={onClose}>
-                    {tr("留在广场", "Stay in Marketplace")}
+                    {tr("完成", "Done")}
                   </Button>
-                  {firstInstalledPlugin && firstInstalledPlugin.hasConnectors && onJumpAfterInstall && (
-                    <Button
-                      variant="glass"
-                      onClick={() => {
-                        onClose();
-                        onJumpAfterInstall({ section: "connections", pluginSlug: firstInstalledPlugin.slug });
-                      }}
-                    >
-                      {tr("去配置连接器", "Configure Connections")}
+                  {installResult.created.plugins?.some(p => p.hasConnectors) && onConfigureConnections && (
+                    <Button variant="glass" onClick={() => { onClose(); onConfigureConnections(); }}>
+                      {tr("配置外部连接", "Configure connections")}
                     </Button>
                   )}
-                  {firstInstalledPlugin && onJumpAfterInstall && (
-                    <button
-                      type="button"
-                      className="kl-pd-primary-btn"
-                      onClick={() => {
-                        onClose();
-                        onJumpAfterInstall({ section: "plugins", pluginSlug: firstInstalledPlugin.slug });
-                      }}
-                    >
-                      {tr("去插件管理查看", "View in Plugins")}
-                    </button>
-                  )}
-                  {!firstInstalledPlugin && installResult.created.partners[0] && onJumpAfterInstall && (
-                    <button
-                      type="button"
-                      className="kl-pd-primary-btn"
-                      onClick={() => {
-                        onClose();
-                        onJumpAfterInstall({ section: "chat", agentId: installResult.created.partners[0]!.id });
-                      }}
-                    >
-                      {tr("去和「{name}」对话", "Chat with {name}", { name: installResult.created.partners[0].name })}
-                    </button>
-                  )}
-                  {!firstInstalledPlugin && !installResult.created.partners[0] && installResult.created.tools[0] && onJumpAfterInstall && (
-                    <button
-                      type="button"
-                      className="kl-pd-primary-btn"
-                      onClick={() => {
-                        onClose();
-                        onJumpAfterInstall({ section: "tools", toolId: installResult.created.tools[0]!.id });
-                      }}
-                    >
-                      {tr("去工具台打开小工具", "Open in Micro-Tools")}
+                  {onManage && acquired.length === 1 && (
+                    <button type="button" className="kl-pd-primary-btn" onClick={() => manage(acquired[0])}>
+                      {acquired[0].kind === "automation" ? tr("去配置", "Set up") : tr("去管理", "Manage")}
                     </button>
                   )}
                 </div>

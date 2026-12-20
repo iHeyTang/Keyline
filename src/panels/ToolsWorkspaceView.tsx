@@ -189,6 +189,7 @@ export interface ToolsWorkspaceLaunchRequest {
   toolId: string;
   initialInput?: Record<string, unknown>;
   nonce: number;
+  intent?: "manage";
 }
 
 export function ToolsWorkspaceView({
@@ -198,6 +199,8 @@ export function ToolsWorkspaceView({
   agents = [],
   revealListSeq = 0,
   launchRequest,
+  onConsumeManageRequest,
+  onDiscover,
   openShortcuts,
   onConsumeOpenShortcuts,
   onCreateMicroTool,
@@ -220,6 +223,8 @@ export function ToolsWorkspaceView({
   agents?: readonly AgentProfile[];
   revealListSeq?: number;
   launchRequest?: ToolsWorkspaceLaunchRequest | null;
+  onConsumeManageRequest?: () => void;
+  onDiscover?: (kind: "tool" | "playbook") => void;
   openShortcuts?: boolean;
   onConsumeOpenShortcuts?: () => void;
   onCreateMicroTool: () => void;
@@ -267,18 +272,15 @@ export function ToolsWorkspaceView({
   );
 
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
-  const [loading, setLoading] = useState(!externalTools || externalTools.length === 0);
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [shortcutsActive, setShortcutsActive] = useState(() => Boolean(openShortcuts));
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => readPinnedToolIds());
   const [selectedId, setSelectedId] = useState<string>(() => launchRequest?.toolId || readStoredToolId());
-  const [handoffState, setHandoffState] = useState<{
-    toolId: string;
-    initialInput?: Record<string, unknown>;
-    nonce: number;
-  } | null>(() => (launchRequest ? { ...launchRequest } : null));
+  const [handoffState, setHandoffState] = useState<ToolsWorkspaceLaunchRequest | null>(launchRequest ?? null);
+  const manageRequest = handoffState?.intent === "manage" ? handoffState : null;
   const [menuOpen, setMenuOpen] = useState(false);
-  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(Boolean(manageRequest));
   const [busyMeta, setBusyMeta] = useState(false);
   const [toolDataInfo, setToolDataInfo] = useState<ToolDataInfo | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ToolRegistryRecord | null>(null);
@@ -302,7 +304,6 @@ export function ToolsWorkspaceView({
   useEffect(() => {
     if (externalTools && externalTools.length > 0) {
       setLocalTools(externalTools);
-      setLoading(false);
     }
   }, [externalTools]);
 
@@ -334,9 +335,13 @@ export function ToolsWorkspaceView({
     if (!launchRequest?.toolId) return;
     setShortcutsActive(false);
     setSelectedId(launchRequest.toolId);
-    writeStoredToolId(launchRequest.toolId);
-    setHandoffState({ ...launchRequest });
+    setHandoffState(launchRequest);
+    if (launchRequest.intent !== "manage") writeStoredToolId(launchRequest.toolId);
   }, [launchRequest]);
+
+  useEffect(() => {
+    if (launchRequest?.intent === "manage") onConsumeManageRequest?.();
+  }, [launchRequest, onConsumeManageRequest]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -400,8 +405,11 @@ export function ToolsWorkspaceView({
   );
 
   const selectedTool = useMemo(() => {
+    // A stale workspace snapshot may not contain the just-installed tool yet.
+    // Never open a different tool's settings or initialize its panel as a fallback.
+    if (manageRequest) return tools.find((t) => t.id === manageRequest.toolId) ?? null;
     if (tools.length === 0) return null;
-    const direct = tools.find((t) => t.id === selectedId || t.slug === selectedId);
+    const direct = tools.find((t) => t.id === selectedId) ?? tools.find((t) => t.slug === selectedId);
     if (direct) return direct;
     const firstPinned = pinnedIds
       .map((id) => tools.find((t) => t.id === id && t.enabled))
@@ -410,7 +418,7 @@ export function ToolsWorkspaceView({
       ?? tools.find((t) => t.enabled)
       ?? tools[0]
       ?? null;
-  }, [pinnedIds, selectedId, tools]);
+  }, [manageRequest, pinnedIds, selectedId, tools]);
 
   const globalPlaybooksCount = useMemo(
     () => playbooks.filter((pb) => pb.isBuiltin || !pb.projectId || !projectsById.has(pb.projectId)).length,
@@ -426,13 +434,13 @@ export function ToolsWorkspaceView({
 
   useEffect(() => {
     setMenuOpen(false);
-    setSettingsModalOpen(false);
+    setSettingsModalOpen(Boolean(manageRequest && selectedTool));
     setToolDataInfo(null);
     setSchemaRunning(false);
     setSchemaResult(null);
     setLastRunInput(null);
     setSchemaError(null);
-  }, [selectedTool?.id]);
+  }, [selectedTool?.id, manageRequest]);
 
   const loadToolDataInfo = useCallback(async (tool: ToolRegistryRecord | null) => {
     if (!tool || tool.sourceKind === "builtin") {
@@ -766,6 +774,11 @@ export function ToolsWorkspaceView({
         actions={shortcutsActive ? (
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="shortcut" />
+            {onDiscover && (
+              <Button variant="text" size="small" onClick={() => onDiscover("playbook")}>
+                {tr("去广场发现", "Browse Marketplace")}
+              </Button>
+            )}
             {onCreatePlaybook && (
               <Button variant="glass" size="small" onClick={onCreatePlaybook}>
                 {tr("+ 新建指令", "+ New Quick Action")}
@@ -775,6 +788,11 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="micro_tool" />
+            {onDiscover && (
+              <Button variant="text" size="small" onClick={() => onDiscover("tool")}>
+                {tr("去广场发现", "Browse Marketplace")}
+              </Button>
+            )}
             <Button variant="glass" size="small" onClick={onCreateMicroTool}>
               {tr("+ 新建小工具", "+ New Micro-Tool")}
             </Button>
@@ -1124,6 +1142,13 @@ export function ToolsWorkspaceView({
                       {tr("重新启用", "Re-enable")}
                     </Button>
                   </div>
+                ) : manageRequest ? (
+                  <div className="tools-ws-empty-stage">
+                    <div className="tools-ws-empty-title">{selectedTool.title}</div>
+                    <Button variant="filled" size="small" onClick={() => selectTool(selectedTool.id)}>
+                      {tr("打开小工具", "Open Micro-Tool")}
+                    </Button>
+                  </div>
                 ) : supportsA2UI ? (
                   <div className="tools-ws-a2ui-frame">
                     <ToolPanelHost
@@ -1160,6 +1185,10 @@ export function ToolsWorkspaceView({
                 )}
               </div>
             </>
+          ) : manageRequest ? (
+            <div className="tools-ws-empty-stage" role="status">
+              {loading ? tr("正在读取…", "Loading…") : tr("本机未找到该小工具，可能已移除。", "This Micro-Tool is no longer installed.")}
+            </div>
           ) : (
             <div className="tools-ws-empty-stage">
               <div className="tools-ws-empty-title">{tr("暂无小工具", "No Micro-Tools yet")}</div>

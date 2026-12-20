@@ -92,6 +92,8 @@ export interface AutomationsWorkspaceViewProps {
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
+  onDiscover?: () => void;
+  onShareSchedule?: (schedule: TaskSchedule) => void;
   onCreateSchedule: (projectId?: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
   onRunScheduleNow?: (
@@ -177,6 +179,8 @@ export function AutomationsWorkspaceView({
   onBootstrapProject,
   onCreateTaskFromWiki,
   onProjectsChanged,
+  onDiscover,
+  onShareSchedule,
   onCreateSchedule,
   onEditSchedule,
   onRunScheduleNow,
@@ -231,7 +235,7 @@ export function AutomationsWorkspaceView({
     }
   }, [revealListSeq, rail]);
 
-  const lastLaunchNonceRef = useRef<number | null>(launchRequest?.nonce ?? null);
+  const lastLaunchNonceRef = useRef<number | null>(null);
   useEffect(() => {
     if (!launchRequest) return;
     if (launchRequest.nonce === lastLaunchNonceRef.current) return;
@@ -707,6 +711,9 @@ export function AutomationsWorkspaceView({
                   {tr("规则配置", "Rules")}
                 </Button>
               </SegmentedCapsule>
+              {onDiscover && (
+                <Button variant="text" size="small" onClick={onDiscover}>{tr("去广场发现", "Discover")}</Button>
+              )}
               <Button variant="glass" onClick={openUnifiedCreateModal}>{tr("+ 新建", "+ New")}</Button>
               {focusedRuleProject && (
                 <ProjectWikiHeaderButton
@@ -1007,6 +1014,7 @@ export function AutomationsWorkspaceView({
               onClearSearch={() => setSearchQuery("")}
               onClearAgentFilter={() => {}}
               onToggleSchedule={onToggleSchedule}
+              onShareSchedule={onShareSchedule}
               onDeleteSchedule={onDeleteSchedule}
               onEditSchedule={onEditSchedule}
               onRunScheduleNow={onRunScheduleNow ? (scheduleId) => runScheduleInWorkspace(scheduleId) : undefined}

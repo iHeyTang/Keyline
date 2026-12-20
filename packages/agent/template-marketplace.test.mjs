@@ -204,6 +204,96 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.equal(remixRef?.authorName, "alice");
 });
 
+test("Acquisition history keeps partial installs, renamed copies and schedule-only Remix provenance", async t => {
+  const source = new AgentStore(makeTempDir(t));
+  const target = new AgentStore(makeTempDir(t));
+  t.after(() => { source.close(); target.close(); });
+  const schedule = source.createSchedule({
+    requestId: "ledger-check", title: "检查日程", text: "检查今天的日程",
+    startsAt: Date.now() + 3600_000, timeZone: "Asia/Shanghai", cadence: "daily",
+  });
+  const skill = source.skills.import("---\nname: day-plan\ndescription: 核对当天的计划\n---\n检查当天的计划。\n");
+  const pack = version => exportKpackArchive(source, {
+    title: "日程套件", version, slug: "daily", skillIds: [skill.id], scheduleIds: [schedule.id],
+  });
+  const origin = { source: "cloud", sourceSlug: "daily", templateId: "catalog-daily", originServerUrl: "https://market.test" };
+  const first = await installKpackArchive(target, pack("1.0.0").archiveBase64, origin);
+  const selection = { scheduleIds: [first.created.automations[0].id] };
+  const preflight = buildPackDraftPreflight(target, selection);
+  assert.equal(preflight.detectedRemixedFrom?.slug, "daily");
+  assert.equal(preflight.detectedRemixedFrom?.version, "1.0.0");
+  const exported = exportKpackArchive(target, { ...selection, title: "定时检查" });
+  assert.deepEqual(exported.manifest.remixedFrom, preflight.detectedRemixedFrom);
+
+  const v2 = pack("2.0.0");
+  const skipped = await installKpackArchive(target, v2.archiveBase64, { ...origin, conflictMode: "skip" });
+  assert.equal(skipped.skipped.length, 2);
+  assert.equal(skipped.installedRecordId, "");
+  assert.equal(listInstalledTemplates(target)[0].id, first.installedRecordId);
+  const missingFiles = createZipArchive([{ name: "manifest.json", data: Buffer.from(JSON.stringify(v2.manifest)) }]);
+  const failed = await installKpackArchive(target, missingFiles, {
+    ...origin, templateId: "another-template", selectedAutomationKeys: [],
+  });
+  assert.ok(failed.warnings.length);
+  assert.equal(failed.installedRecordId, "");
+  assert.equal(listInstalledTemplates(target).length, 1);
+
+  const copy = await installKpackArchive(target, v2.archiveBase64, { ...origin, selectedSkillIds: [] });
+  const second = await installKpackArchive(target, v2.archiveBase64, {
+    ...origin, selectedAutomationKeys: [], conflictMode: "overwrite",
+  });
+  const records = listInstalledTemplates(target);
+  assert.equal(records.length, 1);
+  assert.equal(records[0].id, second.installedRecordId);
+  assert.deepEqual(records[0].previousVersions, ["1.0.0"]);
+  assert.deepEqual(records[0].entityIds.skills, [skill.id]);
+  assert.deepEqual(records[0].entityIds.automations, []);
+  assert.deepEqual(records[0].previousEntityIds.skills, []);
+  assert.deepEqual(records[0].previousEntityIds.automations, [copy.created.automations[0].id, ...selection.scheduleIds]);
+  const oldSource = findRemixSourceForEntities(target, selection);
+  assert.equal(oldSource?.slug, "daily");
+  assert.equal(oldSource?.version, undefined, "An earlier copy must not inherit the latest version");
+  await installKpackArchive(target, pack("1.0.0").archiveBase64, { ...origin, conflictMode: "overwrite" });
+  assert.deepEqual(listInstalledTemplates(target)[0].previousVersions, ["2.0.0"]);
+});
+
+test("Acquisitions isolate public, team, file and replacement templates and bound retained history", async t => {
+  const source = new AgentStore(makeTempDir(t));
+  const target = new AgentStore(makeTempDir(t));
+  t.after(() => { source.close(); target.close(); });
+  const shortcut = source.workspace.upsertQuickAction({
+    title: "核对", kind: "agent_prompt", slashSlug: "audit", promptTemplate: "核对日程",
+  });
+  const install = (version, extra = {}) => {
+    const { archiveBase64 } = exportKpackArchive(source, { title: "Audit", version, playbookIds: [shortcut.id] });
+    return installKpackArchive(target, archiveBase64, {
+      source: "cloud", templateId: "a", sourceSlug: "audit", originServerUrl: "https://example.test/", ...extra,
+    });
+  };
+  await install("1.0.0");
+  const team = { originScope: "space", originSpaceId: "team-a" };
+  await install("1.1.0", team);
+  await install("1.2.0", { ...team, originSpaceId: "team-b" });
+  await install("1.3.0", { templateId: "b" });
+  await install("1.4.0", { originServerUrl: "https://other.test" });
+  await install("1.5.0", { source: "file" });
+  await install("1.5.0", { source: "file" });
+  const initial = listInstalledTemplates(target);
+  assert.equal(initial.length, 7);
+  assert.ok(initial.every(rec => !rec.previousEntityIds && !rec.previousVersions));
+  await install("2.0.0", { ...team, sourceSlug: "audit-renamed" });
+  const updated = listInstalledTemplates(target).find(rec => rec.templateSlug === "audit-renamed");
+  assert.deepEqual(updated.previousVersions, ["1.1.0"]);
+  assert.deepEqual(updated.previousEntityIds.playbooks, initial.find(rec => rec.originSpaceId === "team-a").entityIds.playbooks);
+
+  for (let i = 1; i <= 52; i++) await install(`3.${i}.0`, { originServerUrl: "https://example.test" });
+  const records = listInstalledTemplates(target);
+  assert.equal(records.length, 7);
+  const latest = records.find(rec => rec.version === "3.52.0");
+  assert.deepEqual(latest.previousVersions, Array.from({ length: 10 }, (_, i) => `3.${51 - i}.0`));
+  assert.equal(latest.previousEntityIds.playbooks.length, 50);
+});
+
 test("Standalone schedules bring dependencies by package key without exporting local data or binding an unrelated copy", async t => {
   const dirs = [makeTempDir(t), makeTempDir(t)];
   const [sender, receiver] = dirs.map(dir => new AgentStore(dir));
@@ -638,6 +728,11 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   });
   assert.equal(reInspected.preview.pluginPreviews["demo-wechat"]?.isUpgrade, true);
   assert.ok(reInspected.preview.conflicts.plugins.includes("demo-wechat"));
+  const skipped = await engineB.handle("marketplace_install_remix", {
+    source: "cloud", slug: "demo-wechat", archiveBase64: inspected.archiveBase64, conflictMode: "skip",
+  });
+  assert.equal(skipped.installedRecordId, "");
+  assert.equal(listInstalledTemplates(storeB)[0].id, installed.installedRecordId);
 
   // 3. Re-export installed plugin TOGETHER with a Partner as a .kpack bundle, and install into Workspace C
   const partnerB = storeB.workspace.upsertAgent({

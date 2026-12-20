@@ -377,6 +377,7 @@ export interface InstallKpackOptions {
 }
 
 export interface InstallKpackResult {
+  /** Empty if every selected item failed or was skipped. */
   installedRecordId: string;
   templateSlug: string;
   templateTitle: string;
@@ -408,6 +409,10 @@ export interface InstalledTemplateRecord {
   packSha256?: string;
   remixedFrom?: KpackRemixedFromRef;
   installedAt: number;
+  /** Previous acquisitions of the same cloud resource, most recent first. */
+  previousVersions?: string[];
+  previousEntityIds?: InstalledTemplateRecord["entityIds"];
+  /** Only the entities created or overwritten by this acquisition. */
   entityIds: {
     partners: string[];
     playbooks: string[];
@@ -578,27 +583,44 @@ function writeRemixLedger(store: AgentStore, ledger: TemplateRemixLedgerV1): voi
   });
 }
 
-function upsertRemixLedgerRecord(store: AgentStore, next: InstalledTemplateRecord): void {
+function sameCloudTemplate(a: InstalledTemplateRecord, b: InstalledTemplateRecord): boolean {
+  if (a.source !== "cloud" || b.source !== "cloud") return false;
+  if ((a.originScope ?? "public") !== (b.originScope ?? "public")) return false;
+  if (a.originServerUrl?.replace(/\/+$/, "") !== b.originServerUrl?.replace(/\/+$/, "")) return false;
+  if (a.originSpaceId !== b.originSpaceId || (a.originScope === "space" && !a.originSpaceId)) return false;
+  // Slugs can be reused after a template is removed. Keep identities from
+  // older servers that only supply slugs separate from known template IDs.
+  return a.templateId || b.templateId ? a.templateId === b.templateId : a.templateSlug === b.templateSlug;
+}
+
+function retainAcquisitionHistory(next: InstalledTemplateRecord, prior: InstalledTemplateRecord): void {
+  const versions = new Set([prior.version, ...(prior.previousVersions ?? [])]);
+  versions.delete(next.version);
+  if (versions.size) next.previousVersions = [...versions].slice(0, 10);
+
+  // A partial install or a renamed copy leaves earlier local items in place.
+  // The workspace checks which of these IDs are still available when opening them.
+  const previous = (kind: keyof InstalledTemplateRecord["entityIds"]) => {
+    const ids = new Set([...(prior.entityIds[kind] ?? []), ...(prior.previousEntityIds?.[kind] ?? [])]);
+    for (const id of next.entityIds[kind] ?? []) ids.delete(id);
+    return [...ids].slice(0, 50);
+  };
+  const ids = {
+    partners: previous("partners"), playbooks: previous("playbooks"), tools: previous("tools"),
+    skills: previous("skills"), automations: previous("automations"), plugins: previous("plugins"),
+  };
+  if (Object.values(ids).some(items => items.length)) next.previousEntityIds = ids;
+}
+
+function upsertRemixLedgerRecord(store: AgentStore, input: Omit<InstalledTemplateRecord, "id">): string {
+  if (!Object.values(input.entityIds).some(items => items.length)) return "";
+  const next = { ...input, id: randomUUID() };
   const ledger = readRemixLedger(store);
-  const filtered = ledger.records.filter((r) => {
-    if (next.originScope === "space" && next.originSpaceId) {
-      return !(
-        r.originScope === "space"
-        && r.originSpaceId === next.originSpaceId
-        && (r.templateSlug === next.templateSlug || (next.templateId && r.templateId === next.templateId))
-      );
-    }
-    if (next.source === "cloud" && next.originScope === "public") {
-      return !(
-        r.source === "cloud"
-        && (r.originScope ?? "public") === "public"
-        && r.templateSlug === next.templateSlug
-      );
-    }
-    return true;
-  });
-  filtered.unshift(next);
-  writeRemixLedger(store, { version: 1, records: filtered });
+  const prior = ledger.records.find(r => sameCloudTemplate(r, next));
+  if (prior && Object.values(prior.entityIds).some(items => items.length)) retainAcquisitionHistory(next, prior);
+  const others = ledger.records.filter(r => !sameCloudTemplate(r, next));
+  writeRemixLedger(store, { version: 1, records: [next, ...others] });
+  return next.id;
 }
 
 export function listInstalledTemplates(store: AgentStore): InstalledTemplateRecord[] {
@@ -612,6 +634,7 @@ export function findRemixSourceForEntities(
     playbookIds?: string[];
     toolIds?: string[];
     skillIds?: string[];
+    scheduleIds?: string[];
     pluginSlugs?: string[];
   },
 ): KpackRemixedFromRef | undefined {
@@ -620,25 +643,26 @@ export function findRemixSourceForEntities(
   const pbSet = new Set(selection.playbookIds ?? []);
   const toolSet = new Set(selection.toolIds ?? []);
   const skillSet = new Set(selection.skillIds ?? []);
+  const scheduleSet = new Set(selection.scheduleIds ?? []);
   const pluginSet = new Set(selection.pluginSlugs ?? []);
 
-  for (const rec of records) {
-    const matched =
-      rec.entityIds.partners.some((id) => agentSet.has(id))
-      || rec.entityIds.playbooks.some((id) => pbSet.has(id))
-      || rec.entityIds.tools.some((id) => toolSet.has(id))
-      || rec.entityIds.skills.some((id) => skillSet.has(id))
-      || (rec.entityIds.plugins ?? []).some((slug) => pluginSet.has(slug));
-    if (matched) {
-      return {
-        slug: rec.templateSlug,
-        title: rec.templateTitle,
-        ...(rec.authorName ? { authorName: rec.authorName } : {}),
-        version: rec.version,
-      };
-    }
-  }
-  return undefined;
+  const matches = (ids: InstalledTemplateRecord["entityIds"]) =>
+    ids.partners.some(id => agentSet.has(id))
+    || ids.playbooks.some(id => pbSet.has(id))
+    || ids.tools.some(id => toolSet.has(id))
+    || ids.skills.some(id => skillSet.has(id))
+    || ids.automations?.some(id => scheduleSet.has(id))
+    || ids.plugins?.some(slug => pluginSet.has(slug));
+  const current = records.find(rec => matches(rec.entityIds));
+  const rec = current ?? records.find(rec => rec.previousEntityIds && matches(rec.previousEntityIds));
+  if (!rec) return undefined;
+  return {
+    slug: rec.templateSlug,
+    title: rec.templateTitle,
+    ...(rec.authorName ? { authorName: rec.authorName } : {}),
+    // Earlier copies cannot be attributed to a particular version with certainty.
+    ...(current ? { version: current.version } : {}),
+  };
 }
 
 function collectSkillFilesForPack(
@@ -1262,6 +1286,7 @@ export function buildPackDraftPreflight(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
+    scheduleIds: resolved.schedules.map((s) => s.id),
     pluginSlugs: resolvedPlugins.map((p) => p.slug),
   });
 
@@ -1621,6 +1646,7 @@ export function exportKpackArchive(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
+    scheduleIds: resolved.schedules.map((s) => s.id),
     pluginSlugs: resolvedPlugins.map((p) => p.slug),
   });
 
@@ -2024,12 +2050,10 @@ export async function installKpackArchive(
       });
     }
 
-    const installedRecordId = randomUUID();
     const templateSlug = options.sourceSlug || preview.slug;
     const computedSha = options.packSha256 || sha256Hex(archiveBuf);
     const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
-    upsertRemixLedgerRecord(store, {
-      id: installedRecordId,
+    const installedRecordId = upsertRemixLedgerRecord(store, {
       source: options.source ?? "file",
       templateSlug,
       templateTitle: preview.name,
@@ -2408,12 +2432,10 @@ export async function installKpackArchive(
   }
 
   // 6. Record installation & Remix genealogy in local ledger
-  const installedRecordId = randomUUID();
   const templateSlug = options.sourceSlug || manifest.slug;
   const computedSha = options.packSha256 || sha256Hex(archiveBuf);
   const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
-  upsertRemixLedgerRecord(store, {
-    id: installedRecordId,
+  const installedRecordId = upsertRemixLedgerRecord(store, {
     source: options.source ?? "file",
     templateSlug,
     templateTitle: manifest.title,
