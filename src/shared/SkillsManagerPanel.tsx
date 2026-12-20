@@ -39,6 +39,9 @@ type ConfirmDialog =
 
 export interface SkillsManagerPanelProps {
   mode: "global" | "partner";
+  onDiscover?: () => void;
+  focusSkillId?: string;
+  onConsumeFocusSkill?: () => void;
   /** Partner mode: currently bound skill IDs on the partner draft. */
   selectedIds?: readonly string[];
   /** Partner mode: toggles a skill binding on the partner draft. */
@@ -61,6 +64,9 @@ function errorText(err: unknown): string {
 
 export function SkillsManagerPanel({
   mode,
+  onDiscover,
+  focusSkillId,
+  onConsumeFocusSkill,
   selectedIds = [],
   onToggleSelect,
   onClearSelected,
@@ -148,6 +154,18 @@ export function SkillsManagerPanel({
   useEffect(() => {
     void loadSkills();
   }, [loadSkills]);
+
+  useEffect(() => {
+    if (mode !== "global" || !focusSkillId || !skills) return;
+    const skill = skills.find((item) => item.id === focusSkillId);
+    if (skill) {
+      setSearchQuery("");
+      setInspectSkillId(skill.id);
+    } else {
+      showNotice(tr("本机未找到该技能，可能已移除。", "This skill is no longer installed."), { tone: "info" });
+    }
+    onConsumeFocusSkill?.();
+  }, [mode, focusSkillId, skills, onConsumeFocusSkill, showNotice, tr]);
 
   useEffect(() => {
     if (!moreMenuOpen) return;
@@ -815,6 +833,11 @@ export function SkillsManagerPanel({
           <h3>{tr("我的技能", "My Skills")}</h3>
           {customSkills.length > 0 && (
             <span className="skm-section-count">{customSkills.length}</span>
+          )}
+          {mode === "global" && onDiscover && (
+            <button type="button" className="skm-link-btn" onClick={onDiscover}>
+              {tr("去广场发现", "Browse Marketplace")}
+            </button>
           )}
         </div>
         <div className="skm-card">

@@ -69,3 +69,20 @@ test("legacy tools are available together without a project, including after arc
   const settings = render(ToolSettingsModal, { tool: tools[0], open: true });
   assert.doesNotMatch(settings, /项目|复用改造|Project|Make Reusable/);
 });
+
+test("managing a marketplace tool opens only its settings, even with a competing slug or stale list", async () => {
+  const { ToolsWorkspaceView } = await views;
+  const other = { ...tools[0], slug: "imported", hasCustomView: true };
+  const target = { ...tools[1], id: "imported", hasCustomView: true };
+  const launchRequest = { toolId: target.id, nonce: 1, intent: "manage" };
+  const managed = render(ToolsWorkspaceView, { tools: [other, target], launchRequest });
+  assert.match(managed, /tool-settings-modal/);
+  assert.match(managed, /<h2[^>]*>[^<]*活动成果[^<]*<\/h2>/);
+  assert.doesNotMatch(managed, /tools-ws-a2ui-frame|tools-ws-schema-scroll/);
+  const stale = render(ToolsWorkspaceView, { tools: [other], launchRequest });
+  assert.doesNotMatch(stale, /tool-settings-modal|tools-ws-a2ui-frame|tools-ws-schema-scroll/);
+  const regular = render(ToolsWorkspaceView, { tools: [other, target], launchRequest: { toolId: target.id, nonce: 2 } });
+  assert.match(regular, /tools-ws-a2ui-frame/);
+  assert.match(regular, /class="tools-ws-stage" aria-label="活动成果"/);
+  assert.doesNotMatch(regular, /tool-settings-modal/);
+});

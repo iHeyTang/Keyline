@@ -1282,7 +1282,7 @@ export class ConnectorManager {
       this.setEndpointStatus(
         endpointId,
         "error",
-        `连接器插件（${endpoint.platform}）缺失或已停用。在插件广场安装或启用后将恢复原账号和绑定。`,
+        `连接器插件（${endpoint.platform}）缺失或已停用。请到广场安装，或在「设置 → 插件」启用，原账号和绑定会自动恢复。`,
       );
       return;
     }

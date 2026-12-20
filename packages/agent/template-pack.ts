@@ -1,4 +1,5 @@
 import { verifyProviderPackage } from "./connectors/provider-loader.ts";
+import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,6 +35,7 @@ import {
   KEYLINE_PLUGIN_MANIFEST_FILE,
   type KeylinePluginImportPreview,
   type KeylinePluginManifest,
+  type KeylinePluginRecord,
   type KeylinePluginOs,
 } from "./plugins/types.ts";
 import type {
@@ -366,6 +368,9 @@ export interface InstallKpackOptions {
   selectedSkillIds?: string[];
   selectedAutomationKeys?: string[];
   selectedPluginSlugs?: string[];
+  /** Explicitly confirmed in the interactive preview. Never derive consent during installation. */
+  approvedPluginChanges?: ReadonlyMap<string, string>;
+  reviewedArchiveSha256?: string;
   partnerOverrides?: Record<string, KpackPartnerOverride>;
   source?: "cloud" | "file";
   sourceSlug?: string;
@@ -379,6 +384,7 @@ export interface InstallKpackOptions {
 }
 
 export interface InstallKpackResult {
+  /** Empty if every selected item failed or was skipped. */
   installedRecordId: string;
   templateSlug: string;
   templateTitle: string;
@@ -410,6 +416,12 @@ export interface InstalledTemplateRecord {
   packSha256?: string;
   remixedFrom?: KpackRemixedFromRef;
   installedAt: number;
+  /** Previous acquisitions of the same cloud resource, most recent first. */
+  previousVersions?: string[];
+  previousEntityIds?: InstalledTemplateRecord["entityIds"];
+  /** Local package identities for the retained plugin slugs. Never included in shared manifests. */
+  pluginInstallIds?: Record<string, string>;
+  /** Only the entities created or overwritten by this acquisition. */
   entityIds: {
     partners: string[];
     playbooks: string[];
@@ -580,27 +592,48 @@ function writeRemixLedger(store: AgentStore, ledger: TemplateRemixLedgerV1): voi
   });
 }
 
-function upsertRemixLedgerRecord(store: AgentStore, next: InstalledTemplateRecord): void {
+function sameCloudTemplate(a: InstalledTemplateRecord, b: InstalledTemplateRecord): boolean {
+  if (a.source !== "cloud" || b.source !== "cloud") return false;
+  if ((a.originScope ?? "public") !== (b.originScope ?? "public")) return false;
+  if (a.originServerUrl?.replace(/\/+$/, "") !== b.originServerUrl?.replace(/\/+$/, "")) return false;
+  if (a.originSpaceId !== b.originSpaceId || (a.originScope === "space" && !a.originSpaceId)) return false;
+  // Slugs can be reused after a template is removed. Keep identities from
+  // older servers that only supply slugs separate from known template IDs.
+  return a.templateId || b.templateId ? a.templateId === b.templateId : a.templateSlug === b.templateSlug;
+}
+
+function retainAcquisitionHistory(next: InstalledTemplateRecord, prior: InstalledTemplateRecord): void {
+  const versions = new Set([prior.version, ...(prior.previousVersions ?? [])]);
+  versions.delete(next.version);
+  if (versions.size) next.previousVersions = [...versions].slice(0, 10);
+
+  // A partial install or a renamed copy leaves earlier local items in place.
+  // The workspace checks which of these IDs are still available when opening them.
+  const previous = (kind: keyof InstalledTemplateRecord["entityIds"]) => {
+    const ids = new Set([...(prior.entityIds[kind] ?? []), ...(prior.previousEntityIds?.[kind] ?? [])]);
+    for (const id of next.entityIds[kind] ?? []) ids.delete(id);
+    return [...ids].slice(0, 50);
+  };
+  const ids = {
+    partners: previous("partners"), playbooks: previous("playbooks"), tools: previous("tools"),
+    skills: previous("skills"), automations: previous("automations"), plugins: previous("plugins"),
+  };
+  if (Object.values(ids).some(items => items.length)) next.previousEntityIds = ids;
+  for (const slug of ids.plugins) {
+    const id = prior.pluginInstallIds?.[slug];
+    if (typeof id === "string") (next.pluginInstallIds ??= {})[slug] = id;
+  }
+}
+
+function upsertRemixLedgerRecord(store: AgentStore, input: Omit<InstalledTemplateRecord, "id">): string {
+  if (!Object.values(input.entityIds).some(items => items.length)) return "";
+  const next = { ...input, id: randomUUID() };
   const ledger = readRemixLedger(store);
-  const filtered = ledger.records.filter((r) => {
-    if (next.originScope === "space" && next.originSpaceId) {
-      return !(
-        r.originScope === "space"
-        && r.originSpaceId === next.originSpaceId
-        && (r.templateSlug === next.templateSlug || (next.templateId && r.templateId === next.templateId))
-      );
-    }
-    if (next.source === "cloud" && next.originScope === "public") {
-      return !(
-        r.source === "cloud"
-        && (r.originScope ?? "public") === "public"
-        && r.templateSlug === next.templateSlug
-      );
-    }
-    return true;
-  });
-  filtered.unshift(next);
-  writeRemixLedger(store, { version: 1, records: filtered });
+  const prior = ledger.records.find(r => sameCloudTemplate(r, next));
+  if (prior && Object.values(prior.entityIds).some(items => items.length)) retainAcquisitionHistory(next, prior);
+  const others = ledger.records.filter(r => !sameCloudTemplate(r, next));
+  writeRemixLedger(store, { version: 1, records: [next, ...others] });
+  return next.id;
 }
 
 export function listInstalledTemplates(store: AgentStore): InstalledTemplateRecord[] {
@@ -614,33 +647,39 @@ export function findRemixSourceForEntities(
     playbookIds?: string[];
     toolIds?: string[];
     skillIds?: string[];
+    scheduleIds?: string[];
     pluginSlugs?: string[];
   },
+  pluginRegistry?: KeylinePluginRegistry,
 ): KpackRemixedFromRef | undefined {
   const records = listInstalledTemplates(store);
   const agentSet = new Set(selection.agentIds ?? []);
   const pbSet = new Set(selection.playbookIds ?? []);
   const toolSet = new Set(selection.toolIds ?? []);
   const skillSet = new Set(selection.skillIds ?? []);
-  const pluginSet = new Set(selection.pluginSlugs ?? []);
+  const scheduleSet = new Set(selection.scheduleIds ?? []);
+  const plugins = new Map((selection.pluginSlugs ?? []).map(slug => [slug, pluginRegistry?.getPlugin(slug)]));
 
-  for (const rec of records) {
-    const matched =
-      rec.entityIds.partners.some((id) => agentSet.has(id))
-      || rec.entityIds.playbooks.some((id) => pbSet.has(id))
-      || rec.entityIds.tools.some((id) => toolSet.has(id))
-      || rec.entityIds.skills.some((id) => skillSet.has(id))
-      || (rec.entityIds.plugins ?? []).some((slug) => pluginSet.has(slug));
-    if (matched) {
-      return {
-        slug: rec.templateSlug,
-        title: rec.templateTitle,
-        ...(rec.authorName ? { authorName: rec.authorName } : {}),
-        version: rec.version,
-      };
-    }
-  }
-  return undefined;
+  const matches = (record: InstalledTemplateRecord, ids: InstalledTemplateRecord["entityIds"]) =>
+    ids.partners.some(id => agentSet.has(id))
+    || ids.playbooks.some(id => pbSet.has(id))
+    || ids.tools.some(id => toolSet.has(id))
+    || ids.skills.some(id => skillSet.has(id))
+    || ids.automations?.some(id => scheduleSet.has(id))
+    || ids.plugins?.some(slug => {
+      const plugin = plugins.get(slug);
+      return plugin && matchesPluginAcquisition(record, plugin);
+    });
+  const current = records.find(rec => matches(rec, rec.entityIds));
+  const rec = current ?? records.find(rec => rec.previousEntityIds && matches(rec, rec.previousEntityIds));
+  if (!rec) return undefined;
+  return {
+    slug: rec.templateSlug,
+    title: rec.templateTitle,
+    ...(rec.authorName ? { authorName: rec.authorName } : {}),
+    // Earlier copies cannot be attributed to a particular version with certainty.
+    ...(current ? { version: current.version } : {}),
+  };
 }
 
 function collectSkillFilesForPack(
@@ -899,6 +938,7 @@ interface ResolvedPluginPackItem {
   slug: string;
   archiveBuf: Buffer;
   preview: KeylinePluginImportPreview;
+  fromRegistry: boolean;
 }
 
 function resolvePluginsForPack(
@@ -914,7 +954,7 @@ function resolvePluginsForPack(
     const archiveBuf = Buffer.from(cleaned, "base64");
     const preview = inspectPluginArchiveBuffer(archiveBuf, pluginRegistry, "publish");
     seen.add(preview.slug.toLowerCase());
-    items.push({ slug: preview.slug, archiveBuf, preview });
+    items.push({ slug: preview.slug, archiveBuf, preview, fromRegistry: false });
   }
 
   for (const rawSlug of input.pluginSlugs ?? []) {
@@ -928,7 +968,7 @@ function resolvePluginsForPack(
       const exported = pluginRegistry.exportPluginArchive(slug);
       const preview = inspectPluginArchiveBuffer(exported.archive, pluginRegistry, "publish");
       seen.add(preview.slug.toLowerCase());
-      items.push({ slug: preview.slug, archiveBuf: exported.archive, preview });
+      items.push({ slug: preview.slug, archiveBuf: exported.archive, preview, fromRegistry: true });
     } catch (err) {
       warnings.push(`能力插件「${slug}」导出失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1276,8 +1316,9 @@ export function buildPackDraftPreflight(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
-    pluginSlugs: resolvedPlugins.map((p) => p.slug),
-  });
+    scheduleIds: resolved.schedules.map((s) => s.id),
+    pluginSlugs: resolvedPlugins.filter(p => p.fromRegistry).map(p => p.slug),
+  }, pluginRegistry);
 
   return {
     suggestedKind,
@@ -1635,8 +1676,9 @@ export function exportKpackArchive(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
-    pluginSlugs: resolvedPlugins.map((p) => p.slug),
-  });
+    scheduleIds: resolved.schedules.map((s) => s.id),
+    pluginSlugs: resolvedPlugins.filter(p => p.fromRegistry).map(p => p.slug),
+  }, pluginRegistry);
 
   const manifest: KpackManifestV1 = {
     format: KPACK_FORMAT_V1,
@@ -2015,6 +2057,27 @@ export async function installKpackArchive(
   const archiveBuf = typeof archiveInput === "string" ? Buffer.from(archiveInput, "base64") : archiveInput;
   const conflictMode: KpackConflictMode = options.conflictMode ?? "rename_copy";
   const selectedPlugins = options.selectedPluginSlugs ? new Set(options.selectedPluginSlugs) : null;
+  const pluginInstallIds: Record<string, string> = {};
+  const installedPlugin = (record: KeylinePluginRecord) => {
+    if (record.packageInstallId) pluginInstallIds[record.slug] = record.packageInstallId;
+    const { name, version, contributes } = record.manifest;
+    return {
+      slug: record.slug, name, version,
+      hasConnectors: Boolean(contributes.provider || contributes.connectors?.length),
+    };
+  };
+  const approvals = options.approvedPluginChanges;
+  if (approvals?.size && options.reviewedArchiveSha256 !== sha256Hex(archiveBuf)) {
+    throw new Error("安装包已变更，请重新打开预览并确认新增权限。");
+  }
+  // Check the complete selection before writing a bundle. The registry still
+  // independently verifies the original approval at each individual import.
+  function checkPluginApproval(preview: KeylinePluginImportPreview) {
+    const approved = approvals?.get(preview.slug);
+    if (preview.changeKey !== approved || (preview.addedPermissions?.length && !approved)) {
+      throw new Error(`插件「${preview.name}」的新增权限尚未确认或已变更，请重新打开预览并确认。`);
+    }
+  }
 
   // Handle native standalone .kplugin archive directly!
   if (isNativeKpluginArchive(archiveBuf)) {
@@ -2038,24 +2101,19 @@ export async function installKpackArchive(
     } else if (preview.isUpgrade && conflictMode === "skip") {
       skipped.push(`能力插件「${preview.name}」已安装，已跳过`);
     } else {
+      checkPluginApproval(preview);
       const record = await pluginRegistry.importPlugin({
         archiveBuffer: archiveBuf,
+        approvedChange: approvals?.get(preview.slug),
         enable: true,
       });
-      created.plugins.push({
-        slug: record.slug,
-        name: record.manifest.name,
-        version: record.manifest.version,
-        hasConnectors: (record.manifest.contributes.connectors?.length ?? 0) > 0,
-      });
+      created.plugins.push(installedPlugin(record));
     }
 
-    const installedRecordId = randomUUID();
     const templateSlug = options.sourceSlug || preview.slug;
     const computedSha = options.packSha256 || sha256Hex(archiveBuf);
     const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
-    upsertRemixLedgerRecord(store, {
-      id: installedRecordId,
+    const installedRecordId = upsertRemixLedgerRecord(store, {
       source: options.source ?? "file",
       templateSlug,
       templateTitle: preview.name,
@@ -2069,6 +2127,7 @@ export async function installKpackArchive(
       ...(options.templateId ? { templateId: options.templateId } : {}),
       packSha256: computedSha,
       installedAt: Date.now(),
+      pluginInstallIds,
       entityIds: {
         partners: [],
         playbooks: [],
@@ -2119,6 +2178,7 @@ export async function installKpackArchive(
       if (!bytes) throw new Error(`能力插件「${ref.name}」归档缺失。`);
       const preview = inspectPluginArchiveBuffer(bytes, pluginRegistry);
       if (preview.slug !== ref.slug) throw new Error("插件标识与套装清单不一致。");
+      checkPluginApproval(preview);
     }
   }
 
@@ -2142,14 +2202,10 @@ export async function installKpackArchive(
     try {
       const record = await pluginRegistry.importPlugin({
         archiveBuffer: pluginBuf,
+        approvedChange: approvals?.get(pluginRef.slug),
         enable: true,
       });
-      created.plugins.push({
-        slug: record.slug,
-        name: record.manifest.name,
-        version: record.manifest.version,
-        hasConnectors: (record.manifest.contributes.connectors?.length ?? 0) > 0,
-      });
+      created.plugins.push(installedPlugin(record));
     } catch (err) {
       warnings.push(`安装能力插件「${pluginRef.name}」失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -2463,7 +2519,6 @@ export async function installKpackArchive(
   }
 
   // 6. Record installation & Remix genealogy in local ledger
-  const installedRecordId = randomUUID();
   const templateSlug = options.sourceSlug || manifest.slug;
   if (!Object.values(created).some(list => list.length)) {
     // A no-op should not replace an earlier installation's link to its original assets.
@@ -2471,8 +2526,7 @@ export async function installKpackArchive(
   }
   const computedSha = options.packSha256 || sha256Hex(archiveBuf);
   const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
-  upsertRemixLedgerRecord(store, {
-    id: installedRecordId,
+  const installedRecordId = upsertRemixLedgerRecord(store, {
     source: options.source ?? "file",
     templateSlug,
     templateTitle: manifest.title,
@@ -2487,6 +2541,7 @@ export async function installKpackArchive(
     packSha256: computedSha,
     ...(manifest.remixedFrom ? { remixedFrom: manifest.remixedFrom } : {}),
     installedAt: Date.now(),
+    ...(created.plugins.length ? { pluginInstallIds } : {}),
     entityIds: {
       partners: created.partners.map((p) => p.id),
       playbooks: created.playbooks.map((p) => p.id),

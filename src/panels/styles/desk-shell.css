@@ -2787,6 +2787,13 @@ button.pp-list-row[aria-selected="true"],
   gap: 1px;
 }
 
+.pp-partner-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+}
+
 .pp-rail-group-head {
   display: flex;
   align-items: center;

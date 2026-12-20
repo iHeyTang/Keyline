@@ -1,5 +1,6 @@
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryWatcherTitle } from "./automation-view-model";
+import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
@@ -3314,6 +3315,11 @@ export function SettingsView({
   onConsumePendingConnectorConnect,
   onRequestConnectorConnect,
   onOpenMarketplace,
+  focusResource,
+  onConsumeResource,
+  onManagePlugin,
+  onSharePlugin,
+  onUpdatePlugin,
 }: {
   location: SettingsLocation;
   localWorkspace?: LocalWorkspaceSettings;
@@ -3333,6 +3339,11 @@ export function SettingsView({
   onConsumePendingConnectorConnect?: () => void;
   onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: (kind?: string) => void;
+  focusResource?: { kind: "skill" | "plugin"; id: string } | null;
+  onConsumeResource?: () => void;
+  onManagePlugin?: (slug: string) => void;
+  onSharePlugin?: (slug: string) => void;
+  onUpdatePlugin?: (target: TemplateInspectTarget) => void;
 }) {
   const { locale, tr } = useI18n();
   const location = useMemo(() => resolveSettingsLocation(requestedLocation), [requestedLocation]);
@@ -3396,13 +3407,21 @@ export function SettingsView({
               {activePage === "skills" && (
                 <section className="settings-page">
                   <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取技能…", "Loading Skills…")}</p>}>
-                    <AgentSkills />
+                    <AgentSkills
+                      focusSkillId={focusResource?.kind === "skill" ? focusResource.id : undefined}
+                      onConsumeFocusSkill={onConsumeResource}
+                      onDiscover={onOpenMarketplace ? () => onOpenMarketplace("skill") : undefined}
+                    />
                   </Suspense>
                 </section>
               )}
               {activePage === "plugins" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取插件…", "Loading Plugins…")}</p>}>
                   <PluginsSettings
+                    focusPluginSlug={focusResource?.kind === "plugin" ? focusResource.id : undefined}
+                    onConsumeFocusPlugin={onConsumeResource}
+                    onUpdatePlugin={onUpdatePlugin}
+                    onSharePlugin={onSharePlugin}
                     onConnectPlatform={onRequestConnectorConnect}
                     onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}
                   />
@@ -3411,6 +3430,7 @@ export function SettingsView({
               {activePage === "connections" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取外部连接…", "Loading Connections…")}</p>}>
                   <ConnectionsSettings
+                    onManagePlugin={onManagePlugin}
                     partnerConnections={partnerConnections}
                     onOpenNotifications={() => onChangePage("notifications", "mobile-approval")}
                     onOpenMarketplace={onOpenMarketplace ? () => onOpenMarketplace("plugin") : undefined}

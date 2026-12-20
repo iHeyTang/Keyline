@@ -142,6 +142,7 @@ export interface AutomationCenterViewProps {
   onClearSearch: () => void;
   onClearAgentFilter: () => void;
   onToggleSchedule: (scheduleId: string, enabled: boolean) => void;
+  onShareSchedule?: (schedule: TaskSchedule) => void;
   onDeleteSchedule: (scheduleId: string) => void;
   onEditSchedule?: (schedule: TaskSchedule) => void;
   onRunScheduleNow?: (scheduleId: string) => Promise<void> | void;
@@ -189,6 +190,7 @@ export function AutomationCenterView({
   onClearSearch,
   onClearAgentFilter,
   onToggleSchedule,
+  onShareSchedule,
   onDeleteSchedule,
   onEditSchedule,
   onRunScheduleNow,
@@ -322,6 +324,7 @@ export function AutomationCenterView({
     ghEndpointLabel?: string;
     runAction?: { label: string; busyLabel: string; busy: boolean; disabled: boolean; run: () => void };
     onEdit?: () => void;
+    onShare?: () => void;
     onToggle?: (enabled: boolean) => void;
     onDelete?: () => void;
   } => {
@@ -405,6 +408,7 @@ export function AutomationCenterView({
             }
           : {}),
         ...(onEditSchedule ? { onEdit: () => onEditSchedule(s) } : {}),
+        ...(onShareSchedule ? { onShare: () => onShareSchedule(s) } : {}),
         ...(!needsSetup ? { onToggle: (enabled: boolean) => onToggleSchedule(s.id, enabled) } : {}),
         onDelete: () => onDeleteSchedule(s.id),
       };
@@ -610,6 +614,9 @@ export function AutomationCenterView({
       ? [
           {
             actions: [
+              ...(focusedSummary.onShare
+                ? [{ title: tr("分享到广场 / 打包…", "Share to Marketplace / Export…"), onSelect: focusedSummary.onShare }]
+                : []),
               ...(focusedSummary.onEdit
                 ? [{ title: tr("编辑配置", "Edit Configuration"), onSelect: focusedSummary.onEdit }]
                 : []),
@@ -1210,6 +1217,9 @@ export function AutomationCenterView({
                             disabled: info.runAction.disabled,
                             onSelect: info.runAction.run,
                           }]
+                        : []),
+                      ...(info.onShare
+                        ? [{ title: tr("分享到广场 / 打包…", "Share to Marketplace / Export…"), onSelect: info.onShare }]
                         : []),
                       ...(info.onEdit
                         ? [{

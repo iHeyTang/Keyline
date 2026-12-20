@@ -1491,6 +1491,7 @@ export class AgentEngine {
         let source: "cloud" | "file" = "file";
         let sourceSlug = params.slug?.trim() || undefined;
         let sourceAuthorName: string | undefined;
+        let templateId: string | undefined;
         if (params.archivePath?.trim()) {
           archiveBuf = readLocalArchiveFile(params.archivePath, ".kpack 模板包文件", 48 * 1024 * 1024).data;
           source = "file";
@@ -1505,6 +1506,7 @@ export class AgentEngine {
           source = downloaded.source;
           sourceSlug = slug;
           sourceAuthorName = downloaded.detail?.authorName || undefined;
+          templateId = downloaded.detail?.id;
         }
         const installed = await installKpackArchive(
           this.store,
@@ -1520,6 +1522,7 @@ export class AgentEngine {
             source,
             sourceSlug,
             sourceAuthorName,
+            ...(source === "cloud" ? { originServerUrl: this.spaceClient.getServerUrl(), templateId } : {}),
           },
           this.plugins,
         );
@@ -1529,7 +1532,7 @@ export class AgentEngine {
         if (installed.created.plugins.length > 0) {
           this.pluginCatalogChanged();
         }
-        if (source === "cloud" && sourceSlug) {
+        if (installed.installedRecordId && source === "cloud" && sourceSlug) {
           void this.marketplaceClient.recordCloudInstall(sourceSlug);
         }
         this.publish(this.snapshot());
@@ -7014,6 +7017,7 @@ export class AgentEngine {
             tag: typeof args.tag === "string" ? args.tag : undefined,
             featuredOnly: args.featuredOnly === true,
             officialOnly: args.officialOnly === true,
+            withAutomations: args.withAutomations === true,
             pinnedOnly: args.pinnedOnly === true,
             spaceId,
             sort: (typeof args.sort === "string" ? args.sort : "popular") as MarketplaceSortMode,
@@ -7347,6 +7351,11 @@ export class AgentEngine {
       case "marketplace_install_remix": {
         const toOptStrList = (v: unknown) =>
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : undefined;
+        const approvals = args.approvedPluginChanges;
+        const approvedPluginChanges = approvals && typeof approvals === "object" && !Array.isArray(approvals)
+          ? new Map(Object.entries(approvals).filter((entry): entry is [string, string] =>
+            typeof entry[1] === "string" && /^[a-f0-9]{64}$/.test(entry[1])))
+          : undefined;
         const conflictMode = (
           args.conflictMode === "overwrite" || args.conflictMode === "skip" ? args.conflictMode : "rename_copy"
         ) as KpackConflictMode;
@@ -7411,6 +7420,8 @@ export class AgentEngine {
               selectedSkillIds: toOptStrList(args.selectedSkillIds),
               selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
               selectedPluginSlugs: toOptStrList(args.selectedPluginSlugs),
+              approvedPluginChanges,
+              reviewedArchiveSha256: typeof args.reviewedArchiveSha256 === "string" ? args.reviewedArchiveSha256 : undefined,
               partnerOverrides,
               source,
               sourceSlug,
@@ -7431,7 +7442,7 @@ export class AgentEngine {
           if (installed.created.plugins.length > 0) {
             this.pluginCatalogChanged();
           }
-          if (source === "cloud" && sourceSlug) {
+          if (installed.installedRecordId && source === "cloud" && sourceSlug) {
             void this.marketplaceClient.recordCloudInstall(sourceSlug, { spaceId });
           }
           this.publish(this.snapshot());

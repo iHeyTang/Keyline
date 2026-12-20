@@ -14,6 +14,7 @@ import type {
   ConnectorPlatform,
   ConnectorPlatformMeta,
   ConnectorVerifyResult,
+  KeylinePluginRecord,
   PlatformEndpoint,
   PlatformEndpointSummary,
   PlatformEndpointUpsertInput,
@@ -48,6 +49,7 @@ import {
   mergePlatformCatalog, pluginVersionLabel, usesGenericFields,
 } from "../plugins/connector-catalog";
 import { SettingsHeading } from "./controls";
+import { connectorRecovery } from "./plugin-management";
 
 interface QrBeginResponse {
   sessionId: string;
@@ -111,6 +113,10 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
+function connectorUnavailable(platform: ConnectorPlatform, inCatalog: boolean) {
+  return isExternalPlatformId(platform) ? !inCatalog : providerUnavailable(platform);
+}
+
 function errorText(err: unknown): string {
   if (typeof err === "string") return err;
   if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
@@ -169,12 +175,14 @@ export function ConnectionsSettings({
   partnerConnections,
   onOpenNotifications,
   onOpenMarketplace,
+  onManagePlugin,
   pendingConnectRequest,
   onConsumePendingConnect,
 }: {
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   onOpenNotifications?: () => void;
   onOpenMarketplace?: () => void;
+  onManagePlugin?: (slug: string) => void;
   pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnect?: () => void;
 }) {
@@ -194,6 +202,7 @@ export function ConnectionsSettings({
       onOpen={() => setSelection({ slug: item.plugin.slug, accountId: item.account.id })} />
   );
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
+  const [installedPlugins, setInstalledPlugins] = useState<KeylinePluginRecord[]>();
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const showNotice = useNotice();
@@ -273,8 +282,15 @@ export function ConnectionsSettings({
         workspaceRpc<ConnectorPlatformMeta[]>("connector_platforms_list").catch(() => []),
       ]);
       if (generation !== loadGeneration.current) return;
-      setSummaries(Array.isArray(list) ? list : []);
-      setPlatformCatalog(Array.isArray(catalog) ? catalog : []);
+      const endpoints = Array.isArray(list) ? list : [];
+      const platforms = Array.isArray(catalog) ? catalog : [];
+      const needsRecovery = endpoints.some(({ endpoint }) =>
+        connectorUnavailable(endpoint.platform, platforms.some(item => item.platform === endpoint.platform)));
+      const installed = needsRecovery ? await workspaceRpc<KeylinePluginRecord[]>("plugins_list").catch(() => undefined) : undefined;
+      if (generation !== loadGeneration.current) return;
+      setInstalledPlugins(Array.isArray(installed) ? installed : undefined);
+      setSummaries(endpoints);
+      setPlatformCatalog(platforms);
     } catch (err) {
       if (generation === loadGeneration.current) setError(errorText(err));
     } finally {
@@ -709,7 +725,8 @@ export function ConnectionsSettings({
                 const accountView = accountPlugin(endpoint.platform);
                 const { status, lastError } = getConnectorStatus(endpoint);
                 const st = getStatusMeta(status, t);
-                const unavailable = providerUnavailable(endpoint.platform);
+                const unavailable = connectorUnavailable(endpoint.platform, catalogByPlatform.has(endpoint.platform));
+                const recovery = unavailable ? connectorRecovery(endpoint.platform, installedPlugins) : undefined;
                 const liveState = !unavailable && endpoint.enabled ? st.state : "offline";
                 const busy = busyId === endpoint.id;
                 const platformShort = getShort(endpoint.platform);
@@ -733,7 +750,10 @@ export function ConnectionsSettings({
                           </div>
                           <div className="pp-conn-live-sub" style={{ flexWrap: "wrap", gap: 6 }}>
                             <span className="pp-conn-status-text" data-state={liveState}>
-                              {unavailable ? t("请安装或启用对应插件，原账号已保留", "Install or enable the plugin to restore this saved account") : endpoint.enabled ? st.label : t("已停用", "Disabled")}
+                              {recovery?.kind === "missing" ? t("插件未安装，原账号已保留", "Plugin missing. Your account is saved.")
+                                : recovery?.kind === "installed" && !recovery.enabled ? t("插件已停用，原账号已保留", "Plugin disabled. Your account is saved.")
+                                : recovery ? t("插件暂不可用，原账号已保留", "Plugin unavailable. Your account is saved.")
+                                : endpoint.enabled ? st.label : t("已停用", "Disabled")}
                             </span>
                             {accountView ? <accountView.LiveStats item={item} /> : (
                               <>
@@ -772,9 +792,17 @@ export function ConnectionsSettings({
 
                       <div className="pp-conn-live-trail">
                         <div className="pp-conn-live-actions">
-                          {unavailable ? (
+                          {recovery?.kind === "installed" ? (
+                            onManagePlugin && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={() => onManagePlugin(recovery.slug)}>
+                              {recovery.enabled ? t("管理插件", "Manage Plugin") : t("去启用插件", "Open Plugin Settings")}
+                            </button>
+                          ) : recovery?.kind === "missing" ? (
                             onOpenMarketplace && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpenMarketplace}>
-                              {t("打开插件广场", "Open Marketplace")}
+                              {t("去广场安装", "Install from Marketplace")}
+                            </button>
+                          ) : recovery ? (
+                            <button type="button" className="pp-conn-act-btn" disabled={loading} onClick={() => void loadSummaries()}>
+                              {t("重试", "Retry")}
                             </button>
                           ) : <>
                           <button
@@ -814,7 +842,7 @@ export function ConnectionsSettings({
                       </div>
                     </div>
 
-                    {lastError && endpoint.enabled && (
+                    {lastError && endpoint.enabled && !unavailable && (
                       <div className="pp-conn-warn-banner">
                         {t("最近异常：{error}", "Last error: {error}", { error: lastError })}
                       </div>
@@ -882,7 +910,7 @@ export function ConnectionsSettings({
             <div className="pp-set-inline-actions">
               <span className="pp-set-hint">{combinedCatalog.length ? t("更多连接方式", "More ways to connect") : t("安装或启用连接器插件后可添加账号", "Install or enable a connector plugin to add accounts")}</span>
               <button type="button" className="pp-set-inline-btn" onClick={onOpenMarketplace}>
-                {t("插件广场 →", "Plugin Marketplace →")}
+                {t("去广场发现 →", "Explore Marketplace →")}
               </button>
             </div>
           )}
