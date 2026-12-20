@@ -1,3 +1,4 @@
+import { checkPortableBinding, portableSourceKey } from "./portable-flows.ts";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -338,6 +339,17 @@ export class SignalFlowStore {
     return this.saveFlow(input, now);
   }
 
+  private checkImportedFlow(input: SignalFlowRuleInput, enabling: boolean) {
+    const binding = input.filter?.packBinding;
+    if (!binding) return;
+    if (!binding.pending || enabling) checkPortableBinding(input);
+    if (!enabling) return;
+    const duplicate = this.listFlows({ orgId: input.orgId, enabledOnly: true }).some(other =>
+      other.id !== input.id && other.filter.packBinding?.lineage === binding.lineage
+      && input.source.kind === other.source.kind && portableSourceKey(input.source) === portableSourceKey(other.source));
+    if (duplicate) throw new Error("同一套装的规则已在此来源运行。请先暂停原规则，或选择其他来源。");
+  }
+
   private saveFlow(input: SignalFlowRuleInput, now: number): SignalFlowRule {
     const existing = input.id ? this.getFlow(input.id) : undefined;
     const id = existing?.id ?? input.id?.trim() ?? `flow:${randomUUID()}`;
@@ -346,7 +358,13 @@ export class SignalFlowStore {
     const orgId = input.orgId !== undefined ? (input.orgId?.trim() || null) : (existing?.orgId ?? null);
     const projectId = input.projectId !== undefined ? (input.projectId?.trim() || null) : (existing?.projectId ?? null);
     const enabled = input.enabled !== undefined ? (input.enabled ? 1 : 0) : (existing ? (existing.enabled ? 1 : 0) : 1);
-    const filter = input.filter ?? existing?.filter ?? {};
+    const filter = { ...(input.filter ?? existing?.filter ?? {}) };
+    const binding = existing?.filter.packBinding;
+    if (binding) {
+      if (binding.pending && enabled) throw new Error("请先配置并保存事件，再手动开启。");
+      filter.packBinding = { ...binding, pending: binding.pending && filter.packBinding?.pending !== false };
+    }
+    this.checkImportedFlow({...input, id, orgId: orgId ?? undefined, projectId, filter}, !!enabled);
     const governor = normalizeGovernor(input.governor ?? existing?.governor);
     const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
     const sourceChanged = existing && JSON.stringify(existing.source) !== JSON.stringify(input.source);
@@ -405,6 +423,7 @@ export class SignalFlowStore {
   setFlowEnabled(id: string, enabled: boolean, now = Date.now()): SignalFlowRule {
     const existing = this.getFlow(id);
     if (!existing) throw new Error(`未找到连线流规则：${id}`);
+    if (enabled) this.checkImportedFlow(existing, true);
     if (enabled && isPluginTarget(existing.target)) throw new Error("请使用本地插件设置重新授权自动化规则。");
     this.db.prepare(`
       UPDATE signal_flow_rules

@@ -1,3 +1,5 @@
+import { formatSignalSourceKindLabel, formatSignalTargetKindLabel } from "./automation-view-model";
+import { PackStartActions, type LaunchPack } from "./PackStartActions";
 import { invoke } from "@tauri-apps/api/core";
 import type { RuntimeProviderRecord, ScheduleSetupField } from "../../packages/agent/protocol.ts";
 import { providerDisplayLabel } from "./runtime-provider-picker";
@@ -170,6 +172,7 @@ export interface TemplateRemixModalProps {
   onClose: () => void;
   onOpenRelatedSlug?: (slug: string) => void;
   onInstalled?: (result: InstallKpackResult) => void;
+  onStart?: LaunchPack;
   onManage?: (target: ResourceTarget) => void;
   onConfigureConnections?: () => void;
 }
@@ -189,6 +192,7 @@ export function TemplateRemixModal({
   onClose,
   onOpenRelatedSlug,
   onInstalled,
+  onStart,
   onManage,
   onConfigureConnections,
 }: TemplateRemixModalProps) {
@@ -252,7 +256,7 @@ export function TemplateRemixModal({
         setSelectedPlaybooks(new Set((contents.playbooks ?? []).map((pb) => pb.localKey)));
         setSelectedTools(new Set((contents.tools ?? []).filter(t => res.preview.toolPreviews[t.slug]).map(t => t.slug)));
         setSelectedSkills(new Set((contents.skills ?? []).map((s) => s.id)));
-        setSelectedAutomations(new Set((contents.automations ?? []).map((a) => a.localKey)));
+        setSelectedAutomations(new Set([...(contents.automations ?? []), ...(contents.events ?? [])].map((a) => a.localKey)));
         const pluginList = contents.plugins ?? [];
         const isStandalone = Boolean(
           (res.preview.isNativeKplugin || (res.detail?.kind || res.preview.manifest.kind) === "plugin")
@@ -261,7 +265,7 @@ export function TemplateRemixModal({
           && (contents.playbooks?.length ?? 0) === 0
           && (contents.tools?.length ?? 0) === 0
           && (contents.skills?.length ?? 0) === 0
-          && (contents.automations?.length ?? 0) === 0,
+          && !contents.events?.length && (contents.automations?.length ?? 0) === 0,
         );
         if (target.expectedPluginSlug) {
           const candidate = res.preview.pluginPreviews?.[target.expectedPluginSlug];
@@ -342,7 +346,7 @@ export function TemplateRemixModal({
     && (contents?.playbooks.length ?? 0) === 0
     && (contents?.tools.length ?? 0) === 0
     && (contents?.skills.length ?? 0) === 0
-    && (contents?.automations.length ?? 0) === 0,
+    && !contents?.events?.length && (contents?.automations?.length ?? 0) === 0,
   );
 
   const displayTitle = data?.detail?.title || manifest?.title || tr("加载中…", "Loading…");
@@ -501,10 +505,13 @@ export function TemplateRemixModal({
     + pluginConflicts.length;
   const installingSchedules = (contents?.automations ?? []).filter(a => selectedAutomations.has(a.localKey)
     && !(conflictMode === "skip" && scheduleConflicts.includes(a.localKey)));
+  const installingEvents = (contents?.events ?? []).filter(a => selectedAutomations.has(a.localKey)
+    && !(conflictMode === "skip" && scheduleConflicts.includes(a.localKey)));
   const neededTools = (contents?.tools ?? []).filter(t => !selectedTools.has(t.slug)
-    && installingSchedules.some(a => a.toolSlug === t.slug) && data?.preview.toolPreviews[t.slug]);
+    && (installingSchedules.some(a => a.toolSlug === t.slug)
+      || installingEvents.some(a => a.sourceToolSlug === t.slug || a.targetToolSlug === t.slug)) && data?.preview.toolPreviews[t.slug]);
   const neededPartners = (contents?.partners ?? []).filter(p => !selectedPartners.has(p.localKey)
-    && installingSchedules.some(a => a.preferredPartnerKey === p.localKey));
+    && [...installingSchedules, ...installingEvents].some(a => a.preferredPartnerKey === p.localKey));
   const neededShortcuts = (contents?.playbooks ?? []).filter(p => !selectedPlaybooks.has(p.localKey)
     && installingSchedules.some(a => a.playbookKey === p.localKey));
   const missingDependencies = [
@@ -623,7 +630,7 @@ export function TemplateRemixModal({
     || (contents?.playbooks?.length ?? 0) > 0
     || (contents?.tools?.length ?? 0) > 0
     || (contents?.skills?.length ?? 0) > 0
-    || (contents?.automations?.length ?? 0) > 0,
+    || (contents?.events?.length ?? 0) > 0 || (contents?.automations?.length ?? 0) > 0,
   );
 
   return (
@@ -794,10 +801,10 @@ export function TemplateRemixModal({
             {!installResult && missingDependencies.length > 0 && (
               <div className="kl-pack-dependencies kl-pd-missing" role="status">
                 <div>
-                  <strong>{tr("定时任务需要的{names}未勾选", "Missing schedule items: {names}", {
+                  <strong>{tr("自动化需要的{names}未勾选", "Missing automation items: {names}", {
                     names: missingDependencies.map(name => isEn ? name : `「${name}」`).join(listSep),
                   })}</strong>
-                  <div>{tr("也可先安装，之后在定时任务中重新指定。", "You can also install now and choose replacements later.")}</div>
+                  <div>{tr("也可先安装，之后在自动化中重新指定。", "You can also install now and choose replacements later.")}</div>
                 </div>
                 <Button size="small" variant="glass" disabled={installing} onClick={restoreDependencies}>
                   {tr("重新勾选", "Select missing items")}
@@ -831,8 +838,8 @@ export function TemplateRemixModal({
                         )
                       : installResult.created.automations.length
                         ? tr(
-                            "定时任务已暂停。请检查本机配置，再按需开启。",
-                            "Imported schedules are paused. Review their settings on this device before enabling them.",
+                            "自动化已暂停。请检查本机配置，再按需开启。",
+                            "Imported automations are paused. Review their settings on this device before enabling them.",
                           )
                         : tr("可以直接前往对应页面管理，来源和版本保存在广场的「获取记录」中。", "Manage each resource in its own view. History shows the source and version.")}
                   </div>
@@ -840,7 +847,7 @@ export function TemplateRemixModal({
                     {acquired.filter(item => item.kind !== "automation").map(item => (
                       <li key={item.kind + ":" + item.id} className="kl-market-acquired-item">
                         <span>{tr(KIND_SHORT_LABELS[item.kind].zh, KIND_SHORT_LABELS[item.kind].en)} · {item.name}</span>
-                        {onManage && acquired.length > 1 && (
+                        {onManage && (acquired.length > 1 || (installResult.start && item.kind !== "plugin")) && (
                           <Button variant="text" size="small"
                             aria-label={tr("管理「{name}」", "Manage {name}", { name: item.name })}
                             onClick={() => manage(item)}>
@@ -860,7 +867,9 @@ export function TemplateRemixModal({
                     <div className="kl-pd-schedule-setup" key={a.id}>
                       <div>
                         <strong>{a.title}</strong>
-                        <div className="kl-pack-check-sub">{a.setupRequired?.length
+                        <div className="kl-pack-check-sub">{a.event
+                          ? tr("已暂停，请配置本机事件来源和处理方式。", "Paused. Bind a local source and review the action.")
+                          : a.setupRequired?.length
                           ? tr("待确认{items}", "Review {items}", { items: a.setupRequired.map(key => setupLabels[key]).join(listSep) })
                           : tr("配置已齐，可在自动化中手动开启。", "Ready to enable in Automations.")}</div>
                       </div>
@@ -869,7 +878,7 @@ export function TemplateRemixModal({
                           aria-label={tr("配置「{title}」", "Configure {title}", { title: a.title })}
                           onClick={() => manage({ kind: "automation", id: a.id })}
                         >
-                          {a.setupRequired?.length ? tr("去配置", "Set up") : tr("查看设置", "Review settings")}
+                          {a.event || a.setupRequired?.length ? tr("去配置", "Set up") : tr("查看设置", "Review settings")}
                         </button>
                       )}
                     </div>
@@ -885,7 +894,9 @@ export function TemplateRemixModal({
                       {tr("配置外部连接", "Configure connections")}
                     </Button>
                   )}
-                  {onManage && acquired.length === 1 && !setupSchedules.length && (
+                  <PackStartActions start={installResult.start?.kind === "automation" ? undefined : installResult.start} resources={acquired}
+                    onStart={onStart && ((item, example) => { onClose(); onStart(item, example); })} />
+                  {!installResult.start && onManage && acquired.length === 1 && !setupSchedules.length && (
                     <button type="button" className="kl-pd-primary-btn" onClick={() => manage(acquired[0])}>
                       {tr("去管理", "Manage")}
                     </button>
@@ -987,7 +998,7 @@ export function TemplateRemixModal({
                         {conflictMode === "skip"
                           ? tr("将跳过 {count} 项同名内容。", "Skip {count} existing items.", { count: duplicateCount })
                           : conflictMode === "overwrite"
-                            ? tr("同名内容会被覆盖。定时任务始终另存为暂停的副本。", "Overwrites existing items. Schedules are always saved as paused copies.")
+                            ? tr("同名内容会被覆盖。自动化始终另存为暂停的副本。", "Overwrites existing items. Automations are always saved as paused copies.")
                             : pluginConflicts.length
                               ? tr("同名插件无法另存。已勾选的同名插件会覆盖本地版本，其他同名内容另存副本。", "Selected duplicate plugins replace the local version. Other duplicates are saved as copies.")
                               : tr("已选内容中有 {count} 项本地同名。将保留原有内容并创建副本。", "{count} duplicates selected. Originals will be kept alongside new copies.", { count: duplicateCount })}
@@ -1198,6 +1209,26 @@ export function TemplateRemixModal({
                           </div>
                         ))}
 
+                        {(contents?.events ?? []).map(event => (
+                          <div key={event.localKey} className="kl-pd-asset-row">
+                            <label className="kl-pd-asset-row-main">
+                              <input type="checkbox" checked={selectedAutomations.has(event.localKey)}
+                                onChange={() => toggleInSet(setSelectedAutomations, event.localKey)} />
+                              <div className="kl-pack-check-main">
+                                <div>
+                                  <span className="kl-market-chip">{tr("事件草稿", "Event draft")}</span>{" "}
+                                  <strong>{event.title}</strong>{" "}
+                                  {scheduleConflicts.includes(event.localKey) && <span className="kl-market-badge" data-tone="warn">{tr("本地同名", "Local duplicate")}</span>}
+                                </div>
+                                <div className="kl-pack-check-sub">
+                                  {formatSignalSourceKindLabel(event.sourceKind)} → {formatSignalTargetKindLabel(event.targetKind)}
+                                  {" · "}{tr("导入后暂停，请绑定本机来源", "Paused until you bind a local source and enable it")}
+                                </div>
+                                {event.promptTemplate && <div className="kl-pack-check-sub">{event.promptTemplate}</div>}
+                              </div>
+                            </label>
+                          </div>
+                        ))}
                         {(contents?.automations ?? []).map((auto) => (
                           <div key={`au-${auto.localKey}`} className="kl-pd-asset-row">
                             <label className="kl-pd-asset-row-main">

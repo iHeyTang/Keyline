@@ -51,6 +51,7 @@ import { isMobileWebViewport } from "../shared/mobile-web";
 import { solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 
 export interface AutomationsLaunchRequest {
+  editFlowId?: string;
   ruleKey?: string | null;
   viewMode?: AutomationStageViewMode;
   nonce: number;
@@ -239,6 +240,12 @@ export function AutomationsWorkspaceView({
   useEffect(() => {
     if (!launchRequest) return;
     if (launchRequest.nonce === lastLaunchNonceRef.current) return;
+    if (launchRequest.editFlowId) {
+      const flow = signalFlows.find(f => f.id === launchRequest.editFlowId);
+      if (!flow) return;
+      setEditingFlow(flow);
+      setFlowEditorOpen(true);
+    }
     lastLaunchNonceRef.current = launchRequest.nonce;
     if (launchRequest.ruleKey !== undefined) {
       setSelectedRuleKey(launchRequest.ruleKey ?? null);
@@ -254,7 +261,7 @@ export function AutomationsWorkspaceView({
     setWikiProjectId(null);
     onSelectMatter?.(null);
     onConsumeLaunchRequest?.();
-  }, [launchRequest, totalRuleCount, onSelectMatter, onConsumeLaunchRequest]);
+  }, [launchRequest, signalFlows, totalRuleCount, onSelectMatter, onConsumeLaunchRequest]);
 
   const [layoutRef, layoutWidth] = useContainerWidth<HTMLDivElement>();
   const paneLayout = useMemo(
@@ -502,6 +509,11 @@ export function AutomationsWorkspaceView({
   const toggleSignalFlowInWorkspace = useCallback((flowId: string, enabled: boolean) => {
     setFlowFailure("");
     const flow = signalFlows.find(f => f.id === flowId);
+    if (enabled && flow?.filter.packBinding?.pending) {
+      setEditingFlow(flow);
+      setFlowEditorOpen(true);
+      return;
+    }
     if (enabled && flow?.target.kind === "execute_action" && flow.target.actionType === "plugin_action") {
       // Re-enabling requires a fresh authorization check and a review of the
       // original event filters. Only the plugin management RPC may do this.
@@ -587,7 +599,8 @@ export function AutomationsWorkspaceView({
 
   const renderRailRuleRow = (rule: UnifiedAutomationRule) => {
     const title = getUnifiedAutomationRuleTitle(rule);
-    const subtitle = formatAutomationRuleRailSubtitle(rule);
+    const subtitle = rule.kind === "signal_flow" && rule.flow.filter.packBinding?.pending
+      ? tr("待配置本机来源", "Bind local source") : formatAutomationRuleRailSubtitle(rule);
     const isActive = viewMode === "tasks" && selectedRuleKey === rule.id;
     const runMeta = rule.kind === "signal_flow"
       ? (rule.flow.source.kind !== "connector_event" && rule.flow.source.kind !== "webhook"

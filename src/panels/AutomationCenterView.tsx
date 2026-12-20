@@ -1,3 +1,4 @@
+import { canShareFlow } from "../../packages/agent/portable-flows.ts";
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryProvider } from "../plugins/provider-ui";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -331,6 +332,7 @@ export function AutomationCenterView({
     if (rule.kind === "signal_flow") {
       const f = rule.flow;
       const isPolling = pollingFlowId === f.id;
+      const pending = f.filter.packBinding?.pending;
       const modeLabel = f.effectPolicy.defaultWriteMode === "stage_for_review"
         ? tr("写操作先存草稿", "Stage writes as drafts")
         : f.effectPolicy.defaultWriteMode === "block_for_approval"
@@ -338,7 +340,7 @@ export function AutomationCenterView({
           : tr("自动执行写操作", "Auto-execute writes");
       const subParts = [
         `${formatSignalSourceKindLabel(f.source.kind)} → ${formatSignalTargetKindLabel(f.target.kind)}`,
-        modeLabel,
+        pending ? tr("待配置本机来源", "Bind local source") : modeLabel,
         tr("并发≤{n}", "Concurrency ≤{n}", { n: f.governor.maxConcurrentActive }),
         f.lastError
           ? tr("异常：{err}", "Error: {err}", { err: f.lastError.slice(0, 48) })
@@ -352,7 +354,7 @@ export function AutomationCenterView({
         subText: subParts.join(" · "),
         subTitle: f.lastError || f.description || f.title,
         linkedProject: f.projectId ? projectsById.get(f.projectId) : undefined,
-        ...(onPollSignalFlowNow && f.source.kind !== "connector_event" && f.source.kind !== "webhook"
+        ...(!pending && onPollSignalFlowNow && f.source.kind !== "connector_event" && f.source.kind !== "webhook"
           ? {
               runAction: {
                 label: tr("立即检测", "Check Now"),
@@ -368,7 +370,7 @@ export function AutomationCenterView({
             }
           : {}),
         ...(onEditSignalFlow ? { onEdit: () => onEditSignalFlow(f) } : {}),
-        ...(onToggleSignalFlow ? { onToggle: (enabled) => onToggleSignalFlow(f.id, enabled) } : {}),
+        ...(!pending && onToggleSignalFlow ? { onToggle: (enabled) => onToggleSignalFlow(f.id, enabled) } : {}),
         ...(onDeleteSignalFlow ? { onDelete: () => onDeleteSignalFlow(f.id) } : {}),
       };
     }
@@ -600,16 +602,18 @@ export function AutomationCenterView({
     );
   };
 
-  const shareActions = (rule: UnifiedAutomationRule) => rule.kind === "schedule" ? [{
+  const shareActions = (rule: UnifiedAutomationRule) => (rule.kind === "schedule" && !onShareSchedule)
+    || (rule.kind === "signal_flow" && canShareFlow(rule.flow)) ? [{
     title: tr("分享为套装…", "Share as a pack…"),
     onSelect: () => window.dispatchEvent(new CustomEvent("keyline:open-template-share", {
-      detail: { scheduleIds: [rule.schedule.id] },
+      detail: { scheduleIds: [rule.kind === "schedule" ? rule.schedule.id : rule.flow.id] },
     })),
   }] : [];
 
   if (viewMode === "tasks") {
     const focusedSummary = focusedRule ? describeRuleSummary(focusedRule) : null;
-    const needsSetup = focusedRule?.kind === "schedule" && Boolean(focusedRule.schedule.setupRequired?.length);
+    const needsSetup = focusedRule?.kind === "signal_flow"
+      ? focusedRule.flow.filter.packBinding?.pending : focusedRule?.kind === "schedule" && Boolean(focusedRule.schedule.setupRequired?.length);
     const focusedMenuGroups: MenuGroup[] = focusedRule && focusedSummary
       ? [
           {
@@ -960,7 +964,7 @@ export function AutomationCenterView({
                 </span>
                 <div className="pp-auto-empty-title">{tr("还没有拉起过任务", "No tasks triggered yet")}</div>
                 <p className="pp-auto-empty-desc">
-                  {focusedRule.kind === "schedule" && focusedRule.schedule.setupRequired?.length
+                  {needsSetup
                     ? tr("请先补齐导入的配置，保存后再开启。", "Complete the imported settings and save before enabling.")
                     : !focusedRule.enabled && focusedRule.kind !== "schedule"
                     ? tr("规则已暂停。开启后，符合条件的新事件会触发任务。", "Paused. Enable this rule to handle matching events.")

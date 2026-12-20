@@ -1,5 +1,5 @@
 import { useProviderUis } from "../plugins/provider-ui";
-import { initialToolDraft, scheduleDestinations, scheduleEditText, scheduleEditorState } from "../shared/schedule-editor";
+import { initialToolDraft, priorScheduleBindings, scheduleDestinations, scheduleEditText, scheduleEditorState } from "../shared/schedule-editor";
 import { scheduleBrief } from "../../packages/agent/schedule-config";
 import { SchedulePreview, ScheduleSetupNote, ScheduleSteps } from "./ScheduleSteps";
 import { useRepositoryWatcher } from "../plugins/RepositoryWatcher";
@@ -74,14 +74,17 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
+import { incomingDraftAttachments, validToolReturn } from "../shared/tool-return";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import {
+  addAgentDraftInput,
   emptyAgentDraft,
   type AgentDraft,
   type AgentDraftAttachment,
 } from "./agent-draft";
 import {
   composerDraftCache,
+  matterDraftKey,
   newTaskDraftKey,
   partnerDraftKey,
 } from "./draft-cache";
@@ -2084,6 +2087,48 @@ export function AgentWorkspaceWindow({
         setActiveMicroToolId(target.toolId);
         return;
       }
+      const incomingAttachments = incomingDraftAttachments(target.attachments);
+      const draftText = target.draftText ?? "";
+      if (target.toolReturn) {
+        if (!validToolReturn(target, bundle)) {
+          setError(tr("找不到原任务或对话。请切回原工作区后从工具重试。", "Return to the original workspace and try again from the tool."));
+          return;
+        }
+        const key = target.taskId ? matterDraftKey(target.taskId) : partnerDraftKey(target.channelId!);
+        if (composerDraftCache.get(key).attachments.length + incomingAttachments.length > 6) {
+          setError(tr("原草稿最多保留 6 个附件。请移除部分附件后重试。", "The original draft supports six attachments. Remove some and try again."));
+          return;
+        }
+        const append = (draft: AgentDraft) => addAgentDraftInput(draft, draftText, incomingAttachments);
+        if (target.taskId) {
+          composerDraftCache.update(key, append, { immediate: true });
+          await focusMatterByIdRef.current(target.taskId);
+        } else {
+          updateChatDraftForChannel(target.channelId, append);
+          setPartnerConfigMode(null);
+          setChannelId(target.channelId!);
+          setSection("chat");
+          requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+        }
+        showDotWhisper(tr("工具结果已加入草稿，确认后发送", "Result added to draft. Review before sending."));
+        return;
+      }
+      if (target.toolNewTask) {
+        if (target.returnOrgId && target.returnOrgId !== bundle.activeOrgId) {
+          setError(tr("请切回原工作区后从工具重试。", "Switch back to the original workspace and retry from the tool."));
+          return;
+        }
+        const key = newTaskDraftKey("task");
+        if (composerDraftCache.get(key).attachments.length + incomingAttachments.length > 6) {
+          setError(tr("新任务草稿已有附件，请减少选中的文件后重试。", "The task draft already has attachments. Select fewer files and retry."));
+          return;
+        }
+        const resume = composerDraftCache.hasNonEmpty(key);
+        if (!resume) composerDraftCache.clearNewTaskMeta();
+        composerDraftCache.update(key, draft => addAgentDraftInput(draft, draftText, incomingAttachments), { immediate: true });
+        openNewTaskModal(resume ? undefined : target.agentId, undefined, resume ? undefined : target.toolNewTask.projectId);
+        return;
+      }
       if (target.taskId) {
         await focusMatterByIdRef.current(target.taskId);
         if (target.approvalId) setFocusedApprovalId(target.approvalId);
@@ -2122,28 +2167,7 @@ export function AgentWorkspaceWindow({
       if (resolvedChannelId) setChannelId(resolvedChannelId);
       if (target.approvalId) setFocusedApprovalId(target.approvalId);
 
-      const incomingAttachments: AgentDraftAttachment[] = (target.attachments ?? []).map((att) => {
-        if (att.base64) {
-          const bin = atob(att.base64);
-          const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          const mime = att.type || "application/octet-stream";
-          return {
-            id: att.id,
-            name: att.name,
-            type: mime,
-            file: new File([bytes], att.name, { type: mime }),
-          };
-        }
-        return {
-          id: att.id,
-          name: att.name,
-          type: att.type || "application/octet-stream",
-          ...(att.contextId ? { contextId: att.contextId } : {}),
-        };
-      });
       const effectiveTargetChannelId = resolvedChannelId ?? currentChannel?.id ?? channelId;
-      const draftText = target.draftText ?? "";
       if (target.sendImmediately && (draftText.trim() || incomingAttachments.length > 0)) {
         setSection("chat");
         await sendPayload(
@@ -2162,7 +2186,7 @@ export function AgentWorkspaceWindow({
         }));
         requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
       }
-    })();
+    })().catch(failure => setError(errorText(failure)));
   }, [pendingTarget, bundle, channelId, currentChannel?.id, ensureDirectChannel, sendPayload, setChannelId, setSection, updateChatDraftForChannel]);
 
   useEffect(() => {
@@ -5630,6 +5654,7 @@ export function AgentWorkspaceWindow({
   );
 
   const openAutomationsNav = useCallback((opts?: {
+    editFlowId?: string;
     ruleKey?: string | null;
     viewMode?: AutomationStageViewMode;
   }) => {
@@ -5638,6 +5663,7 @@ export function AgentWorkspaceWindow({
     setAutomationsRailRevealSeq((n) => n + 1);
     if (opts) {
       setAutomationsLaunchRequest({
+        ...(opts.editFlowId ? { editFlowId: opts.editFlowId } : {}),
         ...(opts.ruleKey !== undefined ? { ruleKey: opts.ruleKey } : {}),
         ...(opts.viewMode ? { viewMode: opts.viewMode } : {}),
         nonce: Date.now(),
@@ -5703,9 +5729,13 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
+  const inventoryAutomations = useMemo(
+    () => [...(bundle?.schedules ?? []), ...(bundle?.signalFlows ?? [])],
+    [bundle?.schedules, bundle?.signalFlows],
+  );
   const inventory = useMarketplaceInventory(
     section === "marketplace" || (teamOpen && isTauri()),
-    { partners: activeAgents, playbooks: agentPlaybooks, tools: bundle?.tools ?? [], automations: bundle?.schedules ?? [] },
+    { partners: activeAgents, playbooks: agentPlaybooks, tools: bundle?.tools ?? [], automations: inventoryAutomations },
     marketplaceRefreshSeq,
     cloudStatus?.serverUrl,
   );
@@ -5731,6 +5761,10 @@ export function AgentWorkspaceWindow({
         setSection("tools");
         return;
       }
+      if (kind === "automation" && current?.signalFlows?.some(f => f.id === id)) {
+        openAutomationsNav({ ruleKey: formatAutomationRuleKey("signal_flow", id), viewMode: "tasks", editFlowId: id });
+        return;
+      }
       const schedule = kind === "automation" && current?.schedules?.find(item => item.id === id);
       if (schedule) {
         openAutomationsNav({ ruleKey: formatAutomationRuleKey("schedule", id), viewMode: "tasks" });
@@ -5750,6 +5784,43 @@ export function AgentWorkspaceWindow({
     // An install can finish before the new workspace snapshot is rendered.
     if (marketplaceInspectTarget) void loadBundle().then(navigate);
     else navigate(bundle);
+  };
+
+  const startInstalledResource = async ({ kind, id }: ResourceTarget, example = false) => {
+    setTeamHub(null);
+    const current = await loadBundle();
+    if (kind === "partner") {
+      const agent = current?.agents.find(a => a.id === id && !a.archived);
+      if (agent) {
+        setSection("chat");
+        setPartnerConfigMode(null);
+        await ensureDirectChannel(agent);
+        return;
+      }
+    } else if (kind === "tool") {
+      const tool = current?.tools?.find(t => t.id === id && t.enabled);
+      if (tool) {
+        setPendingToolsShortcuts(false);
+        setToolsLaunchRequest({ toolId: id, nonce: Date.now(),
+          ...(example ? { initialInput: { keylineExample: true } } : {}) });
+        setSection("tools");
+        return;
+      }
+    } else if (kind === "playbook") {
+      const playbook = current?.quickActions?.find(p => p.id === id);
+      if (playbook) {
+        // Even parameterless shortcuts must be confirmed when opened from a pack.
+        setPendingPlaybookRun({ playbook, trailingBody: "" });
+        return;
+      }
+    } else {
+      manageResource({ kind, id });
+      return;
+    }
+    throw new Error(tr("找不到这次安装的资源，可能已停用或移除。", "This installed item is disabled or no longer available."));
+  };
+  const launchPack = (target: ResourceTarget, example?: boolean) => {
+    void startInstalledResource(target, example).catch(failure => setError(errorText(failure)));
   };
 
   const handleDeletePlaybook = useCallback(async (playbookId: string) => {
@@ -6795,7 +6866,7 @@ export function AgentWorkspaceWindow({
           <MarketplaceWorkspaceView
             inventory={inventory}
             serverUrl={cloudStatus?.serverUrl}
-            onManage={manageResource}
+            onManage={manageResource} onStart={launchPack}
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
             onOpenTeams={openTeams}
             directory={directory}
@@ -8250,6 +8321,7 @@ export function AgentWorkspaceWindow({
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
+                returnOrgId={activeOrgId ?? undefined}
                 browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
                 leadingAction={currentChannel && primaryAgent ? (
                   <ExecutionSafetyModePicker
@@ -8562,6 +8634,24 @@ export function AgentWorkspaceWindow({
             )}
           >
             <form className="pp-org-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
+              {editingSchedule && priorScheduleBindings(editingSchedule, bundle?.schedules ?? []).map(({ prior, projectId, input, variables }) => {
+                const toolInput = schedToolId === editingSchedule.toolId && input;
+                const settings = [projectId && activeProjects.some(p => p.id === projectId) && tr("项目", "project"),
+                  toolInput && tr("工具输入", "tool input"), Object.keys(variables).length > 0 && tr("变量", "variables")].filter(Boolean);
+                return <div key={prior.id} className="pp-onboard-field">
+                  <span className="pp-onboard-label">
+                    {prior.enabled ? tr("「{name}」正在运行。相同数据只能开启一份。", "{name} is active. Only one copy can use the same data.", { name: prior.title })
+                      : tr("本机已有「{name}」", "On this device · {name}", { name: prior.title })}
+                  </span>
+                  {settings.length > 0 && <button type="button" className="pp-org-ghost-btn" onClick={() => {
+                    if (projectId && activeProjects.some(p => p.id === projectId)) setSchedProjectId(projectId);
+                    if (toolInput) setSchedToolDraft(initialToolDraft(selectedSchedTool, toolInput));
+                    setSchedVariables(prev => ({ ...prev, ...variables }));
+                    setSchedShowMore(true);
+                    showDotWhisper(tr("已填入本机设置，检查后再保存", "Local settings filled in. Review before saving."));
+                  }}>{tr("沿用{fields}", "Reuse {fields}", { fields: settings.join(tr("、", ", ")) })}</button>}
+                </div>;
+              })}
               {editingSchedule?.setupRequired?.length ? <ScheduleSetupNote fields={editingSchedule.setupRequired} /> : null}
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="sched-title">
@@ -9590,6 +9680,7 @@ export function AgentWorkspaceWindow({
         tools={bundle?.tools ?? []}
         skills={marketplaceSkills}
         schedules={bundle?.schedules ?? []}
+        signalFlows={bundle?.signalFlows ?? []}
         plugins={marketplacePlugins}
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         initialSelection={marketplaceShareInitial}
@@ -9620,7 +9711,7 @@ export function AgentWorkspaceWindow({
           setMarketplaceRefreshSeq((n) => n + 1);
           void loadBundle();
         }}
-        onManage={manageResource}
+        onManage={manageResource} onStart={launchPack}
         onConfigureConnections={() => {
           setTeamHub(null);
           openCapabilitySettings("connections");

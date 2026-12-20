@@ -4357,7 +4357,7 @@ export class AgentStore {
     return this.snapshot(typeof cursor?.id === "string" ? cursor.id : undefined, resolvedChannel);
   }
 
-  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean }) {
+  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean; packRuleId?: string }) {
     return this.transaction(() => this.background.createSchedule(input, Date.now()));
   }
 

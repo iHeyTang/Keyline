@@ -1,3 +1,4 @@
+import { bindingFields, checkPortableBinding, remapBindingField } from "../../packages/agent/portable-flows.ts";
 import { useProviderUis } from "../plugins/provider-ui";
 import { automationSource, automationSources } from "../plugins/automation.ts";
 import { AutomationFields, type AutomationFieldsProps } from "../plugins/automation-fields";
@@ -200,6 +201,10 @@ export function SignalFlowEditorModal({
   const dedupOptions = useMemo(() => getDedupOptions(tr), [tr]);
   const targetModeOptions = useMemo(() => getTargetModeOptions(tr), [tr]);
   const isEditingExisting = isRuleWithId(initialFlow);
+  const binding = initialFlow?.filter?.packBinding;
+  const [localToolInput, setLocalToolInput] = useState("");
+  const [inspectedFields, setInspectedFields] = useState<string[]>([]);
+  const [checkedKeys, setCheckedKeys] = useState({ source: "", preview: "" });
   const [mode, setMode] = useState<"ai" | "manual">(isEditingExisting ? "manual" : initialMode);
 
   // ---- AI one-sentence creation state ----
@@ -279,7 +284,11 @@ export function SignalFlowEditorModal({
 
   const hydrateManualFromFlow = (flow: SignalFlowRule | SignalFlowRuleInput) => {
     setTitle(flow.title || "");
-    setProjectId(flow.projectId ?? defaultProjectId ?? "");
+    setProjectId(flow.projectId ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    setLocalToolInput(flow.source.kind === "micro_tool" && flow.source.toolInput
+      ? JSON.stringify(flow.source.toolInput, null, 2) : "");
+    setCheckedKeys({source:"", preview:""});
+    setInspectedFields([]);
     setSourceKind(flow.source.kind);
     setPluginSource(automationSource(flow.source.kind) ? flow.source : undefined);
     setDryRunResult(null);
@@ -299,9 +308,11 @@ export function SignalFlowEditorModal({
       setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "web_url") {
       setWebUrl(src.url || "");
+      setSeedExisting(src.seedExisting !== false);
       setPollIntervalSec(src.pollIntervalSec ?? 300);
     } else if (src.kind === "folder") {
       setFolderPath(src.folderPath || "");
+      setSeedExisting(src.seedExisting !== false);
     } else if (src.kind === "webhook") {
       setWebhookSlug(src.pathSlug || "");
       setWebhookSecret(src.secretToken || "");
@@ -342,7 +353,8 @@ export function SignalFlowEditorModal({
     setStagedTemplates(flow.effectPolicy?.stagedActionTemplates ? [...flow.effectPolicy.stagedActionTemplates] : []);
     setShowAdvanced(
       Boolean(
-        flow.filter?.textPattern
+        flow.filter?.packBinding?.pending
+        || flow.filter?.textPattern
         || flow.filter?.excludePattern
         || flow.filter?.aiTriageEnabled
         || tgt.kind === "run_micro_tool"
@@ -419,7 +431,17 @@ export function SignalFlowEditorModal({
         ignoreLocalBots: true,
       };
     } else if (sourceKind === "micro_tool") {
+      let toolInput: Record<string, unknown> | undefined;
+      if (binding && localToolInput.trim()) {
+        try {
+          toolInput = JSON.parse(localToolInput);
+          if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) throw new Error();
+        } catch {
+          throw new Error(tr("小工具输入应为 JSON 对象。", "Enter a JSON object for the tool input."));
+        }
+      }
       source = {
+        ...(toolInput ? {toolInput} : {}),
         kind: "micro_tool",
         toolId: sourceToolId,
         pollIntervalSec: Math.max(30, pollIntervalSec),
@@ -429,12 +451,15 @@ export function SignalFlowEditorModal({
       source = {
         kind: "web_url",
         url: webUrl.trim(),
-        extractMode: "text",
+        extractMode: binding && initialFlow?.source.kind === "web_url" ? initialFlow.source.extractMode : "text",
+        ...(binding ? {seedExisting} : {}),
         pollIntervalSec: Math.max(60, pollIntervalSec),
       };
     } else if (sourceKind === "folder") {
       source = {
         kind: "folder",
+        ...(binding && initialFlow?.source.kind === "folder"
+          ? { extensions: initialFlow.source.extensions, recursive: initialFlow.source.recursive, seedExisting } : {}),
         folderPath: folderPath.trim(),
       };
     } else if (sourceKind === "webhook") {
@@ -477,6 +502,15 @@ export function SignalFlowEditorModal({
       };
     }
 
+    const previousTarget = initialFlow?.target;
+    if (binding && (target.kind === "create_matter" || target.kind === "wake_or_create_matter")
+      && (previousTarget?.kind === "create_matter" || previousTarget?.kind === "wake_or_create_matter")) {
+      target.titleTemplate = previousTarget.titleTemplate;
+      if (target.kind === "wake_or_create_matter" && previousTarget.kind === "wake_or_create_matter") {
+        target.wakeInstructionTemplate = previousTarget.wakeInstructionTemplate;
+      }
+    }
+
     const cleanPreds = fieldPredicates.filter((p) => p.field.trim().length > 0);
     const effectiveTitle = deriveManualFlowTitle(
       title,
@@ -492,6 +526,7 @@ export function SignalFlowEditorModal({
       enabled: isEditingExisting ? initialFlow.enabled : true,
       source,
       filter: {
+        ...(binding ? {packBinding: {...binding, pending: false}} : {}),
         ...(cleanPreds.length > 0 ? { fieldPredicates: cleanPreds } : {}),
         ...(textPattern.trim() ? { textPattern: textPattern.trim() } : {}),
         ...(excludePattern.trim() ? { excludePattern: excludePattern.trim() } : {}),
@@ -501,9 +536,9 @@ export function SignalFlowEditorModal({
       governor: {
         dedupMode,
         maxConcurrentActive: Math.max(1, maxConcurrentActive),
-        maxDispatchPerRun: 5,
+        maxDispatchPerRun: initialFlow?.governor?.maxDispatchPerRun ?? 5,
         dailyDispatchLimit: Math.max(1, dailyDispatchLimit),
-        cooldownSec: 0,
+        cooldownSec: initialFlow?.governor?.cooldownSec ?? 0,
         batchWindowSec: Math.max(0, batchWindowSec),
       },
       target,
@@ -625,6 +660,26 @@ export function SignalFlowEditorModal({
     }
   };
 
+  // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
+  const sourceKey = JSON.stringify([sourceKind, pluginSource, folderPath, webUrl, sourceToolId]);
+  const previewKey = JSON.stringify([sourceKey, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
+    projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction]);
+  const sampleFields = inspectedFields.length ? inspectedFields
+    : checkedKeys.source === sourceKey ? dryRunResult?.schemaHints?.fields ?? [] : [];
+  const mappedFields = binding && sourceEditor?.spec.inspect ? bindingFields(fieldPredicates, stagedTemplates) : [];
+  const currentPreview = !binding || checkedKeys.preview === previewKey;
+  const applyMapping = (field: string, to: string) => {
+    if (field === to.trim()) return;
+    try {
+      const result = remapBindingField(field, to.trim(), fieldPredicates, stagedTemplates);
+      setFieldPredicates(result.predicates);
+      setStagedTemplates(result.templates);
+      setManualError(null);
+    } catch (err) {
+      setManualError(errorMessageText(err));
+    }
+  };
+
   // ---- Manual handlers ----
   const handleManualDryRun = async () => {
     const pluginError = sourceEditor?.validate(pluginSource, endpoints);
@@ -638,6 +693,7 @@ export function SignalFlowEditorModal({
         flow: input,
         limit: 5,
       });
+      setCheckedKeys({source:sourceKey, preview:previewKey});
       setDryRunResult(res);
       if (!res.ok && res.error) setManualError(res.error);
     } catch (err) {
@@ -673,6 +729,17 @@ export function SignalFlowEditorModal({
     setManualError(null);
     try {
       const input = buildManualInput();
+      if (binding) {
+        checkPortableBinding(input);
+        const missing = inspectedFields.length ? mappedFields.filter(f => !inspectedFields.includes(f)) : [];
+        if (missing.length) throw new Error(tr("请映射本机表中缺少的字段：{fields}", "Map missing fields: {fields}", {fields: missing.join(", ")}));
+        if ((sourceKind === "micro_tool" && !selectedSourceTool) || (targetKind === "run_micro_tool" && !selectedTargetTool)) {
+          throw new Error(tr("请先启用或选择本机可用的小工具。", "Enable or select an available local tool first."));
+        }
+        if (binding.pending && canManualDryRun && (!dryRunResult?.ok || !currentPreview)) {
+          throw new Error(tr("请用当前配置完成一次只读预检。", "Run a read-only preview with the current settings first."));
+        }
+      }
       const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { flow: input, orgId });
       await Promise.resolve(onSaved(saved));
       onClose();
@@ -683,7 +750,8 @@ export function SignalFlowEditorModal({
     }
   };
 
-  const canManualDryRun = sourceOptions.some(option => option.value === sourceKind) && sourceKind !== "connector_event" && sourceKind !== "webhook";
+  const canManualDryRun = !(binding && sourceKind === "micro_tool") && sourceOptions.some(option => option.value === sourceKind) && sourceKind !== "connector_event" && sourceKind !== "webhook";
+  const needsPreview = binding?.pending && canManualDryRun && (!dryRunResult?.ok || !currentPreview);
   const canNlDryRun = Boolean(
     nlDraft?.kind === "signal_flow"
     && nlDraft.signalFlow
@@ -697,7 +765,8 @@ export function SignalFlowEditorModal({
   const selectedAgent = activeAgents.find((a) => a.id === ownerAgentId);
   const selectedProject = activeProjects.find((p) => p.id === projectId);
   const fieldProps: AutomationFieldsProps = {
-    source: pluginSource, setSource: setPluginSource, endpoints, setManualError,
+    source: pluginSource, setSource: source => { setInspectedFields([]); setPluginSource(source); }, endpoints, setManualError,
+    onInspectedFields: setInspectedFields,
     suggestTitle: hint => setTitle(prev => prev.trim() ? prev :
       tr("{title} · 自动处理", "{title} · Auto-handle", { title: hint })),
     addFilter: field => setFieldPredicates(prev => [...prev, { field, op: "eq", value: "" }]),
@@ -814,14 +883,14 @@ export function SignalFlowEditorModal({
   ) : (
     <div className="pp-org-modal-footer pp-auto-modal-footer-split">
       <div>
-        {canManualDryRun && (
+        {canManualDryRun && (!binding?.pending || (dryRunResult?.ok && currentPreview)) && (
           <button
             type="button"
             className="pp-org-ghost-btn"
             disabled={saving || dryRunning}
             onClick={() => { void handleManualDryRun(); }}
           >
-            {dryRunning ? tr("试跑中…", "Testing…") : tr("试跑看看", "Dry Run")}
+            {dryRunning ? tr("试跑中…", "Testing…") : binding ? tr("只读预检", "Read-only preview") : tr("试跑看看", "Dry Run")}
           </button>
         )}
       </div>
@@ -837,10 +906,12 @@ export function SignalFlowEditorModal({
         <button
           type="button"
           className="pp-onboard-primary-btn pp-org-save-btn"
-          disabled={saving}
-          onClick={() => { void handleManualSave(); }}
+          disabled={saving || dryRunning || (binding?.pending && !sourceOptions.some(s => s.value === sourceKind))}
+          onClick={() => { void (needsPreview ? handleManualDryRun() : handleManualSave()); }}
         >
-          {saving ? tr("保存中…", "Saving…") : isEditingExisting ? tr("保存", "Save") : tr("创建", "Create")}
+          {needsPreview ? (dryRunning ? tr("预检中…", "Previewing…") : tr("只读预检", "Read-only preview")) :
+            saving ? tr("保存中…", "Saving…") : binding?.pending ? tr("保存并保持暂停", "Save paused") :
+            isEditingExisting ? tr("保存", "Save") : tr("创建", "Create")}
         </button>
       </div>
     </div>
@@ -1094,8 +1165,28 @@ export function SignalFlowEditorModal({
               )}
             </div>
 
+            {binding?.pending && (
+              <div className="pp-auto-readonly-note">
+                {!sourceOptions.some(option => option.value === sourceKind)
+                  ? tr("请先安装并启用对应来源插件，再回来配置。", "Install and enable the source plugin before setup.")
+                  : sourceKind === "micro_tool"
+                  ? tr("请确认本机小工具和参数。预检会运行脚本，因此这里跳过预检。保存后仍需手动开启。", "Review the local tool and inputs. Script execution is excluded from preview. Enable manually after saving.")
+                  : tr("绑定本机来源后先预检，不建任务、不回写。保存后仍需手动开启。", "Preview the local source without creating tasks or writing back. Enable manually after saving.")}
+                {binding.needsProject && tr(" 请在更多设置中选择项目。", " Choose a project under More Settings.")}
+                {binding.needsAgent && !selectedAgent && tr(" 请在更多设置中选择伙伴。", " Choose a partner under More Settings.")}
+              </div>
+            )}
+            {binding && manualError && <div className="pp-auto-inline-error" role="alert">{manualError}</div>}
+            {binding && currentPreview && dryRunResult?.ok && (
+              <div className="pp-auto-readonly-note" role="status">
+                {tr("读取 {total} 条，命中 {matched} 条。未创建任务或回写。", "Read {total}, matched {matched}. No tasks created or data changed.",
+                  { total: dryRunResult.totalFetched, matched: dryRunResult.matchedCount })}
+                {seedExisting && tr(" 首次开启只记录现有数据。", " The first poll only records existing items.")}
+              </div>
+            )}
             <CapsuleSelect
               id="auto-trigger-kind"
+              disabled={!!binding}
               className="pp-onboard-select"
               variant="compact"
               selectedLabel={selectedSourceLabel}
@@ -1199,6 +1290,40 @@ export function SignalFlowEditorModal({
               </div>
             )}
 
+            {binding && sourceKind === "micro_tool" && (
+              <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="event-local-tool-input">
+                  {binding.needsInput ? tr("本机输入参数（必填）", "Local input (required)") : tr("本机输入参数（选填）", "Local input (optional)")}
+                </label>
+                <textarea className="pp-onboard-textarea" rows={3} id="event-local-tool-input" placeholder="{}"
+                  value={localToolInput} onChange={e => setLocalToolInput(e.target.value)} />
+              </div>
+            )}
+
+            {mappedFields.length > 0 && (
+              <div className="pp-onboard-field">
+                <div className="pp-onboard-label">{tr("字段映射 · 同步调整筛选和回写草稿", "Map fields in filters and draft updates")}</div>
+                <datalist id="event-local-fields">
+                  {sampleFields.map(field => <option key={field} value={field} />)}
+                </datalist>
+                {mappedFields.map(field => (
+                  <label key={field} className="pp-auto-modal-grid">
+                    <span>{field}{sampleFields.length && !sampleFields.includes(field)
+                      ? tr("（未找到，请映射）", " (not found, map field)") : ""}</span>
+                    <input className="pp-onboard-input" list="event-local-fields" defaultValue={field}
+                      onBlur={e => applyMapping(field, e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }} />
+                  </label>
+                ))}
+                {stagedTemplates.map((t, i) => <div key={i} className="pp-auto-readonly-note">
+                  {Object.entries(t.paramsTemplate.fields ?? {}).map(([name, value]) => name + " → " + String(value)).join(" · ")}
+                </div>)}
+                {!!stagedTemplates.length && <button className="pp-auto-inline-link" type="button" onClick={() => setStagedTemplates([])}>
+                  {tr("移除回写建议", "Remove draft updates")}
+                </button>}
+              </div>
+            )}
+
             {/* Lightweight optional field filters */}
             {fieldPredicates.length > 0 && (
               <div className="pp-auto-predicate-list">
@@ -1298,6 +1423,7 @@ export function SignalFlowEditorModal({
             </div>
             <Switch
               checked={writeMode === "stage_for_review"}
+              disabled={!!binding?.pending}
               aria-label={tr("对外写操作先存草稿", "Stage external writes as drafts")}
               onChange={(e) => setWriteMode(e.target.checked ? "stage_for_review" : "auto")}
             />
@@ -1397,7 +1523,7 @@ export function SignalFlowEditorModal({
                 </div>
 
                 <div className="pp-auto-modal-grid">
-                  {canManualDryRun && (
+                  {(canManualDryRun || (binding && sourceKind === "micro_tool")) && sourceKind !== "folder" && (
                     <div className="pp-onboard-field">
                       <label className="pp-onboard-label" htmlFor="auto-adv-interval">{tr("检查间隔（秒）", "Check Interval (sec)")}</label>
                       <input
@@ -1459,6 +1585,7 @@ export function SignalFlowEditorModal({
                   <label className="pp-onboard-label" htmlFor="auto-adv-target-mode">{tr("执行方式", "Execution Mode")}</label>
                   <CapsuleSelect
                     id="auto-adv-target-mode"
+                    disabled={!!binding}
                     className="pp-onboard-select"
                     variant="compact"
                     selectedLabel={selectedTargetModeLabel}
@@ -1567,7 +1694,7 @@ export function SignalFlowEditorModal({
                   </div>
                 )}
 
-                {canManualDryRun && sourceKind !== "web_url" && (
+                {(binding || (canManualDryRun && sourceKind !== "web_url")) && (
                   <div className="pp-auto-flat-switch">
                     <div className="pp-auto-flat-switch-copy">
                       <span className="pp-auto-flat-switch-title">{tr("首次启用不追溯历史旧数据", "Skip existing history on first enable")}</span>
@@ -1628,12 +1755,15 @@ export function SignalFlowEditorModal({
             )}
           </div>
 
-          {manualError && (
+          {manualError && !binding && (
             <div className="pp-auto-inline-error" role="alert">{manualError}</div>
           )}
 
-          {dryRunResult && (
+          {dryRunResult && currentPreview && dryRunResult.ok && (
             <div className="pp-auto-dryrun-box">
+              {binding && seedExisting && !(isEditingExisting && initialFlow.seeded) && <div className="pp-auto-readonly-note">
+                {tr("首次开启只记录现有数据，随后按规则触发。", "The first poll saves a baseline. Future events will trigger the rule.")}
+              </div>}
               <div className="pp-auto-dryrun-summary">
                 {isEn ? (
                   <>

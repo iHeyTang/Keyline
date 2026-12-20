@@ -787,7 +787,7 @@ function A2UIFileDropView({
       <input
         ref={inputRef}
         type="file"
-        accept={accept === "image" ? "image/*" : accept === "text" ? ".txt,.json,.md,.csv,.log,.xml,.yaml,.yml" : undefined}
+        accept={accept === "image" ? "image/*" : accept === "text" ? ".txt,.json,.md,.csv,.tsv,.log,.xml,.yaml,.yml" : undefined}
         style={{ display: "none" }}
         onChange={(e) => {
           const file = e.target.files?.[0];

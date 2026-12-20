@@ -1,3 +1,6 @@
+import { materialDisplayNames } from "../shared/tool-materials.ts";
+import { bytesToBase64 } from "../shared/tool-launcher.ts";
+import { toolReturnRoute } from "../shared/tool-return.ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -27,6 +30,8 @@ export interface ToolPanelHostProps {
   pluginSlug?: string;
   pluginToolSlug?: string;
   initialInput?: Record<string, unknown>;
+  returnScope?: string;
+  returnOrgId?: string;
   /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
   presentation?: "panel" | "inline";
   /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
@@ -37,6 +42,20 @@ export interface ToolPanelHostProps {
   onOpenLink?: (url: string) => void;
   /** Called whenever the tool initializes / runs so parent lists can refresh usage counters. */
   onUsageChanged?: () => void;
+}
+
+interface OriginalMaterial {
+  name: string;
+  mime: string;
+  text?: string;
+  base64?: string;
+}
+
+function isOriginalMaterial(value: unknown): value is OriginalMaterial {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<OriginalMaterial>;
+  return typeof item.name === "string" && typeof item.mime === "string"
+    && (typeof item.text === "string" || typeof item.base64 === "string");
 }
 
 interface PendingToolSecretPrompt {
@@ -55,6 +74,8 @@ export function ToolPanelHost({
   pluginSlug,
   pluginToolSlug,
   initialInput,
+  returnScope,
+  returnOrgId,
   presentation = "panel",
   onSurfaceChange,
   onOpenTool,
@@ -76,6 +97,16 @@ export function ToolPanelHost({
   const [secretRevealed, setSecretRevealed] = useState(false);
   const [secretSaving, setSecretSaving] = useState(false);
   const [secretError, setSecretError] = useState("");
+
+  const materialsRef = useRef<OriginalMaterial[]>([]);
+  materialsRef.current = Array.isArray(initialInput?.keylineMaterials)
+    ? initialInput.keylineMaterials : [];
+  const [forward, setForward] = useState<{
+    effect: Extract<A2UIEffect, { type: "open_new_task" }>;
+    materials: (OriginalMaterial & { label: string })[];
+    selected: number[];
+  } | null>(null);
+  const [forwarding, setForwarding] = useState(false);
 
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
@@ -156,6 +187,21 @@ export function ToolPanelHost({
         } else if (eff.type === "open_url") {
           await handleOpenUrl(eff.url);
         } else if (eff.type === "open_new_task") {
+          if (Array.isArray(eff.materialIndices) && isTauri()) {
+            const indices = new Set(eff.materialIndices);
+            const originals = materialsRef.current;
+            const labels = materialDisplayNames(originals.map(item => isOriginalMaterial(item) ? item : { name: "" }));
+            const materials = originals.flatMap((item, i) => indices.has(i) && isOriginalMaterial(item)
+              ? [{ ...item, label: labels[i] }] : []);
+            if (materials.length) {
+              setForward({ effect: eff, materials, selected: [] });
+            } else {
+              await invoke("agent_workspace_open", { target: {
+                toolNewTask: { projectId: eff.projectId }, agentId: eff.agentId, draftText: eff.text ?? "", returnOrgId,
+              } });
+            }
+            continue;
+          }
           const params = new URLSearchParams();
           if (typeof eff.text === "string" && eff.text.trim()) {
             params.set("text", eff.text.trim().slice(0, 4_000));
@@ -179,12 +225,12 @@ export function ToolPanelHost({
             : undefined;
           await invoke("agent_workspace_open", {
             target: {
-              section: "chat",
+              ...(toolReturnRoute(returnScope, returnOrgId) ?? { section: "chat" }),
               draftText: eff.text ?? "",
               ...(attachments ? { attachments } : {}),
             },
           });
-          showToast(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok");
+          if (!returnScope) showToast(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok");
         } else if (eff.type === "prompt_secret") {
           setSecretValue("");
           setSecretRevealed(false);
@@ -340,7 +386,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
       }
     }
-  }, [handleOpenUrl, showToast]);
+  }, [handleOpenUrl, showToast, returnScope, returnOrgId]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -353,10 +399,13 @@ export function ToolPanelHost({
   }, [runEffects]);
 
   // Serialize initialInput so memoized callers don't unnecessarily re-init
-  const inputSignature = JSON.stringify(initialInput ?? {});
+  const inputSignature = JSON.stringify({
+    ...initialInput, keylineReturnAvailable: toolReturnRoute(returnScope) ? true : undefined,
+  });
 
   useEffect(() => {
     setWebviewFallback(false);
+    setForward(null);
   }, [toolId, uiKind]);
 
   useEffect(() => {
@@ -678,6 +727,57 @@ export function ToolPanelHost({
             onUserAction={(action) => { void handleUserAction(action); }}
           />
         </A2UIErrorBoundary>
+      )}
+      {forward && (
+        <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true"
+          aria-label={tr("转交伙伴", "Hand off to a partner")}
+          onKeyDown={event => { if (event.key === "Escape" && !forwarding) setForward(null); }}>
+          <form className="a2ui-secret-sheet" onSubmit={async event => {
+            event.preventDefault();
+            if (forwarding) return;
+            setForwarding(true);
+            try {
+              const { effect, materials, selected } = forward;
+              const attachments = selected.map(index => {
+                const item = materials[index];
+                return {
+                  id: crypto.randomUUID(), name: item.name, type: item.mime,
+                  base64: item.base64 ?? bytesToBase64(new TextEncoder().encode(item.text)),
+                };
+              });
+              await invoke("agent_workspace_open", { target: {
+                toolNewTask: { projectId: effect.projectId }, agentId: effect.agentId,
+                draftText: effect.text ?? "", attachments, returnOrgId,
+              } });
+              setForward(null);
+            } catch (error) {
+              showToast(String(error), "error");
+            } finally {
+              setForwarding(false);
+            }
+          }}>
+            <div className="a2ui-secret-title">{tr("附上原始材料？", "Include original materials?")}</div>
+            <p className="a2ui-secret-desc">{tr("分析结果会加入新任务草稿。可另选最多 6 份原件，确认后再发送。", "The result goes into a new task draft. Optionally attach up to six originals and review before sending.")}</p>
+            <div style={{ maxHeight: "35vh", overflow: "auto" }}>
+              {forward.materials.map((file, index) => {
+                const checked = forward.selected.includes(index);
+                return <label key={index} className="a2ui-secret-label" style={{ justifyContent: "flex-start", overflowWrap: "anywhere" }}>
+                  <input type="checkbox" checked={checked} disabled={forwarding || (!checked && forward.selected.length >= 6)}
+                    onChange={() => setForward({ ...forward, selected: checked
+                      ? forward.selected.filter(i => i !== index) : [...forward.selected, index] })}/>
+                  {file.label}
+                </label>;
+              })}
+            </div>
+            <div className="a2ui-secret-actions">
+              <Button type="button" size="small" variant="glass" disabled={forwarding} onClick={() => setForward(null)}>{tr("取消", "Cancel")}</Button>
+              <Button type="submit" size="small" variant="filled" disabled={forwarding} autoFocus>
+                {forward.selected.length ? tr("带入结果和 {n} 份原件", "Include result and {n} originals", { n: forward.selected.length })
+                  : tr("只带入结果", "Use result only")}
+              </Button>
+            </div>
+          </form>
+        </div>
       )}
       {secretPrompt && (
         <div

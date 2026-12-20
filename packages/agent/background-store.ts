@@ -1,3 +1,4 @@
+import { canonicalJsonStringify } from "./sync-conflicts.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
@@ -307,9 +308,11 @@ function scheduleFromRow({
   playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
   lastResultHash, lastToolOutputHash, lastSkippedUnchangedAt, ...schedule
 }: ScheduleRow): TaskSchedule {
+  const config = scheduleConfigJson ? JSON.parse(scheduleConfigJson) : {};
   return {
     ...schedule,
-    ...(scheduleConfigJson ? scheduleConfig(JSON.parse(scheduleConfigJson)) : {}),
+    ...scheduleConfig(config),
+    ...(typeof config.packRuleId === "string" ? { packRuleId: config.packRuleId } : {}),
     ...(orgId ? { orgId } : {}),
     ...(projectId ? { projectId } : {}),
     enabled: Boolean(enabled),
@@ -1624,7 +1627,7 @@ export class BackgroundStore {
     return scheduleFromRow(row);
   }
 
-  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean }, at: number) {
+  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean; packRuleId?: string }, at: number) {
     const {
       orgId, requestId, title, text, startsAt, timeZone, cadence,
       channelId = DEFAULT_CHANNEL_ID, targetAgentId, workflowMode = "single", requireApprovalOnWrite = true,
@@ -1655,7 +1658,10 @@ export class BackgroundStore {
     const notifyConnectorBindingId = input.notifyConnectorBindingId?.trim() || null;
     const notifyExternalChatId = input.notifyExternalChatId?.trim() || null;
     const onlyNotifyOnChange = input.onlyNotifyOnChange === true ? 1 : 0;
-    const config = scheduleConfig({ ...input });
+    const config = {
+      ...scheduleConfig({ ...input }),
+      ...(input.startPaused && input.packRuleId ? { packRuleId: input.packRuleId } : {}),
+    };
     const ready = !config.setupRequired?.length;
     if (ready) assertScheduleReady(input);
     const enabled = ready && !input.startPaused;
@@ -1673,10 +1679,26 @@ export class BackgroundStore {
     return scheduleFromRow(row);
   }
 
+  // Versions of the same imported rule can coexist for different projects or inputs.
+  private assertDistinctSchedule(schedule: TaskSchedule) {
+    if (!schedule.packRuleId) return;
+    const source = (s: TaskSchedule) => {
+      const input = s.toolInputJson || "{}";
+      let parsed: unknown;
+      try { parsed = JSON.parse(input); } catch { parsed = input; }
+      return canonicalJsonStringify([s.projectId ?? "", parsed, s.variableValues ?? {}]);
+    };
+    const key = source(schedule);
+    const active = this.schedules(undefined, schedule.orgId).find(s => s.enabled && s.id !== schedule.id
+      && s.orgId === schedule.orgId && s.packRuleId === schedule.packRuleId && source(s) === key);
+    if (active) throw new Error("同一套装的「" + active.title + "」正在使用相同数据。请先暂停原规则，或更换项目、数据或变量。");
+  }
+
   setScheduleEnabled(id: string, enabled: boolean, at: number) {
     const schedule = this.schedule(id);
     if (enabled) assertScheduleReady(schedule);
     if (schedule.enabled === enabled) return;
+    if (enabled) this.assertDistinctSchedule(schedule);
     let nextAt: number | null = null;
     if (enabled) {
       if (schedule.cadence === "once") {
@@ -1733,7 +1755,13 @@ export class BackgroundStore {
     const onlyNotifyOnChange = input.onlyNotifyOnChange !== undefined
       ? Number(Boolean(input.onlyNotifyOnChange))
       : Number(Boolean(schedule.onlyNotifyOnChange));
-    const config = scheduleConfig({ ...schedule, ...input });
+    const config = {
+      ...scheduleConfig({ ...schedule, ...input }),
+      ...(schedule.packRuleId ? { packRuleId: schedule.packRuleId } : {}),
+    };
+    if (schedule.enabled) this.assertDistinctSchedule({
+      ...schedule, ...config, projectId: projectId ?? undefined, toolInputJson: toolInputJson ?? undefined,
+    });
     if (!config.setupRequired?.length || schedule.enabled) {
       if (schedule.setupRequired?.includes("tool") && !toolId) throw new Error("请先为导入的规则选择小工具。");
       if (schedule.setupRequired?.includes("input") && !toolInputJson) throw new Error("请先配置小工具输入。");

@@ -1099,3 +1099,56 @@ test("Prebuilt marketplace packs are revalidated offline and preserve reviewed b
   await assert.rejects(publish(pack, renamed), /原始导出/);
   assert.equal(requests.length, 2);
 });
+
+test("Pack start remaps to the actual acquisition and never launches a skipped or unrelated tool", async t => {
+  const dir = makeTempDir(t);
+  const sender = new AgentStore(dir), receiver = new AgentStore(makeTempDir(t));
+  t.after(() => { sender.close(); receiver.close(); });
+  const tool = createSampleCustomMicroTool(sender, dir);
+  const options = { title: "比价", toolIds: [tool.id], start: { kind: "tool", key: tool.id, label: "开始比价", example: true } };
+  const pack = exportKpackArchive(sender, options);
+  assert.equal(pack.manifest.start.key, tool.slug);
+  assert.throws(() => exportKpackArchive(sender, { ...options, start: {kind:"tool", key:"unselected"} }), /入口/);
+  const first = await installKpackArchive(receiver, pack.archiveBase64);
+  assert.deepEqual(first.start, { ...options.start, key: first.created.tools[0].id });
+  const copy = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "rename_copy" });
+  assert.notEqual(copy.start.key, first.start.key);
+  assert.equal(copy.start.key, copy.created.tools[0].id);
+  assert.deepEqual(listInstalledTemplates(receiver).find(r => r.id === copy.installedRecordId).start, copy.start);
+  const skipped = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "skip" });
+  assert.equal(skipped.start, undefined);
+});
+
+test("Repeated installations keep active rules intact and prevent duplicate sources on enable and edit", async t => {
+  const sender = new AgentStore(makeTempDir(t)), receiver = new AgentStore(makeTempDir(t));
+  t.after(() => { sender.close(); receiver.close(); });
+  const daily = sender.createSchedule({
+    requestId: "once-per-day", title: "检查门店", text: "整理经营变化", startsAt: Date.now() + 3600000,
+    timeZone: "Asia/Shanghai", cadence: "daily",
+  });
+  const pack = exportKpackArchive(sender, { title: "门店", scheduleIds: [daily.id], start: { kind: "automation", key: daily.id } });
+  const install = async () => {
+    const result = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "overwrite" });
+    const rule = receiver.background.schedule(result.created.automations[0].id);
+    assert.equal(result.start.key, rule.id);
+    assert.equal(rule.enabled, false);
+    return rule;
+  };
+  const first = await install();
+  const configure = (rule, projectId, toolInputJson) => receiver.updateSchedule(rule.id, { ...rule, projectId, toolInputJson });
+  configure(first, "store-a", '{"x":1,"y":2}');
+  receiver.setScheduleEnabled(first.id, true);
+  const second = await install();
+  assert.ok(first.packRuleId && first.packRuleId === second.packRuleId);
+  assert.equal(second.projectId, undefined);
+  assert.equal(receiver.background.schedule(first.id).enabled, true);
+  configure(second, "store-a", '{"y":2, "x":1}');
+  assert.throws(() => receiver.setScheduleEnabled(second.id, true), /先暂停/);
+  configure(second, "store-b", '{"y":2,"x":1}');
+  receiver.setScheduleEnabled(second.id, true);
+  assert.throws(() => configure(second, "store-a", '{"y":2,"x":1}'), /先暂停/);
+  receiver.setScheduleEnabled(first.id, false);
+  assert.equal(configure(second, "store-a", '{"x":1,"y":2}').enabled, true);
+  const exported = exportKpackArchive(receiver, { title: "安全分享", scheduleIds: [second.id] });
+  assert.ok(!JSON.stringify(exported.manifest).includes(first.packRuleId));
+});

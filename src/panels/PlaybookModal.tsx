@@ -707,6 +707,11 @@ export function PlaybookRunParamsModal({
         {playbook.description && (
           <p className="pp-playbook-run-desc">{playbook.description}</p>
         )}
+        {!vars.length && (
+          <div className="pp-playbook-run-desc" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+            {playbook.promptTemplate}
+          </div>
+        )}
         {vars.map((varName, idx) => {
           const label = displayVarLabel(varName);
           return (

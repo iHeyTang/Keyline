@@ -1,3 +1,4 @@
+import { PackStartActions, type LaunchPack } from "./PackStartActions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, ConfirmModal, Menu } from "../../packages/ui/index.js";
@@ -206,6 +207,7 @@ export function teamResourceManager(
 }
 
 export interface MarketplaceWorkspaceViewProps {
+  onStart?: LaunchPack;
   inventory: ReturnType<typeof useMarketplaceInventory>;
   serverUrl?: string;
   onManage: (target: ResourceTarget) => void;
@@ -224,6 +226,7 @@ export function MarketplaceWorkspaceView({
   inventory,
   serverUrl,
   onManage,
+  onStart,
   cloudSignedIn,
   onOpenTeams,
   directory,
@@ -899,6 +902,7 @@ export function MarketplaceWorkspaceView({
                           </Button>
                         )}
                         <div className="kl-market-card-actions">
+                          <PackStartActions start={rec.start} resources={latest} onStart={onStart} compact />
                           {latest.length > 0 && (
                             <Button size="small" variant="text" onClick={() => onOpenShare(shareFromRecord(rec, latest))}>
                               {tr("Remix 分享", "Remix & Share")}

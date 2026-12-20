@@ -398,7 +398,7 @@ export type A2UIEffect =
   | { type: "save_file"; filename: string; text?: string; base64?: string }
   | { type: "open_tool"; toolId: string; initialInput?: Record<string, unknown>; pinned?: boolean }
   | { type: "open_url"; url: string }
-  | { type: "open_new_task"; text?: string; projectId?: string; agentId?: string }
+  | { type: "open_new_task"; text?: string; projectId?: string; agentId?: string; materialIndices?: number[] }
   | { type: "send_to_partner"; text?: string; imageBase64?: string; imageName?: string }
   | {
       type: "prompt_secret";

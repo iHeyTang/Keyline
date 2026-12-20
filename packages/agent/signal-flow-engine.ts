@@ -1,3 +1,4 @@
+import { portableSourceKey } from "./portable-flows.ts";
 import { connectorHooks } from "./connectors/provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -828,6 +829,11 @@ export class SignalFlowEngine {
     };
 
     try {
+      const imported = !!(pseudoFlow.filter.packBinding || existing?.filter.packBinding);
+      if (imported && (!portableSourceKey(pseudoFlow.source) || pseudoFlow.source.kind === "micro_tool")) {
+        throw new Error("请先绑定本机来源。为避免执行脚本，小工具轮询不支持只读预检。");
+      }
+      const seedPreview = imported && !pseudoFlow.seeded && "seedExisting" in pseudoFlow.source && pseudoFlow.source.seedExisting;
       const fetched = await this.fetchSignalsFromSource(pseudoFlow, true);
       if (fetched.error) {
         return {
@@ -859,7 +865,7 @@ export class SignalFlowEngine {
         });
 
         const matched = filterRes.matched;
-        const wouldDispatch = matched && (dedup.action === "new" || dedup.action === "update_linked");
+        const wouldDispatch = !seedPreview && matched && (dedup.action === "new" || dedup.action === "update_linked");
         if (matched) matchedCount += 1;
         if (wouldDispatch) wouldDispatchCount += 1;
         else skippedCount += 1;
@@ -900,9 +906,10 @@ export class SignalFlowEngine {
           samples.push({
             signal,
             matched,
-            dedupAction: dedup.action,
+            dedupAction: seedPreview ? "skip_unchanged" : dedup.action,
             ...(!matched && filterRes.reason ? { skipReason: filterRes.reason } : {}),
             ...(matched && "reason" in dedup ? { skipReason: dedup.reason } : {}),
+            ...(matched && seedPreview ? {skipReason: "首次只记录已有数据"} : {}),
             resolvedTargetPreview,
             ...(resolvedProjectId ? { resolvedProjectId } : {}),
             ...(resolvedAgentId ? { resolvedAgentId } : {}),
@@ -946,6 +953,9 @@ export class SignalFlowEngine {
     seeded: boolean;
     error?: string;
   }> {
+    if (flow.filter.packBinding && (!flow.enabled || flow.filter.packBinding.pending)) {
+      throw new Error("请先配置并开启事件规则。");
+    }
     if (this.inFlight.has(flow.id)) {
       return { ok: true, fetched: 0, dispatched: 0, updatedLinked: 0, queued: 0, skipped: 0, seeded: false };
     }

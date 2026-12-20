@@ -88,3 +88,15 @@ export async function prepareToolMaterials(
   }
   return result;
 }
+
+/** Distinguish same-name sources in the picker without changing the original filenames. */
+export function materialDisplayNames(items: readonly { name: string }[]) {
+  const seen = new Set<string>();
+  return items.map(item => {
+    const base = item.name?.trim() ?? "";
+    let label = base;
+    for (let n = 2; seen.has(label); n++) label = base + " (" + n + ")";
+    seen.add(label);
+    return label;
+  });
+}

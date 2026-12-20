@@ -1,3 +1,4 @@
+import { canShareFlow, exportPortableFlow, restorePortableFlow, validatePortableFlows, type PortableFlow } from "./portable-flows.ts";
 import { verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
 import { randomUUID } from "node:crypto";
@@ -213,7 +214,27 @@ function pluginRequirements(previews: KeylinePluginImportPreview[]): KpackCompat
   return requirements;
 }
 
+export interface PackStart {
+  kind: "tool" | "partner" | "automation" | "playbook" | "plugin";
+  /** Package-local key on disk, this installation's resource ID on the receipt. */
+  key: string;
+  label?: string;
+  example?: boolean;
+}
+
+// Never interpret arbitrary URLs, commands or input payloads as a start action.
+function packStart(value: unknown, key?: string): PackStart | undefined {
+  if (!value || typeof value !== "object") return;
+  const { kind, key: original, label, example } = value as PackStart;
+  if (!["tool", "partner", "automation", "playbook", "plugin"].includes(kind) ||
+      typeof original !== "string" || !original || original.length > 256) return;
+  const clean = typeof label === "string" ? label.trim().replace(/\s+/g, " ").slice(0, 32) : "";
+  return { kind, key: key ?? original, ...(clean ? { label: clean } : {}),
+    ...(kind === "tool" && example === true ? { example: true } : {}) };
+}
+
 export interface KpackManifestV1 {
+  start?: PackStart;
   compatibility?: KpackCompatibility;
   format: typeof KPACK_FORMAT_V1;
   schemaVersion?: number;
@@ -244,6 +265,7 @@ export interface KpackManifestV1 {
     tools: KpackToolRefEntry[];
     skills: KpackSkillRefEntry[];
     automations: KpackAutomationDraftEntry[];
+    events?: PortableFlow[];
     plugins?: KpackPluginRefEntry[];
   };
 }
@@ -306,6 +328,7 @@ export interface KpackPreflightResult {
 }
 
 export interface ExportKpackOptions extends KpackPackSelectionInput {
+  start?: PackStart;
   slug?: string;
   kind?: KpackTemplateKind;
   title: string;
@@ -384,6 +407,7 @@ export interface InstallKpackOptions {
 }
 
 export interface InstallKpackResult {
+  start?: PackStart;
   /** Empty if every selected item failed or was skipped. */
   installedRecordId: string;
   templateSlug: string;
@@ -393,7 +417,7 @@ export interface InstallKpackResult {
     playbooks: Array<{ id: string; title: string }>;
     tools: Array<{ id: string; slug: string; title: string }>;
     skills: Array<{ id: string; name: string }>;
-    automations: Array<{ id: string; title: string; setupRequired?: ScheduleSetupField[] }>;
+    automations: Array<{ id: string; title: string; event?: true; setupRequired?: ScheduleSetupField[] }>;
     plugins: Array<{ slug: string; name: string; version: string; hasConnectors?: boolean }>;
   };
   skipped: string[];
@@ -401,6 +425,7 @@ export interface InstallKpackResult {
 }
 
 export interface InstalledTemplateRecord {
+  start?: PackStart;
   id: string;
   source: "cloud" | "file";
   templateSlug: string;
@@ -1047,6 +1072,29 @@ function importedScheduleStart(auto: KpackAutomationDraftEntry, timeZone: string
     ?? anchor.getTime();
 }
 
+function portableEvents(resolved: ReturnType<typeof resolveAssetsForPack>, findings: SanitizationFinding[], partnerKeys = new Map<string, string>()) {
+  let count = 0;
+  const entries = resolved.events.map((flow, idx) => {
+    const label = '事件规则 ' + (idx + 1);
+    const local = [flow.id, flow.projectId, flow.orgId,
+      ...["urlOrToken", "endpointId", "viewId", "tableId", "folderPath", "url", "toolId"].map(k => Reflect.get(flow.source, k)),
+      ...["ownerAgentId", "projectId", "toolId"].map(k => Reflect.get(flow.target, k)),
+    ].filter((v): v is string => typeof v === "string" && v.length >= 4);
+    return exportPortableFlow(flow, 'event-' + (idx + 1), input => {
+      let safe = input.replace(/https?:\/\/[^\s"'<>,，。]+/gi, "{{来源地址}}");
+      for (const id of local) safe = safe.replaceAll(id, "{{本机配置}}");
+      if (safe !== input) {
+        count++;
+        findings.push({category:"local_path", sourceLabel: label, preview:"已移除本机来源或标识", count: 1});
+      }
+      const cleaned = sanitizeTemplatePrompt(safe, label, findings);
+      count += cleaned.redactedCount;
+      return cleaned.text;
+    }, partnerKeys, resolved.tools);
+  });
+  return {entries, count};
+}
+
 function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput) {
   const allAgents = store.workspace.listAgents(false);
   const allPlaybooks = store.workspace.listQuickActions();
@@ -1066,6 +1114,17 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
   const toolIds = new Set((input.toolIds ?? []).filter((id) => toolById.has(id)));
   const skillIds = new Set((input.skillIds ?? []).filter((id) => skillById.has(id)));
   const scheduleIds = new Set((input.scheduleIds ?? []).filter((id) => scheduleById.has(id)));
+
+  const activeOrgId = store.workspace.getActiveOrganizationId();
+  const events = [...new Set(input.scheduleIds ?? [])].flatMap(id => {
+    if (scheduleIds.has(id)) return [];
+    const event = store.signalFlows.getFlow(id);
+    if (!event) return [];
+    if ((event.orgId && activeOrgId && event.orgId !== activeOrgId) || !canShareFlow(event)) {
+      throw new Error("此事件规则不支持分享，请重新选择。");
+    }
+    return [event];
+  });
 
   const linkedAgentIds = new Set<string>();
   const linkedPlaybookIds = new Set<string>();
@@ -1090,6 +1149,21 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
   }
 
   const scheduleOwners = new Set([...scheduleIds].map(id => scheduleById.get(id)?.targetAgentId));
+  for (const {source, target, orgId} of events) {
+    if (target.kind === "create_matter" || target.kind === "wake_or_create_matter") {
+      const owner = target.ownerAgentId && agentById.get(target.ownerAgentId);
+      if (owner && (!orgId || owner.orgId === orgId)) {
+        scheduleOwners.add(owner.id);
+        if (!agentIds.has(owner.id)) linkedAgentIds.add(owner.id);
+        collectPartnerCapabilities(owner.id);
+      }
+    }
+    for (const ref of [source, target]) {
+      if (!("toolId" in ref)) continue;
+      const tool = toolById.get(ref.toolId) ?? toolBySlug.get(ref.toolId);
+      if (tool && tool.sourceKind !== "builtin" && !toolIds.has(tool.id)) linkedToolIds.add(tool.id);
+    }
+  }
   for (const agentId of agentIds) {
     collectPartnerCapabilities(agentId);
     // Adding a schedule's partner should not offer that person's unrelated work on the next preflight.
@@ -1184,6 +1258,7 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     tools,
     skills,
     schedules,
+    events,
     scheduleLinks,
     linkedSuggestions: {
       agentIds: [...linkedAgentIds],
@@ -1216,6 +1291,8 @@ export function buildPackDraftPreflight(
     totalRedacted += sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings).redactedCount;
     totalRedacted += sanitizeTemplatePrompt(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings).redactedCount;
   }
+  const eventPreview = portableEvents(resolved, findings);
+  totalRedacted += eventPreview.count;
   for (const sch of resolved.schedules) {
     totalRedacted += sanitizeTemplatePrompt(sch.text || "", `自动化 ${sch.title} 指令`, findings).redactedCount;
     totalRedacted += sanitizeTextForShare(sch.title, "自动化标题", findings).redactedCount;
@@ -1268,7 +1345,7 @@ export function buildPackDraftPreflight(
     playbooks: resolved.playbooks.length,
     tools: resolved.tools.length,
     skills: resolved.skills.length,
-    automations: resolved.schedules.length,
+    automations: resolved.schedules.length + resolved.events.length,
     ...(resolvedPlugins.length > 0 ? { plugins: resolvedPlugins.length } : {}),
   };
 
@@ -1282,7 +1359,7 @@ export function buildPackDraftPreflight(
     && counts.automations === 0;
 
   const firstPlugin = resolvedPlugins[0]?.preview;
-  const focusSchedule = !firstPlugin && counts.automations === 1 ? resolved.schedules[0] : undefined;
+  const focusSchedule = !firstPlugin && counts.automations === 1 ? resolved.schedules[0] ?? eventPreview.entries[0] : undefined;
   const firstTitle =
     firstPlugin?.name
     || focusSchedule?.title
@@ -1291,6 +1368,7 @@ export function buildPackDraftPreflight(
     || resolved.tools[0]?.title
     || resolved.skills[0]?.name
     || resolved.schedules[0]?.title
+    || eventPreview.entries[0]?.title
     || "我的 Keyline 套件";
   const suggestedTitle =
     suggestedKind === "bundle" && !focusSchedule && (counts.partners + counts.playbooks + counts.tools + counts.skills + (counts.plugins ?? 0)) > 1
@@ -1299,12 +1377,12 @@ export function buildPackDraftPreflight(
   const suggestedSummary =
     firstPlugin?.tagline
     || (counts.automations ? [
-      `${counts.automations} 个定时任务`,
+      `${counts.automations} 个${resolved.events.length ? "自动化规则" : "定时任务"}`,
       counts.partners && `${counts.partners} 个伙伴`,
       counts.playbooks && `${counts.playbooks} 条指令`,
       counts.tools && `${counts.tools} 个小工具`,
       counts.skills && `${counts.skills} 项技能`,
-    ].filter(Boolean).join("、") + "，定时任务导入后暂停" : "")
+    ].filter(Boolean).join("、") + (resolved.events.length ? "，导入后暂停，需配置本机来源" : "，定时任务导入后暂停") : "")
     || resolved.partners[0]?.description
     || resolved.playbooks[0]?.description
     || resolved.tools[0]?.description
@@ -1316,7 +1394,7 @@ export function buildPackDraftPreflight(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
-    scheduleIds: resolved.schedules.map((s) => s.id),
+    scheduleIds: [...resolved.schedules, ...resolved.events].map((s) => s.id),
     pluginSlugs: resolvedPlugins.filter(p => p.fromRegistry).map(p => p.slug),
   }, pluginRegistry);
 
@@ -1337,7 +1415,7 @@ export function buildPackDraftPreflight(
       playbookIds: resolved.playbooks.map((p) => p.id),
       toolIds: resolved.tools.map((t) => t.id),
       skillIds: resolved.skills.map((s) => s.id),
-      scheduleIds: resolved.schedules.map((s) => s.id),
+      scheduleIds: [...resolved.schedules, ...resolved.events].map((s) => s.id),
       ...(resolvedPlugins.length > 0 ? { pluginSlugs: resolvedPlugins.map((p) => p.slug) } : {}),
     },
     linkedSuggestions: resolved.linkedSuggestions,
@@ -1381,7 +1459,7 @@ export function exportKpackArchive(
     + resolved.playbooks.length
     + resolved.tools.length
     + resolved.skills.length
-    + resolved.schedules.length;
+    + resolved.schedules.length + resolved.events.length;
   const totalSelected = nonPluginSelected + resolvedPlugins.length;
   if (totalSelected === 0) {
     throw new Error("请至少选择 1 个能力插件、伙伴、快捷指令、小工具、技能或自动化规则再打包分享。");
@@ -1637,6 +1715,8 @@ export function exportKpackArchive(
     };
   });
 
+  const { entries: eventEntries, count: eventRedactions } = portableEvents(resolved, findings, partnerKeyById);
+  totalRedacted += eventRedactions;
   const pluginEntries: KpackPluginRefEntry[] = [];
   let hasPluginDaemon = false;
   let hasPluginSidecar = false;
@@ -1660,7 +1740,7 @@ export function exportKpackArchive(
     playbooks: playbookEntries.length,
     tools: toolEntries.length,
     skills: skillEntries.length,
-    automations: automationEntries.length,
+    automations: automationEntries.length + eventEntries.length,
     ...(pluginEntries.length > 0 ? { plugins: pluginEntries.length } : {}),
   };
 
@@ -1676,12 +1756,27 @@ export function exportKpackArchive(
     playbookIds: resolved.playbooks.map((p) => p.id),
     toolIds: resolved.tools.map((t) => t.id),
     skillIds: resolved.skills.map((s) => s.id),
-    scheduleIds: resolved.schedules.map((s) => s.id),
+    scheduleIds: [...resolved.schedules, ...resolved.events].map((s) => s.id),
     pluginSlugs: resolvedPlugins.filter(p => p.fromRegistry).map(p => p.slug),
   }, pluginRegistry);
 
+  const requested = packStart(options.start);
+  let start: PackStart | undefined;
+  if (requested) {
+    const { kind: target, key } = requested;
+    const local = target === "tool"
+      ? resolved.tools.find(t => t.id === key)?.slug ?? toolEntries.find(t => t.slug === key)?.slug
+      : target === "partner" ? partnerKeyById.get(key)
+      : target === "playbook" ? playbookKeyById.get(key)
+      : target === "plugin" ? pluginEntries.find(p => p.slug === key)?.slug
+      : automationEntries[resolved.schedules.findIndex(s => s.id === key)]?.localKey
+        ?? eventEntries[resolved.events.findIndex(s => s.id === key)]?.localKey;
+    if (!local) throw new Error("请重新选择套装内的使用入口。");
+    start = packStart(requested, local);
+  }
   const manifest: KpackManifestV1 = {
     format: KPACK_FORMAT_V1,
+    ...(start ? { start } : {}),
     ...(resolvedPlugins.length ? { compatibility: pluginRequirements(resolvedPlugins.map(item => item.preview)) } : {}),
     id: randomUUID(),
     slug,
@@ -1727,6 +1822,7 @@ export function exportKpackArchive(
       tools: toolEntries,
       skills: skillEntries,
       automations: automationEntries,
+      ...(eventEntries.length ? { events: eventEntries } : {}),
       ...(pluginEntries.length > 0 ? { plugins: pluginEntries } : {}),
     },
   };
@@ -1799,6 +1895,7 @@ function parseKpackZip(archiveBuf: Buffer): {
   if (manifest.format !== KPACK_FORMAT_V1 || !manifest.contents) {
     throw new Error(`不支持的模板包格式：${String((manifest as { format?: unknown }).format ?? "unknown")}。`);
   }
+  validatePortableFlows(manifest.contents.events, manifest.contents.automations ?? []);
   if (manifest.schemaVersion !== undefined && manifest.schemaVersion !== 1) {
     throw new Error(
       `该模板包需要更新版本的 Keyline（模板包格式 v${String(manifest.schemaVersion)}，当前最高支持 v1），请先升级 Keyline 后再安装。`,
@@ -1929,6 +2026,8 @@ export function inspectKpackArchive(
   const toolSlugSet = new Set(existingTools.map((t) => t.slug.toLowerCase()));
   const skillIdSet = new Set(existingSkills.map((s) => s.id.toLowerCase()));
   const scheduleTitleSet = new Set(existingSchedules.map((s) => s.title.trim().toLowerCase()));
+  const flowTitles = new Set(manifest.contents.events?.length
+    ? store.signalFlows.listFlows({orgId: previewOrgId}).map(f => f.title.trim().toLowerCase()) : []);
 
   const toolPreviews: Record<string, KtoolImportPreview> = {};
   for (const toolRef of manifest.contents.tools ?? []) {
@@ -1977,9 +2076,10 @@ export function inspectKpackArchive(
     skills: (manifest.contents.skills ?? [])
       .filter((s) => skillIdSet.has(s.id.toLowerCase()))
       .map((s) => s.id),
-    automations: (manifest.contents.automations ?? [])
-      .filter((a) => scheduleTitleSet.has(a.title.trim().toLowerCase()))
-      .map((a) => a.localKey),
+    automations: [
+      ...(manifest.contents.automations ?? []).filter(a => scheduleTitleSet.has(a.title.trim().toLowerCase())),
+      ...(manifest.contents.events ?? []).filter(a => flowTitles.has(a.title.trim().toLowerCase())),
+    ].map(a => a.localKey),
     plugins: conflictPlugins,
   };
 
@@ -2216,6 +2316,7 @@ export async function installKpackArchive(
   const installedToolIdMap = new Map<string, string>();
   const installedPartnerIdMap = new Map<string, string>();
   const installedPlaybookIdMap = new Map<string, string>();
+  const installedAutomationIdMap = new Map<string, string>();
 
   // 1. Install Skills first so Partners can bind them
   const existingSkills = new Map(store.skills.list().map((s) => [s.id.toLowerCase(), s]));
@@ -2333,6 +2434,7 @@ export async function installKpackArchive(
   // automation needs a personal context on a fresh machine.
   if (!orgId && options.originSpaceId && (
     manifest.contents.partners?.some(p => !selectedPartners || selectedPartners.has(p.localKey)) ||
+    manifest.contents.events?.some(a => !selectedAutomations || selectedAutomations.has(a.localKey)) ||
     manifest.contents.automations?.some(a => !selectedAutomations || selectedAutomations.has(a.localKey))
   )) {
     orgId = store.workspace.upsertOrganization({
@@ -2488,7 +2590,14 @@ export async function installKpackArchive(
       if ((auto.playbookKey && !playbookId) || vars.missing.length) pending.add("shortcut");
       if (!toolId && (auto.toolSlug || vars.needsTool || (!auto.text.trim() && !playbookId))) pending.add("tool");
       const setupRequired = [...pending];
+      // Compare only within a single source. The local ID never travels in a later export.
+      const packRuleId = sha256Hex(Buffer.from(JSON.stringify([
+        options.source ?? "file", options.originServerUrl, options.originSpaceId,
+        options.templateId || options.sourceSlug || manifest.slug, options.sourceAuthorName || manifest.author?.name,
+        auto.title.trim().toLowerCase(),
+      ])));
       const createdSchedule = store.createSchedule({
+        packRuleId,
         requestId: `kpack:${manifest.slug}:${auto.localKey}:${randomUUID().slice(0, 8)}`,
         startPaused: true,
         ...(orgId ? { orgId } : {}),
@@ -2507,6 +2616,7 @@ export async function installKpackArchive(
         ...(auto.workflowMode ? { workflowMode: auto.workflowMode } : {}),
         requireApprovalOnWrite: auto.requireApprovalOnWrite !== false,
       });
+      installedAutomationIdMap.set(auto.localKey, createdSchedule.id);
       if (pending.size) warnings.push(setupWarning(createdSchedule.title, setupRequired));
       created.automations.push({
         id: createdSchedule.id,
@@ -2518,15 +2628,51 @@ export async function installKpackArchive(
     }
   }
 
+  const usedFlowTitles = new Set(manifest.contents.events?.length
+    ? store.signalFlows.listFlows({orgId}).map(f => f.title.trim().toLowerCase()) : []);
+  for (const event of manifest.contents.events ?? []) {
+    if (selectedAutomations && !selectedAutomations.has(event.localKey)) continue;
+    const duplicate = usedFlowTitles.has(event.title.trim().toLowerCase());
+    if (duplicate && conflictMode === "skip") {
+      skipped.push("本机已有同名事件，已跳过「" + event.title + "」");
+      continue;
+    }
+    const lineage = sha256Hex(Buffer.from(JSON.stringify([
+      options.source ?? "file", options.originServerUrl, options.originSpaceId,
+      options.templateId || options.sourceSlug || manifest.slug, options.sourceAuthorName || manifest.author?.name,
+      event.title.trim().toLowerCase(), event.sourceKind, event.targetKind,
+    ])));
+    const input = restorePortableFlow(event, lineage, orgId, installedPartnerIdMap, installedToolIdMap);
+    if (duplicate) input.title = copyTitle(event.title, usedFlowTitles, 320);
+    const saved = store.signalFlows.upsertFlow(input);
+    usedFlowTitles.add(saved.title.trim().toLowerCase());
+    installedAutomationIdMap.set(event.localKey, saved.id);
+    created.automations.push({id: saved.id, title: saved.title, event: true});
+  }
+
   // 6. Record installation & Remix genealogy in local ledger
   const templateSlug = options.sourceSlug || manifest.slug;
   if (!Object.values(created).some(list => list.length)) {
     // A no-op should not replace an earlier installation's link to its original assets.
     return { installedRecordId: "", templateSlug, templateTitle: manifest.title, created, skipped, warnings };
   }
+  const requestedStart = packStart(manifest.start);
+  let start: PackStart | undefined;
+  if (requestedStart) {
+    const { kind, key } = requestedStart;
+    // Skipped dependencies may map to old local entities. Only launch resources
+    // created or explicitly updated by this exact acquisition.
+    const actual = kind === "plugin" ? created.plugins.find(p => p.slug === key)?.slug
+      : kind === "partner" ? created.partners.find(p => p.id === installedPartnerIdMap.get(key))?.id
+      : kind === "playbook" ? created.playbooks.find(p => p.id === installedPlaybookIdMap.get(key))?.id
+      : kind === "automation" ? created.automations.find(a => a.id === installedAutomationIdMap.get(key))?.id
+      : created.tools.find(t => t.id === installedToolIdMap.get(key))?.id;
+    if (actual) start = packStart(requestedStart, actual);
+  }
   const computedSha = options.packSha256 || sha256Hex(archiveBuf);
   const resolvedOriginScope = options.originScope ?? (options.source === "cloud" ? "public" : undefined);
   const installedRecordId = upsertRemixLedgerRecord(store, {
+    ...(start ? { start } : {}),
     source: options.source ?? "file",
     templateSlug,
     templateTitle: manifest.title,
@@ -2554,6 +2700,7 @@ export async function installKpackArchive(
 
   return {
     installedRecordId,
+    ...(start ? { start } : {}),
     templateSlug,
     templateTitle: manifest.title,
     created,

@@ -4,7 +4,7 @@ import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { tr, useI18n } from "../shared/i18n";
 import { bytesToBase64, openPinnedToolWindow } from "../shared/tool-launcher";
 import {
-  acceptsMaterial, matchesMaterials, materialLimitError, prepareToolMaterials, type MaterialItem,
+  acceptsMaterial, materialDisplayNames, matchesMaterials, materialLimitError, prepareToolMaterials, type MaterialItem,
 } from "../shared/tool-materials";
 import { readAgentArtifactBytes, readDraftAttachmentBytes } from "./agent-image";
 import "./tool-material-picker.css";
@@ -47,6 +47,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
   const attaching = !target && attach;
   const compatible = (item: MaterialItem) => !!attaching || (!!input && acceptsMaterial(input, item));
   const selected = items.filter(item => !excluded.has(item.id) && compatible(item));
+  const labels = materialDisplayNames(items);
   const max = input?.maxFiles ?? attach?.max ?? 0;
   const reason = input ? materialLimitError(input, selected)
     : !attaching ? tr("工具已不可用。", "Tool unavailable.")
@@ -120,7 +121,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
       </div>
       {note && <small>{note}</small>}
       <div className="tool-material-list">
-        {items.map(item => (
+        {items.map((item, index) => (
           <label key={item.id} data-unsupported={!compatible(item) || undefined}>
             <input type="checkbox" disabled={busy || !compatible(item)}
               checked={compatible(item) && !excluded.has(item.id)} onChange={e => {
@@ -130,7 +131,7 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
                 setExcluded(next);
                 setError("");
               }} />
-            <span title={item.name}>{item.selectedText ?? item.name}</span>
+            <span title={labels[index]}>{item.selectedText ?? labels[index]}</span>
             {!compatible(item) && <small>{tr("格式不支持", "Unsupported")}</small>}
           </label>
         ))}

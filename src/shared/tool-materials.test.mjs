@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptsMaterial, matchesMaterials, materialLimitError, prepareToolMaterials } from "./tool-materials.ts";
+import { materialDisplayNames, acceptsMaterial, matchesMaterials, materialLimitError, prepareToolMaterials } from "./tool-materials.ts";
 import { MAX_TOOL_INPUT_BYTES } from "../../packages/agent/material-input.ts";
 
 const input = { extensions: ["csv", "tsv", "txt"], maxFiles: 10, acceptsText: true };
@@ -50,4 +50,10 @@ test("oversize, partial, invalid, unaccepted or failed reads reject the entire b
   await assert.rejects(prepareToolMaterials(input, [csv], async () => new Uint8Array([255])), /UTF-8/);
   await assert.rejects(prepareToolMaterials(input, [text, csv], async () => { throw new Error("read failed"); }), /Case.CSV.*read failed/);
   assert.equal((await prepareToolMaterials(input, [text, csv], async () => new Uint8Array([65]))).length, 2);
+});
+
+test("same-name materials keep unambiguous display labels without renaming the originals", () => {
+  const items = ["库存.csv", "库存.csv", "库存.csv (2)", "库存.csv"].map(name => ({ name }));
+  assert.deepEqual(materialDisplayNames(items), ["库存.csv", "库存.csv (2)", "库存.csv (2) (2)", "库存.csv (3)"]);
+  assert.equal(items[1].name, "库存.csv");
 });

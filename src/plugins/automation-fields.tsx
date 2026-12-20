@@ -14,9 +14,10 @@ export interface AutomationFieldsProps {
   setManualError: (message: string | null) => void;
   suggestTitle: (title: string) => void;
   addFilter: (field: string) => void;
+  onInspectedFields?: (fields: string[]) => void;
 }
 
-export function AutomationFields({editor,source,advanced,setSource,endpoints,setManualError,suggestTitle,addFilter}:
+export function AutomationFields({editor,source,advanced,setSource,endpoints,setManualError,suggestTitle,addFilter,onInspectedFields}:
   AutomationFieldsProps & {editor:AutomationSourceEditor}) {
   const {tr}=useI18n();
   const {spec}=editor;
@@ -56,7 +57,9 @@ export function AutomationFields({editor,source,advanced,setSource,endpoints,set
       }
       update(patch);
       if (result.title) suggestTitle(result.title);
-      setFields(result.fields?.map(f=>f.fieldName) ?? []);
+      const names = result.fields?.map(f=>f.fieldName) ?? [];
+      setFields(names);
+      onInspectedFields?.(names);
     } catch (error) {
       if (id===revision.current) setManualError(String(error));
     } finally { if (id===revision.current) setBusy(false); }
