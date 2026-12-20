@@ -17,6 +17,11 @@ export function standaloneAccounts(snapshot?: CapabilitySnapshot) {
 
 type StandaloneAccount = ReturnType<typeof standaloneAccounts>[number];
 
+function accountTitle({ plugin, account }: StandaloneAccount) {
+  return plugin.accounts?.filter(a => a.mcpUrl).length > 1
+    ? plugin.name + " · " + account.title : plugin.name;
+}
+
 export function StandaloneAccountItem({ item, onOpen }: {
   item: StandaloneAccount;
   onOpen: () => void;
@@ -26,7 +31,10 @@ export function StandaloneAccountItem({ item, onOpen }: {
   const target = "plugin-account:" + plugin.slug;
   const icon = <PluginIcon className="pp-conn-brand-img" iconDataUrl={plugin.iconDataUrl}
     fallback={makeExtensionMonogramSvg(plugin.name)} />;
-  const accountName = identity?.title || account.title;
+  const accountName = identity?.accountLabel;
+  const title = accountTitle(item);
+  const source = identity?.source === "codex" ? "Codex" : "Keyline";
+  const state = identity?.error || identity?.reauthorize ? "warn" : "ready";
 
   if (identity?.connected) {
     return (
@@ -35,21 +43,24 @@ export function StandaloneAccountItem({ item, onOpen }: {
           <div className="pp-conn-live-lead">
             <span className="pp-conn-brand-icon pp-conn-brand-icon-live">
               {icon}
-              <span className="pp-conn-status-dot" data-state="ready" aria-hidden="true" />
+              <span className="pp-conn-status-dot" data-state={state} aria-hidden="true" />
             </span>
             <div className="pp-conn-live-identity">
               <div className="pp-conn-live-head">
-                <span className="pp-set-label">{plugin.name}</span>
+                <span className="pp-set-label">{title}</span>
                 <span className="pp-skill-source">MCP</span>
               </div>
-              <div className="pp-conn-live-sub">
-                <span className="pp-conn-status-text" data-state="ready">{tr("已连接", "Connected")}</span>
-                {accountName !== plugin.name && <span className="pp-conn-live-stat">· {accountName}</span>}
+              <div className="pp-conn-live-sub kl-mcp-live-sub">
+                <span className="pp-conn-status-text" data-state={state}>
+                  {state === "ready" ? tr("已连接", "Connected") : tr("连接异常", "Connection issue")}
+                </span>
+                {accountName && <span className="pp-conn-live-stat">· {accountName}</span>}
+                <span className="pp-conn-live-stat">· {source}</span>
               </div>
             </div>
           </div>
           <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpen}
-            aria-label={tr("配置 {name}", "Configure {name}", { name: accountName })}>
+            aria-label={tr("配置 {name}", "Configure {name}", { name: title })}>
             {tr("配置", "Configure")}
           </button>
         </div>
@@ -64,16 +75,17 @@ export function StandaloneAccountItem({ item, onOpen }: {
         <div className="pp-conn-tile-brand">
           <span className="pp-conn-brand-icon">{icon}</span>
           <div className="pp-conn-tile-titles">
-            <span className="pp-conn-tile-name">{plugin.name}</span>
+            <span className="pp-conn-tile-name">{title}</span>
             <span className="pp-conn-tile-cat">{tr("MCP 插件", "MCP plugin")}</span>
           </div>
         </div>
-        <span className="pp-conn-tile-cta">{tr("接入", "Connect")}</span>
+        <span className="pp-conn-tile-cta">{identity?.reauthorize ? tr("修复", "Fix") : tr("接入", "Connect")}</span>
       </div>
       <p className="pp-conn-tile-desc">
         {identity?.pending
           ? tr("请在浏览器完成授权", "Finish authorization in your browser")
-          : identity?.error || tr("授权连接 {name}", "Authorize {name}", { name: account.title })}
+          : identity?.error || (identity?.reauthorize ? tr("请验证连接或重新关联。", "Verify or reconnect this account.")
+            : plugin.skillChoices?.map(skill => skill.title).join(" · ") || tr("授权连接 {name}", "Authorize {name}", { name: account.title }))}
       </p>
     </button>
   );
@@ -86,7 +98,7 @@ export function StandaloneAccountModal({ item, onClose, children }: {
 }) {
   const { tr } = useI18n();
   const backdropDown = useRef(false);
-  const name = item.plugin.name;
+  const name = accountTitle(item);
   const title = item.identity?.connected
     ? tr("配置 {name}", "Configure {name}", { name })
     : tr("接入 {name}", "Connect {name}", { name });

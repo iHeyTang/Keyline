@@ -177,3 +177,56 @@
   padding: 0;
   overflow: visible;
 }
+
+/* Account identity, catalog and link actions share the settings dialog's width. */
+.kl-mcp-live-sub { flex-wrap: wrap; overflow-wrap: anywhere; }
+.kl-mcp-account { display: flex; flex-direction: column; gap: 14px; }
+.kl-mcp-account .pp-conn-status-dot { box-shadow: 0 0 0 2px var(--keyline-surface-dialog); }
+.kl-mcp-catalog {
+  border-block: 1px solid var(--keyline-surface-border);
+  padding-block: 10px;
+}
+.kl-mcp-catalog details + details { margin-block-start: 8px; }
+.kl-mcp-catalog summary { font-weight: var(--keyline-font-weight-medium); }
+.kl-mcp-catalog summary small {
+  display: -webkit-box;
+  text-wrap: balance;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  margin-block-start: 3px;
+  margin-inline-start: 14px;
+  overflow: hidden;
+  font-weight: 400;
+}
+.kl-mcp-catalog details[open] summary small { display: none; }
+.kl-mcp-catalog ul {
+  max-height: min(25vh, 180px);
+  overflow-y: auto;
+  list-style: none;
+  padding-inline-start: 14px;
+  margin: 0;
+  font-size: 12px;
+}
+.kl-mcp-catalog li + li { margin-block-start: 5px; }
+.kl-mcp-local { display: grid; gap: 6px; }
+.kl-mcp-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kl-mcp-actions button { padding-inline: 12px; }
+.kl-mcp-account [role="status"] { color: var(--keyline-text-secondary); }
+.kl-cap button.kl-mcp-link {
+  padding: 2px 0;
+  min-height: 22px;
+  border: 0;
+  color: var(--keyline-text-secondary);
+  background: transparent;
+}
+.kl-cap button.kl-mcp-link:hover:enabled { background: transparent; color: var(--keyline-accent); }
+.kl-mcp-actions .kl-mcp-link { margin-inline-end: auto; }
+@container (max-width: 340px) {
+  .kl-mcp-actions > button { flex: 1 1 100%; }
+}
