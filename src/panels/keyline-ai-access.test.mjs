@@ -15,6 +15,10 @@ import {
 
 const available = { ...KEYLINE_RUNTIME, available: true };
 const unavailable = { ...available, available: false };
+const cloudVersionDetails = [
+  "云端版本暂不支持 AI",
+  "当前连接的云端服务版本暂不支持「Keyline AI」，请升级云端服务后重试。",
+];
 const external = Array.from({ length: 8 }, (_, i) => ({
   id: "rt:local-" + i, name: "Local " + i, kind: "cli_process", available: true,
 }));
@@ -60,8 +64,17 @@ async function loadUi() {
 test("Keyline AI uses the account flow for sign-in and shows service details when disabled", async () => {
   const { KeylineAiAccess, FirstAgentOnboardingStage } = await loadUi();
   const html = (provider, auth) => renderToStaticMarkup(React.createElement(KeylineAiAccess, {provider, auth}));
-  const signedOut = html(unavailable, {status:"unauthenticated"});
+  const signedOut = html(unavailable, {status:"unauthenticated", detail:cloudVersionDetails[0]});
   assert.match(signedOut, /登录 Keyline|Sign in to Keyline/);
+  assert.match(signedOut, /登录后查看模型和额度|Sign in to view models and quota/);
+  const offline = html(unavailable, {status:"unknown", detail:"暂时无法连接云端"});
+  assert.match(offline, /暂时无法连接云端|Cloud unavailable/);
+  for (const detail of cloudVersionDetails) {
+    const access = html(unavailable, {status:"unknown", detail});
+    assert.match(access, /Keyline Cloud/);
+    assert.match(access, /重新检查|Check again/);
+    assert.doesNotMatch(access, /role="status"|云端版本|云端服务版本|Cloud update required/);
+  }
   const disabled = html(unavailable, {status:"unknown", detail:"AI_DISABLED"});
   assert.match(disabled, /AI_DISABLED/);
   assert.match(disabled, /重新检查|Check again/);
@@ -108,7 +121,10 @@ test("Built-in settings show live remaining, usage, reset and a cloud-only selec
   assert.match(empty, /额度已用完|Limit reached/);
   const retired = render({quota:{...quota, modelCatalog:{...modelCatalog, preferredModel:"retired"}}});
   assert.match(retired, /模型已下线|Model unavailable/);
-  const old = render({ provider:unavailable, auth:{status:"unknown",detail:"当前连接的云端服务版本暂不支持「Keyline AI」，请升级云端服务后重试。"} });
-  assert.match(old, /云端版本暂不支持 AI|Cloud update required/);
-  assert.doesNotMatch(old, /请升级|101|Vista|额度已用完|Limit reached/);
+  for (const detail of cloudVersionDetails) {
+    const old = render({ provider:unavailable, auth:{status:"unknown", detail} });
+    assert.match(old, /重新检查|Check again/);
+    assert.doesNotMatch(old, /kl-ai-access-copy|role="status"|云端版本|云端服务版本|Cloud update required|请升级/);
+    assert.doesNotMatch(old, /101|Vista|额度已用完|Limit reached/);
+  }
 });
