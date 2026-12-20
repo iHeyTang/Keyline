@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
-  Organization,
   QuickAction,
   TaskSchedule,
   ToolRegistryRecord,
@@ -20,6 +19,8 @@ import type {
   MarketplaceTemplateDetail,
   MarketplaceVisibilityMode,
 } from "../../packages/agent/template-marketplace-client.ts";
+import { CreateTeam } from "./TeamHub";
+import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
 import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
@@ -38,12 +39,14 @@ export interface TemplateShareInitialSelection {
   scheduleIds?: string[];
   pluginSlugs?: string[];
   remixedFrom?: KpackRemixedFromRef;
+  teamId?: string;
   defaultVisibility?: MarketplaceVisibilityMode;
 }
 
 export interface TemplateShareModalProps {
   open: boolean;
-  activeOrg?: Organization | null;
+  teams: CloudSpaceSummary[];
+  onTeamCreated: (team: CloudSpaceSummary) => void;
   agents: readonly AgentProfile[];
   playbooks: readonly QuickAction[];
   tools: readonly ToolRegistryRecord[];
@@ -87,7 +90,8 @@ function downloadKpackBase64(filename: string, archiveBase64: string): void {
 
 export function TemplateShareModal({
   open,
-  activeOrg,
+  teams,
+  onTeamCreated,
   agents,
   playbooks,
   tools,
@@ -124,6 +128,9 @@ export function TemplateShareModal({
   const [tagsRaw, setTagsRaw] = useState("");
   const [icon, setIcon] = useState("🧩");
   const [version, setVersion] = useState("1.0.0");
+  const [teamId, setTeamId] = useState("");
+  const [creatingTeam, setCreatingTeam] = useState(false);
+  const selectedTeam = teams.find(team => team.id === teamId);
   const [visibility, setVisibility] = useState<MarketplaceVisibilityMode>("public");
   const [keepRemixAttribution, setKeepRemixAttribution] = useState(true);
   const [touchedMeta, setTouchedMeta] = useState(false);
@@ -156,8 +163,10 @@ export function TemplateShareModal({
     setTagsRaw("");
     setIcon("🧩");
     setVersion("1.0.0");
+    setTeamId(initialSelection?.teamId ?? "");
+    setCreatingTeam(false);
     setVisibility(
-      initialSelection?.defaultVisibility === "space" && activeOrg
+      initialSelection?.defaultVisibility === "space"
         ? "space"
         : initialSelection?.defaultVisibility === "unlisted"
           ? "unlisted"
@@ -325,14 +334,7 @@ export function TemplateShareModal({
     icon: icon.trim() || (isStandalonePlugin ? "🔌" : "🧩"),
     version: version.trim() || preflight?.suggestedVersion || "1.0.0",
     visibility,
-    ...(visibility === "space" && activeOrg
-      ? {
-          orgId: activeOrg.id,
-          ...(activeOrg.cloudSpaceId && !activeOrg.cloudSpaceDetached
-            ? { spaceId: activeOrg.cloudSpaceId }
-            : {}),
-        }
-      : {}),
+    ...(visibility === "space" ? { requireTeam: true, spaceId: selectedTeam?.id } : {}),
     ...(effectiveRemixedFrom ? { remixedFrom: effectiveRemixedFrom } : {}),
     agentIds: [...selectedAgents],
     playbookIds: [...selectedPlaybooks],
@@ -371,6 +373,7 @@ export function TemplateShareModal({
       setError(tr("请至少勾选一项要分享的能力，或上传一个 .kplugin 插件包。", "Select at least one item to share, or upload a .kplugin package."));
       return;
     }
+    if (visibility === "space" && !selectedTeam) return;
     setBusy("publish");
     setError(null);
     showNotice(null);
@@ -441,15 +444,13 @@ export function TemplateShareModal({
                 <button
                   type="button"
                   className="kl-pd-primary-btn"
-                  disabled={Boolean(busy) || totalSelected === 0 || !title.trim()}
+                  disabled={Boolean(busy) || totalSelected === 0 || !title.trim() || (visibility === "space" && !selectedTeam)}
                   onClick={() => void handlePublishCloud()}
                 >
                   {busy === "publish"
                     ? tr("发布中…", "Publishing…")
                     : visibility === "space"
-                      ? activeOrg?.cloudSpaceId && !activeOrg.cloudSpaceDetached
-                        ? tr("发布到本空间资料库", "Publish to Space Hub")
-                        : tr("绑定云空间并发布到本空间", "Bind Space & Publish")
+                      ? tr("分享给所选团队", "Share with selected team")
                       : visibility === "public"
                         ? tr("发布到广场并生成链接", "Publish to Marketplace & Get Link")
                         : tr("生成直链分享链接", "Create Unlisted Share Link")}
@@ -474,9 +475,9 @@ export function TemplateShareModal({
                 : tr("发布成功", "Published")} ·{" "}
               {publishedResult.template.visibility === "space"
                 ? tr(
-                    "已发布到空间「{name}」私有资料库（仅空间成员可见，公开广场不可见）",
-                    "Published to \"{name}\" private Space Hub (members only, hidden from public Marketplace)",
-                    { name: activeOrg?.name || tr("当前空间", "Current Space") },
+                    "已分享给「{name}」，仅团队成员可见",
+                    "Published to \"{name}\" team (members only, hidden from public Marketplace)",
+                    { name: selectedTeam?.name || tr("所选团队", "Selected team") },
                   )
                 : publishedResult.template.visibility === "unlisted"
                   ? tr("仅持链接可见（不展示在公开广场）", "Unlisted (accessible via link only, hidden from public Marketplace)")
@@ -907,17 +908,24 @@ export function TemplateShareModal({
                   onChange={(e) => setVisibility(e.target.value as MarketplaceVisibilityMode)}
                 >
                   <option value="public">{tr("公开上架模板广场（所有人可搜到并安装）", "Public on Marketplace (discoverable and installable by everyone)")}</option>
-                  {activeOrg && (
-                    <option value="space">
-                      {tr(
-                        "仅发布到当前空间「{name}」（仅空间成员可见）",
-                        "Current Space \"{name}\" only (private to space members)",
-                        { name: activeOrg.name },
-                      )}
-                    </option>
-                  )}
+                  <option value="space">{tr("仅团队成员可见", "Team members only")}</option>
                   <option value="unlisted">{tr("仅持链接可见（Unlisted，适合内部或好友分享）", "Unlisted (accessible via link only, ideal for internal or private sharing)")}</option>
                 </select>
+                {visibility === "space" && cloudSignedIn && (
+                  <div className="kl-pack-field">
+                    <label htmlFor="share-team-id">{tr("分享到团队", "Share with team")}</label>
+                    <select id="share-team-id" className="kl-pack-input" value={selectedTeam?.id ?? ""}
+                      disabled={Boolean(busy)} onChange={e => setTeamId(e.target.value)}>
+                      <option value="">{tr("请选择团队", "Choose a team")}</option>
+                      {teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                    </select>
+                    <Button variant="text" size="small" disabled={Boolean(busy)} onClick={() => setCreatingTeam(true)}>
+                      {tr("创建团队", "Create team")}
+                    </Button>
+                    {creatingTeam && <CreateTeam onCancel={() => setCreatingTeam(false)}
+                      onCreated={t => { onTeamCreated(t); setTeamId(t.id); setCreatingTeam(false); }}/>}
+                  </div>
+                )}
               </div>
             </div>
             </div>

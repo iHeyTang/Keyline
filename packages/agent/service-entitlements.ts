@@ -14,7 +14,7 @@ export type ServicePlan = {
   | { kind: "ai"; limits: AiAllowance }
   | { kind: "cloud"; limits: CloudCapacity }
   | { kind: "bundle"; limits: AiAllowance & CloudCapacity }
-  | { kind: "team"; limits: { seats: number; hubItems: number } }
+  | { kind: "team"; limits: { seats: number; hubItems: number; teamStorageMB?: number; teamRetentionDays?: number } }
 );
 
 export type ServiceKind = ServicePlan["kind"];
@@ -43,6 +43,9 @@ export interface ServiceSummary {
     usedSeats: number;
     hubItems: number | null;
     usedHubItems: number;
+    teamStorageMB?: number;
+    teamRetentionDays?: number;
+    teamUsedBytes?: number;
   }>;
 }
 

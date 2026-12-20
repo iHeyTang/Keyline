@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
-import { SpaceMembersSection } from "./SpaceCollaborationModal";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
@@ -1437,8 +1436,6 @@ export function OrgSwitcher({
   open,
   onOpenChange,
   onSelectOrg,
-  onCreateNewOrg,
-  onJoinSpace,
   onEditCurrentOrg,
 }: {
   organizations: Organization[];
@@ -1446,8 +1443,6 @@ export function OrgSwitcher({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectOrg: (orgId: string) => void;
-  onCreateNewOrg: () => void;
-  onJoinSpace?: () => void;
   onEditCurrentOrg: (org: Organization) => void;
 }) {
   const { tr } = useI18n();
@@ -1480,8 +1475,8 @@ export function OrgSwitcher({
         aria-expanded={open}
         title={
           activeOrg
-            ? tr("{name} · 切换或管理组织 (⌘⇧O)", "{name} · Switch or manage organization (⌘⇧O)", { name: activeOrg.name })
-            : tr("切换组织", "Switch organization")
+            ? tr("{name} · 切换或管理工作区", "{name} · Switch or manage workspace", { name: activeOrg.name })
+            : tr("切换工作区", "Switch workspace")
         }
         onClick={() => onOpenChange(!open)}
       >
@@ -1493,7 +1488,7 @@ export function OrgSwitcher({
           {orgMonogram(activeOrg?.name || "K")}
         </span>
         <span className="pp-org-switcher-name">
-          {activeOrg?.name || tr("选择组织", "Select organization")}
+          {activeOrg?.name || tr("选择工作区", "Select workspace")}
         </span>
         <svg
           className="pp-org-switcher-chevron"
@@ -1513,8 +1508,8 @@ export function OrgSwitcher({
       </button>
 
       {open && (
-        <div className="pp-org-popover" role="menu" aria-label={tr("组织列表", "Organizations")}>
-          <div className="pp-org-popover-head">{tr("组织空间", "Organizations")}</div>
+        <div className="pp-org-popover" role="menu" aria-label={tr("工作区列表", "Local workspaces")}>
+          <div className="pp-org-popover-head">{tr("本机工作区", "Local workspaces")}</div>
           <div className="pp-org-popover-list">
             {organizations.map((org) => {
               const isActive = org.id === activeOrg?.id;
@@ -1541,9 +1536,6 @@ export function OrgSwitcher({
                   <span className="pp-org-popover-copy">
                     <span className="pp-org-popover-name">{org.name}</span>
                     <span className="pp-org-popover-meta">
-                      {org.cloudSpaceId && !org.cloudSpaceDetached && (org.cloudMemberCount ?? 0) > 1
-                        ? tr("{count} 成员 · ", "{count} members · ", { count: org.cloudMemberCount })
-                        : ""}
                       {formatPartnerCount(org.memberCount ?? 0, tr)}
                       {(org.activeMatterCount ?? 0) > 0
                         ? tr(" · {count} 进行中", " · {count} in progress", { count: org.activeMatterCount })
@@ -1568,31 +1560,7 @@ export function OrgSwitcher({
                 onEditCurrentOrg(activeOrg);
               }}
             >
-              {tr("管理 / 删除当前组织…", "Manage / Delete organization…")}
-            </button>
-          )}
-          <button
-            type="button"
-            role="menuitem"
-            className="pp-org-popover-action pp-org-popover-action-create"
-            onClick={() => {
-              onOpenChange(false);
-              onCreateNewOrg();
-            }}
-          >
-            {tr("+ 创建新组织", "+ New organization")}
-          </button>
-          {onJoinSpace && (
-            <button
-              type="button"
-              role="menuitem"
-              className="pp-org-popover-action"
-              onClick={() => {
-                onOpenChange(false);
-                onJoinSpace();
-              }}
-            >
-              {tr("加入协作空间…", "Join a space…")}
+              {tr("管理 / 删除当前工作区…", "Manage / Delete organization…")}
             </button>
           )}
         </div>
@@ -1617,23 +1585,17 @@ function shortOrgDirLabel(fullPath: string): string {
 export function OrgEditModal({
   open,
   organization,
-  cloudSignedIn = false,
   onClose,
   onSave,
   onDelete,
   onOpenWorkspaceDir,
-  onOpenCloudSignIn,
-  onSpaceChanged,
 }: {
   open: boolean;
   organization: Organization | null;
-  cloudSignedIn?: boolean;
   onClose: () => void;
   onSave: (payload: { id: string; name: string; mission: string; color: string }) => Promise<void> | void;
   onDelete: (id: string) => Promise<void> | void;
   onOpenWorkspaceDir?: (dir: string) => void;
-  onOpenCloudSignIn?: () => void;
-  onSpaceChanged?: () => void;
 }) {
   const { tr, isEn } = useI18n();
   const [name, setName] = useState("");
@@ -1696,10 +1658,10 @@ export function OrgEditModal({
       <Modal
         open={open}
         className="pp-org-modal"
-        title={tr("管理组织", "Manage organization")}
+        title={tr("管理工作区", "Manage workspace")}
         description={tr(
-          "编辑组织名称与使命，查看工作空间目录，或永久删除该组织。",
-          "Edit organization name and mission, inspect its workspace folder, or permanently delete it.",
+          "编辑工作区名称与使命，查看工作空间目录，或永久删除该工作区。",
+          "Edit workspace name and mission, inspect its workspace folder, or permanently delete it.",
         )}
         onCancel={() => {
           if (!confirmDelete && !saving) onClose();
@@ -1730,7 +1692,7 @@ export function OrgEditModal({
       >
         <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
           <div className="pp-onboard-field">
-            <label className="pp-onboard-label" htmlFor="pp-edit-org-name">{tr("组织名称", "Organization name")}</label>
+            <label className="pp-onboard-label" htmlFor="pp-edit-org-name">{tr("工作区名称", "Organization name")}</label>
             <div className="pp-onboard-identity-row">
               <span
                 className="pp-org-badge-picker"
@@ -1756,12 +1718,12 @@ export function OrgEditModal({
                   </>
                 ) : (
                   <>
-                    保存后，组织内伙伴提示词中的 <code>{"{{org_name}}"}</code> 及原组织名「{organization.name}」引用将自动保持同步。
+                    保存后，工作区内伙伴提示词中的 <code>{"{{org_name}}"}</code> 及原工作区名「{organization.name}」引用将自动保持同步。
                   </>
                 )}
               </span>
             )}
-            <div className="pp-onboard-swatches" role="radiogroup" aria-label={tr("组织色标", "Organization color")}>
+            <div className="pp-onboard-swatches" role="radiogroup" aria-label={tr("工作区色标", "Organization color")}>
               {ORG_COLORS.map((swatch) => {
                 const swatchLabel = tr(swatch.label, swatch.labelEn);
                 return (
@@ -1785,7 +1747,7 @@ export function OrgEditModal({
           </div>
 
           <div className="pp-onboard-field">
-            <label className="pp-onboard-label" htmlFor="pp-edit-org-mission">{tr("组织使命与目标", "Mission & goals")}</label>
+            <label className="pp-onboard-label" htmlFor="pp-edit-org-mission">{tr("工作区使命与目标", "Mission & goals")}</label>
             <textarea
               id="pp-edit-org-mission"
               className="pp-onboard-textarea"
@@ -1793,7 +1755,7 @@ export function OrgEditModal({
               value={mission}
               maxLength={2000}
               placeholder={tr(
-                "组织内所有伙伴都会将这段目标作为共同上下文…",
+                "工作区内所有伙伴都会将这段目标作为共同上下文…",
                 "All Partners in this organization will share these goals as common context…",
               )}
               onChange={(e) => setMission(e.target.value)}
@@ -1828,17 +1790,10 @@ export function OrgEditModal({
             </div>
           )}
 
-          <SpaceMembersSection
-            organization={organization}
-            cloudSignedIn={cloudSignedIn}
-            onOpenCloudSignIn={onOpenCloudSignIn}
-            onSpaceChanged={onSpaceChanged}
-          />
-
           <div className="pp-org-danger-zone">
             <div className="pp-org-danger-row">
               <div className="pp-org-danger-copy">
-                <span className="pp-org-danger-title">{tr("删除此组织", "Delete this organization")}</span>
+                <span className="pp-org-danger-title">{tr("删除此工作区", "Delete this workspace")}</span>
                 <span className="pp-org-danger-sub">
                   {tr("一并清空全部对话、任务、伙伴与本地目录", "Permanently removes all chats, tasks, Partners, and local files")}
                 </span>
@@ -1849,7 +1804,7 @@ export function OrgEditModal({
                 disabled={saving}
                 onClick={() => setConfirmDelete(true)}
               >
-                {tr("删除组织", "Delete organization")}
+                {tr("删除工作区", "Delete workspace")}
               </button>
             </div>
           </div>
@@ -1868,7 +1823,7 @@ export function OrgEditModal({
             </>
           ) : (
             <>
-              此操作不可撤销。该组织的全部伙伴、对话、任务、内部存储记录以及下方托管工作空间目录
+              此操作不可撤销。该工作区的全部伙伴、对话、任务、内部存储记录以及下方托管工作空间目录
               <span className="pp-org-danger-em">将一并永久删除</span>
               。
             </>
@@ -1924,7 +1879,7 @@ export function OrgEditModal({
 
           <div className="pp-onboard-field">
             <label className="pp-onboard-label pp-org-confirm-label" htmlFor="pp-delete-org-confirm-input">
-              <span>{tr("请输入组织名称", "Type the organization name")}</span>
+              <span>{tr("请输入工作区名称", "Type the workspace name")}</span>
               <span className="pp-org-confirm-target">{organization.name}</span>
               <span>{tr("以确认删除", "to confirm deletion")}</span>
             </label>

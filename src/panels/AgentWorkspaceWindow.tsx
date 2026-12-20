@@ -109,7 +109,7 @@ import {
 import type { SettingsLocation } from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
 import { MatterXrayView } from "./MatterXrayView";
-import { compilePartnerAppearance, derivePartnerCompanionScene } from "./mofli-partner";
+import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { applyAgentOrder } from "./partner-reorder";
 import { usePartnerListDragReorder } from "./usePartnerListDragReorder";
@@ -205,6 +205,8 @@ import {
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
+import { TeamHub, useTeamDirectory } from "./TeamHub";
+import { consumeTeamInvite } from "../web/services-link";
 import { JoinSpaceModal } from "./SpaceCollaborationModal";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
@@ -217,12 +219,10 @@ import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./De
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
+import { FirstUseStage } from "./FirstUseStage";
 import {
-  FirstAgentOnboardingStage,
   OrgEditModal,
-  OrgOnboardingStage,
   OrgSwitcher,
-  type FirstAgentPayload,
 } from "./OnboardingFlow";
 import { ProjectEditorModal } from "./ProjectEditorModal";
 import {
@@ -545,8 +545,6 @@ export function AgentWorkspaceWindow({
   }, [showWorkspaceError, workspaceError]);
   const [probing, setProbing] = useState(false);
   const autoDiscoveredRef = useRef(false);
-  const discoveringRef = useRef(false);
-  const lastOnboardingDiscoverKeyRef = useRef("");
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
@@ -791,17 +789,33 @@ export function AgentWorkspaceWindow({
   } | null>(null);
   const [sendingExternalMessage, setSendingExternalMessage] = useState(false);
   const [externalSendError, setExternalSendError] = useState("");
-  const [creatingOrg, setCreatingOrg] = useState(false);
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
+  const [teamHub, setTeamHub] = useState<string | null>(null);
+  const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
+  const directory = useTeamDirectory(teamAccount);
+  const openTeams = useCallback(() => {
+    if (teamAccount) setTeamHub("");
+    else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub("") });
+  }, [teamAccount]);
+  const teamOpen = teamHub !== null;
+  useEffect(() => {
+    if (teamOpen && teamAccount) directory.refresh();
+  }, [teamOpen, teamAccount]);
+  useEffect(() => {
+    if (cloudStatus && !cloudStatus.signedIn) setTeamHub(null);
+  }, [cloudStatus?.signedIn]);
+  useEffect(() => {
+    if (isTauri()) return;
+    const initialCode = consumeTeamInvite();
+    if (initialCode) setJoinSpaceModal({ open: true, initialCode });
+  }, []);
+
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
   const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
   const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
   const extSwitcherRef = useRef<HTMLDivElement>(null);
   const [chatLayoutRef, chatLayoutWidth] = useContainerWidth<HTMLDivElement>();
-  const [onboardingBusy, setOnboardingBusy] = useState(false);
-  const [onboardingError, setOnboardingError] = useState("");
-  const [onboardingDiscovering, setOnboardingDiscovering] = useState(false);
   const platformCaps = usePlatformCapabilities();
   const { compact: winNavCompact, setExpanded: setWinNavExpanded } = winNav;
   useEffect(() => {
@@ -1670,14 +1684,12 @@ export function AgentWorkspaceWindow({
   const viewingPartnerTask = section === "tasks" && matters.some(m =>
     m.task.partnerCreation && m.task.id === (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id),
   );
-  const showOrgOnboarding = Boolean(bundle && (needsFirstOrg || creatingOrg) && section !== "settings");
+  const showOrgOnboarding = Boolean(bundle && needsFirstOrg && section !== "settings");
   const showFirstAgentOnboarding = Boolean(
     bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask && section !== "settings" && section !== "tools",
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
-    setOnboardingError("");
-    setCreatingOrg(false);
     setXrayMatterId(null);
     setSelectedTaskId(null);
     setSidebarTaskId(null);
@@ -1701,54 +1713,14 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, section, setChannelId, setDocSidebarVisible, setSection]);
 
-  const handleCreateOrg = useCallback(async (payload: { name: string; mission: string; color: string }) => {
-    setOnboardingBusy(true);
-    setOnboardingError("");
-    try {
-      const created = await workspaceRpc<Organization>("organization_upsert", {
-        name: payload.name,
-        mission: payload.mission,
-        color: payload.color,
-        activate: true,
-      });
-      setCreatingOrg(false);
-      setXrayMatterId(null);
-      setSelectedTaskId(null);
-      setSidebarTaskId(null);
-      setTaskProjectFilter("all");
-      setProjectModal(null);
-      setActiveDocId(null);
-      setDocSidebarVisible(false);
-      setPartnerConfigMode(null);
-      await loadBundle("", created.id);
-      setSection("chat");
-    } catch (failure) {
-      setOnboardingError(errorText(failure));
-    } finally {
-      setOnboardingBusy(false);
-    }
-  }, [loadBundle, setDocSidebarVisible, setSection]);
-
   const handleSaveOrgEdit = useCallback(async (payload: { id: string; name: string; mission: string; color: string }) => {
-    const saved = await workspaceRpc<Organization>("organization_upsert", {
+    await workspaceRpc<Organization>("organization_upsert", {
       id: payload.id,
       name: payload.name,
       mission: payload.mission,
       color: payload.color,
       activate: false,
     });
-    if (
-      saved?.cloudSpaceId
-      && !saved.cloudSpaceDetached
-      && (saved.cloudSpaceRole === "owner" || saved.cloudSpaceRole === "admin")
-    ) {
-      await workspaceRpc("space_update_remote", {
-        spaceId: saved.cloudSpaceId,
-        name: payload.name,
-        mission: payload.mission,
-        color: payload.color,
-      }).catch(() => {});
-    }
     await loadBundle();
   }, [loadBundle]);
 
@@ -1766,7 +1738,6 @@ export function AgentWorkspaceWindow({
     setActiveDocId(null);
     setDocSidebarVisible(false);
     setPartnerConfigMode(null);
-    setCreatingOrg(false);
     const next = await loadBundle("", res.nextActiveOrgId ?? undefined);
     const nextCh = next ? resolveActiveDirectChannel(next.channels, "", next.agents) : undefined;
     setChannelId(nextCh?.id ?? "");
@@ -1774,63 +1745,6 @@ export function AgentWorkspaceWindow({
       setSection("chat");
     }
   }, [loadBundle, section, setChannelId, setDocSidebarVisible, setSection]);
-
-  const handleCreateFirstAgent = useCallback(async (payload: FirstAgentPayload) => {
-    if (!activeOrg) return;
-    setOnboardingBusy(true);
-    setOnboardingError("");
-    try {
-      const firstMofli = compilePartnerAppearance({
-        preset: "gentleman",
-        skin: "mofli-dough",
-        color: payload.color || "violet",
-        material: "velvet",
-        eyes: "solid",
-        temperament: "mellow",
-      });
-      const created = await workspaceRpc<AgentProfile>("agent_upsert", {
-        orgId: activeOrg.id,
-        name: payload.name,
-        roleTitle: payload.roleTitle,
-        description: payload.description,
-        systemPrompt: payload.systemPrompt,
-        runtimeProviderId: payload.runtimeProviderId,
-        ...(payload.model?.trim() ? { runtimeOverride: { model: payload.model.trim() } } : {}),
-        avatar: {
-          icon: "sparkles",
-          color: firstMofli.skin.colors.body || payload.color,
-          mofli: firstMofli,
-        },
-        workspacePolicy: "isolated_dir",
-        memoryMode: "read_global_write_private",
-        isSecretary: true,
-      });
-      const next = await loadBundle("", activeOrg.id);
-      const direct = next
-        ? (findCanonicalDirectChannel(next.channels, created.id) ?? next.channels[0])
-        : undefined;
-      if (direct) setChannelId(direct.id);
-      setSection("chat");
-      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
-    } catch (failure) {
-      setOnboardingError(errorText(failure));
-    } finally {
-      setOnboardingBusy(false);
-    }
-  }, [activeOrg, loadBundle, setChannelId, setSection]);
-
-  const handleOnboardingDiscoverRuntimes = useCallback(async () => {
-    if (discoveringRef.current) return;
-    discoveringRef.current = true;
-    setOnboardingDiscovering(true);
-    try {
-      await workspaceRpc<RuntimeProviderRecord[]>("runtime_discover");
-      await loadBundle();
-    } catch { /* non-fatal */ } finally {
-      discoveringRef.current = false;
-      setOnboardingDiscovering(false);
-    }
-  }, [loadBundle]);
 
   const ensureDirectChannel = useCallback(async (agent: AgentProfile): Promise<string> => {
     const existing = findCanonicalDirectChannel(bundle?.channels ?? [], agent.id);
@@ -2191,22 +2105,10 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     if (!bundle || autoDiscoveredRef.current) return;
     autoDiscoveredRef.current = true;
-    if (showFirstAgentOnboarding) {
-      lastOnboardingDiscoverKeyRef.current = activeOrgId || "__default__";
-    }
-    void handleOnboardingDiscoverRuntimes();
-  }, [bundle, showFirstAgentOnboarding, activeOrgId, handleOnboardingDiscoverRuntimes]);
-
-  useEffect(() => {
-    if (!showFirstAgentOnboarding) {
-      lastOnboardingDiscoverKeyRef.current = "";
-      return;
-    }
-    const key = activeOrgId || "__default__";
-    if (!autoDiscoveredRef.current || lastOnboardingDiscoverKeyRef.current === key) return;
-    lastOnboardingDiscoverKeyRef.current = key;
-    void handleOnboardingDiscoverRuntimes();
-  }, [showFirstAgentOnboarding, activeOrgId, handleOnboardingDiscoverRuntimes]);
+    // The welcome screen discovers local CLIs itself. Never run a browser probe on a remote desktop.
+    if (needsFirstOrg || needsFirstAgent || document.documentElement.dataset.webShell === "true") return;
+    void workspaceRpc("runtime_discover").then(() => loadBundle()).catch(() => {});
+  }, [bundle, needsFirstOrg, needsFirstAgent, loadBundle]);
 
   useLayoutEffect(() => {
     if (section === "chat") composerRef.current?.focus({ preventScroll: true });
@@ -5373,6 +5275,7 @@ export function AgentWorkspaceWindow({
   const browserOccluded = commandPaletteOpen
     || guideModalTab !== null
     || orgSwitcherOpen
+    || teamOpen || joinSpaceModal.open || marketplaceShareOpen || Boolean(marketplaceInspectTarget)
     || Boolean(modal)
     || runtimeInstallModalOpen
     || Boolean(pendingDeleteMatter)
@@ -5791,14 +5694,14 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     const mac = navigator.platform.toLowerCase().includes("mac");
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229 || modal) return;
+      if (event.isComposing || event.keyCode === 229 || modal || document.querySelector("dialog[open]")) return;
       const mod = mac ? event.metaKey : event.ctrlKey;
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (event.shiftKey) {
         if (key === "o" && !showOrgOnboarding && !showFirstAgentOnboarding) {
           event.preventDefault();
-          setOrgSwitcherOpen((open) => !open);
+          openTeams();
         }
         return;
       }
@@ -5838,7 +5741,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTasksNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -6040,34 +5943,23 @@ export function AgentWorkspaceWindow({
               />
             )}
           </div>
-          <OrgSwitcher
-            organizations={organizations}
-            activeOrg={activeOrg}
-            open={orgSwitcherOpen}
-            onOpenChange={(nextOpen) => {
-              setOrgSwitcherOpen(nextOpen);
-              if (nextOpen && cloudStatus?.signedIn) {
-                void workspaceRpc("space_sync_memberships")
-                  .then(() => loadBundle())
-                  .catch(() => {});
-              }
-            }}
-            onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-            onCreateNewOrg={() => {
-              setOnboardingError("");
-              setCreatingOrg(true);
-              if (section === "settings") setSection("tasks");
-            }}
-            onJoinSpace={() => setJoinSpaceModal({ open: true })}
-            onEditCurrentOrg={(org) => setEditingOrg(org)}
-          />
+          {(organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal")) && (
+            <OrgSwitcher
+              organizations={organizations}
+              activeOrg={activeOrg}
+              open={orgSwitcherOpen}
+              onOpenChange={setOrgSwitcherOpen}
+              onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
+              onEditCurrentOrg={setEditingOrg}
+            />
+          )}
 
           {/* Primary App Navigation (+ New Task / Tasks / Inbox / Chat / Experts) */}
         <div className="pp-sidebar-cta-wrap">
           <button
             type="button"
             className="pp-sidebar-new-task-btn"
-            title={activeAgents.length === 0 ? tr("请先为当前组织添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
+            title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
             disabled={activeAgents.length === 0}
             onClick={() => openNewTaskModal()}
           >
@@ -6208,7 +6100,7 @@ export function AgentWorkspaceWindow({
                   onClick={() => setProjectModal({ mode: "create" })}
                 >
                   <span aria-hidden="true">+</span>
-                  <span>{tr("新建项目空间", "New Project Space")}</span>
+                  <span>{tr("新建项目", "New Project")}</span>
                 </button>
               ) : (
                 <div
@@ -6378,6 +6270,13 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
+          <button type="button" className="kl-team-access" onClick={openTeams}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+              <path d="M6 19a5 5 0 0 1-1-9.9 7 7 0 0 1 13.7 1.2A4.4 4.4 0 0 1 18 19Z"/>
+            </svg>
+            {tr("云协作", "Cloud collaboration")}
+            {directory.teams.length > 0 && <small>{directory.teams.length}</small>}
+          </button>
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
               content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
@@ -6486,37 +6385,30 @@ export function AgentWorkspaceWindow({
 
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>
-        {showOrgOnboarding && (
-          <OrgOnboardingStage
-            isFirstOrg={needsFirstOrg}
-            submitting={onboardingBusy}
-            error={onboardingError}
-            onCreateOrg={handleCreateOrg}
-            onCancel={needsFirstOrg ? undefined : () => {
-              setOnboardingError("");
-              setCreatingOrg(false);
-            }}
-          />
-        )}
-
-        {showFirstAgentOnboarding && activeOrg && (
-          <FirstAgentOnboardingStage
-            organization={activeOrg}
-            onQuickCreate={openCreatePartner}
-            onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
-            organizations={organizations}
+        {(showOrgOnboarding || showFirstAgentOnboarding) && (
+          <FirstUseStage
+            orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
-            discoveringRuntimes={onboardingDiscovering}
-            submitting={onboardingBusy}
-            error={onboardingError}
-            onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-            onEditCurrentOrg={(org) => setEditingOrg(org)}
-            onOpenSettings={() => {
-              setSettingsPage("runtimes");
-              setSection("settings");
+            cloudStatus={cloudStatus}
+            onJoin={() => setJoinSpaceModal({ open: true })}
+            onOpenTeams={openTeams}
+            onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
+            legacy={activeOrg ? {
+              workspaces: organizations, active: activeOrg,
+              select: (id) => { void handleSelectOrg(id); },
+              edit: setEditingOrg,
+            } : undefined}
+            onSettings={(page) => { setSettingsPage(page); setSection("settings"); }}
+            onReady={async ({ orgId, agentId, deviceId }) => {
+              const next = await loadBundle("", orgId);
+              if (!next) return;
+              const direct = agentId ? findCanonicalDirectChannel(next.channels, agentId)
+                : resolveActiveDirectChannel(next.channels, "", next.agents);
+              setChannelId(direct?.id ?? "");
+              setSelectedWorkstationDeviceId(deviceId ?? null);
+              setSection("chat");
+              requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
             }}
-            onDiscoverRuntimes={handleOnboardingDiscoverRuntimes}
-            onCreateAgent={handleCreateFirstAgent}
           />
         )}
 
@@ -6666,7 +6558,7 @@ export function AgentWorkspaceWindow({
               setSection("chat");
             } : undefined}
             onChangePage={setSettingsPage}
-            backLabel={needsFirstOrg ? tr("返回创建组织", "Back to Create Organization") : needsFirstAgent ? tr("返回添加伙伴", "Back to Add Partner") : undefined}
+            backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
               setPendingToolsShortcuts(true);
@@ -6723,14 +6615,13 @@ export function AgentWorkspaceWindow({
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
           <MarketplaceWorkspaceView
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
-            activeOrg={activeOrg ?? null}
+            onOpenTeams={openTeams}
             refreshSeq={marketplaceRefreshSeq}
             initialKind={marketplaceInitialKind ?? undefined}
             onConsumeInitialKind={() => setMarketplaceInitialKind(null)}
             onOpenInspect={(target) => setMarketplaceInspectTarget(target)}
             onOpenShare={(initial) => openTemplateShareModal(initial)}
-            onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
-            onManageSpace={(org) => setEditingOrg(org)}
+            onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
           />
         )}
 
@@ -9072,7 +8963,7 @@ export function AgentWorkspaceWindow({
             setGuideModalTab("quickstart");
           }}
           onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-          onOpenOrgSwitcher={() => setOrgSwitcherOpen(true)}
+          onOpenOrgSwitcher={openTeams}
           onSelectAgent={(agentId) => {
             const target = agentsById.get(agentId);
             if (!target) return;
@@ -9252,19 +9143,30 @@ export function AgentWorkspaceWindow({
         <OrgEditModal
           open
           organization={organizations.find((o) => o.id === editingOrg.id) ?? editingOrg}
-          cloudSignedIn={Boolean(cloudStatus?.signedIn)}
           onClose={() => setEditingOrg(null)}
           onSave={handleSaveOrgEdit}
           onDelete={handleDeleteOrg}
           onOpenWorkspaceDir={(path) => {
             void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
           }}
-          onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
-          onSpaceChanged={() => {
-            void loadBundle();
-            setMarketplaceRefreshSeq((n) => n + 1);
-          }}
         />
+      )}
+
+      {teamHub !== null && teamAccount && (
+        <Modal key={teamAccount} open className="kl-team-modal" title={tr("云协作", "Cloud collaboration")}
+          onCancel={() => setTeamHub(null)}
+          actions={<Button variant="glass" onClick={() => setTeamHub(null)}>{tr("关闭", "Close")}</Button>}>
+          <TeamHub
+            teams={directory.teams} loading={directory.loading} error={directory.error}
+            current={teamHub} onSelect={setTeamHub} onRefresh={directory.refresh}
+            onJoin={() => setJoinSpaceModal({ open: true })}
+            onCreated={(team) => { directory.add(team); setTeamHub(team.id); }}
+            onServices={() => { setTeamHub(null); setSettingsPage("services"); setSection("settings"); }}
+            onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
+            onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
+            refreshSeq={marketplaceRefreshSeq}
+          />
+        </Modal>
       )}
 
       <JoinSpaceModal
@@ -9272,15 +9174,11 @@ export function AgentWorkspaceWindow({
         initialCode={joinSpaceModal.initialCode}
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         onClose={() => setJoinSpaceModal({ open: false })}
-        onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, onSuccess })}
-        onJoined={({ organization, alreadyMember }) => {
-          void loadBundle();
-          setMarketplaceRefreshSeq((n) => n + 1);
-          showDotWhisper(
-            alreadyMember
-              ? tr("已切换到空间「{name}」", "Switched to space \"{name}\"", { name: organization.name })
-              : tr("已加入协作空间「{name}」", "Joined space \"{name}\"", { name: organization.name }),
-          );
+        onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, nativeDialog: true, onSuccess })}
+        onJoined={({ space, alreadyMember }) => {
+          directory.add(space);
+          setTeamHub(space.id);
+          if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
         }}
       />
 
@@ -9442,7 +9340,8 @@ export function AgentWorkspaceWindow({
       )}
       <TemplateShareModal
         open={marketplaceShareOpen}
-        activeOrg={activeOrg ?? null}
+        teams={directory.teams}
+        onTeamCreated={directory.add}
         agents={activeAgents}
         playbooks={bundle?.quickActions ?? []}
         tools={bundle?.tools ?? []}
@@ -9460,14 +9359,15 @@ export function AgentWorkspaceWindow({
           void loadBundle();
           showDotWhisper(
             tpl.visibility === "space"
-              ? tr("资料已发布到当前空间私有库", "Published to the current space private hub")
+              ? tr("已分享给所选团队", "Shared with the selected team")
               : tr("模板已发布并生成分享链接", "Template published and share link created"),
           );
         }}
-        onOpenCloudSignIn={() => setAccountAuthModal({ open: true })}
+        onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
       />
       <TemplateRemixModal
         target={marketplaceInspectTarget}
+        providers={bundle?.providers ?? []}
         activeOrgId={activeOrgId}
         cloudSignedIn={Boolean(cloudStatus?.signedIn)}
         onClose={() => setMarketplaceInspectTarget(null)}
@@ -9478,11 +9378,12 @@ export function AgentWorkspaceWindow({
           showDotWhisper(tr("模板已安装并 Remix 到本地工作台", "Template installed and remixed into your local Workspace"));
         }}
         onJumpAfterInstall={({ section: dest, agentId, toolId }) => {
+          setTeamHub(null);
           if (dest === "chat") {
             setSection("chat");
             if (agentId) {
-              void loadBundle().then(() => {
-                const ag = bundle?.agents.find((a) => a.id === agentId);
+              void loadBundle().then((next) => {
+                const ag = next?.agents.find((a) => a.id === agentId);
                 if (ag) void ensureDirectChannel(ag);
               });
             }

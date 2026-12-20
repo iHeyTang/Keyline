@@ -556,19 +556,29 @@ test("team creation, joining, signing back in and explicit publishing leave both
   assert.deepEqual((await alice.engine.handle("team_list", {})).spaces.map(s => s.id), [first.id, second.id]);
   const { invite } = await alice.engine.handle("space_invite_create", { spaceId: first.id });
   await bob.login();
-  const preview = await bob.engine.handle("space_invite_preview", { code: invite.inviteUrl });
+  const status = await bob.engine.handle("cloud_status_get", {});
+  assert.equal(status.projectionEnabled, false);
+  const preview = await bob.engine.handle("space_invite_preview", { code: baseUrl + "/app/?invite=" + invite.code });
   assert.equal(preview.invite.space.id, first.id);
   const joined = await bob.engine.handle("team_join", { code: invite.deepLink });
   assert.equal(joined.space.myRole, "member");
   assert.equal(joined.space.id, first.id);
   assert.equal(joined.alreadyMember, false);
   assert.equal(joined.organization, undefined);
+  assert.equal(bob.engine.cloudService.projectionEnabled(), false);
+  const consent = { enabled: true, userId: status.user.id, serverUrl: status.serverUrl };
+  await assert.rejects(bob.engine.handleInboundCloudRpc({ method: "cloud_projection_set", args: consent }), /本机/);
+  assert.throws(() => bob.engine.handle("cloud_projection_set", { ...consent, userId: "different" }), /账号/);
+  assert.equal(bob.engine.handle("cloud_projection_set", consent).projectionEnabled, true);
   assert.equal((await bob.engine.handle("team_join", { code: invite.code })).alreadyMember, true);
   assert.equal(bob.store.workspace.getActiveOrganizationId(), null);
   assert.deepEqual(bob.store.workspace.listOrganizations(), []);
   await bob.engine.handle("cloud_auth_logout", {});
   await assert.rejects(bob.engine.handle("team_files", { spaceId: first.id }), /登录/);
   await bob.login();
+  assert.equal((await bob.engine.handle("cloud_status_get", {})).projectionEnabled, true);
+  assert.equal(bob.engine.handle("cloud_projection_set", { ...consent, enabled: false }).projectionEnabled, false);
+  await assert.rejects(bob.engine.cloudService.pushWorkspaceProjection({}), /已关闭/);
   const synced = await bob.engine.handle("space_sync_memberships", {});
   assert.equal(synced.spaces[0].id, first.id);
   assert.deepEqual(synced.organizations, []);
@@ -597,9 +607,28 @@ test("team creation, joining, signing back in and explicit publishing leave both
   assert.equal(alice.store.workspace.getActiveOrganizationId(), active);
   assert.deepEqual(alice.store.workspace.listOrganizations().map(o => o.id), [local.id]);
   assert.equal(alice.store.workspace.getOrganization(local.id).cloudSpaceId, undefined);
+  const aliceAgent = alice.engine.handle("agent_upsert", { name: "星尘伙伴", orgId: local.id });
+  await alice.engine.handle("marketplace_publish", {
+    title: "星尘伙伴", slug: "team-partner", agentIds:[aliceAgent.id],
+    visibility: "space", requireTeam: true, spaceId: first.id,
+  });
+  assert.deepEqual(bob.store.workspace.listOrganizations(), []);
+  const runtime = bob.store.workspace.upsertProvider({
+    id: "rt:bob-local", name: "Bob's CLI", kind: "cli_process", available: true, command: "test-cli",
+  });
+  const install = await bob.engine.handle("marketplace_install_remix", {
+    slug: "team-partner", spaceId: first.id, teamProvider: runtime.id,
+  });
+  assert.equal(install.created.partners.length, 1);
+  const personal = bob.store.workspace.listOrganizations();
+  assert.equal(personal.length, 1);
+  assert.equal(personal[0].cloudSpaceId, undefined);
   await bob.engine.handle("space_leave", { spaceId: first.id });
   assert.deepEqual((await bob.engine.handle("team_list", {})).spaces, []);
-  assert.deepEqual(bob.store.workspace.listOrganizations(), []);
+  const afterLeave = bob.engine.handle("channel_workspace_bundle", {});
+  assert.equal(afterLeave.activeOrgId, personal[0].id);
+  assert.equal(afterLeave.agents[0].runtimeProviderId, runtime.id);
+  assert.equal(afterLeave.agents[0].id, install.created.partners[0].id);
 });
 
 test("desktop team relay negotiates capabilities and uses scoped requests with the original file bytes", async t => {

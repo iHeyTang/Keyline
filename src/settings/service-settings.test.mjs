@@ -67,8 +67,21 @@ test("summary shows only the combined percent, effective grants and published pl
   const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,storageMB:0}});
   assert.match(empty, /未开通 AI|AI is disabled/);
   assert.match(empty, /未开通附件中转|File transfer is disabled/);
-  assert.match(empty, /加入协作空间|Join a space/);
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
+  assert.doesNotMatch(empty, /团队用量|Team usage/);
+});
+
+test("team storage and personal allowances stay separate, including legacy team plans", () => {
+  const teams = [{...summary.teams[0],teamStorageMB:256,teamUsedBytes:8388608,teamRetentionDays:11}];
+  const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10}};
+  const view = page({teams,plans:[old, {...old,id:"new",name:"Shared",limits:{...old.limits,teamStorageMB:1024,teamRetentionDays:14}}]});
+  assert.match(view,/8 MiB \/ 256 MiB/);
+  assert.match(view,/3 MiB \/ (不限|Unlimited)/);
+  assert.match(view,/11 天|11 days/);
+  assert.match(view,/Legacy/);
+  assert.match(view,/1 GiB/);
+  assert.match(view,/14 天|14 days/);
+  assert.doesNotMatch(page({plans:[old]}),/团队中转|Team transfer/);
 });
 
 test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {

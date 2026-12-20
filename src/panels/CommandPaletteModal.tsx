@@ -240,7 +240,7 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:new-project",
             group: quickCommandsGroup,
-            title: tr("新建项目空间", "New Project Workspace"),
+            title: tr("新建项目", "New Project"),
             subtitle: tr("隔离业务目录、AGENTS.md 规范、Wiki 资料库与任务流", "Isolate working folder, AGENTS.md guidelines, Wiki, and task streams"),
             keywords: ["project", "xiangmu", "wiki", "agents", "workspace", "新建项目", "项目", "空间"],
             onSelect: onNewProject,
@@ -337,12 +337,10 @@ export function CommandPaletteModal({
         ? [{
             id: "cmd:org-switch",
             group: quickCommandsGroup,
-            title: tr("切换组织工作区", "Switch Organization Workspace"),
-            subtitle: organizations.length > 1
-              ? tr("当前共 {count} 个组织", "{count} organizations total", { count: organizations.length })
-              : tr("管理或新建组织工作区", "Manage or create organization workspaces"),
+            title: tr("打开云协作", "Open cloud collaboration"),
+            subtitle: tr("创建或加入团队，查看共享资源", "Create or join a team and browse shared resources"),
             shortcut: isMac ? "⌘⇧O" : "Ctrl+Shift+O",
-            keywords: ["org", "organization", "workspace", "zuzhi", "组织", "空间", "切换"],
+            keywords: ["org", "organization", "workspace", "team", "团队", "云协作", "邀请"],
             onSelect: onOpenOrgSwitcher,
           }]
         : []),
@@ -395,8 +393,8 @@ export function CommandPaletteModal({
         id: "cmd:account",
         group: quickCommandsGroup,
         title: tr("Keyline 账号与在线设备", "Keyline Account & Online Devices"),
-        subtitle: tr("登录或管理统一的 Keyline 云账号、在线同事工位与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
-        keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "同事工位"],
+        subtitle: tr("登录或管理统一的 Keyline 云账号、我的设备与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
+        keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "我的设备"],
         onSelect: () => onNavigate("settings", "account"),
       },
       {
@@ -687,7 +685,7 @@ export function CommandPaletteModal({
         if (!matchesSimple(org.name, org.mission ?? "", ["组织", "org", "organization", "workspace", "switch", "切换"])) continue;
         out.push({
           id: `org:${org.id}`,
-          group: tr("切换组织", "Switch Organization"),
+          group: tr("切换工作区", "Switch workspace"),
           title: tr("切换到「{name}」", "Switch to \"{name}\"", { name: org.name }),
           subtitle: org.mission || org.workspaceDir,
           badge: tr("组织", "Org"),

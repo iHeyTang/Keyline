@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
@@ -196,11 +196,11 @@ export function AccountSettings({
                 </svg>
               </div>
               <div className="account-welcome-copy">
-                <div className="account-welcome-title">{tr("登录统一的 Keyline 账号", "Sign in with a Unified Keyline Account")}</div>
+                <div className="account-welcome-title">{tr("登录 Keyline", "Sign in to Keyline")}</div>
                 <div className="account-welcome-sub">
                   {tr(
-                    "一个账号作为所有官方云能力的底层身份，登录后即可按需开启云同步、同事工位远程协作、异机审批，以及后续的移动端与组织团队协作。",
-                    "One account powers all official cloud capabilities. Sign in to enable Cloud Sync, remote workstation collaboration, remote approvals, and upcoming mobile and team features as needed.",
+                    "登录后可使用 Keyline AI、连接自己的设备或加入团队。云工作台自动上传和双向同步可分别开启。",
+                    "Use Keyline AI, connect your devices or join a team. Automatic uploads and two-way sync are separate options.",
                   )}
                 </div>
               </div>
@@ -217,7 +217,7 @@ export function AccountSettings({
                 </span>
               </div>
               <div className="account-benefit-item">
-                <span className="account-benefit-title">{tr("同事工位 & 异机审批", "Remote Workstations & Approvals")}</span>
+                <span className="account-benefit-title">{tr("我的设备与异机审批", "Remote Workstations & Approvals")}</span>
                 <span className="account-benefit-desc">
                   {tr(
                     "远程派活给其他在线电脑、附件无感飞传与跨机审批拍板",
@@ -226,11 +226,11 @@ export function AccountSettings({
                 </span>
               </div>
               <div className="account-benefit-item">
-                <span className="account-benefit-title">{tr("移动端 & 组织协作", "Mobile & Team Collaboration")}</span>
+                <span className="account-benefit-title">{tr("手机端与云协作", "Mobile & Team Collaboration")}</span>
                 <span className="account-benefit-desc">
                   {tr(
-                    "统一账号体系平滑衔接后续手机端遥控与多人团队协作",
-                    "A unified account foundation ready for upcoming mobile remote control and team collaboration",
+                    "在手机上查看个人工作台，或加入团队使用共享资源",
+                    "View your personal workbench on mobile or join a team to use shared resources",
                   )}
                 </span>
               </div>
@@ -323,7 +323,7 @@ export function AccountSettings({
               </div>
             </SettingsRow>
             <SettingsRow
-              label={tr("同事工位与异机协同", "Remote Workstations & Collaboration")}
+              label={tr("我的其他设备", "Remote Workstations & Collaboration")}
               description={tr(
                 "通过实时加密通道查看其他在线电脑的可用引擎、远程派活、飞传附件与异机审批。",
                 "View available runtimes on your other online computers, dispatch remote tasks, transfer attachments, and handle remote approvals over an encrypted real-time channel.",
@@ -332,27 +332,38 @@ export function AccountSettings({
               <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
                 {onlinePeersCount > 0
                   ? tr(
-                    "{count} 台在线同事工位",
+                    "{count} 台电脑在线",
                     onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
                     { count: onlinePeersCount },
                   )
                   : tr("暂无其他在线设备", "No other online devices")}
               </span>
             </SettingsRow>
-            <SettingsRow
-              label={tr("移动端与多人组织协作", "Mobile & Team Collaboration")}
-              description={tr(
-                "后续移动端遥控与多人共享工作区将直接沿用当前 Keyline 账号体系。",
-                "Upcoming mobile remote control and shared team workspaces will use this same Keyline account.",
-              )}
-            >
-              <span className="sync-pill is-idle">{tr("敬请期待", "Coming Soon")}</span>
-            </SettingsRow>
+            {isTauri() && typeof cloudStatus?.projectionEnabled === "boolean" && (
+              <SettingsRow label={tr("云工作台自动上传", "Automatic workbench uploads")}
+                description={tr(
+                  "把本机伙伴、任务、近期消息和执行记录上传到自己的网页和手机工作台。关闭只停止后续自动上传，已上传内容会保留。双向同步、设备连接和团队共享单独管理。",
+                  "Send partners, tasks, recent messages and run history to your own web and mobile workbench. Turning this off stops future uploads and keeps earlier data. Sync, device access and team sharing are separate.",
+                )}>
+                <Button variant="glass" size="small" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_projection_set", {
+                      userId: cloudStatus.user?.id, serverUrl: cloudStatus.serverUrl, enabled: !cloudStatus.projectionEnabled,
+                    });
+                    setCloudStatus(next);
+                  } catch (e) { setError(String(e)); }
+                  finally { setBusy(false); }
+                }}>
+                  {cloudStatus.projectionEnabled ? tr("关闭自动上传", "Stop uploads") : tr("开启自动上传", "Enable uploads")}
+                </Button>
+              </SettingsRow>
+            )}
           </SettingsGroup>
 
           {(cloudStatus?.devices?.length ?? 0) > 0 && (
             <SettingsGroup
-              title={tr("已登录设备与同事工位（{count}）", "Signed-In Devices & Workstations ({count})", {
+              title={tr("已登录设备（{count}）", "Signed-In Devices & Workstations ({count})", {
                 count: cloudStatus!.devices.length,
               })}
             >

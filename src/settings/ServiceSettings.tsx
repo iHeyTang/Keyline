@@ -67,7 +67,9 @@ function included(plan: ServicePlan) {
     case "team":
       return [
         limits.seats != null && tr("{n} 个席位", limits.seats === 1 ? "{n} seat" : "{n} seats", { n: formatNumber(limits.seats) }),
-        limits.hubItems != null && tr("{n} 项空间资料", limits.hubItems === 1 ? "{n} published item" : "{n} published items", { n: formatNumber(limits.hubItems) }),
+        limits.hubItems != null && tr("{n} 项团队资源", limits.hubItems === 1 ? "{n} published item" : "{n} published items", { n: formatNumber(limits.hubItems) }),
+        !!limits.teamStorageMB && tr("团队中转 {size}", "Team transfer {size}", {size: size(limits.teamStorageMB * MiB)}),
+        !!limits.teamRetentionDays && tr("新文件保留 {duration}", "New files kept for {duration}", {duration: days(limits.teamRetentionDays)}),
       ].filter(Boolean).join(" · ");
   }
 }
@@ -100,17 +102,21 @@ function Allowances({ summary }: { summary: ServiceSummary }) {
           {capacity(cloud.usedBytes, cloud.storageMB === null ? null : cloud.storageMB * MiB, size)}
         </SettingsRow>
       </SettingsGroup>
-      <SettingsGroup title={tr("云协作 · 按空间统计", "Cloud collaboration by space")}>
-        {!teams.length && <p className="settings-note service-empty">{tr("加入协作空间后可查看席位和资料用量。", "Join a space to see its seat and publishing limits.")}</p>}
+      {teams.length > 0 && <SettingsGroup title={tr("云协作 · 团队用量", "Cloud collaboration · Team usage")}>
         {teams.map(team => (
           <SettingsRow key={team.id} label={team.name} className="service-space" description={
             team.role === "owner" ? tr("所有者", "Owner") : team.role === "admin" ? tr("管理员", "Admin") : tr("成员", "Member")
           }>
             <span>{tr("席位", "Seats")} <strong>{capacity(team.usedSeats, team.seats)}</strong></span>
-            <span>{tr("已发布资料", "Published items")} <strong>{capacity(team.usedHubItems, team.hubItems)}</strong></span>
+            <span>{tr("已发布资源", "Published items")} <strong>{capacity(team.usedHubItems, team.hubItems)}</strong></span>
+            {team.teamStorageMB != null && (team.teamStorageMB > 0 || !!team.teamUsedBytes) && (
+              <span>{tr("团队中转", "Team transfer")} <strong>{capacity(team.teamUsedBytes ?? 0, team.teamStorageMB * MiB, size)}</strong>
+                {!!team.teamRetentionDays && tr(" · 新文件保留 {duration}", " · New files kept for {duration}", { duration: days(team.teamRetentionDays) })}
+              </span>
+            )}
           </SettingsRow>
         ))}
-      </SettingsGroup>
+      </SettingsGroup>}
     </>
   );
 }
@@ -138,8 +144,8 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
       <section className="service-catalog">
         <h3>{tr("可选套餐", "Available plans")}</h3>
         <p className="settings-note">{plans.length
-          ? tr("由管理员手动开通。请提供账号邮箱和套餐名称，云协作另需提供空间名称。此处不收款。",
-            "Ask an administrator to activate a plan. Provide your account email, plan name and, for collaboration, the space name. No payment is taken here.")
+          ? tr("由管理员手动开通。请提供账号邮箱和套餐名称，云协作由团队所有者提供团队名称和编号。此处不收款。",
+            "Ask an administrator to activate a plan. Provide your account email, plan name and, for collaboration, the team name and ID. No payment is taken here.")
           : tr("当前没有可选套餐。", "No plans are currently available.")}</p>
         {kinds.map(kind => {
           const options = plans.filter(plan => plan.kind === kind);
@@ -200,7 +206,7 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
   if (!result) return <p role="status" className="settings-note">{tr("正在读取增值服务…", "Loading add-on services…")}</p>;
   if (result.state !== "ready") {
     const messages = {
-      signedOut: tr("登录 Keyline 账号，查看 AI 额度、个人云服务和空间协作权益。", "Sign in to Keyline to view AI, personal cloud and collaboration benefits."),
+      signedOut: tr("登录 Keyline 账号，查看 AI 额度、个人云服务和团队协作权益。", "Sign in to Keyline to view AI, personal cloud and collaboration benefits."),
       unsupported: tr("当前云端版本暂不支持增值服务，请在云端升级后刷新。", "This server does not support add-on services yet. Refresh after the server is upgraded."),
       upgrade: tr("请更新 Keyline 客户端后重试。", "Update Keyline and try again."),
       error: tr("暂时无法读取增值服务，请检查网络后刷新。", "Could not load add-on services. Check your connection and refresh."),

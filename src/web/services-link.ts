@@ -11,3 +11,13 @@ export function consumeServicesLink(): boolean {
   window.history.replaceState(window.history.state, "", window.location.pathname);
   return true;
 }
+
+// Consume only after web authentication. A link can open a preview, never grant membership.
+export function consumeTeamInvite(): string {
+  const url = new URL(window.location.href);
+  if (!/^\/app\/?$/.test(url.pathname) || !url.searchParams.has("invite")) return "";
+  const code = url.searchParams.get("invite")?.trim() ?? "";
+  url.searchParams.delete("invite");
+  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+  return /^[a-zA-Z0-9_-]{4,128}$/.test(code) ? code : "";
+}
