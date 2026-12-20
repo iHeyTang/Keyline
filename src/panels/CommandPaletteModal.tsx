@@ -99,7 +99,7 @@ export function CommandPaletteModal({
   petOpen,
   onOpenBrowser,
   onSelectOrg,
-  onOpenOrgSwitcher,
+  onOpenTeams,
   onSelectAgent,
   onSelectProject,
   onSelectMatter,
@@ -134,7 +134,7 @@ export function CommandPaletteModal({
   petOpen: boolean;
   onOpenBrowser?: () => void;
   onSelectOrg?: (orgId: string) => void;
-  onOpenOrgSwitcher?: () => void;
+  onOpenTeams?: () => void;
   onSelectAgent: (agentId: string) => void;
   onSelectProject?: (projectId: string, opts?: { openWiki?: boolean; wikiPath?: string; wikiRootKey?: string }) => void;
   onSelectMatter: (taskId: string) => void;
@@ -333,15 +333,15 @@ export function CommandPaletteModal({
         keywords: ["marketplace", "market", "template", "remix", "kpack", "share", "广场", "模板", "分享"],
         onSelect: () => onNavigate("marketplace"),
       },
-      ...(onOpenOrgSwitcher
+      ...(onOpenTeams
         ? [{
-            id: "cmd:org-switch",
+            id: "cmd:teams",
             group: quickCommandsGroup,
-            title: tr("打开云协作", "Open cloud collaboration"),
+            title: tr("打开我的团队", "Open my teams"),
             subtitle: tr("创建或加入团队，查看共享资源", "Create or join a team and browse shared resources"),
             shortcut: isMac ? "⌘⇧O" : "Ctrl+Shift+O",
-            keywords: ["org", "organization", "workspace", "team", "团队", "云协作", "邀请"],
-            onSelect: onOpenOrgSwitcher,
+            keywords: ["team", "团队", "团队协作", "云协作", "邀请"],
+            onSelect: onOpenTeams,
           }]
         : []),
       ...(caps.screenshotOverlay
@@ -396,6 +396,14 @@ export function CommandPaletteModal({
         subtitle: tr("登录或管理统一的 Keyline 云账号、我的设备与跨设备审批", "Sign in or manage your Keyline cloud account, online workstations, and cross-device approvals"),
         keywords: ["account", "cloud", "login", "device", "zhanghao", "denglu", "账号", "登录", "官方云", "设备", "我的设备"],
         onSelect: () => onNavigate("settings", "account"),
+      },
+      {
+        id: "cmd:services",
+        group: quickCommandsGroup,
+        title: tr("打开云服务", "Open cloud services"),
+        subtitle: tr("查看 AI 额度、附件中转和团队套餐", "View AI allowance, file transfer and team plans"),
+        keywords: ["云服务", "增值服务", "套餐", "中转", "额度", "cloud", "services", "plans", "quota"],
+        onSelect: () => onNavigate("settings", "services"),
       },
       {
         id: "cmd:backup",
@@ -696,7 +704,7 @@ export function CommandPaletteModal({
           group: tr("切换工作区", "Switch workspace"),
           title: tr("切换到「{name}」", "Switch to \"{name}\"", { name: org.name }),
           subtitle: org.mission || org.workspaceDir,
-          badge: tr("组织", "Org"),
+          badge: tr("工作区", "Workspace"),
           onSelect: () => onSelectOrg(org.id),
         });
       }
@@ -812,7 +820,7 @@ export function CommandPaletteModal({
     tr,
     locale,
     onSelectOrg,
-    onOpenOrgSwitcher,
+    onOpenTeams,
     onSelectAgent,
     onSelectProject,
     onSelectMatter,

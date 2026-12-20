@@ -75,6 +75,11 @@ test("one first screen for every account, with local-only choices and invitation
   assert.match(legacy, /切换已有工作区|Switch existing workspace/);
   assert.match(legacy, /管理「My Work」|Manage My Work/);
   assert.match(legacy, /继续创建伙伴|Resume partner creation/);
+  const single = renderToStaticMarkup(React.createElement(FirstUseStage, {
+    providers: [], legacy: { active, workspaces: [active] },
+  }));
+  assert.doesNotMatch(single, /My Work|<select/);
+  assert.match(single, /工作区设置|Workspace settings/);
   const previousDocument = globalThis.document;
   try {
     globalThis.document = { documentElement: { dataset: { webShell: "true" } } };
@@ -83,6 +88,11 @@ test("one first screen for every account, with local-only choices and invitation
     }));
     assert.match(browser, /我有团队邀请|I have a team invitation/);
     assert.match(browser, /我的团队|My teams/);
+    const noTeam = renderToStaticMarkup(React.createElement(FirstUseStage, {
+      providers: [], cloudStatus: { ...newUser, signedIn: true },
+    }));
+    assert.match(noTeam, /云服务|Cloud services/);
+    assert.doesNotMatch(noTeam, /我的团队|My teams/);
     assert.match(browser, /查看我的设备|My devices/);
     assert.doesNotMatch(browser, /本机 CLI|local CLI|导入备份|Import backup/);
   } finally {

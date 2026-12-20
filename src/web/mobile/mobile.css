@@ -2155,6 +2155,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 9px;
 }
 
+.m-computer-cloud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
 .m-empty-icon {
   width: 48px;
   height: 48px;
@@ -2647,13 +2654,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-teams .kl-team-body { gap: 16px; font-size: 15px; }
 .m-teams .kl-team-body :where(p, small) { font-size: 13px; }
 .m-teams .kl-team-row { gap: 10px; }
+.m-teams[data-view="list"] .kl-team-row:first-child .kl-team-copy { flex-basis: 100%; }
+.m-teams[data-view="list"] .kl-team-row:first-child .keyline-button { flex: 1; }
 .m-teams .kl-team-choice { padding-inline: 0; }
 .m-teams .kl-team-mark { width: 40px; height: 40px; }
 .m-teams .kl-team-tabs { justify-content: space-between; gap: 12px; font-size: 14px; }
 .m-teams .kl-team-tabs button,
 .m-teams .kl-team-body .keyline-button,
 .m-teams .keyline-modal .keyline-modal-actions .keyline-button {
-  min-height: 42px;
+  min-height: 44px;
   font-size: 14px;
 }
 .m-teams .keyline-button[data-variant="glass"] {
@@ -2715,4 +2724,4 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-services .service-meter { width: 100%; }
 .m-services .service-meter meter { flex: 1; }
 .m-services .service-meter strong { text-align: right; }
-.m-services .keyline-button { min-height: 40px; padding-inline: 14px; background: var(--m-surface-control); border: 0; border-radius: 22px; color: var(--m-text); font: inherit; font-size: 14px; }
+.m-services .keyline-button { min-height: 44px; padding-inline: 14px; background: var(--m-surface-control); border: 0; border-radius: 22px; color: var(--m-text); font: inherit; font-size: 14px; }

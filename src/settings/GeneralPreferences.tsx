@@ -388,11 +388,31 @@ function AboutSettings() {
   );
 }
 
-export function GeneralPreferences() {
+export interface LocalWorkspaceSettings {
+  name: string;
+  computerName?: string;
+  onManage: () => void;
+}
+
+export function GeneralPreferences({ localWorkspace }: { localWorkspace?: LocalWorkspaceSettings }) {
+  const { tr } = useI18n();
   return (
     <section className="settings-page">
       <LanguageSettings />
       <BehaviorSettings />
+      {localWorkspace && (
+        <SettingsGroup data-settings-target="local-workspace" title={localWorkspace.computerName
+          ? tr("「{computer}」的工作区", "Workspace on {computer}", { computer: localWorkspace.computerName })
+          : tr("本机工作区", "Local workspace")}>
+          <SettingsRow label={localWorkspace.name}
+            description={tr("任务、项目和伙伴保存在这台电脑上，加入团队不会自动分享这些内容。",
+              "Tasks, projects and partners stay on this computer. Joining a team won't share them automatically.")}>
+            <Button size="small" variant="glass" onClick={localWorkspace.onManage}>
+              {tr("管理工作区", "Manage workspace")}
+            </Button>
+          </SettingsRow>
+        </SettingsGroup>
+      )}
       <AboutSettings />
     </section>
   );

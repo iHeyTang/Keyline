@@ -27,6 +27,7 @@ import {
   subscribeKeylineAccountAuthModal,
   type OpenAccountAuthOptions,
 } from "../shared/AccountAuthModal";
+import { CloudNavigation } from "./CloudNavigation";
 import { SidebarAccountDock } from "./SidebarAccountDock";
 import { shouldShowSidebarAccountDock } from "./sidebar-account-presentation";
 import {
@@ -386,7 +387,9 @@ export function AgentWorkspaceWindow({
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation & {
+    teamPlan?: { account: string; id: string };
+  }>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
@@ -805,7 +808,7 @@ export function AgentWorkspaceWindow({
   const [externalSendError, setExternalSendError] = useState("");
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(computerMenu?.openInitially ?? false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
-  const [teamHub, setTeamHub] = useState<string | null>(null);
+  const [teamHub, setTeamHub] = useState<{ id: string; initialTab?: "plan" } | null>(null);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
   const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
@@ -830,14 +833,17 @@ export function AgentWorkspaceWindow({
     return () => window.removeEventListener("keyline:open-remote-workspace", handleOpen);
   }, [cloudStatus, openRemoteDevice]);
   const directory = useTeamDirectory(teamAccount);
+  const plan = settingsLocation.teamPlan;
+  const planTeamId = plan && plan.account === teamAccount ? plan.id : undefined;
   const openTeams = useCallback(() => {
-    if (teamAccount) setTeamHub("");
-    else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub("") });
+    if (teamAccount) setTeamHub({ id: "" });
+    else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub({ id: "" }) });
   }, [teamAccount]);
   const teamOpen = teamHub !== null;
+  const refreshTeams = directory.refresh;
   useEffect(() => {
-    if (teamOpen && teamAccount) directory.refresh();
-  }, [teamOpen, teamAccount]);
+    if (teamOpen && teamAccount) refreshTeams();
+  }, [teamOpen, teamAccount, refreshTeams]);
   useEffect(() => {
     if (cloudStatus && !cloudStatus.signedIn) setTeamHub(null);
   }, [cloudStatus?.signedIn]);
@@ -848,6 +854,9 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+  useEffect(() => {
+    setEditingOrg(null);
+  }, [computerMenu?.activeId, workstationOffline]);
   const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
   const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
   const extSwitcherRef = useRef<HTMLDivElement>(null);
@@ -1696,7 +1705,7 @@ export function AgentWorkspaceWindow({
     return stabilized;
   }, [matters]);
 
-  const organizations = useMemo(() => bundle?.organizations ?? [], [bundle?.organizations]);
+  const organizations = useMemo(() => bundle?.organizations?.filter(org => !org.archived) ?? [], [bundle?.organizations]);
   const activeOrgId = bundle?.activeOrgId ?? null;
   const activeOrg = useMemo(
     () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0],
@@ -5802,7 +5811,9 @@ export function AgentWorkspaceWindow({
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
-  const hasWorkspaceMenu = !workstationOffline && (organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal"));
+  const hasWorkspaceMenu = !workstationOffline && organizations.length > 1;
+  const servicesActive = section === "settings" && settingsPage === "services";
+  const settingsActive = section === "settings" && !servicesActive && (!showSidebarAccountDock || settingsPage !== "account");
   const hasSwitcher = Boolean(computerMenu || (!hideSidebar && hasWorkspaceMenu));
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
@@ -5816,7 +5827,7 @@ export function AgentWorkspaceWindow({
       open={orgSwitcherOpen}
       onOpenChange={setOrgSwitcherOpen}
       onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-      onEditCurrentOrg={setEditingOrg}
+      onWorkspaceSettings={() => { setSettingsPage("general", "local-workspace"); setSection("settings"); }}
     />
   );
 
@@ -6348,13 +6359,13 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
-          <button type="button" className="kl-team-access" onClick={openTeams}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <path d="M6 19a5 5 0 0 1-1-9.9 7 7 0 0 1 13.7 1.2A4.4 4.4 0 0 1 18 19Z"/>
-            </svg>
-            {tr("云协作", "Cloud collaboration")}
-            {directory.teams.length > 0 && <small>{directory.teams.length}</small>}
-          </button>
+          <CloudNavigation
+            teamCount={directory.teams.length}
+            teamsOpen={teamOpen}
+            servicesActive={servicesActive}
+            onServices={() => { setSettingsPage("services"); setSection("settings"); }}
+            onTeams={openTeams}
+          />
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
               content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
@@ -6391,10 +6402,9 @@ export function AgentWorkspaceWindow({
                   {...anchorProps}
                   type="button"
                   className="pp-foot-util-btn"
-                  aria-current={section === "settings" && (!showSidebarAccountDock || settingsPage !== "account") ? "page" : undefined}
+                  aria-current={settingsActive ? "page" : undefined}
                   onClick={() => {
-                    const isSettingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
-                    if (isSettingsActive) {
+                    if (settingsActive) {
                       setSection("tasks");
                     } else {
                       setSettingsPage("general");
@@ -6419,10 +6429,6 @@ export function AgentWorkspaceWindow({
                 onCloudStatusChange={setCloudStatus}
                 onOpenAccountSettings={() => {
                   setSettingsPage("account");
-                  setSection("settings");
-                }}
-                onOpenServices={() => {
-                  setSettingsPage("services");
                   setSection("settings");
                 }}
                 onOpenBackupSettings={() => {
@@ -6472,7 +6478,7 @@ export function AgentWorkspaceWindow({
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
             onJoin={() => setJoinSpaceModal({ open: true })}
-            onOpenTeams={openTeams}
+            onOpenTeams={isTauri() || directory.teams.length ? openTeams : undefined}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             legacy={activeOrg && !computerMenu && !workstationOffline ? {
               workspaces: organizations, active: activeOrg,
@@ -6642,6 +6648,17 @@ export function AgentWorkspaceWindow({
               setSection("chat");
             } : undefined}
             onChangePage={setSettingsPage}
+            localWorkspace={activeOrg && !workstationOffline ? {
+              name: activeOrg.name, computerName: computerMenu?.shortName,
+              onManage: () => setEditingOrg(activeOrg),
+            } : undefined}
+            onOpenTeams={openTeams}
+            serviceTeamIds={directory.teams.map(team => team.id).sort().join(",")}
+            planTeamId={planTeamId}
+            onBackToTeam={planTeamId ? () => {
+              setSettingsPage("services");
+              setTeamHub({ id: planTeamId, initialTab: "plan" });
+            } : undefined}
             backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
@@ -6706,6 +6723,7 @@ export function AgentWorkspaceWindow({
           <MarketplaceWorkspaceView
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
             onOpenTeams={openTeams}
+            directory={directory}
             refreshSeq={marketplaceRefreshSeq}
             initialKind={marketplaceInitialKind ?? undefined}
             onConsumeInitialKind={() => setMarketplaceInitialKind(null)}
@@ -9051,7 +9069,7 @@ export function AgentWorkspaceWindow({
             setGuideModalTab("quickstart");
           }}
           onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-          onOpenOrgSwitcher={openTeams}
+          onOpenTeams={openTeams}
           onSelectAgent={(agentId) => {
             const target = agentsById.get(agentId);
             if (!target) return;
@@ -9234,9 +9252,9 @@ export function AgentWorkspaceWindow({
           onClose={() => setEditingOrg(null)}
           onSave={handleSaveOrgEdit}
           onDelete={handleDeleteOrg}
-          onOpenWorkspaceDir={(path) => {
+          onOpenWorkspaceDir={isTauri() ? (path) => {
             void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
-          }}
+          } : undefined}
         />
       )}
 
@@ -9250,15 +9268,19 @@ export function AgentWorkspaceWindow({
         />
       )}
       {teamHub !== null && teamAccount && (
-        <Modal key={teamAccount} open className="kl-team-modal" title={tr("云协作", "Cloud collaboration")}
+        <Modal key={teamAccount} open className="kl-team-modal" title={tr("我的团队", "My teams")}
           onCancel={() => setTeamHub(null)}
           actions={<Button variant="glass" onClick={() => setTeamHub(null)}>{tr("关闭", "Close")}</Button>}>
           <TeamHub
             teams={directory.teams} loading={directory.loading} error={directory.error}
-            current={teamHub} onSelect={setTeamHub} onRefresh={directory.refresh}
+            current={teamHub.id} initialTab={teamHub.initialTab} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
             onJoin={() => setJoinSpaceModal({ open: true })}
-            onCreated={(team) => { directory.add(team); setTeamHub(team.id); }}
-            onServices={() => { setTeamHub(null); setSettingsPage("services"); setSection("settings"); }}
+            onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
+            onServices={(id) => {
+              setTeamHub(null);
+              setSettingsLocation({ page: "services", teamPlan: { account: teamAccount, id } });
+              setSection("settings");
+            }}
             onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
             onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
             refreshSeq={marketplaceRefreshSeq}
@@ -9274,7 +9296,7 @@ export function AgentWorkspaceWindow({
         onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, nativeDialog: true, onSuccess })}
         onJoined={({ space, alreadyMember }) => {
           directory.add(space);
-          setTeamHub(space.id);
+          setTeamHub({ id: space.id });
           if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
         }}
       />
