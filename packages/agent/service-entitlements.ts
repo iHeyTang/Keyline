@@ -1,6 +1,6 @@
 // Read-only account summary shared by the desktop and web workbench.
 type AiAllowance = { dailyTokens: number; packTokens?: never } | { packTokens: number; dailyTokens?: never };
-type CloudCapacity = { storageMB: number; retentionDays: number };
+type CloudCapacity = { storageMB: number; retentionDays: number; hubItems?: number | null };
 
 export type ServicePlan = {
   id: string;
@@ -14,7 +14,7 @@ export type ServicePlan = {
   | { kind: "ai"; limits: AiAllowance }
   | { kind: "cloud"; limits: CloudCapacity }
   | { kind: "bundle"; limits: AiAllowance & CloudCapacity }
-  | { kind: "team"; limits: { seats: number; hubItems: number; teamStorageMB?: number; teamRetentionDays?: number } }
+  | { kind: "team"; limits: { seats: number; hubItems?: number; teamStorageMB?: number; teamRetentionDays?: number } }
 );
 
 export type ServiceKind = ServicePlan["kind"];
@@ -34,15 +34,17 @@ export interface ServiceSummary {
     status: "active" | "expired" | "revoked";
   }>;
   ai: { enabled: boolean; remainingPercent: number; resetsAt: number; packRemainingPercent: number | null };
-  cloud: { storageMB: number | null; usedBytes: number; retentionDays: number };
+  // Servers before personal sharing omit both counters. Never infer ownership from team limits.
+  cloud: { storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
   teams: Array<{
     id: string;
     name: string;
     role: string;
     seats: number | null;
     usedSeats: number;
-    hubItems: number | null;
-    usedHubItems: number;
+    // Legacy response fields. These no longer contribute to personal usage.
+    hubItems?: number | null;
+    usedHubItems?: number;
     teamStorageMB?: number;
     teamRetentionDays?: number;
     teamUsedBytes?: number;

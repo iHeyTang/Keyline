@@ -216,6 +216,7 @@ import {
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { MarketplaceWorkspaceView, teamResourceManager, useMarketplaceInventory } from "./MarketplaceWorkspaceView";
+import { sharingChanged } from "./PersonalResources";
 import { TeamHub, useTeamDirectory } from "./TeamHub";
 import { consumeTeamInvite } from "../web/services-link";
 import { JoinSpaceModal } from "./SpaceCollaborationModal";
@@ -6429,11 +6430,8 @@ export function AgentWorkspaceWindow({
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
           <CloudNavigation
-            teamCount={directory.teams.length}
-            teamsOpen={teamOpen}
             servicesActive={servicesActive}
             onServices={() => { setSettingsPage("services"); setSection("settings"); }}
-            onTeams={openTeams}
           />
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
@@ -6493,6 +6491,7 @@ export function AgentWorkspaceWindow({
           {showSidebarAccountDock && (
             <div className="pp-sidebar-account-slot">
               <SidebarAccountDock
+                onOpenTeams={openTeams}
                 cloudStatus={cloudStatus}
                 isAccountSettingsActive={section === "settings" && settingsPage === "account"}
                 onCloudStatusChange={setCloudStatus}
@@ -6547,7 +6546,7 @@ export function AgentWorkspaceWindow({
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
             onJoin={() => setJoinSpaceModal({ open: true })}
-            onOpenTeams={isTauri() || directory.teams.length ? openTeams : undefined}
+            onOpenTeams={openTeams}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             legacy={activeOrg && !computerMenu && !workstationOffline ? {
               workspaces: organizations, active: activeOrg,
@@ -9393,7 +9392,7 @@ export function AgentWorkspaceWindow({
         />
       )}
       {teamHub !== null && teamAccount && (
-        <Modal key={teamAccount} open className="kl-team-modal" title={tr("我的团队", "My teams")}
+        <Modal key={teamAccount} open className="kl-team-modal" title={tr("团队管理", "Manage teams")}
           onCancel={() => setTeamHub(null)}
           actions={<Button variant="glass" onClick={() => setTeamHub(null)}>{tr("关闭", "Close")}</Button>}>
           <TeamHub
@@ -9409,7 +9408,6 @@ export function AgentWorkspaceWindow({
             onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
             renderManagement={isTauri() ? teamResourceManager(inventory, manageResource, cloudStatus?.serverUrl) : undefined}
             onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
-            refreshSeq={marketplaceRefreshSeq}
           />
         </Modal>
       )}
@@ -9600,6 +9598,7 @@ export function AgentWorkspaceWindow({
           setMarketplaceShareInitial(null);
         }}
         onPublished={(tpl) => {
+          if (tpl.visibility === "space") sharingChanged();
           setMarketplaceRefreshSeq((n) => n + 1);
           void loadBundle();
           showDotWhisper(

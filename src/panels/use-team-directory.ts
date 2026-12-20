@@ -38,6 +38,7 @@ export function useTeamDirectory(identity?: string) {
 
   return {
     ...(identity && state.identity === identity ? state : { teams: [], loading: !!identity, error: "" }),
+    identity,
     refresh,
     add: (team: CloudSpaceSummary) => {
       set((prev) => ({

@@ -30,13 +30,13 @@ export default function MobileTeamsPage({
   };
 
   return (
-    <section className="m-pushed-page m-teams" data-view={teamId ? "detail" : "list"} aria-label={tr("我的团队", "My teams")}>
+    <section className="m-pushed-page m-teams" data-view={teamId ? "detail" : "list"} aria-label={tr("团队管理", "Manage teams")}>
       <MobileNavBar
-        title={teamId ? tr("团队详情", "Team details") : tr("我的团队", "My teams")}
+        title={teamId ? tr("团队详情", "Team details") : tr("团队管理", "Manage teams")}
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{teamId ? tr("我的团队", "My teams") : backLabel}</span>
+            <span>{teamId ? tr("团队管理", "Manage teams") : backLabel}</span>
           </button>
         }
       />

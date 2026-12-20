@@ -74,7 +74,7 @@ test("team upload honors the exact signed headers, isolates object storage and c
     const sent = await teamFilesRpc("team_file_upload", args, api, () => file, put);
     assert.deepEqual(sent, { item: { attachmentId } });
     assert.deepEqual(calls, [
-      [base + "/presign-upload", { method: "POST", body: { filename: args.filename, mimeType: file.type, sizeBytes: 3 } }],
+      [base + "/presign-upload", { method: "POST", body: { ownership: "personal", filename: args.filename, mimeType: file.type, sizeBytes: 3 } }],
       [uploadUrl, "PUT"],
       [item + "/complete", { method: "POST", body: {} }],
     ]);
@@ -118,4 +118,33 @@ test("failed PUT cancels the reservation, while lost confirmation never deletes 
       status === "confirmation" ? "POST " + item + "/complete" : "DELETE " + item,
     ]);
   }
+});
+
+test("personal originals, group grants and deletion use distinct routes", async () => {
+  const calls = [];
+  const invoke = (method, args) => teamFilesRpc(method, args, async (url, init) => {
+    calls.push([init?.method ?? "GET", url]);
+    return { ok: true };
+  }, unexpected, unexpected);
+  await invoke("personal_files", {});
+  await invoke("personal_file_share", { spaceId, attachmentId });
+  await invoke("team_file_remove", { spaceId, attachmentId });
+  await invoke("personal_file_remove", { attachmentId });
+  const id = "res-abc";
+  await invoke("personal_resources", {});
+  await invoke("personal_resource_share", { spaceId, id });
+  await invoke("personal_resource_unshare", { spaceId, slug: "designer" });
+  await invoke("personal_resource_remove", { id });
+  await assert.rejects(invoke("personal_resource_unshare", { spaceId, slug: ".." }), /标识/);
+  await assert.rejects(invoke("personal_file_share", { spaceId: "a/b", attachmentId }), /标识/);
+  assert.deepEqual(calls, [
+    ["GET", "/v1/me/shared-files?page=1&pageSize=30"],
+    ["POST", "/v1/me/shared-files/" + attachmentId + "/shares/" + spaceId],
+    ["DELETE", item],
+    ["DELETE", "/v1/me/shared-files/" + attachmentId],
+    ["GET", "/v1/marketplace/personal"],
+    ["POST", "/v1/marketplace/personal/res-abc/share"],
+    ["DELETE", "/v1/spaces/" + spaceId + "/templates/designer"],
+    ["DELETE", "/v1/marketplace/personal/res-abc"],
+  ]);
 });

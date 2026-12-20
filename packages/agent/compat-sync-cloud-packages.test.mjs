@@ -123,7 +123,7 @@ test("KeylineCloudService sends X-Keyline-* headers, gates unsupported cloud cap
   assert.equal(cloud.supports("spaces.v1"), false);
   const spaceClient = new SpaceCloudClient(cloud, mockFetch);
   const callsBefore = seenHeaders.length;
-  await assert.rejects(() => spaceClient.listMySpaces(), /暂不支持「协作空间」/);
+  await assert.rejects(() => spaceClient.listMySpaces(), /暂不支持「团队管理」/);
   assert.equal(seenHeaders.length, callsBefore, "must fail fast via capability check without sending HTTP 404 request");
 
   // 3. HTTP 426 sets upgradeRequired in cloud status snapshot

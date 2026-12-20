@@ -253,7 +253,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               ? tr("在「{name}」上完成首次设置，即可在这里继续。", "Finish setup on {name} to continue here.", { name: webHost.name })
               : tr("「{name}」已离线。可以把任务保存在云端，等这台电脑上线后执行。", "{name} is offline. Queue a task in the cloud for this computer.", { name: webHost.name })
             : peers.length
-              ? tr("请从上方选择要访问的电脑，也可以直接进入团队。", "Choose a computer above or open your teams.")
+              ? tr("请从上方选择要访问的电脑，也可以直接管理团队。", "Choose a computer above or open your teams.")
               : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。也可以直接加入团队。", "Open Keyline on your computer and sign in with this account. You can also join a team now.")}</p>
           {webHost && !webHost.online && <>
             {queuedTitles?.map((title, index) => <p key={index}>{tr("等待上线 · {title}", "Queued · {title}", { title })}</p>)}
@@ -283,7 +283,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         <div className="kl-start-links">
           {button(inviteLabel, onJoin)}
           {web ? button(tr("云服务", "Cloud services"), () => onSettings("services")) : button(backupLabel, openBackup)}
-          {web && onOpenTeams && button(tr("我的团队", "My teams"), onOpenTeams)}
+          {web && onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams)}
         </div>
         {onResumeCreation && button(tr("继续创建伙伴", "Resume partner creation"), onResumeCreation)}
         {legacy && <div className="kl-start-legacy">
@@ -347,7 +347,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               : tr("可查看上次保存的记录", "View previously saved records")}
             online={device.online} hint={device.online ? tr("在线", "Online") : tr("离线", "Offline")}
             onClick={() => onOpenDevice(device)} />)}
-          {onOpenTeams && Boolean(account.teamCount) && <Choice label={tr("我的团队", "My teams")} hint={String(account.teamCount)} onClick={onOpenTeams} />}
+          {onOpenTeams && Boolean(account.teamCount) && <Choice label={tr("团队管理", "Manage teams")} hint={String(account.teamCount)} onClick={onOpenTeams} />}
         </div>}
         <div className="kl-start-stack">
           {button(tr("在这台电脑上全新开始", "Start fresh here"), () => void run(tr("检查中…", "Checking…"), checkAI), "primary")}

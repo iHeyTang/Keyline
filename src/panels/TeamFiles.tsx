@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { PersonalResources, ResourceAccess, sharingChanged } from "./PersonalResources";
+import { SettingsGroup } from "../settings/controls";
 import { Button, ConfirmModal } from "../../packages/ui/index.js";
 import { TEAM_FILE_MAX, type TeamFile, type TeamFiles as FilePage } from "../../packages/agent/team-relay.ts";
 import { formatDateTime, formatNumber, useI18n } from "../shared/i18n";
@@ -21,7 +23,23 @@ async function uploadBody(file: File) {
   return { data };
 }
 
-export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: () => void }) {
+export function PersonalFiles() {
+  const { tr } = useI18n();
+  const [open, setOpen] = useState(false);
+  return (
+    <SettingsGroup>
+      <details className="kl-personal-library" onToggle={e => setOpen(e.currentTarget.open)}>
+        <summary>{tr("我的中转文件与私有资源", "My transfer files and private resources")}</summary>
+        {open && <>
+          <TeamFiles onChange={sharingChanged} />
+          <PersonalResources />
+        </>}
+      </details>
+    </SettingsGroup>
+  );
+}
+
+export function TeamFiles({ spaceId, onChange }: { spaceId?: string; onChange: () => void }) {
   const { tr } = useI18n();
   const [files, setFiles] = useState<FilePage>();
   const [refresh, setRefresh] = useState(0);
@@ -33,7 +51,15 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
   const [pending, setPending] = useState<File>();
   const [removing, setRemoving] = useState<TeamFile>();
   const input = useRef<HTMLInputElement>(null);
-  const rpc = <T,>(method: string, args = {}) => invoke<T>("agent_workspace_rpc", { method, args: { spaceId, ...args } });
+  const owner = !spaceId;
+  const rpc = <T,>(method: string, args = {}) => invoke<T>("agent_workspace_rpc", {
+    method: owner ? method.replace(/^team_/, "personal_") : method, args: { spaceId, ...args },
+  });
+  useEffect(() => {
+    const reload = () => setRefresh(n => n + 1);
+    window.addEventListener("keyline-sharing-change", reload);
+    return () => window.removeEventListener("keyline-sharing-change", reload);
+  }, []);
   useEffect(() => {
     let ignore = false;
     setLoading(true);
@@ -66,16 +92,14 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
     try {
       await action();
       if (changes) {
-        setPage(1);
-        setRefresh((v) => v + 1);
+        if (pending) setPage(1);
         setPending(undefined);
         onChange();
       }
     } catch (e) {
       setOperationError(e instanceof Error ? e.message : String(e));
-      // A second member may have consumed the remaining capacity since the file was chosen.
+      // A second device may have used some of the owner’s remaining capacity.
       if (changes) {
-        setRefresh((v) => v + 1);
         onChange();
       }
     } finally {
@@ -94,23 +118,22 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
     link.rel = "noreferrer";
     link.click();
   };
-  const left = files ? Math.max(0, files.teamStorageMB * 1024 ** 2 - files.teamUsedBytes) : 0;
+  const personal = files?.personal;
+  const left = personal?.storageMB == null ? Infinity : Math.max(0, personal.storageMB * 1024 ** 2 - personal.usedBytes);
   const max = Math.min(TEAM_FILE_MAX, files?.maxFileBytes ?? 0);
   return (
     <div className="kl-team-body">
       <div className="kl-team-row">
         <div className="kl-team-copy">
+          {owner && <strong>{tr("我的中转文件", "My transfer files")}</strong>}
           {files && (
             <small>
-              {!files.teamStorageMB
-                ? tr(
-                    "中转已停用，已有文件到期前仍可下载。",
-                    "Transfer disabled. You can still download existing files until they expire.",
-                  )
+              {!personal
+                ? tr("旧版云服务仅支持下载，请升级后再分享。", "Downloads only. Update the cloud service to share files.")
                 : tr(
-                    "团队剩余 {left}，单个文件最大 {max}。新文件保留 {days} 天。",
-                    "{left} available. Up to {max} per file. Kept for {days} days.",
-                    { left: bytes(left), max: bytes(max), days: files.teamRetentionDays },
+                    "{left}，单个文件最大 {max}。新文件保留 {days} 天。",
+                    "{left}. Up to {max} per file. Kept for {days} days.",
+                    { left: Number.isFinite(left) ? tr("个人剩余 {amount}", "{amount} available", {amount: bytes(left)}) : tr("个人容量不限", "Unlimited personal storage"), max: bytes(max), days: personal.retentionDays },
                   )}
             </small>
           )}
@@ -127,7 +150,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
           {tr("刷新", "Refresh")}
         </Button>
       </div>
-      {files && files.teamStorageMB > 0 && (
+      {personal && (
         <>
           <input
             ref={input}
@@ -148,7 +171,8 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
                 </strong>
               )}
               <small>
-                {tr("仅本团队成员可下载，占用团队容量。", "Members can download this file. Only team storage is used.")}
+                {owner ? tr("上传后仅自己可见。分享给多个团队只占一份个人容量。", "Private by default. Sharing the same file with more teams uses no extra storage.")
+                  : tr("新上传占用你的个人容量。已有文件可从「云服务」分享，无需重复上传。", "New uploads use your storage. Share existing files from Cloud services without uploading again.")}
               </small>
             </div>
             <Button variant="glass" size="small" disabled={busy || loading} onClick={() => input.current?.click()}>
@@ -169,7 +193,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
                   }, true)
                 }
               >
-                {busy ? tr("处理中…", "Working…") : tr("发送到团队", "Send to team")}
+                {busy ? tr("处理中…", "Working…") : owner ? tr("上传", "Upload") : tr("上传并分享", "Upload & share")}
               </Button>
             )}
           </div>
@@ -180,8 +204,8 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
                 : pending.size > max
                   ? tr("超出单文件上限。", "File too large.")
                   : tr(
-                      "团队剩余容量不足。请清理文件或联系管理员，个人容量不会被使用。",
-                      "Team storage is full. Free up space or contact an admin. Personal storage is untouched.",
+                      "个人中转容量不足，请清理个人文件或扩容。",
+                      "Your personal transfer storage is full. Free up space or upgrade.",
                     )}
             </p>
           )}
@@ -197,7 +221,7 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
           {error}
         </p>
       )}
-      {loading ? (
+      {loading && (!files || files.page !== page) ? (
         <p role="status">{tr("正在读取文件…", "Loading files…")}</p>
       ) : files && !files.items.length ? (
         <p>{tr("暂时没有中转文件。", "No files in transfer.")}</p>
@@ -221,9 +245,15 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
             >
               {tr("下载", "Download")}
             </Button>
-            {f.canDelete && (
-              <Button size="small" variant="text" disabled={busy} onClick={() => setRemoving(f)}>
-                {tr("删除", "Delete")}
+            {owner && (
+              <ResourceAccess grants={(f.sharedWith ?? []).map(id => ({ spaceId: id }))} disabled={busy || loading}
+                onSet={(id, existing) => void perform(() => existing
+                  ? invoke("agent_workspace_rpc", { method: "team_file_remove", args: { spaceId: id, attachmentId: f.attachmentId } })
+                  : rpc("personal_file_share", { spaceId: id, attachmentId: f.attachmentId }), true)} />
+            )}
+            {personal && f.canDelete && (
+              <Button size="small" variant="text" disabled={busy || loading} onClick={() => setRemoving(f)}>
+                {owner ? tr("删除原件", "Delete original") : tr("取消分享", "Stop sharing")}
               </Button>
             )}
           </div>
@@ -246,9 +276,11 @@ export function TeamFiles({ spaceId, onChange }: { spaceId: string; onChange: ()
         open={!!removing}
         destructive
         busy={busy}
-        title={tr("从团队中删除此文件？", "Remove this file for everyone?")}
-        description={removing?.filename}
-        confirmLabel={tr("删除", "Remove")}
+        title={owner ? tr("删除原件并撤销全部分享？", "Delete the original and revoke all access?") : tr("取消向这个团队分享？", "Stop sharing with this team?")}
+        description={owner
+          ? tr("「{name}」的云端原件将被删除，所有团队将无法继续下载。", "The original of “{name}” will be deleted for all teams.", { name: removing?.filename ?? "" })
+          : tr("「{name}」仍保留在上传者的个人中转文件里，其他团队的访问权限不变。", "“{name}” stays in the uploader’s files. Access for other teams is unchanged.", { name: removing?.filename ?? "" })}
+        confirmLabel={owner ? tr("删除原件", "Delete original") : tr("取消分享", "Stop sharing")}
         cancelLabel={tr("取消", "Cancel")}
         onCancel={() => setRemoving(undefined)}
         onConfirm={() => {

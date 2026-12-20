@@ -10,6 +10,7 @@ import type {
   CloudSpaceMember,
 } from "../../packages/agent/space-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { sharingChanged } from "./PersonalResources";
 import { useI18n } from "../shared/i18n";
 import "./space-collab.css";
 
@@ -32,12 +33,14 @@ function spaceMonogram(name: string): string {
 export function SpaceMembersSection({
   organization,
   cloudSignedIn,
+  personalSharing,
   onOpenCloudSignIn,
   onSpaceChanged,
   onLeft,
 }: {
   organization: Pick<Organization, "id" | "cloudSpaceId" | "cloudSpaceDetached" | "cloudSpaceRole" | "cloudMemberCount">;
   onLeft?: () => void;
+  personalSharing?: boolean;
   cloudSignedIn: boolean;
   onOpenCloudSignIn?: () => void;
   onSpaceChanged?: () => void;
@@ -52,6 +55,8 @@ export function SpaceMembersSection({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [removing, setRemoving] = useState<CloudSpaceMember>();
+  const [transferring, setTransferring] = useState<CloudSpaceMember>();
   const cloudSpaceId = organization.cloudSpaceId;
   const isDetached = Boolean(organization.cloudSpaceDetached);
   const isBound = Boolean(cloudSpaceId && !isDetached);
@@ -144,6 +149,7 @@ export function SpaceMembersSection({
   const handleRoleChange = async (member: CloudSpaceMember, nextRole: CloudSpaceRole) => {
     if (!cloudSpaceId || member.role === nextRole) return;
     setBusyAction(`role:${member.userId}`);
+    setTransferring(undefined);
     setError(null);
     try {
       const res = await workspaceRpc<{ members: CloudSpaceMember[] }>("space_member_update_role", {
@@ -153,6 +159,7 @@ export function SpaceMembersSection({
       });
       setDetail((prev) => (prev ? { ...prev, members: res.members } : prev));
       onSpaceChanged?.();
+      sharingChanged();
       void loadSpaceData();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -164,6 +171,7 @@ export function SpaceMembersSection({
   const handleRemoveMember = async (member: CloudSpaceMember) => {
     if (!cloudSpaceId) return;
     setBusyAction(`remove:${member.userId}`);
+    setRemoving(undefined);
     setError(null);
     try {
       await workspaceRpc("space_member_remove", { spaceId: cloudSpaceId, userId: member.userId });
@@ -177,6 +185,7 @@ export function SpaceMembersSection({
           : prev,
       );
       onSpaceChanged?.();
+      sharingChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -195,6 +204,7 @@ export function SpaceMembersSection({
       setInvites([]);
       setLatestInvite(null);
       onLeft?.();
+      sharingChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -217,7 +227,7 @@ export function SpaceMembersSection({
             </span>
           ) : isDetached ? (
             <span className="kl-space-badge" data-tone="warn">
-              {tr("已断开云端协作", "Disconnected")}
+              {tr("已离开团队", "Left team")}
             </span>
           ) : (
             <span className="kl-space-badge">{tr("仅本机 / 个人", "Local / Personal")}</span>
@@ -240,7 +250,7 @@ export function SpaceMembersSection({
 
       {!isBound ? (
         <p className="kl-space-note">
-          {tr("请在「我的团队」中选择团队。", "Select a team in My teams.")}
+          {tr("请在「团队管理」中选择团队。", "Select a team in Manage teams.")}
         </p>
       ) : !cloudSignedIn ? (
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
@@ -255,6 +265,11 @@ export function SpaceMembersSection({
         </div>
       ) : (
         <>
+          {personalSharing && (
+            <p className="kl-space-note">
+              {tr("资源和文件归分享者。管理员可管理成员、邀请和本团队的访问权限。", "Members own what they share. Admins manage members, invitations and this team’s access.")}
+            </p>
+          )}
           {latestInvite && (
             <div className="kl-space-invite-banner">
               <div style={{ fontSize: 12, fontWeight: 600 }}>
@@ -283,7 +298,7 @@ export function SpaceMembersSection({
           )}
 
           {loading && members.length === 0 ? (
-            <p className="kl-space-note">{tr("正在加载团队成员…", "Loading space members…")}</p>
+            <p className="kl-space-note">{tr("正在加载团队成员…", "Loading team members…")}</p>
           ) : members.length > 0 ? (
             <div className="kl-space-member-list">
               {members.map((m) => (
@@ -300,12 +315,16 @@ export function SpaceMembersSection({
                       <select
                         className="kl-space-role-select"
                         value={m.role}
-                        disabled={busyAction === `role:${m.userId}`}
-                        onChange={(e) => void handleRoleChange(m, e.target.value as CloudSpaceRole)}
+                        aria-label={tr("「{name}」的角色", "Role of {name}", { name: m.displayName })}
+                        disabled={!!busyAction}
+                        onChange={(e) => {
+                          if (e.target.value === "owner") setTransferring(m);
+                          else void handleRoleChange(m, e.target.value as CloudSpaceRole);
+                        }}
                       >
                         <option value="member">{tr("成员", "Member")}</option>
                         <option value="admin">{tr("管理员", "Admin")}</option>
-                        <option value="owner">{tr("移交所有者", "Transfer Owner")}</option>
+                        <option value="owner">{tr("移交团队所有权", "Transfer team ownership")}</option>
                       </select>
                     ) : (
                       <span className="kl-space-badge">{roleLabel(m.role, tr)}</span>
@@ -315,8 +334,8 @@ export function SpaceMembersSection({
                         <Button
                           size="small"
                           variant="text"
-                          disabled={busyAction === `remove:${m.userId}`}
-                          onClick={() => void handleRemoveMember(m)}
+                          disabled={!!busyAction}
+                          onClick={() => setRemoving(m)}
                         >
                           {tr("移除", "Remove")}
                         </Button>
@@ -368,11 +387,25 @@ export function SpaceMembersSection({
               {myRole === "owner" && members.length === 1 ? tr("解散团队", "Dissolve team") : tr("退出团队", "Leave team")}
             </Button>
           </div>
+          <ConfirmModal open={!!transferring} busy={!!busyAction}
+            title={tr("将团队交给「{name}」管理？", "Transfer team ownership to {name}?", { name: transferring?.displayName ?? "" })}
+            description={tr("对方将成为团队所有者，你将成为管理员。每位成员的个人资源和额度保持不变。", "They will become the owner and you will become an admin. Members keep their own resources and allowances.")}
+            confirmLabel={tr("移交团队", "Transfer team")} cancelLabel={tr("取消", "Cancel")}
+            onCancel={() => setTransferring(undefined)} onConfirm={() => { if (transferring) void handleRoleChange(transferring, "owner"); }} />
+          <ConfirmModal open={!!removing} destructive busy={!!busyAction}
+            title={tr("移除「{name}」？", "Remove {name}?", { name: removing?.displayName ?? "" })}
+            description={personalSharing
+              ? tr("对方将无法再访问团队分享，向本团队提供的分享也会撤销。个人资源仍归本人。", "They will lose access to team shares, and their shares with this team will be revoked. They keep their resources.")
+              : tr("对方将无法再访问此团队。", "They will lose access to this team.")}
+            confirmLabel={tr("移除", "Remove")} cancelLabel={tr("取消", "Cancel")}
+            onCancel={() => setRemoving(undefined)} onConfirm={() => { if (removing) void handleRemoveMember(removing); }} />
           <ConfirmModal open={confirmLeave} destructive busy={busyAction === "leave"}
             title={myRole === "owner" ? tr("解散这个团队？", "Dissolve this team?") : tr("退出这个团队？", "Leave this team?")}
-            description={myRole === "owner"
-              ? tr("解散后将无法访问团队资源和中转文件。请先保存需要的文件。", "Team resources and files will become inaccessible. Save what you need first.")
-              : tr("退出后无法再访问团队。已上传的文件仍占用团队容量，直到删除或过期。", "Team access will end. Uploaded files stay in team storage until deleted or expired.")}
+            description={!personalSharing
+              ? tr("将无法再访问此团队。请先保存需要的文件。", "Team access will end. Save any files you need first.")
+              : myRole === "owner"
+                ? tr("本团队的分享权限将全部撤销。个人资源和文件保留，文件仍按原期限到期。", "All shares with this team will end. You keep your resources. Files retain their original expiry dates.")
+                : tr("你将无法再访问团队分享，你向本团队的分享也会撤销。个人资源保留，文件到期或删除前仍占用个人容量。", "You will lose access to team shares. Your shares with this team will end. You keep your resources and files use your storage until deleted or expired.")}
             confirmLabel={myRole === "owner" ? tr("解散", "Dissolve") : tr("退出", "Leave")}
             cancelLabel={tr("取消", "Cancel")} onCancel={() => setConfirmLeave(false)} onConfirm={() => void handleLeaveSpace()} />
         </>
@@ -462,6 +495,7 @@ export function JoinSpaceModal({
         alreadyMember: boolean;
       }>("team_join", { code: trimmed });
       onJoined(res);
+      if (!res.alreadyMember) sharingChanged();
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -499,8 +533,8 @@ export function JoinSpaceModal({
       className="pp-org-modal kl-join-team"
       title={tr("加入团队", "Join a team")}
       description={tr(
-        "加入后可查看团队共享的伙伴、技能和工具。使用自己的 AI，个人对话和任务保持私密。",
-        "Browse shared partners, skills and tools. Use your own AI. Your personal chats and tasks stay private.",
+        "加入后可查看成员分享的伙伴配置、工具和文件。你仍使用自己的 AI，个人对话和任务保持私密。",
+        "View the partner configurations, tools and files that members share. You use your own AI. Your chats and tasks stay private.",
       )}
       onCancel={() => {
         if (!joining) onClose();

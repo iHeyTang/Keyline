@@ -190,7 +190,7 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
             {tr("云服务", "Cloud services")}
           </button>
           {onTeams && <button type="button" className="m-btn m-btn-secondary" onClick={onTeams}>
-            {tr("我的团队", "My teams")}
+            {tr("团队管理", "Manage teams")}
           </button>}
         </div>
       </div>

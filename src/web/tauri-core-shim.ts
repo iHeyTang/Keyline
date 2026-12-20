@@ -297,10 +297,13 @@ export async function invoke<T = unknown>(
       const res = await fetch(`/v1/spaces/invites/${code}/preview`);
       return (await res.json()) as T;
     }
-    if (method === "team_files" || method.startsWith("team_file_")) {
+    if (method === "team_files" || method.startsWith("team_file_") ||
+        method.startsWith("personal_file") || method.startsWith("personal_resource")) {
       const { session, meta } = cloudBridge.getSnapshot();
-      if (meta?.capabilities && !meta.capabilities.includes("team_relay.v1")) {
-        throw new Error(tr("当前云端暂不支持团队文件中转。", "Team transfer is unavailable on this server."));
+      const capability = method === "team_files" || method === "team_file_download" ? "team_relay.v1" : "personal_sharing.v1";
+      if (!meta?.capabilities?.includes(capability)) {
+        if (method === "personal_resources") return { unsupported: true, items: [] } as T;
+        throw new Error(tr("请先升级云端服务后再分享。", "Update the cloud service before sharing."));
       }
       return await teamFilesRpc(method, rpcArgs, (path, init) => {
         if (!session || session.user.id !== cloudBridge.getSnapshot().session?.user.id) {

@@ -20,6 +20,7 @@ export interface SidebarAccountDockProps {
   isAccountSettingsActive: boolean;
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
   onOpenAccountSettings: () => void;
+  onOpenTeams: () => void;
   onOpenBackupSettings: () => void;
 }
 
@@ -28,6 +29,7 @@ export function SidebarAccountDock({
   isAccountSettingsActive,
   onCloudStatusChange,
   onOpenAccountSettings,
+  onOpenTeams,
   onOpenBackupSettings,
 }: SidebarAccountDockProps) {
   const { tr, isEn } = useI18n();
@@ -264,6 +266,25 @@ export function SidebarAccountDock({
             <path d="M3.2 13.4a4.8 4.8 0 0 1 9.6 0" />
           </svg>
           <span className="pp-account-pop-item-label">{tr("账号与我的设备", "Account & My Devices")}</span>
+          <span className="pp-account-pop-item-end">›</span>
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          aria-haspopup="dialog"
+          className="pp-account-pop-item"
+          data-mobile-nav-close="true"
+          onClick={() => {
+            setOpen(false);
+            onOpenTeams();
+          }}
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+            <circle cx="9" cy="8" r="3.5" />
+            <path d="M2.5 20v-1a5 5 0 0 1 5-5h3a5 5 0 0 1 5 5v1M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.4a5 5 0 0 1 3.5 4.8v.8" />
+          </svg>
+          <span className="pp-account-pop-item-label">{tr("团队管理", "Manage teams")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 

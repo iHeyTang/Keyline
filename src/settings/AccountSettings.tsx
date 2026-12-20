@@ -295,11 +295,11 @@ export function AccountSettings({
                 </span>
               </div>
               <div className="account-benefit-item">
-                <span className="account-benefit-title">{tr("团队协作", "Team Collaboration")}</span>
+                <span className="account-benefit-title">{tr("团队分享", "Team sharing")}</span>
                 <span className="account-benefit-desc">
                   {tr(
-                    "接受邀请后，使用团队共享的资源。",
-                    "Accept an invitation to access shared team resources.",
+                    "加入团队后可查看成员分享的资源。个人任务和对话保持私密。",
+                    "See resources shared by members. Your tasks and chats stay private.",
                   )}
                 </span>
               </div>

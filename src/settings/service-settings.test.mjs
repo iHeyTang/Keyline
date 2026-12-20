@@ -34,8 +34,8 @@ const now = Date.now();
 const summary = {
   ok: true, account: { id: "user", email: "sample@example.invalid" }, isAdmin: false,
   ai: { enabled: true, remainingPercent: 94.5, resetsAt: now + 86400000, packRemainingPercent: 36 },
-  cloud: { storageMB: null, usedBytes: 3145728, retentionDays: 6 },
-  teams: [{id:"space", name:"Lab", role:"owner", seats:12, usedSeats:4, hubItems:null, usedHubItems:5}],
+  cloud: { storageMB: null, usedBytes: 3145728, retentionDays: 6, hubItems: null, usedHubItems: 5 },
+  teams: [{id:"space", name:"Lab", role:"owner", seats:12, usedSeats:4, hubItems:56, usedHubItems:11}],
   plans: [plan, {...plan, id:"paused", active:false, name:"Paused"}],
   grants: ["active","expired","revoked"].map((status,i) => ({
     id:status, status, subjectId:"user", plan:{...plan, name:"Snapshot-"+status, active:false},
@@ -46,7 +46,7 @@ const html = (result, props) => renderToStaticMarkup(React.createElement(Service
 const page = (overrides, props) => html({ state:"ready", serverUrl, summary:{...summary,...overrides} }, props);
 
 test("account navigation and sign-in, upgrade and retry states", () => {
-  for (const query of ["云服务", "Cloud services", "增值服务", "Add-on Services", "席位", "团队协作", "我的团队"]) {
+  for (const query of ["云服务", "Cloud services", "增值服务", "Add-on Services", "席位", "团队协作", "我的团队", "团队管理", "私有发布", "Manage teams"]) {
     assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
     assert.equal(searchSettings(query, "en-US")[0].label, "Cloud services");
   }
@@ -61,22 +61,22 @@ test("account navigation and sign-in, upgrade and retry states", () => {
   assert.match(html({state:"error"}), /检查网络|Check your connection/);
 });
 
-test("team collaboration is reachable from cloud services before joining a team or signing in", () => {
+test("team seats are reachable from cloud services before joining a team or signing in", () => {
   const nav = { onOpenTeams() {} };
   const signedOut = html({state:"signedOut"}, nav);
   assert.match(signedOut, /登录 Keyline 账号|Sign in to Keyline/);
   for (const view of [signedOut, page({teams:[]}, nav)]) {
-    assert.match(view, /团队协作|Team collaboration/);
+    assert.match(view, /团队席位|Team seats/);
     assert.match(view, /创建或加入团队|Create or join a team/);
-    assert.doesNotMatch(view, /我的团队|My teams/);
+    assert.doesNotMatch(view, /团队管理|Manage teams/);
   }
-  assert.match(page({}, nav), /我的团队|My teams/);
-  assert.match(html({state:"error"}, nav), /我的团队|My teams/);
+  assert.match(page({}, nav), /团队管理|Manage teams/);
+  assert.match(html({state:"error"}, nav), /团队管理|Manage teams/);
 });
 
 test("a team's plan page keeps that team's usage and grants without exposing unrelated offers", () => {
   const nav = { teamId:"space", onBackToTeam() {}, onOpenTeams() {} };
-  const teamPlan = {...plan, id:"team-plan", kind:"team", name:"Team Plus", limits:{seats:20,hubItems:100}};
+  const teamPlan = {...plan, id:"team-plan", kind:"team", name:"Team Plus", limits:{seats:20}};
   const grants = ["space", "other"].map(subjectId => ({
     ...summary.grants[0], id:subjectId, subjectId, plan:{...teamPlan, name:"Active-"+subjectId},
   }));
@@ -93,7 +93,7 @@ test("a team's plan page keeps that team's usage and grants without exposing unr
   assert.match(view, /Active-space/);
   assert.match(view, /Team Plus/);
   assert.match(view, /开通或升级|activate or upgrade/);
-  assert.doesNotMatch(view, /Active-other|Other team|Snapshot-active|Daily|94.5%|3 MiB|我的团队|My teams|套餐说明|Plan details/);
+  assert.doesNotMatch(view, /Active-other|Other team|Snapshot-active|Daily|94.5%|3 MiB|团队管理|Manage teams|套餐说明|Plan details/);
   for (const unavailable of [page({teams:[]}, nav), html({state:"error"}, nav), html(undefined, nav)]) {
     assert.match(unavailable, /返回团队|Back to team/);
     assert.doesNotMatch(unavailable, /94.5%|3 MiB|Daily|Snapshot-active/);
@@ -118,24 +118,33 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(empty, /团队用量|Team usage/);
 });
 
-test("team storage and personal allowances stay separate, including legacy team plans", () => {
-  const teams = [{...summary.teams[0],teamStorageMB:256,teamUsedBytes:8388608,teamRetentionDays:11}];
-  const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10}};
-  const view = page({teams,plans:[old, {...old,id:"new",name:"Shared",limits:{...old.limits,teamStorageMB:1024,teamRetentionDays:14}}]});
-  assert.match(view, /本机备份保存在电脑上|Local backups stay on your computer/);
-  assert.match(view,/8 MiB \/ 256 MiB/);
-  assert.match(view,/3 MiB \/ (不限|Unlimited)/);
-  assert.match(view,/11 天|11 days/);
-  assert.match(view,/Legacy/);
-  assert.match(view,/1 GiB/);
-  assert.match(view,/14 天|14 days/);
-  assert.doesNotMatch(page({plans:[old]}),/团队中转|Team transfer/);
+test("only personal storage and publication allowances are offered, legacy grants retain their seats", () => {
+  const teams = [{...summary.teams[0], teamStorageMB:256, teamUsedBytes:8388608, teamRetentionDays:11}];
+  const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10,teamStorageMB:1024,teamRetentionDays:14}};
+  const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{storageMB:128,retentionDays:9,hubItems:40}};
+  const view = page({teams, plans:[old, cloud], grants:[{...summary.grants[0],subjectId:"space",plan:old}]});
+  assert.match(view, /共用个人容量|use your storage/);
+  assert.match(view, /多个团队只计一次|multiple teams counts once/);
+  assert.match(view, /我的中转文件与私有资源|My transfer files and private resources/);
+  assert.match(view, /3 MiB \/ (不限|Unlimited)/);
+  assert.match(view, /5 \/ (不限|Unlimited)/);
+  assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days/);
+  const [granted, options] = view.split('class="service-catalog"');
+  assert.match(granted, /Legacy/);
+  assert.match(granted, /3 个成员席位|3 member seats/);
+  assert.doesNotMatch(options, /Legacy/);
+  assert.match(options, /40 项私有发布|40 private publications/);
+  assert.match(page({cloud:{...summary.cloud,hubItems:12}}), /5 \/ 12/);
+  const previous = page({teams,cloud:{storageMB:null,usedBytes:3145728,retentionDays:6}});
+  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的中转文件与私有资源|My transfer files and private resources/);
+  assert.match(previous, /3 MiB \/ (不限|Unlimited)/);
+  assert.match(previous, /4 \/ 12/);
 });
 
 test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,
-    limits:{ storageMB:1536, retentionDays:11, packTokens:123456789 },
+    limits:{ storageMB:1536, retentionDays:11, packTokens:123456789, hubItems:25 },
   };
   const snapshot = {
     ...bundle, version:1, active:false, name:"Earlier plan", priceFen:1983,
@@ -154,7 +163,7 @@ test("each personal bundle has one price and expiry for AI and cloud, including 
   assert.match(catalog, /个人组合套餐|Personal bundles/);
   assert.match(catalog, /43 天|43 days/);
   assert.match(catalog, /Keyline AI · (一次性加量包|One-time boost)/);
-  assert.match(catalog, /(个人云服务|Personal cloud) · 1\.5 GiB · (附件保留 11 天|Files retained for 11 days)/);
+  assert.match(catalog, /(个人云服务|Personal cloud) · 1\.5 GiB · (25 项私有发布|25 private publications) · (附件保留 11 天|Files retained for 11 days)/);
   assert.doesNotMatch(view, /123456789|87654321|Token|private-account-name|Off shelf|Manage services|管理增值服务/);
   const expired = page({plans:[], grants:[{...grant,expiresAt:now}]});
   assert.doesNotMatch(expired, /Earlier plan|19\.83/);

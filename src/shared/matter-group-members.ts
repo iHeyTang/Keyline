@@ -210,7 +210,7 @@ export function resolveMatterComposerRouting(params: {
   if (mentioned.length >= 2) {
     return {
       kind: "multi_partner_owner",
-      badge: tr("多人协作", "Multi-Partner"),
+      badge: tr("多伙伴协作", "Multi-Partner"),
       text: tr(
         "{count} 位伙伴分别回复，再由「{owner}」汇总",
         "{count} partners will reply separately. {owner} will summarize their replies.",

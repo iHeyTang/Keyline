@@ -1181,8 +1181,8 @@ export async function handleTeamMcpTool(
             ],
           },
           team: {
-            label: "团队协作与委派",
-            description: "查看团队伙伴、发起跨伙伴任务与内部交接",
+            label: "伙伴协作与委派",
+            description: "查看 AI 伙伴、发起跨伙伴任务与内部交接",
             unlockedTools: [
               "team_list_agents",
               "team_create_task",
