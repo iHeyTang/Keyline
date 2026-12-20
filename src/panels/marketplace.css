@@ -133,6 +133,14 @@
   font-family: var(--keyline-font-sans);
 }
 
+.kl-market-team {
+  max-width: min(100%, 280px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
 .kl-market-scroll {
   flex: 1 1 auto;
   min-height: 0;

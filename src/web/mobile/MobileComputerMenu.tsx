@@ -42,7 +42,7 @@ function ComputerList({ store, onSelect, onManage }: ComputerProps) {
                 {duplicate && ` · ${formatPlatformLabel(computer.platform)} · ${computer.deviceId.slice(-4)}`}
                 {seen && tr(" · 最后在线 {time}", " · Last seen {time}", { time: seen })}
                 {pending && tr(" · 有待审批", " · Pending review")}
-                {current && store.canSwitchOrganization && tr(" · 切换工作区 ›", " · Switch workspace ›")}
+                {current && store.canSwitchOrganization && tr(" · 切换该电脑的工作区 ›", " · Switch workspace on this computer ›")}
               </span>
             </span>
             {current && <CheckIcon />}
@@ -97,7 +97,7 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
       </button>
       <MobileBottomSheet
         open={openComputer || openWorkspace}
-        title={openComputer ? pickerTitle : tr("切换个人工作区", "Switch personal workspace")}
+        title={openComputer ? pickerTitle : tr("该电脑的工作区", "Workspaces on this computer")}
         onClose={close}
       >
         {openComputer ? (
@@ -146,10 +146,11 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
   );
 }
 
-export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, onTeams }: ComputerProps & {
+export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, onServices, onTeams }: ComputerProps & {
   tab: MobileRootTab;
   autoOpen: boolean;
-  onTeams: () => void;
+  onServices: () => void;
+  onTeams?: () => void;
 }) {
   const { tr } = useI18n();
   const state = store.bridge.workstationState;
@@ -177,16 +178,21 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
         <p>{state === "unsupported"
           ? tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection.")
           : canSelect
-            ? tr("任务、伙伴和审批来自你选择的电脑。团队资料可以直接访问。", "Tasks, partners and approvals belong to the selected computer. Team resources are available independently.")
+            ? tr("任务、伙伴和审批来自你选择的电脑。", "Tasks, partners and approvals belong to the selected computer.")
             : state === "error"
-              ? tr("请稍后刷新。你仍可访问团队资料。", "Try refreshing later. Team resources remain available.")
-              : tr("在电脑上打开 Keyline 并登录同一账号。你也可以直接访问团队资料。", "Open Keyline on your computer and sign in with this account. You can also access your teams directly.")}</p>
-        {canSelect && <button type="button" className="m-btn m-btn-primary m-btn-sm" onClick={() => setOpen(true)}>
+              ? tr("请稍后刷新。你仍可访问云服务。", "Try refreshing later. Cloud services remain available.")
+              : tr("在电脑上打开 Keyline 并登录同一账号。未连接电脑时也能使用云服务。", "Open Keyline on your computer and sign in with this account. Cloud services are available without a computer.")}</p>
+        {canSelect && <button type="button" className="m-btn m-btn-primary" onClick={() => setOpen(true)}>
           {tr("选择电脑", "Choose computer")}
         </button>}
-        <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={onTeams}>
-          {tr("我的团队", "My Teams")}
-        </button>
+        <div className="m-computer-cloud-actions">
+          <button type="button" className="m-btn m-btn-secondary" onClick={onServices}>
+            {tr("云服务", "Cloud services")}
+          </button>
+          {onTeams && <button type="button" className="m-btn m-btn-secondary" onClick={onTeams}>
+            {tr("我的团队", "My teams")}
+          </button>}
+        </div>
       </div>
       <MobileBottomSheet open={open && canSelect} title={tr("选择电脑", "Choose computer")} onClose={() => setOpen(false)}>
         <ComputerList store={store} onSelect={onSelect} onManage={() => { setOpen(false); onManage(); }} />

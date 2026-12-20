@@ -13,7 +13,9 @@ const result = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `export { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./mobile/MobileComputerMenu";
+               export { MobileMeTab } from "./mobile/MobileMeTab";
                export { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
+               export { CloudNavigation } from "../panels/CloudNavigation";
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
   },
   bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
@@ -27,7 +29,7 @@ const result = await build({
     },
   }],
 });
-const { desktopComputerMenu, WorkstationBar, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice } = await import(
+const { desktopComputerMenu, WorkstationBar, CloudNavigation, OrgSwitcher, MobileComputerMenu, MobileComputerStart, MobileComputerNotice, MobileMeTab } = await import(
   "data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64")
 );
 const home = { deviceId: "home", name: "家里 Mac mini", platform: "darwin", online: true };
@@ -41,6 +43,28 @@ const bar = data => renderToStaticMarkup(React.createElement(WorkstationBar, { s
 const popup = (data, organizations) => renderToStaticMarkup(React.createElement(OrgSwitcher, {
   computerMenu: desktopComputerMenu(data, true), onManageComputers: () => {}, organizations, activeOrg: organizations[0], open: true,
 }));
+
+test("local workspace count and team membership control different navigation items", () => {
+  const legacy = { id: "old", name: "个人空间", slug: "gerenkongjian" };
+  const renderLocal = organizations => renderToStaticMarkup(React.createElement(OrgSwitcher, {
+    organizations, activeOrg: legacy, open: true,
+  }));
+  assert.equal(renderLocal([legacy]), "");
+  const multiple = renderLocal([legacy, { id: "other", name: "Studio" }]);
+  assert.match(multiple, /本机工作区|Local workspace/);
+  assert.match(multiple, /Studio/);
+  assert.match(multiple, /工作区设置|Workspace settings/);
+  assert.doesNotMatch(multiple, /删除|Delete/);
+  for (const teamCount of [0, 1, 3]) {
+    const footer = renderToStaticMarkup(React.createElement(CloudNavigation, {
+      teamCount, servicesActive: true, teamsOpen: false,
+    }));
+    assert.match(footer, /云服务|Cloud services/);
+    assert.equal((footer.match(/aria-current="page"/g) ?? []).length, 1);
+    assert.equal(/我的团队|My teams/.test(footer), teamCount > 0);
+    assert.equal(footer.includes("<small>" + teamCount + "</small>"), teamCount > 0);
+  }
+});
 
 test("desktop shows even a single computer in the existing switcher without an extra row", () => {
   assert.equal(desktopComputerMenu(snapshot, true).shortName, home.name);
@@ -72,6 +96,7 @@ test("desktop browser shares one menu between computers and the selected compute
   const sameName = popup({ ...data, devices: [home, { ...office, name: home.name, deviceId: "office-1234" }] }, orgs);
   assert.match(sameName, / · 1234/);
   assert.doesNotMatch(popup(data, [{ id: "a", slug: "personal", name: "Default" }]), /Default/);
+  assert.doesNotMatch(popup(data, [{ id: "legacy", slug: "gerenkongjian", name: "个人空间" }]), /个人空间/);
   assert.doesNotMatch(popup({ ...data, workstation: office }, orgs), /Writing|kl-workstation-request/);
   assert.match(popup(snapshot, orgs), /data-computer-switcher/);
 });
@@ -90,7 +115,8 @@ test("desktop browser keeps unavailable targets explicit and team invitations in
   }
 });
 
-const renderMobile = (Component, props, tab = "tasks") => renderToStaticMarkup(React.createElement(Component, {
+const renderMobile = (Component, props, tab = "tasks", extra = {}) => renderToStaticMarkup(React.createElement(Component, {
+  ...extra,
   tab, store: {
     bridge: snapshot, workstations: [home], matters: [], computerLabel: "家里", availableOrganizations: [], workstationOnline: true,
     ...props,
@@ -122,7 +148,18 @@ test("mobile roots identify the current computer even when it is the only one", 
   assert.match(both, /家里/);
 });
 
-test("offline and invalid computer states stay explicit and keep teams accessible", () => {
+test("mobile Me keeps cloud services and devices available and only shows joined teams", () => {
+  const me = teamCount => renderMobile(MobileMeTab, { workstations: [] }, "me", {
+    teamCount, installGuide: { isStandalone: true },
+  });
+  const personal = me(0);
+  assert.match(personal, /云服务|Cloud services/);
+  assert.match(personal, /设备管理|Devices/);
+  assert.doesNotMatch(personal, /增值服务|Add-on Services|我的团队|My teams/);
+  assert.match(me(2), /(?:云服务|Cloud services).*?(?:我的团队|My teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
+});
+
+test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true };
   const pending = { bridge: { ...offline, offlineRecordsReady: false } };
   assert.doesNotMatch(renderMobile(MobileComputerNotice, pending), /暂无保存的记录|No saved records/);
@@ -130,12 +167,15 @@ test("offline and invalid computer states stay explicit and keep teams accessibl
   assert.match(renderMobile(MobileComputerNotice, queued), /已排队|Queued tasks/);
   assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /暂无保存的记录|No saved records/);
   assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /暂不可审批|Approvals paused/);
-  const invalid = renderMobile(MobileComputerStart, {
+  const unavailable = {
     bridge: { ...snapshot, workstationState: "unavailable", workstation: null },
-  });
+  };
+  const invalid = renderMobile(MobileComputerStart, unavailable);
   assert.match(invalid, /指定的电脑不可用|Computer unavailable/);
-  assert.match(invalid, /我的团队|My Teams/);
+  assert.match(invalid, /云服务|Cloud services/);
+  assert.doesNotMatch(invalid, /我的团队|My teams/);
   assert.match(invalid, /选择电脑|Choose computer/);
+  assert.match(renderMobile(MobileComputerStart, unavailable, "tasks", { onTeams() {} }), /我的团队|My teams/);
 });
 
 test("title abbreviations never collapse two distinct computers with the same prefix", () => {

@@ -932,6 +932,18 @@
   white-space: nowrap;
 }
 
+.pp-org-switcher-btn:has(.pp-org-local-label) {
+  height: 44px;
+}
+
+.pp-org-local-label {
+  display: block;
+  color: var(--pp-glass-ink-muted);
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.4;
+}
+
 .pp-org-switcher-chevron {
   flex: none;
   color: var(--pp-glass-ink-muted);

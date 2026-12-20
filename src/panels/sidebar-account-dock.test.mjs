@@ -184,7 +184,7 @@ test("SidebarAccountDock hides cleanly when signed out and renders signed-in pop
   assert.match(windowSrc, /\{showSidebarAccountDock && \(\s*<div className="pp-sidebar-account-slot">/s);
   assert.match(
     windowSrc,
-    /section === "settings" && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
+    /section === "settings" && !servicesActive && \(!showSidebarAccountDock \|\| settingsPage !== "account"\)/,
   );
 
   // Signed-in popover and layout invariants remain intact
@@ -192,7 +192,7 @@ test("SidebarAccountDock hides cleanly when signed out and renders signed-in pop
   assert.match(src, /className="pp-account-dock-anchor"/);
   assert.match(src, /账号与我的设备/);
   assert.match(src, /备份与恢复/);
-  assert.doesNotMatch(src, /云同步设置/);
+  assert.doesNotMatch(src, /云同步设置|onOpenServices|增值服务/);
   assert.match(src, /刷新在线状态/);
   assert.match(src, /再次点击确认退出/);
   assert.match(windowSrc, /className="pp-sidebar-foot-utilities"/);

@@ -3,6 +3,7 @@ import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary, formatTasksAttentionCounts } from "../../shared/matter-disposition.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
+import { useTeamDirectory } from "../../panels/use-team-directory.ts";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { MobileAppearancePage } from "./MobileAppearancePage.tsx";
 import { MobileApprovalsTab } from "./MobileApprovalsTab.tsx";
@@ -46,6 +47,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const store = useMobileWorkspace(session, { silentInitialSync: cloudLanding });
   const installGuide = useMobilePwaInstallGuide();
   const computerId = store.bridge.workstation?.deviceId;
+  const directory = useTeamDirectory(store.bridge.session?.user.id);
   const navigation = useMobileNavigation(JSON.stringify([store.bridge.session?.user.id, computerId]), session.tab);
   const { tab: activeTab, pages, picker, rootScrollY } = navigation.location;
   const [restorePosition] = useState(() => session.positions.get(JSON.stringify([computerId, activeTab])));
@@ -123,7 +125,17 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
 
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
-  const handleOpenMePage = (kind: MobileMePage) => navigation.pushPage({ kind });
+  const handleOpenMePage = (kind: MobileMePage) => {
+    if (kind === "teams") directory.refresh();
+    navigation.pushPage({ kind });
+  };
+  const openTeams = () => handleOpenMePage("teams");
+  const tabLabel = {
+    tasks: tr("任务", "Tasks"),
+    partners: tr("伙伴", "Partners"),
+    approvals: tr("审批", "Approvals"),
+    me: tr("我的", "Me"),
+  }[activeTab];
 
   const handleSelectComputer = (id: string) => {
     if (id === computerId) return;
@@ -161,7 +173,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               autoOpen={!cloudLanding && !hasPushedPage}
               onSelect={handleSelectComputer}
               onManage={() => handleOpenMePage("devices")}
-              onTeams={() => handleOpenMePage("teams")}
+              onServices={() => handleOpenMePage("services")}
+              onTeams={directory.teams.length > 0 ? openTeams : undefined}
             />
           )}
           {activeTab !== "me" && store.bridge.workstation && !store.workstationOnline && (
@@ -197,6 +210,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           {activeTab === "me" && (
             <MobileMeTab
               store={store}
+              teamCount={directory.teams.length}
               installGuide={installGuide}
               onOpenPage={handleOpenMePage}
             />
@@ -205,9 +219,11 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
 
         {pages.map((page, index) => {
           const current = index === pages.length - 1;
-          const backLabel = pages[index - 1]?.kind === "chat"
-            ? tr("对话", "Chat")
-            : activeTab === "approvals" ? tr("审批", "Approvals") : tr("任务", "Tasks");
+          const previous = pages[index - 1];
+          const backLabel = previous?.kind === "chat" ? tr("对话", "Chat")
+            : previous?.kind === "services" ? tr("云服务", "Cloud services")
+            : previous?.kind === "teams" ? tr("团队详情", "Team details")
+            : tabLabel;
 
           return (
             <div key={page.key} hidden={!current}>
@@ -215,27 +231,30 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                 <Suspense fallback={<p role="status">{tr("正在读取团队…", "Loading teams…")}</p>}>
                   <MobileTeamsPage
                     store={store}
+                    directory={directory}
                     teamId={page.teamId}
+                    initialTab={page.initialTab}
                     inviteCode={navigation.teamInvite}
                     onDismissInvite={navigation.clearTeamInvite}
+                    backLabel={backLabel}
                     onBack={navigation.goBack}
                     onSelect={navigation.selectTeam}
-                    onServices={() => handleOpenMePage("services")}
+                    onServices={teamId => navigation.pushPage({ kind: "services", teamId })}
                   />
                 </Suspense>
               )}
               {page.kind === "services" && (
-                <section className="m-pushed-page m-services" aria-label={tr("增值服务", "Add-on Services")}>
-                  <MobileNavBar title={tr("增值服务", "Add-on Services")} left={
+                <section className="m-pushed-page m-services" aria-label={tr("云服务", "Cloud services")}>
+                  <MobileNavBar title={tr("云服务", "Cloud services")} left={
                     <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
                       <BackChevronIcon />
-                      <span>{pages[index - 1]?.kind === "teams" ? tr("团队", "Teams") : tr("我的", "Me")}</span>
+                      <span>{backLabel}</span>
                     </button>
                   } />
                   <div className="m-scroll">
                     <div className="m-scroll-pad">
-                      <Suspense fallback={<p role="status">{tr("正在读取增值服务…", "Loading add-on services…")}</p>}>
-                        <ServiceSettings />
+                      <Suspense fallback={<p role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
+                        {current && <ServiceSettings teamId={page.teamId} onOpenTeams={page.teamId ? undefined : openTeams} />}
                       </Suspense>
                     </div>
                   </div>
@@ -280,7 +299,10 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       {!hasPushedPage && (
         <MobileTabBar
           activeTab={activeTab}
-          onSelectTab={navigation.selectTab}
+          onSelectTab={tab => {
+            if (tab === "me" && activeTab !== tab && !directory.loading) directory.refresh();
+            navigation.selectTab(tab);
+          }}
           tasksBadge={tasksBadge.total}
           partnersLive={partnersLive}
           partnersApprovalBadge={partnersApprovalBadge}

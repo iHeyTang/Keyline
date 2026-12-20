@@ -88,7 +88,7 @@ import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
-import { GeneralPreferences } from "../settings/GeneralPreferences";
+import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/GeneralPreferences";
 import { useI18n, tr } from "../shared/i18n";
 import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
 import { getSettingsGroups, resolveSettingsLocation, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
@@ -3297,6 +3297,11 @@ export function TeamOrgView({
 
 export function SettingsView({
   location: requestedLocation,
+  localWorkspace,
+  onOpenTeams,
+  serviceTeamIds,
+  planTeamId,
+  onBackToTeam,
   partnerConnections,
   onChangePage,
   backLabel,
@@ -3311,6 +3316,11 @@ export function SettingsView({
   onOpenMarketplace,
 }: {
   location: SettingsLocation;
+  localWorkspace?: LocalWorkspaceSettings;
+  onOpenTeams: () => void;
+  serviceTeamIds: string;
+  planTeamId?: string;
+  onBackToTeam?: () => void;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
   onChangePage: (next: SettingsPageId, target?: string) => void;
   backLabel?: string;
@@ -3357,15 +3367,20 @@ export function SettingsView({
               <header className="pp-settings-page-head">
                 <h2>{activeMeta.label}</h2>
               </header>
-              {activePage === "general" && <GeneralPreferences />}
+              {activePage === "general" && <GeneralPreferences localWorkspace={localWorkspace} />}
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
                   <AccountSettings onOpenBackup={() => onChangePage("backup")} />
                 </Suspense>
               )}
               {activePage === "services" && (
-                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取增值服务…", "Loading add-on services…")}</p>}>
-                  <ServiceSettings />
+                <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取云服务…", "Loading cloud services…")}</p>}>
+                  <ServiceSettings
+                    key={planTeamId ? "team:" + planTeamId : "all:" + serviceTeamIds}
+                    teamId={planTeamId}
+                    onOpenTeams={onOpenTeams}
+                    onBackToTeam={onBackToTeam}
+                  />
                 </Suspense>
               )}
               {activePage === "runtimes" && (
