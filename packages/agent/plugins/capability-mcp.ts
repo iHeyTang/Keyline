@@ -1,9 +1,13 @@
-import { McpAuthorization, keyOf, type McpAccount } from "./capability-mcp-auth.ts";
+import { randomUUID } from "node:crypto";
+import { McpAuthorization, keyOf, isCodexBinding, type CodexBinding, type McpAccount } from "./capability-mcp-auth.ts";
+import { readMcpProfile } from "./capability-mcp-profile.ts";
+import { openCodexMcp, type CodexMcpSession } from "./codex-mcp-client.ts";
+import { detectCodexMcp } from "./codex-mcp-options.ts";
 import { isRecord, requireCapability } from "./capability-manifest.ts";
 import { readMediaSample, verifyMediaSample } from "./capability-mcp-media.ts";
 import { McpPreflightError } from "./capability-mcp-plan.ts";
 import { dispatchMcp, type Invocation } from "./capability-mcp-dispatch.ts";
-import type { CapabilityResult } from "./capability-types.ts";
+import type { CapabilityResult, McpLocalOptions } from "./capability-types.ts";
 import { reconcileTools, validateDiscoveredInput, type McpDiscovery, type McpDiscoveredTool } from "./capability-mcp-discovery.ts";
 
 export type { McpAccount, McpDiscovery, McpDiscoveredTool };
@@ -45,7 +49,7 @@ function decodeToolResult(result: Dict, direct = false): Dict {
   const content = Array.isArray(result.content) ? result.content : [];
   const text = content.flatMap(c => c?.type === "text" ? [c.text] : []).join("\n");
   if (result.isError) throw new Error("远端 MCP 工具拒绝了请求，请核对参数、权限和目标。");
-  let data: unknown = result.structuredContent;
+  let data: unknown = result.structuredContent ?? undefined;
   if (direct && data === undefined && content.some(c => c?.type !== "text")) data = { content };
   if (data === undefined) {
     try { data = JSON.parse(text); } catch { data = { text }; }
@@ -66,6 +70,7 @@ class WireSession {
 const idleMs = 30 * 60_000;
 const maxSessions = 32;
 class ScopedSession extends WireSession {
+  local?: CodexMcpSession;
   accountKey = "";
   resource = "";
   identity?: string;
@@ -74,6 +79,21 @@ class ScopedSession extends WireSession {
   waiting = 0;
   touched = Date.now();
   idleTimer?: NodeJS.Timeout;
+}
+
+function localTransport(session:CodexMcpSession, raw:unknown[], signal:AbortSignal) {
+  const tools = new Map<string,Dict>();
+  for (const tool of raw) {
+    if (!isRecord(tool) || typeof tool.name !== "string" || tools.has(tool.name)) throw transportError();
+    tools.set(tool.name,tool);
+  }
+  if (!tools.size) throw transportError();
+  return { tools, callTool:async (name:string,input:Dict) => {
+    signal.throwIfAborted();
+    const result = await session.call(name,input,signal);
+    if (!isRecord(result) || !Array.isArray(result.content)) throw transportError();
+    return decodeToolResult(result,true);
+  }};
 }
 
 // Only a single call holds credentials. Session state never stores tokens, remote
@@ -146,17 +166,82 @@ async function connect(account: McpAccount, token: { access: string; refresh?: s
   return { tools, callTool };
 }
 
-// Shared HTTP transport, distinct lifetimes for declared plans and discovered tools.
+// Independent lifetimes for declared HTTP plans and per-task discovery sessions.
 export class CapabilityMcp extends McpAuthorization {
   protected readMediaSample = readMediaSample;
+  protected detectCodex = detectCodexMcp;
+  protected openCodex = openCodexMcp;
 
   private readonly sessions = new Map<string, ScopedSession>();
   private readonly disconnects = new Map<string, Promise<void>>();
   private closed = false;
 
+  async localOptions(a:McpAccount):Promise<McpLocalOptions> {
+    if (!a.mcpDiscovery || a.mcpPlan || this.closed) return {sources:[]};
+    const {sources,unavailable} = await this.detectCodex(a.mcpUrl,this.signal(a));
+    return {sources,...(unavailable ? {unavailable} : {})};
+  }
+
+  private async openLocal(a:McpAccount, server:string, signal:AbortSignal) {
+    requireCapability(!this.closed && a.mcpDiscovery && !a.mcpPlan,"该账号不支持本机连接。");
+    // Never trust a cached candidate, a path or an address sent by the UI.
+    const {command,sources} = await this.detectCodex(a.mcpUrl,signal);
+    signal.throwIfAborted();
+    requireCapability(command && sources.some(s=>s.name === server && s.provider === "codex"),
+      "Codex 中的连接已变化，请检查本机授权后重试。");
+    return this.openCodex({command,server,url:a.mcpUrl,signal});
+  }
+
+  // A fresh, short-lived session for setup and manual tests. Never run a
+  // task using this connection or persist a binding before verification.
+  private async inspectLocal(a:McpAccount, server:string, signal:AbortSignal, expected?:CodexBinding) {
+    const client = await this.openLocal(a,server,signal);
+    try {
+      const {tools,callTool} = localTransport(client,client.tools,signal);
+      const catalog = reconcileTools(tools,new Map());
+      const profile = await readMcpProfile(catalog,callTool,expected);
+      signal.throwIfAborted();
+      requireCapability(profile,"此服务未提供可核对的账号标识，请单独授权 Keyline。");
+      return {discovery:{tools:[...catalog.values()]}, profile};
+    } finally { client.close(); }
+  }
+
+  async reuse(a:McpAccount, server:string) {
+    return this.startConnection(a, async parent => {
+      const signal = AbortSignal.any([parent, AbortSignal.timeout(35_000)]);
+      const {discovery,profile} = await this.inspectLocal(a,server,signal);
+      const identity = randomUUID();
+      await this.save(keyOf(a),signal,{provider:"codex",server,identity,...profile});
+      return {identity,discovery};
+    });
+  }
+
+  async testConnection(a:McpAccount) {
+    const signal = AbortSignal.any([this.signal(a), AbortSignal.timeout(35_000)]);
+    const key = keyOf(a);
+    const saved = await this.load(key);
+    requireCapability(!this.closed && saved?.identity,"请先连接账号。");
+    if (isCodexBinding(saved)) {
+      const {discovery,profile} = await this.inspectLocal(a,saved.server,signal,saved);
+      if (profile.accountLabel && profile.accountLabel !== saved.accountLabel) {
+        await this.save(key,signal,saved,undefined,profile.accountLabel);
+      }
+      return {identity:saved.identity, discovery, toolCount:discovery.tools.length, accountLabel:profile.accountLabel};
+    }
+    const token = await this.credential(a,saved);
+    const {tools,callTool} = await connect(a,token,signal,new WireSession());
+    if (!a.mcpDiscovery) return {identity:token.identity,toolCount:tools.size};
+    const catalog = reconcileTools(tools,new Map());
+    const profile = await readMcpProfile(catalog,callTool);
+    signal.throwIfAborted();
+    if (profile?.accountLabel) await this.save(key,signal,token,undefined,profile.accountLabel);
+    return {identity:token.identity,discovery:{tools:[...catalog.values()]},toolCount:catalog.size,accountLabel:profile?.accountLabel};
+  }
+
   private drop(key: string, slot: ScopedSession) {
     if (this.sessions.get(key) !== slot) return;
     clearTimeout(slot.idleTimer);
+    slot.local?.close();
     this.sessions.delete(key);
   }
 
@@ -225,20 +310,36 @@ export class CapabilityMcp extends McpAuthorization {
       if (this.sessions.get(key) !== slot) throw transportError();
       const timeout = discovery ? 90 : account.mcpTimeoutSeconds ?? 90;
       requireCapability(Number.isInteger(timeout) && timeout >= 1 && timeout <= 1200, "MCP 超时设置无效。");
-      const signal = AbortSignal.any([parent,AbortSignal.timeout(timeout*1000)]);
+      let signal = AbortSignal.any([parent,AbortSignal.timeout(timeout*1000)]);
       let client;
       try {
-        const token = await this.credential(account);
+        const saved = await this.load(slot.accountKey);
         signal.throwIfAborted();
-        if (!token.identity || (slot.identity && slot.identity !== token.identity)) throw transportError();
-        slot.identity = token.identity;
-        client = await connect(account,token,signal,slot,id => {
-          for (const other of this.sessions.values()) {
-            if (other !== slot && other.resource === slot.resource && other.id === id) throw transportError();
-          }
-        });
+        if (!saved?.identity || (slot.identity && slot.identity !== saved.identity)) throw transportError();
+        slot.identity = saved.identity;
+        if (isCodexBinding(saved)) {
+          // The desktop list RPC has a 15s deadline, including a cold CLI start.
+          if (scopeKey === "catalog") signal = AbortSignal.any([signal,AbortSignal.timeout(12_000)]);
+          const existing = slot.local;
+          const local = existing ?? await this.openLocal(account,saved.server,signal);
+          if (signal.aborted || this.sessions.get(key) !== slot) { local.close(); throw transportError(); }
+          slot.local = local;
+          client = localTransport(local,existing ? await local.refresh(signal) : local.tools,signal);
+        } else {
+          const token = await this.credential(account,saved);
+          client = await connect(account,token,signal,slot,id => {
+            for (const other of this.sessions.values()) {
+              if (other !== slot && other.resource === slot.resource && other.id === id) throw transportError();
+            }
+          });
+        }
         signal.throwIfAborted();
         slot.catalog = reconcileTools(client.tools,slot.catalog);
+        if (isCodexBinding(saved)) {
+          requireCapability(saved.probe && saved.subject,"请重新连接并核对账号。");
+          await readMcpProfile(slot.catalog,client.callTool,saved);
+          signal.throwIfAborted();
+        }
       } catch (error) {
         this.drop(key,slot);
         throw error;
@@ -261,7 +362,8 @@ export class CapabilityMcp extends McpAuthorization {
       slot.touched = Date.now();
       slot.waiting--;
       if (!slot.waiting && this.sessions.get(key) === slot) {
-        slot.idleTimer = setTimeout(() => this.drop(key,slot),idleMs).unref();
+        if (slot.local && scopeKey === "catalog") this.drop(key,slot);
+        else slot.idleTimer = setTimeout(() => this.drop(key,slot),idleMs).unref();
       }
     });
     slot.queue = work.then(() => {},() => {});

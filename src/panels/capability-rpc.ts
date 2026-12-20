@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
-import type { CapabilitySite,
+import type { CapabilitySite, McpLocalOptions,
   CapabilityGrant, CapabilityInput, CapabilityReceipt, CapabilitySnapshot,
 } from "../../packages/agent/plugins/capability-types.ts";
 
@@ -44,6 +44,12 @@ export const capabilities = {
   refresh: (id: string) => call<CapabilityReceipt>("plugin_capability_refresh", { id }),
   auth: (slug: string, account: string, disconnect = false) =>
     call<{ url?: string }>("plugin_capability_auth", { slug, account, disconnect }),
+  detectMcp: (slug: string, account: string) =>
+    call<McpLocalOptions>("plugin_capability_auth", { slug, account, operation: "detect" }),
+  reuseMcp: (slug: string, account: string, server: string) =>
+    call("plugin_capability_auth", { slug, account, operation: "reuse", server }),
+  testMcp: (slug: string, account: string) =>
+    call<{ toolCount: number; accountLabel?: string }>("plugin_capability_auth", { slug, account, operation: "test" }),
   sites: (scope:ConversationScope) => call<CapabilitySite[]>("plugin_capability_list",{...scope,sitesOnly:true,includeIcons:true}),
   openSite: (scope:ConversationScope,siteKey:string,startTabId?:string) =>
     call<BrowserWorkspaceSnapshot>("plugin_capability_open",{...scope,siteKey,startTabId}),

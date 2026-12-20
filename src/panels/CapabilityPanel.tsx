@@ -13,6 +13,7 @@ import { CapabilityFrame } from "./CapabilityFrame";
 import { CapabilityForm } from "./CapabilityForm";
 import { CapabilityGrants } from "./CapabilityGrants";
 import { CapabilityResult } from "./CapabilityResult";
+import { McpAccountControls } from "./McpAccountControls";
 import { CapabilitySubscription, CapabilityEventFlow } from "./CapabilitySubscription";
 import {
   accountSubscriptions, managedAccountPlugins, type ManagedAccount,
@@ -119,6 +120,19 @@ export function ConnectionAccountControls({ state, target }: {
 }) {
   const { tr } = useI18n();
   const { snapshot, busy, error, run, load, dismissError } = state;
+  const awaiting = useRef<string | undefined>(undefined);
+  // Only look up the account name after a browser authorization observed in this dialog.
+  useEffect(() => {
+    if (!("slug" in target) || busy || !snapshot) return;
+    const plugin = snapshot.plugins.find(p => p.slug === target.slug);
+    const identity = plugin?.identities.find(i => i.account === target.accountId);
+    const key = JSON.stringify([target.slug, target.accountId, plugin?.version]);
+    const completed = awaiting.current === key && identity?.connected;
+    awaiting.current = identity?.pending ? key : undefined;
+    if (completed && !identity.accountLabel && identity.source === "keyline") {
+      run(async () => { await capabilities.testMcp(target.slug, target.accountId); });
+    }
+  }, [busy, run, snapshot, target]);
   if (error) return <p role="alert">{error}</p>;
   if (!snapshot) return <p role="status">{tr("正在读取账号…", "Loading account…")}</p>;
   const plugins = managedAccountPlugins(snapshot.plugins, target);
@@ -219,7 +233,7 @@ function PluginAccounts(props: AppProps) {
     });
   });
 
-  const auth = (account: CapabilityAccount, remove = false) => run(async () => {
+  const auth = async (account: CapabilityAccount, remove = false) => {
     const response = await capabilities.auth(plugin.slug, account.id, remove);
     setDisconnect(false);
     if (remove) setEndpointId(undefined);
@@ -228,7 +242,21 @@ function PluginAccounts(props: AppProps) {
       if (!url) throw new Error(tr("授权页面地址无效。", "Invalid authorization URL."));
       await invoke("agent_open_link", { url });
     }
-  });
+  };
+
+  const subscriptions = props.manage && identity && accountSubscriptions(plugin, identity.account).map(e =>
+    <CapabilitySubscription key={e.id + identity.endpointId} slug={plugin.slug} sourceId={e.id}
+      title={e.title} endpointId={identity.endpointId} />);
+  // Older hosts don't report a source and treat every auth request as browser OAuth.
+  if (props.manage && plugin.accounts.length === 1 && plugin.accounts[0].mcpUrl && identity?.source) {
+    return (
+      <>
+        <McpAccountControls plugin={plugin} account={plugin.accounts[0]} identity={identity}
+          run={run} auth={auth} />
+        {subscriptions}
+      </>
+    );
+  }
 
   return (
     <>
@@ -253,7 +281,7 @@ function PluginAccounts(props: AppProps) {
             ? tr("请在浏览器完成授权", "Finish authorization in your browser")
             : tr("未连接", "Disconnected")}</small>
         )}
-        {onOpenSettings && plugin.accounts.some((a) => a.connectorId) && (
+        {onOpenSettings && (identity?.reauthorize || plugin.accounts.some((a) => a.connectorId)) && (
           <button type="button" onClick={() => onOpenSettings("connections")}>{tr("外部连接", "Connections")}</button>
         )}
         {identity?.authorization?.kind === "qr" && (
@@ -268,8 +296,8 @@ function PluginAccounts(props: AppProps) {
             {identity.authorization.additionalLabel ?? tr("申请额外权限","Request additional access")}
           </button>
         ) : null}
-        {plugin.accounts.filter((a) => a.mcpUrl && !plugin.identities.some((i) => i.account === a.id && i.connected)).map((a) => (
-          <button type="button" key={a.id} onClick={() => auth(a)}>{tr("授权", "Connect")} · {a.title}</button>
+        {plugin.accounts.filter((a) => a.mcpUrl && !plugin.identities.some((i) => i.account === a.id && (i.connected || i.pending || i.reauthorize))).map((a) => (
+          <button type="button" key={a.id} onClick={() => run(() => auth(a))}>{tr("授权", "Connect")} · {a.title}</button>
         ))}
         {identity?.connected && account?.mcpUrl && (
           <button type="button" onClick={() => setDisconnect(!disconnect)}>{disconnect ? tr("取消", "Cancel") : tr("断开", "Disconnect")}</button>
@@ -286,8 +314,9 @@ function PluginAccounts(props: AppProps) {
           }} />
       )}
       {disconnect && account?.mcpUrl && identity?.connected && (
-        <button type="button" onClick={() => auth(account, true)}>
-          {tr("确认断开此账号", "Confirm disconnection")} · {identity.title}
+        <button type="button" onClick={() => run(() => auth(account, true))}>
+          {identity.source === "codex" ? tr("仅解除 Keyline 关联", "Unlink from Keyline only")
+            : tr("确认断开此账号", "Confirm disconnection")} · {identity.accountLabel || identity.title}
         </button>
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
@@ -319,9 +348,7 @@ function PluginAccounts(props: AppProps) {
           </label>)}
         </details>
       )}
-      {props.manage && identity && accountSubscriptions(plugin, identity.account).map(e =>
-        <CapabilitySubscription key={e.id+identity.endpointId} slug={plugin.slug} sourceId={e.id}
-          title={e.title} endpointId={identity.endpointId} />)}
+      {subscriptions}
       {props.grantsOnly && identity?.connected && plugin.eventSources.some(e => e.actionId) && (
         <details open={props.flowBinding ? true : undefined}>
           <summary>{tr("变更自动化","Change automation")}</summary>
