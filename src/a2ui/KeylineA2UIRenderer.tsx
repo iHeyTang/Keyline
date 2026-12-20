@@ -806,16 +806,20 @@ function A2UIFileDropView({
     void readFiles(files);
   };
 
+  // WebKit flattens nested buttons. Let the two choices be siblings in the accessibility tree.
+  const separateActions = Boolean(batch && pickHistory);
+  const titleClass = previewSrc ? "a2ui-empty-desc" : "a2ui-empty-title";
+  const fileLabel = label || tr("拖入或点击选择文件", "Drop a file here or click to choose");
   return (
     <div
-      role="button"
-      tabIndex={0}
+      role={separateActions ? "group" : "button"}
+      tabIndex={separateActions ? undefined : 0}
       className="a2ui-filedrop"
       aria-busy={reading}
       data-dragging={dragging ? "true" : undefined}
       data-has-preview={previewSrc ? "true" : undefined}
       data-has-footer={footer ? "true" : undefined}
-      onClick={() => { void handleClick(); }}
+      onClick={e => { if (e.target !== inputRef.current) void handleClick(); }}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
@@ -865,12 +869,19 @@ function A2UIFileDropView({
       ) : (
         <div className="a2ui-empty-icon">{renderGlyph(accept === "image" ? "image" : "text")}</div>
       )}
-      <div className={previewSrc ? "a2ui-empty-desc" : "a2ui-empty-title"}>
-        {label || tr("拖入或点击选择文件", "Drop a file here or click to choose")}
-      </div>
-      {batch && pickHistory && !reading && <button className="work-pick-button" type="button"
-        onClick={e=>{e.stopPropagation();pickHistory(readFiles,maxFiles,extensions,maxBytes);}}>
-        {tr("引用历史材料","Use previous files")}</button>}
+      {separateActions
+        ? <button className={titleClass + " work-local-button"} type="button" disabled={reading}>{fileLabel}</button>
+        : <div className={titleClass}>{fileLabel}</div>}
+      {batch && pickHistory && !reading && (
+        <button className="work-pick-button" type="button" aria-haspopup="dialog"
+          onClick={event => {
+            event.stopPropagation();
+            event.currentTarget.focus({ preventScroll: true });
+            pickHistory(readFiles, maxFiles, extensions, maxBytes);
+          }}>
+          {tr("引用历史材料","Use previous files")}
+        </button>
+      )}
       {reading ? <div role="status">{tr("正在读取文件…", "Reading files…")}</div>
         : fileError ? <div role="alert" className="a2ui-secret-error">{fileError}</div>
         : hint && <div className="a2ui-empty-desc">{hint}</div>}
