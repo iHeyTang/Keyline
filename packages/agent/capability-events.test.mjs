@@ -117,7 +117,7 @@ test("local Cloud + real Notion bridge: opt-in, signed notification, durable rea
   { skip: !available && "Requires built sibling Cloud with dependencies and the Notion bridge" }, async (t) => {
     const dir = fixture(t);
     const { createCloudApp } = await import(pathToFileURL(join(cloudRoot, "dist/src/app.js")).href);
-    const { app, close } = await createCloudApp({ config: {
+    const { app, close, dbHandle } = await createCloudApp({ config: {
       NODE_ENV: "test", DB_DRIVER: "pglite", PGLITE_DATA_DIR: "memory://", STORAGE_DRIVER: "local",
       LOCAL_STORAGE_DIR: dir, EXPOSE_DEV_EMAIL_CODE: true,
     } });
@@ -128,6 +128,13 @@ test("local Cloud + real Notion bridge: opt-in, signed notification, durable rea
       email, code: otp.json().devCode, device: { deviceId: "notion-local", deviceName: "Mac", platform: "darwin", arch: "arm64" },
     } });
     const { tokens, user } = login.json();
+    // Newer sibling builds gate webhook subscriptions on personal Cloud.
+    // Only seed this disposable, in-memory Cloud fixture.
+    const personalCloud = pathToFileURL(join(cloudRoot, "dist/test/personal-cloud-helper.js"));
+    if (existsSync(personalCloud)) {
+      const { grantPersonalCloud } = await import(personalCloud.href);
+      await grantPersonalCloud(dbHandle.db, user.id);
+    }
     const workspace = randomUUID();
     const actor = randomUUID();
     const page = { object: "page", id: randomUUID(), last_edited_time: new Date().toISOString(), url: "https://notion.so/x" };

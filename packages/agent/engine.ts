@@ -17729,6 +17729,10 @@ export class AgentEngine {
         this.store.background.updateMatterMeta(task.id, {
           status: "completed",
           matterPhase: "completed",
+          // Keep the check in run history without creating an unread delivery.
+          // Any prior notification requiring action stays on its original run.
+          disposition: "closed",
+          closedAt: now,
           bossSummary: boundText(skipSummary, 320),
           finishedAt: now,
         }, now);
