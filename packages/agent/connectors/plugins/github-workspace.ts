@@ -230,6 +230,7 @@ async function githubFetch(
   path: string,
   options: {
     method?: string;
+    redirect?: "error";
     body?: unknown;
     etag?: string;
     signal?: AbortSignal;
@@ -238,6 +239,7 @@ async function githubFetch(
   status: number;
   notModified: boolean;
   data: unknown;
+  location?: string;
   etag?: string;
   scopes: string[];
   rateLimitRemaining?: number;
@@ -267,6 +269,7 @@ async function githubFetch(
   try {
     const res = await fetchImpl(url, {
       method: options.method ?? "GET",
+      ...(options.redirect ? { redirect: options.redirect } : {}),
       headers,
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
       signal: controller.signal,
@@ -312,7 +315,8 @@ async function githubFetch(
       throw new Error(`GitHub API 请求失败（HTTP ${res.status}）${apiMsg ? `：${apiMsg}` : ""}。`);
     }
 
-    return { status: res.status, notModified: false, data: parsed, etag, scopes, rateLimitRemaining };
+    return { status: res.status, notModified: false, data: parsed, etag, scopes, rateLimitRemaining,
+      location: res.headers.get("location") ?? undefined };
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error("请求 GitHub API 超时，请检查网络连接后重试。");
@@ -571,6 +575,41 @@ export async function searchGitHubIssues(
   };
 }
 
+function validCommentId(value: unknown): number | undefined {
+  if (typeof value !== "number" && !(typeof value === "string" && /^[1-9]\d*$/.test(value))) return;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+async function recoverCreatedComment(
+  ctx: GitHubWorkspaceContext, slug: string, issueNumber: number, body: string,
+  receipt: Record<string, unknown>, location?: string,
+): Promise<Record<string, unknown> | undefined> {
+  const base = normalizeGitHubApiBaseUrl(ctx.endpoint.config.githubApiBaseUrl || ctx.endpoint.config.domain);
+  const issuePath = `/repos/${slug}/issues/${issueNumber}`;
+  const commentPath = `/repos/${slug}/issues/comments/`;
+  // Never follow a server-supplied URL with account credentials. Derive the
+  // read path locally and only use the receipt as an identity constraint.
+  const expectedPrefix = new URL(base + commentPath);
+  const numeric = validCommentId(location?.match(/\/(\d+)$/)?.[1]);
+  const exactLocation = numeric && (location === expectedPrefix.href + numeric || location === expectedPrefix.pathname + numeric);
+  const node = typeof receipt.node_id === "string" && receipt.node_id.trim() ? receipt.node_id : undefined;
+  const check = await githubFetch(ctx, exactLocation ? commentPath + numeric : issuePath + "/comments?per_page=100",
+    { redirect: "error" });
+  // A fully empty receipt must stay unknown even if one identical comment
+  // appears on the issue. The same author may post the same text twice.
+  if (check.status !== 200 || (location && !exactLocation) || (!exactLocation && !node)) return;
+  const rows = exactLocation ? [check.data] : Array.isArray(check.data) ? check.data : [];
+  const matches = rows.map(asRecord).filter(row =>
+    (!node || row.node_id === node) && (!exactLocation || validCommentId(row.id) === numeric));
+  if (matches.length !== 1) return;
+  const row = matches[0]!;
+  const actor = validCommentId(asRecord(row.user).id);
+  if (!actor || String(actor) !== ctx.endpoint.externalActorId || row.body !== body ||
+      row.issue_url !== new URL(base + issuePath).href || !validCommentId(row.id)) return;
+  return row;
+}
+
 export async function commentGitHubIssue(
   ctx: GitHubWorkspaceContext,
   options: {
@@ -588,10 +627,17 @@ export async function commentGitHubIssue(
     method: "POST",
     body: { body },
   });
-  const obj = asRecord(res.data);
-  const id = Number(obj.id ?? 0);
-  if (!Number.isSafeInteger(id) || id <= 0) {
-    throw new Error("GitHub 未返回有效评论 ID，请先在原工单核实，避免重复提交。");
+  let obj = asRecord(res.data);
+  if (res.status === 201 && !validCommentId(obj.id)) {
+    try {
+      obj = await recoverCreatedComment(ctx, slug, num, body, obj, res.location) ?? obj;
+    } catch {
+      // Readback failure does not imply that the original POST failed.
+    }
+  }
+  const id = validCommentId(obj.id);
+  if (!id) {
+    throw new Error("GitHub 未返回有效评论 ID，结果未知，请先在原工单核实，避免重复提交。");
   }
   ctx.recordPostedItem?.(`comment:${id}`);
   const user = asRecord(obj.user);
