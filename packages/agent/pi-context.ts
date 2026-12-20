@@ -1,4 +1,4 @@
-import type { AutonomyPromptMode } from "./autonomy-protocol.ts";
+import { PROACTIVE_GUIDANCE, type AutonomyPromptMode } from "./autonomy-protocol.ts";
 import { boundText, type ConnectorTrustScope } from "./protocol.ts";
 
 /** Pi has no shell and can only see host-granted tools. Keep paths, examples and
@@ -21,7 +21,7 @@ export function piCapabilities(
   return lines;
 }
 
-export function piAutonomy(mode: AutonomyPromptMode, trust: ConnectorTrustScope, external: boolean): string[] {
+export function piAutonomy(mode: AutonomyPromptMode, trust: ConnectorTrustScope, external: boolean, proactive = true): string[] {
   if (trust === "untrusted_external") return [];
   return [
     "先核实、执行、验证，再简明报告结果和未完成项。可逆步骤自行推进，未授权的对外发送、删除、覆盖或付费须先请示。需要凭据时使用安全输入，不向模型传递密钥。",
@@ -30,5 +30,7 @@ export function piAutonomy(mode: AutonomyPromptMode, trust: ConnectorTrustScope,
       : "保持当前任务目标。需要决定时用 boss_ask_decision。长篇交付写入 matter_doc_write。交接时完整说明成果和待办，等待异步唤醒时不要反复查询。",
     external ? "外部渠道使用纯文本，不输出原始交互卡片。"
       : "面向用户的实质性交付需要下一步时提供简短 a2ui 推进卡。转交同伴或等待唤醒时不要发卡。",
+    ...(proactive && trust === "owner" && !external && ["foreground_chat","matter_owner","matter_followup"].includes(mode)
+      ? [PROACTIVE_GUIDANCE] : []),
   ];
 }

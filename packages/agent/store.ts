@@ -1,3 +1,4 @@
+import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
 import { AutomationDeliveries, AUTOMATION_DELIVERIES_V20, type AutomationDeliveryDeps } from "./automation-deliveries.ts";
@@ -41,7 +42,7 @@ import { assertStringArray } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
 import { isRelayTaskRequestId, usesTemporaryMatterSession } from "./matter-relay.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
-import { extractReadableSummary } from "./text-sanitize.ts";
+import { extractReadableSummary, stripProactiveHints } from "./text-sanitize.ts";
 import { legacyPartnerCreation, partnerCreationReply, partnerCreationTimeline, projectLegacyPartnerReply } from "./partner-creation-reply.ts";
 import type { WorkspaceTaskActivity } from "./plugins/types.ts";
 
@@ -383,6 +384,7 @@ export class AgentStore {
   readonly signalFlows: SignalFlowStore;
   readonly stagedActions: StagedActionStore;
   readonly wikiVersions: ProjectWikiVersionStore;
+  readonly proactive: ProactiveHelp;
   readonly workHistory: WorkHistory;
   readonly migrationReport: MigrationRunReport;
   private readonly completedRunCache = new Map<string, { sig: string; run: Run; messages: ConversationMessage[] }>();
@@ -437,6 +439,7 @@ export class AgentStore {
     this.asyncWakeups = new AsyncWakeupStore(this.db);
     this.signalFlows = new SignalFlowStore(this.db);
     this.stagedActions = new StagedActionStore(this.db);
+    this.proactive = new ProactiveHelp(this.db, this);
     this.workHistory = new WorkHistory(this.db, this, (operation) => this.transaction(operation));
     this.wikiVersions = new ProjectWikiVersionStore(this.db);
     this.db.exec(`
@@ -5106,7 +5109,7 @@ export class AgentStore {
         entityId: assistantId,
         orgId: ch?.orgId ?? null,
         title: ch?.title ?? "",
-        body: text,
+        body: stripProactiveHints(text),
         updatedAt: now,
       });
     });
@@ -6159,7 +6162,16 @@ export class AgentStore {
       if (!msgMap.has(row.messageId)) msgMap.set(row.messageId, row);
     }
 
-    const messages = [...msgMap.values()].slice(0, cap).map((row) => ({
+    // LIKE is also used when FTS is unavailable. Keep hidden suggestion metadata
+    // out of excerpts and discard matches found only in the private card.
+    const visibleMessages = [...msgMap.values()].filter(row => {
+      if (row.role !== "assistant") return true;
+      const text = stripProactiveHints(row.text);
+      if (text === row.text) return true;
+      row.text = text;
+      return !!text && (ftsMsgIds.includes(row.messageId) || text.toLowerCase().includes(lowerQ));
+    });
+    const messages = visibleMessages.slice(0, cap).map((row) => ({
       messageId: row.messageId,
       runId: row.runId,
       channelId: row.channelId ?? DEFAULT_CHANNEL_ID,
