@@ -6,6 +6,8 @@ import type {
   ThinkingStep,
   ToolExecution,
 } from "../../../packages/agent/protocol.ts";
+import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
+import { LiveAiUpgrade } from "../../shared/PlanGuide";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -549,6 +551,7 @@ export function MobileMatterDetail({
                   return (
                     <div key={entry.id} className="m-bubble-system">
                       {matter?.task.error || matter?.bossSummary || tr("任务已中止", "Task stopped")}
+                      {matter?.task.error === AI_ACCOUNT_LIMIT && <LiveAiUpgrade />}
                     </div>
                   );
                 }

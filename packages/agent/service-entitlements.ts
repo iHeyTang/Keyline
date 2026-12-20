@@ -4,6 +4,7 @@ type CloudCapacity = { storageMB: number; retentionDays: number; hubItems?: numb
 
 export type ServicePlan = {
   id: string;
+  placement?: "ai-upgrade";
   version: number;
   name: string;
   description: string;
@@ -29,11 +30,15 @@ export interface ServiceSummary {
     plan: ServicePlan;
     subjectId: string;
     subjectName: string;
+    gift?: boolean;
     startsAt: number;
     expiresAt: number;
     status: "active" | "expired" | "revoked";
   }>;
-  ai: { enabled: boolean; remainingPercent: number; resetsAt: number | null; resetPeriodDays?: number; packRemainingPercent: number | null };
+  ai: {
+    enabled: boolean; remainingPercent: number; resetsAt: number | null; resetPeriodDays?: number;
+    packRemainingPercent: number | null; upgradeAvailable?: boolean; requestBlockedUntil?: number;
+  };
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
   cloud: { enabled?: boolean; storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
   // Older cloud versions also send membership and team usage alongside the account.
@@ -72,6 +77,34 @@ export function personalOffers({ account, plans, grants }: ServiceSummary) {
 export type ServiceResult =
   | { state: "ready"; summary: ServiceSummary; serverUrl: string }
   | { state: "signedOut" | "unsupported" | "upgrade" | "error" };
+
+// Only the gateway's account-specific response may produce this failure.
+export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 额度不足，请缩短上下文或等待额度重置。";
+export const AI_REQUEST_TOO_LARGE = "Keyline AI 额度不足，请缩短本次请求或切换引擎。";
+export const AI_ACCOUNT_EMPTY = "Keyline AI 额度已用完，请稍后重试或手动更换引擎。";
+
+export function isAiUpgrade(plan: ServicePlan) {
+  // Older deployments didn't distinguish regular and upgrade-only offers.
+  return plan.kind === "ai" && (plan.placement === "ai-upgrade" ||
+    (plan.name === "AI 进阶" && plan.durationDays === 30 && (plan.limits.dailyTokens ?? 0) > 0 && plan.limits.packTokens == null));
+}
+
+export function aiUpgradeOffer(result: ServiceResult, now = Date.now()) {
+  if (result.state !== "ready") return;
+  const { account, ai, plans, grants } = result.summary;
+  if (!ai.enabled || ai.upgradeAvailable === false || (ai.resetsAt != null && ai.resetsAt <= now)) return;
+  const empty = ai.remainingPercent === 0 && (ai.packRemainingPercent ?? 0) <= 0;
+  if (!empty && !(ai.upgradeAvailable === true && (ai.requestBlockedUntil ?? 0) > now)) return;
+  const plan = plans.find(p => p.active && isAiUpgrade(p));
+  if (!plan || plan.kind !== "ai") return;
+  // The server compares the live weekly allowance including upgraded legacy grants.
+  // With old responses, suppress offers if the account already has this benefit.
+  if (ai.upgradeAvailable === undefined && grants.some(g =>
+    g.subjectId === account.id && g.status === "active" && g.startsAt <= now && g.expiresAt > now &&
+    (g.plan.kind === "ai" || g.plan.kind === "bundle") &&
+    (g.plan.id === plan.id || (g.plan.limits.dailyTokens ?? 0) >= (plan.limits.dailyTokens ?? 0)))) return;
+  return plan;
+}
 
 export async function readEntitlements(
   identity: () => { userId?: string; serverUrl: string },
