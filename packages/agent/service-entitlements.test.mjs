@@ -29,7 +29,7 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
       if (url === serverUrl + "/v1/auth/logout") return Response.json({ok: true});
       queries.push([url, init]);
       return Response.json({
-        ok: true, account: user, plans: [], grants: [], teams: [], isAdmin: false,
+        ok: true, account: user, plans: [], grants: [], teams: [], isAdmin: true, adminUrl: "/admin/services",
         ai: { enabled: false, remainingPercent: 0, resetsAt: Date.now(), packRemainingPercent: null },
         cloud: { storageMB: null, usedBytes: 0, retentionDays: 1 },
       });
@@ -47,6 +47,8 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
   capabilities = ["entitlements.v1"];
   const result = await cloud.getEntitlements();
   assert.equal(result.state, "ready");
+  assert.equal(result.summary.isAdmin, false);
+  assert.equal("adminUrl" in result.summary, false);
   assert.equal(result.serverUrl, serverUrl);
   assert.equal(result.summary.account.id, user.id);
   assert.equal(queries.length, 1);

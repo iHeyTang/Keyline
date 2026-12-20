@@ -68,7 +68,9 @@ export async function readEntitlements(
         !Array.isArray(summary.teams) || !summary.ai || !summary.cloud) {
       return { state: "error" };
     }
-    return { state: "ready", summary, serverUrl };
+    // Older servers may include administrator metadata. The user session only exposes personal benefits.
+    const { account, ai, cloud, teams, grants, plans } = summary;
+    return { state: "ready", summary: { ok: true, account, ai, cloud, teams, grants, plans, isAdmin: false }, serverUrl };
   } catch (error) {
     const failure = error as { statusCode?: number; status?: number };
     const status = failure?.statusCode ?? failure?.status;

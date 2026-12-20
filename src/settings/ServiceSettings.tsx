@@ -5,7 +5,6 @@ import type { ServiceKind, ServicePlan, ServiceResult, ServiceSummary } from "..
 import { Button } from "../../packages/ui/index.js";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
-import { useNotice } from "../shared/FloatingNotice";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
 import { SettingsGroup, SettingsRow } from "./controls";
 import { formatQuotaPercent } from "./runtime-quota-presentation";
@@ -49,14 +48,6 @@ function included(plan: ServicePlan) {
         limits.hubItems != null && tr("{n} 项空间资料", limits.hubItems === 1 ? "{n} published item" : "{n} published items", { n: formatNumber(limits.hubItems) }),
       ].filter(Boolean).join(" · ");
   }
-}
-
-export function servicesAdminUrl(serverUrl: string): string | undefined {
-  try {
-    const url = new URL(serverUrl);
-    if (url.origin === "https://keyline.iheytang.com") return "https://ai.keyline.iheytang.com/admin/services";
-    if (url.protocol === "https:" || url.protocol === "http:") return url.origin + "/admin/services";
-  } catch { /* Invalid configuration must never open an arbitrary link. */ }
 }
 
 function Allowances({ summary }: { summary: ServiceSummary }) {
@@ -157,7 +148,6 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
   onLogin: () => void;
 }) {
   const { tr } = useI18n();
-  const showError = useNotice("error");
   const refresh = <Button variant="capsule" size="small" disabled={busy} onClick={onRefresh}>
     {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
   </Button>;
@@ -178,15 +168,11 @@ export function ServiceOverview({ result, busy, onRefresh, onLogin }: {
       </SettingsGroup>
     );
   }
-  const { summary, serverUrl } = result;
-  const admin = summary.isAdmin === true && servicesAdminUrl(serverUrl);
+  const { summary } = result;
   return (
     <div className="settings-page service-settings" aria-busy={busy}>
       <div className="service-account">
         <span>{summary.account.email}</span>
-        {admin && <Button variant="text" size="small" onClick={() => {
-          void invoke("agent_runtime_open_url", { url: admin }).catch(() => showError(tr("无法打开服务管理页。", "Could not open service administration.")));
-        }}>{tr("管理增值服务 ↗", "Manage services ↗")}</Button>}
         {refresh}
       </div>
       <Allowances summary={summary} />
