@@ -37,7 +37,7 @@ import {
   runtimeProviderReadinessRank,
   sortRuntimeProvidersByReadiness,
 } from "../panels/runtime-provider-picker";
-import { KeylineAiAccess } from "../panels/KeylineAiAccess";
+import { CloudModelSelect, KeylineRuntimePanel } from "./KeylineRuntimePanel";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { tr, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -440,6 +440,41 @@ export default function AgentRuntimeSettings({
       setError(errorMessage(failure));
     }
   }, [refreshMetadata]);
+
+  const refreshBuiltin = useCallback(async () => {
+    const providerId = KEYLINE_RUNTIME_ID;
+    setRefreshingQuotaId(providerId);
+    setError("");
+    try {
+      const args = { providerId, force: true };
+      const [[auth], [quota]] = await Promise.all([
+        workspaceRpc<RuntimeAuthStateInfo[]>("runtime_auth_status", args),
+        workspaceRpc<RuntimeQuotaSnapshot[]>("runtime_quota_status", args),
+      ]);
+      setAuthById(prev => ({ ...prev, [providerId]: auth }));
+      setQuotaById(prev => ({ ...prev, [providerId]: quota }));
+      await load();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setRefreshingQuotaId(prev => prev === providerId ? null : prev);
+    }
+  }, [load]);
+
+  const changeBuiltinModel = async (model: string) => {
+    setRefreshingQuotaId(KEYLINE_RUNTIME_ID);
+    setError("");
+    try {
+      const modelCatalog = await workspaceRpc<RuntimeModelCatalog>("runtime_keyline_model_set", { model });
+      setQuotaById(prev => ({ ...prev, [KEYLINE_RUNTIME_ID]: { ...prev[KEYLINE_RUNTIME_ID], modelCatalog } }));
+      await load();
+    } catch (failure) {
+      await refreshBuiltin();
+      setError(errorMessage(failure));
+    } finally {
+      setRefreshingQuotaId(prev => prev === KEYLINE_RUNTIME_ID ? null : prev);
+    }
+  };
 
   const selectedAuxProviderId = systemAssistant?.settings.providerId ?? "";
   const selectedAuxModel = systemAssistant?.settings.model ?? "";
@@ -1105,7 +1140,7 @@ export default function AgentRuntimeSettings({
   const auxResolvedSummary = useMemo(() => {
     const resolved = systemAssistant?.resolved;
     if (!resolved || resolved.source === "none" || !resolved.providerName) {
-      return tr("暂未启用辅助引擎。使用 Keyline AI 需手动选择。", "No assistant runtime is active. Choose Keyline AI explicitly to use it.");
+      return tr("未启用辅助引擎", "No assistant runtime enabled");
     }
     const modelPart = resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
     const sourceTag = resolved.source === "configured"
@@ -1157,7 +1192,7 @@ export default function AgentRuntimeSettings({
               {availableAuxiliaryProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {isKeylineRuntime(p)
-                    ? tr("Keyline AI（使用云端额度）", "Keyline AI (uses cloud allowance)")
+                    ? tr("Keyline AI", "Keyline AI")
                     : providerDisplayLabel(p)}
                 </option>
               ))}
@@ -1172,14 +1207,14 @@ export default function AgentRuntimeSettings({
           </SettingsRow>
 
           {selectedAuxProvider?.available && isKeylineRuntime(selectedAuxProvider) && (
-            <SettingsRow
-              label="DeepSeek Flash"
-              description={tr(
-                "已开启的辅助任务会经 Keyline Cloud 将相关任务内容发送给 DeepSeek，并使用账号额度。",
-                "Enabled assistant tasks send relevant task content to DeepSeek via Keyline Cloud and use your account allowance.",
-              )}
-            >
-              <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
+            <SettingsRow label={tr("辅助模型", "Assistant model")} description={tr("共用账号额度", "Uses account quota")}>
+              <CloudModelSelect
+                assistant
+                catalog={quotaById[KEYLINE_RUNTIME_ID]?.modelCatalog}
+                value={selectedAuxModel}
+                disabled={systemAssistantSaving || quotaLoading}
+                onChange={model => void saveSystemAssistantPatch({ model: model || null })}
+              />
             </SettingsRow>
           )}
           {selectedAuxProvider && selectedAuxProvider.available && !isKeylineRuntime(selectedAuxProvider) && (
@@ -1582,7 +1617,7 @@ export default function AgentRuntimeSettings({
                           </div>
                         )}
 
-                        {quota.note && (!hasWindows || isKeylineRuntime(slot)) && (
+                        {quota.note && !hasWindows && (
                           <div className="rt-quota-note">{quota.note}</div>
                         )}
                       </>
@@ -1611,32 +1646,19 @@ export default function AgentRuntimeSettings({
 
           if (isKeylineRuntime(provider)) {
             const quota = quotaById[provider.id];
-            const auth = authById[provider.id];
+            const refreshing = refreshingQuotaId === provider.id;
             return (
               <Card key={group.key} className="settings-group rt-engine-card">
-                <div className="rt-installed-row">
-                  <div className="rt-installed-main">
-                    <div className="rt-installed-icon">
-                      <RuntimeEngineIcon provider={provider} size={21} />
-                    </div>
-                    <div className="rt-installed-copy">
-                      <div className="rt-installed-title-line">
-                        <span className="rt-installed-name">{displayTitle}</span>
-                        <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
-                        {quota?.limitReached && (
-                          <span className="rt-badge" data-tone="warn">{tr("额度受限", "Limit reached")}</span>
-                        )}
-                      </div>
-                      <div className="rt-installed-meta">
-                        {provider.available
-                          ? tr("已就绪 · 在伙伴设置中选择此引擎", "Ready · Select this runtime in Partner settings")
-                          : tr("使用 Keyline 账号，无需安装或配置密钥", "Use your Keyline account. No setup or API key needed.")}
-                      </div>
-                    </div>
-                  </div>
-                  <KeylineAiAccess provider={provider} auth={auth} refreshing={scanning} onRefresh={scanAndCheck} />
-                  {renderQuotaAndNote(provider, displayTitle)}
-                </div>
+                <KeylineRuntimePanel
+                  provider={provider}
+                  quota={quota}
+                  auth={authById[provider.id]}
+                  busy={refreshing || scanning || quotaLoading}
+                  onRefresh={refreshBuiltin}
+                  onModel={model => void changeBuiltinModel(model)}
+                  resetText={formatQuotaResetTime(quota?.windows[0]?.resetsAt)}
+                  refreshIcon={<RefreshIcon spinning={refreshing || quotaLoading} />}
+                />
                 {failoverRow}
               </Card>
             );

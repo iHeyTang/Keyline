@@ -627,6 +627,7 @@ export interface PartnerSettingsViewProps {
   startInCreateMode?: boolean;
   initialArchitectDraft?: PartnerArchitectDraft | null;
   initialProviderId?: string;
+  initialModelId?: string;
   onCreateModeEntered?: () => void;
   onClose?: () => void;
   onSavedAgent?: (saved: AgentProfile, wasCreating: boolean) => void;
@@ -655,6 +656,7 @@ export function PartnerSettingsView({
   startInCreateMode,
   initialArchitectDraft,
   initialProviderId,
+  initialModelId,
   onCreateModeEntered,
   onClose,
   onSavedAgent,
@@ -808,7 +810,7 @@ export function PartnerSettingsView({
 
   const handleRunPartnerSandboxTest = async () => {
     const clean = sandboxPrompt.trim();
-    if (!clean || sandboxRunning) return;
+    if (!clean || sandboxRunning || mustReselectModel) return;
     setSandboxRunning(true);
     setSandboxError(null);
     setSandboxResult(null);
@@ -824,7 +826,7 @@ export function PartnerSettingsView({
         roleTitle: draft.roleTitle.trim(),
         systemPrompt: draft.systemPrompt,
         runtimeProviderId: draft.providerId,
-        ...(draft.cliModel.trim() ? { runtimeModel: draft.cliModel.trim() } : {}),
+        runtimeModel: draft.cliModel.trim(),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -911,6 +913,7 @@ export function PartnerSettingsView({
     if (!startInCreateMode) return;
     setCreating(true);
     const base = emptyDraft(initialProviderId || defaultProviderId, agents.length === 0);
+    if (initialProviderId && initialModelId) base.cliModel = initialModelId;
     if (initialArchitectDraft) {
       setActivePresetId("architect");
       setDraft({
@@ -942,7 +945,7 @@ export function PartnerSettingsView({
     setConfirmRemove(false);
     setSavedToast(false);
     onCreateModeEntered?.();
-  }, [startInCreateMode, initialArchitectDraft, initialProviderId, defaultProviderId, agents.length, onCreateModeEntered]);
+  }, [startInCreateMode, initialArchitectDraft, initialProviderId, initialModelId, defaultProviderId, agents.length, onCreateModeEntered]);
 
   // Sync draft when switching selected partner or after backend save updates the agent
   const selectedAgentKey = selectedAgent
@@ -1070,7 +1073,10 @@ export function PartnerSettingsView({
   }, []);
 
   const selectedProvider = providersById.get(draft.providerId);
-  const hasValidProvider = Boolean(selectedProvider) && !(creating && isKeylineRuntime(selectedProvider) && !selectedProvider?.available);
+  const [staleModel, setStaleModel] = useState<string | null>(null);
+  const mustReselectModel = isKeylineRuntime(selectedProvider) && staleModel === draft.cliModel.trim();
+  const hasValidProvider = Boolean(selectedProvider) && !mustReselectModel
+    && !(creating && isKeylineRuntime(selectedProvider) && !selectedProvider?.available);
   const activeCapabilityTier = useMemo(
     () => detectPartnerCapabilityTier(draft),
     [
@@ -1947,6 +1953,7 @@ export function PartnerSettingsView({
                         providers={externalProviders}
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
+                        onStaleModel={setStaleModel}
                         pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
                         onDiscoverCli={onDiscoverCli}
@@ -2272,7 +2279,7 @@ export function PartnerSettingsView({
                           <Button
                             variant="glass"
                             size="small"
-                            disabled={sandboxRunning || !sandboxPrompt.trim() || !selectedProvider?.available}
+                            disabled={sandboxRunning || mustReselectModel || !sandboxPrompt.trim() || !selectedProvider?.available}
                             onClick={() => { void handleRunPartnerSandboxTest(); }}
                           >
                             {sandboxRunning ? tr("沙盒试跑中…", "Running test…") : tr("沙盒试跑", "Run Sandbox Test")}
@@ -2989,7 +2996,7 @@ export function PartnerSettingsView({
                       <span className="pp-partner-dirty-dot" aria-hidden="true" />
                       <span>
                         {!hasValidProvider
-                          ? tr("请先选择可用引擎", "Select an available runtime first")
+                          ? mustReselectModel ? tr("请重新选择模型", "Choose another model") : tr("请先选择可用引擎", "Select an available runtime first")
                           : creating
                             ? tr("填写名称即可创建新伙伴", "Enter a name to create this partner")
                             : tr("有未保存的更改", "Unsaved changes")}

@@ -11,6 +11,8 @@ import {
   readProviderAuthMode,
   readProviderSlotLabel,
   readProviderSlotRole,
+  runtimeModelChoice,
+  runtimeModelFromSearch,
   selectVisibleRuntimeProviders,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
@@ -104,6 +106,43 @@ test("manages per-agent CLI model overrides and provider suggestions cleanly", (
   assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" } }, "gpt-5.4"), { env: { FOO: "1" }, model: "gpt-5.4" });
   assert.deepEqual(withAgentModelOverride({ env: { FOO: "1" }, model: "gpt-5.4" }, ""), { env: { FOO: "1" } });
   assert.equal(withAgentModelOverride({ model: "gpt-5.4" }, "  "), undefined);
+});
+
+test("Keyline model choices follow the cloud default, allow pinning, and reject removed or foreign model IDs", () => {
+  const provider = makeProvider("rt:keyline", { kind: "acp_local" });
+  const other = makeProvider("rt:custom");
+  const a = { id: "cloud-a", displayName: "Orchid" };
+  const b = { id: "cloud-b", displayName: "Juniper" };
+  const catalog = { providerId: provider.id, configuredDefault: b.id, models: [a, b] };
+  const inherited = runtimeModelChoice(provider, catalog, " ");
+  assert.equal(inherited.id, "");
+  assert.equal(inherited.defaultHint, b.displayName);
+  assert.match(inherited.label, /Juniper/);
+  assert.equal(runtimeModelChoice(provider, catalog, a.id).label, a.displayName);
+  assert.equal(runtimeModelChoice(provider, catalog, b.id).id, b.id);
+
+  const changed = { ...catalog, configuredDefault: a.id, models: [a] };
+  assert.equal(runtimeModelChoice(provider, changed, "").defaultHint, a.displayName);
+  const staleDefault = { ...catalog, models: [a] };
+  assert.equal(runtimeModelChoice(provider, staleDefault, "").invalid, true, "never silently reroute a stale default");
+  assert.equal(runtimeModelChoice(provider, staleDefault, a.id).invalid, false);
+  assert.equal(runtimeModelChoice(provider, changed, b.id).stale, true);
+  assert.equal(runtimeModelChoice(provider, changed, b.id).invalid, true);
+  assert.equal(runtimeModelChoice(provider, { ...catalog, providerId: other.id }, a.id).invalid, true);
+  assert.equal(runtimeModelChoice(provider, null, b.id).stale, false, "loading must not erase a saved choice");
+  assert.equal(runtimeModelChoice(provider, null, b.id).invalid, true);
+  assert.equal(runtimeModelChoice(provider, null, "").invalid, false);
+  assert.equal(runtimeModelChoice(other, null, "local-custom").invalid, false);
+});
+
+test("Enter selects a listed Keyline model only, while local engines retain custom IDs", () => {
+  const provider = makeProvider("rt:keyline", { kind: "acp_local" });
+  const models = [{id: "Model-A"}, {id: "Model-A-Pro"}];
+  assert.equal(runtimeModelFromSearch(provider, models, "model"), undefined);
+  assert.equal(runtimeModelFromSearch(provider, models, "model-a"), "Model-A");
+  assert.equal(runtimeModelFromSearch(provider, [models[1]], "pro"), "Model-A-Pro");
+  assert.equal(runtimeModelFromSearch(provider, [], "unlisted"), undefined);
+  assert.equal(runtimeModelFromSearch(makeProvider("rt:custom"), [], " custom "), "custom");
 });
 
 test("sorts installed runtimes so ready engines appear above unauthenticated and unavailable ones", () => {

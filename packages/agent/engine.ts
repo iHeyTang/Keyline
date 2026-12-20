@@ -2209,7 +2209,10 @@ export class AgentEngine {
         },
       },
     });
-    this.keylineAI = new KeylineAiAdapter(this.cloudService);
+    this.keylineAI = new KeylineAiAdapter(this.cloudService, {
+      read: account => this.store.workspace.getWorkspaceSettingJson<string>(`keyline_ai_model:${account}`),
+      write: (account, model) => this.store.workspace.setWorkspaceSettingJson(`keyline_ai_model:${account}`, model),
+    });
     // The provider is addressable even on an empty workstation, but never inherits
     // another account's availability from a previous process or restored database.
     this.saveAiAvailability(false);
@@ -4142,6 +4145,16 @@ export class AgentEngine {
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
         return this.runtimeLifecycle.resolveTerminalLoginCommand(preset, existing);
+      }
+      case "runtime_keyline_model_set": {
+        if (typeof args.model !== "string") throw new Error("请选择模型。");
+        return this.keylineAI.setPreferredModel(args.model.trim()).then(catalog => {
+          if (this.closed) throw new Error("工作台已关闭。");
+          this.saveAiAvailability(true);
+          this.runtimeQuota.invalidate(KEYLINE_RUNTIME_ID);
+          this.publish(this.snapshot());
+          return catalog;
+        });
       }
       case "runtime_models":
         return this.listRuntimeModels(
@@ -8603,8 +8616,9 @@ export class AgentEngine {
 
   private saveAiAvailability(available: boolean) {
     const previous = this.store.workspace.findProvider(KEYLINE_RUNTIME_ID);
-    if (previous?.preset === "keyline" && previous.available === available) return;
-    this.store.workspace.upsertProvider({ ...keylineProvider(available), lastCheckedAt: Date.now() });
+    const model = available ? this.keylineAI.currentDefault() : undefined;
+    if (previous?.preset === "keyline" && previous.available === available && previous.config.model === model) return;
+    this.store.workspace.upsertProvider({ ...keylineProvider(available, model), lastCheckedAt: Date.now() });
     this.runtimeQuota.invalidate(KEYLINE_RUNTIME_ID);
     this.quickRuntimeHealth.clear();
   }
@@ -11524,6 +11538,8 @@ export class AgentEngine {
       };
     }
 
+    // Cloud models and preferences are scoped to the authenticated device.
+    if (provider.id === KEYLINE_RUNTIME_ID) return this.keylineAI.models(refresh);
     const cacheKey = `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
     const cached = this.runtimeModelCache.get(cacheKey);
     if (!refresh && cached && cached.expiresAt > Date.now()) {
@@ -17619,11 +17635,10 @@ export class AgentEngine {
     const targetOrgId = existingAgent?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
     const org = targetOrgId ? this.store.workspace.findOrganization(targetOrgId) : undefined;
     const systemPrompt = resolveOrgPromptVariables(rawSystemPrompt, org);
-    const runtimeModel = typeof args.runtimeModel === "string" && args.runtimeModel.trim()
-      ? args.runtimeModel.trim()
-      : (typeof existingAgent?.runtimeOverride?.model === "string" && existingAgent.runtimeOverride.model.trim()
-        ? existingAgent.runtimeOverride.model.trim()
-        : (typeof provider.config?.model === "string" ? provider.config.model.trim() : ""));
+    const priorOverride = existingAgent?.runtimeProviderId === provider.id ? existingAgent.runtimeOverride : undefined;
+    const selected = typeof args.runtimeModel === "string" ? args.runtimeModel : priorOverride?.model;
+    const runtimeModel = (typeof selected === "string" ? selected.trim() : "")
+      || (typeof provider.config?.model === "string" ? provider.config.model.trim() : "");
 
     const sandboxAgent: AgentProfile = {
       ...(existingAgent ?? this.store.workspace.getAgent(DEFAULT_AGENT_ID)),
@@ -17632,7 +17647,7 @@ export class AgentEngine {
       roleTitle,
       systemPrompt,
       runtimeProviderId: provider.id,
-      ...(runtimeModel ? { runtimeOverride: { ...(existingAgent?.runtimeOverride ?? {}), model: runtimeModel } } : {}),
+      runtimeOverride: { ...priorOverride, model: runtimeModel || undefined },
       executionSafetyMode: "readonly",
       mcpPolicy: {
         team: false,

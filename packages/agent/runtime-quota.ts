@@ -1567,7 +1567,8 @@ export class RuntimeQuotaService {
     const now = this.nowFn();
     const localUsageMap = options.localUsageMap ?? this.getLocalUsageByProvider(now);
     const cached = this.snapshotCache.get(provider.id);
-    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS) {
+    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS
+        && (provider.id !== KEYLINE_RUNTIME_ID || !cached.windows.some(w => w.resetsAt !== undefined && w.resetsAt <= now))) {
       return this.hydrateSnapshot(cached, localUsageMap, now);
     }
 
@@ -1601,7 +1602,7 @@ export class RuntimeQuotaService {
     const explicitTarget = Boolean(options.providerId);
     const targetProviders = options.providerId
       ? providers.filter((p) => p.id === options.providerId)
-      : providers.filter((p) => p.available);
+      : providers.filter((p) => p.available || p.id === KEYLINE_RUNTIME_ID);
 
     // Strict compliance:
     // 1. Serialize probes per vendor preset so multiple slots of the same vendor never probe concurrently.

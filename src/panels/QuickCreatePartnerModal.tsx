@@ -10,6 +10,7 @@ import type { PartnerArchitectDraft } from "../../packages/agent/partner-archite
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useI18n, tr as trLocale } from "../shared/i18n";
 import { KeylineAiAccess } from "./KeylineAiAccess";
+import { RuntimeModelSelect } from "./RuntimeModelSelect";
 import { PartnerAvatar } from "./PartnerAvatar";
 import {
   describePartnerAppearance,
@@ -76,7 +77,7 @@ export function QuickCreatePartnerModal({
   providers: RuntimeProviderRecord[];
   isFirstPartner: boolean;
   onClose: () => void;
-  onOpenDetailedConfig: (draft?: PartnerArchitectDraft, providerId?: string) => void;
+  onOpenDetailedConfig: (draft?: PartnerArchitectDraft, providerId?: string, modelId?: string) => void;
   onSaveAgent: (payload: PartnerSavePayload) => Promise<AgentProfile | undefined>;
   onCreated: (saved: AgentProfile) => void;
   onDiscoverRuntimes: () => Promise<void>;
@@ -99,6 +100,8 @@ export function QuickCreatePartnerModal({
   const [customName, setCustomName] = useState("");
   const [customMofli, setCustomMofli] = useState<AgentMofliConfig | null>(null);
   const [providerId, setProviderId] = useState(defaultProviderId);
+  const [keylineModel, setKeylineModel] = useState("");
+  const [staleModel, setStaleModel] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const ime = useImeCompositionGuard();
 
@@ -118,6 +121,8 @@ export function QuickCreatePartnerModal({
     setCustomName("");
     setCustomMofli(null);
     setProviderId(defaultProviderId);
+    setKeylineModel("");
+    setStaleModel(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [open, defaultProviderId]);
 
@@ -126,7 +131,9 @@ export function QuickCreatePartnerModal({
     [externalProviders, providerId],
   );
 
-  const builtinUnavailable = isKeylineRuntime(selectedProvider) && !selectedProvider?.available;
+  const builtin = isKeylineRuntime(selectedProvider);
+  const builtinUnavailable = builtin && (!selectedProvider?.available || staleModel === keylineModel);
+  const activeModel = builtin ? keylineModel : "";
   const previewIdentity = useMemo(() => ({
     name: customName.trim() || generated?.name || tr("新伙伴", "New Partner"),
     roleTitle: generated?.roleTitle,
@@ -170,7 +177,7 @@ export function QuickCreatePartnerModal({
     e?.preventDefault();
     if (!generated || saving || builtinUnavailable) return;
     const finalName = customName.trim() || generated.name;
-    const effectiveProviderId = providerId || defaultProviderId;
+    const effectiveProviderId = selectedProvider?.id;
     if (!finalName || !effectiveProviderId) {
       setError(tr("请先在系统设置中配置至少一个可用的执行引擎，或点击左下角进入详细配置。", "Please configure at least one available runtime in Settings first, or click the bottom-left link for detailed setup."));
       return;
@@ -185,6 +192,7 @@ export function QuickCreatePartnerModal({
           description: generated.description,
           avatarMofli: previewMofli as unknown as AgentMofliConfig,
           runtimeProviderId: effectiveProviderId,
+          ...(activeModel ? { runtimeOverride: { model: activeModel } } : {}),
           defaultCwd: generated.defaultCwd.trim() || undefined,
           workspacePolicy: generated.workspacePolicy,
           memoryMode: "read_global_write_private",
@@ -225,7 +233,7 @@ export function QuickCreatePartnerModal({
         }
       : undefined;
     onClose();
-    onOpenDetailedConfig(editedDraft, providerId || defaultProviderId);
+    onOpenDetailedConfig(editedDraft, selectedProvider?.id, activeModel);
   };
 
   return (
@@ -393,7 +401,7 @@ export function QuickCreatePartnerModal({
               id="quick-partner-engine"
               variant="compact"
               selectedLabel={runtimeShortLabel(selectedProvider)}
-              value={providerId}
+              value={selectedProvider?.id ?? ""}
               onChange={(e) => setProviderId(e.target.value)}
             >
               {externalProviders.map((p) => (
@@ -404,8 +412,11 @@ export function QuickCreatePartnerModal({
             </CapsuleSelect>
           </div>
 
-          {selectedProvider && isKeylineRuntime(selectedProvider) && (
-            <KeylineAiAccess provider={selectedProvider} onRefresh={onDiscoverRuntimes} />
+          {selectedProvider && builtin && (
+            <>
+              <KeylineAiAccess provider={selectedProvider} onRefresh={onDiscoverRuntimes} />
+              <RuntimeModelSelect provider={selectedProvider} value={activeModel} onChange={setKeylineModel} onStaleModel={setStaleModel} />
+            </>
           )}
           <p className="pp-quick-partner-summary">{generated.summaryNote}</p>
           {error && <p className="pp-field-error" role="alert">{error}</p>}

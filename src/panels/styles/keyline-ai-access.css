@@ -42,3 +42,15 @@
 .pp-runtime-grid + .kl-ai-access {
   margin-top: 8px;
 }
+
+.kl-ai-access[data-compact] {
+  flex: 1 1 175px;
+  padding: 0;
+  gap: 4px;
+  background: transparent;
+}
+
+.kl-ai-access[data-compact] .kl-ai-access-copy {
+  flex-basis: 132px;
+  font-size: 11.5px;
+}
