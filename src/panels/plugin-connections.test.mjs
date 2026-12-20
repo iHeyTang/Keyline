@@ -97,16 +97,32 @@ test("MCP setup distinguishes local authorization discovery, fallback and explic
     const html = render({ sources: [], unavailable });
     assert.match(html, unavailable ? /无法检测/ : /未找到/);
     assert.match(html, /在浏览器中授权/);
-    assert.doesNotMatch(html, /使用 Codex/);
+    assert.doesNotMatch(html, /使用已有授权/);
   }
   const sources = ["studio", "personal"].map(name => ({ provider: "codex", name }));
   const single = render({ sources: sources.slice(0, 1) });
-  assert.match(single, /使用 Codex 已有授权/);
+  assert.match(single, /已检测到本机 Codex 授权.*aria-label="重新检测"/);
+  assert.match(single, /使用已有授权/);
   assert.match(single, /单独授权 Keyline/);
   assert.doesNotMatch(single, /<select|disabled/);
   const multiple = render({ sources });
   assert.match(multiple, /<select.*studio.*personal.*<\/select>/);
-  assert.match(multiple, /disabled="">使用 Codex 已有授权/);
+  assert.match(multiple, /disabled="">使用已有授权/);
+});
+
+test("standalone connector tile and dialog identify the service without listing suite skills or private URL parameters", async () => {
+  const { StandaloneAccountModal, StandaloneAccountItem } = await loadComponents("../settings/StandaloneAccounts.tsx");
+  const account = { id: "media", title: "Cloud OAuth", mcpUrl: "https://media.example.test/mcp?param=private-value" };
+  const plugin = { slug: "media", name: "Media", accounts: [account], skillChoices: [{ title: "Storyboard" }] };
+  for (const connected of [false, true]) {
+    const item = { plugin, account, identity: { connected } };
+    const tile = renderToStaticMarkup(React.createElement(StandaloneAccountItem, { item, onOpen: assert.fail }));
+    const modal = renderToStaticMarkup(React.createElement(StandaloneAccountModal, { item, onClose: assert.fail }));
+    assert.match(tile, connected ? /已连接/ : /MCP 连接器.*media\.example\.test/);
+    assert.match(modal, connected ? /配置 Media/ : /接入 Media/);
+    assert.match(modal, /media\.example\.test/);
+    assert.doesNotMatch(tile + modal, /配套技能|Storyboard|private-value|Cloud OAuth/);
+  }
 });
 
 test("MCP setup scopes tools to one account and separates real names from connection sources", async () => {
@@ -125,8 +141,11 @@ test("MCP setup scopes tools to one account and separates real names from connec
   }));
   const linked = render({ connected: true, accountLabel: "Taylor", source: "codex", sourceName: "local-demo" });
   assert.match(linked, /已连接 · Taylor/);
-  assert.match(linked, /media\.example\.test.*Codex \/ local-demo/);
-  assert.match(linked, /Storyboard.*Prepare a scene list.*list_media/);
+  assert.match(linked, /Codex \/ local-demo/);
+  assert.match(linked, /可用工具 · 1.*list_media/);
+  const setup = render({ connected: false });
+  assert.doesNotMatch(setup, /可用工具|list_media|应用账号与操作授权/);
+  assert.doesNotMatch(setup + linked, /配套技能|Storyboard|Prepare a scene list/);
   assert.match(linked, /解除关联.*切换账号.*测试连接/);
   assert.doesNotMatch(linked, /private-value|other_account_tool|正在检测/);
   const native = render({ connected: true, source: "keyline", title: "OAuth placeholder" });

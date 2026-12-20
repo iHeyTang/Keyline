@@ -2,46 +2,51 @@ import { useEffect, useState } from "react";
 import type {
   CapabilityAccount, CapabilityIdentity, CapabilityPlugin, McpLocalOptions,
 } from "../../packages/agent/plugins/capability-types.ts";
-import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
 import { useI18n } from "../shared/i18n";
-import { PluginIcon } from "../shared/PluginIcon";
-import { capabilityRiskLabel, safeCapabilityUrl } from "./capability-model";
+import { capabilityRiskLabel } from "./capability-model";
 import { capabilities } from "./capability-rpc";
 
 type Operation = "authorize" | "reuse" | "test" | "disconnect";
 
 function McpCatalog({ plugin, account }: { plugin: CapabilityPlugin; account: CapabilityAccount }) {
   const { tr } = useI18n();
-  const skills = plugin.skillChoices ?? [];
   const tools = plugin.actions.filter(action => action.account === account.id);
-  if (!skills.length && !tools.length) return null;
+  if (!tools.length) return null;
   return (
-    <div className="kl-mcp-catalog">
-      {skills.length > 0 && (
-        <details>
-          <summary>
-            {tr("配套技能 · {n}", "Included skills · {n}", { n: skills.length })}
-            <small>{skills.map(skill => skill.title).join(" · ")}</small>
-          </summary>
-          <ul>
-            {skills.map(skill => (
-              <li key={skill.id}>
-                {skill.title}
-                {skill.summary && <p>{skill.summary}</p>}
-              </li>
-            ))}
-          </ul>
-        </details>
+    <details className="kl-mcp-catalog">
+      <summary>{tr("可用工具 · {n}", "Available tools · {n}", { n: tools.length })}</summary>
+      <ul>
+        {tools.map(tool => <li key={tool.id}>{tool.title} <small>{capabilityRiskLabel(tool.risk)}</small></li>)}
+      </ul>
+    </details>
+  );
+}
+
+function RefreshGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M16.7 10.7a6.75 6.75 0 1 1-1.6-5.1l1.3 1.45M16.4 3.1v3.95h-4" />
+    </svg>
+  );
+}
+
+function ConnectionMark({ state }: { state: "matched" | "checking" | "empty" | "warning" }) {
+  return (
+    <span className="kl-mcp-mark" data-state={state} aria-hidden="true">
+      {state === "checking" ? <RefreshGlyph /> : (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          {state === "matched" ? (
+            <path d="M12 2.5c2.2 1.7 5.2 2.7 8 3v6c0 5-4.2 8.5-8 10-3.8-1.5-8-5-8-10v-6c2.8-.3 5.8-1.3 8-3ZM8.5 11.7l2.3 2.4 4.9-5" />
+          ) : state === "warning" ? (
+            <><circle cx="12" cy="12" r="9" /><path d="M12 7v6m0 3v.2" /></>
+          ) : (
+            <path d="M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v10h-17V6A1.5 1.5 0 0 1 5 4.5ZM2 19.5h20" />
+          )}
+        </svg>
       )}
-      {tools.length > 0 && (
-        <details>
-          <summary>{tr("可用工具 · {n}", "Available tools · {n}", { n: tools.length })}</summary>
-          <ul>
-            {tools.map(tool => <li key={tool.id}>{tool.title} <small>· {capabilityRiskLabel(tool.risk)}</small></li>)}
-          </ul>
-        </details>
-      )}
-    </div>
+    </span>
   );
 }
 
@@ -56,48 +61,54 @@ export function McpConnectionChoices({ discovery, options, working, onRetry, onC
   const [selected, setSelected] = useState("");
   const sources = options?.sources ?? [];
   const server = sources.length === 1 ? sources[0] : sources.find(s => s.name === selected);
+  const state = !options ? "checking" : sources.length ? "matched" : options.unavailable ? "warning" : "empty";
+  const offerReuse = discovery && (state === "checking" || state === "matched");
+  const retry = tr("重新检测", "Check again");
   return (
     <>
       {discovery && (
         <div className="kl-mcp-local">
-          <div className="kl-cap-row">
-            <strong className="kl-cap-grow" aria-live="polite">
+          <ConnectionMark state={state} />
+          <div className="kl-mcp-message" aria-live="polite" aria-atomic="true">
+            <strong>
               {!options ? tr("正在检测本机授权…", "Checking local authorizations…")
                 : sources.length ? tr("已检测到本机 Codex 授权", "Found an authorization in Codex")
                 : options.unavailable ? tr("暂时无法检测本机授权", "Local authorization check unavailable")
                 : tr("未找到可复用的本机授权", "No matching local authorization found")}
             </strong>
-            {options && <button type="button" className="kl-mcp-link" onClick={onRetry}>
-              {tr("重新检测", "Check again")}
-            </button>}
+            <p>{sources.length
+              ? tr("连接前会核对账号，授权仍由 Codex 管理。", "Keyline will verify the account. Codex keeps the authorization.")
+              : options ? tr("可在浏览器中为 Keyline 单独授权。", "You can authorize Keyline separately in your browser.")
+              : tr("正在检查 Codex 中的连接。", "Looking for a matching connection in Codex.")}</p>
           </div>
+          <button type="button" className="kl-mcp-refresh" aria-label={retry} title={retry}
+            disabled={!options} onClick={onRetry}>
+            <RefreshGlyph />
+          </button>
           {sources.length > 1 && (
-            <select aria-label={tr("Codex 服务", "Codex server")} value={server?.name ?? ""}
-              onChange={e => setSelected(e.currentTarget.value)}>
-              <option value="" disabled>{tr("请选择要使用的 Codex 服务", "Choose a Codex server")}</option>
-              {sources.map(source => <option key={source.name} value={source.name}>{source.name}</option>)}
-            </select>
+            <div className="kl-mcp-sources">
+              <select aria-label={tr("Codex 服务", "Codex server")} value={server?.name ?? ""}
+                onChange={e => setSelected(e.currentTarget.value)}>
+                <option value="" disabled>{tr("请选择要使用的 Codex 服务", "Choose a Codex server")}</option>
+                {sources.map(source => <option key={source.name} value={source.name}>{source.name}</option>)}
+              </select>
+              <span className="keyline-disclosure-chevron" data-direction="down" aria-hidden="true" />
+            </div>
           )}
-          {sources.length > 0 && <p>{tr(
-            "授权由 Codex 保管。Keyline 会只读核对当前账号，无法核对时请单独授权。",
-            "Codex keeps the authorization. Keyline checks the account in read-only mode. If verification fails, authorize Keyline separately.",
-          )}</p>}
         </div>
       )}
-      <p>{discovery && !sources.length && tr("连接时会尝试只读查询当前账号。", "Keyline will try to read the current account name. ")}
-        {tr("连接后，请在伙伴的「应用账号与操作授权」中选择允许使用的工具。",
-        "After connecting, choose tools under Application accounts and action grants in partner settings.")}</p>
       <div className="kl-mcp-actions">
-        <button type="button" className={sources.length ? "" : "kl-cap-primary"} onClick={() => onConnect()}>
+        <button type="button" className={offerReuse ? "kl-mcp-secondary" : "kl-cap-primary"}
+          onClick={() => onConnect()}>
           {working === "authorize" ? tr("正在打开浏览器…", "Opening browser…")
-            : sources.length ? tr("单独授权 Keyline", "Authorize Keyline separately")
+            : offerReuse ? tr("单独授权 Keyline", "Authorize Keyline separately")
             : tr("在浏览器中授权", "Authorize in browser")}
         </button>
-        {sources.length > 0 && (
+        {offerReuse && (
           <button type="button" className="kl-cap-primary" disabled={!server}
             onClick={() => server && onConnect(server.name)}>
             {working === "reuse" ? tr("正在验证连接…", "Verifying connection…")
-              : tr("使用 Codex 已有授权", "Use Codex authorization")}
+              : tr("使用已有授权", "Use existing authorization")}
           </button>
         )}
       </div>
@@ -121,10 +132,7 @@ export function McpAccountControls({ plugin, account, identity, run, auth }: {
   const linked = identity?.connected || identity?.reauthorize;
   const codex = identity?.source === "codex";
   const detect = !!account.mcpDiscovery && !linked && !identity?.pending;
-  const url = safeCapabilityUrl(account.mcpUrl);
   const label = test?.accountLabel ?? identity?.accountLabel;
-  const state = identity?.reauthorize || identity?.error ? "warn"
-    : identity?.connected ? "ready" : identity?.pending ? "busy" : "offline";
   useEffect(() => {
     setOptions(undefined);
     if (!detect) return;
@@ -147,28 +155,25 @@ export function McpAccountControls({ plugin, account, identity, run, auth }: {
 
   return (
     <div className="kl-mcp-account" aria-busy={!!working}>
-      <div className="pp-conn-live-lead">
-        <span className="pp-conn-brand-icon">
-          <PluginIcon className="pp-conn-brand-img" iconDataUrl={plugin.iconDataUrl}
-            fallback={makeExtensionMonogramSvg(plugin.name)} />
-          <span className="pp-conn-status-dot" data-state={state} aria-hidden="true" />
-        </span>
-        <div className="pp-conn-live-identity">
+      {linked && (
+        <div className="kl-mcp-linked">
+          <span className="kl-mcp-dot" data-state={identity?.reauthorize || identity?.error ? "warn" : "ready"} aria-hidden="true" />
           <strong>{identity?.reauthorize ? tr("连接待验证", "Connection unverified")
-            : identity?.connected ? [tr("已连接", "Connected"), label].filter(Boolean).join(" · ")
-            : identity?.pending ? tr("等待浏览器授权", "Waiting for browser authorization")
-            : tr("Keyline 尚未连接", "Not connected in Keyline")}</strong>
-          <small>
-            {url ? new URL(url).host : account.title}
-            {linked && (codex ? " · Codex" + (identity?.sourceName ? " / " + identity.sourceName : "")
-              : tr(" · Keyline 独立授权", " · Keyline authorization"))}
-          </small>
+            : [tr("已连接", "Connected"), label].filter(Boolean).join(" · ")}</strong>
+          <small>{codex ? "Codex" + (identity?.sourceName ? " / " + identity.sourceName : "")
+            : tr("Keyline 独立授权", "Keyline authorization")}</small>
         </div>
-      </div>
-      <McpCatalog plugin={plugin} account={account} />
+      )}
+      {identity?.connected && <McpCatalog plugin={plugin} account={account} />}
       {identity?.error && <p role="alert">{identity.error}</p>}
       {identity?.pending ? (
-        <p role="status">{tr("请在浏览器中完成授权，连接状态会自动更新。", "Finish in your browser. The connection will update automatically.")}</p>
+        <div className="kl-mcp-local" role="status">
+          <ConnectionMark state="checking" />
+          <div className="kl-mcp-message">
+            <strong>{tr("等待浏览器授权", "Waiting for browser authorization")}</strong>
+            <p>{tr("完成授权后会自动更新连接状态。", "The connection will update automatically when you finish.")}</p>
+          </div>
+        </div>
       ) : !linked ? (
         <McpConnectionChoices discovery={detect} options={options} working={working} onRetry={() => setRetry(value => value + 1)}
           onConnect={server => server

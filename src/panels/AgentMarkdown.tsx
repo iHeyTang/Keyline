@@ -452,27 +452,14 @@ const MarkdownDisclosure = memo(function MarkdownDisclosure({
   );
 
   return (
-    <div className="agent-disclosure" data-open={isExpanded ? "true" : undefined}>
+    <div className="agent-disclosure">
       <button
         type="button"
         className="agent-disclosure-trigger"
         aria-expanded={isExpanded}
         onClick={() => setOpen((prev) => !prev)}
       >
-        <svg
-          className="agent-disclosure-chevron"
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M6 3.5 10.5 8 6 12.5" />
-        </svg>
+        <span className="keyline-disclosure-chevron" aria-hidden="true" />
         <span className="agent-disclosure-title">{summary}</span>
       </button>
       {isExpanded && body && (

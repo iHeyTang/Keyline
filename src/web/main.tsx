@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../packages/ui/tokens.css";
+import "../../packages/ui/disclosure.css";
 import "./web-shell.css";
 import { installImePinyinSpaceFix } from "../shared/ime-pinyin-spaces";
 import { subscribeLocale, tr } from "../shared/i18n";

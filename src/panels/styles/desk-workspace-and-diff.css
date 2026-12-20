@@ -2449,15 +2449,13 @@
 }
 
 .pp-diff-chev {
-  font-size: 12px;
   color: var(--pp-ink-faint);
-  transition: transform 140ms ease;
-  display: inline-block;
-  width: 10px;
 }
 
-.pp-diff-chev[data-open] {
-  transform: rotate(90deg);
+.pp-diff-panel .pp-text-link[aria-expanded] {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .pp-diff-status-tag {

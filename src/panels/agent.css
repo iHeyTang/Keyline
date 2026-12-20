@@ -401,14 +401,8 @@
   background: var(--pp-row-hover, var(--keyline-state-hover));
 }
 
-.agent-disclosure-chevron {
-  flex-shrink: 0;
+.agent-disclosure-trigger > .keyline-disclosure-chevron {
   color: var(--keyline-text-secondary, var(--glass-secondary));
-  transition: transform 140ms ease;
-}
-
-.agent-disclosure[data-open="true"] .agent-disclosure-chevron {
-  transform: rotate(90deg);
 }
 
 .agent-disclosure-title {
@@ -506,11 +500,8 @@
 .agent-thought-toggle:hover { background: var(--glass-selection); }
 .agent-thought-toggle:focus-visible { background: var(--glass-focus-background); }
 
-.agent-disclosure > summary { cursor: pointer; list-style: none; }
-.agent-disclosure > summary::-webkit-details-marker { display: none; }
 .agent-disclosure > summary:hover { background: var(--glass-selection); }
 .agent-disclosure > summary:focus-visible { background: var(--glass-focus-background); }
-.agent-disclosure-chevron { flex: none; color: var(--glass-secondary); }
 .agent-step-previews {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

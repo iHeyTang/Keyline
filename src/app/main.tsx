@@ -5,6 +5,7 @@ import { syncProviderUis } from "../plugins/provider-sync";
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "../shared/panel.css";
+import "../../packages/ui/disclosure.css";
 import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
 import "../../packages/ui/tooltip.css";

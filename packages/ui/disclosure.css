@@ -1,7 +1,39 @@
+/* Keep native summary focus, keyboard activation and open state. */
+:where(details > summary) {
+  display: block;
+  list-style: none;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* Some summaries already place their own chevron after the label. */
+:where(details > summary:not(:has(> .keyline-disclosure-chevron)))::before {
+  content: "";
+  margin-inline-end: 4px;
+  vertical-align: middle;
+  color: var(--keyline-text-secondary, currentColor);
+}
+
+/* Line up wrapped labels without splitting rich summaries into flex items. */
+:where(details > summary:not(:has(> *))) {
+  display: flex;
+}
+
+:where(details > summary:not(:has(> *)))::before {
+  margin-block-start: calc(0.75em - 6px);
+  margin-block-start: calc(0.5lh - 6px);
+}
+
+:where(details > summary)::before,
 .keyline-disclosure-chevron {
   --keyline-chevron-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m4.5 2.75 3.25 3.25-3.25 3.25' fill='none' stroke='black' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   display: inline-block;
   flex: none;
+  pointer-events: none;
   inline-size: 12px;
   block-size: 12px;
   background: currentColor;
@@ -9,7 +41,20 @@
   mask: var(--keyline-chevron-mask) center / contain no-repeat;
 }
 
+:where(details[open] > summary)::before,
+.keyline-disclosure-chevron[data-direction="down"],
 details[open] > summary > .keyline-disclosure-chevron,
 [aria-expanded="true"] > .keyline-disclosure-chevron {
   transform: rotate(90deg);
+}
+
+[aria-expanded="true"] > .keyline-disclosure-chevron[data-direction="down"] {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :where(details > summary)::before,
+  .keyline-disclosure-chevron {
+    transition: transform 140ms ease;
+  }
 }

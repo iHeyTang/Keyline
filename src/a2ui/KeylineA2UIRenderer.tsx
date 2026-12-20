@@ -461,7 +461,7 @@ function JsonTreeNode({
             aria-expanded={expanded}
             onClick={() => setExpanded((e) => !e)}
           >
-            {expanded ? "▾" : "▸"}
+            <span className="keyline-disclosure-chevron" aria-hidden="true" />
           </button>
         )} />
         <span className="a2ui-tok-key">{name}</span>

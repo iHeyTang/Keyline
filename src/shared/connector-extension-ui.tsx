@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button, CapsuleSelect, Switch } from "../../packages/ui/index.js";
 import "./connector-extension-ui.css";
 import type {
@@ -180,7 +180,7 @@ export function ModalTitleWithClose({
   onClose,
   closeLabel,
 }: {
-  title: string;
+  title: ReactNode;
   onClose: () => void;
   closeLabel?: string;
 }) {
