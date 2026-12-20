@@ -525,6 +525,8 @@ export interface KeylinePluginSidecarStatus {
 export interface KeylinePluginRecord {
   slug: string;
   enabled: boolean;
+  /** Per package import, unchanged by toggles and restarts. Older installs have no ID. */
+  packageInstallId?: string;
   installedAt: number;
   updatedAt: number;
   packageDir: string;

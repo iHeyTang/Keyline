@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { RuntimeProviderRecord, ScheduleSetupField } from "../../packages/agent/protocol.ts";
 import { providerDisplayLabel } from "./runtime-provider-picker";
 import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import {
   MICRO_TOOL_ELEVATED_PERMISSIONS,
@@ -157,6 +157,7 @@ export interface TemplateInspectTarget {
   spaceName?: string;
   preferOverwrite?: boolean;
   expectedTemplateId?: string;
+  expectedPluginSlug?: string;
   archiveBase64?: string;
   filename?: string;
 }
@@ -202,12 +203,14 @@ export function TemplateRemixModal({
   const [selectedSkills, setSelectedSkills] = useState<Set<string>>(() => new Set());
   const [selectedAutomations, setSelectedAutomations] = useState<Set<string>>(() => new Set());
   const [selectedPlugins, setSelectedPlugins] = useState<Set<string>>(() => new Set());
+  const [approvedPluginChanges, setApprovedPluginChanges] = useState(() => new Map<string, string>());
   const [partnerOverrides, setPartnerOverrides] = useState<Record<string, KpackPartnerOverride>>({});
   const [editingPartnerKey, setEditingPartnerKey] = useState<string | null>(null);
   const [conflictMode, setConflictMode] = useState<KpackConflictMode>("rename_copy");
 
   const [teamProvider, setTeamProvider] = useState("");
   const [installing, setInstalling] = useState(false);
+  const previewSequence = useRef(0);
   const [installResult, setInstallResult] = useState<InstallKpackResult | null>(null);
   const [starred, setStarred] = useState(false);
   const [starCount, setStarCount] = useState(0);
@@ -216,6 +219,9 @@ export function TemplateRemixModal({
   const [reportDone, setReportDone] = useState(false);
 
   useEffect(() => {
+    ++previewSequence.current;
+    setApprovedPluginChanges(new Map());
+    setInstalling(false);
     setTeamProvider("");
     if (!target) {
       setData(null);
@@ -226,7 +232,6 @@ export function TemplateRemixModal({
     let cancelled = false;
     setData(null);
     setLoading(true);
-    setData(null);
     setError(null);
     setInstallResult(null);
     setEditingPartnerKey(null);
@@ -242,7 +247,6 @@ export function TemplateRemixModal({
         if (target.expectedTemplateId && res.detail?.id !== target.expectedTemplateId) {
           throw new Error(tr("模板来源已变更，请返回广场重新选择。", "The template source changed. Select it again in the marketplace."));
         }
-        setData(res);
         const contents = res.preview.manifest.contents;
         setSelectedPartners(new Set((contents.partners ?? []).map((p) => p.localKey)));
         setSelectedPlaybooks(new Set((contents.playbooks ?? []).map((pb) => pb.localKey)));
@@ -259,6 +263,15 @@ export function TemplateRemixModal({
           && (contents.skills?.length ?? 0) === 0
           && (contents.automations?.length ?? 0) === 0,
         );
+        if (target.expectedPluginSlug) {
+          const candidate = res.preview.pluginPreviews?.[target.expectedPluginSlug];
+          if (!isStandalone || res.detail?.kind !== "plugin" || pluginList[0]?.slug !== target.expectedPluginSlug
+            || candidate?.slug !== target.expectedPluginSlug
+            || resolvePluginVersionState(candidate.version, candidate.existingVersion) !== "upgrade") {
+            throw new Error(tr("更新包与当前插件不匹配，请返回插件页重新检查更新。", "This update no longer matches the installed plugin. Check for updates again in Plugins."));
+          }
+        }
+        setData(res);
         setSelectedPlugins(
           new Set(
             pluginList
@@ -350,8 +363,23 @@ export function TemplateRemixModal({
     || "🧩";
   const displayTags = (data?.detail?.tags?.length ? data.detail.tags : manifest?.tags) ?? [];
 
+  const setPluginApproval = (slug: string, key?: string) => {
+    setApprovedPluginChanges(previous => {
+      const next = new Map(previous);
+      if (key) next.set(slug, key);
+      else next.delete(slug);
+      return next;
+    });
+  };
+
+  const changeConflictMode = (mode: KpackConflictMode) => {
+    setConflictMode(mode);
+    setApprovedPluginChanges(new Map());
+  };
+
   const handleInstall = async () => {
-    if (!data || totalChecked === 0) return;
+    if (!data || primaryCtaDisabled || canManagePlugin) return;
+    const sequence = previewSequence.current;
     setInstalling(true);
     setError(null);
     try {
@@ -373,18 +401,29 @@ export function TemplateRemixModal({
         selectedSkillIds: [...selectedSkills],
         selectedAutomationKeys: [...selectedAutomations],
         selectedPluginSlugs: [...selectedPlugins],
+        ...(approvedPluginChanges.size ? {
+          approvedPluginChanges: Object.fromEntries(approvedPluginChanges),
+          reviewedArchiveSha256: data.preview.sha256,
+        } : {}),
         partnerOverrides,
       });
-      if (!createdResources(res).length) {
+      // Deep links can replace the preview while the host finishes installing.
+      // Refresh the workspace for a completed acquisition, but never replace another preview.
+      const acquiredAny = createdResources(res).length > 0;
+      if (acquiredAny) onInstalled?.(res);
+      if (sequence !== previewSequence.current) return;
+      if (!acquiredAny) {
         setError([...res.skipped, ...res.warnings].join(" · ") || tr("未获取任何资源。", "No resources were acquired."));
         return;
       }
       setInstallResult(res);
-      onInstalled?.(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (sequence === previewSequence.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setInstalling(false);
+      if (sequence === previewSequence.current) {
+        setInstalling(false);
+        setApprovedPluginChanges(new Map());
+      }
     }
   };
 
@@ -542,12 +581,18 @@ export function TemplateRemixModal({
   );
   const installCount = conflictMode === "skip" ? Math.max(0, totalChecked - duplicateCount) : totalChecked;
   const canManagePlugin = isPrimaryCtaMuted && onManage && primaryPluginEntry;
-  const primaryCtaDisabled = installing || installCount === 0 || (isPrimaryCtaMuted && !canManagePlugin);
+  const pluginReviews = isPrimaryCtaMuted ? [] : Object.values(data?.preview.pluginPreviews ?? {}).filter(p =>
+    selectedPlugins.has(p.slug) && !(conflictMode === "skip" && p.isUpgrade)
+    && (p.upgradeImpact || p.addedPermissions?.length || p.changeKey));
+  const needsApproval = pluginReviews.some(p =>
+    (p.addedPermissions?.length || p.changeKey) && (!p.changeKey || approvedPluginChanges.get(p.slug) !== p.changeKey));
+  const primaryCtaDisabled = installing || needsApproval || installCount === 0 || (isPrimaryCtaMuted && !canManagePlugin);
 
   const primaryCtaLabel = installing
     ? tr("安装中…", "Installing…")
     : !totalChecked ? tr("请勾选内容", "Select items")
     : !installCount ? tr("无需安装", "Nothing to install")
+    : needsApproval ? tr("请先确认新增权限", "Review new permissions")
     : isStandalonePlugin
       ? primaryPluginVersionState === "upgrade"
         ? tr("更新到 v{version}", "Update to v{version}", { version: displayVersion })
@@ -776,7 +821,7 @@ export function TemplateRemixModal({
                     {!createdCount ? tr("没有安装新内容", "No new items installed")
                       : isStandalonePlugin
                       ? tr("能力插件已安装并启用", "Plugin Installed & Enabled")
-                      : tr("已安装 {count} 项", "Installed {count} items", { count: createdCount })}
+                      : tr("已安装 {count} 项", createdCount === 1 ? "Installed 1 item" : "Installed {count} items", { count: createdCount })}
                   </strong>
                   <div style={{ fontSize: 12.5, color: "var(--keyline-text-secondary)", lineHeight: 1.55 }}>
                     {!createdCount ? null : isStandalonePlugin
@@ -851,6 +896,35 @@ export function TemplateRemixModal({
               /* Unified Two-Column Product Body */
               <div className="kl-pd-body">
                 <div className="kl-pd-main">
+                  {pluginReviews.map(p => (
+                    <div className="kl-pd-risk" key={p.slug}>
+                      {!!p.addedPermissions?.length && (
+                        <>
+                          <div className="kl-pd-risk-title">
+                            {tr("「{name}」升级后将新增以下权限", "New permissions for {name}", { name: p.name })}
+                          </div>
+                          <ul className="kl-pd-desc-list">
+                            {p.addedPermissions.map(permission => {
+                              const label = PLUGIN_PERMISSION_LABELS[permission];
+                              return <li key={permission}>{label && tr(label.zh, label.en)} <code>{permission}</code></li>;
+                            })}
+                          </ul>
+                        </>
+                      )}
+                      <PluginUpgradeImpact preview={p} />
+                      {p.changeKey && p.addedPermissions?.length ? (
+                        <label className="kl-pd-asset-row-main">
+                          <input type="checkbox" disabled={installing}
+                            checked={approvedPluginChanges.get(p.slug) === p.changeKey}
+                            onChange={event => setPluginApproval(p.slug, event.target.checked ? p.changeKey : undefined)}
+                          />
+                          {tr("允许「{name}」本次升级使用以上新增权限", "Allow these new permissions for this update to {name}", { name: p.name })}
+                        </label>
+                      ) : (p.changeKey || p.addedPermissions?.length) ? (
+                        <div role="alert">{tr("权限清单不完整，请重新打开预览。", "Permission details are incomplete. Reopen the preview.")}</div>
+                      ) : null}
+                    </div>
+                  ))}
                   {/* Editorial Overview */}
                   {displayDescription ? (
                     <section>
@@ -877,11 +951,6 @@ export function TemplateRemixModal({
                   )}
 
                   {/* Warnings from package preflight */}
-                  {!installResult && Object.values(data.preview.pluginPreviews ?? {}).filter(p=>p.upgradeImpact).map(p=>(
-                    <div className="kl-pd-risk" key={p.slug}>
-                      <PluginUpgradeImpact preview={p} />
-                    </div>
-                  ))}
                   {data.preview.warnings.length > 0 && (
                     <div className="kl-pd-risk">
                       <div className="kl-pd-risk-title">{tr("校验提示", "Verification Warnings")}</div>
@@ -907,7 +976,7 @@ export function TemplateRemixModal({
                           aria-label={tr("同名内容处理方式", "Duplicate handling")}
                           disabled={installing}
                           value={conflictMode}
-                          onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
+                          onChange={(e) => changeConflictMode(e.target.value as KpackConflictMode)}
                         >
                           <option value="rename_copy">{tr("同名另存副本", "Keep both")}</option>
                           <option value="overwrite">{tr("覆盖同名内容", "Overwrite duplicates")}</option>
@@ -933,9 +1002,12 @@ export function TemplateRemixModal({
                               <label className="kl-pd-asset-row-main">
                                 <input
                                   type="checkbox"
-                                  disabled={!pp}
+                                  disabled={!pp || installing}
                                   checked={selectedPlugins.has(pl.slug)}
-                                  onChange={() => toggleInSet(setSelectedPlugins, pl.slug)}
+                                  onChange={() => {
+                                    setPluginApproval(pl.slug);
+                                    toggleInSet(setSelectedPlugins, pl.slug);
+                                  }}
                                 />
                                 <div className="kl-pack-check-main">
                                   <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
@@ -1172,6 +1244,7 @@ export function TemplateRemixModal({
                               fontSize: 12.5,
                               fontWeight: 500,
                             }}
+                            disabled={installing}
                             onClick={() => {
                               const parentSlug = (data.detail?.remixedFrom ?? manifest.remixedFrom)?.slug;
                               if (parentSlug) onOpenRelatedSlug?.(parentSlug);
@@ -1188,6 +1261,7 @@ export function TemplateRemixModal({
                               key={rm.slug}
                               type="button"
                               className="kl-market-pill"
+                              disabled={installing}
                               onClick={() => onOpenRelatedSlug?.(rm.slug)}
                             >
                               {rm.title} · @{rm.authorName}
@@ -1292,7 +1366,8 @@ export function TemplateRemixModal({
                             className="kl-market-select"
                             style={{ fontSize: 11.5, padding: "2px 6px" }}
                             value={conflictMode}
-                            onChange={(e) => setConflictMode(e.target.value as KpackConflictMode)}
+                            disabled={installing}
+                            onChange={(e) => changeConflictMode(e.target.value as KpackConflictMode)}
                           >
                             <option value="overwrite">{tr("升级覆盖", "Overwrite & Upgrade")}</option>
                             <option value="skip">{tr("保持当前版本", "Keep Current Version")}</option>

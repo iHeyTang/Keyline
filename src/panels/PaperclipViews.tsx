@@ -1,5 +1,6 @@
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryWatcherTitle } from "./automation-view-model";
+import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
@@ -3342,7 +3343,7 @@ export function SettingsView({
   onConsumeResource?: () => void;
   onManagePlugin?: (slug: string) => void;
   onSharePlugin?: (slug: string) => void;
-  onUpdatePlugin?: (slug: string, spaceId?: string, expectedTemplateId?: string) => void;
+  onUpdatePlugin?: (target: TemplateInspectTarget) => void;
 }) {
   const { locale, tr } = useI18n();
   const location = useMemo(() => resolveSettingsLocation(requestedLocation), [requestedLocation]);

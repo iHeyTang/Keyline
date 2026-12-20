@@ -5,6 +5,7 @@ import type {
   MarketplaceCatalogListResult,
   SpaceTemplateUpdateAvailable,
 } from "../../packages/agent/template-marketplace-client.ts";
+import { matchesPluginAcquisition } from "../../packages/agent/plugins/acquisition.ts";
 import { resolvePluginVersionState } from "../panels/plugin-version-state.ts";
 
 type PluginRpc = <T>(method: string, args?: Record<string, unknown>) => Promise<T>;
@@ -26,8 +27,8 @@ export async function checkPluginUpdates(plugins: KeylinePluginRecord[], rpc: Pl
   const installed = plugins.flatMap(plugin => {
     const source = sources.get(plugin.slug);
     if (!source || source.source !== "cloud" || source.templateKind !== "plugin"
-      || !source.templateId || !source.originServerUrl || !source.templateSlug || source.installedAt < plugin.installedAt
-      || source.version !== plugin.manifest.version) return [];
+      || !source.templateId || !source.originServerUrl || !source.templateSlug
+      || !matchesPluginAcquisition(source, plugin)) return [];
     return [{ plugin, source }];
   });
   const publicPlugins = installed.filter(({ source }) => source.originScope === "public" && !source.originSpaceId);

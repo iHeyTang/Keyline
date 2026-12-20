@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { AgentEngine } from "./engine.ts";
 import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
-import { packKeylinePluginDir } from "./plugins/plugin-registry.ts";
+import { KeylinePluginRegistry, packKeylinePluginDir } from "./plugins/plugin-registry.ts";
+import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
 import { AgentStore } from "./store.ts";
 import { TemplateMarketplaceClient } from "./template-marketplace-client.ts";
 import {
@@ -519,6 +520,25 @@ test("A remixed schedule uses the recipient's data on its first run, then skips 
   assert.ok(target.background.schedule(draft.id).lastSkippedUnchangedAt);
 });
 
+test("Automation discovery finds schedules beyond the first page of mixed bundles", async () => {
+  const server = { getServerUrl: () => "https://cloud.example.test", isSignedIn: () => false };
+  const pages = [];
+  const client = new TemplateMarketplaceClient(server, async url => {
+    const params = new URL(url).searchParams;
+    assert.equal(params.get("kind"), "bundle");
+    assert.equal(params.get("q"), "review");
+    const offset = Number(params.get("offset"));
+    pages.push(offset);
+    const items = offset === 0
+      ? [{ id: "empty", counts: { automations: 0 } }, { id: "legacy", counts: {} }]
+      : [{ id: "schedule", counts: { automations: 1 } }];
+    return Response.json({ ok: true, total: 3, items });
+  });
+  const result = await client.listCatalog({ q: "review", kind: "bundle", withAutomations: true, limit: 1 });
+  assert.deepEqual(pages, [0, 2]);
+  assert.deepEqual(result.items.map(item => item.id), ["schedule"]);
+});
+
 test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .kpack archives cleanly", async (t) => {
   const dir = makeTempDir(t, "kl-market-clean-");
   const store = new AgentStore(dir);
@@ -942,6 +962,66 @@ test("Cross-platform publishing checks archive and keeps local install gates; bu
   await assert.rejects(installKpackArchive(store,bundle.archiveBase64,{},engine.plugins),/仅支持/);
   assert.equal(engine.plugins.getPlugin("test-common").enabled,false);
   await assert.rejects(async()=>mix(["test-local"]),/共同支持/);
+});
+
+test("Plugin receipts follow package installs across toggles and restarts, never local overrides or reinstalls", async t => {
+  const dataDir = makeTempDir(t);
+  const store = new AgentStore(dataDir);
+  t.after(() => store.close());
+  const pkg = makeTempDir(t);
+  const slug = "daily-clock";
+  writeFileSync(join(pkg, "manifest.json"), JSON.stringify({
+    schemaVersion: 1, kind: "plugin", slug, name: "Clock", author: "Test", version: "1.0.0", tagline: "Clock",
+    runtime: { mode: "daemon", transport: "stdio", entry: "bridge.mjs", permissions: [] }, contributes: {},
+  }));
+  writeFileSync(join(pkg, "bridge.mjs"), "export default {};");
+  const archiveBuffer = packKeylinePluginDir(pkg).archive;
+  const registry = new KeylinePluginRegistry({ dataDir });
+  t.after(() => registry.stopAll());
+  const origin = { source: "cloud", sourceSlug: "original-clock", templateId: "clock" };
+  await installKpackArchive(store, archiveBuffer, origin, registry);
+  const [receipt] = listInstalledTemplates(store);
+  const plugin = registry.getPlugin(slug);
+  assert.ok(plugin.packageInstallId);
+  assert.equal(receipt.pluginInstallIds[slug], plugin.packageInstallId);
+  const selection = { pluginSlugs: [slug] };
+  const provenance = () => buildPackDraftPreflight(store, selection, registry).detectedRemixedFrom;
+  assert.equal(provenance().slug, origin.sourceSlug);
+  const pluginArchiveBase64 = archiveBuffer.toString("base64");
+  assert.equal(buildPackDraftPreflight(store, { pluginArchiveBase64 }, registry).detectedRemixedFrom, undefined);
+  for (const enabled of [false, true]) {
+    const toggled = await registry.togglePlugin(slug, enabled);
+    assert.equal(matchesPluginAcquisition(receipt, toggled), true);
+    const restarted = new KeylinePluginRegistry({ dataDir });
+    restarted.loadInstalledPlugins();
+    assert.equal(matchesPluginAcquisition(receipt, restarted.getPlugin(slug)), true);
+    await restarted.stopAll();
+  }
+
+  const replacement = await registry.importPlugin({ directoryPath: pkg });
+  assert.equal(replacement.installedAt, plugin.installedAt);
+  assert.notEqual(replacement.packageInstallId, plugin.packageInstallId);
+  assert.equal(matchesPluginAcquisition(receipt, replacement), false);
+  assert.equal(provenance(), undefined);
+  await registry.uninstallPlugin(slug);
+  const local = await registry.importPlugin({ archiveBuffer });
+  assert.equal(matchesPluginAcquisition(receipt, local), false);
+  assert.equal(provenance(), undefined);
+
+  const shortcut = store.workspace.upsertQuickAction({ title: "Clock", kind: "agent_prompt", promptTemplate: "Time" });
+  const bundle = exportKpackArchive(store, { title: "Team clock", playbookIds: [shortcut.id], ...selection }, registry);
+  assert.equal(bundle.manifest.remixedFrom, undefined);
+  const team = { ...origin, originScope: "space", originSpaceId: "team", sourceSlug: "team-clock" };
+  await installKpackArchive(store, bundle.archiveBase64, team, registry);
+  const fromTeam = registry.getPlugin(slug);
+  assert.equal(provenance().slug, team.sourceSlug);
+  await installKpackArchive(store, bundle.archiveBase64, { ...team, selectedPluginSlugs: [] }, registry);
+  const kept = listInstalledTemplates(store).find(record => record.originSpaceId === team.originSpaceId);
+  assert.deepEqual(kept.previousEntityIds.plugins, [slug]);
+  assert.equal(matchesPluginAcquisition(kept, fromTeam), true);
+  assert.equal(provenance().slug, team.sourceSlug);
+  await registry.importPlugin({ archiveBuffer });
+  assert.equal(provenance(), undefined);
 });
 
 test("Prebuilt marketplace packs are revalidated offline and preserve reviewed bytes", async t => {

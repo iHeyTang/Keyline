@@ -215,7 +215,7 @@ import {
 } from "./StagedUpdateBanner";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
-import { MarketplaceWorkspaceView } from "./MarketplaceWorkspaceView";
+import { MarketplaceWorkspaceView, teamResourceManager, useMarketplaceInventory } from "./MarketplaceWorkspaceView";
 import { TeamHub, useTeamDirectory } from "./TeamHub";
 import { consumeTeamInvite } from "../web/services-link";
 import { JoinSpaceModal } from "./SpaceCollaborationModal";
@@ -1737,8 +1737,11 @@ export function AgentWorkspaceWindow({
     m.task.partnerCreation && m.task.id === (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id),
   );
   const showOrgOnboarding = Boolean(bundle && needsFirstOrg && section !== "settings");
+  const canReviewSchedules = Boolean(bundle?.schedules?.length);
   const showFirstAgentOnboarding = Boolean(
-    bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask && section !== "settings" && section !== "tools" && section !== "marketplace",
+    bundle && !showOrgOnboarding && needsFirstAgent && !viewingPartnerTask
+    && section !== "settings" && section !== "tools" && section !== "marketplace"
+    && !(section === "automations" && canReviewSchedules),
   );
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
@@ -5698,6 +5701,13 @@ export function AgentWorkspaceWindow({
     });
   }, []);
 
+  const inventory = useMarketplaceInventory(
+    section === "marketplace" || (teamOpen && isTauri()),
+    { partners: activeAgents, playbooks: agentPlaybooks, tools: bundle?.tools ?? [], automations: bundle?.schedules ?? [] },
+    marketplaceRefreshSeq,
+    cloudStatus?.serverUrl,
+  );
+
   // A management jump always targets a concrete local ID, including copies created by Remix.
   const manageResource = ({ kind, id }: ResourceTarget) => {
     setTeamHub(null);
@@ -6190,7 +6200,7 @@ export function AgentWorkspaceWindow({
                 ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
                 : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
-              disabled={activeAgents.length === 0}
+              disabled={activeAgents.length === 0 && !canReviewSchedules}
               onClick={() => openAutomationsNav()}
             >
               <NavIcon kind="automations" />
@@ -6734,8 +6744,7 @@ export function AgentWorkspaceWindow({
             onConsumeResource={() => setSettingsResource(null)}
             onManagePlugin={id => manageResource({ kind: "plugin", id })}
             onSharePlugin={slug => openTemplateShareModal({ pluginSlugs: [slug] })}
-            onUpdatePlugin={(slug, spaceId, expectedTemplateId) =>
-              setMarketplaceInspectTarget({ slug, spaceId, expectedTemplateId, preferOverwrite: true })}
+            onUpdatePlugin={setMarketplaceInspectTarget}
           />
         )}
 
@@ -6781,7 +6790,7 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "marketplace" && (
           <MarketplaceWorkspaceView
-            workspace={{ partners: activeAgents, playbooks: agentPlaybooks, tools: bundle.tools ?? [], automations: bundle.schedules ?? [] }}
+            inventory={inventory}
             serverUrl={cloudStatus?.serverUrl}
             onManage={manageResource}
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
@@ -9394,6 +9403,7 @@ export function AgentWorkspaceWindow({
               setSection("settings");
             }}
             onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
+            renderManagement={isTauri() ? teamResourceManager(inventory, manageResource, cloudStatus?.serverUrl) : undefined}
             onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
             refreshSeq={marketplaceRefreshSeq}
           />

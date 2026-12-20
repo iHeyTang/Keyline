@@ -1,3 +1,4 @@
+import type { TemplateInspectTarget } from "../panels/TemplateRemixModal";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { PluginUpgradeImpact } from "../panels/PluginUpgradeImpact";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -413,7 +414,7 @@ export function PluginsSettings({
   onOpenMarketplace?: () => void;
   focusPluginSlug?: string;
   onConsumeFocusPlugin?: () => void;
-  onUpdatePlugin?: (slug: string, spaceId?: string, expectedTemplateId?: string) => void;
+  onUpdatePlugin?: (target: TemplateInspectTarget) => void;
   onSharePlugin?: (slug: string) => void;
 }) {
   const { tr, isEn, locale } = useI18n();
@@ -759,7 +760,10 @@ export function PluginsSettings({
         disabled={busySlug === plugin.slug}
         onClick={() => {
           if (inDetail) setDetailSlug(null);
-          onUpdatePlugin(update.slug, update.spaceId, update.templateId);
+          onUpdatePlugin({
+            slug: update.slug, spaceId: update.spaceId, expectedTemplateId: update.templateId,
+            expectedPluginSlug: plugin.slug, preferOverwrite: true,
+          });
         }}
       >
         {tr("更新到 v{version}", "Update to v{version}", { version: update.version })}

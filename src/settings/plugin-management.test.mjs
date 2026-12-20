@@ -62,6 +62,13 @@ test("a local plugin cannot inherit an unrelated same-slug update or an obsolete
   }
 });
 
+test("a same-version local replacement cannot inherit the prior installation's channel", async () => {
+  const records = [{ ...source, pluginInstallIds: { mail: "cloud-copy" } }];
+  const local = { ...plugin, packageInstallId: "local-copy" };
+  assert.equal((await check({ records, local })).updates.size, 0);
+  assert.equal((await check({ records, local: { ...local, packageInstallId: "cloud-copy" } })).updates.size, 1);
+});
+
 test("offline, foreign, unpublished, equal and older listings never offer an upgrade", async () => {
   const offline = await check({ catalog: { cloudReachable: false } });
   assert.equal(offline.failed, true);

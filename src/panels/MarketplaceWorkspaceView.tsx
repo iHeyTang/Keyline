@@ -20,7 +20,7 @@ import { TeamResources, type useTeamDirectory } from "./TeamHub";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import {
-  catalogResources, filterCatalog, indexResources, isCurrentSource, recordCounts, recordResources,
+  catalogResources, filterCatalog, indexResources, isCurrentSource, localCatalogPlugin, recordCounts, recordResources,
   shareFromRecord, type ManagedResource, type ResourceTarget, type WorkspaceResources,
 } from "./marketplace-resources";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
@@ -142,8 +142,67 @@ function ManageResources({ items, onManage }: {
   );
 }
 
+export function useMarketplaceInventory(
+  enabled: boolean,
+  { partners, playbooks, tools, automations }: Omit<WorkspaceResources, "plugins" | "skills">,
+  refreshSeq: number,
+  serverUrl?: string,
+) {
+  const { locale } = useI18n();
+  const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
+  const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
+  const [skills, setSkills] = useState<WorkspaceResources["skills"]>([]);
+  const [localLoading, setLocalLoading] = useState(true);
+  const [localError, setLocalError] = useState(false);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const index = useMemo(() => indexResources({
+    partners, playbooks, tools, automations,
+    plugins: plugins.map(p => ({ slug: p.slug, name: localizePluginManifest(p.manifest, locale).name })),
+    skills,
+  }, plugins), [partners, playbooks, tools, automations, skills, plugins, locale]);
+  // Receipts and live local resources are independent of search and of cloud availability.
+  useEffect(() => {
+    if (!enabled) {
+      setInstalledRecords([]);
+      setPlugins([]);
+      setSkills([]);
+      setLocalLoading(true);
+      return;
+    }
+    let cancelled = false;
+    setLocalLoading(true);
+    setLocalError(false);
+    void Promise.allSettled([
+      workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list"),
+      workspaceRpc<KeylinePluginRecord[]>("plugins_list"),
+      workspaceRpc<WorkspaceResources["skills"]>("skills_list"),
+    ]).then(([history, pluginList, skillList]) => {
+      if (cancelled) return;
+      setLocalLoading(false);
+      setInstalledRecords(history.status === "fulfilled" ? history.value.records ?? [] : []);
+      setPlugins(pluginList.status === "fulfilled" ? pluginList.value.filter(p => p.slug && p.manifest) : []);
+      setSkills(skillList.status === "fulfilled" ? skillList.value.map(({ id, name }) => ({ id, name })) : []);
+      setLocalError([history, pluginList, skillList].some(result => result.status === "rejected"));
+    });
+    return () => { cancelled = true; };
+  }, [enabled, refreshSeq, retrySeq, serverUrl]);
+
+  return { installedRecords, index, localLoading, localError, retry: () => setRetrySeq(n => n + 1) };
+}
+
+export function teamResourceManager(
+  inventory: ReturnType<typeof useMarketplaceInventory>,
+  onManage: (target: ResourceTarget) => void,
+  serverUrl?: string,
+) {
+  return (item: MarketplaceCatalogItem) => {
+    const live = catalogResources(item, inventory.installedRecords, inventory.index, serverUrl);
+    return live.length ? <ManageResources items={live} onManage={onManage} /> : null;
+  };
+}
+
 export interface MarketplaceWorkspaceViewProps {
-  workspace: Omit<WorkspaceResources, "plugins" | "skills">;
+  inventory: ReturnType<typeof useMarketplaceInventory>;
   serverUrl?: string;
   onManage: (target: ResourceTarget) => void;
   cloudSignedIn: boolean;
@@ -158,7 +217,7 @@ export interface MarketplaceWorkspaceViewProps {
 }
 
 export function MarketplaceWorkspaceView({
-  workspace,
+  inventory,
   serverUrl,
   onManage,
   cloudSignedIn,
@@ -171,7 +230,8 @@ export function MarketplaceWorkspaceView({
   onOpenShare,
   onOpenCloudSignIn,
 }: MarketplaceWorkspaceViewProps) {
-  const { tr, locale } = useI18n();
+  const { tr } = useI18n();
+  const { installedRecords, index, localLoading, localError, retry } = inventory;
   const [tab, setTab] = useState<MarketplaceTab>("discover");
   const [teamId, setTeamId] = useState("");
   const team = directory.teams.find(t => t.id === teamId) ?? directory.teams[0];
@@ -189,21 +249,10 @@ export function MarketplaceWorkspaceView({
     onConsumeInitialKind?.();
   }, [initialKind, onConsumeInitialKind]);
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [catalog, setCatalog] = useState<MarketplaceCatalogItem[]>([]);
   const [mineItems, setMineItems] = useState<MarketplaceCatalogItem[]>([]);
-  const [installedRecords, setInstalledRecords] = useState<InstalledTemplateRecord[]>([]);
   const [availableUpdates, setAvailableUpdates] = useState<SpaceTemplateUpdateAvailable[]>([]);
-  const [plugins, setPlugins] = useState<KeylinePluginRecord[]>([]);
-  const [skills, setSkills] = useState<WorkspaceResources["skills"]>([]);
-  const [localLoading, setLocalLoading] = useState(true);
-  const [localError, setLocalError] = useState(false);
-  const [retrySeq, setRetrySeq] = useState(0);
-  const index = useMemo(() => indexResources({
-    ...workspace,
-    plugins: plugins.map(p => ({ slug: p.slug, name: localizePluginManifest(p.manifest, locale).name })),
-    skills,
-  }), [workspace, skills, plugins, locale]);
   const [detachedSpaceIds, setDetachedSpaceIds] = useState<Set<string>>(() => new Set());
   const [cloudReachable, setCloudReachable] = useState(true);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
@@ -215,30 +264,8 @@ export function MarketplaceWorkspaceView({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Receipts and live local resources are independent of search and of cloud availability.
-  useEffect(() => {
-    let cancelled = false;
-    setLocalLoading(true);
-    setLocalError(false);
-    void Promise.allSettled([
-      workspaceRpc<{ records: InstalledTemplateRecord[] }>("marketplace_installed_list"),
-      workspaceRpc<KeylinePluginRecord[]>("plugins_list"),
-      workspaceRpc<WorkspaceResources["skills"]>("skills_list"),
-    ]).then(([history, pluginList, skillList]) => {
-      if (cancelled) return;
-      setLocalLoading(false);
-      setInstalledRecords(history.status === "fulfilled" ? history.value.records ?? [] : []);
-      setPlugins(pluginList.status === "fulfilled" ? pluginList.value.filter(p => p.slug && p.manifest) : []);
-      setSkills(skillList.status === "fulfilled" ? skillList.value : []);
-      setLocalError([history, pluginList, skillList].some(result => result.status === "rejected"));
-    });
-    return () => { cancelled = true; };
-  }, [refreshSeq, retrySeq, serverUrl]);
-
   const request = useRef(0);
   const loadData = useCallback(async () => {
-    // The team tab uses the same account-scoped catalog as My teams, independently of the host.
-    if (tab === "team") return;
     const seq = ++request.current;
     setLoading(true);
     setActionError(null);
@@ -247,7 +274,7 @@ export function MarketplaceWorkspaceView({
         const res = await workspaceRpc<MarketplaceCatalogListResult>("marketplace_catalog_list", {
           q: query.trim() || undefined,
           kind: kindFilter === "automation" ? "bundle" : kindFilter,
-          ...(kindFilter === "automation" ? { limit: 200 } : {}),
+          ...(kindFilter === "automation" ? { withAutomations: true, limit: 100 } : {}),
           category: categoryFilter,
           officialOnly: tab === "official",
           sort: sortMode,
@@ -286,6 +313,11 @@ export function MarketplaceWorkspaceView({
   }, [cloudSignedIn, refreshSeq, serverUrl]);
 
   useEffect(() => {
+    // Team resources are loaded by TeamResources and receipts by useMarketplaceInventory.
+    if (tab === "team" || tab === "installed") {
+      setActionError(null);
+      return;
+    }
     setCatalog([]);
     setLoading(true);
     const timer = window.setTimeout(() => {
@@ -533,6 +565,7 @@ export function MarketplaceWorkspaceView({
           ) : team ? (
             <div className="kl-team-body">
               <TeamResources team={team} onInspect={isTauri() ? onOpenInspect : undefined}
+                renderManagement={isTauri() ? teamResourceManager(inventory, onManage, serverUrl) : undefined}
                 refreshSeq={refreshSeq} onChanged={directory.refresh} />
             </div>
           ) : directory.loading ? (
@@ -552,7 +585,7 @@ export function MarketplaceWorkspaceView({
         {localError && tab !== "mine" && tab !== "team" && (
           <div className="kl-market-banner" data-tone="warn">
             <span>{tr("部分本地资源或获取记录读取失败。", "Some local resources or history could not be loaded.")}</span>
-            <Button size="small" variant="text" onClick={() => setRetrySeq(n => n + 1)}>{tr("重试", "Retry")}</Button>
+            <Button size="small" variant="text" onClick={retry}>{tr("重试", "Retry")}</Button>
           </div>
         )}
         {tab !== "team" && actionError && (
@@ -576,7 +609,7 @@ export function MarketplaceWorkspaceView({
         )}
 
         {(tab === "discover" || tab === "official") && (
-          (loading || localLoading) && catalog.length === 0 ? (
+          loading || localLoading ? (
             <div className="kl-market-empty">{tr("正在加载模板广场…", "Loading Marketplace…")}</div>
           ) : catalog.length === 0 ? (
             <div className="kl-market-empty">
@@ -599,7 +632,9 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {catalog.map((item) => {
                 const chips = summarizeCountsChips(item.counts, tr);
-                const resources = catalogResources(item, installedRecords, index, serverUrl);
+                const acquired = catalogResources(item, installedRecords, index, serverUrl);
+                const localPlugin = !acquired.length && localCatalogPlugin(item, index);
+                const resources = localPlugin ? [localPlugin] : acquired;
                 return (
                   <article key={`${item.source}:${item.slug}`} className="kl-market-card">
                     <div className="kl-market-card-head">
@@ -623,7 +658,9 @@ export function MarketplaceWorkspaceView({
                             <span className="kl-market-badge" data-tone="official">{tr("官方精选", "Official")}</span>
                           )}
                           {resources.length > 0 && (
-                            <span className="kl-market-badge" data-tone="official">{tr("已获取", "Acquired")}</span>
+                            <span className="kl-market-badge" data-tone="official">
+                              {localPlugin ? tr("本机已安装", "Installed locally") : tr("已获取", "Acquired")}
+                            </span>
                           )}
                           <span>@{item.authorName}</span>
                           <span>v{item.version}</span>
@@ -796,6 +833,8 @@ export function MarketplaceWorkspaceView({
             <div className="kl-market-grid">
               {installedRecords.map(rec => {
                 const { latest, live } = recordResources(rec, index);
+                const icon = rec.templateKind === "plugin" && latest[0]?.kind === "plugin"
+                  ? index.plugins.get(latest[0].id)?.iconDataUrl : undefined;
                 const team = rec.originScope === "space";
                 const detached = team && Boolean(rec.originSpaceId && detachedSpaceIds.has(rec.originSpaceId));
                 const canInspect = isCurrentSource(rec, serverUrl) && !detached && (!team || (cloudSignedIn && rec.originSpaceId));
@@ -807,7 +846,9 @@ export function MarketplaceWorkspaceView({
                 return (
                   <article key={rec.id} className="kl-market-card">
                     <div className="kl-market-card-head">
-                      <div className="kl-market-card-icon" aria-hidden="true">{renderMarketplaceIcon(undefined, rec.templateKind)}</div>
+                      <div className="kl-market-card-icon" data-has-image={icon ? "true" : "false"} aria-hidden="true">
+                        {renderMarketplaceIcon(icon, rec.templateKind)}
+                      </div>
                       <div className="kl-market-card-head-main">
                         <div className="kl-market-card-title-row">
                           <span className="kl-market-card-title" title={rec.templateTitle}>{rec.templateTitle}</span>

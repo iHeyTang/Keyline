@@ -179,6 +179,7 @@ export class TemplateMarketplaceClient {
     tag?: string;
     featuredOnly?: boolean;
     officialOnly?: boolean;
+    withAutomations?: boolean;
     pinnedOnly?: boolean;
     spaceId?: string;
     sort?: MarketplaceSortMode;
@@ -196,21 +197,43 @@ export class TemplateMarketplaceClient {
       qs.set("featured", "1");
     }
     if (params.sort) qs.set("sort", params.sort);
-    qs.set("limit", String(params.limit ?? 50));
+    const automationBundles = params.withAutomations && !params.spaceId?.trim();
+    const limit = Math.max(1, Math.min(100, params.limit ?? 50));
+    qs.set("limit", String(automationBundles ? 100 : limit));
 
     let cloudItems: MarketplaceCatalogItem[] = [];
     let cloudReachable = true;
     let cloudError: string | undefined;
 
     try {
-      const endpoint = params.spaceId?.trim()
-        ? `/v1/spaces/${encodeURIComponent(params.spaceId.trim())}/templates?${qs.toString()}`
-        : forPluginHost(`/v1/marketplace/templates?${qs.toString()}`);
-      const res = await this.fetchJson<{ ok: boolean; items: Array<Omit<MarketplaceCatalogItem, "source">> }>(
-        endpoint,
-        { auth: params.spaceId?.trim() ? "required" : "optional", timeoutMs: 8_000 },
-      );
-      cloudItems = (res.items ?? []).map((item) => ({ ...item, source: "cloud" as const }));
+      // The wire format stores scheduled automations in bundles. Filter before
+      // applying the result limit, including older bundles beyond the first page.
+      const seen = new Set<string>();
+      let offset = 0;
+      do {
+        const endpoint = params.spaceId?.trim()
+          ? `/v1/spaces/${encodeURIComponent(params.spaceId.trim())}/templates?${qs.toString()}`
+          : forPluginHost(`/v1/marketplace/templates?${qs.toString()}`);
+        const res = await this.fetchJson<{ items: Array<Omit<MarketplaceCatalogItem, "source">>; total?: number }>(
+          endpoint,
+          { auth: params.spaceId?.trim() ? "required" : "optional", timeoutMs: 8_000 },
+        );
+        const rows = res.items ?? [];
+        if (!automationBundles) {
+          cloudItems = rows.map(item => ({ ...item, source: "cloud" }));
+          break;
+        }
+        const priorSize = seen.size;
+        for (const item of rows) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          if (item.counts?.automations > 0) cloudItems.push({ ...item, source: "cloud" });
+          if (cloudItems.length >= limit) break;
+        }
+        offset += rows.length;
+        if (seen.size === priorSize || offset >= (res.total ?? offset)) break;
+        qs.set("offset", String(offset));
+      } while (cloudItems.length < limit);
     } catch (err) {
       cloudReachable = false;
       cloudError = err instanceof Error ? err.message : "暂无法连接云端模板广场，请稍后重试。";

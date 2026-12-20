@@ -1,3 +1,5 @@
+import { matchesPluginAcquisition } from "../../packages/agent/plugins/acquisition.ts";
+import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { InstalledTemplateRecord, InstallKpackResult, KpackCounts } from "../../packages/agent/template-pack.ts";
 import type { MarketplaceCatalogItem } from "../../packages/agent/template-marketplace-client.ts";
 
@@ -34,15 +36,24 @@ export function createdResources(result: InstallKpackResult) {
   return resourcesFrom(result.created);
 }
 
-export function indexResources(items: WorkspaceResources) {
-  return new Map(resourcesFrom(items).map(item => [item.kind + ":" + item.id, item]));
+export function indexResources(items: WorkspaceResources, installedPlugins: KeylinePluginRecord[]) {
+  return {
+    resources: new Map(resourcesFrom(items).map(item => [item.kind + ":" + item.id, item])),
+    plugins: new Map(installedPlugins.map(plugin => [plugin.slug, plugin])),
+  };
 }
 
 export function recordResources(record: InstalledTemplateRecord, index: ReturnType<typeof indexResources>) {
   // A repeat Remix can create new local IDs. Keep prior copies reachable without
   // including them in a new share of the latest acquisition.
   const resolve = (ids: InstalledTemplateRecord["entityIds"]) => keys.flatMap(key =>
-    (ids[key] ?? []).flatMap(id => index.get(collections[key] + ":" + id) ?? []));
+    (ids[key] ?? []).flatMap(id => {
+      if (key === "plugins") {
+        const plugin = index.plugins.get(id);
+        if (!plugin || !matchesPluginAcquisition(record, plugin)) return [];
+      }
+      return index.resources.get(collections[key] + ":" + id) ?? [];
+    }));
   const latest = resolve(record.entityIds);
   const previous = record.previousEntityIds ? resolve(record.previousEntityIds) : [];
   const live = [...new Set([...latest, ...previous])];
@@ -64,11 +75,15 @@ export function catalogResources(
     && (rec.originSpaceId ?? "") === (item.spaceId ?? "")
     && (rec.originScope === "space") === Boolean(item.spaceId)
     && (rec.templateId ? rec.templateId === item.id : rec.templateSlug === item.slug));
-  if (record) return recordResources(record, index).live;
-  // A local plugin may occupy this unique slug without having a marketplace
-  // receipt. Offer local management, never infer its origin or auto-upgrade it.
-  const local = item.kind === "plugin" && !item.spaceId ? index.get("plugin:" + item.slug) : undefined;
-  return local ? [local] : [];
+  return record ? recordResources(record, index).live : [];
+}
+
+export function localCatalogPlugin(item: MarketplaceCatalogItem, index: ReturnType<typeof indexResources>) {
+  // Only use a matching official slug as a local shortcut. This is not an acquisition
+  // and must never grant a published package ownership of a local installation.
+  return item.kind === "plugin" && item.official && !item.spaceId
+    ? index.resources.get("plugin:" + item.slug)
+    : undefined;
 }
 
 export function shareFromRecord(record: InstalledTemplateRecord, resources: ManagedResource[]) {
@@ -91,7 +106,7 @@ export function filterCatalog(items: MarketplaceCatalogItem[], kind: string) {
 export function recordCounts(record: InstalledTemplateRecord): KpackCounts {
   const { partners, playbooks, skills, tools, automations, plugins } = record.entityIds;
   return {
-    partners: partners.length, playbooks: playbooks.length, skills: skills.length,
-    tools: tools.length, automations: automations.length, plugins: plugins?.length ?? 0,
+    partners: partners?.length ?? 0, playbooks: playbooks?.length ?? 0, skills: skills?.length ?? 0,
+    tools: tools?.length ?? 0, automations: automations?.length ?? 0, plugins: plugins?.length ?? 0,
   };
 }

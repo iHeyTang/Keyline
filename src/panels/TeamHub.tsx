@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, ConfirmModal, Modal } from "../../packages/ui/index.js";
 import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
@@ -95,6 +95,7 @@ type HubProps = {
   onJoin: () => void;
   onCreated: (team: CloudSpaceSummary) => void;
   onInspect?: (target: TemplateInspectTarget) => void;
+  renderManagement?: (item: MarketplaceCatalogItem) => ReactNode;
   onShare?: (team: CloudSpaceSummary) => void;
   onServices: (teamId: string) => void;
   initialTab?: "plan" | "resources";
@@ -186,6 +187,7 @@ function TeamDetail({
   onServices,
   initialTab,
   onInspect,
+  renderManagement,
   onShare,
   refreshSeq,
 }: HubProps & { team: CloudSpaceSummary }) {
@@ -246,7 +248,7 @@ function TeamDetail({
         )}
       </div>
       {tab === "resources" && (
-        <TeamResources team={team} onInspect={onInspect} refreshSeq={refreshSeq} onChanged={refresh} />
+        <TeamResources team={team} onInspect={onInspect} renderManagement={renderManagement} refreshSeq={refreshSeq} onChanged={refresh} />
       )}
       {tab === "members" && (
         <SpaceMembersSection
@@ -340,9 +342,10 @@ function TeamDetail({
 export function TeamResources({
   team,
   onInspect,
+  renderManagement,
   refreshSeq,
   onChanged,
-}: Pick<HubProps, "onInspect" | "refreshSeq"> & { team: CloudSpaceSummary; onChanged: () => void }) {
+}: Pick<HubProps, "onInspect" | "refreshSeq" | "renderManagement"> & { team: CloudSpaceSummary; onChanged: () => void }) {
   const { tr } = useI18n();
   const [items, setItems] = useState<MarketplaceCatalogItem[]>();
   const [error, setError] = useState("");
@@ -431,56 +434,60 @@ export function TeamResources({
               )}
         </p>
       )}
-      {items?.map((item) => (
-        <div className="kl-team-row" key={item.id}>
-          <div className="kl-team-copy">
-            <strong>
-              {item.spacePinned ? "↑ " : ""}
-              {item.title}
-            </strong>
-            <small>
-              {item.authorName} · v{item.version}
-              {item.summary ? " · " + item.summary : ""}
-            </small>
+      {items?.map((item) => {
+        const manage = renderManagement?.({ ...item, spaceId });
+        return (
+          <div className="kl-team-row" key={item.id}>
+            <div className="kl-team-copy">
+              <strong>
+                {item.spacePinned ? "↑ " : ""}
+                {item.title}
+              </strong>
+              <small>
+                {item.authorName} · v{item.version}
+                {item.summary ? " · " + item.summary : ""}
+              </small>
+            </div>
+            {item.shareUrl && (
+              <Button
+                variant="text"
+                size="small"
+                onClick={() =>
+                  void copyTextToClipboard(item.shareUrl!)
+                    .then(() => setCopied(item.id))
+                    .catch((e) => setError(String(e)))
+                }
+              >
+                {copied === item.id ? tr("已复制", "Copied") : tr("复制链接", "Copy link")}
+              </Button>
+            )}
+            {onInspect && team.myRole !== "member" && (
+              <Button variant="text" size="small" disabled={busy} onClick={() => void change(item, false)}>
+                {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
+              </Button>
+            )}
+            {onInspect && item.canManage && (
+              <Button variant="text" size="small" disabled={busy} onClick={() => setRemoving(item)}>
+                {tr("下架", "Remove")}
+              </Button>
+            )}
+            {onInspect ? (
+              <Button
+                size="small"
+                variant="glass"
+                onClick={() => onInspect({ spaceId, spaceName: team.name, slug: item.slug, expectedTemplateId: item.id })}
+              >
+                {manage ? tr("查看来源", "View source") : tr("查看与安装", "View & install")}
+              </Button>
+            ) : (
+              <a href={"keyline://space/" + encodeURIComponent(spaceId) + "/template/" + encodeURIComponent(item.slug)}>
+                {tr("在桌面端打开", "Open on desktop")}
+              </a>
+            )}
+            {manage}
           </div>
-          {item.shareUrl && (
-            <Button
-              variant="text"
-              size="small"
-              onClick={() =>
-                void copyTextToClipboard(item.shareUrl!)
-                  .then(() => setCopied(item.id))
-                  .catch((e) => setError(String(e)))
-              }
-            >
-              {copied === item.id ? tr("已复制", "Copied") : tr("复制链接", "Copy link")}
-            </Button>
-          )}
-          {onInspect && team.myRole !== "member" && (
-            <Button variant="text" size="small" disabled={busy} onClick={() => void change(item, false)}>
-              {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
-            </Button>
-          )}
-          {onInspect && item.canManage && (
-            <Button variant="text" size="small" disabled={busy} onClick={() => setRemoving(item)}>
-              {tr("下架", "Remove")}
-            </Button>
-          )}
-          {onInspect ? (
-            <Button
-              size="small"
-              variant="glass"
-              onClick={() => onInspect({ spaceId, spaceName: team.name, slug: item.slug })}
-            >
-              {tr("查看与安装", "View & install")}
-            </Button>
-          ) : (
-            <a href={"keyline://space/" + encodeURIComponent(spaceId) + "/template/" + encodeURIComponent(item.slug)}>
-              {tr("在桌面端打开", "Open on desktop")}
-            </a>
-          )}
-        </div>
-      ))}
+        );
+      })}
       <ConfirmModal
         open={!!removing}
         destructive

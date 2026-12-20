@@ -7017,6 +7017,7 @@ export class AgentEngine {
             tag: typeof args.tag === "string" ? args.tag : undefined,
             featuredOnly: args.featuredOnly === true,
             officialOnly: args.officialOnly === true,
+            withAutomations: args.withAutomations === true,
             pinnedOnly: args.pinnedOnly === true,
             spaceId,
             sort: (typeof args.sort === "string" ? args.sort : "popular") as MarketplaceSortMode,
@@ -7350,6 +7351,11 @@ export class AgentEngine {
       case "marketplace_install_remix": {
         const toOptStrList = (v: unknown) =>
           Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : undefined;
+        const approvals = args.approvedPluginChanges;
+        const approvedPluginChanges = approvals && typeof approvals === "object" && !Array.isArray(approvals)
+          ? new Map(Object.entries(approvals).filter((entry): entry is [string, string] =>
+            typeof entry[1] === "string" && /^[a-f0-9]{64}$/.test(entry[1])))
+          : undefined;
         const conflictMode = (
           args.conflictMode === "overwrite" || args.conflictMode === "skip" ? args.conflictMode : "rename_copy"
         ) as KpackConflictMode;
@@ -7414,6 +7420,8 @@ export class AgentEngine {
               selectedSkillIds: toOptStrList(args.selectedSkillIds),
               selectedAutomationKeys: toOptStrList(args.selectedAutomationKeys),
               selectedPluginSlugs: toOptStrList(args.selectedPluginSlugs),
+              approvedPluginChanges,
+              reviewedArchiveSha256: typeof args.reviewedArchiveSha256 === "string" ? args.reviewedArchiveSha256 : undefined,
               partnerOverrides,
               source,
               sourceSlug,

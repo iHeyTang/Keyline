@@ -1257,6 +1257,7 @@ export function packKeylinePluginDir(dirPath: string, options?: { signingKey?: i
 }
 
 interface PersistedPluginEntry {
+  packageInstallId?: string;
   installDigest?: string;
   publisherFingerprint?: string;
   primaryConnector?: string;
@@ -1746,11 +1747,12 @@ export class KeylinePluginRegistry {
         for (const [slug, raw] of Object.entries(parsed.plugins)) {
           if (SLUG_RE.test(slug) && isPlainObject(raw)) {
             const copy = copies[slug];
-            const restore = isPlainObject(copy) && sameInstall(slug, raw, copy) &&
+            const restore = !raw.packageInstallId && isPlainObject(copy) && sameInstall(slug, raw, copy) &&
               !raw.installDigest && !raw.skillDigest && !raw.panelDigests && !raw.publisherFingerprint && !raw.primaryConnector;
             const entry = restore ? copy : raw;
             const record: PersistedPluginEntry = {
               slug,
+              ...(typeof entry.packageInstallId === "string" ? { packageInstallId: entry.packageInstallId } : {}),
               ...(typeof entry.installDigest === "string" ? { installDigest: entry.installDigest } : {}),
               ...(entry.panelDigests ? {panelDigests:entry.panelDigests} : {}),
               ...(typeof entry.skillDigest === "string" ? { skillDigest: entry.skillDigest } : {}),
@@ -2537,6 +2539,7 @@ export class KeylinePluginRegistry {
       const enabled = source.enable ?? existing?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
+        packageInstallId: randomUUID(),
         ...(manifest.contributes.provider || parsed.panelDigests || parsed.skillDigest || parsed.publisherFingerprint || primaryConnector
           ? { installDigest: installedPackageDigest(parsed.entries) } : {}),
         ...(parsed.panelDigests ? {panelDigests:parsed.panelDigests} : {}),
@@ -2731,6 +2734,7 @@ export class KeylinePluginRegistry {
     return {
       slug,
       enabled: entry.enabled,
+      ...(entry.packageInstallId ? { packageInstallId: entry.packageInstallId } : {}),
       installedAt: entry.installedAt,
       updatedAt: entry.updatedAt,
       packageDir: this.packageDirFor(slug),
