@@ -1,8 +1,9 @@
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
 import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { CapabilityPanel } from "../panels/CapabilityPanel";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ConnectionAccountControls, useConnectionAccounts } from "../panels/CapabilityPanel";
+import { StandaloneAccountItem, StandaloneAccountModal, standaloneAccounts } from "./StandaloneAccounts";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { tr, useI18n } from "../shared/i18n";
@@ -164,19 +165,32 @@ function formFromEndpoint(ep: PlatformEndpoint, meta?: ConnectorPlatformMeta): E
 }
 
 export function ConnectionsSettings({
+  partnerConnections,
   onOpenNotifications,
-  onOpenPlugins,
+  onOpenMarketplace,
   pendingConnectRequest,
   onConsumePendingConnect,
 }: {
+  partnerConnections?: (agentId: string) => (() => void) | undefined;
   onOpenNotifications?: () => void;
-  onOpenPlugins?: () => void;
+  onOpenMarketplace?: () => void;
   pendingConnectRequest?: { platform: ConnectorPlatform; nonce: number } | null;
   onConsumePendingConnect?: () => void;
 }) {
   const { tr: t, isEn, locale } = useI18n();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
   const getConnectorStatus = useConnectorStatus();
+  const accounts = useConnectionAccounts(isTauri());
+  const { load: refreshAccounts } = accounts;
+  const standalone = standaloneAccounts(accounts.snapshot);
+  const [selection, setSelection] = useState<{ slug: string; accountId: string }>();
+  const selectedAccount = standalone.find(({ plugin, account }) =>
+    plugin.slug === selection?.slug && account.id === selection.accountId);
+  const connectedCount = summaries.length + standalone.filter(item => item.identity?.connected).length;
+  const standaloneItem = (item: typeof standalone[number]) => (
+    <StandaloneAccountItem key={JSON.stringify([item.plugin.slug, item.account.id])} item={item}
+      onOpen={() => setSelection({ slug: item.plugin.slug, accountId: item.account.id })} />
+  );
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -256,7 +270,8 @@ export function ConnectionsSettings({
     (!isExternalPlatformId(platform) && platformShorts[platform])
       || resolvePlatformShortLabel(platform, catalogByPlatform, platformShorts), [catalogByPlatform, platformShorts]);
 
-  const loadSummaries = useCallback(async () => {
+  const loadSummaries = useCallback(async (initial = false) => {
+    if (!initial) void refreshAccounts();
     setLoading(true);
     try {
       const [list, catalog] = await Promise.all([
@@ -270,10 +285,10 @@ export function ConnectionsSettings({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshAccounts]);
 
   useEffect(() => {
-    void loadSummaries();
+    void loadSummaries(true);
   }, [loadSummaries]);
 
   useEffect(() => {
@@ -652,16 +667,11 @@ export function ConnectionsSettings({
       />
 
       <div className="pp-conn-stack">
-        {isTauri() && <details className="pp-set-card kl-cap-settings">
-          <summary>{t("插件账号、面板与订阅","Plugin accounts, panels and subscriptions")}</summary>
-          <CapabilityPanel manage agentName="" />
-        </details>}
-        {/* Software-level connected endpoints */}
-        <div className="pp-set-section">
+        <div className="pp-set-section" data-settings-target="accounts">
           <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
-              <h3>{t("已接入连接", "Connected")}</h3>
-              <span className="pp-set-count-tag">{summaries.length}</span>
+              <h3>{t("已接入账号", "Connected Accounts")}</h3>
+              <span className="pp-set-count-tag">{connectedCount}</span>
             </div>
             <div className="pp-set-inline-actions">
               {onOpenNotifications && (
@@ -670,19 +680,19 @@ export function ConnectionsSettings({
                   className="pp-set-inline-btn"
                   onClick={onOpenNotifications}
                 >
-                  {t("配置手机审批通知 →", "Configure Mobile Approval Alerts →")}
+                  {t("手机审批通知 →", "Mobile Approval Notifications →")}
                 </button>
               )}
             </div>
           </div>
 
-          {loading && summaries.length === 0 ? (
+          {loading && connectedCount === 0 ? (
             <div className="pp-set-card">
               <div className="pp-set-row">
                 <span className="pp-set-desc">{t("正在读取软件级外部连接…", "Loading app-level connections…")}</span>
               </div>
             </div>
-          ) : summaries.length === 0 ? (
+          ) : connectedCount === 0 ? (
             <div className="pp-set-card">
               <div className="pp-set-row">
                 <div className="pp-set-copy">
@@ -709,7 +719,7 @@ export function ConnectionsSettings({
                 const actorHandle = accountView?.actorHandle(endpoint) || endpoint.externalActorName;
                 const activeBindings = bindings.filter((b) => b.enabled);
                 return (
-                  <div key={endpoint.id} className="pp-conn-live-item">
+                  <div key={endpoint.id} className="pp-conn-live-item" data-settings-target={"platform:" + endpoint.platform}>
                     <div className="pp-conn-live-top">
                       <div className="pp-conn-live-lead">
                         <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={endpoint.platform}>
@@ -732,15 +742,27 @@ export function ConnectionsSettings({
                               <>
                                 {activeBindings.length > 0 ? (
                                   <span className="pp-conn-live-stat">
-                                    · {t("聊天归属：{names}", "Chat bound to: {names}", {
-                                      names: activeBindings.map((b) => b.agentName).join(t("、", ", ")),
+                                    · {t("聊天归属：", "Chat bound to: ")}
+                                    {activeBindings.map((binding, index) => {
+                                      const open = partnerConnections?.(binding.agentId);
+                                      return (
+                                        <Fragment key={binding.bindingId}>
+                                          {index > 0 && t("、", ", ")}
+                                          {open ? (
+                                            <button type="button" className="pp-conn-live-stat-btn" onClick={open}
+                                              title={t("管理伙伴的外部平台连接", "Manage partner connections")}>
+                                              {binding.agentName}
+                                            </button>
+                                          ) : binding.agentName}
+                                        </Fragment>
+                                      );
                                     })}
                                   </span>
                                 ) : (
                                   <span className="pp-conn-live-stat">· {t("未绑聊天伙伴（软件级桥接）", "Unbound (App-level bridge)")}</span>
                                 )}
                                 {isRemoteApprovalTarget && (
-                                  <span className="pp-conn-live-stat">· {t("手机审批通道", "Mobile approval channel")}</span>
+                                  <span className="pp-conn-live-stat">· {t("手机审批通知", "Mobile Approval Notifications")}</span>
                                 )}
                                 {!isRemoteApprovalTarget && hasOwnerDm && (
                                   <span className="pp-conn-live-stat">· {t("本人私聊已就绪", "Owner DM ready")}</span>
@@ -797,28 +819,20 @@ export function ConnectionsSettings({
                   </div>
                 );
               })}
+              {standalone.filter(item => item.identity?.connected).map(standaloneItem)}
             </div>
           )}
+          {accounts.error && <p role="alert" className="keyline-error-text">{accounts.error}</p>}
         </div>
 
-        {/* Add new software-level platform connection */}
-        <div className="pp-set-section">
+        <div className="pp-set-section" data-settings-target="add-connection">
           <div className="pp-set-section-head pp-set-section-head-bar">
             <div className="pp-set-section-title-group">
-              <h3>{t("添加外部连接", "Add Connection")}</h3>
+              <h3>{t("添加连接", "Add Connection")}</h3>
               <span className="pp-set-hint">
                 {t("同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串", "Multiple accounts or bots per platform supported · Secrets stored in system keychain only")}
               </span>
             </div>
-            {onOpenPlugins && (
-              <button
-                type="button"
-                className="pp-set-inline-btn"
-                onClick={onOpenPlugins}
-              >
-                {t("管理连接器插件 (.kplugin) →", "Manage Connector Plugins (.kplugin) →")}
-              </button>
-            )}
           </div>
 
           <div className="pp-conn-grid">
@@ -830,6 +844,7 @@ export function ConnectionsSettings({
                   type="button"
                   className="pp-conn-tile"
                   data-platform={item.platform}
+                  data-settings-target={loading ? undefined : "platform:" + item.platform}
                   onClick={() => openCreateModal(item.platform)}
                 >
                   <div className="pp-conn-tile-top">
@@ -858,9 +873,24 @@ export function ConnectionsSettings({
                 </button>
               );
             })}
+            {standalone.filter(item => !item.identity?.connected).map(standaloneItem)}
           </div>
+          {onOpenMarketplace && (
+            <div className="pp-set-inline-actions">
+              <span className="pp-set-hint">{t("更多连接方式", "More ways to connect")}</span>
+              <button type="button" className="pp-set-inline-btn" onClick={onOpenMarketplace}>
+                {t("插件广场 →", "Plugin Marketplace →")}
+              </button>
+            </div>
+          )}
         </div>
       </div>
+
+      {selection && selectedAccount && (
+        <StandaloneAccountModal item={selectedAccount} onClose={() => setSelection(undefined)}>
+          <ConnectionAccountControls state={accounts} target={selection} />
+        </StandaloneAccountModal>
+      )}
 
       {/* Create / Edit Endpoint Modal */}
       <Modal
@@ -1170,6 +1200,10 @@ export function ConnectionsSettings({
               )}
 
 
+              {modalOpen && form.endpointId && isTauri() && (
+                <ConnectionAccountControls state={accounts} target={{ endpointId: form.endpointId }} />
+              )}
+
               {testResult && (
                 <div className="kplugin-callout" data-tone={testResult.ok ? "ok" : "warn"}>
                   <div className="kplugin-callout-head">
@@ -1224,7 +1258,7 @@ export function ConnectionsSettings({
                 {confirmDeleteTarget.bindings.length > 0 && t(" 绑定伙伴（{names}）", " bound Partners ({names})", {
                   names: confirmDeleteTarget.bindings.map((b) => b.agentName).join(t("、", ", ")),
                 })}
-                {confirmDeleteTarget.isRemoteApprovalTarget && t(" · 手机远程拍板渠道", " · Mobile remote approval channel")}
+                {confirmDeleteTarget.isRemoteApprovalTarget && t(" · 手机审批通知", " · Mobile Approval Notifications")}
                 {deleteNotice}
               </div>
             )}

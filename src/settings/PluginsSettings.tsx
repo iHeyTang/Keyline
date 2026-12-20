@@ -24,7 +24,9 @@ import { Button, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { arrayBufferToBase64 } from "../panels/MicroToolModals";
 import { resolvePluginVersionState } from "../panels/plugin-version-state";
-import { capabilityRiskLabel } from "../panels/capability-model";
+import { ViewPreference } from "../panels/CapabilityPanel";
+import { capabilityRiskLabel, declaredViews, viewKey } from "../panels/capability-model";
+import { capabilities } from "../panels/capability-rpc";
 import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import {
@@ -406,9 +408,15 @@ export function PluginsSettings({
   onOpenMarketplace?: () => void;
 }) {
   const { tr, isEn, locale } = useI18n();
-  const [rawPlugins, setRawPlugins] = useState<KeylinePluginRecord[]>([]);
+  const [rawPlugins, setRawPlugins] = useState<KeylinePluginRecord[] | null>(null);
+  const [panels, setPanels] = useState<{
+    catalog: KeylinePluginRecord[];
+    views: ReturnType<typeof declaredViews>;
+    failed?: boolean;
+  }>();
+  const catalogRequest = useRef(0);
   const plugins = useMemo(
-    () => rawPlugins.map((p) => ({ ...p, manifest: localizePluginManifest(p.manifest, locale) })),
+    () => (rawPlugins ?? []).map((p) => ({ ...p, manifest: localizePluginManifest(p.manifest, locale) })),
     [rawPlugins, locale],
   );
   const [loading, setLoading] = useState(true);
@@ -442,7 +450,8 @@ export function PluginsSettings({
   );
   const installCompletionSeqRef = useRef(installSnapshot.completionSeq);
 
-  const loadPlugins = useCallback(async (opts?: { silent?: boolean }) => {
+  const loadPlugins = useCallback(async (opts?: { silent?: boolean; onlyIfChanged?: boolean }) => {
+    const request = ++catalogRequest.current;
     if (opts?.silent) {
       setRefreshing(true);
     } else {
@@ -451,18 +460,43 @@ export function PluginsSettings({
     setError(null);
     try {
       const list = await workspaceRpc<KeylinePluginRecord[]>("plugins_list");
-      setRawPlugins(Array.isArray(list) ? list : []);
+      if (request !== catalogRequest.current) return;
+      if (!Array.isArray(list)) throw new Error(translate("无法读取插件列表", "Could not load plugins"));
+      setRawPlugins(previous => opts?.onlyIfChanged && previous?.length === list.length &&
+        previous.every((p, i) => p.slug === list[i].slug && p.updatedAt === list[i].updatedAt && p.enabled === list[i].enabled)
+        ? previous : list);
     } catch (err) {
-      setError(errorText(err));
+      if (request === catalogRequest.current) setError(errorText(err));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request === catalogRequest.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadPlugins();
+    const unlisten = listen("plugin-capabilities-changed", () => {
+      void loadPlugins({ silent: true, onlyIfChanged: true });
+    });
+    return () => {
+      catalogRequest.current++;
+      void unlisten.then(off => off()).catch(() => {});
+    };
   }, [loadPlugins]);
+
+  // Resolve both built-in and installed views from the same capability snapshot.
+  useEffect(() => {
+    if (!isTauri() || !rawPlugins) return;
+    let active = true;
+    void capabilities.list({}).then(snapshot => {
+      if (active) setPanels({ catalog: rawPlugins, views: snapshot.plugins.flatMap(declaredViews) });
+    }).catch(() => {
+      if (active) setPanels({ catalog: rawPlugins, views: [], failed: true });
+    });
+    return () => { active = false; };
+  }, [rawPlugins]);
 
   useEffect(() => {
     let active = true;
@@ -568,7 +602,7 @@ export function PluginsSettings({
     setError(null);
     try {
       const dirPath = await invoke<string | null>("agent_sync_pick_folder", {
-        title: translate("选择能力插件目录（含 manifest.json）", "Select Plugin Directory (containing manifest.json)"),
+        title: translate("选择插件目录（含 manifest.json）", "Select Plugin Directory (containing manifest.json)"),
       });
       if (!dirPath) return;
       await inspectSource({ directoryPath: dirPath });
@@ -587,7 +621,7 @@ export function PluginsSettings({
       setPendingSource(null);
       await loadPlugins({ silent: true });
       showNotice(translate(
-        "已安装能力插件「{name}」v{version}",
+        "已安装插件「{name}」v{version}",
         "Installed plugin \"{name}\" v{version}",
         { name: installed.manifest.name, version: installed.manifest.version },
       ));
@@ -604,7 +638,7 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_toggle", { slug, enabled });
       await loadPlugins({ silent: true });
-      showNotice(enabled ? translate("已启用能力插件", "Plugin enabled") : translate("已停用能力插件", "Plugin disabled"));
+      showNotice(enabled ? translate("已启用插件", "Plugin enabled") : translate("已停用插件", "Plugin disabled"));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -623,7 +657,7 @@ export function PluginsSettings({
     try {
       await workspaceRpc("plugin_uninstall", { slug: target.slug, purgeData });
       await loadPlugins({ silent: true });
-      showNotice(translate("已卸载能力插件「{name}」", "Uninstalled plugin \"{name}\"", { name: target.manifest.name }));
+      showNotice(translate("已卸载插件「{name}」", "Uninstalled plugin \"{name}\"", { name: target.manifest.name }));
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -642,6 +676,9 @@ export function PluginsSettings({
   }, []);
 
   const detailPlugin = detailSlug ? plugins.find((p) => p.slug === detailSlug) ?? null : null;
+  const views = panels?.catalog === rawPlugins ? panels.views : [];
+  const builtinViews = views.filter(view => !plugins.some(plugin => plugin.slug === view.slug));
+  const detailViews = views.filter(view => view.slug === detailSlug);
 
   useEffect(() => {
     if (!detailSlug) {
@@ -700,11 +737,7 @@ export function PluginsSettings({
     <section className="settings-page kplugin-settings-page" aria-labelledby="plugins-settings-heading">
       <SettingsHeading
         id="plugins-settings-heading"
-        title={tr("能力插件", "Plugins")}
-        description={tr(
-          "按需安装 .kplugin 能力插件，扩展交互终端、Worktree 环境与端口隔离以及外部连接器；未安装时本体保持零冗余。",
-          "Install .kplugin packages on demand to add interactive terminals, Worktree environment & port isolation, and external connectors—zero bloat when not installed.",
-        )}
+        title={tr("插件", "Plugins")}
       />
 
       <input
@@ -715,16 +748,8 @@ export function PluginsSettings({
         onChange={(e) => { void handleFileChange(e); }}
       />
 
-      <p className="kplugin-page-lead">
-        {isEn ? (
-          <>Extend interactive terminals, Worktree environment isolation, and external connectors via <code>.kplugin</code> packages—zero bloat when uninstalled.</>
-        ) : (
-          <>通过 <code>.kplugin</code> 按需扩展交互终端、Worktree 环境隔离与外部连接器，未安装时本体零冗余。</>
-        )}
-      </p>
-
       {/* Installed Plugins Section */}
-      <div className="pp-set-section">
+      <div className="pp-set-section" data-settings-target="installed-plugins">
         <div className="pp-set-section-head pp-set-section-head-bar kplugin-section-bar">
           <div className="pp-set-section-title-group">
             <h3>{tr("已安装插件", "Installed Plugins")}</h3>
@@ -780,7 +805,7 @@ export function PluginsSettings({
           {loading ? (
             <div className="pp-set-card">
               <div className="pp-set-row">
-                <span className="pp-set-desc" role="status">{tr("正在读取已安装的能力插件…", "Loading installed plugins…")}</span>
+                <span className="pp-set-desc" role="status">{tr("正在读取已安装的插件…", "Loading installed plugins…")}</span>
               </div>
             </div>
           ) : plugins.length === 0 ? (
@@ -789,7 +814,7 @@ export function PluginsSettings({
                 <PlugGlyph size={20} />
               </div>
               <div className="kplugin-empty-copy">
-                <div className="kplugin-empty-title">{tr("暂未安装能力插件", "No Plugins Installed")}</div>
+                <div className="kplugin-empty-title">{tr("暂未安装插件", "No Plugins Installed")}</div>
                 <p className="kplugin-empty-desc">
                   {isEn ? (
                     <>Import a local <code>.kplugin</code> package or development folder to enable on demand, or drag and drop it here.</>
@@ -841,6 +866,7 @@ export function PluginsSettings({
                   <div
                     key={plugin.slug}
                     className="kplugin-item"
+                    data-settings-target={"plugin:" + plugin.slug}
                     data-disabled={!plugin.enabled ? "true" : undefined}
                   >
                     <div className="kplugin-item-top">
@@ -980,6 +1006,24 @@ export function PluginsSettings({
         </div>
       </div>
 
+      {panels?.catalog === rawPlugins && panels.failed && (
+        <p className="pp-set-desc" role="alert">
+          {tr("未能读取侧栏面板，请刷新插件列表重试。", "Could not load sidebar panels. Refresh the plugin list to try again.")}
+        </p>
+      )}
+      {builtinViews.length > 0 && (
+        <div className="pp-set-section" data-settings-target="builtin-panels">
+          <div className="pp-set-section-head"><h3>{tr("内置面板", "Built-in Panels")}</h3></div>
+          <div className="pp-set-card">
+            {builtinViews.map(view => (
+              <div className="pp-set-row" key={viewKey(view)}>
+                <ViewPreference view={view} />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Capability overview when no plugins installed yet */}
       {!loading && plugins.length === 0 && (
         <div className="pp-set-section">
@@ -994,7 +1038,7 @@ export function PluginsSettings({
                   className="pp-set-inline-btn"
                   onClick={onOpenMarketplace}
                 >
-                  {tr("前往模板广场浏览 →", "Browse Marketplace →")}
+                  {tr("前往插件广场 →", "Browse Marketplace →")}
                 </button>
               </div>
             )}
@@ -1033,7 +1077,7 @@ export function PluginsSettings({
             className="pp-set-inline-btn"
             onClick={onOpenMarketplace}
           >
-            {tr("前往模板广场 →", "Browse Marketplace →")}
+            {tr("前往插件广场 →", "Browse Marketplace →")}
           </button>
         </div>
       )}
@@ -1055,12 +1099,12 @@ export function PluginsSettings({
         title={importPreview ? (() => {
           const importVerState = resolvePluginVersionState(importPreview.version, importPreview.existingVersion);
           const modalTitle = importVerState === "upgrade"
-            ? tr("升级能力插件：{name}", "Upgrade Plugin: {name}", { name: importPreview.name })
+            ? tr("升级插件：{name}", "Upgrade Plugin: {name}", { name: importPreview.name })
             : importVerState === "up_to_date"
-              ? tr("重装能力插件：{name}", "Reinstall Plugin: {name}", { name: importPreview.name })
+              ? tr("重装插件：{name}", "Reinstall Plugin: {name}", { name: importPreview.name })
               : importVerState === "local_newer"
-                ? tr("降级能力插件：{name}", "Downgrade Plugin: {name}", { name: importPreview.name })
-                : tr("安装能力插件：{name}", "Install Plugin: {name}", { name: importPreview.name });
+                ? tr("降级插件：{name}", "Downgrade Plugin: {name}", { name: importPreview.name })
+                : tr("安装插件：{name}", "Install Plugin: {name}", { name: importPreview.name });
           return (
             <ModalTitleWithClose
               title={modalTitle}
@@ -1737,6 +1781,14 @@ export function PluginsSettings({
 
                 {/* Right Specification, Runtime & Permissions Inspector Sidebar */}
                 <aside className="kl-pd-sidebar">
+                  {detailViews.length > 0 && (
+                    <div className="kl-pd-side-group">
+                      <h4 className="kl-pd-block-heading">{tr("侧栏面板", "Sidebar Panels")}</h4>
+                      <div className="kl-pd-check-rows">
+                        {detailViews.map(view => <ViewPreference key={viewKey(view)} view={view} />)}
+                      </div>
+                    </div>
+                  )}
                   <div className="kl-pd-side-group">
                     <h4 className="kl-pd-block-heading">{tr("安全校验", "Security Checks")}</h4>
                     <div className="kl-pd-check-rows">
@@ -1869,7 +1921,7 @@ export function PluginsSettings({
             closeLabel={tr("关闭", "Close")}
             onClose={() => setConfirmUninstallPlugin(null)}
           />
-        ) : tr("卸载能力插件", "Uninstall Plugin")}
+        ) : tr("卸载插件", "Uninstall Plugin")}
         onPointerDown={(event) => {
           uninstallBackdropDownRef.current = event.target === event.currentTarget;
         }}

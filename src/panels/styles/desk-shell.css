@@ -3213,26 +3213,103 @@ button.pp-list-row[aria-selected="true"],
   user-select: none;
 }
 
+.pp-settings-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: 12px 12px 6px;
+  padding: 0 8px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--pp-row-selected);
+  color: var(--keyline-text-secondary);
+}
+
+.pp-settings-search:focus-within {
+  outline: 2px solid var(--keyline-accent);
+}
+
+.pp-settings-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  padding: 0;
+  background: transparent;
+  color: var(--keyline-text-primary);
+  font: 13px var(--keyline-font-sans);
+  user-select: text;
+}
+
+.pp-settings-search button {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 16px;
+  padding: 0 2px;
+}
+
+.pp-settings-result {
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+
+.pp-settings-result small {
+  display: block;
+  margin-top: 2px;
+  color: var(--keyline-text-secondary);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-regular);
+}
+
+.pp-settings-body .pp-settings-highlight {
+  outline: 2px solid color-mix(in srgb, var(--keyline-accent) 70%, transparent);
+  outline-offset: 3px;
+  border-radius: 9px;
+  scroll-margin-block: 8px;
+}
+
+.pp-settings-body :is(.pp-conn-live-item, .pp-conn-tile, .perm-row).pp-settings-highlight {
+  outline-offset: -2px;
+}
+
+.pp-settings-body .settings-row.pp-settings-highlight {
+  outline: none;
+  position: relative;
+}
+
+.pp-settings-body .settings-row.pp-settings-highlight::after {
+  content: "";
+  position: absolute;
+  inset: 2px -10px;
+  pointer-events: none;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--keyline-accent) 70%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent) 4%, transparent);
+}
+
 .pp-settings-rail-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
-  padding: 12px 8px 16px;
+  padding: 6px 8px 14px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .pp-settings-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .pp-settings-nav-title {
-  padding: 0 10px 5px;
+  padding: 0 10px 3px;
   font-size: 11px;
   font-weight: var(--keyline-font-weight-medium);
   color: var(--pp-ink-faint);
@@ -3244,8 +3321,8 @@ button.pp-list-row[aria-selected="true"],
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 31px;
-  padding: 0 10px;
+  min-height: 28px;
+  padding-inline: 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -3268,6 +3345,7 @@ button.pp-list-row[aria-selected="true"],
   color: var(--keyline-text-primary);
 }
 
+.pp-settings-nav-item[aria-selected="true"],
 .pp-settings-nav-item[aria-current="page"] {
   background: var(--pp-row-selected);
   color: var(--keyline-text-primary);

@@ -2100,10 +2100,10 @@ export function PartnerConnectorsSection({
                     {(activePlatformMeta?.supportsRemoteApproval) && (
                       <div className="pp-set-row">
                         <div className="pp-set-copy">
-                          <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
+                          <span className="pp-set-label">{tr("手机审批通知", "Mobile Approval Notifications")}</span>
                           <span className="pp-set-desc">
                             {tr(
-                              "所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。",
+                              "审批先在桌面提醒，超时未处理时转发至「设置 → 通知与提醒」指定的手机渠道。",
                               "All approvals notify on desktop first by default. If unhandled after timeout, they are forwarded to the single channel configured in Settings → Notifications & Reminders.",
                             )}
                           </span>
@@ -2287,10 +2287,10 @@ export function PartnerConnectorsSection({
                         {(activePlatformMeta?.supportsRemoteApproval) && (
                           <div className="pp-set-row">
                             <div className="pp-set-copy">
-                              <span className="pp-set-label">{tr("手机远程拍板", "Mobile Remote Decisions")}</span>
+                              <span className="pp-set-label">{tr("手机审批通知", "Mobile Approval Notifications")}</span>
                               <span className="pp-set-desc">
                                 {tr(
-                                  "所有审批默认由桌面端最先通知；超时未处理时统一转发至「设置 → 通知与提醒」指定的唯一渠道。",
+                                  "审批先在桌面提醒，超时未处理时转发至「设置 → 通知与提醒」指定的手机渠道。",
                                   "All approvals notify on desktop first by default. If unhandled after timeout, they are forwarded to the single channel configured in Settings → Notifications & Reminders.",
                                 )}
                               </span>

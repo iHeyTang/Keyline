@@ -519,7 +519,7 @@ export function CommandPaletteModal({
         title: tr("打开系统设置", "Open Settings"),
         shortcut: `${modKey},`,
         keywords: ["settings", "preferences", "shezhi", "设置", "引擎", "通知"],
-        onSelect: () => onNavigate("settings", "runtimes"),
+        onSelect: () => onNavigate("settings", "general"),
       },
     ];
 

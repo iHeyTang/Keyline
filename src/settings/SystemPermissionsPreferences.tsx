@@ -171,7 +171,7 @@ export function SystemPermissionsPreferences() {
       && (item.kind === "microphone" || item.kind === "speech_recognition" || item.kind === "notifications");
 
     return (
-      <div key={item.kind} className="perm-row">
+      <div key={item.kind} className="perm-row" data-settings-target={"permission-" + item.kind}>
         <span className="perm-row-icon" data-tone={status.tone} aria-hidden="true">
           <PermissionGlyph kind={item.kind} size={15} />
         </span>

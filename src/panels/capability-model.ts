@@ -1,3 +1,4 @@
+import type { CapabilityPlugin } from "../../packages/agent/plugins/capability-types.ts";
 import { tr } from "../shared/i18n.ts";
 import { defaultFormValues, extractSchemaFields, type SchemaField } from "../shared/tool-schema-form.ts";
 
@@ -134,7 +135,7 @@ export function singleFieldUpdate(name: string, original: unknown, value: string
 
 /** A callable action, web origin or connected account never creates a sidebar.
  * Only explicitly contributed resource views can be pinned by the user. */
-export function declaredViews(plugin: import("../../packages/agent/plugins/capability-types.ts").CapabilityPlugin) {
+export function declaredViews(plugin: CapabilityPlugin) {
   const entries = new Map<string,{id:string;title:string;slug:string}>();
   for (const {view} of plugin.resources) {
     if (view && !entries.has(view.id)) entries.set(view.id,{slug:plugin.slug,id:view.id,title:view.title});
@@ -144,4 +145,30 @@ export function declaredViews(plugin: import("../../packages/agent/plugins/capab
 
 export function viewKey(view:{slug:string;id:string}) {
   return "keyline.resource-view." + JSON.stringify([view.slug,view.id]);
+}
+
+export type ManagedAccount = { endpointId: string } | { slug: string; accountId: string };
+
+export function accountSubscriptions(plugin: CapabilityPlugin, accountId: string) {
+  return plugin.eventSources.filter(source => source.delivery.includes("webhook")
+    && plugin.resources.some(resource => resource.id === source.resource && resource.account === accountId));
+}
+
+// Scope both identities and account declarations. A different account on the same plugin
+// must not expose its QR, subscription controls or OAuth action in this configuration.
+export function managedAccountPlugins(plugins: CapabilityPlugin[], target: ManagedAccount): CapabilityPlugin[] {
+  return plugins.flatMap(plugin => {
+    if ("slug" in target) {
+      if (plugin.slug !== target.slug) return [];
+      const accounts = plugin.accounts.filter(a => a.mcpUrl && a.id === target.accountId);
+      const identities = plugin.identities.filter(i => i.account === target.accountId);
+      return accounts.length ? [{ ...plugin, accounts, identities }] : [];
+    }
+    return plugin.identities.flatMap(identity => {
+      if ((identity.parentEndpointId ?? identity.endpointId) !== target.endpointId) return [];
+      const accounts = plugin.accounts.filter(a => !a.mcpUrl && a.id === identity.account);
+      if (!accounts.length || (!identity.authorization && !accountSubscriptions(plugin, identity.account).length)) return [];
+      return [{ ...plugin, accounts, identities: [identity] }];
+    });
+  });
 }

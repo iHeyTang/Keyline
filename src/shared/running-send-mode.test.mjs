@@ -117,7 +117,7 @@ test("readRunningSendMode and writeRunningSendMode persist and recover cleanly",
 test("MatterXrayView removes standalone interrupt picker and delegates running send shortcuts to AgentComposer", () => {
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const composerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentComposer.tsx"), "utf8");
-  const settingsSrc = fs.readFileSync(path.join(repoRoot, "src/settings/ShortcutPreferences.tsx"), "utf8");
+  const settingsSrc = fs.readFileSync(path.join(repoRoot, "src/settings/GeneralPreferences.tsx"), "utf8");
 
   assert.doesNotMatch(xraySrc, /MatterDeliveryModePicker/);
   assert.doesNotMatch(xraySrc, /打断并执行/);

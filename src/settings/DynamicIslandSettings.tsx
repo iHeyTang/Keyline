@@ -344,26 +344,6 @@ export function DynamicIslandSettings({
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="dynamic-island-alerts">{tr("在灵动岛弹出提醒", "Show alerts in Dynamic Island")}</label>
-              <SettingsInfoTip content={tr("开启后待拍板审批、任务完成和插件提醒会从灵动岛轻盈滑出；与桌宠同时开启时可在「通知与提醒」设置主次路由。", "Approvals, completions, and plugin alerts slide out from the island. Configure priority between Island and Desktop Pet in Notifications.")} />
-            </div>
-            <div className="pp-set-control di-set-inline">
-              {onOpenNotifications && (
-                <Button variant="text" size="small" onClick={onOpenNotifications}>
-                  {tr("提醒路由 →", "Alert Routing →")}
-                </Button>
-              )}
-              <Switch
-                id="dynamic-island-alerts"
-                checked={settings.alertsEnabled}
-                aria-label={tr("在灵动岛弹出提醒", "Show alerts in Dynamic Island")}
-                onChange={(e) => void persist({ ...settings, alertsEnabled: e.target.checked })}
-              />
-            </div>
-          </div>
-
-          <div className="pp-set-row">
-            <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-follow-display">{tr("多屏时跟随鼠标所在显示器", "Follow cursor display on multi-monitor")}</label>
               <SettingsInfoTip content={tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")} />
             </div>
@@ -408,6 +388,24 @@ export function DynamicIslandSettings({
               />
               <span className="di-width-readout">{settings.expandedWidth}px</span>
             </div>
+          </div>
+
+          <div className="pp-set-row">
+            <div className="pp-set-copy">
+              <span className="pp-set-label">{tr("灵动岛提醒", "Dynamic Island Alerts")}</span>
+              <span className="pp-set-desc">
+                {settings.alertsEnabled === false
+                  ? tr("已关闭", "Off")
+                  : visible
+                    ? tr("已开启", "On")
+                    : tr("已开启 · 灵动岛当前隐藏", "On · Dynamic Island hidden")}
+              </span>
+            </div>
+            {onOpenNotifications && (
+              <Button variant="text" size="small" onClick={onOpenNotifications}>
+                {tr("管理提醒 →", "Manage Alerts →")}
+              </Button>
+            )}
           </div>
         </div>
         {error && <p className="pp-field-error" role="alert">{error}</p>}

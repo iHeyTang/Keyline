@@ -3,7 +3,7 @@ import test from "node:test";
 import { feishuBinding } from "../../packages/agent/connectors/plugins/feishu-capabilities.ts";
 import { coerceFormValues } from "../shared/tool-schema-form.ts";
 import {
-  actionFields, declaredViews, viewKey, capabilityCitation, choiceAction, choiceValues, resourcePreview, safeCapabilityUrl, singleFieldUpdate,
+  managedAccountPlugins, actionFields, declaredViews, viewKey, capabilityCitation, choiceAction, choiceValues, resourcePreview, safeCapabilityUrl, singleFieldUpdate,
 } from "./capability-model.ts";
 
 const actions = feishuBinding({ store: { listEndpoints: () => [] } }).plugin.actions
@@ -78,4 +78,30 @@ test("only explicit resource views can appear in the sidebar, regardless of acti
   const views = declaredViews({...sample,resources:[resource,{view:{...resource.view,section:"Assigned"}}]});
   assert.deepEqual(views,[{slug:sample.slug,id:"board",title:"Tickets"}]);
   assert.notEqual(viewKey(views[0]),viewKey({...views[0],slug:"another"}));
+});
+
+test("account settings isolate QR, subscriptions and standalone OAuth for mixed plugins", () => {
+  const plugin = {
+    slug: "test",
+    accounts: [{id:"bot"}, {id:"personal"}, {id:"feed"}, {id:"studio", mcpUrl:"https://example.com/mcp"}],
+    identities: [
+      {account:"bot", endpointId:"one"},
+      ...["one", "two"].flatMap(id => [
+        {account:"personal", endpointId:id + "-personal", parentEndpointId:id, authorization:{kind:"qr", endpointId:id}},
+        {account:"feed", endpointId:id},
+      ]),
+      {account:"studio", endpointId:"oauth"},
+    ],
+    resources:[{id:"updates", account:"feed"}],
+    eventSources:[{resource:"updates", delivery:["webhook"]}],
+  };
+  const forOne = managedAccountPlugins([plugin], {endpointId:"one"});
+  assert.deepEqual(forOne.map(p => p.identities.map(i => i.endpointId)), [["one-personal"], ["one"]]);
+  assert.deepEqual(forOne.map(p => p.accounts.map(a => a.id)), [["personal"], ["feed"]]);
+  const standalone = managedAccountPlugins([plugin], {slug:"test", accountId:"studio"});
+  assert.deepEqual(standalone[0].identities.map(i => i.endpointId), ["oauth"]);
+  assert.deepEqual(standalone[0].accounts.map(a => a.id), ["studio"]);
+  assert.deepEqual(managedAccountPlugins([plugin], {slug:"other", accountId:"studio"}), []);
+  assert.deepEqual(managedAccountPlugins([plugin], {endpointId:"oauth"}), []);
+  assert.deepEqual(managedAccountPlugins([plugin], {endpointId:"two-personal"}), []);
 });
