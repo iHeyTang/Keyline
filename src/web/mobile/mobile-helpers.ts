@@ -8,6 +8,7 @@ import type {
   MatterSummary,
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
+import { matterAttention } from "../../shared/matter-attention.ts";
 import {
   countPendingChatApprovalsByChannel,
   normalizeApprovalRequests,
@@ -138,6 +139,7 @@ export function describeMobileMatterStatus(
 
 export function filterMobileMatters(params: {
   matters: readonly MatterSummary[];
+  pendingApprovalsByMatter?: ReadonlyMap<string, ApprovalRequest>;
   filter: MobileTaskFilter;
   projectId: string;
   query: string;
@@ -157,7 +159,8 @@ export function filterMobileMatters(params: {
   const searched = normalizedQuery
     ? scopedByProject.filter((m) => {
         const owner = agentsById.get(m.ownerAgentId || m.task.ownerAgentId || "");
-        const haystack = `${m.task.title} ${m.bossSummary ?? ""} ${m.task.text ?? ""} ${owner?.name ?? ""}`.toLowerCase();
+        const attention = matterAttention(m, params.pendingApprovalsByMatter?.get(m.task.id));
+        const haystack = `${m.task.title} ${m.bossSummary ?? ""} ${m.task.text ?? ""} ${owner?.name ?? ""} ${attention?.text ?? ""}`.toLowerCase();
         return haystack.includes(normalizedQuery);
       })
     : scopedByProject;

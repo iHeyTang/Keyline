@@ -291,6 +291,31 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
   assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
 
+test("v19 keeps v18 paused schedules and change baselines intact", (t) => {
+  const dir = makeTempDir(t);
+  const old = new AgentStore(dir);
+  const { id } = old.createSchedule({
+    requestId: "legacy", title: "存量规则", text: "核对库存", startsAt: Date.now() + 3600000,
+    cadence: "daily", timeZone: "Asia/Shanghai", onlyNotifyOnChange: true,
+  });
+  old.setScheduleEnabled(id, false);
+  old.background.recordScheduleToolOutputHash(id, "prior", false, Date.now());
+  const before = old.background.schedule(id);
+  old.db.exec(`
+    ALTER TABLE task_schedules DROP COLUMN schedule_config_json;
+    DELETE FROM schema_migrations WHERE version > 18;
+    UPDATE schema_meta SET value='18' WHERE key='schema_version';
+    PRAGMA user_version=18;
+  `);
+  old.close();
+  const migrated = new AgentStore(dir);
+  t.after(() => migrated.close());
+  assert.ok(migrated.migrationReport.backupPath);
+  assert.ok(migrated.migrationReport.appliedVersions.includes(19));
+  assert.deepEqual(migrated.background.schedule(id), before);
+  assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});
+
 test("v18 adds durable partner creation to v17 without changing existing matter state", t => {
   const dir = makeTempDir(t);
   const old = new AgentStore(dir);

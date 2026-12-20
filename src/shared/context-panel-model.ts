@@ -18,6 +18,7 @@ export interface ContextTaskSnapshotInput {
 
 export interface BackgroundTaskPayload {
   contextId: string;
+  projectId?: string;
   title: string;
   text: string;
   ownerAgentId?: string;
@@ -113,26 +114,58 @@ export function formatBackgroundTaskContextBadge(snapshot: Pick<
   return null;
 }
 
+export function backgroundTaskMaterials(snapshot: ContextTaskSnapshotInput) {
+  const items: Array<{ key: string; kind: "folder" | "file" | "text" | "image"; label: string; detail: string }> = [];
+  const image = snapshot.selectedImage;
+  if (image && !(snapshot.appId === "com.apple.finder" && snapshot.selectedFiles?.length)) {
+    const label = image.name?.trim() || tr("选中图片", "Selected image");
+    items.push({ key: "image", kind: "image", label, detail: label });
+  }
+  for (const file of snapshot.selectedFiles ?? []) {
+    items.push({ key: "file:" + file.id, kind: "file", label: file.name, detail: file.name });
+  }
+  for (const folder of snapshot.selectedFolders ?? []) {
+    items.push({ key: "folder:" + folder.id, kind: "folder", label: folder.name, detail: folder.path });
+  }
+  if (snapshot.selectedText?.trim()) {
+    const label = formatBackgroundTaskContextBadge({ selectedText: snapshot.selectedText })!.label;
+    items.push({ key: "text", kind: "text", label, detail: snapshot.selectedText.trim() });
+  }
+  return items;
+}
+
+export function selectTaskMaterials(snapshot: ContextTaskSnapshotInput, excluded: readonly string[]): ContextTaskSnapshotInput {
+  return {
+    ...snapshot,
+    selectedImage: excluded.includes("image") || (snapshot.appId === "com.apple.finder" && snapshot.selectedFiles?.length)
+      ? null : snapshot.selectedImage,
+    selectedFiles: snapshot.selectedFiles?.filter((f) => !excluded.includes("file:" + f.id)),
+    selectedFolders: snapshot.selectedFolders?.filter((f) => !excluded.includes("folder:" + f.id)),
+    selectedText: excluded.includes("text") ? null : snapshot.selectedText,
+  };
+}
+
 export function buildBackgroundTaskPayload(params: {
   instruction: string;
   snapshot: ContextTaskSnapshotInput;
   ownerAgentId?: string | null;
+  projectId?: string | null;
+  excluded?: readonly string[];
 }): BackgroundTaskPayload | null {
   const instruction = params.instruction.trim();
   if (!instruction) return null;
 
-  const { snapshot } = params;
+  const snapshot = selectTaskMaterials(params.snapshot, params.excluded ?? []);
   const selectedText = snapshot.selectedText?.trim() ?? "";
   const files = snapshot.selectedFiles ?? [];
   const folders = snapshot.selectedFolders ?? [];
   const attachments: { contextId: string; id: string }[] = [];
 
-  // Mirror native Finder handoff: avoid attaching Finder's icon thumbnail alongside real files.
-  const skipFinderIconImage = snapshot.appId === "com.apple.finder" && files.length > 0;
-  if (snapshot.selectedImage && !skipFinderIconImage) {
+  if (snapshot.selectedImage) {
     attachments.push({ contextId: snapshot.contextId, id: snapshot.selectedImage.id });
   }
-  for (const file of files.slice(0, Math.max(0, 6 - attachments.length))) {
+  if (files.length + attachments.length > 6) return null;
+  for (const file of files) {
     attachments.push({ contextId: snapshot.contextId, id: file.id });
   }
 
@@ -160,6 +193,7 @@ export function buildBackgroundTaskPayload(params: {
   const cleanOwner = params.ownerAgentId?.trim() || undefined;
   return {
     contextId: snapshot.contextId,
+    ...(params.projectId ? { projectId: params.projectId } : {}),
     title,
     text: sections.join("\n\n"),
     ...(cleanOwner ? { ownerAgentId: cleanOwner } : {}),

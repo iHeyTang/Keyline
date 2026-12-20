@@ -3,6 +3,7 @@ import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
+import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
@@ -23,12 +24,14 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileTasksTab({
   store,
+  attentionCounts,
   onOpenMatter,
   onOpenNewTask,
   leading,
 }: {
   store: MobileWorkspaceStore;
-  onOpenMatter: (taskId: string) => void;
+  attentionCounts: string;
+  onOpenMatter: (taskId: string, target?: MatterAttentionTarget) => void;
   onOpenNewTask: (projectId?: string) => void;
   leading: ReactNode;
 }) {
@@ -44,6 +47,7 @@ export function MobileTasksTab({
     [store.projects],
   );
 
+  const pendingApprovalsByMatter = useMemo(() => pendingByMatter(store.pendingApprovals), [store.pendingApprovals]);
   const { items, counts } = useMemo(
     () =>
       filterMobileMatters({
@@ -52,18 +56,10 @@ export function MobileTasksTab({
         projectId: projectFilter,
         query,
         agentsById: store.agentsById,
+        pendingApprovalsByMatter,
       }),
-    [store.matters, filter, projectFilter, query, store.agentsById],
+    [store.matters, filter, projectFilter, query, store.agentsById, pendingApprovalsByMatter],
   );
-
-  const pendingApprovalsByMatter = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const ap of store.pendingApprovals) {
-      const key = ap.rootTaskId || ap.taskId;
-      if (key) map.set(key, (map.get(key) ?? 0) + 1);
-    }
-    return map;
-  }, [store.pendingApprovals]);
 
   const filterChips: Array<{ id: MobileTaskFilter; label: string; count: number }> = [
     { id: "all", label: tr("全部", "All"), count: counts.all },
@@ -84,6 +80,7 @@ export function MobileTasksTab({
       <MobileNavBar
         left={leading}
         title={tr("任务", "Tasks")}
+        subtitle={attentionCounts}
         right={
           <>
             <button
@@ -197,10 +194,9 @@ export function MobileTasksTab({
           {items.map((matter) => {
             const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
             const owner = store.agentsById.get(ownerId);
-            const pendingCount = Math.max(
-              matter.pendingDecisionCount ?? 0,
-              pendingApprovalsByMatter.get(matter.task.id) ?? 0,
-            );
+            const approval = pendingApprovalsByMatter.get(matter.task.id);
+            const attention = matterAttention(matter, approval);
+            const pendingCount = Math.max(matter.pendingDecisionCount ?? 0, approval ? 1 : 0);
             const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
             const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
               pendingApprovalCount: pendingCount,
@@ -210,9 +206,8 @@ export function MobileTasksTab({
             const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
             return (
-              <button
+              <div
                 key={matter.task.id}
-                type="button"
                 className="m-flat-row is-task"
                 onClick={() => onOpenMatter(matter.task.id)}
               >
@@ -222,13 +217,23 @@ export function MobileTasksTab({
 
                 <div className="m-cell-body">
                   <div className="m-cell-top" style={{ alignItems: "flex-start" }}>
-                    <h3 className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</h3>
+                    <button type="button" className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</button>
                     <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
                   </div>
 
-                  {(matter.bossSummary || matter.task.text) && (
-                    <p className="m-task-summary">{matter.bossSummary || matter.task.text}</p>
-                  )}
+                  {attention?.target && store.workstationOnline ? (
+                    <button
+                      type="button"
+                      className="m-task-summary m-task-jump"
+                      aria-label={tr("查看 {title}", "View {title}", { title: attention.text })}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenMatter(matter.task.id, attention.target);
+                      }}
+                    >{attention.text} ›</button>
+                  ) : (matter.bossSummary || matter.task.text || attention?.text) ? (
+                    <p className="m-task-summary">{attention?.text || matter.bossSummary || matter.task.text}</p>
+                  ) : null}
 
                   <div className="m-task-foot">
                     <div className="m-task-owner">
@@ -243,7 +248,7 @@ export function MobileTasksTab({
                     )}
                   </div>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>

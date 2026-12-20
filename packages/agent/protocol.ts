@@ -2304,6 +2304,10 @@ export interface MatterSummary {
   pendingDecisionCount: number;
   subtaskCount: number;
   artifactCount: number;
+  /** Latest output of the current delivery only. Never includes document content or input paths. */
+  latestDeliverable?:
+    | { kind: "artifact"; id: string; name: string }
+    | { kind: "document"; id: string; title: string; revision: number };
   subtasksPreview?: MatterSubtaskPreview[];
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
@@ -2917,7 +2921,15 @@ export interface ScheduleRunHistoryItem {
 
 export type AutomationToolGateMode = "always" | "on_change" | "on_non_empty";
 
+export const SCHEDULE_SETUP_FIELDS = ["agent", "project", "tool", "input", "shortcut", "notification", "time"] as const;
+export type ScheduleSetupField = (typeof SCHEDULE_SETUP_FIELDS)[number];
+
 export interface TaskScheduleInput {
+  /** Imported schedules stay paused until the missing settings have been reviewed locally. */
+  setupRequired?: ScheduleSetupField[];
+  /** A saved prompt is a complete template. Do not prepend the live shortcut again. */
+  useSavedPrompt?: boolean;
+  variableValues?: Record<string, string>;
   orgId?: string;
   projectId?: string | null;
   title: string;

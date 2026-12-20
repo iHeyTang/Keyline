@@ -15,10 +15,10 @@ import {
   canMarkMatterComplete,
   canShelveMatter,
   formatWaitingSummary,
-  isMatterUnseen,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
+import { loadedDeliveryKey } from "../shared/matter-attention";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
@@ -503,6 +503,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   focusedApprovalId,
   onConsumeFocusedApproval,
   initialDocumentId,
+  initialArtifactId,
   onConsumeInitialDocument,
   ownerProvider,
   safetyOverrideMode,
@@ -594,6 +595,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   focusedApprovalId?: string | null;
   onConsumeFocusedApproval?: () => void;
   initialDocumentId?: string | null;
+  initialArtifactId?: string | null;
   onConsumeInitialDocument?: () => void;
   ownerProvider?: RuntimeProviderRecord | null;
   safetyOverrideMode?: ExecutionSafetyMode | null;
@@ -667,11 +669,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const currentMatterForViewHook = xray?.matter ?? fallbackMatter;
   const currentMatterIdForViewHook = currentMatterForViewHook?.task.id ?? "";
-  const currentMatterDeliveredAt = currentMatterForViewHook?.lastDeliveredAt
-    ?? currentMatterForViewHook?.task.finishedAt
-    ?? currentMatterForViewHook?.task.updatedAt
-    ?? 0;
-  const currentMatterUnseen = currentMatterForViewHook ? isMatterUnseen(currentMatterForViewHook) : false;
+  const markKey = loadedDeliveryKey(xray?.matter, fallbackMatter);
 
   useEffect(() => {
     setHeaderMoreOpen(false);
@@ -733,13 +731,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     };
   }, []);
 
-  useEffect(() => {
-    if (!onMarkViewed || !currentMatterIdForViewHook || !currentMatterUnseen || !windowFocused) return;
-    const markKey = `${currentMatterIdForViewHook}:${currentMatterDeliveredAt}`;
-    if (lastMarkedViewedKeyRef.current === markKey) return;
-    lastMarkedViewedKeyRef.current = markKey;
-    onMarkViewed(currentMatterIdForViewHook);
-  }, [onMarkViewed, currentMatterIdForViewHook, currentMatterDeliveredAt, currentMatterUnseen, windowFocused]);
   const [instructing, setInstructing] = useState(false);
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
@@ -849,7 +840,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       activeExtensionId: taskSidebarExtRef.current,
       explicitOpenExtension: browserRevealRequest
         ? "browser"
-        : initialDocumentId
+        : initialDocumentId || initialArtifactId
           ? "files"
           : companionToolRequest
             ? "tools"
@@ -860,7 +851,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       setCompanionToolId(null);
       setCompanionToolHandoff(null);
     }
-  }, [matterId, browserRevealRequest, initialDocumentId, companionToolRequest, taskSidebar.setFullscreen]);
+  }, [matterId, browserRevealRequest, initialDocumentId, initialArtifactId, companionToolRequest, taskSidebar.setFullscreen]);
 
   useEffect(() => {
     if (!taskSwitcherOpen) return;
@@ -1087,6 +1078,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   const onOpenAgent = useCallback((agentId: string) => {
     onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`);
   }, [onOpenLink]);
+
+  useEffect(() => {
+    if (!initialArtifactId || !xray || xray.matter.task.id !== matterId) return;
+    if ((fallbackMatter?.lastDeliveredAt ?? 0) > (xray.matter.lastDeliveredAt ?? 0)) return;
+    const artifact = artifactsById.get(initialArtifactId);
+    if (artifact) openArtifactPreview(artifact);
+    else if (!embedded) taskSidebar.openExtension("files");
+    onConsumeInitialDocument?.();
+  }, [initialArtifactId, xray, matterId, fallbackMatter?.lastDeliveredAt, artifactsById, openArtifactPreview, embedded, taskSidebar.openExtension, onConsumeInitialDocument]);
 
   useEffect(() => {
     if (!initialDocumentId || !matterId) return;
@@ -1483,6 +1483,13 @@ export const MatterXrayView = memo(function MatterXrayView({
     resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen || embeddedPreviewArtifact ? "doc" : "thread") : "page"}`,
     contentVersion: threadContentVersion,
   });
+
+  useEffect(() => {
+    if (!onMarkViewed || !currentMatterIdForViewHook || !markKey || !windowFocused || threadScroll.showLatest) return;
+    if (lastMarkedViewedKeyRef.current === markKey) return;
+    lastMarkedViewedKeyRef.current = markKey;
+    onMarkViewed(currentMatterIdForViewHook);
+  }, [onMarkViewed, currentMatterIdForViewHook, markKey, windowFocused, threadScroll.showLatest]);
 
   const matterSlashCommands = useMemo(
     () => SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),

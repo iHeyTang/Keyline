@@ -965,6 +965,10 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   background: transparent;
 }
 
+.m-list-cell[data-target] {
+  background: color-mix(in srgb, var(--m-accent) 9%, transparent);
+}
+
 .m-cell-body {
   flex: 1;
   min-width: 0;
@@ -1122,6 +1126,20 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   font-weight: 600;
   line-height: 1.38;
   overflow-wrap: anywhere;
+}
+
+.m-flat-row.is-task :is(button.m-task-title, button.m-task-summary) {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-flat-row.is-task button.m-task-jump {
+  color: var(--m-accent);
+  min-height: 28px;
 }
 
 .m-task-title {

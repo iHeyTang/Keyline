@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { KEYLINE_APP_VERSION, scrubDiagnosticText } from "./diagnostics-updater.ts";
 import { assertAppVersionCompatible } from "./version-compat.ts";
+import { computeScheduleOccurrences } from "./background-store.ts";
+import { scheduleConfig, scheduleVariableIssues } from "./schedule-config.ts";
+import { normalizeToolGateMode } from "./automation-pipeline.ts";
 import {
   createZipArchive,
   extractZipArchive,
@@ -37,6 +40,7 @@ import type {
   ExecutionSafetyMode,
   KtoolImportPreview,
   QuickAction,
+  ScheduleSetupField,
   TaskSchedule,
   TaskScheduleCadence,
   ToolRegistryRecord,
@@ -168,6 +172,16 @@ export interface KpackAutomationDraftEntry {
   workflowMode?: TaskSchedule["workflowMode"];
   requireApprovalOnWrite?: boolean;
   preferredPartnerKey?: string;
+  // Only package-local references and portable behavior. Never serialize local IDs,
+  // tool inputs, variable values, notification destinations, or previous run state.
+  toolSlug?: string;
+  playbookKey?: string;
+  toolGateMode?: TaskSchedule["toolGateMode"];
+  onlyNotifyOnChange?: boolean;
+  useSavedPrompt?: boolean;
+  localTime?: string;
+  weekday?: number;
+  setupRequired?: ScheduleSetupField[];
 }
 
 export interface KpackCompatibility {
@@ -274,6 +288,7 @@ export interface KpackPreflightResult {
     pluginSlugs?: string[];
   };
   linkedSuggestions: {
+    agentIds?: string[];
     playbookIds: string[];
     toolIds: string[];
     skillIds: string[];
@@ -370,7 +385,7 @@ export interface InstallKpackResult {
     playbooks: Array<{ id: string; title: string }>;
     tools: Array<{ id: string; slug: string; title: string }>;
     skills: Array<{ id: string; name: string }>;
-    automations: Array<{ id: string; title: string }>;
+    automations: Array<{ id: string; title: string; setupRequired?: ScheduleSetupField[] }>;
     plugins: Array<{ slug: string; name: string; version: string; hasConnectors?: boolean }>;
   };
   skipped: string[];
@@ -527,6 +542,25 @@ export function sanitizeTextForShare(
   }
 
   return { text: out, redactedCount: total };
+}
+
+// A path in an instruction points to the author's own data. Keep a fillable
+// placeholder instead of leaving the file name under a different home folder.
+function sanitizeTemplatePrompt(input: string, sourceLabel: string, findings: SanitizationFinding[]) {
+  const locations = new Map<string, string>();
+  const portable = input.replace(
+    /(?:https?:\/\/|file:\/\/|\/(?:Users|home|Volumes|tmp|private|mnt|media)\/|~\/|(?<![a-z])[A-Z]:[\\/])[^\s"'“”‘’`<>，。；！？、)）]+/gi,
+    path => {
+      if (/^https?:\/\//i.test(path)) return path;
+      if (!locations.has(path)) locations.set(path, `{{本机路径${locations.size ? locations.size + 1 : ""}}}`);
+      return locations.get(path)!;
+    },
+  );
+  const clean = sanitizeTextForShare(portable, sourceLabel, findings);
+  if (locations.size) findings.push({
+    category: "local_path", sourceLabel, preview: "本机路径已替换为待填写的变量", count: locations.size,
+  });
+  return { text: clean.text, redactedCount: clean.redactedCount + locations.size };
 }
 
 function readRemixLedger(store: AgentStore): TemplateRemixLedgerV1 {
@@ -926,6 +960,51 @@ function inferTemplateKind(counts: KpackCounts): KpackTemplateKind {
   return "bundle";
 }
 
+const SETUP_LABELS: Record<ScheduleSetupField, string> = {
+  agent: "执行伙伴", project: "项目", tool: "小工具", input: "工具输入", shortcut: "指令或变量",
+  notification: "通知对象", time: "执行时间",
+};
+
+function setupWarning(title: string, fields: ScheduleSetupField[]) {
+  return `自动化「${title}」需在本机配置${fields.map(key => SETUP_LABELS[key]).join("、")}，保存后才能执行。`;
+}
+
+// Share local wall time, not the sender's time zone or their next execution date.
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function portableScheduleTime(schedule: TaskSchedule) {
+  const clock = new Intl.DateTimeFormat("en-US", {
+    timeZone: schedule.timeZone, hourCycle: "h23", weekday: "short", hour: "2-digit", minute: "2-digit",
+  });
+  const parts = Object.fromEntries(clock.formatToParts(schedule.startsAt).map(p => [p.type, p.value]));
+  return {
+    localTime: `${parts.hour}:${parts.minute}`,
+    ...(schedule.cadence === "weekly" ? { weekday: WEEKDAYS.indexOf(parts.weekday!) } : {}),
+  };
+}
+
+function importedScheduleStart(auto: KpackAutomationDraftEntry, timeZone: string, pending: Set<ScheduleSetupField>) {
+  const now = Date.now();
+  if (!auto.localTime || !/^([01]\d|2[0-3]):[0-5]\d$/.test(auto.localTime)) {
+    pending.add("time");
+    return now + 24 * 60 * 60 * 1000;
+  }
+  const [hour, minute] = auto.localTime.split(":").map(Number);
+  const anchor = new Date(now);
+  anchor.setHours(auto.cadence === "hourly" ? anchor.getHours() : hour!, minute!, 0, 0);
+  if (auto.cadence === "weekly") {
+    const day = auto.weekday;
+    if (day !== undefined && Number.isInteger(day) && day >= 0 && day <= 6) {
+      anchor.setDate(anchor.getDate() + (day - anchor.getDay() + 7) % 7);
+    } else pending.add("time");
+  }
+  if (auto.cadence === "once") {
+    pending.add("time");
+    if (anchor.getTime() <= now) anchor.setDate(anchor.getDate() + 1);
+  }
+  return computeScheduleOccurrences({ startsAt: anchor.getTime(), cadence: auto.cadence, timeZone }, now).nextAt
+    ?? anchor.getTime();
+}
+
 function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput) {
   const allAgents = store.workspace.listAgents(false);
   const allPlaybooks = store.workspace.listQuickActions();
@@ -946,12 +1025,13 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
   const skillIds = new Set((input.skillIds ?? []).filter((id) => skillById.has(id)));
   const scheduleIds = new Set((input.scheduleIds ?? []).filter((id) => scheduleById.has(id)));
 
+  const linkedAgentIds = new Set<string>();
   const linkedPlaybookIds = new Set<string>();
   const linkedToolIds = new Set<string>();
   const linkedSkillIds = new Set<string>();
   const linkedScheduleIds = new Set<string>();
 
-  for (const agentId of agentIds) {
+  function collectPartnerCapabilities(agentId: string) {
     const agent = agentById.get(agentId)!;
     for (const sid of agent.skillIds ?? []) {
       const sk = skillById.get(sid);
@@ -965,6 +1045,10 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
         linkedToolIds.add(t.id);
       }
     }
+  }
+
+  for (const agentId of agentIds) {
+    collectPartnerCapabilities(agentId);
     for (const pb of allPlaybooks) {
       if (!pb.isBuiltin && pb.agentId === agentId && !playbookIds.has(pb.id)) {
         linkedPlaybookIds.add(pb.id);
@@ -977,7 +1061,24 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     }
   }
 
+  // A standalone schedule may use a tool or shortcut not pinned to its partner.
+  // Only include the scheduled partner, not that partner's unrelated schedules.
+  for (const id of [...scheduleIds, ...linkedScheduleIds]) {
+    const sch = scheduleById.get(id)!;
+    const partner = sch.targetAgentId ? agentById.get(sch.targetAgentId) : undefined;
+    if (partner && !agentIds.has(partner.id) && !linkedAgentIds.has(partner.id)
+      && (!sch.orgId || partner.orgId === sch.orgId)) {
+      linkedAgentIds.add(partner.id);
+      collectPartnerCapabilities(partner.id);
+    }
+    const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
+    if (tool && tool.sourceKind !== "builtin" && !toolIds.has(tool.id)) linkedToolIds.add(tool.id);
+    const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
+    if (shortcut && !shortcut.isBuiltin && !playbookIds.has(shortcut.id)) linkedPlaybookIds.add(shortcut.id);
+  }
+
   if (input.includeLinkedDependencies) {
+    for (const id of linkedAgentIds) agentIds.add(id);
     for (const id of linkedSkillIds) skillIds.add(id);
     for (const id of linkedToolIds) toolIds.add(id);
     for (const id of linkedPlaybookIds) playbookIds.add(id);
@@ -1010,6 +1111,27 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
       return true;
     });
   const schedules = [...scheduleIds].map((id) => scheduleById.get(id)!);
+  const scheduleLinks = new Map<string, { toolSlug?: string; setupRequired: ScheduleSetupField[] }>();
+  for (const sch of schedules) {
+    const pending = new Set(sch.setupRequired);
+    const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
+    const toolSlug = tool && (tool.sourceKind === "builtin" || tools.includes(tool)) ? tool.slug : undefined;
+    const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
+    if (sch.targetAgentId && !agentIds.has(sch.targetAgentId)) pending.add("agent");
+    if (sch.projectId) pending.add("project");
+    if (sch.toolId && !toolSlug) pending.add("tool");
+    if (sch.toolInputJson?.trim() && sch.toolInputJson.trim() !== "{}") pending.add("input");
+    if (sch.playbookId && !playbookIds.has(sch.playbookId)) pending.add("shortcut");
+    if (sch.notifyConnectorBindingId || sch.notifyExternalChatId) pending.add("notification");
+    if (sch.cadence === "once") pending.add("time");
+    const prompt = sch.useSavedPrompt ? sch.text : [sch.text, shortcut?.promptTemplate].join("\n");
+    const vars = scheduleVariableIssues(prompt, {}, Boolean(toolSlug));
+    if (vars.missing.length || sanitizeTemplatePrompt(prompt, "", []).redactedCount) pending.add("shortcut");
+    if (vars.needsTool) pending.add("tool");
+    const setupRequired = [...pending];
+    scheduleLinks.set(sch.id, { toolSlug, setupRequired });
+    if (pending.size) warnings.push(setupWarning(sch.title, setupRequired));
+  }
 
   return {
     partners,
@@ -1017,7 +1139,9 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     tools,
     skills,
     schedules,
+    scheduleLinks,
     linkedSuggestions: {
+      agentIds: [...linkedAgentIds],
       playbookIds: [...linkedPlaybookIds],
       toolIds: [...linkedToolIds],
       skillIds: [...linkedSkillIds],
@@ -1045,10 +1169,11 @@ export function buildPackDraftPreflight(
   }
   for (const pb of resolved.playbooks) {
     totalRedacted += sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings).redactedCount;
-    totalRedacted += sanitizeTextForShare(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings).redactedCount;
+    totalRedacted += sanitizeTemplatePrompt(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings).redactedCount;
   }
   for (const sch of resolved.schedules) {
-    totalRedacted += sanitizeTextForShare(sch.text || "", `自动化 ${sch.title} 指令`, findings).redactedCount;
+    totalRedacted += sanitizeTemplatePrompt(sch.text || "", `自动化 ${sch.title} 指令`, findings).redactedCount;
+    totalRedacted += sanitizeTextForShare(sch.title, "自动化标题", findings).redactedCount;
   }
 
   let hasMicroToolScripts = false;
@@ -1317,7 +1442,7 @@ export function exportKpackArchive(
   const playbookEntries: KpackPlaybookEntry[] = resolved.playbooks.map((pb, idx) => {
     const localKey = slugifyTemplateId(pb.slashSlug || pb.title || `playbook-${idx + 1}`);
     const cleanDesc = sanitizeTextForShare(pb.description || "", `快捷指令 ${pb.title} 简介`, findings);
-    const cleanPrompt = sanitizeTextForShare(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings);
+    const cleanPrompt = sanitizeTemplatePrompt(pb.promptTemplate || "", `快捷指令 ${pb.title} 模板`, findings);
     totalRedacted += cleanDesc.redactedCount + cleanPrompt.redactedCount;
     return {
       localKey: `${localKey}-${idx + 1}`,
@@ -1341,7 +1466,9 @@ export function exportKpackArchive(
   });
 
   const playbookKeysByAgentId = new Map<string, string[]>();
+  const playbookKeyById = new Map<string, string>();
   resolved.playbooks.forEach((pb, idx) => {
+    playbookKeyById.set(pb.id, playbookEntries[idx]!.localKey);
     if (pb.agentId && partnerKeyById.has(pb.agentId)) {
       const list = playbookKeysByAgentId.get(pb.agentId) ?? [];
       list.push(playbookEntries[idx]!.localKey);
@@ -1427,14 +1554,24 @@ export function exportKpackArchive(
   });
 
   const automationEntries: KpackAutomationDraftEntry[] = resolved.schedules.map((sch, idx) => {
-    const cleanText = sanitizeTextForShare(sch.text || "", `自动化 ${sch.title} 指令`, findings);
-    totalRedacted += cleanText.redactedCount;
+    const cleanText = sanitizeTemplatePrompt(sch.text || "", `自动化 ${sch.title} 指令`, findings);
+    const cleanTitle = sanitizeTextForShare(sch.title, `自动化 ${idx + 1} 标题`, findings);
+    totalRedacted += cleanText.redactedCount + cleanTitle.redactedCount;
+    const playbookKey = sch.playbookId ? playbookKeyById.get(sch.playbookId) : undefined;
+    const { toolSlug, setupRequired } = resolved.scheduleLinks.get(sch.id)!;
     return {
-      localKey: `${slugifyTemplateId(sch.title || "schedule")}-${idx + 1}`,
+      localKey: `schedule-${idx + 1}`,
       kind: "schedule",
-      title: sch.title,
+      title: cleanTitle.text,
       text: cleanText.text,
       cadence: sch.cadence,
+      ...portableScheduleTime(sch),
+      ...(toolSlug ? { toolSlug } : {}),
+      ...(playbookKey ? { playbookKey } : {}),
+      ...(sch.toolGateMode ? { toolGateMode: sch.toolGateMode } : {}),
+      ...(sch.useSavedPrompt ? { useSavedPrompt: true } : {}),
+      ...(sch.onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
+      ...(setupRequired.length ? { setupRequired } : {}),
       ...(sch.workflowMode ? { workflowMode: sch.workflowMode } : {}),
       ...(typeof sch.requireApprovalOnWrite === "boolean"
         ? { requireApprovalOnWrite: sch.requireApprovalOnWrite }
@@ -1996,6 +2133,7 @@ export async function installKpackArchive(
   const installedSkillIdMap = new Map<string, string>();
   const installedToolIdMap = new Map<string, string>();
   const installedPartnerIdMap = new Map<string, string>();
+  const installedPlaybookIdMap = new Map<string, string>();
 
   // 1. Install Skills first so Partners can bind them
   const existingSkills = new Map(store.skills.list().map((s) => [s.id.toLowerCase(), s]));
@@ -2172,6 +2310,9 @@ export async function installKpackArchive(
     if (selectedPlaybooks && !selectedPlaybooks.has(pb.localKey)) continue;
     const existing = existingPbByTitle.get(pb.title.trim().toLowerCase());
     if (existing && conflictMode === "skip") {
+      // A title collision alone does not mean both shortcuts do the same work.
+      if (existing.kind === pb.kind && existing.promptTemplate === pb.promptTemplate
+        && existing.slashSlug === pb.slashSlug) installedPlaybookIdMap.set(pb.localKey, existing.id);
       skipped.push(`快捷指令「${pb.title}」已存在，已跳过`);
       continue;
     }
@@ -2204,6 +2345,7 @@ export async function installKpackArchive(
       ...(pb.matchApps?.length ? { matchApps: pb.matchApps } : {}),
       ...(pb.matchUrlPatterns?.length ? { matchUrlPatterns: pb.matchUrlPatterns } : {}),
     });
+    installedPlaybookIdMap.set(pb.localKey, saved.id);
     created.playbooks.push({ id: saved.id, title: saved.title });
   }
 
@@ -2221,21 +2363,45 @@ export async function installKpackArchive(
     const finalTitle = existing && conflictMode === "rename_copy" ? `${auto.title} (Remix)` : auto.title;
     const boundAgentId = auto.preferredPartnerKey ? installedPartnerIdMap.get(auto.preferredPartnerKey) : undefined;
     try {
+      // Resolve only explicitly installed dependencies, including renamed copies.
+      // A same-named user tool that was not selected must never become the fallback.
+      const pending = new Set(scheduleConfig({ setupRequired: auto.setupRequired }).setupRequired);
+      const playbookId = auto.playbookKey ? installedPlaybookIdMap.get(auto.playbookKey) : undefined;
+      const nativeTool = auto.toolSlug && !manifest.contents.tools?.some(t => t.slug === auto.toolSlug)
+        ? existingTools.get(auto.toolSlug.toLowerCase()) : undefined;
+      const toolId = auto.toolSlug ? installedToolIdMap.get(auto.toolSlug)
+        ?? (nativeTool?.sourceKind === "builtin" ? nativeTool.id : undefined) : undefined;
+      const startsAt = importedScheduleStart(auto, tz, pending);
+      const vars = scheduleVariableIssues(auto.text, {}, Boolean(toolId));
+      if (auto.preferredPartnerKey && !boundAgentId) pending.add("agent");
+      if ((auto.playbookKey && !playbookId) || vars.missing.length) pending.add("shortcut");
+      if (!toolId && (auto.toolSlug || vars.needsTool || (!auto.text.trim() && !playbookId))) pending.add("tool");
+      const setupRequired = [...pending];
       const createdSchedule = store.createSchedule({
         requestId: `kpack:${manifest.slug}:${auto.localKey}:${randomUUID().slice(0, 8)}`,
+        startPaused: true,
         ...(orgId ? { orgId } : {}),
         title: finalTitle,
         text: auto.text,
-        startsAt: Date.now() + 24 * 60 * 60 * 1000,
+        startsAt,
         timeZone: tz,
         cadence: auto.cadence,
         ...(boundAgentId ? { targetAgentId: boundAgentId } : {}),
+        ...(toolId ? { toolId } : {}),
+        ...(playbookId ? { playbookId } : {}),
+        ...(auto.toolGateMode ? { toolGateMode: normalizeToolGateMode(auto.toolGateMode) } : {}),
+        ...(auto.useSavedPrompt === true ? { useSavedPrompt: true } : {}),
+        onlyNotifyOnChange: auto.onlyNotifyOnChange === true,
+        ...(pending.size ? { setupRequired } : {}),
         ...(auto.workflowMode ? { workflowMode: auto.workflowMode } : {}),
         requireApprovalOnWrite: auto.requireApprovalOnWrite !== false,
       });
-      // Safety guardrail: imported automation drafts ALWAYS start paused!
-      store.setScheduleEnabled(createdSchedule.id, false);
-      created.automations.push({ id: createdSchedule.id, title: createdSchedule.title });
+      if (pending.size) warnings.push(setupWarning(createdSchedule.title, setupRequired));
+      created.automations.push({
+        id: createdSchedule.id,
+        title: createdSchedule.title,
+        ...(pending.size ? { setupRequired } : {}),
+      });
     } catch (err) {
       warnings.push(`导入自动化草稿「${auto.title}」失败：${err instanceof Error ? err.message : String(err)}`);
     }

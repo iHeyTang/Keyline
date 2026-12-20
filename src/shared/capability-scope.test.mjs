@@ -155,6 +155,7 @@ test("tool discovery ignores legacy project metadata and keeps visibility and ap
     makePlaybook("qa:translate", { isBuiltin: true }),
     makePlaybook("qa:superun-pr", { projectId: "proj:superun" }),
     makePlaybook("qa:old-pr", { projectId: "proj:old" }),
+    makePlaybook("qa:foreign", { projectId: "proj:foreign" }),
   ];
 
   const visible = ["keyline.qr-code", "tool:global-csv", "tool:superun-branches", "tool:old-tool", "tool:old-shared"];

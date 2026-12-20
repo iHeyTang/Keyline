@@ -453,6 +453,8 @@ export function selectPlaybooksForFlash(
     }
     const pid = pb.isBuiltin ? undefined : pb.projectId;
     const proj = pid ? projectsById.get(pid) : undefined;
+    // Quick actions are global, but the desktop routing snapshot is workspace-scoped.
+    if (pid && !proj) continue;
     if (!proj) {
       globalItems.push(pb);
       continue;

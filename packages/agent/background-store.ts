@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { assertScheduleReady, scheduleConfig } from "./schedule-config.ts";
 import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
@@ -90,10 +91,12 @@ type TaskRow = Omit<BackgroundTask,
 };
 
 type ScheduleRow = Omit<TaskSchedule,
+  | "setupRequired" | "variableValues" | "useSavedPrompt"
   | "orgId" | "projectId" | "enabled" | "nextAt" | "channelId" | "targetAgentId" | "workflowMode" | "requireApprovalOnWrite"
   | "playbookId" | "toolId" | "toolInputJson" | "toolGateMode" | "notifyConnectorBindingId" | "notifyExternalChatId" | "onlyNotifyOnChange"
   | "lastResultHash" | "lastToolOutputHash" | "lastSkippedUnchangedAt"
 > & {
+  scheduleConfigJson: string | null;
   orgId: string | null;
   projectId: string | null;
   enabled: number;
@@ -167,6 +170,7 @@ const HAS_VISIBLE_WORK = `NOT (
   )
 )`;
 const scheduleColumns = `id, org_id AS orgId, project_id AS projectId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
+  schedule_config_json AS scheduleConfigJson,
   channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
   require_approval_on_write AS requireApprovalOnWrite,
   playbook_id AS playbookId, tool_id AS toolId, tool_input_json AS toolInputJson, tool_gate_mode AS toolGateMode,
@@ -298,12 +302,14 @@ function taskFromRow({
 }
 
 function scheduleFromRow({
+  scheduleConfigJson,
   orgId, projectId, enabled, nextAt, channelId, targetAgentId, workflowMode, requireApprovalOnWrite,
   playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
   lastResultHash, lastToolOutputHash, lastSkippedUnchangedAt, ...schedule
 }: ScheduleRow): TaskSchedule {
   return {
     ...schedule,
+    ...(scheduleConfigJson ? scheduleConfig(JSON.parse(scheduleConfigJson)) : {}),
     ...(orgId ? { orgId } : {}),
     ...(projectId ? { projectId } : {}),
     enabled: Boolean(enabled),
@@ -487,7 +493,8 @@ export class BackgroundStore {
         last_tool_output_hash TEXT,
         last_skipped_unchanged_at INTEGER,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        schedule_config_json TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS background_tasks (
         id TEXT PRIMARY KEY,
@@ -1617,7 +1624,7 @@ export class BackgroundStore {
     return scheduleFromRow(row);
   }
 
-  createSchedule(input: ScheduleInput & { requestId: string }, at: number) {
+  createSchedule(input: ScheduleInput & { requestId: string; startPaused?: boolean }, at: number) {
     const {
       orgId, requestId, title, text, startsAt, timeZone, cadence,
       channelId = DEFAULT_CHANNEL_ID, targetAgentId, workflowMode = "single", requireApprovalOnWrite = true,
@@ -1648,21 +1655,27 @@ export class BackgroundStore {
     const notifyConnectorBindingId = input.notifyConnectorBindingId?.trim() || null;
     const notifyExternalChatId = input.notifyExternalChatId?.trim() || null;
     const onlyNotifyOnChange = input.onlyNotifyOnChange === true ? 1 : 0;
+    const config = scheduleConfig({ ...input });
+    const ready = !config.setupRequired?.length;
+    if (ready) assertScheduleReady(input);
+    const enabled = ready && !input.startPaused;
     this.db.prepare(`INSERT INTO task_schedules
       (id, org_id, project_id, request_id, title, text, starts_at, time_zone, cadence, enabled, next_at,
        channel_id, target_agent_id, workflow_mode, require_approval_on_write,
        playbook_id, tool_id, tool_input_json, tool_gate_mode, notify_connector_binding_id, notify_external_chat_id, only_notify_on_change,
-       created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
-      .run(randomUUID(), resolvedOrgId, projectId, requestId, title, text, startsAt, timeZone, cadence, initialNextAt,
+       schedule_config_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`)
+      .run(randomUUID(), resolvedOrgId, projectId, requestId, title, text, startsAt, timeZone, cadence, Number(enabled), enabled ? initialNextAt : null,
         channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
-        playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange, at, at);
+        playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
+        Object.keys(config).length ? JSON.stringify(config) : null, at, at);
     const row = this.db.prepare(`SELECT ${scheduleColumns} FROM task_schedules WHERE request_id = ?`).get(requestId) as ScheduleRow;
     return scheduleFromRow(row);
   }
 
   setScheduleEnabled(id: string, enabled: boolean, at: number) {
     const schedule = this.schedule(id);
+    if (enabled) assertScheduleReady(schedule);
     if (schedule.enabled === enabled) return;
     let nextAt: number | null = null;
     if (enabled) {
@@ -1720,13 +1733,31 @@ export class BackgroundStore {
     const onlyNotifyOnChange = input.onlyNotifyOnChange !== undefined
       ? Number(Boolean(input.onlyNotifyOnChange))
       : Number(Boolean(schedule.onlyNotifyOnChange));
+    const config = scheduleConfig({ ...schedule, ...input });
+    if (!config.setupRequired?.length || schedule.enabled) {
+      if (schedule.setupRequired?.includes("tool") && !toolId) throw new Error("请先为导入的规则选择小工具。");
+      if (schedule.setupRequired?.includes("input") && !toolInputJson) throw new Error("请先配置小工具输入。");
+      assertScheduleReady({ ...config, text: input.text, toolId: toolId ?? undefined });
+    }
+    const sourceChanged = (schedule.toolId ?? null) !== toolId || (schedule.toolInputJson ?? null) !== toolInputJson
+      || (schedule.projectId ?? null) !== projectId || (schedule.toolGateMode ?? "always") !== (toolGateMode ?? "always");
+    const analysisChanged = sourceChanged || input.text !== schedule.text || (schedule.playbookId ?? null) !== playbookId
+      || targetAgentId !== schedule.targetAgentId || JSON.stringify(config.variableValues ?? {}) !== JSON.stringify(schedule.variableValues ?? {});
+    const destinationChanged = (schedule.notifyConnectorBindingId ?? null) !== notifyConnectorBindingId
+      || (schedule.notifyExternalChatId ?? null) !== notifyExternalChatId;
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
       project_id = ?, channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
       playbook_id = ?, tool_id = ?, tool_input_json = ?, tool_gate_mode = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
+      schedule_config_json = ?,
+      last_tool_output_hash = CASE WHEN ? THEN NULL ELSE last_tool_output_hash END,
+      last_result_hash = CASE WHEN ? THEN NULL ELSE last_result_hash END,
+      last_skipped_unchanged_at = CASE WHEN ? THEN NULL ELSE last_skipped_unchanged_at END,
       next_at = ?, updated_at = ? WHERE id = ?`)
       .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
         projectId, channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
         playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
+        Object.keys(config).length ? JSON.stringify(config) : null,
+        Number(analysisChanged), Number(analysisChanged || destinationChanged), Number(analysisChanged || destinationChanged),
         nextAt ?? null, at, id);
     return this.schedule(id);
   }
@@ -2182,6 +2213,7 @@ export class BackgroundStore {
 
   runScheduleNow(id: string, at: number): BackgroundTask {
     const schedule = this.schedule(id);
+    assertScheduleReady(schedule);
     return this.createTask({
       orgId: schedule.orgId,
       ...(schedule.projectId ? { projectId: schedule.projectId } : {}),

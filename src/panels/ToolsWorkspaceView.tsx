@@ -208,6 +208,7 @@ export function ToolsWorkspaceView({
   onEditPlaybook,
   onDeletePlaybook,
   onPlaybookToSchedule,
+  onToolToSchedule,
   onMovePlaybookProject,
   onOpenProjectShortcuts,
   onShareTool,
@@ -229,6 +230,7 @@ export function ToolsWorkspaceView({
   onEditPlaybook?: (playbook: QuickAction) => void;
   onDeletePlaybook?: (playbookId: string) => Promise<void> | void;
   onPlaybookToSchedule?: (playbook: QuickAction) => void;
+  onToolToSchedule?: (tool: ToolRegistryRecord, input?: Record<string, unknown>) => void;
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
@@ -292,6 +294,7 @@ export function ToolsWorkspaceView({
   const showNotice = useNotice();
   const [schemaRunning, setSchemaRunning] = useState(false);
   const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
+  const [lastRunInput, setLastRunInput] = useState<{ toolId: string; input: Record<string, unknown> } | null>(null);
   const [schemaError, setSchemaError] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
@@ -427,6 +430,7 @@ export function ToolsWorkspaceView({
     setToolDataInfo(null);
     setSchemaRunning(false);
     setSchemaResult(null);
+    setLastRunInput(null);
     setSchemaError(null);
   }, [selectedTool?.id]);
 
@@ -701,6 +705,7 @@ export function ToolsWorkspaceView({
           actor: "human",
         },
       });
+      setLastRunInput({ toolId: selectedTool.id, input: args });
       setSchemaResult({
         output: res.output,
         artifacts: res.artifacts,
@@ -841,6 +846,15 @@ export function ToolsWorkspaceView({
                       )}
                       <div className="tools-ws-menu-sep" role="separator" />
                     </>
+                  )}
+                  {selectedTool?.enabled && selectedTool.sourceKind !== "builtin" && onToolToSchedule && (
+                    <button type="button" role="menuitem" className="tools-ws-menu-item" disabled={schemaRunning}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onToolToSchedule(selectedTool, lastRunInput?.toolId === selectedTool.id ? lastRunInput.input : undefined);
+                      }}>
+                      <span>{tr("设为定时运行…", "Schedule…")}</span>
+                    </button>
                   )}
                   {selectedTool && selectedTool.sourceKind !== "builtin" && onShareTool && (
                     <button

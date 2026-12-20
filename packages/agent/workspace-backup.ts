@@ -56,6 +56,7 @@ export interface KeylineWorkspaceBackupV1 {
   schedules: Pick<
     TaskSchedule,
     "id" | "orgId" | "projectId" | "title" | "text" | "startsAt" | "timeZone" | "cadence" | "targetAgentId" | "playbookId" | "toolId" | "toolInputJson" | "toolGateMode" | "onlyNotifyOnChange" | "enabled"
+    | "setupRequired" | "useSavedPrompt" | "variableValues"
   >[];
   watchers: Pick<
     FolderWatcher,
@@ -228,6 +229,9 @@ export function exportWorkspaceBackup(store: AgentStore): {
     ...(s.toolInputJson ? { toolInputJson: s.toolInputJson } : {}),
     ...(s.toolGateMode ? { toolGateMode: s.toolGateMode } : {}),
     ...(s.onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
+    ...(s.setupRequired?.length ? { setupRequired: s.setupRequired } : {}),
+    ...(s.useSavedPrompt ? { useSavedPrompt: true } : {}),
+    ...(s.variableValues ? { variableValues: s.variableValues } : {}),
     enabled: s.enabled,
   }));
 
@@ -530,6 +534,9 @@ export function restoreWorkspaceBackup(
         ...(sched.toolInputJson ? { toolInputJson: sched.toolInputJson } : {}),
         ...(sched.toolGateMode ? { toolGateMode: sched.toolGateMode } : {}),
         ...(sched.onlyNotifyOnChange ? { onlyNotifyOnChange: true } : {}),
+        ...(sched.setupRequired?.length ? { setupRequired: sched.setupRequired } : {}),
+        ...(sched.useSavedPrompt ? { useSavedPrompt: true } : {}),
+        ...(sched.variableValues ? { variableValues: sched.variableValues } : {}),
       });
       if (syncOptions?.disableIncomingAutomations || !sched.enabled) {
         store.background.setScheduleEnabled(created.id, false, Date.now());

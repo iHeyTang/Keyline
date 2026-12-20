@@ -1,0 +1,143 @@
+import { CapsuleSelect, Switch } from "../../packages/ui/index.js";
+import type { AutomationToolGateMode, ScheduleSetupField, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
+import type { ToolDraft, scheduleEditorState } from "../shared/schedule-editor";
+import { useI18n } from "../shared/i18n";
+import "./schedule-steps.css";
+
+type Model = ReturnType<typeof scheduleEditorState>;
+
+export function ScheduleSteps({ tools, toolId, onTool, draft, onDraft, model, onVariable, mode, onMode, withPrompt }: {
+  tools: ToolRegistryRecord[];
+  toolId: string;
+  onTool: (id: string) => void;
+  draft: ToolDraft;
+  onDraft: (input: ToolDraft) => void;
+  model: Model;
+  onVariable: (key: string, value: string) => void;
+  mode: AutomationToolGateMode;
+  onMode: (mode: AutomationToolGateMode) => void;
+  withPrompt: boolean;
+}) {
+  const { tr } = useI18n();
+  const tool = tools.find(t => t.id === toolId);
+  const gateLabels = {
+    always: tr("每次都分析", "Analyze every run"),
+    on_non_empty: tr("工具有结果时分析", "Only when the tool returns data"),
+    on_change: tr("工具结果有变化时分析", "Only when the tool output changes"),
+  };
+  const sources = {
+    "{{date}}": tr("执行日期", "Run date"),
+    "{{time}}": tr("执行时间", "Run time"),
+    "{{datetime}}": tr("执行日期和时间", "Run date and time"),
+    "{{toolOutput}}": tr("小工具结果", "Tool output"),
+  };
+  const none = tr("不使用小工具", "No tool");
+  return <>
+    {(tools.length > 0 || toolId) && <div className="pp-onboard-field">
+      <label className="pp-onboard-label" htmlFor="sched-tool">{tr("先运行小工具", "Run a tool first")}
+        <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+      </label>
+      <CapsuleSelect id="sched-tool" className="pp-onboard-select" variant="compact" value={toolId}
+        selectedLabel={tool?.title ?? (toolId ? tr("工具不可用", "Tool unavailable") : none)}
+        onChange={e => onTool(e.target.value)}>
+        <option value="">{none}</option>
+        {toolId && !tool && <option disabled value={toolId}>{tr("工具不可用", "Tool unavailable")}</option>}
+        {tools.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
+      </CapsuleSelect>
+    </div>}
+    {tool && <div className="pp-sched-fields">
+      {model.fields.map((field, index) => {
+        const id = "sched-input-" + index;
+        const value = draft.values[field.name];
+        const set = (v: unknown) => onDraft({ ...draft, values: { ...draft.values, [field.name]: v } });
+        const shared = { id, required: field.required, value: String(value ?? ""), placeholder: field.placeholder, maxLength: field.maxLength };
+        return <div className="pp-onboard-field" key={field.name}>
+          <label className="pp-onboard-label" htmlFor={id}>{field.label}{field.required ? " *" : ""}</label>
+          {field.kind === "boolean" ? <Switch id={id} checked={Boolean(value)} onChange={e => set(e.target.checked)} />
+            : field.kind === "select" ? <CapsuleSelect {...shared} className="pp-onboard-select" variant="compact"
+                selectedLabel={String(value || tr("请选择", "Select"))} onChange={e => set(e.target.value)}>
+                {!field.required && <option value="">{tr("不指定", "None")}</option>}
+                {field.enumValues?.map(v => <option key={v} value={v}>{v}</option>)}
+              </CapsuleSelect>
+            : field.kind === "textarea" || field.kind === "json"
+              ? <textarea {...shared} rows={3} className="pp-onboard-textarea" onChange={e => set(e.target.value)} />
+              : <input {...shared} className="pp-onboard-input" type={["integer", "number"].includes(field.kind) ? "number" : "text"}
+                  step={field.kind === "integer" ? 1 : "any"} onChange={e => set(e.target.value)} />}
+          {field.description && <small>{field.description}</small>}
+        </div>;
+      })}
+      {(!model.fields.length || draft.hasExtra) && <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="sched-tool-raw">{model.fields.length
+          ? tr("原配置中的其他输入（JSON 对象）", "Other saved inputs (JSON object)")
+          : tr("工具输入（可选 JSON 对象）", "Tool input (optional JSON object)")}</label>
+        <textarea className="pp-onboard-textarea" id="sched-tool-raw" rows={2} value={draft.raw} placeholder="{}"
+          onChange={e => onDraft({ ...draft, raw: e.target.value })} />
+      </div>}
+      {withPrompt ? <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="sched-gate">{tr("何时请伙伴分析", "When to involve the Partner")}</label>
+        <CapsuleSelect id="sched-gate" className="pp-onboard-select" variant="compact" value={mode} selectedLabel={gateLabels[mode]}
+          onChange={e => onMode(e.target.value as AutomationToolGateMode)}>
+          {Object.entries(gateLabels).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+        </CapsuleSelect>
+        {mode !== "always" && <small>{mode === "on_change"
+          ? tr("首次有结果时分析。空结果或内容与上次一致时跳过 AI。", "Analyze the first result. Skip AI for empty or unchanged output.")
+          : tr("工具返回空结果时跳过 AI。", "Skip AI when the tool returns no data.")}</small>}
+      </div> : <small>{tr("只运行小工具。填写执行内容后将结果交给伙伴。", "Tool only. Add instructions to pass its result to a Partner.")}</small>}
+    </div>}
+    {model.keys.map((key, index) => {
+      const v = model.variableValues[key];
+      const source = Object.hasOwn(sources, v) ? v as keyof typeof sources : "";
+      const fixed = tr("固定值", "Fixed value");
+      const id = "sched-var-" + index;
+      return <div className="pp-onboard-field" key={key}>
+        <label className="pp-onboard-label" htmlFor={id}>{key}</label>
+        <div className="pp-sched-var">
+          <CapsuleSelect id={id} className="pp-onboard-select" variant="compact" value={source}
+            selectedLabel={source ? sources[source] : fixed} onChange={e => onVariable(key, e.target.value)}>
+            <option value="">{fixed}</option>
+            {Object.entries(sources).map(([k, label]) => <option key={k} value={k} disabled={!tool && k === "{{toolOutput}}"}>{label}</option>)}
+          </CapsuleSelect>
+          {!source && <input className="pp-onboard-input" aria-label={key} value={v}
+            placeholder={tr("每次使用相同内容", "Use the same value every run")} onChange={e => onVariable(key, e.target.value)} />}
+        </div>
+      </div>;
+    })}
+  </>;
+}
+
+export function ScheduleSetupNote({ fields }: { fields: ScheduleSetupField[] }) {
+  const { tr } = useI18n();
+  const labels = {
+    agent: tr("伙伴", "Partner"), project: tr("项目", "Project"), tool: tr("小工具", "Tool"),
+    input: tr("工具输入", "Tool input"), shortcut: tr("指令及变量", "Shortcut and variables"),
+    notification: tr("通知去向", "Notifications"), time: tr("执行时间", "Time"),
+  };
+  return <div className="pp-sched-note" role="status">
+    {tr("导入的规则已暂停。请核对{names}，保存后再开启。", "Imported rule paused. Check {names}, save, then enable the rule.",
+      { names: fields.map(f => labels[f]).join(tr("、", ", ")) })}
+  </div>;
+}
+
+export function SchedulePreview({ tool, agent, gate, onlyChanges, destination, project, issues, when }: {
+  tool?: string; agent?: string; gate: AutomationToolGateMode; onlyChanges: boolean;
+  destination?: string; project?: string; issues: string[]; when: string;
+}) {
+  const { tr } = useI18n();
+  const policy = !agent && !tool ? tr("请填写执行内容或选择小工具", "Enter instructions or select a tool")
+    : !agent ? tr("无需伙伴分析", "No Partner analysis")
+    : tool && gate === "on_change" ? tr("有结果且变化时交给 {name}", "Send changed, nonempty results to {name}", { name: agent })
+    : tool && gate === "on_non_empty" ? tr("有结果时交给 {name}", "Send nonempty results to {name}", { name: agent })
+    : tr("每次由 {name} 处理", "Run with {name} every time", { name: agent });
+  return <div className="pp-sched-review">
+    {issues.length > 0 && <div role="status" className="pp-sched-warning">{issues.join(tr(" · ", " · "))}</div>}
+    <details>
+      <summary>{tr("预览执行步骤", "Preview steps")}</summary>
+      <ol>
+        <li>{[when, project, tool].filter(Boolean).join(" · ")}</li>
+        <li>{policy}</li>
+        <li>{destination || tr("仅保留在工作台", "Workspace only")}{onlyChanges ? tr(" · 最终结果相同时静默", " · Suppress unchanged results") : ""}</li>
+      </ol>
+      <small>{tr("这里只检查配置，不会运行工具、调用模型、对外发送或更改上次结果。", "Configuration only. No tools, models, deliveries or changes to previous results.")}</small>
+    </details>
+  </div>;
+}

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { AgentEngine } from "./engine.ts";
 import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
@@ -189,6 +190,9 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
     .find((s) => s.id === installed.created.automations[0].id);
   assert.equal(importedSchedule?.targetAgentId, importedPartner.id);
   assert.equal(importedSchedule?.enabled, false, "Imported automation drafts must always start disabled");
+  assert.equal(importedSchedule.text, "检查 {{本机路径}} 是否有未合入分支");
+  assert.deepEqual(importedSchedule.setupRequired, ["shortcut"]);
+  assert.match(importedPlaybook.promptTemplate, /核对 {{本机路径}}/);
 
   // Verify Remix lineage detection when user later shares their remixed partner!
   const records = listInstalledTemplates(storeB);
@@ -198,6 +202,194 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   const remixRef = findRemixSourceForEntities(storeB, { agentIds: [importedPartner.id] });
   assert.equal(remixRef?.slug, "release-guard-suite");
   assert.equal(remixRef?.authorName, "alice");
+});
+
+test("Standalone schedules bring dependencies by package key without exporting local data or binding an unrelated copy", async t => {
+  const dirs = [makeTempDir(t), makeTempDir(t)];
+  const [sender, receiver] = dirs.map(dir => new AgentStore(dir));
+  t.after(() => { sender.close(); receiver.close(); });
+  const partner = sender.workspace.upsertAgent({ name: "核对员", description: "核对金额", slug: "auditor" });
+  const tool = createSampleCustomMicroTool(sender, dirs[0]);
+  const shortcut = sender.workspace.upsertQuickAction({
+    title: "门店核对", kind: "agent_prompt", slashSlug: "store-check", agentId: partner.id,
+    promptTemplate: "核对 {{门店}} 在 {{date}} 的记录 {{toolOutput}}",
+  });
+  const schedule = sender.createSchedule({
+    requestId: "source-schedule", title: "每周核对", text: shortcut.promptTemplate, useSavedPrompt: true,
+    startsAt: Date.UTC(2025, 0, 6, 1, 23), cadence: "weekly", timeZone: "Asia/Shanghai",
+    channelId: "channel:private", targetAgentId: partner.id, projectId: "project:private",
+    toolId: tool.id, playbookId: shortcut.id, toolGateMode: "on_change", onlyNotifyOnChange: true,
+    variableValues: { 门店: "甲店不外传" }, toolInputJson: JSON.stringify({ file: "/Users/alice/private.csv" }),
+    notifyConnectorBindingId: "binding:private", notifyExternalChatId: "customer-private",
+  });
+  const selection = { scheduleIds: [schedule.id] };
+  const preflight = buildPackDraftPreflight(sender, selection);
+  assert.deepEqual(preflight.linkedSuggestions.agentIds, [partner.id]);
+  assert.deepEqual(preflight.linkedSuggestions.playbookIds, [shortcut.id]);
+  assert.deepEqual(preflight.linkedSuggestions.toolIds, [tool.id]);
+  assert.match(preflight.warnings.join(" "), /小工具/);
+  const single = exportKpackArchive(sender, { ...selection, title: "只分享定时草稿" });
+  assert.ok(single.manifest.contents.automations[0].setupRequired.includes("tool"));
+  const pack = exportKpackArchive(sender, { ...selection, title: "核对套件", includeLinkedDependencies: true });
+  const { automations, playbooks, tools } = pack.manifest.contents;
+  const [draft] = automations;
+  assert.equal(draft.playbookKey, playbooks[0].localKey);
+  assert.equal(draft.toolSlug, tools[0].slug);
+  assert.equal(draft.localTime, "09:23");
+  assert.equal(draft.weekday, 1);
+  assert.doesNotMatch(JSON.stringify(pack.manifest), /private|甲店不外传|alice/);
+  assert.equal(draft.text, shortcut.promptTemplate);
+
+  // Simulate existing local assets with the same names. The imported schedule
+  // must use its newly created copies and not the similarly named local assets.
+  const prior = await installKpackArchive(receiver, pack.archiveBase64);
+  const result = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "rename_copy" });
+  const imported = receiver.background.schedule(result.created.automations[0].id);
+  assert.notEqual(imported.toolId, prior.created.tools[0].id);
+  assert.notEqual(imported.playbookId, prior.created.playbooks[0].id);
+  assert.equal(imported.toolId, result.created.tools[0].id);
+  assert.equal(imported.playbookId, result.created.playbooks[0].id);
+  assert.equal(imported.targetAgentId, result.created.partners[0].id);
+  assert.equal(imported.toolGateMode, "on_change");
+  assert.equal(imported.onlyNotifyOnChange, true);
+  assert.equal(imported.enabled, false);
+  assert.equal(imported.useSavedPrompt, true);
+  assert.equal(imported.toolInputJson, undefined);
+  assert.equal(imported.variableValues, undefined);
+  assert.equal(imported.notifyExternalChatId, undefined);
+  assert.equal(imported.notifyConnectorBindingId, undefined);
+  assert.equal(imported.projectId, undefined);
+  const when = new Date(imported.startsAt);
+  assert.deepEqual([when.getDay(), when.getHours(), when.getMinutes()], [1, 9, 23]);
+  assert.deepEqual(new Set(imported.setupRequired), new Set(["input", "shortcut", "project", "notification"]));
+  assert.match(result.warnings.join(" "), /工具输入/);
+  assert.throws(() => receiver.setScheduleEnabled(imported.id, true), /配置/);
+  assert.throws(() => receiver.runScheduleNow(imported.id), /配置/);
+
+  const partial = await installKpackArchive(receiver, pack.archiveBase64, {
+    selectedToolSlugs: [], selectedPartnerKeys: [], selectedPlaybookKeys: [],
+  });
+  const unbound = receiver.background.schedule(partial.created.automations[0].id);
+  assert.equal(unbound.toolId, undefined);
+  assert.equal(unbound.playbookId, undefined);
+  assert.equal(unbound.targetAgentId, undefined);
+  for (const field of ["tool", "agent", "shortcut"]) assert.ok(unbound.setupRequired.includes(field));
+  assert.throws(() => receiver.runScheduleNow(unbound.id), /配置/);
+
+  const fresh = new AgentStore(makeTempDir(t));
+  t.after(() => fresh.close());
+  fresh.workspace.upsertQuickAction({
+    title: shortcut.title, kind: "agent_prompt", slashSlug: "another-action", promptTemplate: "无关指令",
+  });
+  const skipped = await installKpackArchive(fresh, pack.archiveBase64, { conflictMode: "skip" });
+  const check = fresh.background.schedule(skipped.created.automations[0].id);
+  assert.equal(check.playbookId, undefined);
+  assert.ok(check.setupRequired.includes("shortcut"));
+});
+
+test("Ready templates still start paused, and legacy or one-off schedules ask for time confirmation", async t => {
+  const dir = makeTempDir(t);
+  const sender = new AgentStore(dir);
+  const receiver = new AgentStore(makeTempDir(t));
+  t.after(() => { sender.close(); receiver.close(); });
+  const tool = createSampleCustomMicroTool(sender, dir);
+  const daily = sender.createSchedule({
+    requestId: "recurring", title: "核对日程", text: "检查 {{date}} {{time}} {{datetime}} {{toolOutput}}",
+    startsAt: Date.now() + 3600_000, timeZone: "Asia/Shanghai", cadence: "weekdays",
+    toolId: tool.id, toolGateMode: "on_non_empty", useSavedPrompt: true,
+  });
+  const once = sender.createSchedule({
+    requestId: "once", title: "提醒", text: "提醒检查日程",
+    startsAt: Date.now() + 3600_000, timeZone: "Asia/Shanghai", cadence: "once",
+  });
+  const pack = exportKpackArchive(sender, {
+    title: "检查", scheduleIds: [daily.id, once.id], includeLinkedDependencies: true,
+  });
+  const { created } = await installKpackArchive(receiver, pack.archiveBase64);
+  const [ready, pending] = created.automations.map(a => receiver.background.schedule(a.id));
+  assert.equal(ready.enabled, false);
+  assert.equal(ready.toolGateMode, "on_non_empty");
+  assert.equal(ready.setupRequired?.length || 0, 0);
+  assert.ok(ready.startsAt > Date.now());
+  assert.ok([1, 2, 3, 4, 5].includes(new Date(ready.startsAt).getDay()));
+  receiver.setScheduleEnabled(ready.id, true);
+  assert.equal(receiver.background.schedule(ready.id).enabled, true);
+  assert.deepEqual(pending.setupRequired, ["time"]);
+
+  const legacy = exportKpackArchive(sender, { title: "旧提醒", scheduleIds: [once.id] });
+  legacy.manifest.contents.automations = [{
+    localKey: "old", kind: "schedule", title: "旧提醒", text: "提醒批阅", cadence: "daily",
+  }];
+  const entries = [{ name: "manifest.json", data: Buffer.from(JSON.stringify(legacy.manifest)) }];
+  const data = Buffer.from(JSON.stringify(buildChecksumsDocument(entries)));
+  const archive = createZipArchive([...entries, { name: "checksums.json", data }]);
+  const oldInstall = await installKpackArchive(receiver, archive.toString("base64"));
+  const old = receiver.background.schedule(oldInstall.created.automations[0].id);
+  assert.equal(old.enabled, false);
+  assert.equal(old.cadence, "daily");
+  assert.equal(old.text, "提醒批阅");
+  assert.deepEqual(old.setupRequired, ["time"]);
+});
+
+test("A remixed schedule uses the recipient's data on its first run, then skips AI on the next unchanged occurrence", async t => {
+  const source = new AgentStore(makeTempDir(t));
+  const target = new AgentStore(makeTempDir(t));
+  const first = new AgentEngine(source, async () => ({}), () => {});
+  const second = new AgentEngine(target, async () => ({}), () => {});
+  t.after(async () => {
+    await first.close();
+    await second.close();
+    source.close();
+    target.close();
+  });
+  const tool = await first.handle("micro_tool_publish", {
+    slug: "paid-sales", title: "实收核对", description: "汇总实收", permissions: [],
+    inputSchema: { type: "object", properties: { rows: { type: "array", items: { type: "number" } } } },
+    code: "export default async function run({rows}) { return {output:{total:rows.reduce((sum,r)=>sum+r,0)}}; }",
+  });
+  const schedule = source.createSchedule({
+    requestId: "check-paid", title: "核对实收", text: "核对 {{门店}} {{toolOutput}}", useSavedPrompt: true,
+    startsAt: Date.now() + 3600_000, timeZone: "Asia/Shanghai", cadence: "hourly",
+    toolId: tool.id, toolInputJson: JSON.stringify({ rows: [50, 80] }), variableValues: { 门店: "甲店" },
+    toolGateMode: "on_change",
+  });
+  const pack = exportKpackArchive(source, { title: "核对", scheduleIds: [schedule.id], includeLinkedDependencies: true });
+  const { created } = await installKpackArchive(target, pack.archiveBase64);
+  const draft = target.background.schedule(created.automations[0].id);
+  assert.throws(() => second.handle("schedule_run_now", { scheduleId: draft.id }), /配置/);
+  const provider = target.workspace.upsertProvider({
+    id: "rt:fake", kind: "cli_process", name: "Fake", preset: "codex", command: process.execPath,
+    args: [], available: true, enabled: true, config: { model: "fake" },
+  });
+  const agent = second.handle("agent_upsert", { name: "本地伙伴", description: "核对", runtimeProviderId: provider.id });
+  const prompts = [];
+  second.startExternalRun = (request, _agent, _provider, taskId, options) => {
+    prompts.push(request.text);
+    target.updateMatterMeta(taskId, { status: "completed", matterPhase: "completed", finishedAt: Date.now() });
+    second.handleAutomationTaskFinished(taskId, "completed", "已核对", options.scheduleOutput);
+  };
+  const configured = second.handle("schedule_update", {
+    ...draft, scheduleId: draft.id, setupRequired: [], targetAgentId: agent.id,
+    toolInputJson: JSON.stringify({ rows: [240, 120, 40] }), variableValues: { 门店: "乙店" },
+  });
+  assert.equal(configured.enabled, false);
+  async function settle() {
+    const deadline = Date.now() + 10000;
+    while (second.runningZeroTokenTaskIds.size && Date.now() < deadline) await delay(15);
+    assert.equal(second.runningZeroTokenTaskIds.size, 0);
+  }
+  const spawned = second.handle("schedule_run_now", { scheduleId: draft.id });
+  await settle();
+  assert.equal(target.background.task(spawned.id).status, "completed", target.background.task(spawned.id).error);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /乙店[\s\S]*400/);
+  assert.ok(target.background.schedule(draft.id).lastToolOutputHash);
+  target.setScheduleEnabled(draft.id, true);
+  assert.equal(target.materializeSchedules(target.background.schedule(draft.id).nextAt), true);
+  second.tickBackground();
+  await settle();
+  assert.equal(prompts.length, 1);
+  assert.ok(target.background.schedule(draft.id).lastSkippedUnchangedAt);
 });
 
 test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .kpack archives cleanly", async (t) => {

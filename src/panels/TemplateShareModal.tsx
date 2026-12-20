@@ -254,7 +254,8 @@ export function TemplateShareModal({
   };
 
   const linkedExtraCount = preflight
-    ? preflight.linkedSuggestions.playbookIds.length
+    ? (preflight.linkedSuggestions.agentIds?.length ?? 0)
+      + preflight.linkedSuggestions.playbookIds.length
       + preflight.linkedSuggestions.toolIds.length
       + preflight.linkedSuggestions.skillIds.length
       + preflight.linkedSuggestions.scheduleIds.length
@@ -262,6 +263,7 @@ export function TemplateShareModal({
 
   const includeLinkedSuggestions = () => {
     if (!preflight) return;
+    setSelectedAgents((prev) => new Set([...prev, ...(preflight.linkedSuggestions.agentIds ?? [])]));
     setSelectedPlaybooks((prev) => new Set([...prev, ...preflight.linkedSuggestions.playbookIds]));
     setSelectedTools((prev) => new Set([...prev, ...preflight.linkedSuggestions.toolIds]));
     setSelectedSkills((prev) => new Set([...prev, ...preflight.linkedSuggestions.skillIds]));
@@ -609,8 +611,8 @@ export function TemplateShareModal({
               <div className="kl-market-banner" data-tone="ok">
                 <span>
                   {tr(
-                    "检测到所选伙伴绑定了 {count} 项关联指令/技能/小工具或定时任务",
-                    "Detected {count} linked Quick Actions, Skills, Micro-Tools, or schedules bound to selected Partners",
+                    "还可一同分享 {count} 项关联的伙伴、指令、技能、小工具或定时任务",
+                    "Include {count} linked Partners, Quick Actions, Skills, Micro-Tools or schedules",
                     { count: linkedExtraCount },
                   )}
                 </span>
@@ -958,6 +960,13 @@ export function TemplateShareModal({
                     </li>
                   ))}
                   <li>{tr("已自动排除：系统钥匙串、小工具密钥、个人长期记忆与连接器凭据。", "Automatically excluded: system Keychain, Micro-Tool secrets, personal long-term memory, and connection credentials.")}</li>
+                  {selectedSchedules.size > 0 && (
+                    <li>{tr(
+                      "定时任务保留指令和运行规则。工具输入、变量值、项目和通知对象由接收者自行设置。",
+                      "Schedules keep prompts and rules. Recipients supply their own inputs, variables, projects and notification destinations.",
+                    )}</li>
+                  )}
+                  {preflight.warnings.map((warning, i) => <li key={i}>{warning}</li>)}
                 </ul>
               </div>
             )}

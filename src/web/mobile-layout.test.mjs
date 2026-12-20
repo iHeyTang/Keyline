@@ -224,6 +224,15 @@ test("filterMobileMatters partitions matters by interaction state, project, and 
   assert.equal(searchRes.items.length, 1);
   assert.equal(searchRes.items[0].task.id, "m_run");
 
+  const delivery = { ...matters[0], pendingDecisionCount: 0, latestDeliverable: { kind: "artifact", id: "file", name: "清单.xlsx" } };
+  const byFile = filterMobileMatters({ matters: [delivery], filter: "all", projectId: "all", query: "清单", agentsById });
+  assert.equal(byFile.items[0]?.task.id, delivery.task.id);
+  const byDecision = filterMobileMatters({
+    matters, filter: "my_turn", projectId: "all", query: "发给客户", agentsById,
+    pendingApprovalsByMatter: new Map([["m_appr", { id: "ap", taskId: "m_appr", status: "pending", title: "是否发给客户" }]]),
+  });
+  assert.equal(byDecision.items[0]?.task.id, "m_appr");
+
   const statusAppr = describeMobileMatterStatus(matters[0], 1);
   assert.equal(statusAppr.state, "awaiting_approval");
   assert.equal(statusAppr.tone, "warn");

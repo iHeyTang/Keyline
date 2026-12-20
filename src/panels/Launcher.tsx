@@ -39,9 +39,10 @@ import { stageFileViaTauriChunks } from "./workspace-window-helpers";
 import { DraftAttachmentPreview, FileTypeIcon } from "./AgentArtifactPreview";
 import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import type {
-  AgentProfile, ApprovalRequest, Channel, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
+import { resolveTaskDestination, taskDispatchRequest, type TaskDestination } from "../shared/task-dispatch";
 import {
   filterPlaybooksForProject,
   matchProjectFromDesktopContext,
@@ -49,6 +50,7 @@ import {
   selectToolsForLauncher,
 } from "../shared/capability-scope";
 import {
+  extractMentionTokens,
   findTrailingMentionQuery,
   matchAgentMentionQuery,
   resolveMentionToken,
@@ -91,6 +93,11 @@ import "./launcher.css";
 
 type DispatchMode = "task" | "peek" | "chat";
 
+function shortcutMode(mode: DispatchMode, playbook: QuickAction, destination: TaskDestination): DispatchMode {
+  if (mode === "peek") return "peek";
+  return playbook.defaultMode === "task" || (destination.taskId && mode === "task") ? "task" : "chat";
+}
+
 interface DispatchOverview {
   organizations?: Organization[];
   activeOrgId?: string | null;
@@ -100,6 +107,7 @@ interface DispatchOverview {
   providers: RuntimeProviderRecord[];
   approvals: ApprovalRequest[];
   projects?: TaskProject[];
+  matters?: MatterSummary[];
   quickActions?: QuickAction[];
   tools?: ToolRegistryRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -384,6 +392,8 @@ export function Launcher() {
   const [mode, setMode] = useState<DispatchMode>("task");
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
+  const [destination, setDestination] = useState<TaskDestination>({});
+  const [draftOrgId, setDraftOrgId] = useState<string>();
   const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
   const [playbookIdx, setPlaybookIdx] = useState(0);
@@ -416,6 +426,7 @@ export function Launcher() {
     vars: string[];
     values: Record<string, string>;
     trailingBody: string;
+    forceOpenDesk: boolean;
   } | null>(null);
 
   const [renderedDrawer, setRenderedDrawer] = useState<DrawerSnapshot | null>(null);
@@ -428,6 +439,7 @@ export function Launcher() {
   const prevPeekOpenRef = useRef(false);
   const textRef = useRef(text);
   textRef.current = text;
+  const hasDraftRef = useRef(false);
   const activeStreamIdRef = useRef<string | null>(null);
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
@@ -617,6 +629,15 @@ export function Launcher() {
         })
         .catch(() => {});
     };
+    let contextRequest = 0;
+    const refreshFrontmostContext = () => {
+      const request = ++contextRequest;
+      void invoke<typeof frontmostCtx>("launcher_frontmost_context")
+        .catch(() => null)
+        .then((ctx) => {
+          if (mounted && request === contextRequest) setFrontmostCtx(ctx ?? null);
+        });
+    };
     const resetBar = () => {
       if (!mounted) return;
       abortQuickPeekStream();
@@ -631,6 +652,9 @@ export function Launcher() {
       setAttachments([]);
       setRenderedDrawer(null);
       setSelectedTarget({});
+      setDestination({});
+      setDraftOrgId(undefined);
+      setFrontmostCtx(null);
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
       setQuickPeek(null);
@@ -656,19 +680,7 @@ export function Launcher() {
         .catch(() => {
           if (mounted) setClipboardPreview(null);
         });
-      void invoke<{
-        appName: string;
-        appId: string;
-        windowTitle?: string | null;
-        pageUrl?: string | null;
-        documentPath?: string | null;
-      } | null>("launcher_frontmost_context")
-        .then((ctx) => {
-          if (mounted) setFrontmostCtx(ctx ?? null);
-        })
-        .catch(() => {
-          if (mounted) setFrontmostCtx(null);
-        });
+      refreshFrontmostContext();
       consumePendingScreenshot();
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
@@ -712,19 +724,8 @@ export function Launcher() {
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
         void refreshOverview();
-        void invoke<{
-          appName: string;
-          appId: string;
-          windowTitle?: string | null;
-          pageUrl?: string | null;
-          documentPath?: string | null;
-        } | null>("launcher_frontmost_context")
-          .then((ctx) => {
-            if (mounted) setFrontmostCtx(ctx ?? null);
-          })
-          .catch(() => {
-            if (mounted) setFrontmostCtx(null);
-          });
+        // A resumed draft still belongs to the app/document it was captured from.
+        if (!hasDraftRef.current) refreshFrontmostContext();
         if (!catalogLoadedRef.current) {
           void refreshAppCatalog(true);
         }
@@ -785,19 +786,7 @@ export function Launcher() {
       if (!document.hidden) {
         void refreshOverview();
         void refreshAppCatalog(true);
-        void invoke<{
-          appName: string;
-          appId: string;
-          windowTitle?: string | null;
-          pageUrl?: string | null;
-          documentPath?: string | null;
-        } | null>("launcher_frontmost_context")
-          .then((ctx) => {
-            if (mounted) setFrontmostCtx(ctx ?? null);
-          })
-          .catch(() => {
-            if (mounted) setFrontmostCtx(null);
-          });
+        refreshFrontmostContext();
         consumePendingScreenshot();
         inputRef.current?.focus({ preventScroll: true });
       } else {
@@ -841,8 +830,6 @@ export function Launcher() {
     () => (selectedTarget.agentId ? activeAgents.find((a) => a.id === selectedTarget.agentId) ?? null : null),
     [activeAgents, selectedTarget.agentId],
   );
-
-  const displayAgent = selectedAgent ?? defaultAgent;
 
   // Parse trailing @mention token (Chinese name or pinyin) for interactive picker
   const trailingMention = useMemo(() => findTrailingMentionQuery(text), [text]);
@@ -909,7 +896,7 @@ export function Launcher() {
     [frontmostCtx, overview?.projects],
   );
 
-  const activeDesktopProjectId = matchedDesktopProject?.project.id ?? null;
+  const activeDesktopProjectId = destination.projectId ?? matchedDesktopProject?.project.id ?? null;
 
   const playbookMatches = useMemo<QuickAction[]>(() => {
     if (!slashMatch) return [];
@@ -939,6 +926,39 @@ export function Launcher() {
   }, [activeDesktopProjectId, frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, overview?.projects, overview?.quickActions, slashMatch]);
 
   const playbooksDrawerOpen = Boolean(slashMatch && playbookMatches.length > 0 && !slashMatch.trailing);
+  const shortcutToRun = pendingPlaybookVars?.playbook ?? (
+    playbooksDrawerOpen ? playbookMatches[playbookIdx] ?? playbookMatches[0] : slashMatch?.trailing ? playbookMatches[0] : undefined
+  );
+  const mentionedAgentId = useMemo(() => {
+    if (!text.includes("@") || quickPeek || shortcutToRun) return undefined;
+    const ids = new Set(extractMentionTokens(text, activeAgents)
+      .map((token) => resolveMentionToken(activeAgents, token)?.id).filter(Boolean));
+    // Preserve multiple @mentions for the existing parallel dispatch path.
+    return ids.size === 1 ? [...ids][0] : undefined;
+  }, [activeAgents, quickPeek, shortcutToRun, text]);
+  const resolveRoute = useCallback((shortcut?: QuickAction, selectedAgentId?: string) => resolveTaskDestination({
+    orgId: overview?.activeOrgId,
+    projects: overview?.projects ?? [],
+    matters: overview?.matters,
+    agents: activeAgents,
+    matchedProjectId: activeDesktopProjectId,
+    selection: destination,
+    shortcut,
+    selectedAgentId: selectedAgentId ?? (shortcut ? undefined : mentionedAgentId),
+  }), [activeAgents, activeDesktopProjectId, destination, mentionedAgentId, overview]);
+  const taskRoute = resolveRoute(shortcutToRun, selectedTarget.agentId ?? quickPeek?.agentId);
+  const taskMode = (shortcutToRun ? shortcutMode(mode, shortcutToRun, destination) : mode) === "task";
+  const displayAgent = selectedAgent ?? (taskMode ? taskRoute.agent : undefined) ?? defaultAgent;
+  const hasDraft = Boolean(text.trim() || attachments.length || pendingPlaybookVars || quickPeek);
+  hasDraftRef.current = hasDraft;
+  useEffect(() => {
+    if (hasDraft && overview?.activeOrgId) {
+      setDraftOrgId((prev) => prev ?? overview.activeOrgId ?? undefined);
+    } else if (!hasDraft) {
+      setDraftOrgId(undefined);
+    }
+  }, [hasDraft, overview?.activeOrgId]);
+  const draftOrgChanged = Boolean(draftOrgId && draftOrgId !== overview?.activeOrgId);
 
   // Match installed tools by keyword and usage.
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
@@ -1314,6 +1334,12 @@ export function Launcher() {
     && !manualPickerOpen
     && !selectedTarget.label,
   );
+  const showDestination = Boolean(
+    (quickPeek ? quickPeek.status === "done" : taskMode)
+    && !isCleanScreenshotMode && !previewAttachment && !instantLocalResult
+    && (taskRoute.projects.length || taskRoute.matters.length || taskRoute.error || (!selectedTarget.agentId && (taskRoute.agent || pendingPlaybookVars)))
+    && (text.trim() || pendingPlaybookVars || attachments.length || quickPeek || destination.taskId),
+  );
   // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly.
   // Keep ResizeObserver alive across streaming chunks instead of tearing down on every token.
   const peekOpen = Boolean(quickPeek);
@@ -1353,7 +1379,7 @@ export function Launcher() {
         : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
-    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra;
+    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0);
     let targetHeight = baseHeight;
     if (previewAttachment) {
       targetHeight = MAX_EXPANDED_HEIGHT;
@@ -1424,6 +1450,7 @@ export function Launcher() {
     playbooksDrawerOpen,
     previewAttachment,
     resumeSyncNonce,
+    showDestination,
     singleImageAttachment,
   ]);
 
@@ -1601,9 +1628,9 @@ export function Launcher() {
     let explicit = Boolean(agentId || channelId);
 
     const leading = body.match(/^@([^\s@,，。！？!?:：;；()（）[\]【】]+)(?:\s+([\s\S]*))?$/u);
-    if (leading && overview) {
+    if (leading && overview && (mode !== "task" || quickPeek)) {
       const token = leading[1];
-      const matchedAgent = resolveMentionToken(overview.agents, token);
+      const matchedAgent = resolveMentionToken(activeAgents, token);
       if (matchedAgent) {
         agentId = matchedAgent.id;
         channelId = undefined;
@@ -1751,13 +1778,22 @@ export function Launcher() {
     targetMode: DispatchMode;
     agentId?: string;
     channelId?: string;
-    projectId?: string;
+    shortcut?: QuickAction;
+    convertPeek?: boolean;
     label: string;
     explicit: boolean;
     forceOpenDesk: boolean;
   }) => {
-    if ((opts.targetMode === "peek" || quickPeek) && !opts.forceOpenDesk) {
+    if (draftOrgChanged) {
+      setFeedback({ tone: "error", text: tr("工作区已切换，请返回原工作区或清空草稿。", "Workspace changed. Return to the original workspace or clear the draft.") });
+      return;
+    }
+    if ((opts.targetMode === "peek" || (quickPeek && !opts.convertPeek)) && !opts.forceOpenDesk) {
       const isFollowUp = Boolean(quickPeek && quickPeek.status === "done" && opts.body);
+      if (opts.shortcut?.projectId && !opts.shortcut.isBuiltin && destination.projectId === undefined) {
+        setDestination({ projectId: opts.shortcut.projectId });
+      }
+      setPendingPlaybookVars(null);
       await runQuickPeek({
         title: isFollowUp ? quickPeek!.title : tr("原地快答", "Quick Peek"),
         actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
@@ -1802,53 +1838,75 @@ export function Launcher() {
           sendImmediately: true,
           ...(deskAttachments.length > 0 ? { attachments: deskAttachments } : {}),
         });
+        setPendingPlaybookVars(null);
         return;
       }
 
-      const created = await invoke<{ task: { id: string }; ownerAgentId: string }>("agent_workspace_rpc", {
-        method: "matter_create",
-        args: {
-          requestId: crypto.randomUUID(),
-          title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
-          autoTitle: true,
-          text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
-          ...(opts.projectId ? { projectId: opts.projectId } : {}),
-          ...(opts.channelId ? { channelId: opts.channelId } : {}),
-          ...(opts.explicit && opts.agentId ? { ownerAgentId: opts.agentId } : {}),
-          ...(rpcAttachments.length > 0 ? { attachments: rpcAttachments } : {}),
-        },
+      const route = resolveRoute(opts.shortcut, opts.explicit ? opts.agentId : undefined);
+      const rpc = taskDispatchRequest(route, {
+        orgId: overview?.activeOrgId,
+        channelId: opts.channelId,
+        title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
+        text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
+        attachments: rpcAttachments,
       });
+      const created = await invoke<{ task?: { id: string }; ownerAgentId?: string }>("agent_workspace_rpc", rpc);
+      const taskId = route.matter?.task.id ?? created.task?.id;
+      setPendingPlaybookVars(null);
+      setQuickPeek(null);
+      setDestination({});
+      setText("");
+      setAttachments([]);
       if (opts.forceOpenDesk) {
-        await openDesk({ section: "tasks", taskId: created.task.id });
+        await openDesk({ section: "tasks", taskId });
         return;
       }
-      const assignedName = overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? opts.label;
+      const assignedName = route.agent?.name ?? overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? opts.label;
       setFeedback({
         tone: "ok",
-        text: opts.explicit
+        text: route.matter
+          ? tr("已追加到「{title}」", "Added to {title}", { title: route.matter.task.title })
+          : route.agent
           ? tr("已交由「{name}」执行", 'Assigned to "{name}"', { name: assignedName })
           : tr("已自动指派「{name}」执行", 'Auto-assigned to "{name}"', { name: assignedName }),
       });
-      setText("");
-      setAttachments([]);
       window.setTimeout(() => {
         dismiss();
       }, 650);
     } catch (failure) {
-      setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
+      setFeedback({ tone: "error", text: failure instanceof Error ? failure.message : typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
     } finally {
       setBusy(false);
     }
-  }, [attachments, dismiss, openDesk, overview?.agents, quickPeek, runQuickPeek, tr]);
+  }, [attachments, destination.projectId, dismiss, draftOrgChanged, openDesk, overview, quickPeek, resolveRoute, runQuickPeek, tr]);
 
-  const executePlaybook = useCallback((playbook: QuickAction, trailingBody = "", forceOpenDesk = false) => {
+  const dispatchPlaybook = (playbook: QuickAction, body: string, forceOpenDesk: boolean) => {
+    const targetMode = shortcutMode(mode, playbook, destination);
+    // Task recipients are resolved once at the same point as typed requests.
+    // Chats and quick answers keep the shortcut's configured recipient.
+    const agent = targetMode === "task"
+      ? selectedAgent
+      : activeAgents.find((a) => a.id === playbook.agentId)
+        ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId)
+        ?? selectedAgent;
+    void dispatchPayload({
+      body,
+      targetMode,
+      shortcut: playbook,
+      agentId: agent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
+      channelId: agent ? undefined : selectedTarget.channelId,
+      label: agent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
+      explicit: Boolean(agent || selectedTarget.agentId),
+      forceOpenDesk,
+    });
+  };
+
+  const executePlaybook = (playbook: QuickAction, trailingBody = "", forceOpenDesk = false) => {
     const template = playbook.promptTemplate ?? "";
     const vars = extractPlaybookVariables(template);
     const trimmed = trailingBody.trim();
     if (vars.length > 1 || (vars.length === 1 && !trimmed)) {
-      const init: Record<string, string> = {};
-      if (vars.length === 1 && trimmed) init[vars[0]!] = trimmed;
-      setPendingPlaybookVars({ playbook, vars, values: init, trailingBody: trimmed });
+      setPendingPlaybookVars({ playbook, vars, values: {}, trailingBody: trimmed, forceOpenDesk });
       setText("");
       return;
     }
@@ -1857,42 +1915,22 @@ export function Launcher() {
       vars.length === 1 ? { [vars[0]!]: trimmed } : {},
       vars.length === 1 ? "" : trimmed,
     );
-    const pbProject = playbook.projectId ? projectsById.get(playbook.projectId) : undefined;
-    const projectAgent = pbProject?.defaultAgentId
-      ? activeAgents.find((a) => a.id === pbProject.defaultAgentId)
-      : undefined;
-    const pbAgent = (playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined) ?? projectAgent;
-    const targetMode: DispatchMode = mode === "peek"
-      ? "peek"
-      : playbook.defaultMode === "task"
-        ? "task"
-        : "chat";
-    setText("");
-    setPendingPlaybookVars(null);
-    void dispatchPayload({
-      body: rendered,
-      targetMode,
-      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
-      channelId: pbAgent ? undefined : selectedTarget.channelId,
-      ...(pbProject ? { projectId: pbProject.id } : {}),
-      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
-      explicit: Boolean(pbAgent || selectedTarget.agentId),
-      forceOpenDesk,
-    });
-  }, [activeAgents, defaultAgent, dispatchPayload, mode, projectsById, selectedTarget, tr]);
+    dispatchPlaybook(playbook, rendered, forceOpenDesk);
+  };
 
   const dispatch = async (forceOpenDesk = false) => {
     if (busy) return;
+    if (pendingPlaybookVars) {
+      handlePlaybookVarsSubmit();
+      return;
+    }
     if (quickPeek && !text.trim()) {
       if (forceOpenDesk) await handleContinuePeekInDesk();
       return;
     }
     // Check if user typed `/slug arg` directly and pressed Enter
     if (slashMatch) {
-      const exact = (overview?.quickActions ?? []).find(
-        (qa) => qa.kind === "agent_prompt" && qa.showInContext !== false && qa.showInLauncher !== false
-          && ((qa.slashSlug ?? "").toLowerCase() === slashMatch.query.toLowerCase() || qa.title.toLowerCase() === slashMatch.query.toLowerCase()),
-      ) ?? playbookMatches[0];
+      const exact = shortcutToRun;
       if (exact && (slashMatch.trailing || playbooksDrawerOpen)) {
         executePlaybook(exact, slashMatch.trailing, forceOpenDesk);
         return;
@@ -1964,6 +2002,7 @@ export function Launcher() {
     await dispatchPayload({
       body,
       targetMode: "task",
+      convertPeek: true,
       agentId: targetAgentId,
       channelId: selectedTarget.channelId,
       label: selectedTarget.label ?? quickPeek.agentName ?? tr("伙伴", "Partner"),
@@ -1973,6 +2012,10 @@ export function Launcher() {
   };
 
   const handleCycleOrganization = async () => {
+    if (hasDraft && !draftOrgChanged) {
+      setFeedback({ tone: "error", text: tr("请先发送或清空当前草稿，再切换工作区。", "Send or clear the draft before switching workspaces.") });
+      return;
+    }
     const orgs = overview?.organizations ?? [];
     if (orgs.length < 2) return;
     const currentIdx = orgs.findIndex((o) => o.id === overview?.activeOrgId);
@@ -1984,6 +2027,7 @@ export function Launcher() {
         args: { orgId: nextOrg.id },
       });
       setSelectedTarget({});
+      setDestination({});
       setFeedback({ tone: "ok", text: tr("已切换到「{name}」", "Switched to {name}", { name: nextOrg.name }) });
       await refreshOverview();
     } catch {
@@ -2036,26 +2080,11 @@ export function Launcher() {
 
   const handlePlaybookVarsSubmit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!pendingPlaybookVars || (windows && launcherIme.isComposing())) return;
+    if (!pendingPlaybookVars || busy || (windows && launcherIme.isComposing())) return;
     const { playbook, values, trailingBody } = pendingPlaybookVars;
     const rendered = applyPlaybookVariables(playbook.promptTemplate ?? "", values, trailingBody);
     if (!rendered.trim()) return;
-    const pbAgent = playbook.agentId ? activeAgents.find((a) => a.id === playbook.agentId) : undefined;
-    const targetMode: DispatchMode = mode === "peek"
-      ? "peek"
-      : playbook.defaultMode === "task"
-        ? "task"
-        : "chat";
-    setPendingPlaybookVars(null);
-    void dispatchPayload({
-      body: rendered,
-      targetMode,
-      agentId: pbAgent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
-      channelId: pbAgent ? undefined : selectedTarget.channelId,
-      label: pbAgent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
-      explicit: Boolean(pbAgent || selectedTarget.agentId),
-      forceOpenDesk: false,
-    });
+    dispatchPlaybook(playbook, rendered, pendingPlaybookVars.forceOpenDesk);
   };
 
   const executeLocalEntry = async (entry: LocalDrawerEntry, mod: boolean) => {
@@ -2123,6 +2152,7 @@ export function Launcher() {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.target instanceof HTMLSelectElement) return;
     if (!shouldHandleLauncherKey(event, launcherIme, windows, event.target === inputRef.current)) return;
     const mod = mac ? event.metaKey : event.ctrlKey;
 
@@ -2297,7 +2327,7 @@ export function Launcher() {
 
   const activeRuns = overview?.activeRunCounts.total ?? 0;
   const pendingApprovals = overview?.approvals.length ?? 0;
-  const isEmptyInput = !text.trim() && attachments.length === 0;
+  const isEmptyInput = !pendingPlaybookVars && !text.trim() && attachments.length === 0;
   const isPeekStreaming = quickPeek?.status === "running" || quickPeek?.status === "streaming";
   const activeLocalEntry = renderedDrawer?.kind === "local" && localIdx >= 0
     ? renderedDrawer.localEntries[localIdx] ?? null
@@ -2392,6 +2422,7 @@ export function Launcher() {
           ref={inputRef}
           className="dispatch-input"
           value={text}
+          readOnly={busy || Boolean(pendingPlaybookVars)}
           aria-label={tr("向伙伴交代任务、原地快问或发消息", "Assign a task, quick ask, or message a partner")}
           placeholder={placeholder}
           autoComplete="off"
@@ -2417,7 +2448,7 @@ export function Launcher() {
               data-listening={voice.listening || undefined}
               aria-label={voice.listening ? tr("停止语音输入", "Stop voice input") : tr("开始语音输入", "Start voice input")}
               aria-pressed={voice.listening}
-              disabled={busy}
+              disabled={busy || Boolean(pendingPlaybookVars)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => voice.toggle()}
             >
@@ -2850,7 +2881,7 @@ export function Launcher() {
             ))}
           </div>
           <div className="dispatch-playbook-vars-foot">
-            <button type="submit" className="dispatch-peek-primary-btn">
+            <button type="submit" disabled={busy} className="dispatch-peek-primary-btn">
               {tr("立即执行 ↵", "Run now ↵")}
             </button>
           </div>
@@ -3228,6 +3259,67 @@ export function Launcher() {
         </div>
       )}
 
+      {showDestination && (
+        <div className="dispatch-destination">
+          {(taskRoute.projects.length > 0 || taskRoute.projectId) && (
+            <select
+              aria-label={tr("任务所属项目", "Task project")}
+              disabled={busy}
+              value={taskRoute.projectId}
+              title={taskRoute.project?.name ?? tr("不归入项目", "No project")}
+              onChange={(e) => {
+                setDestination({ projectId: e.target.value });
+                setFeedback(null);
+              }}
+            >
+              <option value="">{tr("不归入项目", "No project")}</option>
+              {taskRoute.projectId && !taskRoute.project && (
+                <option disabled value={taskRoute.projectId}>{tr("项目不可用", "Project unavailable")}</option>
+              )}
+              {taskRoute.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          )}
+          {(taskRoute.matters.length > 0 || destination.taskId) && (
+            <select
+              className="dispatch-destination-task"
+              aria-label={tr("新建任务或继续最近任务", "New task or continue a recent task")}
+              disabled={busy}
+              value={destination.taskId ?? ""}
+              title={taskRoute.matter?.task.title ?? tr("新任务", "New task")}
+              onChange={(e) => {
+                setDestination({ projectId: taskRoute.projectId, taskId: e.target.value || undefined });
+                setFeedback(null);
+              }}
+            >
+              <option value="">{tr("新任务", "New task")}</option>
+              {destination.taskId && !taskRoute.matter && (
+                <option disabled value={destination.taskId}>{tr("任务不可用", "Task unavailable")}</option>
+              )}
+              <optgroup label={tr("继续最近任务", "Continue recent task")}>
+                {taskRoute.matters.map((m) => (
+                  <option key={m.task.id} value={m.task.id}>{m.task.title}</option>
+                ))}
+              </optgroup>
+            </select>
+          )}
+          {(taskRoute.agent || pendingPlaybookVars || taskRoute.error) && !selectedTarget.agentId && (
+            <select
+              className="dispatch-destination-partner"
+              aria-label={tr("选择负责伙伴", "Choose partner")}
+              disabled={busy}
+              value={taskRoute.agent?.id ?? ""}
+              onChange={(e) => {
+                const agent = activeAgents.find((a) => a.id === e.target.value);
+                setSelectedTarget(agent ? { agentId: agent.id, label: agent.name } : {});
+                setFeedback(null);
+              }}
+            >
+              {!taskRoute.agent && <option value="">{tr("自动指派", "Auto-assign")}</option>}
+              {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            </select>
+          )}
+        </div>
+      )}
       {!isCleanScreenshotMode && (
       <footer className="dispatch-footer launcher-status-bar">
         {quickPeek && !pendingPlaybookVars ? (
@@ -3301,6 +3393,11 @@ export function Launcher() {
               )}
             </div>
             <div className="dispatch-footer-right">
+              {feedback && (
+                <span className="dispatch-feedback" data-tone={feedback.tone} role="status" title={feedback.text}>
+                  {feedback.text}
+                </span>
+              )}
               {quickPeek.status === "done" && (
                 <button
                   type="button"
