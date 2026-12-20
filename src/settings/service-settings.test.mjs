@@ -71,8 +71,21 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
 });
 
-test("admin link requires the server role and uses only the actual HTTP origin", () => {
+test("official admin link opens the protected origin without forwarding any login parameters", () => {
+  const official = "https://keyline.iheytang.com";
+  const protectedUrl = "https://ai.keyline.iheytang.com/admin/services";
+  assert.equal(servicesAdminUrl(official), protectedUrl);
+  assert.equal(servicesAdminUrl(official + ":443/app?source=desktop#login"), protectedUrl);
+  const view = isAdmin => html({ state:"ready", serverUrl:official, summary:{...summary,isAdmin,adminUrl:protectedUrl} });
+  assert.match(view(true), /管理增值服务|Manage services/);
+  for (const value of [false, undefined, "false"]) assert.doesNotMatch(view(value), /管理增值服务|Manage services/);
+});
+
+test("self-hosted admin links stay on the actual HTTP origin and ignore server-supplied links", () => {
   assert.equal(servicesAdminUrl(serverUrl), "https://cloud.test:8443/admin/services");
+  for (const origin of ["https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://localhost:8787"]) {
+    assert.equal(servicesAdminUrl(origin + "/app"), origin + "/admin/services");
+  }
   assert.equal(servicesAdminUrl("file:///unexpected"), undefined);
   assert.match(page({isAdmin:true,adminUrl:"https://wrong.invalid"}), /管理增值服务|Manage services/);
   assert.doesNotMatch(page({adminUrl:"/admin/services"}), /管理增值服务|Manage services/);
