@@ -3919,11 +3919,24 @@ fn desktop_pet_resize(
 }
 
 #[tauri::command]
-fn agent_workspace_take_target(window: WebviewWindow) -> Option<Value> {
+fn agent_workspace_take_target(
+    window: WebviewWindow,
+    ack_tool_handoff_id: Option<String>,
+) -> Option<Value> {
     if window.label() != AGENT_WORKSPACE_WINDOW_LABEL {
         return None;
     }
-    window.state::<AgentWorkspaceTarget>().0.lock().unwrap().take()
+    let state = window.state::<AgentWorkspaceTarget>();
+    let mut pending = state.0.lock().unwrap();
+    if let Some(id) = ack_tool_handoff_id {
+        // An active workspace already received this event. Drop its cold-start
+        // copy without consuming a newer target or echoing attachment bytes.
+        if pending.as_ref().and_then(|v| v["toolHandoffId"].as_str()) == Some(id.as_str()) {
+            pending.take();
+        }
+        return None;
+    }
+    pending.take()
 }
 
 #[tauri::command]

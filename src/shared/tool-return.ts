@@ -30,3 +30,11 @@ export function incomingDraftAttachments(attachments: WorkspaceOpenTarget["attac
     return { id, name, type, size: bytes.length, file: new File([bytes], name, { type }) };
   });
 }
+
+/** A live event and the startup buffer may arrive in either order. */
+export function rememberToolHandoff(recent: string[], id: string): boolean {
+  if (recent.includes(id)) return false;
+  recent.push(id);
+  if (recent.length > 32) recent.shift();
+  return true;
+}

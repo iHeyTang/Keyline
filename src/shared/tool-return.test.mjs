@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { toolReturnRoute, validToolReturn, incomingDraftAttachments } from "./tool-return.ts";
+import { rememberToolHandoff, toolReturnRoute, validToolReturn, incomingDraftAttachments } from "./tool-return.ts";
 import { addAgentDraftInput, emptyAgentDraft } from "../panels/agent-draft.ts";
 import { composerDraftCache, matterDraftKey, partnerDraftKey } from "../panels/draft-cache.ts";
 import { priorScheduleBindings } from "./schedule-editor.ts";
@@ -46,4 +46,13 @@ test("Only compatible same-workspace settings can be reused from a prior schedul
   assert.deepEqual(candidates[0].variables,{门店:"北京"});
   assert.equal(candidates[0].input,"local");
   assert.equal(priorScheduleBindings({...rule,toolId:"other"},[prior])[0].input,undefined);
+});
+
+test("the startup slot and live event cannot insert the same result twice after navigating", () => {
+  const recent = [];
+  assert.equal(rememberToolHandoff(recent,"abc"),true);
+  assert.equal(rememberToolHandoff(recent,"next"),true);
+  assert.equal(rememberToolHandoff(recent,"abc"),false);
+  for (let i = 0; i < 80; i++) rememberToolHandoff(recent,String(i));
+  assert.equal(recent.length,32);
 });

@@ -73,7 +73,7 @@ import {
 } from "../shared/matter-disposition";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
-import { incomingDraftAttachments, validToolReturn } from "../shared/tool-return";
+import { incomingDraftAttachments, rememberToolHandoff, validToolReturn } from "../shared/tool-return";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import {
   addAgentDraftInput,
@@ -783,7 +783,9 @@ export function AgentWorkspaceWindow({
   const [submittingWatcher, setSubmittingWatcher] = useState(false);
   const [pickingWatchDir, setPickingWatchDir] = useState(false);
 
-  const [pendingTarget, setPendingTarget] = useState<WorkspaceOpenTarget | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<{ target: WorkspaceOpenTarget; merge?: boolean } | null>(null);
+  const [pendingToolMerge, setPendingToolMerge] = useState<WorkspaceOpenTarget | null>(null);
+  const recentToolHandoffs = useRef<string[]>([]);
   const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
   const partnerListRail = useDeskListSidebar({
@@ -1195,9 +1197,27 @@ export function AgentWorkspaceWindow({
     let mounted = true;
     const receive = (target: WorkspaceOpenTarget | null) => {
       if (!target || !mounted) return;
-      setPendingTarget(target);
+      if (target.toolHandoffId) {
+        if (!rememberToolHandoff(recentToolHandoffs.current, target.toolHandoffId)) return;
+        void invoke("agent_workspace_take_target", { ackToolHandoffId: target.toolHandoffId }).catch(() => {});
+      }
+      setPendingTarget({ target });
     };
-    void invoke<WorkspaceOpenTarget | null>("agent_workspace_take_target").then(receive).catch(() => {});
+    // Subscribe before draining the native cold-start slot. Keep this listener stable
+    // when switching chats so a route change cannot replay a delivered draft.
+    const sub = listen<WorkspaceOpenTarget>("agent-workspace-open", event => receive(event.payload));
+    const drain = () => {
+      if (mounted) void invoke<WorkspaceOpenTarget | null>("agent_workspace_take_target").then(receive).catch(() => {});
+    };
+    void sub.then(drain, drain);
+    return () => {
+      mounted = false;
+      void sub.then(fn => fn()).catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
     const unlisteners: (() => void)[] = [];
     let eventBundleTimer: number | null = null;
     let eventBundleTimerDueAt = 0;
@@ -1354,7 +1374,6 @@ export function AgentWorkspaceWindow({
           scheduleEventBundleSync(320);
         }
       }),
-      listen<WorkspaceOpenTarget>("agent-workspace-open", (event) => receive(event.payload)),
       listen<string>("agent-runtime-error", (event) => {
         if (!mounted) return;
         setError(event.payload);
@@ -2065,7 +2084,7 @@ export function AgentWorkspaceWindow({
   // Process incoming handoff target from ContextPanel / Quick Dispatch Bar
   useEffect(() => {
     if (!pendingTarget || !bundle) return;
-    const target = pendingTarget;
+    const { target, merge } = pendingTarget;
     setPendingTarget(null);
     void (async () => {
       if (target.internalUrl) {
@@ -2123,9 +2142,13 @@ export function AgentWorkspaceWindow({
           return;
         }
         const resume = composerDraftCache.hasNonEmpty(key);
+        if (resume && !merge) {
+          setPendingToolMerge(target);
+          return;
+        }
         if (!resume) composerDraftCache.clearNewTaskMeta();
         composerDraftCache.update(key, draft => addAgentDraftInput(draft, draftText, incomingAttachments), { immediate: true });
-        openNewTaskModal(resume ? undefined : target.agentId, undefined, resume ? undefined : target.toolNewTask.projectId);
+        openNewTaskModal(target.agentId, undefined, target.toolNewTask.projectId);
         return;
       }
       if (target.taskId) {
@@ -9644,6 +9667,23 @@ export function AgentWorkspaceWindow({
         onDismiss={handleDismissAbnormalExitRecovery}
         onInspectItem={handleInspectAbnormalExitItem}
       />
+
+      {pendingToolMerge && (
+        <ConfirmModal
+          open
+          title={tr("新任务已有草稿", "A new task draft already exists")}
+          confirmLabel={tr("合并到草稿", "Add to draft")}
+          onCancel={() => setPendingToolMerge(null)}
+          onConfirm={() => {
+            setPendingTarget({ target: pendingToolMerge, merge: true });
+            setPendingToolMerge(null);
+          }}
+        >
+          <div className="pp-confirm-modal-body">
+            <p>{tr("将保留原来的文字和附件，追加工具结果，并沿用本次选择的伙伴和项目。请在派发前核对全部内容。", "Keep existing text and attachments, append this result and use the partner and project selected in the tool. Review everything before dispatch.")}</p>
+          </div>
+        </ConfirmModal>
+      )}
 
       {pendingDeleteMatter && (
         <ConfirmModal
