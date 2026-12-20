@@ -505,3 +505,19 @@ test("AgentEngine end-to-end RPCs: automation_draft_from_text -> automation_appl
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("explicit external push uses active provider, never another endpoint or ambiguous account", () => {
+  const ctx={agents:[],projects:[],playbooks:[],externalChannelLinks:[],timeZone:"Asia/Shanghai"};
+  const mk=(platform,id,enabled=true)=>({endpoint:{platform,id,label:id,enabled,config:{}},
+    binding:{id:"binding-"+id,enabled:true,agentId:"a",scope:{}}});
+  const hook=mk("webhook","hook"), one=mk("ext:keyline-connector-slack","one");
+  const draft=(name,connectors)=>draftAutomationLocally("每天9点生成晨报并推送到 "+name,{...ctx,connectors});
+  assert.equal(draft("Slack",[one,hook]).notifyConnectorBindingId,"binding-one");
+  assert.equal(draft("Slack",[mk(one.endpoint.platform,"off",false),hook]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Slack",[one,mk(one.endpoint.platform,"two")]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Telegram",[mk("ext:keyline-connector-telegram","bot")]).notifyConnectorBindingId,"binding-bot");
+  assert.equal(draft("微信",[mk("ext:agent-wechat","device")]).notifyConnectorBindingId,"binding-device");
+  assert.equal(draft("微信",[mk("ext:agent-wechat","device"),mk("wechat","native")]).notifyConnectorBindingId,undefined);
+  assert.equal(draft("Webhook",[hook]).notifyExternalChatId,"webhook:default");
+  assert.equal(draft("Slack",[hook]).notifyConnectorBindingId,undefined);
+});

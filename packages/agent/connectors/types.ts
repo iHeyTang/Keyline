@@ -1,3 +1,5 @@
+import { legacyThreadReference, BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./plugins/bundled-catalog.ts";
+
 export type BuiltinConnectorPlatform =
   | "feishu"
   | "dingtalk"
@@ -36,6 +38,7 @@ export function isValidConnectorPlatformId(value: string): value is ConnectorPla
 }
 
 export interface DynamicConnectorPlatformRegistryEntry {
+  canSendProactive?: boolean;
   platform: ExternalConnectorPlatform;
   name: string;
   shortName: string;
@@ -60,22 +63,16 @@ export function getDynamicPlatformMetadata(platform: string): DynamicConnectorPl
 }
 
 export function isImChatPlatform(platform: ConnectorPlatform): boolean {
-  if (
-    platform === "feishu"
-    || platform === "dingtalk"
-    || platform === "wechat"
-    || platform === "wecom"
-  ) {
-    return true;
-  }
-  return dynamicPlatformRegistry.get(platform)?.role === "im_chat";
+  return platformRole(platform) === "im_chat";
+}
+
+function platformRole(platform: ConnectorPlatform) {
+  return dynamicPlatformRegistry.get(platform)?.role ??
+    BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(m => m.platform === platform)?.role;
 }
 
 export function isAccountBridgePlatform(platform: ConnectorPlatform): boolean {
-  if (platform === "github") {
-    return true;
-  }
-  return dynamicPlatformRegistry.get(platform)?.role === "account_bridge";
+  return platformRole(platform) === "account_bridge";
 }
 export type ConnectorMode =
   | "interactive"
@@ -598,8 +595,7 @@ export function isExternalMessageInThread(params: {
   replyContext?: Record<string, unknown>;
 }): boolean {
   if (params.replyContext?.inThread === true) return true;
-  if (typeof params.replyContext?.feishuThreadId === "string" && params.replyContext.feishuThreadId.trim()) return true;
-  return typeof params.externalThreadId === "string" && params.externalThreadId.startsWith("omt_");
+  return legacyThreadReference(params.replyContext, params.externalThreadId);
 }
 
 export interface OutboundTarget {
@@ -641,6 +637,7 @@ export interface ConnectorCardActionEvent {
   operatorUserId?: string;
   externalChatId?: string;
   externalMessageId?: string;
+  externalThreadId?: string;
   token?: string;
   timestamp: number;
 }
@@ -768,6 +765,9 @@ export interface ConnectorSidecarStatus {
 }
 
 export interface ConnectorPlatformMeta {
+  canSendProactive?: boolean;
+  pushAliases?: readonly string[];
+  defaultPushTarget?: string;
   verifySendsMessage?: boolean;
   identityField?: string;
   typingIndicator?: boolean;
@@ -881,6 +881,7 @@ export interface ConnectorPlugin {
   readonly defaultPushTarget?: string;
   readonly accountOnly?: boolean;
   readonly verifySendsMessage?: boolean;
+  previewVerification?(ctx: ConnectorPluginContext): { target: string; summary: string };
   proactiveContext?(metadata: Record<string, unknown>): Record<string, unknown>;
   readonly remoteCards?: ConnectorRemoteCards;
   readonly platform: ConnectorPlatform;

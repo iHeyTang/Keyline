@@ -1,3 +1,4 @@
+import { approvalHint, REMOTE_APPROVAL_PLATFORM_ZH, getRemoteApprovalPlatformLabel } from "../plugins/notification-display";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -38,28 +39,6 @@ import {
 import "./preferences.css";
 
 type TrFn = ReturnType<typeof useI18n>["tr"];
-
-const REMOTE_APPROVAL_PLATFORM_ZH: Record<string, string> = {
-  feishu: "飞书",
-  wechat: "微信",
-  wecom: "企业微信",
-  dingtalk: "钉钉",
-};
-
-function getRemoteApprovalPlatformLabel(platform: string, tr: TrFn): string {
-  switch (platform) {
-    case "feishu":
-      return tr("飞书", "Feishu");
-    case "wechat":
-      return tr("微信", "WeChat");
-    case "wecom":
-      return tr("企业微信", "WeCom");
-    case "dingtalk":
-      return tr("钉钉", "DingTalk");
-    default:
-      return platform;
-  }
-}
 
 const REMOTE_APPROVAL_DELAY_SECONDS_PRESETS = [0, 15, 30, 60] as const;
 
@@ -348,15 +327,7 @@ export function NotificationsPreferences({
                 text: delaySeconds === 0
                   ? tr("已就绪 · 立即同步", "Ready · Instant Sync")
                   : tr("已就绪 · {seconds} 秒后转发", "Ready · Forward after {seconds}s", { seconds: delaySeconds }),
-                tooltip: effectiveCandidate.platform === "feishu"
-                  ? tr(
-                      "飞书将以紧凑交互卡片推送，点击按钮直接拍板并原地刷新状态（需在飞书开放平台开启长连接回调「卡片回传交互」）。",
-                      "Feishu sends compact interactive cards so you can approve directly and refresh status in place (requires long-connection Card Action callback in Feishu Open Platform).",
-                    )
-                  : tr(
-                      "超时转发后，可在手机端直接回复「批准」「驳回」或选项序号完成远程拍板。",
-                      "Once forwarded after timeout, reply Approve, Reject, or an option number on mobile to decide remotely.",
-                    ),
+                tooltip: approvalHint(effectiveCandidate.platform, tr),
               }
             : {
                 active: false,

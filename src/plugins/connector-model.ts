@@ -13,3 +13,17 @@ export function parsePluginQr(type: string, flow?: string, platform?: string) {
   if (plugin && platform && plugin.platform !== platform) return null;
   return plugin ? { platform: plugin.platform, flow: plugin.qrFlow } : undefined;
 }
+
+import { BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "../../packages/agent/connectors/plugins/bundled-catalog.ts";
+import { isExternalConnectorPlatform } from "../../packages/agent/connectors/types.ts";
+
+export function onboardingPlatform(id?: string) {
+  if (!id) return null;
+  if (isExternalConnectorPlatform(id)) return id;
+  return BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(p => p.platform === id && p.supportsQrOnboarding)?.platform ?? null;
+}
+
+export const qrPresentation = (id: string) => {
+  const fast = BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(m => m.platform === id)?.shortQrPoll;
+  return { browser: !fast, initialDelay: fast ? 400 : 1800, pollDelay: fast ? 1000 : undefined };
+};

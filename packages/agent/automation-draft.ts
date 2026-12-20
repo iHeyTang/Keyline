@@ -1,3 +1,4 @@
+import { availablePushConnection, pushDirectory, pushInfo } from "./connectors/push-directory.ts";
 import { draftBundledSource, draftBundledWriteBack, type BundledDraftHints } from "./connectors/plugins/bundled-automation.ts";
 export { extractFeishuBitableUrlFromText, type AutomationDraftFeishuSchemaHint } from "./connectors/plugins/feishu-automation.ts";
 import {
@@ -109,17 +110,6 @@ export interface DraftAutomationOptions {
 
 const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
 const VALID_CADENCES = new Set<TaskScheduleCadence>(["once", "hourly", "daily", "weekdays", "weekly"]);
-const PUSH_PLATFORMS = new Set<string>(["feishu", "dingtalk", "wechat", "wecom", "webhook"]);
-
-const PLATFORM_LABELS: Record<string, string> = {
-  feishu: "飞书",
-  dingtalk: "钉钉",
-  wechat: "微信",
-  wecom: "企业微信",
-  github: "GitHub",
-  webhook: "Webhook",
-};
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -916,21 +906,11 @@ interface PushResolution {
   warnings: string[];
 }
 
-function detectPlatformInFragment(fragment: string): ConnectorPlatform | undefined {
-  // Check wecom BEFORE wechat so "企业微信" never matches "微信"
-  if (/企业微信|企微|\bwecom\b|\bwework\b/i.test(fragment)) return "wecom";
-  if (/微信|\bwechat\b/i.test(fragment)) return "wechat";
-  if (/飞书|\bfeishu\b|\blark\b/i.test(fragment)) return "feishu";
-  if (/钉钉|\bdingtalk\b/i.test(fragment)) return "dingtalk";
-  if (/\bwebhook\b|\bslack\b|\bdiscord\b/i.test(fragment)) return "webhook";
-  return undefined;
-}
-
-function extractChatKeyword(fragment: string): string {
+function extractChatKeyword(fragment: string, pattern: string): string {
   // Remove platform names, push verbs, and filler words to isolate e.g. "研发群", "产品群", "财务"
   let cleaned = fragment
     .replace(/^(?:给我|我|到|给|至|往|进|在)/u, "")
-    .replace(/企业微信|企微|个人微信|微信|飞书|钉钉|webhook|slack|discord|feishu|lark|wechat|wecom|dingtalk/giu, "")
+    .replace(new RegExp(pattern, "giu"), "")
     .replace(/(?:的)?(?:私聊|私信|消息|通知|提醒|里|中|上|内|并.*|然后.*|即可.*|就好.*)$/u, "")
     .replace(/^[\s的:：\-·]+|[\s的:：\-·]+$/gu, "")
     .trim();
@@ -948,15 +928,17 @@ function resolvePushTarget(
 
   // Look for explicit push clauses first so data-source mentions like "汇总飞书群消息发我微信"
   // accurately select "微信" as the push destination!
+  const directory = pushDirectory(connectors);
   const pushClausePatterns: readonly RegExp[] = [
     /(?:发给我|发我|发到|发往|发给|发送给|发送到|推给|推到|推送给|推送到|同步给|同步到|汇报给|汇报到|通知到|通知给|抄送给|抄送到|转发给|转发到|send\s+to|push\s+to|notify\s+(?:me\s+)?(?:on|via|in))\s*([^，。；！？\n]{1,32})/giu,
-    /(?:发|推|推送|同步|通知)\s*(?:到|给|往|至)?\s*(?:我的?)?(企业微信|企微|个人微信|微信|飞书|钉钉|webhook|slack|discord)([^，。；！？\n]{0,20})/giu,
-    /(?:通过|用)\s*(企业微信|企微|个人微信|微信|飞书|钉钉|webhook|slack|discord)\s*(?:发|推送|通知|提醒|同步)([^，。；！？\n]{0,20})/giu,
-    /(企业微信|企微|个人微信|微信|飞书|钉钉)\s*(?:通知我|提醒我|发我|发给我|推送给我)/giu,
+    new RegExp(String.raw`(?:发|推|推送|同步|通知)\s*(?:到|给|往|至)?\s*(?:我的?)?(${directory.pattern})([^，。；！？\n]{0,20})`, "giu"),
+    new RegExp(String.raw`(?:通过|用)\s*(${directory.pattern})\s*(?:发|推送|通知|提醒|同步)([^，。；！？\n]{0,20})`, "giu"),
+    new RegExp(String.raw`(${directory.pattern})\s*(?:通知我|提醒我|发我|发给我|推送给我)`, "giu"),
   ];
 
   interface PushIntent {
     platform?: ConnectorPlatform;
+    ambiguous: boolean;
     isOwnerDm: boolean;
     isGroup: boolean;
     chatKeyword: string;
@@ -971,12 +953,12 @@ function resolvePushTarget(
       const tail = (m[1] ?? "").trim();
       const extra = (m[2] ?? "").trim();
       const combined = `${tail} ${extra}`.trim();
-      const platform = detectPlatformInFragment(full);
+      const {platform, ambiguous} = directory.resolve(full);
       const isGroup = /群/.test(combined) || /群/.test(full);
       const isOwnerDm = !isGroup && /(?:发我|发给我|推给我|推送给我|通知我|提醒我|我的|私聊|私信|dm)/i.test(full);
-      const chatKeyword = extractChatKeyword(combined);
+      const chatKeyword = extractChatKeyword(combined, directory.pattern);
       intents.push({
-        platform,
+        platform, ambiguous,
         isOwnerDm,
         isGroup,
         chatKeyword,
@@ -998,31 +980,25 @@ function resolvePushTarget(
     return { warnings };
   }
 
+  if (primaryIntent.ambiguous) return {warnings:["匹配到多个平台，请指定推送账号。"]};
   const enabledPushConnectors = connectors.filter(
-    (c) => c.binding.enabled && PUSH_PLATFORMS.has(c.endpoint.platform),
+    availablePushConnection,
   );
 
   // Helper to find the best connector for a matched link
   const findConnectorForLink = (link: ExternalChannelLink) => {
-    const sameEndpoint = enabledPushConnectors.filter((c) => c.endpoint.id === link.endpointId);
-    if (sameEndpoint.length > 0) {
-      return (
-        sameEndpoint.find((c) => targetAgentId && c.binding.agentId === targetAgentId)
-        ?? sameEndpoint.find((c) => c.binding.agentId === link.agentId)
-        ?? sameEndpoint[0]
-      );
-    }
-    return enabledPushConnectors.find((c) => c.endpoint.platform === link.platform);
+    return enabledPushConnectors.find(c => c.endpoint.id === link.endpointId &&
+      c.endpoint.platform === link.platform && c.binding.agentId === link.agentId);
   };
 
   // Case 1: Explicit platform requested
   if (primaryIntent.platform) {
     const platform = primaryIntent.platform;
-    const platformLabel = PLATFORM_LABELS[platform] ?? platform;
+    const platformLabel = pushInfo(platform).label;
     const matchingConnectors = enabledPushConnectors.filter((c) => c.endpoint.platform === platform);
 
     if (matchingConnectors.length === 0) {
-      const disabledExists = connectors.some((c) => !c.binding.enabled && c.endpoint.platform === platform);
+      const disabledExists = connectors.some((c) => !availablePushConnection(c) && c.endpoint.platform === platform);
       warnings.push(
         disabledExists
           ? `「${platformLabel}」连接器当前未启用，启用自动推送前请先在外部连接中开启。`
@@ -1033,7 +1009,9 @@ function resolvePushTarget(
 
     const endpointIds = new Set(matchingConnectors.map((c) => c.endpoint.id));
     const platformLinks = links.filter(
-      (l) => l.platform === platform && endpointIds.has(l.endpointId),
+      (l) => l.platform === platform && endpointIds.has(l.endpointId) && findConnectorForLink(l) &&
+        (!primaryIntent.isOwnerDm || l.sourceKind === "owner_dm") &&
+        (!primaryIntent.isGroup || l.sourceKind === "group"),
     );
 
     const scoreLink = (link: ExternalChannelLink): number => {
@@ -1061,10 +1039,13 @@ function resolvePushTarget(
         .sort((a, b) => b.score - a.score || b.link.lastMessageAt - a.link.lastMessageAt);
 
       const best = ranked[0]!;
+      if (ranked[1]?.score === best.score || (matchingConnectors.length > 1 && !primaryIntent.chatKeyword)) {
+        return {warnings:["匹配到多个推送目标，请指定账号和会话。"]};
+      }
       // If user asked for a specific chat keyword (e.g. "财务群"), require an actual title match or warn
       const keywordMatched = !primaryIntent.chatKeyword || best.score >= 50;
       if (keywordMatched) {
-        const chosenConnector = findConnectorForLink(best.link) ?? matchingConnectors[0]!;
+        const chosenConnector = findConnectorForLink(best.link)!;
         const titleDisplay = best.link.externalTitle?.trim()
           || (best.link.sourceKind === "owner_dm" ? "私聊" : chosenConnector.endpoint.label);
         return {
@@ -1088,15 +1069,16 @@ function resolvePushTarget(
       };
     }
 
-    // No channel links yet: bind connector + fallback ownerOpenId / webhook default
+    if (matchingConnectors.length !== 1) return {warnings:["请明确选择推送账号。"]};
     const chosenConnector =
       matchingConnectors.find((c) => targetAgentId && c.binding.agentId === targetAgentId)
       ?? matchingConnectors[0]!;
-    if (platform === "webhook") {
+    const defaultTarget = pushInfo(platform).defaultTarget;
+    if (defaultTarget) {
       return {
         notifyConnectorBindingId: chosenConnector.binding.id,
-        notifyExternalChatId: "webhook:default",
-        notifyChannelLabel: `Webhook · ${chosenConnector.endpoint.label}`,
+        notifyExternalChatId: defaultTarget,
+        notifyChannelLabel: `${platformLabel} · ${chosenConnector.endpoint.label}`,
         warnings,
       };
     }
@@ -1123,18 +1105,20 @@ function resolvePushTarget(
   if (primaryIntent.chatKeyword) {
     const kwLower = primaryIntent.chatKeyword.toLowerCase();
     const kwCore = kwLower.replace(/群$/u, "");
-    const matchedLink = links
+    const possible = links
+      .filter(l => !!findConnectorForLink(l))
       .filter((l) => {
         const title = (l.externalTitle ?? "").trim().toLowerCase();
         if (!title) return false;
         return title.includes(kwLower) || (kwCore.length >= 2 && title.includes(kwCore));
       })
-      .sort((a, b) => b.lastMessageAt - a.lastMessageAt)[0];
-
+      .sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+    if (possible.length > 1) return {warnings:["匹配到多个推送目标，请指定账号和会话。"]};
+    const matchedLink = possible[0];
     if (matchedLink) {
       const conn = findConnectorForLink(matchedLink);
       if (conn) {
-        const pLabel = PLATFORM_LABELS[matchedLink.platform] ?? matchedLink.platform;
+        const pLabel = pushInfo(matchedLink.platform).label;
         return {
           notifyConnectorBindingId: conn.binding.id,
           notifyExternalChatId: matchedLink.externalChatId,
@@ -1145,6 +1129,7 @@ function resolvePushTarget(
     }
   }
 
+  if (primaryIntent.chatKeyword) warnings.push("未匹配到明确的推送目标，请选择已启用的账号和会话。");
   return { warnings };
 }
 
@@ -1237,7 +1222,7 @@ function cleanActionCore(input: string, kind: "schedule" | "watcher"): string {
       "",
     )
     .replace(
-      /[，,、\s]*(?:然后|并|再)?(?:发|推|同步|通知)\s*(?:我的?)?(?:企业微信|企微|个人微信|微信|飞书|钉钉|webhook|slack|discord)[^，。；！？\n]{0,20}$/iu,
+      new RegExp(String.raw`[，,、\s]*(?:然后|并|再)?(?:发|推|同步|通知)\s*(?:我的?)?(?:${pushDirectory([]).pattern})[^，。；！？\n]{0,20}$`, "giu"),
       "",
     )
     .replace(/[，,、\s]*(?:有变化才|仅变化时?|有异常才|有更新才|无变化不打扰)[^，。；！？\n]{0,16}$/u, "")
@@ -1467,7 +1452,7 @@ export function buildAutomationDraftPrompt(
   const activeProjects = ctx.projects.filter((p) => !p.archived).slice(0, 20);
   const playbooks = ctx.playbooks.filter((p) => !p.kind || p.kind === "agent_prompt").slice(0, 24);
   const enabledConnectors = ctx.connectors.filter(
-    (c) => c.binding.enabled && PUSH_PLATFORMS.has(c.endpoint.platform),
+    availablePushConnection,
   );
   const enabledEndpointIds = new Set(enabledConnectors.map((c) => c.endpoint.id));
   const chats = ctx.externalChannelLinks
@@ -1584,7 +1569,7 @@ export function mergeAutomationAiOutput(
   const playbooks = ctx.playbooks.filter((p) => !p.kind || p.kind === "agent_prompt");
   const playbookById = new Map(playbooks.map((p) => [p.id, p]));
   const enabledConnectors = ctx.connectors.filter(
-    (c) => c.binding.enabled && PUSH_PLATFORMS.has(c.endpoint.platform),
+    availablePushConnection,
   );
   const connectorByBindingId = new Map(enabledConnectors.map((c) => [c.binding.id, c]));
 
@@ -1603,18 +1588,19 @@ export function mergeAutomationAiOutput(
   const aiBindingId = typeof parsed.notifyConnectorBindingId === "string"
     ? parsed.notifyConnectorBindingId.trim()
     : "";
-  const resolvedConnector = (aiBindingId && connectorByBindingId.get(aiBindingId))
-    ?? (fallback.notifyConnectorBindingId ? connectorByBindingId.get(fallback.notifyConnectorBindingId) : undefined);
+  const resolvedConnector = fallback.notifyConnectorBindingId ? connectorByBindingId.get(fallback.notifyConnectorBindingId)
+    : aiBindingId && !fallback.warnings?.some(w => /推送|连接器|平台/.test(w)) ? connectorByBindingId.get(aiBindingId) : undefined;
 
   let notifyExternalChatId: string | undefined;
   let notifyChannelLabel: string | undefined;
 
   if (resolvedConnector) {
-    const platformLabel = PLATFORM_LABELS[resolvedConnector.endpoint.platform] ?? resolvedConnector.endpoint.platform;
+    const platformLabel = pushInfo(resolvedConnector.endpoint.platform).label;
     const endpointLinks = ctx.externalChannelLinks.filter((l) => l.endpointId === resolvedConnector.endpoint.id);
     const aiChatId = typeof parsed.notifyExternalChatId === "string" ? parsed.notifyExternalChatId.trim() : "";
-    const validAiLink = aiChatId ? endpointLinks.find((l) => l.externalChatId === aiChatId) : undefined;
-    const validOwnerId = aiChatId && (
+    const validAiLink = aiChatId && (!fallback.notifyExternalChatId || aiChatId === fallback.notifyExternalChatId)
+      ? endpointLinks.find(l => l.externalChatId === aiChatId && l.agentId === resolvedConnector.binding.agentId) : undefined;
+    const validOwnerId = aiChatId && !fallback.notifyExternalChatId && (
       resolvedConnector.endpoint.config.ownerOpenIds?.includes(aiChatId)
       || resolvedConnector.endpoint.config.ownerCanonicalIds?.includes(aiChatId)
     );
@@ -1625,9 +1611,9 @@ export function mergeAutomationAiOutput(
     } else if (validOwnerId) {
       notifyExternalChatId = aiChatId;
       notifyChannelLabel = `${platformLabel} · ${resolvedConnector.endpoint.label}（私聊）`;
-    } else if (resolvedConnector.endpoint.platform === "webhook") {
-      notifyExternalChatId = "webhook:default";
-      notifyChannelLabel = `Webhook · ${resolvedConnector.endpoint.label}`;
+    } else if (pushInfo(resolvedConnector.endpoint.platform).defaultTarget) {
+      notifyExternalChatId = pushInfo(resolvedConnector.endpoint.platform).defaultTarget;
+      notifyChannelLabel = `${platformLabel} · ${resolvedConnector.endpoint.label}`;
     } else if (
       fallback.notifyConnectorBindingId === resolvedConnector.binding.id
       && fallback.notifyExternalChatId
@@ -1848,10 +1834,7 @@ export function tryDraftSignalFlowLocally(
     };
     triggerLabel = "Webhook 外部回调接入";
   } else {
-    const isFeishu = /飞书/i.test(trimmed);
-    const isWecom = /企微|企业微信/i.test(trimmed);
-    const isDing = /钉钉/i.test(trimmed);
-    const platform = isFeishu ? "feishu" : isWecom ? "wecom" : isDing ? "dingtalk" : undefined;
+    const { platform } = pushDirectory(ctx.connectors).resolve(trimmed);
     source = {
       kind: "connector_event",
       ...(platform ? { platform } : {}),
@@ -1859,7 +1842,7 @@ export function tryDraftSignalFlowLocally(
       includeNonMention: true,
       ignoreLocalBots: true,
     };
-    triggerLabel = `${platform === "feishu" ? "飞书" : platform === "wecom" ? "企业微信" : platform === "dingtalk" ? "钉钉" : "外部渠道"}实时消息事件`;
+    triggerLabel = `${platform ? pushInfo(platform).label : "外部渠道"}实时消息事件`;
   }
 
   // 2. Filter predicates

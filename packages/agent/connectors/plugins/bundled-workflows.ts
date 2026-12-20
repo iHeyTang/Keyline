@@ -1,8 +1,19 @@
-// Keep persisted signal and staged-action identifiers usable across connector migration.
-export {
-  feishuPollInterval as bundledPollInterval,
-  pollFeishuSource as pollBundledSource,
-  dispatchFeishuAction as dispatchBundledAction,
-  type FeishuSignalDeps as BundledSignalDeps,
-  type FeishuStagedDeps as BundledStagedDeps,
-} from "./feishu-workflow.ts";
+import type { SignalFlowRule } from "../../protocol.ts";
+import { feishuPollInterval, pollFeishuSource, type FeishuSignalDeps } from "./feishu-workflow.ts";
+import { pollGitHubSource, type GitHubSignalDeps } from "./github-workflow.ts";
+
+export { dispatchFeishuAction as dispatchBundledAction, type FeishuStagedDeps as BundledStagedDeps } from "./feishu-workflow.ts";
+export type BundledSignalDeps = FeishuSignalDeps & GitHubSignalDeps;
+
+export function bundledPollInterval(source: SignalFlowRule["source"]) {
+  return source.kind === "github_repo" ? source.pollIntervalSec ?? 120 : feishuPollInterval(source);
+}
+
+export function bundledSeedExisting(source: SignalFlowRule["source"]) {
+  return source.kind === "github_repo" && source.seedExisting !== false;
+}
+
+export function pollBundledSource(flow: SignalFlowRule, deps: BundledSignalDeps,
+  helpers: Parameters<typeof pollFeishuSource>[2] & Parameters<typeof pollGitHubSource>[2]) {
+  return pollFeishuSource(flow,deps,helpers) ?? pollGitHubSource(flow,deps,helpers);
+}

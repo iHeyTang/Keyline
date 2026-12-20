@@ -965,6 +965,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   readonly platform: ExternalConnectorPlatform;
   label: string;
   readonly capabilities: ConnectorCapabilities;
+  readonly remoteCards?: ConnectorPlugin["remoteCards"];
 
   private readonly manifest: KeylinePluginManifest;
   private readonly connectorId: string;
@@ -993,6 +994,16 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
     this.locale = options.locale ?? "zh-CN";
     this.onLog = options.onLog;
+
+    if (this.capabilities.supportsRemoteApproval && this.capabilities.outbound.supportsInteractiveCard) {
+      // Give the provider enough to render its native buttons, never the approval detail.
+      this.remoteCards = {
+        approval: ({ approval, shortCode, state }) => ({
+          kind: "approval", approvalId: approval.id, shortCode, state,
+          options: (approval.options ?? []).map(({ id, label, tone }) => ({ id, label, tone })),
+        }),
+      };
+    }
 
     // Bind optional ConnectorPlugin hooks dynamically according to declared capabilities
     if (this.capabilities.ingestion.includes("push_ws")) {
@@ -1301,6 +1312,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
             ...(typeof params.operatorOpenId === "string" ? { operatorOpenId: params.operatorOpenId } : {}),
             ...(typeof params.externalChatId === "string" ? { externalChatId: params.externalChatId } : {}),
             ...(typeof params.externalMessageId === "string" ? { externalMessageId: params.externalMessageId } : {}),
+            ...(typeof params.externalThreadId === "string" ? { externalThreadId: params.externalThreadId } : {}),
             timestamp: typeof params.timestamp === "number" ? params.timestamp : Date.now(),
           };
           await ctx.onCardAction(action);
@@ -1365,12 +1377,38 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     if (signal.aborted) return [];
     const res = await this.callOnEndpoint<{
       events?: unknown[];
+      cardActions?: unknown[];
       cursors?: Record<string, string>;
       warnings?: unknown[];
     }>(ctx, "poll", {
       cursor: ctx.getCursor("poll_cursor"),
-      ...(this.manifest.schemaVersion >= 2 ? { pageCursor: ctx.getCursor("poll_page") } : {}),
+      pageCursor: ctx.getCursor("poll_page") ?? null,
     }, 30_000);
+    if (signal.aborted) return [];
+    if (this.remoteCards && ctx.onCardAction && Array.isArray(res?.cardActions)) {
+      for (const raw of res.cardActions) {
+        if (signal.aborted) return [];
+        if (!raw || typeof raw !== "object") continue;
+        const entry = raw as Record<string, unknown>;
+        const value = entry.actionValue as Record<string, unknown> | undefined;
+        if (value?.kl_action !== "approval_resolve" || typeof value.approval_id !== "string" ||
+            (value.status !== "approved" && value.status !== "rejected") ||
+            typeof entry.operatorOpenId !== "string" || !entry.operatorOpenId ||
+            typeof entry.externalChatId !== "string" || !entry.externalChatId ||
+            typeof entry.externalMessageId !== "string" || !entry.externalMessageId) continue;
+        await ctx.onCardAction({
+          platform: this.platform, endpointId: ctx.endpoint.id, timestamp: Date.now(), actionTag: "button",
+          operatorOpenId: entry.operatorOpenId, externalChatId: entry.externalChatId,
+          externalMessageId: entry.externalMessageId,
+          ...(typeof entry.externalThreadId === "string" ? { externalThreadId: entry.externalThreadId } : {}),
+          ...(typeof entry.eventId === "string" ? { eventId: entry.eventId } : {}),
+          actionValue: {
+            kl_action: value.kl_action, approval_id: value.approval_id, status: value.status,
+            ...(typeof value.option_id === "string" ? { option_id: value.option_id } : {}),
+          },
+        });
+      }
+    }
     if (Array.isArray(res?.warnings) && res.warnings.length) {
       const warnings = res.warnings.filter((w): w is string => typeof w === "string").slice(0, 5);
       if (warnings.length) ctx.onPollWarning?.(warnings.join(" · ").slice(0, 400));

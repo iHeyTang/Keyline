@@ -4,8 +4,7 @@ import { extname, join, relative, resolve } from "node:path";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import type { CapabilityReceipt } from "./plugins/capability-types.ts";
 import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
-import { bundledPollInterval, pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
-import type { GitHubCommentSummary, GitHubIssueSummary } from "./connectors/github-workspace.ts";
+import { bundledSeedExisting, bundledPollInterval, pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
 import {
   boundText,
   errorMessage,
@@ -452,17 +451,6 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
     input: Record<string, unknown>;
     projectId?: string;
   }) => Promise<{ output: unknown; outputText: string }>;
-  listGitHubIssues?: (params: {
-    endpointId: string;
-    repo: string;
-    etag?: string;
-  }) => Promise<{ notModified: boolean; etag?: string; items: GitHubIssueSummary[] }>;
-  listGitHubComments?: (params: {
-    endpointId: string;
-    repo: string;
-    etag?: string;
-  }) => Promise<{ notModified: boolean; etag?: string; items: GitHubCommentSummary[] }>;
-  getGitHubEndpointLogin?: (endpointId: string) => string | undefined;
   fetcher?: typeof fetch;
   countActiveFlowMatters: (flowId?: string) => number;
   isMatterActiveOrWaiting: (matterId: string) => boolean;
@@ -575,8 +563,6 @@ export class SignalFlowEngine {
     switch (flow.source.kind) {
       case "micro_tool":
         return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 180);
-      case "github_repo":
-        return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 120);
       case "web_url":
         return Math.max(MIN_POLL_INTERVAL_SEC, flow.source.pollIntervalSec ?? 600);
       case "folder":
@@ -991,7 +977,7 @@ export class SignalFlowEngine {
 
       const wantsSeed = !flow.seeded && Boolean(
         ("seedExisting" in flow.source && flow.source.seedExisting === true)
-        || (flow.source.kind === "github_repo" && flow.source.seedExisting !== false),
+        || bundledSeedExisting(flow.source),
       );
       const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
 
@@ -1052,7 +1038,7 @@ export class SignalFlowEngine {
     const now = Date.now();
 
     const extension = pollBundledSource(flow, this.deps, {
-      pickRecordTitle, pickRecordSummary, computeSignalFingerprint, now,
+      pickRecordTitle, pickRecordSummary, computeSignalFingerprint, now, etags: this.etags, forceFresh,
     });
     if (extension) return extension;
 
@@ -1116,113 +1102,6 @@ export class SignalFlowEngine {
         };
       });
       return { signals, nextCursor };
-    }
-
-    if (src.kind === "github_repo") {
-      if (!this.deps.listGitHubIssues) {
-        return { signals: [], error: "GitHub 数据源适配器未启用。" };
-      }
-      const events = src.events?.length ? src.events : ["issues_opened", "issue_comments"];
-      const wantIssues = events.includes("issues_opened") || events.includes("pr_opened");
-      const wantComments = events.includes("issue_comments") || events.includes("pr_comments");
-      const selfLogin = (this.deps.getGitHubEndpointLogin?.(src.endpointId) ?? "").trim().toLowerCase();
-      const signals: ExternalSignal[] = [];
-
-      if (wantIssues) {
-        const etagKey = `${flow.id}:gh_issues`;
-        const res = await this.deps.listGitHubIssues({
-          endpointId: src.endpointId,
-          repo: src.repo,
-          etag: forceFresh ? undefined : this.etags.get(etagKey),
-        });
-        if (res.etag) this.etags.set(etagKey, res.etag);
-        if (!res.notModified) {
-          for (const issue of [...res.items].reverse()) {
-            const evType = issue.isPullRequest ? "pr_opened" : "issues_opened";
-            if (!events.includes(evType)) continue;
-            if (src.ignoreSelf !== false && selfLogin && issue.authorLogin.toLowerCase() === selfLogin) continue;
-            if (src.labelFilter?.length) {
-              const have = new Set(issue.labels.map((l) => l.toLowerCase()));
-              if (!src.labelFilter.some((f) => have.has(f.toLowerCase()))) continue;
-            }
-            signals.push({
-              id: `sig:${randomUUID()}`,
-              sourceKind: "github_repo",
-              sourceId: flow.id,
-              entityKey: `github:${src.repo}:${issue.isPullRequest ? "pr" : "issue"}:${issue.id}`,
-              fingerprint: computeSignalFingerprint({ title: issue.title, body: issue.body, labels: issue.labels, state: issue.state }),
-              eventType: "triggered",
-              title: `#${issue.number} ${issue.title}`,
-              summary: boundText(issue.body || issue.title, 500),
-              url: issue.htmlUrl,
-              payload: {
-                eventType: evType,
-                repo: src.repo,
-                issueNumber: issue.number,
-                title: issue.title,
-                body: issue.body,
-                authorLogin: issue.authorLogin,
-                labels: issue.labels,
-                isPullRequest: issue.isPullRequest,
-                state: issue.state,
-              },
-              originRef: {
-                platform: "github",
-                endpointId: src.endpointId,
-                repo: src.repo,
-                issueNumber: issue.number,
-                url: issue.htmlUrl,
-              },
-              occurredAt: Date.parse(issue.createdAt) || now,
-            });
-          }
-        }
-      }
-
-      if (wantComments && this.deps.listGitHubComments) {
-        const etagKey = `${flow.id}:gh_comments`;
-        const res = await this.deps.listGitHubComments({
-          endpointId: src.endpointId,
-          repo: src.repo,
-          etag: forceFresh ? undefined : this.etags.get(etagKey),
-        });
-        if (res.etag) this.etags.set(etagKey, res.etag);
-        if (!res.notModified) {
-          for (const comment of [...res.items].reverse()) {
-            if (src.ignoreSelf !== false && selfLogin && comment.authorLogin.toLowerCase() === selfLogin) continue;
-            signals.push({
-              id: `sig:${randomUUID()}`,
-              sourceKind: "github_repo",
-              sourceId: flow.id,
-              entityKey: `github:${src.repo}:comment:${comment.id}`,
-              fingerprint: computeSignalFingerprint({ body: comment.body }),
-              eventType: "triggered",
-              title: `#${comment.issueNumber} 新评论 (@${comment.authorLogin})`,
-              summary: boundText(comment.body, 500),
-              url: comment.htmlUrl,
-              payload: {
-                eventType: "issue_comments",
-                repo: src.repo,
-                issueNumber: comment.issueNumber,
-                commentId: comment.id,
-                authorLogin: comment.authorLogin,
-                body: comment.body,
-              },
-              originRef: {
-                platform: "github",
-                endpointId: src.endpointId,
-                repo: src.repo,
-                issueNumber: comment.issueNumber,
-                commentId: comment.id,
-                url: comment.htmlUrl,
-              },
-              occurredAt: Date.parse(comment.createdAt) || now,
-            });
-          }
-        }
-      }
-
-      return { signals };
     }
 
     if (src.kind === "web_url") {
