@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
 import type { RuntimeAuthStateInfo, RuntimeModelCatalog, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
@@ -54,10 +54,9 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
 }) {
   const { tr } = useI18n();
   const ready = provider.available && auth?.status !== "unauthenticated";
-  const windows = ready && quota?.coverage === "live_quota" ? quota.windows : [];
-  const [showRequests, setShowRequests] = useState(false);
-  const requestWindow = windows.find(win => win.id === "daily-requests");
-  const lowRequests = requestWindow && requestWindow.remainingPercent <= 10;
+  const live = ready && quota?.coverage === "live_quota";
+  const tokens = live ? quota.windows.find(win => win.id === "daily-tokens") : undefined;
+  const requests = live ? quota.todayModelRequests : undefined;
   const catalog = quota?.modelCatalog;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
@@ -76,7 +75,7 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
               </svg>
             </button>
           )} />
-          {ready && quota?.limitReached && <span className="rt-badge" data-tone="warn">{requestWindow?.remainingPercent === 0 ? tr("今日请求已用完", "Daily request limit reached") : tr("额度已用完", "Limit reached")}</span>}
+          {ready && quota?.limitReached && <span className="rt-badge" data-tone="warn">{tr("额度已用完", "Limit reached")}</span>}
         </div>
         {!ready
           ? <KeylineAiAccess compact provider={provider} auth={auth} refreshing={busy} onRefresh={onRefresh} />
@@ -89,44 +88,22 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
               )} />
             </div>}
       </div>
-      {windows.length > 0 ? (
+      {tokens ? (
         <div className="rt-quota-strip">
           <div className="rt-quota-head">
             <span className="rt-quota-head-label">{tr("剩余额度", "Remaining quota")}</span>
-            <div className="rt-ai-quota-actions">
-              <span className="rt-quota-head-label">{resetText}</span>
-              {requestWindow && !lowRequests && (
-                <button type="button" className="rt-ai-details" aria-expanded={showRequests} onClick={() => setShowRequests(open => !open)}>
-                  {tr("请求详情", "Request details")}
-                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden>
-                    <path d="m2 3.5 3 3 3-3" />
-                  </svg>
-                </button>
-              )}
-            </div>
+            <span className="rt-quota-head-label">{resetText}</span>
           </div>
-          {windows.map(win => {
-            const requests = win.id === "daily-requests";
-            if (requests && !lowRequests && !showRequests) return null;
-            const label = requests ? tr("模型请求", "Requests") : "Token";
-            const detail = requests ? undefined : tr("含处理中请求预占的额度。", "Includes reservations for active requests.");
-            const percent = Math.min(100, Math.max(0, win.remainingPercent));
-            return (
-              <div key={win.id} className="rt-ai-counter" title={detail}>
-                <span className="rt-quota-row-label">{label}</span>
-                <div className="rt-quota-bar-track" role="meter" aria-label={label} aria-valuenow={Number(percent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
-                  <div className="rt-quota-bar-fill" data-tone={quotaWindowTone(win)} style={{width: percent + "%"}} />
-                </div>
-                <span className="rt-ai-remaining" data-tone={quotaWindowTone(win)}>
-                  {win.remaining != null && win.limit != null ? `${count(win.remaining)} / ${count(win.limit)}` : `${Math.round(percent)}%`}
-                </span>
-                {win.used != null && <span className="rt-ai-used">{tr("已用 {n}", "{n} used", { n: count(win.used) })}</span>}
-              </div>
-            );
-          })}
-          {requestWindow && (showRequests || lowRequests) && (
-            <span className="rt-quota-head-label">{tr("一次运行可能请求模型多次。", "One run may make multiple model requests.")}</span>
-          )}
+          <div className="rt-ai-counter" title={tr("已扣除处理中请求预占的额度。", "Excludes tokens reserved for active requests.")}>
+            <span className="rt-quota-row-label">Token</span>
+            <div className="rt-quota-bar-track" role="meter" aria-label="Token" aria-valuenow={Number(tokens.remainingPercent.toFixed(2))} aria-valuemin={0} aria-valuemax={100}>
+              <div className="rt-quota-bar-fill" data-tone={quotaWindowTone(tokens)} style={{width: tokens.remainingPercent + "%"}} />
+            </div>
+            <span className="rt-ai-remaining" data-tone={quotaWindowTone(tokens)}>
+              {tokens.remaining != null && tokens.limit != null ? `${count(tokens.remaining)} / ${count(tokens.limit)}` : `${Math.round(tokens.remainingPercent)}%`}
+            </span>
+            {tokens.used != null && <span className="rt-ai-used">{tr("已用 {n}", "{n} used", { n: count(tokens.used) })}</span>}
+          </div>
         </div>
       ) : ready && <span className="rt-installed-meta">{busy ? tr("正在读取额度…", "Loading quota…") : tr("额度暂不可用", "Quota unavailable")}</span>}
       {ready && quota?.rateLimitAlert && !quota.limitReached && <div className="rt-quota-alert">{quota.rateLimitAlert.message}</div>}
@@ -135,6 +112,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, on
           <span className="rt-metric-k">{tr("本机运行", "Local runs")}</span>
           <span>{tr("今日 {n} 次", "Today {n}", { n: count(local.todayRuns) })}</span>
           <span>{tr("本月 {n} 次", "This month {n}", { n: count(local.monthRuns) })}</span>
+          {requests != null && (
+            <span className="rt-ai-requests" title={tr("一次运行可能请求模型多次。", "One run may make multiple model requests.")}>
+              {tr("今日模型请求 {n} 次", "Model requests today {n}", { n: count(requests) })}
+            </span>
+          )}
         </div>
       )}
     </div>
