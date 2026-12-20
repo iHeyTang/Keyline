@@ -124,6 +124,8 @@ export function formatAutomationRuleKindLabel(kind: AutomationRuleKind): string 
 export function formatSignalSourceKindLabel(kind: SignalSourceKind): string {
   switch (kind) {
     default: return automationSource(kind)?.label() ?? kind;
+    // The receiver can inspect a portable rule before installing its provider.
+    case "feishu_bitable": return automationSource(kind)?.label() ?? tr("飞书多维表格", "Feishu Base");
     case "connector_event": return tr("外部渠道消息", "Channel Message");
     case "micro_tool": return tr("小工具轮询", "Micro-Tool Poll");
     case "web_url": return tr("网页变更", "Webpage Change");
