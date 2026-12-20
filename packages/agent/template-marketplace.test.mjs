@@ -313,10 +313,24 @@ test("Standalone schedules bring dependencies by package key without exporting l
     notifyConnectorBindingId: "binding:private", notifyExternalChatId: "customer-private",
   });
   const selection = { scheduleIds: [schedule.id] };
+  sender.workspace.upsertQuickAction({
+    title: "另一个客户的资料", kind: "agent_prompt", agentId: partner.id, promptTemplate: "仅自用",
+  });
+  sender.createSchedule({
+    requestId: "other-schedule", title: "工资核对", text: "内部数据",
+    targetAgentId: partner.id, startsAt: Date.now() + 3600_000, cadence: "daily", timeZone: "Asia/Shanghai",
+  });
   const preflight = buildPackDraftPreflight(sender, selection);
   assert.deepEqual(preflight.linkedSuggestions.agentIds, [partner.id]);
   assert.deepEqual(preflight.linkedSuggestions.playbookIds, [shortcut.id]);
   assert.deepEqual(preflight.linkedSuggestions.toolIds, [tool.id]);
+  assert.equal(preflight.suggestedTitle, schedule.title);
+  assert.equal(preflight.suggestedCategory, "ops");
+  assert.match(preflight.suggestedSummary, /1 个定时任务/);
+  const checked = buildPackDraftPreflight(sender, { ...selection, ...preflight.linkedSuggestions, scheduleIds: [schedule.id] });
+  assert.equal(checked.suggestedTitle, schedule.title);
+  assert.ok(Object.values(checked.linkedSuggestions).every(ids => !ids.length));
+  assert.doesNotMatch(checked.suggestedSummary, /另一个客户|工资核对/);
   assert.match(preflight.warnings.join(" "), /小工具/);
   const single = exportKpackArchive(sender, { ...selection, title: "只分享定时草稿" });
   assert.ok(single.manifest.contents.automations[0].setupRequired.includes("tool"));
@@ -333,11 +347,34 @@ test("Standalone schedules bring dependencies by package key without exporting l
   // Simulate existing local assets with the same names. The imported schedule
   // must use its newly created copies and not the similarly named local assets.
   const prior = await installKpackArchive(receiver, pack.archiveBase64);
+  const originalTool = receiver.workspace.getTool(prior.created.tools[0].id);
+  const originalCode = join(originalTool.packageDir, "command.mjs");
+  writeFileSync(originalCode, "// 保留接收者自己的改动\n");
   const result = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "rename_copy" });
   const imported = receiver.background.schedule(result.created.automations[0].id);
   assert.notEqual(imported.toolId, prior.created.tools[0].id);
   assert.notEqual(imported.playbookId, prior.created.playbooks[0].id);
   assert.equal(imported.toolId, result.created.tools[0].id);
+  const copy = receiver.workspace.getTool(imported.toolId);
+  assert.notEqual(copy.packageDir, originalTool.packageDir);
+  assert.match(readFileSync(originalCode, "utf8"), /接收者自己的改动/);
+  assert.match(readFileSync(join(copy.packageDir, "command.mjs"), "utf8"), /function run/);
+  const copyMeta = JSON.parse(readFileSync(join(copy.packageDir, "manifest.json"), "utf8"));
+  assert.equal(copyMeta.slug, copy.slug);
+  assert.equal(copyMeta.id, copy.id);
+  const third = await installKpackArchive(receiver, pack.archiveBase64);
+  for (const [kind, key] of [["tools", "title"], ["playbooks", "title"], ["automations", "title"], ["partners", "name"]]) {
+    assert.equal(new Set([prior, result, third].map(r => r.created[kind][0][key])).size, 3);
+  }
+  assert.equal(receiver.background.schedule(third.created.automations[0].id).toolId, third.created.tools[0].id);
+  const ledgerBeforeSkip = listInstalledTemplates(receiver);
+  const skippedAll = await installKpackArchive(receiver, pack.archiveBase64, { conflictMode: "skip" });
+  assert.equal(skippedAll.skipped.length, 4);
+  assert.deepEqual(listInstalledTemplates(receiver), ledgerBeforeSkip);
+  const omittedTool = await installKpackArchive(receiver, pack.archiveBase64, { selectedToolSlugs: [] });
+  const partialRule = receiver.background.schedule(omittedTool.created.automations[0].id);
+  assert.equal(partialRule.toolId, undefined);
+  assert.ok(partialRule.setupRequired.includes("tool"));
   assert.equal(imported.playbookId, result.created.playbooks[0].id);
   assert.equal(imported.targetAgentId, result.created.partners[0].id);
   assert.equal(imported.toolGateMode, "on_change");

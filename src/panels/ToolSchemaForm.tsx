@@ -28,6 +28,7 @@ export function ToolSchemaForm({
   result,
   error,
   onRun,
+  onScheduleResult,
   onOpenLink,
 }: {
   schema?: Record<string, unknown> | null;
@@ -37,12 +38,14 @@ export function ToolSchemaForm({
   result?: ToolExecutionDisplayResult | null;
   error?: string | null;
   onRun: (args: Record<string, unknown>) => Promise<void> | void;
+  onScheduleResult?: () => void;
   onOpenLink?: (url: string) => void;
 }) {
   const { tr } = useI18n();
   const effectiveSubmitLabel = submitLabel ?? tr("运行工具", "Run Tool");
-  const fields = useMemo(() => extractSchemaFields(schema), [schema]);
   const schemaSignature = useMemo(() => JSON.stringify(schema ?? {}), [schema]);
+  // A successful run refreshes the catalog, often returning a fresh copy of the same schema.
+  const fields = useMemo(() => extractSchemaFields(JSON.parse(schemaSignature)), [schemaSignature]);
   const [inputMode, setInputMode] = useState<"form" | "json">(fields.length > 0 ? "form" : "json");
   const [values, setValues] = useState<Record<string, unknown>>(() => defaultFormValues(fields));
   const [rawJson, setRawJson] = useState<string>("{}");
@@ -300,11 +303,16 @@ export function ToolSchemaForm({
                 <span className="pp-mono pp-tool-duration">{result.durationMs} ms</span>
               )}
             </div>
-            {formattedOutput && formattedOutput.text && (
-              <Button variant="glass" size="small" onClick={() => { void handleCopyOutput(); }}>
-                {copied ? tr("已复制", "Copied") : tr("复制结果", "Copy output")}
-              </Button>
-            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {onScheduleResult && <Button variant="glass" size="small" disabled={running} onClick={onScheduleResult}>
+                {tr("用这次参数定时运行", "Schedule with these inputs")}
+              </Button>}
+              {formattedOutput && formattedOutput.text && (
+                <Button variant="glass" size="small" onClick={() => { void handleCopyOutput(); }}>
+                  {copied ? tr("已复制", "Copied") : tr("复制结果", "Copy output")}
+                </Button>
+              )}
+            </div>
           </div>
 
           {inlineA2UISurface ? (

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { assertScheduleReady, scheduleConfig } from "./schedule-config.ts";
+import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
 import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, boundText, MAX_TEXT_BYTES,
   type AutomationRuleKind, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
@@ -2219,7 +2219,7 @@ export class BackgroundStore {
       ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
       requestId: `schedule-manual:${schedule.id}:${at}:${randomUUID().slice(0, 8)}`,
       title: schedule.title,
-      text: schedule.text,
+      text: boundText(scheduleBrief(schedule, at, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
       channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
       assigneeAgentId: schedule.targetAgentId,
       ownerAgentId: schedule.targetAgentId,
@@ -2248,7 +2248,8 @@ export class BackgroundStore {
         this.createTask({
           orgId: schedule.orgId,
           ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
-          requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title, text: schedule.text,
+          requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title,
+          text: boundText(scheduleBrief(schedule, now, "〔本次小工具结果〕"), MAX_TEXT_BYTES),
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
           assigneeAgentId: schedule.targetAgentId,
         }, now, { id: schedule.id, at: dueAt });

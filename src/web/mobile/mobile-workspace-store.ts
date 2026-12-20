@@ -15,6 +15,7 @@ import type {
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
 import { useNotice } from "../../shared/FloatingNotice";
+import { withPendingApprovals } from "../../shared/matter-attention.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import {
@@ -142,6 +143,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     () => mergePendingApprovals(bundleApprovals, bridge.pendingApprovals),
     [bundleApprovals, bridge.pendingApprovals],
   );
+  const displayedMatters = useMemo(() => withPendingApprovals(matters, pendingApprovals), [matters, pendingApprovals]);
 
   const workstations = useMemo(
     () => bridge.devices.filter((d) => isDesktopWorkstationDevice(d)),
@@ -182,7 +184,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         showToast(tr("已切换至「{name}」", "Switched to “{name}”", { name: target.name }), "ok");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : tr("切换工作空间失败", "Failed to switch workspace"), "error");
+      showToast(err instanceof Error ? err.message : tr("切换工作区失败", "Failed to switch workspace"), "error");
     }
   }, [organizations, refreshWorkspace, showToast, tr]);
 
@@ -271,7 +273,12 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const markMatterViewed = useCallback(async (taskId: string) => {
     try {
-      await cloudBridge.invokeCloudWorkspaceRpc("matter_mark_viewed", { taskId });
+      const updated = await cloudBridge.invokeCloudWorkspaceRpc<MatterSummary | null>("matter_mark_viewed", { taskId });
+      const viewedAt = updated?.lastViewedAt;
+      if (!viewedAt || updated?.task?.id !== taskId) return;
+      // Only merge the receipt. A newer reply can arrive while the request is in flight.
+      setMatters(prev => prev.map(m => m.task.id === taskId && (m.lastViewedAt ?? 0) < viewedAt
+        ? { ...m, lastViewedAt: viewedAt } : m));
     } catch {
       // ignore non-critical view ack error
     }
@@ -415,7 +422,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     agentsById,
     secretaryAgentId,
     channels,
-    matters,
+    matters: displayedMatters,
     documents,
     pendingApprovals,
     liveRuns,

@@ -2,24 +2,27 @@ import { useState } from "react";
 import type { CloudSpaceSummary } from "../../../packages/agent/space-client.ts";
 import "../../../packages/ui/modal.css";
 import { JoinSpaceModal } from "../../panels/SpaceCollaborationModal.tsx";
-import { TeamHub, useTeamDirectory } from "../../panels/TeamHub.tsx";
+import { TeamHub } from "../../panels/TeamHub.tsx";
+import type { useTeamDirectory } from "../../panels/use-team-directory.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { BackChevronIcon, MobileNavBar } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export default function MobileTeamsPage({
-  store, teamId, inviteCode, onDismissInvite, onBack, onSelect, onServices,
+  store, directory, teamId, initialTab, inviteCode, onDismissInvite, backLabel, onBack, onSelect, onServices,
 }: {
   store: MobileWorkspaceStore;
+  directory: ReturnType<typeof useTeamDirectory>;
   teamId?: string;
+  initialTab?: "plan";
   inviteCode: string;
   onDismissInvite: () => void;
+  backLabel: string;
   onBack: () => void;
   onSelect: (teamId: string) => void;
-  onServices: () => void;
+  onServices: (teamId: string) => void;
 }) {
   const { tr } = useI18n();
-  const directory = useTeamDirectory(store.bridge.session?.user.id);
   const [joining, setJoining] = useState(false);
   const openTeam = (space: CloudSpaceSummary) => {
     directory.add(space);
@@ -27,13 +30,13 @@ export default function MobileTeamsPage({
   };
 
   return (
-    <section className="m-pushed-page m-teams" aria-label={tr("团队", "Teams")}>
+    <section className="m-pushed-page m-teams" data-view={teamId ? "detail" : "list"} aria-label={tr("我的团队", "My teams")}>
       <MobileNavBar
-        title={teamId ? tr("团队详情", "Team details") : tr("团队", "Teams")}
+        title={teamId ? tr("团队详情", "Team details") : tr("我的团队", "My teams")}
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{teamId ? tr("团队", "Teams") : tr("我的", "Me")}</span>
+            <span>{teamId ? tr("我的团队", "My teams") : backLabel}</span>
           </button>
         }
       />
@@ -58,6 +61,7 @@ export default function MobileTeamsPage({
               loading={directory.loading}
               error={directory.error}
               current={teamId ?? ""}
+              initialTab={initialTab}
               onRefresh={directory.refresh}
               onSelect={onSelect}
               onJoin={() => setJoining(true)}

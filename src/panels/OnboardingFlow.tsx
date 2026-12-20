@@ -1483,7 +1483,7 @@ export function OrgSwitcher({
   open,
   onOpenChange,
   onSelectOrg,
-  onEditCurrentOrg,
+  onWorkspaceSettings,
 }: {
   computerMenu?: WorkspaceComputerMenu;
   onManageComputers?: () => void;
@@ -1492,12 +1492,11 @@ export function OrgSwitcher({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelectOrg: (orgId: string) => void;
-  onEditCurrentOrg: (org: Organization) => void;
+  onWorkspaceSettings: () => void;
 }) {
   const { tr } = useI18n();
   const current = computerMenu?.options.find(d => d.deviceId === computerMenu.activeId);
-  const showWorkspaces = !computerMenu
-    || (current?.online && (organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal")));
+  const showWorkspaces = organizations.length > 1 && (!computerMenu || current?.online);
   const hasOtherRequests = computerMenu?.options.some(device =>
     device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
   const computerLabel = current
@@ -1525,6 +1524,7 @@ export function OrgSwitcher({
     };
   }, [open, onOpenChange]);
 
+  if (!computerMenu && !showWorkspaces) return null;
   return (
     <div className="pp-org-switcher" ref={wrapRef}>
       <button
@@ -1540,8 +1540,8 @@ export function OrgSwitcher({
         ].filter(Boolean).join(" · ") : undefined}
         title={
           computerMenu ? computerLabel : activeOrg
-            ? tr("{name} · 切换或管理工作区", "{name} · Switch or manage workspace", { name: activeOrg.name })
-            : tr("切换工作区", "Switch workspace")
+            ? tr("{name} · 切换本机工作区", "{name} · Switch local workspace", { name: activeOrg.name })
+            : tr("切换本机工作区", "Switch local workspace")
         }
         onClick={() => onOpenChange(!open)}
       >
@@ -1564,6 +1564,7 @@ export function OrgSwitcher({
               {orgMonogram(activeOrg?.name || "K")}
             </span>
             <span className="pp-org-switcher-name">
+              <small className="pp-org-local-label">{tr("本机工作区", "Local workspace")}</small>
               {activeOrg?.name || tr("选择工作区", "Select workspace")}
             </span>
           </>
@@ -1591,7 +1592,7 @@ export function OrgSwitcher({
           {showWorkspaces && <>
             {computerMenu && <div className="pp-org-popover-sep" />}
             <div className="pp-org-popover-head">{current
-              ? tr("「{name}」的工作区", "Workspaces on {name}", { name: current.name })
+              ? tr("「{name}」的工作区", "Workspaces on {name}", { name: deviceDisplayName(current) })
               : tr("本机工作区", "Local workspaces")}</div>
             <div className="pp-org-popover-list">
               {organizations.map((org) => {
@@ -1640,10 +1641,10 @@ export function OrgSwitcher({
                 className="pp-org-popover-action"
                 onClick={() => {
                   onOpenChange(false);
-                  onEditCurrentOrg(activeOrg);
+                  onWorkspaceSettings();
                 }}
               >
-                {tr("管理 / 删除当前工作区…", "Manage / Delete organization…")}
+                {tr("工作区设置", "Workspace settings")}
               </button>
             )}
           </>}
@@ -1783,7 +1784,7 @@ export function OrgEditModal({
       >
         <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
           <div className="pp-onboard-field">
-            <label className="pp-onboard-label" htmlFor="pp-edit-org-name">{tr("工作区名称", "Organization name")}</label>
+            <label className="pp-onboard-label" htmlFor="pp-edit-org-name">{tr("工作区名称", "Workspace name")}</label>
             <div className="pp-onboard-identity-row">
               <span
                 className="pp-org-badge-picker"
@@ -1814,7 +1815,7 @@ export function OrgEditModal({
                 )}
               </span>
             )}
-            <div className="pp-onboard-swatches" role="radiogroup" aria-label={tr("工作区色标", "Organization color")}>
+            <div className="pp-onboard-swatches" role="radiogroup" aria-label={tr("工作区色标", "Workspace color")}>
               {ORG_COLORS.map((swatch) => {
                 const swatchLabel = tr(swatch.label, swatch.labelEn);
                 return (
@@ -1847,7 +1848,7 @@ export function OrgEditModal({
               maxLength={2000}
               placeholder={tr(
                 "工作区内所有伙伴都会将这段目标作为共同上下文…",
-                "All Partners in this organization will share these goals as common context…",
+                "All Partners in this workspace will share these goals as common context…",
               )}
               onChange={(e) => setMission(e.target.value)}
             />

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -133,7 +133,7 @@ export function TemplateShareModal({
   const selectedTeam = teams.find(team => team.id === teamId);
   const [visibility, setVisibility] = useState<MarketplaceVisibilityMode>("public");
   const [keepRemixAttribution, setKeepRemixAttribution] = useState(true);
-  const [touchedMeta, setTouchedMeta] = useState(false);
+  const edited = useRef(new Set<"title" | "slug" | "summary" | "category" | "version" | "icon">());
 
   const [preflight, setPreflight] = useState<KpackPreflightResult | null>(null);
   const [preflightBusy, setPreflightBusy] = useState(false);
@@ -173,7 +173,8 @@ export function TemplateShareModal({
           : "public",
     );
     setKeepRemixAttribution(true);
-    setTouchedMeta(false);
+    edited.current.clear();
+    setCategory("engineering");
     setPublishedResult(null);
     setError(null);
     showNotice(null);
@@ -188,9 +189,11 @@ export function TemplateShareModal({
     + selectedPlugins.size
     + (uploadedPluginBase64 ? 1 : 0);
 
-  useEffect(() => {
+  // The selection and export button must update in the same frame, even on a slow preflight.
+  useLayoutEffect(() => {
     if (!open || totalSelected === 0) {
       setPreflight(null);
+      setPreflightBusy(false);
       return;
     }
     let cancelled = false;
@@ -208,14 +211,12 @@ export function TemplateShareModal({
       .then((res) => {
         if (cancelled) return;
         setPreflight(res);
-        if (!touchedMeta) {
-          setTitle(res.suggestedTitle || "");
-          setSlug(res.suggestedSlug || "");
-          setSummary(res.suggestedSummary || "");
-          setCategory(res.suggestedCategory || "engineering");
-          if (res.suggestedVersion) setVersion(res.suggestedVersion);
-          if (res.suggestedIcon) setIcon(res.suggestedIcon);
-        }
+        if (!edited.current.has("title")) setTitle(res.suggestedTitle || "");
+        if (!edited.current.has("slug")) setSlug(res.suggestedSlug || "");
+        if (!edited.current.has("summary")) setSummary(res.suggestedSummary || "");
+        if (!edited.current.has("category")) setCategory(res.suggestedCategory || "engineering");
+        if (!edited.current.has("version")) setVersion(res.suggestedVersion || "1.0.0");
+        if (!edited.current.has("icon")) setIcon(res.suggestedIcon || "🧩");
       })
       .catch((err) => {
         if (!cancelled) {
@@ -239,7 +240,6 @@ export function TemplateShareModal({
     selectedPlugins,
     uploadedPluginBase64,
     totalSelected,
-    touchedMeta,
   ]);
 
   if (!open) return null;
@@ -253,21 +253,19 @@ export function TemplateShareModal({
     });
   };
 
-  const linkedExtraCount = preflight
-    ? (preflight.linkedSuggestions.agentIds?.length ?? 0)
-      + preflight.linkedSuggestions.playbookIds.length
-      + preflight.linkedSuggestions.toolIds.length
-      + preflight.linkedSuggestions.skillIds.length
-      + preflight.linkedSuggestions.scheduleIds.length
-    : 0;
+  const ready = Boolean(preflight && !preflightBusy && totalSelected > 0 && !busy);
+  const links = ready ? preflight?.linkedSuggestions : undefined;
+  // Only offer items visible in this workspace, and list exactly what the button will select.
+  const additions = [
+    ...agents.filter(a => links?.agentIds?.includes(a.id)).map(a => ({ id: a.id, label: a.name, set: setSelectedAgents })),
+    ...shareablePlaybooks.filter(p => links?.playbookIds.includes(p.id)).map(p => ({ id: p.id, label: p.title, set: setSelectedPlaybooks })),
+    ...shareableTools.filter(t => links?.toolIds.includes(t.id)).map(t => ({ id: t.id, label: t.title, set: setSelectedTools })),
+    ...shareableSkills.filter(s => links?.skillIds.includes(s.id)).map(s => ({ id: s.id, label: s.name, set: setSelectedSkills })),
+    ...schedules.filter(s => links?.scheduleIds.includes(s.id)).map(s => ({ id: s.id, label: s.title, set: setSelectedSchedules })),
+  ];
 
   const includeLinkedSuggestions = () => {
-    if (!preflight) return;
-    setSelectedAgents((prev) => new Set([...prev, ...(preflight.linkedSuggestions.agentIds ?? [])]));
-    setSelectedPlaybooks((prev) => new Set([...prev, ...preflight.linkedSuggestions.playbookIds]));
-    setSelectedTools((prev) => new Set([...prev, ...preflight.linkedSuggestions.toolIds]));
-    setSelectedSkills((prev) => new Set([...prev, ...preflight.linkedSuggestions.skillIds]));
-    setSelectedSchedules((prev) => new Set([...prev, ...preflight.linkedSuggestions.scheduleIds]));
+    for (const { id, set } of additions) set(prev => new Set(prev).add(id));
   };
 
   const handlePluginFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -277,7 +275,6 @@ export function TemplateShareModal({
     try {
       const buf = await file.arrayBuffer();
       const b64 = arrayBufferToBase64(buf);
-      setTouchedMeta(false);
       setUploadedPluginBase64(b64);
       setUploadedPluginFilename(file.name);
       setError(null);
@@ -308,7 +305,7 @@ export function TemplateShareModal({
     try {
       const buf = await file.arrayBuffer();
       const b64 = arrayBufferToBase64(buf);
-      setTouchedMeta(true);
+      edited.current.add("icon");
       setIcon(`data:${mime};base64,${b64}`);
       setError(null);
     } catch (err) {
@@ -429,10 +426,10 @@ export function TemplateShareModal({
           <div className="kl-pack-modal-footer">
             <Button
               variant="text"
-              disabled={Boolean(busy) || totalSelected === 0}
+              disabled={!ready}
               onClick={handleExportOffline}
             >
-              {busy === "export"
+              {preflightBusy ? tr("正在检查…", "Checking…") : busy === "export"
                 ? tr("导出中…", "Exporting…")
                 : isStandalonePlugin
                   ? tr("导出离线 .kplugin", "Export Offline .kplugin")
@@ -446,7 +443,7 @@ export function TemplateShareModal({
                 <button
                   type="button"
                   className="kl-pd-primary-btn"
-                  disabled={Boolean(busy) || totalSelected === 0 || !title.trim() || (visibility === "space" && !selectedTeam)}
+                  disabled={!ready || !title.trim() || (visibility === "space" && !selectedTeam)}
                   onClick={() => void handlePublishCloud()}
                 >
                   {busy === "publish"
@@ -580,6 +577,19 @@ export function TemplateShareModal({
               </div>
             )}
 
+            {additions.length > 0 && (
+              <div className="kl-pack-dependencies" role="status">
+                <div>
+                  <strong>{tr("可一起分享 {count} 项关联内容", "Include {count} linked items", { count: additions.length })}</strong>
+                  <div className="kl-pack-dependency-names">{additions.map(item => item.label).join(tr("、", ", "))}</div>
+                </div>
+                <Button size="small" variant="glass" onClick={includeLinkedSuggestions}>
+                  {tr("一起打包", "Include all")}
+                </Button>
+              </div>
+            )}
+
+            <div className="kl-share-assets">
             {plugins.length > 0 && (
               <div className="kl-pack-checklist">
                 <div style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)", fontWeight: 600 }}>
@@ -604,21 +614,6 @@ export function TemplateShareModal({
                     </div>
                   </label>
                 ))}
-              </div>
-            )}
-
-            {linkedExtraCount > 0 && (
-              <div className="kl-market-banner" data-tone="ok">
-                <span>
-                  {tr(
-                    "还可一同分享 {count} 项关联的伙伴、指令、技能、小工具或定时任务",
-                    "Include {count} linked Partners, Quick Actions, Skills, Micro-Tools or schedules",
-                    { count: linkedExtraCount },
-                  )}
-                </span>
-                <Button size="small" variant="glass" onClick={includeLinkedSuggestions}>
-                  {tr("一键连带打包", "Include All Linked")}
-                </Button>
               </div>
             )}
 
@@ -728,16 +723,17 @@ export function TemplateShareModal({
             )}
 
             {schedules.length > 0 && (
-              <div className="kl-pack-checklist">
+              <div className="kl-pack-checklist" data-priority={initialSelection?.scheduleIds?.length ? "true" : undefined}>
                 <div style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)", fontWeight: 600 }}>
                   {tr(
-                    "定时自动化草稿（他人导入后默认关闭） ({selected}/{total})",
-                    "Scheduled Automation Drafts (disabled by default on import) ({selected}/{total})",
+                    "定时任务（导入后暂停） ({selected}/{total})",
+                    "Schedules (paused on import) ({selected}/{total})",
                     { selected: selectedSchedules.size, total: schedules.length },
                   )}
                 </div>
                 {schedules.map((sch) => (
-                  <label key={sch.id} className="kl-pack-check-item">
+                  <label key={sch.id} className="kl-pack-check-item"
+                    data-priority={initialSelection?.scheduleIds?.includes(sch.id) ? "true" : undefined}>
                     <input
                       type="checkbox"
                       checked={selectedSchedules.has(sch.id)}
@@ -751,6 +747,7 @@ export function TemplateShareModal({
                 ))}
               </div>
             )}
+            </div>
           </div>
 
           {/* Right Column: Always-visible Metadata, Icon, Visibility & Sanitization */}
@@ -780,7 +777,7 @@ export function TemplateShareModal({
                   value={title}
                   placeholder={tr("例如：全栈代码审查套件", "e.g., Full-Stack Code Review Kit")}
                   onChange={(e) => {
-                    setTouchedMeta(true);
+                    edited.current.add("title");
                     setTitle(e.target.value);
                   }}
                 />
@@ -792,7 +789,7 @@ export function TemplateShareModal({
                   value={slug}
                   placeholder="pr-review-kit"
                   onChange={(e) => {
-                    setTouchedMeta(true);
+                    edited.current.add("slug");
                     setSlug(e.target.value);
                   }}
                 />
@@ -802,7 +799,10 @@ export function TemplateShareModal({
                 <select
                   className="kl-pack-input"
                   value={category}
-                  onChange={(e) => setCategory(e.target.value as KpackCategory)}
+                  onChange={(e) => {
+                    edited.current.add("category");
+                    setCategory(e.target.value as KpackCategory);
+                  }}
                 >
                   {CATEGORY_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>{tr(opt.zh, opt.en)}</option>
@@ -810,7 +810,20 @@ export function TemplateShareModal({
                 </select>
               </div>
               <div className="kl-pack-field">
-                <label>{tr("图标 / 版本号", "Icon / Version")}</label>
+                <label>{tr("版本号", "Version")}</label>
+                <input
+                  className="kl-pack-input"
+                  value={version}
+                  placeholder="1.0.0"
+                  onChange={(e) => {
+                    edited.current.add("version");
+                    setVersion(e.target.value);
+                  }}
+                />
+              </div>
+            </div>
+              <div className="kl-pack-field">
+                <label>{tr("图标", "Icon")}</label>
                 <input
                   ref={iconFileInputRef}
                   type="file"
@@ -842,7 +855,7 @@ export function TemplateShareModal({
                       style={{ width: 52, textAlign: "center" }}
                       value={icon}
                       onChange={(e) => {
-                        setTouchedMeta(true);
+                        edited.current.add("icon");
                         setIcon(e.target.value);
                       }}
                     />
@@ -851,23 +864,15 @@ export function TemplateShareModal({
                       size="small"
                       variant="text"
                       onClick={() => {
-                        setTouchedMeta(true);
+                        edited.current.add("icon");
                         setIcon("🧩");
                       }}
                     >
                       {tr("重置", "Reset")}
                     </Button>
                   )}
-                  <input
-                    className="kl-pack-input"
-                    style={{ flex: "1 1 80px" }}
-                    value={version}
-                    placeholder="1.0.0"
-                    onChange={(e) => setVersion(e.target.value)}
-                  />
                 </div>
               </div>
-            </div>
 
             <div className="kl-pack-field">
               <label>{tr("一句话简介", "One-Line Summary")}</label>
@@ -876,7 +881,7 @@ export function TemplateShareModal({
                 value={summary}
                 placeholder={tr("说明这套模板解决什么场景、包含哪些核心能力", "Describe what problem this template solves and its core capabilities")}
                 onChange={(e) => {
-                  setTouchedMeta(true);
+                  edited.current.add("summary");
                   setSummary(e.target.value);
                 }}
               />
@@ -962,8 +967,8 @@ export function TemplateShareModal({
                   <li>{tr("已自动排除：系统钥匙串、小工具密钥、个人长期记忆与连接器凭据。", "Automatically excluded: system Keychain, Micro-Tool secrets, personal long-term memory, and connection credentials.")}</li>
                   {selectedSchedules.size > 0 && (
                     <li>{tr(
-                      "定时任务保留指令和运行规则。工具输入、变量值、项目和通知对象由接收者自行设置。",
-                      "Schedules keep prompts and rules. Recipients supply their own inputs, variables, projects and notification destinations.",
+                      "指令正文会随包分享，请先检查其中的私人内容。工具输入、变量值、项目和通知对象由接收者设置。",
+                      "Check the shared instructions for private text. Recipients supply their own inputs, variables, projects and notification destinations.",
                     )}</li>
                   )}
                   {preflight.warnings.map((warning, i) => <li key={i}>{warning}</li>)}

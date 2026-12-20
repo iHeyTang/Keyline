@@ -31,7 +31,7 @@ interface FirstUseProps {
     edit: (workspace: Organization) => void;
   };
   onOpenDevice: (device: CloudDeviceView) => void;
-  onSettings: (page: "runtimes" | "account" | "services") => void;
+  onSettings: (page: "general" | "runtimes" | "account" | "services") => void;
   onReady: (result: { orgId?: string; agentId?: string }) => void | Promise<void>;
 }
 
@@ -282,7 +282,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>}
         <div className="kl-start-links">
           {button(inviteLabel, onJoin)}
-          {web ? onOpenTeams && button(tr("我的团队", "My teams"), onOpenTeams) : button(backupLabel, openBackup)}
+          {web ? button(tr("云服务", "Cloud services"), () => onSettings("services")) : button(backupLabel, openBackup)}
+          {web && onOpenTeams && button(tr("我的团队", "My teams"), onOpenTeams)}
         </div>
         {onResumeCreation && button(tr("继续创建伙伴", "Resume partner creation"), onResumeCreation)}
         {legacy && <div className="kl-start-legacy">
@@ -291,7 +292,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               onChange={(e) => legacy.select(e.target.value)}>
               {legacy.workspaces.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
             </select>}
-          {button(tr("管理「{name}」", "Manage {name}", { name: legacy.active.name }), () => legacy.edit(legacy.active))}
+          {legacy.workspaces.length > 1
+            ? button(tr("管理「{name}」", "Manage {name}", { name: legacy.active.name }), () => legacy.edit(legacy.active))
+            : button(tr("工作区设置", "Workspace settings"), () => onSettings("general"))}
         </div>}
       </>;
       case "cli": return <>

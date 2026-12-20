@@ -1,5 +1,6 @@
 import { useProviderUis } from "../plugins/provider-ui";
 import { initialToolDraft, scheduleDestinations, scheduleEditText, scheduleEditorState } from "../shared/schedule-editor";
+import { scheduleBrief } from "../../packages/agent/schedule-config";
 import { SchedulePreview, ScheduleSetupNote, ScheduleSteps } from "./ScheduleSteps";
 import { useRepositoryWatcher } from "../plugins/RepositoryWatcher";
 import { getPlatformShortLabels } from "../plugins/connector-catalog";
@@ -27,6 +28,7 @@ import {
   subscribeKeylineAccountAuthModal,
   type OpenAccountAuthOptions,
 } from "../shared/AccountAuthModal";
+import { CloudNavigation } from "./CloudNavigation";
 import { SidebarAccountDock } from "./SidebarAccountDock";
 import { shouldShowSidebarAccountDock } from "./sidebar-account-presentation";
 import {
@@ -60,6 +62,7 @@ import {
   type ComposerSlashCommand,
 } from "../../packages/agent/composer-commands.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
+import { withPendingApprovals } from "../shared/matter-attention";
 import {
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
@@ -237,7 +240,6 @@ import {
 import { ProjectEditorModal } from "./ProjectEditorModal";
 import {
   WATCHER_EXTENSION_PRESETS,
-  countScheduleAdvancedOptions,
   countWatcherAdvancedOptions,
   deriveScheduleTitle,
   deriveWatcherTitle,
@@ -387,7 +389,9 @@ export function AgentWorkspaceWindow({
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
-  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
+  const [settingsLocation, setSettingsLocation] = useState<SettingsLocation & {
+    teamPlan?: { account: string; id: string };
+  }>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
@@ -748,6 +752,7 @@ export function AgentWorkspaceWindow({
   const [schedPlaybookId, setSchedPlaybookId] = useState("");
   const [schedToolId, setSchedToolId] = useState("");
   const [schedToolDraft, setSchedToolDraft] = useState(() => initialToolDraft());
+  const schedDrafts = useRef(new Map<string, typeof schedToolDraft>());
   const [schedVariables, setSchedVariables] = useState<Record<string, string>>({});
   const [schedToolGateMode, setSchedToolGateMode] = useState<AutomationToolGateMode>("always");
   const [schedNotifyBindingId, setSchedNotifyBindingId] = useState("");
@@ -815,7 +820,7 @@ export function AgentWorkspaceWindow({
   const [externalSendError, setExternalSendError] = useState("");
   const [orgSwitcherOpen, setOrgSwitcherOpen] = useState(computerMenu?.openInitially ?? false);
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
-  const [teamHub, setTeamHub] = useState<string | null>(null);
+  const [teamHub, setTeamHub] = useState<{ id: string; initialTab?: "plan" } | null>(null);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
   const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
@@ -840,14 +845,17 @@ export function AgentWorkspaceWindow({
     return () => window.removeEventListener("keyline:open-remote-workspace", handleOpen);
   }, [cloudStatus, openRemoteDevice]);
   const directory = useTeamDirectory(teamAccount);
+  const plan = settingsLocation.teamPlan;
+  const planTeamId = plan && plan.account === teamAccount ? plan.id : undefined;
   const openTeams = useCallback(() => {
-    if (teamAccount) setTeamHub("");
-    else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub("") });
+    if (teamAccount) setTeamHub({ id: "" });
+    else setAccountAuthModal({ open: true, onSuccess: () => setTeamHub({ id: "" }) });
   }, [teamAccount]);
   const teamOpen = teamHub !== null;
+  const refreshTeams = directory.refresh;
   useEffect(() => {
-    if (teamOpen && teamAccount) directory.refresh();
-  }, [teamOpen, teamAccount]);
+    if (teamOpen && teamAccount) refreshTeams();
+  }, [teamOpen, teamAccount, refreshTeams]);
   useEffect(() => {
     if (cloudStatus && !cloudStatus.signedIn) setTeamHub(null);
   }, [cloudStatus?.signedIn]);
@@ -858,6 +866,9 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const [editingOrg, setEditingOrg] = useState<Organization | null>(null);
+  useEffect(() => {
+    setEditingOrg(null);
+  }, [computerMenu?.activeId, workstationOffline]);
   const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
   const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
   const extSwitcherRef = useRef<HTMLDivElement>(null);
@@ -1691,7 +1702,8 @@ export function AgentWorkspaceWindow({
     }
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
-  const matters = useMemo(() => bundle?.matters ?? [], [bundle?.matters]);
+  const pendingApprovals = useMemo(() => normalizeApprovalRequests(bundle?.approvals), [bundle?.approvals]);
+  const matters = useMemo(() => withPendingApprovals(bundle?.matters ?? [], pendingApprovals), [bundle?.matters, pendingApprovals]);
   const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
     const map = new Map<string, MatterSummary[]>();
@@ -1706,7 +1718,7 @@ export function AgentWorkspaceWindow({
     return stabilized;
   }, [matters]);
 
-  const organizations = useMemo(() => bundle?.organizations ?? [], [bundle?.organizations]);
+  const organizations = useMemo(() => bundle?.organizations?.filter(org => !org.archived) ?? [], [bundle?.organizations]);
   const activeOrgId = bundle?.activeOrgId ?? null;
   const activeOrg = useMemo(
     () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0],
@@ -4375,6 +4387,7 @@ export function AgentWorkspaceWindow({
   };
 
   const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
+    schedDrafts.current.clear();
     setEditingScheduleId(null);
     setSchedTitle("");
     setSchedText(initialText);
@@ -4418,15 +4431,14 @@ export function AgentWorkspaceWindow({
   };
 
   const openEditScheduleModal = (schedule: TaskSchedule, workspace: WorkspaceBundle | null = bundle) => {
+    schedDrafts.current.clear();
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
     setSchedText(scheduleEditText(schedule, workspace?.quickActions?.find(p => p.id === schedule.playbookId)?.promptTemplate));
     setSchedTiming(scheduleToDraftTiming(schedule));
     setSchedProjectId(schedule.projectId ?? "");
-    const validTarget = schedule.targetAgentId && workspace?.agents.some(a => a.id === schedule.targetAgentId && !a.archived)
-      ? schedule.targetAgentId
-      : undefined;
-    setSchedAgentId(validTarget ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    // A removed partner needs an explicit replacement. Never silently redirect a saved rule.
+    setSchedAgentId(schedule.targetAgentId ?? (schedule.setupRequired?.includes("agent") ? "" : secretaryAgent?.id ?? activeAgents[0]?.id ?? ""));
     setSchedPlaybookId(schedule.playbookId ?? "");
     setSchedToolId(schedule.toolId ?? "");
     setSchedToolDraft(initialToolDraft(workspace?.tools?.find(t => t.id === schedule.toolId), schedule.toolInputJson));
@@ -4512,6 +4524,7 @@ export function AgentWorkspaceWindow({
       setSchedAgentId(validAgentId);
       setSchedPlaybookId(draft.playbookId ?? "");
       setSchedToolId("");
+      schedDrafts.current.clear();
       setSchedToolDraft(initialToolDraft());
       setSchedVariables({});
       setSchedToolGateMode("always");
@@ -4803,8 +4816,10 @@ export function AgentWorkspaceWindow({
   };
 
   const editingSchedule = editingScheduleId ? bundle?.schedules?.find(s => s.id === editingScheduleId) : undefined;
-  const scheduleTimeValid = () => schedTiming.cadence !== "once" || Date.parse(`${schedTiming.dateStr}T${schedTiming.timeOfDay}`) > Date.now();
-  const scheduleTimeHint = tr("请为单次执行选择未来的日期和时间。", "Select a future date and time for the one-time run.");
+  const scheduleTimeValid = () => Boolean(schedTiming.timeOfDay)
+    && (schedTiming.cadence !== "once" || Date.parse(`${schedTiming.dateStr}T${schedTiming.timeOfDay}`) > Date.now());
+  const scheduleTimeHint = !schedTiming.timeOfDay ? tr("请选择执行时间", "Select a time")
+    : tr("单次执行时间须晚于现在", "Select a future date and time");
   const schedTools = modal === "schedule" ? (bundle?.tools ?? []).filter(t => t.enabled && t.sourceKind !== "builtin") : [];
   const schedModel = modal === "schedule" ? scheduleEditorState({
     text: schedText, toolId: schedToolId, tool: schedTools.find(t => t.id === schedToolId),
@@ -4834,7 +4849,7 @@ export function AgentWorkspaceWindow({
         startsAt,
         timeZone,
         cadence: schedTiming.cadence,
-        targetAgentId: schedAgentId,
+        targetAgentId: selectedSchedAgent?.id ?? "",
         channelId: editingSchedule?.channelId ?? currentChannel?.id ?? DEFAULT_CHANNEL,
         playbookId: schedPlaybookId,
         useSavedPrompt: true,
@@ -4847,20 +4862,18 @@ export function AgentWorkspaceWindow({
         notifyExternalChatId: schedNotifyBindingId ? schedNotifyChatId.trim() : "",
         onlyNotifyOnChange: schedOnlyOnChange,
       };
-      if (editingScheduleId) {
-        await workspaceRpc("schedule_update", {
-          scheduleId: editingScheduleId,
-          ...payload,
-        });
-      } else {
-        await workspaceRpc("schedule_create", {
-          requestId: crypto.randomUUID(),
-          ...payload,
-        });
-      }
+      const saved = editingScheduleId
+        ? await workspaceRpc<TaskSchedule>("schedule_update", { scheduleId: editingScheduleId, ...payload })
+        : await workspaceRpc<TaskSchedule>("schedule_create", { requestId: crypto.randomUUID(), ...payload });
       setEditingScheduleId(null);
       setModal(null);
       await loadBundle();
+      const reveal = () => openAutomationsNav({ ruleKey: formatAutomationRuleKey("schedule", saved.id), viewMode: "tasks" });
+      if (section === "automations" && (!editingScheduleId || editingSchedule?.setupRequired?.length)) reveal();
+      const label = saved.enabled && saved.nextAt
+        ? tr("已保存「{name}」 · 下次执行 {time}", "Saved {name} · Next run {time}", { name: saved.title, time: formatNextRunLabel(saved.nextAt) })
+        : tr("已保存「{name}」，规则仍暂停", "Saved {name} · Still paused", { name: saved.title });
+      showWorkspaceNotice(label, section === "automations" ? {} : { action: { label: tr("查看规则", "View rule"), onClick: reveal } });
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -5097,10 +5110,6 @@ export function AgentWorkspaceWindow({
     };
   }, [extSwitcherOpen]);
 
-  const pendingApprovals = useMemo(
-    () => normalizeApprovalRequests(bundle?.approvals),
-    [bundle?.approvals],
-  );
   const pendingCount = pendingApprovals.length;
   const seenNotifiedApprovalIdsRef = useRef<Set<string>>(new Set());
   const approvalsHydratedRef = useRef(false);
@@ -5712,7 +5721,7 @@ export function AgentWorkspaceWindow({
       }
       const schedule = kind === "automation" && current?.schedules?.find(item => item.id === id);
       if (schedule) {
-        openAutomationsNav({ ruleKey: "schedule:" + id, viewMode: "config" });
+        openAutomationsNav({ ruleKey: formatAutomationRuleKey("schedule", id), viewMode: "tasks" });
         openEditScheduleModal(schedule, current);
         return;
       }
@@ -5779,7 +5788,7 @@ export function AgentWorkspaceWindow({
     : undefined;
   const selectedSchedProject = schedProjectId ? projects.find((p) => p.id === schedProjectId) : undefined;
   const selectedWatchProject = watchProjectId ? projects.find((p) => p.id === watchProjectId) : undefined;
-  const selectedSchedAgent = (bundle?.agents ?? []).find((a) => a.id === schedAgentId);
+  const selectedSchedAgent = activeAgents.find((a) => a.id === schedAgentId);
   const schedDestinations = schedModel ? scheduleDestinations(pushEndpoints, bundle?.connectors ?? []).map(dest => ({
     ...dest, label: [platformShort(dest.endpoint.platform), dest.endpoint.label,
       dest.agentId && (bundle?.agents.find(a => a.id === dest.agentId)?.name || dest.agentId)].filter(Boolean).join(" · "),
@@ -5791,11 +5800,19 @@ export function AgentWorkspaceWindow({
   const schedDestinationLabel = selectedSchedDestination?.label ?? (schedNotifyBindingId
     ? tr("请重新选择通知去向", "Reselect a destination") : tr("仅保留在工作台", "Workspace only"));
   const schedIssues = [...(schedModel?.issues ?? [])];
-  if (schedModel && !scheduleTimeValid()) schedIssues.push(scheduleTimeHint);
-  if (schedNotifyBindingId && !selectedSchedEndpoint) schedIssues.push(tr(
-    "原通知去向已失效或有多个匹配。请在更多设置中重新选择。", "Reselect the unavailable or ambiguous destination under More Settings."));
-  if (schedProjectId && !selectedSchedProject) schedIssues.push(tr(
-    "原项目已不可用。请在更多设置中重新选择。", "Reselect the unavailable project under More Settings."));
+  if (schedModel && !schedText.trim() && !schedToolId && !schedModel.requiresTool) {
+    schedIssues.unshift({ target: "sched-text", message: tr("填写执行内容或选择小工具", "Enter instructions or choose a tool") });
+  }
+  if (schedModel && !scheduleTimeValid()) schedIssues.unshift({ target: !schedTiming.timeOfDay ? "sched-time" : "sched-date", message: scheduleTimeHint });
+  if (schedText.trim() && !selectedSchedAgent && (schedAgentId || editingSchedule?.setupRequired?.includes("agent"))) {
+    schedIssues.push({ target: "sched-agent", message: tr("请选择负责伙伴", "Choose a Partner") });
+  }
+  if (schedProjectId && (!selectedSchedProject || selectedSchedProject.archived)) {
+    schedIssues.push({ target: "sched-project", message: tr("原项目不可用，请重新选择", "Reselect the unavailable project") });
+  }
+  if (schedNotifyBindingId && !selectedSchedEndpoint) {
+    schedIssues.push({ target: "sched-connector", message: tr("请重新选择通知去向", "Reselect a notification destination") });
+  }
 
   useEffect(() => {
     const mac = navigator.platform.toLowerCase().includes("mac");
@@ -5854,7 +5871,9 @@ export function AgentWorkspaceWindow({
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
-  const hasWorkspaceMenu = !workstationOffline && (organizations.length > 1 || (activeOrg && activeOrg.slug !== "personal"));
+  const hasWorkspaceMenu = !workstationOffline && organizations.length > 1;
+  const servicesActive = section === "settings" && settingsPage === "services";
+  const settingsActive = section === "settings" && !servicesActive && (!showSidebarAccountDock || settingsPage !== "account");
   const hasSwitcher = Boolean(computerMenu || (!hideSidebar && hasWorkspaceMenu));
   useEffect(() => {
     if (!hasSwitcher) setOrgSwitcherOpen(false);
@@ -5868,7 +5887,7 @@ export function AgentWorkspaceWindow({
       open={orgSwitcherOpen}
       onOpenChange={setOrgSwitcherOpen}
       onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-      onEditCurrentOrg={setEditingOrg}
+      onWorkspaceSettings={() => { setSettingsPage("general", "local-workspace"); setSection("settings"); }}
     />
   );
 
@@ -6395,13 +6414,13 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
-          <button type="button" className="kl-team-access" onClick={openTeams}>
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-              <path d="M6 19a5 5 0 0 1-1-9.9 7 7 0 0 1 13.7 1.2A4.4 4.4 0 0 1 18 19Z"/>
-            </svg>
-            {tr("云协作", "Cloud collaboration")}
-            {directory.teams.length > 0 && <small>{directory.teams.length}</small>}
-          </button>
+          <CloudNavigation
+            teamCount={directory.teams.length}
+            teamsOpen={teamOpen}
+            servicesActive={servicesActive}
+            onServices={() => { setSettingsPage("services"); setSection("settings"); }}
+            onTeams={openTeams}
+          />
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
               content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
@@ -6438,10 +6457,9 @@ export function AgentWorkspaceWindow({
                   {...anchorProps}
                   type="button"
                   className="pp-foot-util-btn"
-                  aria-current={section === "settings" && (!showSidebarAccountDock || settingsPage !== "account") ? "page" : undefined}
+                  aria-current={settingsActive ? "page" : undefined}
                   onClick={() => {
-                    const isSettingsActive = section === "settings" && (!showSidebarAccountDock || settingsPage !== "account");
-                    if (isSettingsActive) {
+                    if (settingsActive) {
                       setSection("tasks");
                     } else {
                       setSettingsPage("general");
@@ -6466,10 +6484,6 @@ export function AgentWorkspaceWindow({
                 onCloudStatusChange={setCloudStatus}
                 onOpenAccountSettings={() => {
                   setSettingsPage("account");
-                  setSection("settings");
-                }}
-                onOpenServices={() => {
-                  setSettingsPage("services");
                   setSection("settings");
                 }}
                 onOpenBackupSettings={() => {
@@ -6519,7 +6533,7 @@ export function AgentWorkspaceWindow({
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
             onJoin={() => setJoinSpaceModal({ open: true })}
-            onOpenTeams={openTeams}
+            onOpenTeams={isTauri() || directory.teams.length ? openTeams : undefined}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             legacy={activeOrg && !computerMenu && !workstationOffline ? {
               workspaces: organizations, active: activeOrg,
@@ -6689,6 +6703,17 @@ export function AgentWorkspaceWindow({
               setSection("chat");
             } : undefined}
             onChangePage={setSettingsPage}
+            localWorkspace={activeOrg && !workstationOffline ? {
+              name: activeOrg.name, computerName: computerMenu?.shortName,
+              onManage: () => setEditingOrg(activeOrg),
+            } : undefined}
+            onOpenTeams={openTeams}
+            serviceTeamIds={directory.teams.map(team => team.id).sort().join(",")}
+            planTeamId={planTeamId}
+            onBackToTeam={planTeamId ? () => {
+              setSettingsPage("services");
+              setTeamHub({ id: planTeamId, initialTab: "plan" });
+            } : undefined}
             backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
@@ -6761,6 +6786,7 @@ export function AgentWorkspaceWindow({
             onManage={manageResource}
             cloudSignedIn={Boolean(cloudStatus?.signedIn)}
             onOpenTeams={openTeams}
+            directory={directory}
             refreshSeq={marketplaceRefreshSeq}
             initialKind={marketplaceInitialKind ?? undefined}
             onConsumeInitialKind={() => setMarketplaceInitialKind(null)}
@@ -8464,11 +8490,18 @@ export function AgentWorkspaceWindow({
           tr("周五", "Fri"),
           tr("周六", "Sat"),
         ];
-        const advancedCount = countScheduleAdvancedOptions({
-          notifyConnectorBindingId: schedNotifyBindingId,
-          onlyNotifyOnChange: schedOnlyOnChange,
-          toolId: schedToolId,
-        });
+        const advancedSummary = [schedText.trim() && selectedSchedAgent?.name, selectedSchedProject?.name,
+          schedNotifyBindingId && schedDestinationLabel, schedOnlyOnChange && tr("仅变化时提醒", "Changes only")].filter(Boolean).join(" · ");
+        const firstIssue = schedIssues[0];
+        const focusIssue = () => {
+          if (!firstIssue) return;
+          if (["sched-agent", "sched-project", "sched-connector"].includes(firstIssue.target)) setSchedShowMore(true);
+          requestAnimationFrame(() => {
+            const field = document.getElementById(firstIssue.target);
+            field?.focus({ preventScroll: true });
+            field?.scrollIntoView({ block: "center" });
+          });
+        };
         const effectiveSchedTitle = deriveScheduleTitle(schedTitle, schedText, selectedSchedTool?.title);
         const canSubmitSchedule = Boolean(effectiveSchedTitle && (schedText.trim() || schedToolId)
           && !submittingSchedule && !schedIssues.length && (!editingScheduleId || editingSchedule));
@@ -8476,14 +8509,24 @@ export function AgentWorkspaceWindow({
         return (
           <Modal
             open
-            className="pp-org-modal pp-auto-form-modal"
+            className="pp-org-modal pp-auto-form-modal pp-schedule-editor"
             title={editingScheduleId ? tr("编辑定时执行", "Edit Schedule") : tr("新建定时执行", "New Schedule")}
             onCancel={() => {
+              if (submittingSchedule) return;
               setEditingScheduleId(null);
               setModal(null);
             }}
             actions={(
               <div className="pp-org-modal-footer">
+                {firstIssue ? (
+                  <button type="button" className="pp-sched-jump" onClick={focusIssue} title={firstIssue.message}>
+                    <span aria-live="polite">{firstIssue.message}</span><span aria-hidden="true">›</span>
+                  </button>
+                ) : editingSchedule && !editingSchedule.enabled ? (
+                  <small className="pp-sched-state">{tr("保存后仍暂停", "Stays paused after saving")}</small>
+                ) : !editingScheduleId && (
+                  <small className="pp-sched-state">{tr("创建后自动开启", "Enabled on creation")}</small>
+                )}
                 <button
                   type="button"
                   className="pp-org-ghost-btn"
@@ -8535,10 +8578,10 @@ export function AgentWorkspaceWindow({
                     variant="compact"
                     selectedLabel={cadenceLabels[schedTiming.cadence]}
                     value={schedTiming.cadence}
-                    onChange={(e) => setSchedTiming((prev) => ({
-                      ...prev,
-                      cadence: e.target.value as TaskScheduleCadence,
-                    }))}
+                    onChange={e => {
+                      const cadence = e.target.value as TaskScheduleCadence;
+                      setSchedTiming(prev => ({ ...prev, cadence, timeOfDay: prev.timeOfDay || "09:00" }));
+                    }}
                   >
                     <option value="daily">{cadenceLabels.daily}</option>
                     <option value="weekdays">{cadenceLabels.weekdays}</option>
@@ -8556,14 +8599,31 @@ export function AgentWorkspaceWindow({
                       onChange={(e) => setSchedTiming((prev) => ({ ...prev, dateStr: e.target.value }))}
                     />
                   )}
-                  <input
+                  {schedTiming.cadence === "hourly" ? (
+                    <CapsuleSelect id="sched-minute" className="pp-onboard-select pp-sched-minute" variant="compact"
+                      aria-label={tr("每小时触发分钟", "Minute past each hour")}
+                      value={schedTiming.timeOfDay.slice(3, 5)}
+                      selectedLabel={tr("{min} 分", ":{min}", { min: schedTiming.timeOfDay.slice(3, 5) })}
+                      onChange={(e) => {
+                        const minute = e.target.value;
+                        setSchedTiming(prev => ({ ...prev, timeOfDay: prev.timeOfDay.slice(0, 3) + minute }));
+                      }}>
+                      {Array.from({ length: 60 }, (_, index) => {
+                        const min = String(index).padStart(2, "0");
+                        return <option key={min} value={min}>{tr("{min} 分", ":{min}", { min })}</option>;
+                      })}
+                    </CapsuleSelect>
+                  ) : <input
                     id="sched-time"
                     type="time"
-                    aria-label={schedTiming.cadence === "hourly" ? tr("每小时触发分钟", "Minute past each hour") : tr("执行时间", "Run time")}
+                    aria-label={tr("执行时间", "Run time")}
                     className="pp-onboard-input pp-sched-time-input"
                     value={schedTiming.timeOfDay}
-                    onChange={(e) => setSchedTiming((prev) => ({ ...prev, timeOfDay: e.target.value || "09:00" }))}
-                  />
+                    onChange={(e) => {
+                      const timeOfDay = e.target.value;
+                      setSchedTiming(prev => ({ ...prev, timeOfDay }));
+                    }}
+                  />}
                 </div>
                 {schedTiming.cadence === "weekly" && (
                   <div className="pp-sched-weekday-row" role="radiogroup" aria-label={tr("选择每周执行日", "Select day of week")}>
@@ -8582,8 +8642,9 @@ export function AgentWorkspaceWindow({
                   </div>
                 )}
                 <span className="pp-sched-next-hint">
-                  {tr("下次执行：{time}", "Next run: {time}", { time: formatNextRunLabel(previewNextAt) })}
-                  {schedTiming.cadence === "hourly" ? tr(" · 按所选分钟每小时运行", " · Runs every hour at the selected minute") : ""}
+                  {!previewNextAt ? scheduleTimeHint : editingSchedule && !editingSchedule.enabled
+                    ? tr("若现在开启，首次执行 {time}", "If enabled now, first run {time}", { time: formatNextRunLabel(previewNextAt) })
+                    : tr("下次执行 {time}", "Next run {time}", { time: formatNextRunLabel(previewNextAt) })}
                 </span>
               </div>
 
@@ -8612,9 +8673,9 @@ export function AgentWorkspaceWindow({
               <ScheduleSteps tools={schedTools} toolId={schedToolId} model={schedModel}
                 draft={schedToolDraft} onDraft={setSchedToolDraft} mode={schedToolGateMode} onMode={setSchedToolGateMode}
                 onTool={id => {
+                  if (schedToolId) schedDrafts.current.set(schedToolId, schedToolDraft);
                   setSchedToolId(id);
-                  setSchedToolDraft(initialToolDraft(schedTools.find(t => t.id === id)));
-                  if (!id) setSchedToolGateMode("always");
+                  setSchedToolDraft(schedDrafts.current.get(id) ?? initialToolDraft(schedTools.find(t => t.id === id)));
                 }}
                 withPrompt={Boolean(schedText.trim())}
                 onVariable={(key, value) => setSchedVariables(prev => ({ ...prev, [key]: value }))} />
@@ -8641,8 +8702,8 @@ export function AgentWorkspaceWindow({
                     <path d="m4.3 2.5 3.5 3.5-3.5 3.5" />
                   </svg>
                   <span>{tr("更多设置", "More Settings")}</span>
-                  {!schedShowMore && advancedCount > 0 && (
-                    <span className="pp-auto-advanced-badge">{tr("已设 {count} 项", "{count} configured", { count: advancedCount })}</span>
+                  {!schedShowMore && advancedSummary && (
+                    <span className="pp-auto-advanced-badge" title={advancedSummary}>{advancedSummary}</span>
                   )}
                 </button>
 
@@ -8655,10 +8716,11 @@ export function AgentWorkspaceWindow({
                           id="sched-agent"
                           className="pp-onboard-select"
                           variant="compact"
-                          selectedLabel={selectedSchedAgent ? selectedSchedAgent.name : tr("自动指派", "Auto-assign")}
+                          selectedLabel={selectedSchedAgent?.name ?? tr("请选择伙伴", "Select a Partner")}
                           value={schedAgentId}
                           onChange={(e) => setSchedAgentId(e.target.value)}
                         >
+                          {!selectedSchedAgent && <option value={schedAgentId} disabled>{tr("请选择伙伴", "Select a Partner")}</option>}
                           {(bundle?.agents ?? []).filter((a) => !a.archived).map((a) => (
                             <option key={a.id} value={a.id}>{a.name}</option>
                           ))}
@@ -8686,6 +8748,9 @@ export function AgentWorkspaceWindow({
                       )}
                     </div>
 
+                    {!schedDestinations.length && !schedNotifyBindingId && editingSchedule?.setupRequired?.includes("notification") && (
+                      <small className="pp-sched-state">{tr("当前没有可用的推送连接，结果将仅保留在工作台。", "No push connection is available. Results stay in your workspace.")}</small>
+                    )}
                     {(schedDestinations.length > 0 || schedNotifyBindingId) && (
                       <div className={schedNotifyBindingId && selectedSchedEndpoint && !connectionMeta(selectedSchedEndpoint.platform)?.defaultPushTarget ? "pp-auto-modal-grid" : undefined}>
                         <div className="pp-onboard-field">
@@ -8740,9 +8805,12 @@ export function AgentWorkspaceWindow({
                 )}
               </div>
               <SchedulePreview tool={selectedSchedTool?.title} project={selectedSchedProject?.name}
+                prompt={previewNextAt && !schedIssues.length && schedText.includes("{{")
+                  ? scheduleBrief({ text: schedText, useSavedPrompt: true, variableValues: schedModel.variableValues }, previewNextAt, tr("〔本次小工具结果〕", "[Tool output]"))
+                  : undefined}
                 when={cadenceLabels[schedTiming.cadence] + " · " + formatNextRunLabel(previewNextAt)}
                 agent={schedText.trim() ? selectedSchedAgent?.name || tr("自动指派", "Auto-assign") : undefined}
-                gate={schedToolGateMode} onlyChanges={schedOnlyOnChange} issues={schedIssues}
+                gate={schedToolGateMode} onlyChanges={schedOnlyOnChange}
                 destination={selectedSchedEndpoint && !connectionMeta(selectedSchedEndpoint.platform)?.defaultPushTarget
                   ? [schedDestinationLabel, schedNotifyChatId.trim() || tr("本人私聊（需已确认）", "Your verified DM")].join(" · ")
                   : schedDestinationLabel} />
@@ -9113,7 +9181,7 @@ export function AgentWorkspaceWindow({
             setGuideModalTab("quickstart");
           }}
           onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
-          onOpenOrgSwitcher={openTeams}
+          onOpenTeams={openTeams}
           onSelectAgent={(agentId) => {
             const target = agentsById.get(agentId);
             if (!target) return;
@@ -9296,9 +9364,9 @@ export function AgentWorkspaceWindow({
           onClose={() => setEditingOrg(null)}
           onSave={handleSaveOrgEdit}
           onDelete={handleDeleteOrg}
-          onOpenWorkspaceDir={(path) => {
+          onOpenWorkspaceDir={isTauri() ? (path) => {
             void invoke("agent_open_org_dir", { path }).catch((failure) => setError(errorText(failure)));
-          }}
+          } : undefined}
         />
       )}
 
@@ -9312,15 +9380,19 @@ export function AgentWorkspaceWindow({
         />
       )}
       {teamHub !== null && teamAccount && (
-        <Modal key={teamAccount} open className="kl-team-modal" title={tr("云协作", "Cloud collaboration")}
+        <Modal key={teamAccount} open className="kl-team-modal" title={tr("我的团队", "My teams")}
           onCancel={() => setTeamHub(null)}
           actions={<Button variant="glass" onClick={() => setTeamHub(null)}>{tr("关闭", "Close")}</Button>}>
           <TeamHub
             teams={directory.teams} loading={directory.loading} error={directory.error}
-            current={teamHub} onSelect={setTeamHub} onRefresh={directory.refresh}
+            current={teamHub.id} initialTab={teamHub.initialTab} onSelect={id => setTeamHub({ id })} onRefresh={directory.refresh}
             onJoin={() => setJoinSpaceModal({ open: true })}
-            onCreated={(team) => { directory.add(team); setTeamHub(team.id); }}
-            onServices={() => { setTeamHub(null); setSettingsPage("services"); setSection("settings"); }}
+            onCreated={(team) => { directory.add(team); setTeamHub({ id: team.id }); }}
+            onServices={(id) => {
+              setTeamHub(null);
+              setSettingsLocation({ page: "services", teamPlan: { account: teamAccount, id } });
+              setSection("settings");
+            }}
             onInspect={isTauri() ? setMarketplaceInspectTarget : undefined}
             onShare={isTauri() ? team => openTemplateShareModal({ defaultVisibility: "space", teamId: team.id }) : undefined}
             refreshSeq={marketplaceRefreshSeq}
@@ -9336,7 +9408,7 @@ export function AgentWorkspaceWindow({
         onOpenCloudSignIn={(onSuccess) => setAccountAuthModal({ open: true, nativeDialog: true, onSuccess })}
         onJoined={({ space, alreadyMember }) => {
           directory.add(space);
-          setTeamHub(space.id);
+          setTeamHub({ id: space.id });
           if (!alreadyMember) showDotWhisper(tr("已加入团队「{name}」", "Joined {name}", { name: space.name }));
         }}
       />

@@ -30,6 +30,13 @@ const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, A
 
 test("general settings exposes startup, send behavior, language, updates, and logs before native status arrives", () => {
   const general = renderToStaticMarkup(createElement(GeneralPreferences));
+  assert.doesNotMatch(general, /data-settings-target="local-workspace"/);
+  const workspace = renderToStaticMarkup(createElement(GeneralPreferences, {
+    localWorkspace: { name: "Studio work", onManage() {} },
+  }));
+  assert.match(workspace, /data-settings-target="local-workspace"/);
+  assert.match(workspace, /Studio work/);
+  assert.match(workspace, /管理工作区|Manage workspace/);
   const shortcuts = renderToStaticMarkup(createElement(ShortcutPreferences));
   const backup = renderToStaticMarkup(createElement(BackupAndDeeplinkPreferences));
   for (const target of ["startup", "running-send", "language", "updates", "diagnostics"]) {

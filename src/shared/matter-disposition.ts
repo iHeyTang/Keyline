@@ -517,7 +517,7 @@ export interface MatterSidebarStatusPresentation {
 /**
  * Resolves the canonical sidebar status presentation (icon, tone, tag, label) shared across
  * the Tasks left rail, Partner right Tasks sidebar, and Task header badge from `MatterInteractionState`:
- * - `awaiting_approval` -> bright amber ("warn", 「待拍板」) — mid-run permission/input/decision pause
+ * - `awaiting_approval` -> bright amber ("warn", 「待确认」) — mid-run permission/input/decision pause
  * - `needs_review`:
  *   - interrupted -> bright amber ("warn", 「已中断」)
  *   - blocked (`needs_boss` with no live approval) -> bright amber ("warn", 「待确认」)
@@ -597,7 +597,10 @@ export function resolveMatterSidebarStatus(
     };
   }
   if (state === "awaiting_approval") {
-    const decisionLabel = tr("待拍板", "Needs Decision");
+    const count = ctx?.pendingApprovalCount ?? matter.pendingDecisionCount;
+    const decisionLabel = count > 1
+      ? tr("待确认 {count} 项", "{count} to confirm", { count })
+      : tr("待确认", "To confirm");
     return {
       iconKind,
       iconTone: "warn",

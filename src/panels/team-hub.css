@@ -117,28 +117,6 @@
 .kl-team-body .kl-space-error {
   color: var(--keyline-danger, #c94f37);
 }
-.kl-team-access {
-  margin: 0 10px 6px;
-  padding: 7px 10px;
-  width: calc(100% - 20px);
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  color: inherit;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.kl-team-access:hover {
-  background: color-mix(in srgb, currentColor 6%, transparent);
-}
-.kl-team-access small {
-  margin-left: auto;
-  opacity: 0.64;
-}
 @media (max-width: 520px) {
   .kl-team-body {
     font-size: 14px;

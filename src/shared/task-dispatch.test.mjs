@@ -3,7 +3,7 @@ import test from "node:test";
 import { applyPlaybookVariables } from "../../packages/agent/composer-commands.ts";
 import { matchProjectFromDesktopContext } from "./capability-scope.ts";
 import { backgroundTaskMaterials, buildBackgroundTaskPayload } from "./context-panel-model.ts";
-import { resolveTaskDestination, taskDispatchRequest } from "./task-dispatch.ts";
+import { completedQuickPeek, launcherShortcutMode, resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields } from "./task-dispatch.ts";
 
 const orgId = "org";
 const projects = [
@@ -15,6 +15,44 @@ const projects = [
 const agents = ["sales", "buyer", "editor"].map(id => ({ orgId, id, name: id }));
 const defaults = { orgId, projects, agents, selection: {}, matchedProjectId: "store" };
 const input = { orgId, title: "核对", text: "只看数量", attachments: [{ id: "a" }] };
+
+test("Only a real quick answer or its streamed text can be handed off", () => {
+  const empty = completedQuickPeek("  ", { status: "running", output: "" });
+  assert.equal(empty.status, "error");
+  assert.equal(completedQuickPeek(undefined, empty).status, "error");
+  assert.deepEqual(completedQuickPeek("", { status: "streaming", output: "两张发票" }), { status: "done", output: "两张发票" });
+  assert.deepEqual(completedQuickPeek("最终结果", empty), { status: "done", output: "最终结果" });
+});
+
+test("A saved mode is a default, and a tab the user selected always controls execution", () => {
+  const chat = { defaultMode: "chat" };
+  const task = { defaultMode: "task" };
+  assert.equal(launcherShortcutMode("task", chat, {}, false), "chat");
+  assert.equal(launcherShortcutMode("task", chat, { taskId: "one" }, false), "task");
+  assert.equal(launcherShortcutMode("task", chat, {}, true), "task");
+  assert.equal(launcherShortcutMode("chat", task, { taskId: "one" }, true), "chat");
+  assert.equal(launcherShortcutMode("peek", task, {}, true), "peek");
+});
+
+test("The launcher cannot dispatch a shortcut with a missing, blank or inherited value", () => {
+  const fields = ["货品", "单据"];
+  assert.deepEqual(unfilledShortcutFields(fields, { 货品: "毛巾" }), ["单据"]);
+  assert.deepEqual(unfilledShortcutFields(fields, { 货品: " ", 单据: "清单" }), ["货品"]);
+  assert.deepEqual(unfilledShortcutFields(["constructor"], {}), ["constructor"]);
+  assert.deepEqual(unfilledShortcutFields(fields, { 货品: "毛巾", 单据: "清单" }), []);
+});
+
+test("Restoring automatic routing returns the recipient to the existing owner or the project default", () => {
+  const matter = { task: { orgId, id: "first", projectId: "store" }, ownerAgentId: "buyer", disposition: "needs_action" };
+  const selected = { ...defaults, matters: [matter], selection: { taskId: "first" } };
+  const custom = resolveTaskDestination({ ...selected, selectedAgentId: "editor" });
+  const restored = resolveTaskDestination(selected);
+  assert.equal(custom.agent.id, "editor");
+  assert.equal(restored.agent.id, "buyer");
+  assert.equal(taskDispatchRequest(custom, input).args.assigneeAgentId, "editor");
+  assert.equal(taskDispatchRequest(restored, input).args.assigneeAgentId, undefined);
+  assert.equal(resolveTaskDestination(defaults).agent.id, "sales");
+});
 
 test("A Finder dispatch carries its matched project, owner and exactly the checked materials", () => {
   const snapshot = {

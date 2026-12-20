@@ -42,7 +42,7 @@ import type {
   AgentProfile, ApprovalRequest, Channel, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
-import { resolveTaskDestination, taskDispatchRequest, type TaskDestination } from "../shared/task-dispatch";
+import { completedQuickPeek, launcherShortcutMode, resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields, type TaskDestination } from "../shared/task-dispatch";
 import {
   filterPlaybooksForProject,
   matchProjectFromDesktopContext,
@@ -92,11 +92,6 @@ import { shouldHandleLauncherKey } from "./launcher-keys";
 import "./launcher.css";
 
 type DispatchMode = "task" | "peek" | "chat";
-
-function shortcutMode(mode: DispatchMode, playbook: QuickAction, destination: TaskDestination): DispatchMode {
-  if (mode === "peek") return "peek";
-  return playbook.defaultMode === "task" || (destination.taskId && mode === "task") ? "task" : "chat";
-}
 
 interface DispatchOverview {
   organizations?: Organization[];
@@ -277,7 +272,7 @@ const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
 const COMPACT_HEIGHT = 110;
 const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
 const MULTI_FILES_EXTRA_HEIGHT = 76;
-const PLAYBOOK_VARS_EXTRA_HEIGHT = 188;
+const PLAYBOOK_VARS_EXTRA_HEIGHT = 162;
 const MAX_EXPANDED_HEIGHT = 472;
 const DRAWER_CLOSE_MS = 200;
 
@@ -390,6 +385,11 @@ export function Launcher() {
   const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [mode, setMode] = useState<DispatchMode>("task");
+  const [modeChosen, setModeChosen] = useState(false);
+  const chooseMode = (value: DispatchMode) => {
+    setMode(value);
+    setModeChosen(true);
+  };
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
   const [destination, setDestination] = useState<TaskDestination>({});
@@ -434,6 +434,7 @@ export function Launcher() {
 
   const mainRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const variableInputs = useRef<(HTMLInputElement | null)[]>([]);
   const peekBodyRef = useRef<HTMLDivElement>(null);
   const peekInnerRef = useRef<HTMLDivElement>(null);
   const prevPeekOpenRef = useRef(false);
@@ -654,6 +655,7 @@ export function Launcher() {
       setSelectedTarget({});
       setDestination({});
       setDraftOrgId(undefined);
+      setModeChosen(false);
       setFrontmostCtx(null);
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
@@ -765,7 +767,7 @@ export function Launcher() {
         } else if (payload.type === "done" && typeof payload.text === "string") {
           activeStreamIdRef.current = null;
           setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "done", output: payload.text!.trim() || prev.output || trRef.current("未生成可用内容。", "No usable content was generated.") }
+            ? { ...prev, ...agentPatch, ...completedQuickPeek(payload.text, prev) }
             : prev));
         } else if (payload.type === "aborted") {
           activeStreamIdRef.current = null;
@@ -947,8 +949,10 @@ export function Launcher() {
     selectedAgentId: selectedAgentId ?? (shortcut ? undefined : mentionedAgentId),
   }), [activeAgents, activeDesktopProjectId, destination, mentionedAgentId, overview]);
   const taskRoute = resolveRoute(shortcutToRun, selectedTarget.agentId ?? quickPeek?.agentId);
-  const taskMode = (shortcutToRun ? shortcutMode(mode, shortcutToRun, destination) : mode) === "task";
-  const displayAgent = selectedAgent ?? (taskMode ? taskRoute.agent : undefined) ?? defaultAgent;
+  const effectiveMode = shortcutToRun ? launcherShortcutMode(mode, shortcutToRun, destination, modeChosen) : mode;
+  const taskMode = effectiveMode === "task";
+  const displayAgent = selectedAgent ?? (taskMode || shortcutToRun ? taskRoute.agent : undefined) ?? defaultAgent;
+  const missingVars = pendingPlaybookVars ? unfilledShortcutFields(pendingPlaybookVars.vars, pendingPlaybookVars.values) : [];
   const hasDraft = Boolean(text.trim() || attachments.length || pendingPlaybookVars || quickPeek);
   hasDraftRef.current = hasDraft;
   useEffect(() => {
@@ -1337,9 +1341,20 @@ export function Launcher() {
   const showDestination = Boolean(
     (quickPeek ? quickPeek.status === "done" : taskMode)
     && !isCleanScreenshotMode && !previewAttachment && !instantLocalResult
-    && (taskRoute.projects.length || taskRoute.matters.length || taskRoute.error || (!selectedTarget.agentId && (taskRoute.agent || pendingPlaybookVars)))
+    && (taskRoute.projects.length || taskRoute.matters.length || taskRoute.error || activeAgents.length || pendingPlaybookVars)
     && (text.trim() || pendingPlaybookVars || attachments.length || quickPeek || destination.taskId),
   );
+  const routeError = showDestination && taskRoute.error;
+  const continuingTask = showDestination && Boolean(taskRoute.matter);
+  const onDestinationChanged = () => {
+    setFeedback(null);
+    if (pendingPlaybookVars) {
+      const index = pendingPlaybookVars.vars.indexOf(missingVars[0] ?? "");
+      variableInputs.current[index]?.focus();
+    } else {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  };
   // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly.
   // Keep ResizeObserver alive across streaming chunks instead of tearing down on every token.
   const peekOpen = Boolean(quickPeek);
@@ -1379,14 +1394,14 @@ export function Launcher() {
         : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
-    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0);
+    const baseHeight = COMPACT_HEIGHT + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0) + (routeError ? 24 : 0);
     let targetHeight = baseHeight;
     if (previewAttachment) {
       targetHeight = MAX_EXPANDED_HEIGHT;
     } else if (pendingPlaybookVars) {
       targetHeight = Math.min(
         MAX_EXPANDED_HEIGHT,
-        baseHeight + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 96 + pendingPlaybookVars.vars.length * 58),
+        baseHeight - 64 + Math.max(PLAYBOOK_VARS_EXTRA_HEIGHT, 104 + pendingPlaybookVars.vars.length * 58),
       );
     } else if (peekOpen) {
       const desiredPeek = Math.max(76, Math.min(340, peekContentHeight > 0 ? peekContentHeight + 28 : 84));
@@ -1450,6 +1465,7 @@ export function Launcher() {
     playbooksDrawerOpen,
     previewAttachment,
     resumeSyncNonce,
+    routeError,
     showDestination,
     singleImageAttachment,
   ]);
@@ -1721,8 +1737,7 @@ export function Launcher() {
             ...prev,
             ...(res?.agentId ? { agentId: res.agentId } : {}),
             ...(res?.agentName ? { agentName: res.agentName } : {}),
-            status: "done",
-            output: res?.result?.trim() || prev.output || tr("未生成可用内容。", "No usable content was generated."),
+            ...completedQuickPeek(res?.result, prev),
             history: opts.isFollowUp
               ? [...nextHistory, { role: "user", content: opts.prompt }]
               : prev.history,
@@ -1855,6 +1870,7 @@ export function Launcher() {
       setPendingPlaybookVars(null);
       setQuickPeek(null);
       setDestination({});
+      setSelectedTarget({});
       setText("");
       setAttachments([]);
       if (opts.forceOpenDesk) {
@@ -1865,13 +1881,13 @@ export function Launcher() {
       setFeedback({
         tone: "ok",
         text: route.matter
-          ? tr("已追加到「{title}」", "Added to {title}", { title: route.matter.task.title })
+          ? tr("已排队交给{owner} · {title}", "Queued for {owner} · {title}", { owner: assignedName, title: route.matter.task.title })
           : route.agent
           ? tr("已交由「{name}」执行", 'Assigned to "{name}"', { name: assignedName })
           : tr("已自动指派「{name}」执行", 'Auto-assigned to "{name}"', { name: assignedName }),
       });
       window.setTimeout(() => {
-        dismiss();
+        if (!hasDraftRef.current) dismiss();
       }, 650);
     } catch (failure) {
       setFeedback({ tone: "error", text: failure instanceof Error ? failure.message : typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
@@ -1881,14 +1897,10 @@ export function Launcher() {
   }, [attachments, destination.projectId, dismiss, draftOrgChanged, openDesk, overview, quickPeek, resolveRoute, runQuickPeek, tr]);
 
   const dispatchPlaybook = (playbook: QuickAction, body: string, forceOpenDesk: boolean) => {
-    const targetMode = shortcutMode(mode, playbook, destination);
-    // Task recipients are resolved once at the same point as typed requests.
-    // Chats and quick answers keep the shortcut's configured recipient.
-    const agent = targetMode === "task"
-      ? selectedAgent
-      : activeAgents.find((a) => a.id === playbook.agentId)
-        ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId)
-        ?? selectedAgent;
+    const targetMode = launcherShortcutMode(mode, playbook, destination, modeChosen);
+    const agent = selectedAgent ?? (targetMode === "task" ? undefined :
+      activeAgents.find((a) => a.id === playbook.agentId)
+      ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId));
     void dispatchPayload({
       body,
       targetMode,
@@ -1907,7 +1919,6 @@ export function Launcher() {
     const trimmed = trailingBody.trim();
     if (vars.length > 1 || (vars.length === 1 && !trimmed)) {
       setPendingPlaybookVars({ playbook, vars, values: {}, trailingBody: trimmed, forceOpenDesk });
-      setText("");
       return;
     }
     const rendered = applyPlaybookVariables(
@@ -1928,6 +1939,7 @@ export function Launcher() {
       if (forceOpenDesk) await handleContinuePeekInDesk();
       return;
     }
+    if (!quickPeek && routeError) return;
     // Check if user typed `/slug arg` directly and pressed Enter
     if (slashMatch) {
       const exact = shortcutToRun;
@@ -1953,7 +1965,7 @@ export function Launcher() {
   };
 
   const handleContinuePeekInDesk = async () => {
-    if (!quickPeek) return;
+    if (quickPeek?.status !== "done") return;
     const promptLine = quickPeek.prompt
       ? `${tr("【我的提问】", "[My Question]")}\n${quickPeek.prompt}\n\n`
       : "";
@@ -1995,7 +2007,7 @@ export function Launcher() {
   };
 
   const handleDispatchPeekAsTask = async () => {
-    if (!quickPeek || busy) return;
+    if (quickPeek?.status !== "done" || busy) return;
     const promptLine = quickPeek.prompt ? `${tr("原始需求：", "Original request: ")}${quickPeek.prompt}\n\n` : "";
     const body = `${promptLine}${tr("【闪派快答草稿】", "[Quick Dispatch Draft]")}\n${quickPeek.output}\n\n${tr("请基于以上内容作为正式后台任务继续推进并交付完整结果。", "Please continue this as a background task and deliver the complete result.")}`;
     const targetAgentId = selectedTarget.agentId ?? quickPeek.agentId;
@@ -2080,7 +2092,11 @@ export function Launcher() {
 
   const handlePlaybookVarsSubmit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!pendingPlaybookVars || busy || (windows && launcherIme.isComposing())) return;
+    if (!pendingPlaybookVars || busy || launcherIme.isComposing() || routeError) return;
+    if (missingVars.length) {
+      variableInputs.current[pendingPlaybookVars.vars.indexOf(missingVars[0]!)]?.focus();
+      return;
+    }
     const { playbook, values, trailingBody } = pendingPlaybookVars;
     const rendered = applyPlaybookVariables(playbook.promptTemplate ?? "", values, trailingBody);
     if (!rendered.trim()) return;
@@ -2305,7 +2321,7 @@ export function Launcher() {
     if (event.key === "Tab") {
       event.preventDefault();
       setFooterRevealedByTab(true);
-      setMode((m) => (m === "task" ? "peek" : m === "peek" ? "chat" : "task"));
+      chooseMode(effectiveMode === "task" ? "peek" : effectiveMode === "peek" ? "chat" : "task");
       return;
     }
     if (event.key === "Backspace" && !text && attachments.length > 0) {
@@ -2367,8 +2383,8 @@ export function Launcher() {
         </div>
       )}
 
-      <div className="dispatch-input-row search-field">
-        {selectedTarget.label ? (
+      {!pendingPlaybookVars && <div className="dispatch-input-row search-field">
+        {selectedTarget.label && !showDestination ? (
           <div key={`chip:${selectedTarget.agentId ?? selectedTarget.label}`} className="dispatch-target-chip">
             <button
               type="button"
@@ -2422,7 +2438,7 @@ export function Launcher() {
           ref={inputRef}
           className="dispatch-input"
           value={text}
-          readOnly={busy || Boolean(pendingPlaybookVars)}
+          readOnly={busy}
           aria-label={tr("向伙伴交代任务、原地快问或发消息", "Assign a task, quick ask, or message a partner")}
           placeholder={placeholder}
           autoComplete="off"
@@ -2434,6 +2450,10 @@ export function Launcher() {
           onPaste={handlePaste}
           onChange={(e) => {
             setText(e.target.value);
+            if (!e.target.value.trim() && !attachments.length && !quickPeek) {
+              setDestination({});
+              setModeChosen(false);
+            }
             if (manualPickerOpen) setManualPickerOpen(false);
             if (feedback) setFeedback(null);
           }}
@@ -2461,9 +2481,11 @@ export function Launcher() {
           <Tooltip
             content={isEmptyInput
               ? tr("回车打开指挥台", "Enter to open Workspace")
-              : mode === "peek"
+              : !quickPeek && continuingTask
+                ? tr("追加到原任务，当前工作不会被打断", "Queue in the existing task without interrupting work")
+              : effectiveMode === "peek"
                 ? tr("回车原地快答（不切窗）", "Enter for Quick Peek (stay in place)")
-                : mode === "task"
+                : taskMode
                   ? tr("回车后台派单 · {shortcut} 派单并打开", "Enter to dispatch task · {shortcut} dispatch & open", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })
                   : tr("回车立即进入对话", "Enter to start chat")}
             placement="down"
@@ -2473,13 +2495,16 @@ export function Launcher() {
                 type="button"
                 className="dispatch-send-btn"
                 data-ready={!isEmptyInput || undefined}
-                disabled={busy}
+                data-continuing={(!quickPeek && !isEmptyInput && continuingTask) || undefined}
+                disabled={busy || Boolean(!quickPeek && routeError)}
                 aria-label={
                   isEmptyInput
                     ? tr("打开指挥台", "Open Workspace")
-                    : mode === "task"
+                    : !quickPeek && continuingTask
+                      ? tr("追加到原任务", "Queue in this task")
+                    : taskMode
                       ? tr("派发后台任务", "Dispatch background task")
-                      : mode === "peek"
+                      : effectiveMode === "peek"
                         ? tr("原地快答", "Quick Peek")
                         : tr("发送消息", "Send message")
                 }
@@ -2489,6 +2514,7 @@ export function Launcher() {
                   void dispatch(false);
                 }}
               >
+                {!quickPeek && !isEmptyInput && continuingTask && <span>{tr("追加", "Queue")}</span>}
                 <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
                 </svg>
@@ -2496,7 +2522,7 @@ export function Launcher() {
             )}
           />
         </div>
-      </div>
+      </div>}
 
       {/* 0-Token Instant Local Result Strip (Math / Timestamp / Color / JSON / Clipboard) */}
       {instantLocalResult && (
@@ -2857,17 +2883,25 @@ export function Launcher() {
                 <span>{v}</span>
                 <input
                   type="text"
+                  ref={input => { variableInputs.current[idx] = input; }}
                   autoFocus={idx === 0}
-                  value={pendingPlaybookVars.values[v] ?? ""}
+                  value={Object.hasOwn(pendingPlaybookVars.values, v) ? pendingPlaybookVars.values[v] : ""}
+                  disabled={busy}
+                  required
                   placeholder={tr("输入 {name}…", "Enter {name}...", { name: v })}
                   onCompositionStart={launcherIme.onCompositionStart}
                   onCompositionEnd={launcherIme.onCompositionEnd}
                   onBlur={launcherIme.onBlur}
                   onKeyDown={(e) => {
-                    if (!windows && e.key === "Escape") {
+                    if (e.key !== "Enter") return;
+                    if (launcherIme.shouldIgnoreKeyDown(e)) {
                       e.preventDefault();
-                      setPendingPlaybookVars(null);
-                      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+                      e.stopPropagation();
+                      return;
+                    }
+                    if (e.repeat || idx < pendingPlaybookVars.vars.length - 1) {
+                      e.preventDefault();
+                      if (!e.repeat) variableInputs.current[idx + 1]?.focus();
                     }
                   }}
                   onChange={(e) => {
@@ -2881,8 +2915,15 @@ export function Launcher() {
             ))}
           </div>
           <div className="dispatch-playbook-vars-foot">
-            <button type="submit" disabled={busy} className="dispatch-peek-primary-btn">
-              {tr("立即执行 ↵", "Run now ↵")}
+            <span role="status">
+              {missingVars.length > 0
+                ? tr("还需填写 {n} 项", "{n} left to fill", { n: missingVars.length })
+                : !taskMode && displayAgent?.name}
+            </span>
+            <button type="submit" disabled={busy || !!missingVars.length || !!routeError} className="dispatch-peek-primary-btn">
+              {continuingTask ? tr("追加到原任务 ↵", "Queue in this task ↵")
+                : taskMode ? tr("派发任务 ↵", "Dispatch task ↵")
+                : effectiveMode === "peek" ? tr("原地快答 ↵", "Quick peek ↵") : tr("发送消息 ↵", "Send message ↵")}
             </button>
           </div>
         </form>
@@ -3269,7 +3310,7 @@ export function Launcher() {
               title={taskRoute.project?.name ?? tr("不归入项目", "No project")}
               onChange={(e) => {
                 setDestination({ projectId: e.target.value });
-                setFeedback(null);
+                onDestinationChanged();
               }}
             >
               <option value="">{tr("不归入项目", "No project")}</option>
@@ -3285,10 +3326,10 @@ export function Launcher() {
               aria-label={tr("新建任务或继续最近任务", "New task or continue a recent task")}
               disabled={busy}
               value={destination.taskId ?? ""}
-              title={taskRoute.matter?.task.title ?? tr("新任务", "New task")}
+              title={taskRoute.matter ? tr("继续「{title}」，追加要求将排队执行", "Queue in {title}", { title: taskRoute.matter.task.title }) : tr("新任务", "New task")}
               onChange={(e) => {
                 setDestination({ projectId: taskRoute.projectId, taskId: e.target.value || undefined });
-                setFeedback(null);
+                onDestinationChanged();
               }}
             >
               <option value="">{tr("新任务", "New task")}</option>
@@ -3297,29 +3338,37 @@ export function Launcher() {
               )}
               <optgroup label={tr("继续最近任务", "Continue recent task")}>
                 {taskRoute.matters.map((m) => (
-                  <option key={m.task.id} value={m.task.id}>{m.task.title}</option>
+                  <option key={m.task.id} value={m.task.id}>
+                    {destination.taskId === m.task.id ? tr("继续 · {title}", "Continue · {title}", { title: m.task.title }) : m.task.title}
+                  </option>
                 ))}
               </optgroup>
             </select>
           )}
-          {(taskRoute.agent || pendingPlaybookVars || taskRoute.error) && !selectedTarget.agentId && (
+          {(activeAgents.length > 0 || selectedTarget.agentId) && (
             <select
               className="dispatch-destination-partner"
-              aria-label={tr("选择负责伙伴", "Choose partner")}
+              aria-label={continuingTask ? tr("选择本次处理伙伴", "Choose partner for this instruction") : tr("选择负责伙伴", "Choose partner")}
+              title={continuingTask ? tr("仅指定本次处理伙伴，不更换原负责人", "Only for this instruction. The task owner stays the same.") : tr("选择负责伙伴", "Choose partner")}
               disabled={busy}
-              value={taskRoute.agent?.id ?? ""}
+              value={selectedTarget.agentId ?? ""}
               onChange={(e) => {
                 const agent = activeAgents.find((a) => a.id === e.target.value);
                 setSelectedTarget(agent ? { agentId: agent.id, label: agent.name } : {});
-                setFeedback(null);
+                onDestinationChanged();
               }}
             >
-              {!taskRoute.agent && <option value="">{tr("自动指派", "Auto-assign")}</option>}
+              <option value="">{selectedTarget.agentId
+                ? tr("恢复自动指派", "Reset to auto-assign")
+                : taskRoute.agent ? tr("默认 · {name}", "Default · {name}", { name: taskRoute.agent.name })
+                : tr("自动指派", "Auto-assign")}</option>
+              {selectedTarget.agentId && !selectedAgent && <option value={selectedTarget.agentId} disabled>{tr("伙伴不可用", "Unavailable partner")}</option>}
               {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           )}
         </div>
       )}
+      {routeError && <div className="dispatch-destination-error" role="alert">{routeError}</div>}
       {!isCleanScreenshotMode && (
       <footer className="dispatch-footer launcher-status-bar">
         {quickPeek && !pendingPlaybookVars ? (
@@ -3371,9 +3420,10 @@ export function Launcher() {
                         type="button"
                         className="dispatch-peek-ghost-btn"
                         onMouseDown={(e) => e.preventDefault()}
+                        disabled={busy || !!routeError}
                         onClick={() => { void handleDispatchPeekAsTask(); }}
                       >
-                        <span>{tr("转后台任务", "Send to Task")}</span>
+                        <span>{continuingTask ? tr("追加到原任务", "Queue in this task") : tr("转后台任务", "Send to Task")}</span>
                       </button>
                     </>
                   )}
@@ -3421,31 +3471,31 @@ export function Launcher() {
             aria-label={tr("派发方式（按 Tab 切换）", "Dispatch mode (Tab to switch)")}
             onMouseDown={(e) => e.preventDefault()}
           >
-            <span className="dispatch-mode-thumb" data-mode={mode} aria-hidden="true" />
+            <span className="dispatch-mode-thumb" data-mode={effectiveMode} aria-hidden="true" />
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "task"}
+              aria-selected={taskMode}
               className="dispatch-mode-tab"
-              onClick={() => setMode("task")}
+              onClick={() => chooseMode("task")}
             >
               {tr("后台任务", "Task")}
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "peek"}
+              aria-selected={effectiveMode === "peek"}
               className="dispatch-mode-tab"
-              onClick={() => setMode("peek")}
+              onClick={() => chooseMode("peek")}
             >
               {tr("原地快答", "Quick Peek")}
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={mode === "chat"}
+              aria-selected={effectiveMode === "chat"}
               className="dispatch-mode-tab"
-              onClick={() => setMode("chat")}
+              onClick={() => chooseMode("chat")}
             >
               {tr("立即对话", "Chat")}
             </button>

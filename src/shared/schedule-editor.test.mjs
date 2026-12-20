@@ -39,6 +39,20 @@ test("Schema form validates a local binding without running a tool, and preserve
   assert.ok(scheduleEditorState({ ...args, toolId: "", tool: undefined }).issues.length);
   assert.ok(scheduleEditorState({ ...args, tool: { ...tool, enabled: false } }).issues.length);
 });
+test("A setup issue points to the first unfilled control and never counts an invalid form twice", () => {
+  const args = { text: prompt, toolId: tool.id, tool, draft: initialToolDraft(tool), variables: { 资料: "{{toolOutput}}" }, imported: ["input"] };
+  const invalid = scheduleEditorState(args);
+  assert.deepEqual(invalid.issues.map(i => i.target), ["sched-input-0", "sched-value-0"]);
+  const draft = initialToolDraft(tool, '{"file":"archive","limit":1.2}');
+  assert.equal(scheduleEditorState({ ...args, draft }).issues[0].target, "sched-input-1");
+  const valid = scheduleEditorState({ ...args, draft: initialToolDraft(tool, '{"file":"archive"}'),
+    variables: { 门店: "杭州", 资料: "{{toolOutput}}" }, imported: [] });
+  assert.deepEqual(valid.issues, []);
+  assert.equal(valid.requiresTool, true);
+  const missing = scheduleEditorState({ ...args, tool: undefined, toolId: "" });
+  assert.equal(missing.issues[0].target, "sched-tool");
+});
+
 test("Toggling a tool, replacing malformed JSON and filling an imported source", () => {
   const args = { text: "", variables: {}, toolId: "custom", tool: { ...tool, inputSchema: {} }, imported: ["input"] };
   const state = raw => scheduleEditorState({ ...args, draft: { raw, values: {} } });

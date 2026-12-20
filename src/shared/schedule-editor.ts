@@ -6,6 +6,7 @@ import { tr } from "./i18n.ts";
 
 type ToolRef = Pick<ToolRegistryRecord, "id" | "inputSchema" | "enabled" | "title">;
 export type ToolDraft = { raw: string; values: Record<string, unknown>; hasExtra?: boolean };
+export type ScheduleIssue = { target: string; message: string };
 
 /** Legacy rules may point to an endpoint. Only a unique binding can stand in for it. */
 export function scheduleDestinations(endpoints: PlatformEndpoint[], records: PartnerConnectorRecord[]) {
@@ -54,13 +55,15 @@ export function scheduleEditorState(args: {
   const editableFields = fields.filter(f => f.name !== "date" && f.name !== "time");
   const keys = scheduleVariables(text);
   const variableValues = Object.fromEntries(keys.map(k => [k, Object.hasOwn(variables, k) ? variables[k] : ""]));
-  const { missing, needsTool } = scheduleVariableIssues(text, variableValues, !!tool);
-  const issues: string[] = [];
-  if (toolId && !tool?.enabled) issues.push(tr("原小工具不可用，请重新选择。", "The tool is unavailable. Select a different one."));
-  if (!toolId && (needsTool || imported?.includes("input") || imported?.includes("tool"))) {
-    issues.push(tr("请先选择提供数据的小工具。", "Select a tool to supply the data."));
+  // Evaluate the requirement independently of the current choice so the label stays accurate after selection.
+  const { missing, needsTool } = scheduleVariableIssues(text, variableValues, false);
+  const requiresTool = Boolean(needsTool || imported?.includes("input") || imported?.includes("tool"));
+  const issues: ScheduleIssue[] = [];
+  const issue = (target: string, message: string) => issues.push({ target, message });
+  if (toolId && !tool?.enabled) issue("sched-tool", tr("原小工具不可用，请重新选择", "Reselect the unavailable tool"));
+  if (!toolId && requiresTool) {
+    issue("sched-tool", tr("请选择提供数据的小工具", "Select a tool to supply the data"));
   }
-  if (missing.length) issues.push(tr("请填写变量「{names}」", "Fill in {names}", { names: missing.join("、") }));
   let input = "";
   if (toolId && tool) {
     let base: Record<string, unknown> = {};
@@ -70,20 +73,30 @@ export function scheduleEditorState(args: {
         if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error();
         base = parsed;
       } catch {
-        issues.push(tr("小工具输入需要有效的 JSON 对象。", "Enter a valid JSON object for the tool input."));
+        issue("sched-tool-raw", tr("工具输入需要有效的 JSON 对象", "Enter a JSON object for the tool input"));
       }
     }
     const result = coerceFormValues(editableFields, draft.values);
-    if (!result.ok) issues.push(...Object.values(result.errors));
-    else {
+    if (!result.ok) {
+      editableFields.forEach((field, index) => {
+        const error = result.errors[field.name];
+        if (Object.hasOwn(result.errors, field.name) && error) {
+          issue("sched-input-" + index, error.includes(field.label) ? error : field.label + " · " + error);
+        }
+      });
+    } else {
       for (const field of fields) delete base[field.name];
       const merged = { ...base, ...result.value };
       if (Object.keys(merged).length) input = JSON.stringify(merged);
     }
-    if (imported?.includes("input") && !input) issues.push(tr("请填写本机使用的小工具输入。", "Set up the tool input for this computer."));
-    if (new TextEncoder().encode(input).length > 32_000) issues.push(tr("输入过长，请改用数据源或文件路径。", "Use a data source or file path for long inputs."));
+    const firstInput = editableFields.length ? "sched-input-0" : "sched-tool-raw";
+    if (!issues.length && imported?.includes("input") && !input) issue(firstInput, tr("请填写本机使用的小工具输入", "Set up the tool input for this computer"));
+    if (new TextEncoder().encode(input).length > 32_000) issue(firstInput, tr("输入过长，请改用数据源或文件路径", "Use a data source or file path for long inputs"));
   }
-  return { fields: editableFields, keys, variableValues, input, issues };
+  for (const key of missing) {
+    issue("sched-value-" + keys.indexOf(key), tr("请填写变量「{key}」", "Enter {key}", { key }));
+  }
+  return { fields: editableFields, keys, variableValues, input, issues, requiresTool };
 }
 
 export function scheduleEditText(schedule: TaskSchedule, shortcutText?: string) {

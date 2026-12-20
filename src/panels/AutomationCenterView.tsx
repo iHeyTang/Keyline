@@ -380,7 +380,8 @@ export function AutomationCenterView({
       const isRunningNow = runningScheduleId === s.id;
       const subParts = [
         describeScheduleRule(s),
-        target ? target.name : tr("自动指派", "Auto-assign"),
+        s.toolId && !s.text.trim() && (!s.playbookId || s.useSavedPrompt) ? tr("只运行小工具", "Tool only")
+          : target ? target.name : tr("自动指派", "Auto-assign"),
         needsSetup ? tr("待配置", "Set up required") : s.enabled && s.nextAt
           ? tr("下次 {time}", "Next: {time}", { time: formatNextRunLabel(s.nextAt) })
           : tr("已暂停", "Paused"),
@@ -599,8 +600,16 @@ export function AutomationCenterView({
     );
   };
 
+  const shareActions = (rule: UnifiedAutomationRule) => rule.kind === "schedule" ? [{
+    title: tr("分享为套装…", "Share as a pack…"),
+    onSelect: () => window.dispatchEvent(new CustomEvent("keyline:open-template-share", {
+      detail: { scheduleIds: [rule.schedule.id] },
+    })),
+  }] : [];
+
   if (viewMode === "tasks") {
     const focusedSummary = focusedRule ? describeRuleSummary(focusedRule) : null;
+    const needsSetup = focusedRule?.kind === "schedule" && Boolean(focusedRule.schedule.setupRequired?.length);
     const focusedMenuGroups: MenuGroup[] = focusedRule && focusedSummary
       ? [
           {
@@ -611,6 +620,7 @@ export function AutomationCenterView({
               ...(focusedSummary.onEdit
                 ? [{ title: tr("编辑配置", "Edit Configuration"), onSelect: focusedSummary.onEdit }]
                 : []),
+              ...shareActions(focusedRule),
               {
                 title: tr("管理全部规则", "Manage All Rules"),
                 onSelect: () => onViewModeChange("config"),
@@ -634,7 +644,7 @@ export function AutomationCenterView({
       ? [
           focusedRule.enabled
             ? focusedSummary.subText
-            : focusedSummary.subText.replace(/\s*·\s*(?:已暂停|Paused)$/, ""),
+            : focusedSummary.subText.replace(/\s*·\s*(?:已暂停|Paused|待配置|Set up required)$/, ""),
           focusedSummary.notifyLabel
             ? tr("推送至 {label}", "Notify {label}", { label: focusedSummary.notifyLabel })
             : "",
@@ -666,7 +676,7 @@ export function AutomationCenterView({
                     <div className="pp-auto-focus-badges">
                       <span className="pp-auto-badge">{formatAutomationRuleKindLabel(focusedRule.kind)}</span>
                       {!focusedRule.enabled && (
-                        <span className="pp-auto-badge pp-auto-badge-paused">{tr("已暂停", "Paused")}</span>
+                        <span className="pp-auto-badge pp-auto-badge-paused">{needsSetup ? tr("待配置", "Setup required") : tr("已暂停", "Paused")}</span>
                       )}
                       {focusedSummary.ghEndpointLabel && (
                         <span className="pp-auto-badge">{focusedSummary.ghEndpointLabel}</span>
@@ -701,8 +711,8 @@ export function AutomationCenterView({
                   </Button>
                 )}
                 {focusedSummary.onEdit && (
-                  <Button variant="text" size="small" onClick={focusedSummary.onEdit}>
-                    {tr("编辑", "Edit")}
+                  <Button variant={needsSetup ? "glass" : "text"} size="small" onClick={focusedSummary.onEdit}>
+                    {needsSetup ? tr("补齐配置", "Finish setup") : tr("编辑", "Edit")}
                   </Button>
                 )}
                 {(focusedSummary.runAction || focusedSummary.onEdit) && (focusedSummary.onToggle || focusedMenuGroups.length > 0) && (
@@ -975,20 +985,18 @@ export function AutomationCenterView({
                           )}
                 </p>
                 <div className="pp-auto-empty-actions">
-                  {focusedRule.kind === "schedule" && focusedRule.schedule.setupRequired?.length && focusedSummary.onEdit ? (
-                    <Button variant="glass" size="small" onClick={focusedSummary.onEdit}>{tr("补齐配置", "Finish setup")}</Button>
-                  ) : !focusedRule.enabled && focusedSummary.onToggle ? (
+                  {!needsSetup && !focusedRule.enabled && focusedSummary.onToggle ? (
                     <>
                       <Button variant="glass" size="small" onClick={() => focusedSummary.onToggle?.(true)}>
                         {tr("开启规则", "Enable Rule")}
                       </Button>
-                      {focusedSummary.runAction && !focusedSummary.runAction.disabled && (
+                      {focusedRule.kind !== "schedule" && focusedSummary.runAction && !focusedSummary.runAction.disabled && (
                         <Button variant="text" size="small" onClick={focusedSummary.runAction.run}>
                           {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : focusedSummary.runAction.label}
                         </Button>
                       )}
                     </>
-                  ) : focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
+                  ) : focusedRule.kind !== "schedule" && focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
                     <Button variant="glass" size="small" onClick={focusedSummary.runAction.run}>
                       {focusedSummary.runAction.busy
                         ? focusedSummary.runAction.busyLabel
@@ -1219,6 +1227,7 @@ export function AutomationCenterView({
                             onSelect: info.onEdit,
                           }]
                         : []),
+                      ...shareActions(rule),
                     ],
                   },
                   ...(info.onDelete
@@ -1289,6 +1298,9 @@ export function AutomationCenterView({
                       >
                         {info.runAction?.busy && (
                           <span className="pp-auto-status-chip">{info.runAction.busyLabel}</span>
+                        )}
+                        {rule.kind === "schedule" && Boolean(rule.schedule.setupRequired?.length) && info.onEdit && (
+                          <Button variant="glass" size="small" onClick={info.onEdit}>{tr("补齐配置", "Finish setup")}</Button>
                         )}
                         {info.onToggle && (
                           <Switch

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, ConfirmModal, Menu } from "../../packages/ui/index.js";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
@@ -16,6 +16,7 @@ import type {
 } from "../../packages/agent/template-marketplace-client.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { TeamResources, type useTeamDirectory } from "./TeamHub";
 import { DeskHeader } from "./DeskHeader";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import {
@@ -30,7 +31,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
 }
 
-type MarketplaceTab = "discover" | "official" | "mine" | "installed";
+type MarketplaceTab = "discover" | "official" | "team" | "mine" | "installed";
 
 const KIND_FILTERS: readonly { id: string; zh: string; en: string }[] = [
   { id: "all", zh: "全部", en: "All" },
@@ -147,6 +148,7 @@ export interface MarketplaceWorkspaceViewProps {
   onManage: (target: ResourceTarget) => void;
   cloudSignedIn: boolean;
   onOpenTeams: () => void;
+  directory: ReturnType<typeof useTeamDirectory>;
   refreshSeq: number;
   initialKind?: string;
   onConsumeInitialKind?: () => void;
@@ -161,6 +163,7 @@ export function MarketplaceWorkspaceView({
   onManage,
   cloudSignedIn,
   onOpenTeams,
+  directory,
   refreshSeq,
   initialKind,
   onConsumeInitialKind,
@@ -170,6 +173,8 @@ export function MarketplaceWorkspaceView({
 }: MarketplaceWorkspaceViewProps) {
   const { tr, locale } = useI18n();
   const [tab, setTab] = useState<MarketplaceTab>("discover");
+  const [teamId, setTeamId] = useState("");
+  const team = directory.teams.find(t => t.id === teamId) ?? directory.teams[0];
   const [query, setQuery] = useState("");
   const [kindFilter, setKindFilter] = useState(initialKind || "all");
   const [categoryFilter, setCategoryFilter] = useState<"all" | KpackCategory>("all");
@@ -232,6 +237,8 @@ export function MarketplaceWorkspaceView({
 
   const request = useRef(0);
   const loadData = useCallback(async () => {
+    // The team tab uses the same account-scoped catalog as My teams, independently of the host.
+    if (tab === "team") return;
     const seq = ++request.current;
     setLoading(true);
     setActionError(null);
@@ -389,7 +396,14 @@ export function MarketplaceWorkspaceView({
           "发现、获取和分享插件、技能、小工具、伙伴与自动化套件",
           "Discover, get, and share plugins, skills, micro-tools, partners, and automation bundles",
         )}
-        actions={(
+        actions={tab === "team" ? (
+          team && isTauri() ? (
+            <Button size="small" variant="filled"
+              onClick={() => onOpenShare({ defaultVisibility: "space", teamId: team.id })}>
+              {tr("分享资源", "Share resources")}
+            </Button>
+          ) : undefined
+        ) : (
           <div className="kl-market-header-actions">
             <Button size="small" variant="glass" onClick={() => fileInputRef.current?.click()}>
               {tr("导入 .kpack", "Import .kpack")}
@@ -423,7 +437,11 @@ export function MarketplaceWorkspaceView({
           >
             {tr("官方精选", "Official Picks")}
           </button>
-          <button type="button" className="kl-market-tab" onClick={onOpenTeams}>
+          <button type="button" className="kl-market-tab" data-active={tab === "team" ? "true" : "false"}
+            onClick={() => {
+              setTab("team");
+              directory.refresh();
+            }}>
             {tr("团队资源", "Team resources")}
           </button>
           <button
@@ -446,6 +464,14 @@ export function MarketplaceWorkspaceView({
           </button>
         </div>
 
+        {tab === "team" && team && (
+          directory.teams.length > 1 ? (
+            <select className="kl-market-select kl-market-team" aria-label={tr("选择团队", "Select team")}
+              value={team.id} onChange={e => setTeamId(e.target.value)}>
+              {directory.teams.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          ) : <strong className="kl-market-team" title={team.name}>{team.name}</strong>
+        )}
         {(tab === "discover" || tab === "official") && (
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <select
@@ -497,14 +523,39 @@ export function MarketplaceWorkspaceView({
         </div>
       )}
 
-      <div className="kl-market-scroll">
-        {localError && tab !== "mine" && (
+      <div key={tab === "team" ? team?.id ?? "team" : "catalog"} className="kl-market-scroll">
+        {tab === "team" && (
+          !cloudSignedIn ? (
+            <div className="kl-market-empty">
+              <div className="kl-market-empty-title">{tr("登录后查看团队资源", "Sign in to see team resources")}</div>
+              <Button variant="filled" onClick={onOpenCloudSignIn}>{tr("登录 Keyline", "Sign in to Keyline")}</Button>
+            </div>
+          ) : team ? (
+            <div className="kl-team-body">
+              <TeamResources team={team} onInspect={isTauri() ? onOpenInspect : undefined}
+                refreshSeq={refreshSeq} onChanged={directory.refresh} />
+            </div>
+          ) : directory.loading ? (
+            <div className="kl-market-empty" role="status">{tr("正在读取团队…", "Loading teams…")}</div>
+          ) : directory.error ? (
+            <div className="kl-market-banner" data-tone="warn" role="alert">
+              <span>{directory.error}</span>
+              <Button variant="text" size="small" onClick={directory.refresh}>{tr("重试", "Retry")}</Button>
+            </div>
+          ) : (
+            <div className="kl-market-empty">
+              <div className="kl-market-empty-title">{tr("加入团队后，可在这里使用共享的伙伴、技能和工具。", "Join a team to use shared partners, skills and tools here.")}</div>
+              <Button variant="filled" onClick={onOpenTeams}>{tr("创建或加入团队", "Create or join a team")}</Button>
+            </div>
+          )
+        )}
+        {localError && tab !== "mine" && tab !== "team" && (
           <div className="kl-market-banner" data-tone="warn">
             <span>{tr("部分本地资源或获取记录读取失败。", "Some local resources or history could not be loaded.")}</span>
             <Button size="small" variant="text" onClick={() => setRetrySeq(n => n + 1)}>{tr("重试", "Retry")}</Button>
           </div>
         )}
-        {actionError && (
+        {tab !== "team" && actionError && (
           <div className="kl-market-banner" data-tone="warn">
             <span>{actionError}</span>
             <Button size="small" variant="text" onClick={() => void loadData()}>{tr("重试", "Retry")}</Button>

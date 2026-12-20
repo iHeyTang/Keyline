@@ -7,6 +7,24 @@ export interface TaskDestination {
   taskId?: string;
 }
 
+/** An explicit tab choice wins over a saved shortcut's default. */
+export function launcherShortcutMode(mode: "task" | "chat" | "peek", shortcut: Pick<QuickAction, "defaultMode">, destination: TaskDestination, explicit: boolean) {
+  if (explicit || mode === "peek") return mode;
+  return shortcut.defaultMode === "task" || (destination.taskId && mode === "task") ? "task" : "chat";
+}
+
+export function unfilledShortcutFields(fields: readonly string[], values: Record<string, string>) {
+  return fields.filter(field => !Object.hasOwn(values, field) || !values[field].trim());
+}
+
+/** An empty completion must never become a transferable answer. */
+export function completedQuickPeek(result: string | undefined, previous: { status: string; output: string }) {
+  const output = result?.trim() || (previous.status === "error" ? "" : previous.output.trim());
+  return output
+    ? { status: "done" as const, output }
+    : { status: "error" as const, output: tr("未生成可用内容，请重试。", "No usable content was generated. Try again.") };
+}
+
 /** Single routing policy for selection handoffs, launcher text and shortcuts. */
 export function resolveTaskDestination(params: {
   orgId?: string | null;

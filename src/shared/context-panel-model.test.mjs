@@ -1,12 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  backgroundTaskMaterials,
+  backgroundTaskSelection,
   buildBackgroundTaskPayload,
   formatBackgroundTaskContextBadge,
   getBackgroundTaskPlaceholder,
   partitionContextPartners,
   shouldAutoSendPartnerHandoff,
 } from "./context-panel-model.ts";
+
+test("The visible selection summary includes off-screen folders and text, and counts only attachments against the cap", () => {
+  const snapshot = {
+    contextId: "ctx",
+    selectedFiles: Array.from({ length: 8 }, (_, i) => ({ id: "f" + i, name: "单据" + i })),
+    selectedFolders: [{ id: "folder", path: "/synthetic/archive", name: "归档" }],
+    selectedText: "内部备注",
+  };
+  const materials = backgroundTaskMaterials(snapshot);
+  assert.deepEqual(backgroundTaskSelection(materials, []), { count: 10, overflow: 2, summary: "8 个附件 · 1 个文件夹 · 文字" });
+  const excluded = ["file:f0", "file:f4", "folder:folder", "text"];
+  assert.deepEqual(backgroundTaskSelection(materials, excluded), { count: 6, overflow: 0, summary: "6 个附件" });
+  const payload = buildBackgroundTaskPayload({ snapshot, excluded, instruction: "核对" });
+  assert.equal(payload.attachments.length, 6);
+  assert.equal(payload.text, "核对");
+  assert.deepEqual(backgroundTaskSelection(materials, materials.map(item => item.key)), { count: 0, overflow: 0, summary: "" });
+});
 
 test("partitionContextPartners honors resolvedDefaultAgentId, falls back to secretary/first, and excludes archived agents", () => {
   const agents = [

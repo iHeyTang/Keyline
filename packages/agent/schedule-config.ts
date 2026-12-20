@@ -26,6 +26,21 @@ export function scheduleConfig(raw: Record<string, unknown>): ScheduleConfig {
 }
 
 const builtin = /^(date|time|datetime|tooloutput)$/i;
+export function formatDateTokens(now = new Date()): { date: string; time: string; datetime: string } {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return { date, time, datetime: `${date} ${time}` };
+}
+
+/** Keep raw tool data out of task lists, and retain the instruction as it was when queued. */
+export function scheduleBrief(schedule: Pick<TaskScheduleInput, "text" | "useSavedPrompt" | "variableValues">, at: number, toolLabel: string) {
+  if (!schedule.useSavedPrompt) return schedule.text;
+  return renderSchedulePrompt(schedule.text, schedule.variableValues ?? {}, {
+    ...formatDateTokens(new Date(at)), toolOutput: toolLabel,
+  }).text;
+}
+
 export function scheduleVariables(text: string): string[] {
   return extractPlaybookVariables(text).filter(key => !builtin.test(key));
 }
