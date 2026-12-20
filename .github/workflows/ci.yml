@@ -58,3 +58,17 @@ jobs:
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Verify macOS setup and disposable install transactions
+        if: runner.os == 'macOS'
+        run: |
+          npm run installer:mac -- --check --target=universal-apple-darwin
+          bash installer/macos/test-window.sh
+
+      - name: Verify Windows setup
+        if: runner.os == 'Windows'
+        run: |
+          npm run installer:windows -- --check
+          cargo test --locked --manifest-path installer/windows/Cargo.toml
+        env:
+          RUSTFLAGS: "-D warnings"

@@ -1,0 +1,36 @@
+# Keyline 安装引导
+
+安装助手和工作台共用 Mallow 图标。两端用 `scripts/installer-ui.mjs` 生成离线页面，安装指令只通过平台桥传递，页面不读取文件或执行命令。原生宿主确认完成后才显示「打开 Keyline」，首次启动继续使用本体的组织和伙伴引导。
+
+## 本地验证
+
+| 平台 | 命令 | 覆盖范围 |
+| --- | --- | --- |
+| 通用 | `node --test scripts/installer.test.mjs` | 校验离线页面、资源、脚本策略与构建配置。装有 makensis 时用空载荷验证安装钩子。 |
+| Mac | `npm run installer:mac -- --check --target=universal-apple-darwin` | 编译两种架构，验证临时应用目录中的复制、替换和取消。使用注入的签名校验器。 |
+| Mac | `bash installer/macos/test-window.sh` | 在图形会话中加载实际的 AppKit 和 WKWebView 窗口，验证页面和系统按钮、事件、锁定和错误恢复。 |
+| Windows | `npm run installer:windows -- --check` | 生成内联页面并检查引导程序，默认目标 x86_64-pc-windows-msvc。支持已安装该 Rust target 的 Mac 交叉检查。 |
+| Windows | `cargo test --locked --manifest-path installer/windows/Cargo.toml` | 检查目录、静默参数、进度、进程退出及不完整安装。在 Windows 上另测系统调用。 |
+
+这些检查不触发正式签名或分发。日常 `npm run dev:mac` 继续只更新 Keyline Dev。
+
+## macOS
+
+分发入口是 `Keyline-Setup-<目标架构>.zip`。解压打开 `Install Keyline.app`，将左侧图标拖入「应用程序」，也可点击或按回车。沉浸式标题栏和窗口按钮由 AppKit 提供。安装先校验内嵌应用和已有目标的 Developer ID、团队与应用标识，再复制到同卷的私有临时目录，复核副本并原子替换。现有应用须退出，覆盖前要确认。无权写入公共目录时可以改装到当前用户的 Applications 文件夹。不会改写 Application Support。
+
+正式构建沿用 release 工作流的 Apple Silicon、Intel 两个任务。本体先由 Tauri 签名，再嵌入助手的 `Contents/Helpers/Keyline.app`。助手单独签名、公证并附加票据，最终 ZIP 附加到原有草稿。独立本体与更新资源保留。首次下载应选 Setup ZIP。
+
+仅在正式分发时运行 `npm run installer:mac -- --target=aarch64-apple-darwin` 或替换成 Intel 目标。默认读取 `src-tauri/target/<target>/release/bundle/macos/Keyline.app`，也支持 `--app=<已有本体路径>`。使用 Never Forget 团队 HXTY9H2826 的 Developer ID Application，配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID` 和钥匙串中的 `APPLE_NOTARY_PROFILE`，或沿用 CI 的 `APPLE_ID` 与 `APPLE_PASSWORD`。该命令会将助手提交 Apple 公证。临时签名、开发签名或其他团队的本体无法作为输入。
+
+## Windows
+
+`npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis` 会先编译安装引导，并通过 `tauri.windows.conf.json` 把引导嵌入原安装 EXE。引导不随工作台常驻。已有安装、带参数的维护和静默安装走原始 NSIS 路径。WebView2 缺失或窗口初始化失败时退回原向导，沿用 Tauri 的 WebView2 安装流程。
+
+首次安装默认写入当前用户的 LocalAppData 下的 Keyline 目录。可以选本地固定磁盘的全新或空的 Keyline 目录，选择父目录时自动补上 Keyline。当前预检给最长的运行时资源留出路径长度，安装目录上限为 128 个 UTF-16 单元，至少预留 200 MiB。桌面快捷方式可选，开始菜单入口单独保留。
+
+助手先校验父进程和目标位置，再把写盘交给原安装器的静默子进程。NSIS 统一处理文件、协议注册和卸载信息，界面按实际落盘阶段显示进度。写盘前可以取消。进入不可中断阶段后关闭和取消会锁定，避免强杀留下不完整的文件。子进程成功退出且主程序、Node、运行时入口及卸载器齐全后才能打开。
+
+## 正式分发前的实机验收
+
+- Mac 验证从下载目录启动公证后的助手、复制、已有版本替换、普通用户目录回退和首次启动。
+- Windows 验证干净用户、WebView2 缺失回退、中文和空格路径、快捷方式、不同缩放比例、深链、更新与卸载。交叉检查无法覆盖真实系统安装行为。
