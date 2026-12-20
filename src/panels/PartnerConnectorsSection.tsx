@@ -1,4 +1,5 @@
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
+import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CapabilityPanel } from "./CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -377,6 +378,7 @@ export function PartnerConnectorsSection({
   const outboundPolicyLabels = useMemo(() => getOutboundPolicyLabels(tr), [tr]);
 
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
+  const getConnectorStatus = useConnectorStatus();
   const [accessOpen, setAccessOpen] = useState(false);
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
@@ -1261,7 +1263,8 @@ export function PartnerConnectorsSection({
 
           <div className="pp-set-card pp-conn-live-card">
             {records.map((record) => {
-              const st = statusMeta[record.endpoint.status] ?? statusMeta.idle;
+              const { status, lastError } = getConnectorStatus(record.endpoint);
+              const st = statusMeta[status] ?? statusMeta.idle;
               const busy = busyBindingId === record.binding.id;
               const liveState = record.binding.enabled ? st.state : "offline";
               const platformShort = getShort(record.endpoint.platform);
@@ -1395,9 +1398,9 @@ export function PartnerConnectorsSection({
                       )}
                     </div>
                   )}
-                  {record.endpoint.lastError && record.binding.enabled && (
+                  {lastError && record.binding.enabled && (
                     <div className="pp-conn-warn-banner">
-                      {tr("最近异常：{error}", "Last error: {error}", { error: record.endpoint.lastError })}
+                      {tr("最近异常：{error}", "Last error: {error}", { error: lastError })}
                     </div>
                   )}
                 </div>
@@ -1707,7 +1710,7 @@ export function PartnerConnectorsSection({
               <div className="pp-set-card pp-conn-live-card">
                 {reusableEndpointsForModal.map((item) => {
                   const ep = item.endpoint;
-                  const st = statusMeta[ep.status] ?? statusMeta.idle;
+                  const st = statusMeta[getConnectorStatus(ep).status] ?? statusMeta.idle;
                   const liveState = ep.enabled ? st.state : "offline";
                   const otherHolders = item.bindings.filter((b) => b.agentId !== agentId);
                   const occupiedByOther = isImChatPlatform(ep.platform) && otherHolders.length > 0;

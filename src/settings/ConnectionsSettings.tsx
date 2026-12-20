@@ -1,4 +1,5 @@
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
+import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { CapabilityPanel } from "../panels/CapabilityPanel";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -175,6 +176,7 @@ export function ConnectionsSettings({
 }) {
   const { tr: t, isEn, locale } = useI18n();
   const [summaries, setSummaries] = useState<PlatformEndpointSummary[]>([]);
+  const getConnectorStatus = useConnectorStatus();
   const [platformCatalog, setPlatformCatalog] = useState<ConnectorPlatformMeta[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -699,7 +701,8 @@ export function ConnectionsSettings({
               {summaries.map((item) => {
                 const { endpoint, bindings, isRemoteApprovalTarget, hasOwnerDm } = item;
                 const accountView = accountPlugin(endpoint.platform);
-                const st = getStatusMeta(endpoint.status, t);
+                const { status, lastError } = getConnectorStatus(endpoint);
+                const st = getStatusMeta(status, t);
                 const liveState = endpoint.enabled ? st.state : "offline";
                 const busy = busyId === endpoint.id;
                 const platformShort = getShort(endpoint.platform);
@@ -786,9 +789,9 @@ export function ConnectionsSettings({
                       </div>
                     </div>
 
-                    {endpoint.lastError && endpoint.enabled && (
+                    {lastError && endpoint.enabled && (
                       <div className="pp-conn-warn-banner">
-                        {t("最近异常：{error}", "Last error: {error}", { error: endpoint.lastError })}
+                        {t("最近异常：{error}", "Last error: {error}", { error: lastError })}
                       </div>
                     )}
                   </div>

@@ -61,6 +61,7 @@ import {
   type BundledConnectorContext,
   type ConnectorSidecarStatus,
   type ConnectorSourceKind,
+  type ConnectorStatusUpdate,
   type ConnectorTrustScope,
   type ConnectorVerifyResult,
   type DiscoveredExternalChat,
@@ -220,6 +221,7 @@ export interface ConnectorManagerDeps {
    * Milliseconds per configured delay second (defaults to 1000; overridable in unit tests).
    */
   remoteApprovalDelayUnitMs?: number;
+  onEndpointStatusChange?: (update: ConnectorStatusUpdate) => void;
   onNotifyUser?: (notice: {
     kind: "connector_status" | "connector_alert" | "connector_digest";
     agentId?: string;
@@ -671,9 +673,15 @@ export class ConnectorManager {
   }
 
   private setEndpointStatus(endpointId: string, status: ConnectorEndpointStatus, error?: string) {
-    this.store.updateEndpointStatus(endpointId, status, error);
     const ep = this.store.getEndpoint(endpointId);
     if (!ep) return;
+    const updatedAt = Date.now();
+    const lastError = status === "connected" ? undefined : error || undefined;
+    this.store.updateEndpointStatus(endpointId, status, lastError, updatedAt);
+    // A stream can repeatedly report connected. Keep its heartbeat in storage only.
+    if (ep.status !== status || ep.lastError !== lastError) {
+      this.deps.onEndpointStatusChange?.({ id: endpointId, status, lastError, updatedAt });
+    }
     this.deps.onNotifyUser?.({
       kind: "connector_status",
       endpointId,
