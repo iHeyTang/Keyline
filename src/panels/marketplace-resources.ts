@@ -92,7 +92,9 @@ export function catalogResources(
 
 export function shareFromRecord(record: InstalledTemplateRecord, resources: ManagedResource[]) {
   const ids = (kind: ResourceKind) => resources.filter(r => r.kind === kind).map(r => r.id);
+  const start = record.start;
   return {
+    ...(start && ids(start.kind).includes(start.key) ? { start } : {}),
     agentIds: ids("partner"), playbookIds: ids("playbook"), skillIds: ids("skill"),
     toolIds: ids("tool"), scheduleIds: ids("automation"), pluginSlugs: ids("plugin"),
     remixedFrom: {

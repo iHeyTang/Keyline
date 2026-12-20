@@ -3914,6 +3914,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         <IsolatedAgentComposer
           className="pp-matter-composer"
           browserScopeId={matterId ? "task:" + matterId : undefined}
+          returnOrgId={matter?.task.orgId}
           composer={composerRef}
           draftStore={instructionDraftStore}
           stateTone={composerStateTone}

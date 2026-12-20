@@ -1,0 +1,54 @@
+.tool-material-picker {
+  --material-line: color-mix(in srgb, currentColor 12%, transparent);
+  --material-blue: var(--accent, #2477e5);
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px 12px;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  -webkit-app-region: no-drag;
+}
+.tool-material-row, .tool-material-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tool-material-row > :first-child { flex: 1; min-width: 0; }
+.tool-material-row > strong, .tool-material-list span, .tool-material-open {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.tool-material-picker small, .tool-material-row > span { opacity: .72; font-size: 11px; }
+.tool-material-list {
+  max-height: 142px;
+  overflow-y: auto;
+  border-block: 1px solid var(--material-line);
+  padding-block: 4px;
+}
+.tool-material-list label { cursor: pointer; padding: 5px 4px; border-radius: 5px; }
+.tool-material-list label:hover { background: var(--material-line); }
+.tool-material-list input { accent-color: var(--material-blue); margin: 0; }
+.tool-material-list span { flex: 1; }
+.tool-material-list label[data-unsupported] { cursor: default; opacity: .55; }
+.tool-material-picker button, .tool-material-picker select, .tool-material-open {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 4px 7px;
+  cursor: pointer;
+}
+.tool-material-picker select { border-color: var(--material-line); }
+.tool-material-picker button:not([data-primary]):hover { background: var(--material-line); }
+.tool-material-picker button[data-primary] { background: var(--material-blue); color: white; }
+.tool-material-picker button:disabled { opacity: .45; cursor: default; }
+.tool-material-picker [role="alert"] { color: var(--danger, #d65036); overflow-wrap: anywhere; max-height: 54px; overflow: auto; }
+.tool-material-open { align-self: flex-start; max-width: 100%; color: var(--accent, #2477e5); font-size: 12px; }
+.tool-material-open:hover { background: color-mix(in srgb, currentColor 8%, transparent); }

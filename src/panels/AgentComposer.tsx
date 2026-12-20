@@ -18,6 +18,7 @@ import {
 import { createBrowserReference } from "../shared/browser-reference";
 import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
+import { ComposerMaterialTools } from "./ToolMaterialPicker";
 import { AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
@@ -323,6 +324,7 @@ export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
   browserScopeId,
+  returnOrgId,
   composer,
   label,
   placeholder,
@@ -362,6 +364,7 @@ export const AgentComposer = memo(function AgentComposer({
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
   browserScopeId?: string;
+  returnOrgId?: string;
   composer: RefObject<HTMLTextAreaElement | null>;
   label: string;
   placeholder: string;
@@ -1931,6 +1934,15 @@ export const AgentComposer = memo(function AgentComposer({
               />
             ))}
           </div>
+        )}
+
+        {draft.attachments.length > 0 && !pending && !picking && (
+          <ComposerMaterialTools
+            key={JSON.stringify([returnOrgId, browserScopeId, ...draft.attachments.map(a => a.id)])}
+            items={draft.attachments}
+            returnScope={browserScopeId}
+            returnOrgId={returnOrgId}
+          />
         )}
 
         <div

@@ -1186,7 +1186,12 @@ async function dispatchHostMethod(
 
     case "keyline.agents.list": {
       return {
-        agents: deps.listAgents(params.includeArchived === true).map(sanitizeAgentSummary),
+        agents: deps.listAgents(params.includeArchived === true).map(agent => ({
+          ...sanitizeAgentSummary(agent),
+          // Let a tool suggest its own partner after a renamed installation.
+          // Other tool bindings remain private.
+          ...(agent.extensionIds?.includes(call.tool.id) ? { usesCurrentTool: true } : {}),
+        })),
       };
     }
 

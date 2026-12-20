@@ -426,6 +426,7 @@ export interface MicroToolProjectContext {
 }
 
 export interface ToolRegistryRecord {
+  materialInput?: import("./material-input.ts").MaterialInput;
   id: string;
   slug: string;
   title: string;
@@ -470,6 +471,7 @@ export interface ToolEmbedRecord {
 }
 
 export interface ToolRegistryInput {
+  materialInput?: import("./material-input.ts").MaterialInput;
   id?: string;
   slug: string;
   title: string;
@@ -548,6 +550,7 @@ export interface ToolExportResult {
 }
 
 export interface KtoolImportPreview {
+  materialInput?: import("./material-input.ts").MaterialInput;
   format: "ktool-zip-v2" | "ktool-json-v1" | "directory";
   id: string;
   slug: string;
@@ -2600,6 +2603,7 @@ export type SignalSourceConfig =
   | {
       kind: "web_url";
       url: string;
+      seedExisting?: boolean;
       selector?: string;
       extractMode?: "text" | "html" | "links" | "json";
       pollIntervalSec?: number;
@@ -2607,6 +2611,7 @@ export type SignalSourceConfig =
   | {
       kind: "folder";
       folderPath: string;
+      seedExisting?: boolean;
       extensions?: string[];
       globPattern?: string;
       recursive?: boolean;
@@ -2624,6 +2629,14 @@ export type SignalDedupMode =
   | "always";
 
 export interface SignalFilterConfig {
+  /** Local-only state for a paused event template. Never serialized into a shared pack. */
+  packBinding?: {
+    lineage: string;
+    pending: boolean;
+    needsProject?: boolean;
+    needsAgent?: boolean;
+    needsInput?: boolean;
+  };
   fieldPredicates?: SignalFieldPredicate[];
   textPattern?: string;
   excludePattern?: string;
@@ -2951,6 +2964,8 @@ export interface TaskScheduleInput {
 }
 
 export interface TaskSchedule extends Omit<TaskScheduleInput, "projectId"> {
+  /** Host-generated lineage for matching installed copies. Never exported in packs. */
+  packRuleId?: string;
   id: string;
   projectId?: string;
   enabled: boolean;

@@ -7159,6 +7159,7 @@ export class AgentEngine {
           this.store,
           {
             title,
+            start: args.start as import("./template-pack.ts").PackStart | undefined,
             slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
             kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
             summary: typeof args.summary === "string" ? args.summary : "",
@@ -7229,6 +7230,7 @@ export class AgentEngine {
             this.store,
             {
               title,
+              start: args.start as import("./template-pack.ts").PackStart | undefined,
               slug: typeof args.slug === "string" && args.slug.trim() ? args.slug.trim() : undefined,
               kind: typeof args.kind === "string" ? (args.kind as KpackTemplateKind) : undefined,
               summary: typeof args.summary === "string" ? args.summary : "",

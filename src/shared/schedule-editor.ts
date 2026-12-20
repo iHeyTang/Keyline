@@ -105,3 +105,16 @@ export function scheduleEditText(schedule: TaskSchedule, shortcutText?: string) 
   // Older rules prepend the live shortcut. Freeze exactly that effective text when edited.
   return [template, schedule.text.trim()].filter(Boolean).join("\n\n");
 }
+
+/** A user may prefill a paused copy. Changed tools must be configured from scratch. */
+export function priorScheduleBindings(schedule: TaskSchedule, schedules: readonly TaskSchedule[]) {
+  if (!schedule.packRuleId || schedule.enabled) return [];
+  return schedules.filter(s => s.packRuleId === schedule.packRuleId && s.orgId === schedule.orgId
+    && s.id !== schedule.id && s.createdAt <= schedule.createdAt && !s.setupRequired?.length)
+    .map(s => {
+      const names = scheduleVariables(schedule.text);
+      const variables = Object.fromEntries(Object.entries(s.variableValues ?? {}).filter(([k]) => names.includes(k)));
+      const input = s.toolId && s.toolId === schedule.toolId ? s.toolInputJson : undefined;
+      return { prior: s, variables, input, projectId: s.projectId };
+    }).filter(item => item.projectId || item.input || Object.keys(item.variables).length || item.prior.enabled);
+}

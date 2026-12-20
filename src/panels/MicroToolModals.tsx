@@ -149,6 +149,15 @@ export function KtoolInstallReviewModal({
             <div className="ktool-review-tags">
               <span className="ktool-review-tag">{formatLabel}</span>
               <span className="ktool-review-tag">{preview.ui === "a2ui" ? t("A2UI 交互面板", "A2UI Interactive Panel") : t("A2UI / 表单", "A2UI / Form")}</span>
+              {preview.materialInput && (
+                <span className="ktool-review-tag">
+                  {t("仅按选择接收 {types}，最多 {n} 项", "Only selected {types}, up to {n} items", {
+                    types: [...preview.materialInput.extensions.map(ext => "." + ext),
+                      ...(preview.materialInput.acceptsText ? [t("选中文本", "text")] : [])].join(" / "),
+                    n: preview.materialInput.maxFiles,
+                  })}
+                </span>
+              )}
               {preview.checksumVerified && (
                 <span className="ktool-review-tag" data-tone="ok">{t("SHA-256 校验通过", "SHA-256 Verified")}</span>
               )}

@@ -1,3 +1,4 @@
+import { parseMaterialInput } from "./material-input.ts";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -3266,7 +3267,13 @@ export class WorkspaceStore {
     const keywordsJson = keywords && keywords.length > 0 ? JSON.stringify(keywords) : null;
     const triggersJson = triggers && triggers.length > 0 ? JSON.stringify(triggers) : null;
     const defaultWindowSizeJson = defaultWindowSize ? JSON.stringify(defaultWindowSize) : null;
-    const inputSchemaJson = JSON.stringify(input.inputSchema ?? existing?.inputSchema ?? {});
+    // Store the package declaration as a private JSON Schema annotation, never a model argument.
+    // Full package imports clear a removed declaration. UI-only edits retain the current one.
+    const materialInput = Object.hasOwn(input, "materialInput") ? parseMaterialInput(input.materialInput) : existing?.materialInput;
+    const inputSchemaJson = JSON.stringify({
+      ...(input.inputSchema ?? existing?.inputSchema ?? {}),
+      "x-keyline-material-input": materialInput,
+    });
     const outputSchemaJson = JSON.stringify(input.outputSchema ?? existing?.outputSchema ?? {});
     const permissions = Array.isArray(input.permissions)
       ? [...new Set(input.permissions.filter((p): p is string => typeof p === "string" && p.trim().length > 0).map((p) => p.trim()))]
@@ -4531,6 +4538,9 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
       contextRules = normalizeContextRules(JSON.parse(row.context_rules_json));
     } catch { /* ignore */ }
   }
+  const inputSchema = safeJsonRecord(row.input_schema_json);
+  const materialInput = parseMaterialInput(inputSchema["x-keyline-material-input"]);
+  delete inputSchema["x-keyline-material-input"];
   const keywords = safeJsonStringArray(row.keywords_json);
   const triggers = safeJsonStringArray(row.triggers_json).filter((t): t is MicroToolTriggerIntent =>
     (MICRO_TOOL_TRIGGER_INTENTS as readonly string[]).includes(t),
@@ -4559,7 +4569,8 @@ function toolRegistryFromRow(row: ToolRegistryRow): ToolRegistryRecord {
     ...(keywords.length > 0 ? { keywords } : {}),
     ...(triggers.length > 0 ? { triggers } : {}),
     ...(defaultWindowSize ? { defaultWindowSize } : {}),
-    inputSchema: safeJsonRecord(row.input_schema_json),
+    inputSchema,
+    ...(materialInput ? { materialInput } : {}),
     outputSchema: safeJsonRecord(row.output_schema_json),
     permissions: safeJsonStringArray(row.permissions_json),
     ...(contextRules ? { contextRules } : {}),

@@ -27,6 +27,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { parseMaterialInput, type MaterialInput } from "./material-input.ts";
 import { assertAppVersionCompatible } from "./version-compat.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 import {
@@ -272,6 +273,7 @@ export function filterPermittedA2UIEffects(
 }
 
 export interface MicroToolManifest {
+  materialInput?: MaterialInput;
   schemaVersion?: 1 | 2;
   id?: string;
   slug: string;
@@ -502,6 +504,10 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
     throw new Error("小工具 entry 必须是包内相对 .mjs/.js 路径。");
   }
   const ui = raw.ui === "a2ui" || raw.ui === "schema" ? raw.ui : undefined;
+  const materialInput = parseMaterialInput(raw.materialInput);
+  if (raw.materialInput !== undefined && (!materialInput || ui !== "a2ui" || schemaVersion !== 2)) {
+    throw new Error("materialInput 仅适用于 v2 A2UI 小工具。请检查文件类型和数量范围（1–32）。");
+  }
   const view = typeof raw.view === "string" && raw.view.trim() ? raw.view.trim() : undefined;
   if (view && (!safeRelativePath(view) || !/\.html$/i.test(view))) {
     throw new Error("小工具 view 必须是包内相对 .html 路径。");
@@ -528,6 +534,7 @@ export function validateMicroToolManifest(raw: unknown): MicroToolManifest {
 
   return {
     ...(schemaVersion ? { schemaVersion } : {}),
+    ...(materialInput ? { materialInput } : {}),
     id,
     slug,
     title,
@@ -902,6 +909,7 @@ export function importMicroToolPackage(
     ...(manifest.ui ? { uiKind: manifest.ui } : {}),
     ...(manifest.keywords ? { keywords: manifest.keywords } : {}),
     ...(manifest.triggers ? { triggers: manifest.triggers } : {}),
+    materialInput: manifest.materialInput,
     ...(manifest.defaultWindowSize ? { defaultWindowSize: manifest.defaultWindowSize } : {}),
     inputSchema: manifest.inputSchema,
     outputSchema: manifest.outputSchema,
@@ -1201,6 +1209,7 @@ function buildImportPreview(params: {
     version: manifest.version,
     ...(manifest.author ? { author: manifest.author } : {}),
     ...(manifest.ui ? { ui: manifest.ui } : {}),
+    ...(manifest.materialInput ? { materialInput: manifest.materialInput } : {}),
     ...(manifest.headless === false ? { headless:false } : {}),
     entry: manifest.entry,
     permissions: manifest.permissions,
@@ -1388,8 +1397,9 @@ function collectInputPaths(value: unknown, out: Set<string>, depth = 0): void {
   if (Array.isArray(value)) {
     for (const item of value.slice(0, 16)) collectInputPaths(item, out, depth + 1);
   } else if (value && typeof value === "object") {
-    for (const item of Object.values(value as Record<string, unknown>).slice(0, 24)) {
-      collectInputPaths(item, out, depth + 1);
+    for (const [key, item] of Object.entries(value as Record<string, unknown>).slice(0, 24)) {
+      // User-selected material is content, never a request to grant host path access.
+      if (key !== "keylineMaterials") collectInputPaths(item, out, depth + 1);
     }
   }
 }

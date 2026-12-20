@@ -1,3 +1,4 @@
+import { toolReturnRoute } from "./tool-return.ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
@@ -16,6 +17,8 @@ export async function openPinnedToolWindow(options: {
   toolId: string;
   title?: string;
   initialInput?: Record<string, unknown>;
+  returnScope?: string;
+  returnOrgId?: string;
   alwaysOnTop?: boolean;
   width?: number;
   height?: number;
@@ -29,6 +32,9 @@ export async function openPinnedToolWindow(options: {
       width: options.width ?? builtin?.defaultWindowSize.width ?? 880,
       height: options.height ?? builtin?.defaultWindowSize.height ?? 620,
       initialInput: options.initialInput ?? {},
+      ...(toolReturnRoute(options.returnScope) ? {
+        returnScope: options.returnScope, returnOrgId: options.returnOrgId,
+      } : {}),
       ...(options.alwaysOnTop !== undefined ? { alwaysOnTop: options.alwaysOnTop } : {}),
     },
   });

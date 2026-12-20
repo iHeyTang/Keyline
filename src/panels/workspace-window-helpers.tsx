@@ -105,6 +105,9 @@ export interface WorkspaceOpenTarget {
   internalUrl?: string;
   browserTabId?: string;
   draftText?: string;
+  toolReturn?: boolean;
+  returnOrgId?: string;
+  toolNewTask?: { projectId?: string };
   sendImmediately?: boolean;
   attachments?: { id: string; name: string; type?: string; contextId?: string; base64?: string }[];
 }

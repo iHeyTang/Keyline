@@ -87,6 +87,8 @@ import {
   type SystemPermissionKind,
 } from "../shared/system-permissions";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { ToolMaterialPicker } from "./ToolMaterialPicker";
+import { matchesMaterials, type MaterialItem } from "../shared/tool-materials";
 import { useI18n } from "../shared/i18n";
 import { shouldHandleLauncherKey } from "./launcher-keys";
 import "./launcher.css";
@@ -182,7 +184,7 @@ interface QuickChipSpec {
   id: string;
   label: string;
   actionId: string;
-  kind: "peek" | "tool_qr_decode";
+  kind: "peek" | "tool_qr_decode" | "material";
 }
 
 type DrawerKind = "partners" | "playbooks" | "local";
@@ -383,6 +385,10 @@ export function Launcher() {
   trRef.current = tr;
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<LauncherAttachment[]>([]);
+  const [materialPicker, setMaterialPicker] = useState<{ toolId?: string; pending?: MaterialItem[] }>();
+  const [materialHeight, setMaterialHeight] = useState(0);
+  const attachmentState = useRef({ attachments, materialPicker });
+  attachmentState.current = { attachments, materialPicker };
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
   const [mode, setMode] = useState<DispatchMode>("task");
   const [modeChosen, setModeChosen] = useState(false);
@@ -559,6 +565,18 @@ export function Launcher() {
     } catch { /* non-fatal */ }
   }, []);
 
+  const appendAttachments = useCallback((originals: LauncherAttachment[], added: LauncherAttachment[]) => {
+    const current = attachmentState.current;
+    if (current.attachments !== originals || current.materialPicker || originals.length + added.length > MAX_ATTACHMENTS) {
+      setFeedback({ tone: "error", text: trRef.current("附件已变更，请重新添加。", "Attachments changed. Please add the files again.") });
+      return;
+    }
+    const next = [...originals, ...added];
+    current.attachments = next;
+    setAttachments(next);
+    setFeedback(null);
+  }, []);
+
   // Native Tauri file drag-and-drop into Launcher
   useEffect(() => {
     if (!isTauri()) return;
@@ -575,17 +593,28 @@ export function Launcher() {
         } else if (payload.type === "drop") {
           setDragActive(false);
           const paths = payload.paths ?? [];
-          if (!paths.length) return;
+          if (!paths.length || attachmentState.current.materialPicker) return;
+          const originals = attachmentState.current.attachments;
+          const dropped = paths.map(path => ({
+            id: crypto.randomUUID(), path, name: path.split(/[\\/]/).pop() || path,
+          }));
+          if (paths.length + originals.length > MAX_ATTACHMENTS) {
+            setPreviewAttachmentId(null);
+            setFeedback(null);
+            setMaterialPicker({ pending: dropped });
+            return;
+          }
           void invoke<DroppedFilePayload[]>("read_dropped_files", { paths })
             .then((loaded) => {
-              if (!active || !Array.isArray(loaded) || loaded.length === 0) return;
-              const items = loaded.map(droppedToAttachment);
-              setAttachments((prev) => [...prev, ...items].slice(0, MAX_ATTACHMENTS));
-              setFeedback(null);
+              if (!active) return;
+              if (loaded.length !== paths.length) throw trRef.current("未能读取所有文件。", "Unable to read all files.");
+              appendAttachments(originals, loaded.map(droppedToAttachment));
               requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
             })
             .catch((err: unknown) => {
-              if (!active) return;
+              if (!active || attachmentState.current.attachments !== originals || attachmentState.current.materialPicker) return;
+              setPreviewAttachmentId(null);
+              setMaterialPicker({ pending: dropped });
               setFeedback({ tone: "error", text: typeof err === "string" ? err : trRef.current("无法读取拖入的文件。", "Unable to read the dropped file.") });
             });
         }
@@ -611,7 +640,7 @@ export function Launcher() {
         id: crypto.randomUUID(),
         name: shot.name || "screenshot.png",
         mime,
-        size: Math.floor((shot.base64.length * 3) / 4),
+        size: Math.floor((shot.base64.replace(/=+$/, "").length * 3) / 4),
         base64: shot.base64,
         isImage: true,
         previewUrl: `data:${mime};base64,${shot.base64}`,
@@ -622,6 +651,7 @@ export function Launcher() {
       void invoke<{ name: string; mimeType: string; base64: string } | null>("take_pending_screenshot")
         .then((shot) => {
           if (!mounted || !shot?.base64) return;
+          setMaterialPicker(undefined);
           setAttachments([shotToAttachment(shot)]);
           setFooterRevealedByTab(false);
           setQuickPeek(null);
@@ -650,6 +680,7 @@ export function Launcher() {
       lastPointerRef.current = null;
       keyboardNavRef.current = false;
       setText("");
+      setMaterialPicker(undefined);
       setAttachments([]);
       setRenderedDrawer(null);
       setSelectedTarget({});
@@ -741,6 +772,7 @@ export function Launcher() {
         if (!mounted || !payload?.base64) return;
         void invoke("take_pending_screenshot").catch(() => {});
         abortQuickPeekStream();
+        setMaterialPicker(undefined);
         setAttachments([shotToAttachment(payload)]);
         setFooterRevealedByTab(false);
         setQuickPeek(null);
@@ -1206,13 +1238,30 @@ export function Launcher() {
     window.setTimeout(() => setInstantCopied(false), 1400);
   }, [instantLocalResult, tr]);
 
+  const materialItems = materialPicker?.pending ?? attachments;
+  const materialTools = useMemo(() => materialItems.length && !draftOrgChanged
+    ? selectToolsForLauncher(overview?.tools ?? [], {
+        appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
+      }).filter(tool => matchesMaterials(tool, materialItems))
+    : [], [materialItems, draftOrgChanged, overview?.tools, frontmostCtx]);
+  const closeMaterialPicker = () => {
+    setMaterialPicker(undefined);
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+  };
+
   // Zero-typing chips for screenshot / image / dropped files
   const attachmentChips = useMemo<QuickChipSpec[]>(() => {
     if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
+    const tool = materialTools[0];
+    const materialChips: QuickChipSpec[] = tool ? [{
+      id: "tool-materials", kind: "material", actionId: tool.id,
+      label: materialTools.length === 1 ? tool.title : tr("用工具打开…", "Open with…"),
+    }] : [];
     const hasOnlyImages = attachments.every((a) => a.isImage);
     if (hasOnlyImages) {
       return [
-        ...(qrDecodeTriggerTool
+        ...materialChips,
+        ...(qrDecodeTriggerTool && attachments.length === 1
           ? [{ id: "qr-decode", label: tr("识别二维码", "Scan QR code"), actionId: "qr_decode", kind: "tool_qr_decode" as const }]
           : []),
         { id: "ocr", label: tr("提取文字", "Extract text"), actionId: "ocr_image", kind: "peek" },
@@ -1221,10 +1270,11 @@ export function Launcher() {
       ];
     }
     return [
+      ...materialChips,
       { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "peek" },
       { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "peek" },
     ];
-  }, [attachments, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
+  }, [attachments, materialTools, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -1326,7 +1376,7 @@ export function Launcher() {
 
   const singleImageAttachment = attachments.length === 1 && attachments[0]!.isImage ? attachments[0]! : null;
   const isCleanScreenshotMode = Boolean(
-    singleImageAttachment
+    singleImageAttachment && !materialPicker
     && singleImageAttachment.source === "screenshot"
     && !text.trim()
     && !previewAttachment
@@ -1433,7 +1483,7 @@ export function Launcher() {
     const frame = requestAnimationFrame(() => {
       let resolvedHeight = targetHeight;
       const isCompactLayout = !previewAttachment && !peekOpen && !pendingPlaybookVars && !pickerOpen && !playbooksDrawerOpen && !localDrawerOpen;
-      if (isCompactLayout && mainRef.current) {
+      if ((materialPicker || isCompactLayout) && mainRef.current) {
         let naturalHeight = 0;
         for (const child of Array.from(mainRef.current.children)) {
           if (child instanceof HTMLElement && !child.classList.contains("dispatch-drop-overlay")) {
@@ -1449,6 +1499,9 @@ export function Launcher() {
     return () => cancelAnimationFrame(frame);
   }, [
     attachments.length,
+    materialPicker,
+    materialHeight,
+    materialTools.length,
     feedback,
     hasDesktopHits,
     instantLocalResult,
@@ -1759,6 +1812,11 @@ export function Launcher() {
 
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
+    if (chip.kind === "material") {
+      setPreviewAttachmentId(null);
+      setMaterialPicker({ toolId: chip.actionId });
+      return;
+    }
     if (chip.kind === "tool_qr_decode") {
       const firstImg = attachments.find((a) => a.isImage && a.base64);
       if (!firstImg?.base64 || !qrDecodeTriggerTool) return;
@@ -1786,7 +1844,7 @@ export function Launcher() {
       actionId: chip.actionId,
       prompt: text.trim(),
     });
-  }, [attachments, busy, dismiss, runQuickPeek, text, tr]);
+  }, [attachments, busy, dismiss, qrDecodeTriggerTool, runQuickPeek, text, tr]);
 
   const dispatchPayload = useCallback(async (opts: {
     body: string;
@@ -1930,7 +1988,7 @@ export function Launcher() {
   };
 
   const dispatch = async (forceOpenDesk = false) => {
-    if (busy) return;
+    if (busy || materialPicker) return;
     if (pendingPlaybookVars) {
       handlePlaybookVarsSubmit();
       return;
@@ -2055,9 +2113,13 @@ export function Launcher() {
       setFeedback({ tone: "error", text: tr("粘贴的图片为空。", "The pasted image is empty.") });
       return;
     }
+    if (materialPicker) return;
+    if (attachments.length >= MAX_ATTACHMENTS) {
+      setFeedback({ tone: "error", text: tr("最多添加 {n} 个附件，请移除部分文件。", "Remove a file first. Limit: {n}.", { n: MAX_ATTACHMENTS }) });
+      return;
+    }
     void fileToAttachment(pastedImg, "paste").then((att) => {
-      setAttachments((prev) => [...prev, att].slice(0, MAX_ATTACHMENTS));
-      setFeedback(null);
+      appendAttachments(attachments, [att]);
     }).catch(() => {
       setFeedback({ tone: "error", text: tr("无法读取粘贴的图片。", "Unable to read the pasted image.") });
     });
@@ -2078,12 +2140,16 @@ export function Launcher() {
     if (isTauri()) return; // Tauri native onDragDropEvent handles OS file paths cleanly
     event.preventDefault();
     setDragActive(false);
-    const files = Array.from(event.dataTransfer?.files ?? []).slice(0, MAX_ATTACHMENTS);
-    if (!files.length) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    if (!files.length || materialPicker) return;
+    if (files.length + attachments.length > MAX_ATTACHMENTS) {
+      setPreviewAttachmentId(null);
+      setMaterialPicker({ pending: files.map(file => ({ id: crypto.randomUUID(), name: file.name, file })) });
+      return;
+    }
     void Promise.all(files.map((f) => fileToAttachment(f, "drop")))
       .then((loaded) => {
-        setAttachments((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHMENTS));
-        setFeedback(null);
+        appendAttachments(attachments, loaded);
       })
       .catch(() => {
         setFeedback({ tone: "error", text: tr("无法读取拖入的文件。", "Unable to read the dropped file.") });
@@ -2168,6 +2234,10 @@ export function Launcher() {
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (materialPicker) {
+      if (event.key === "Escape") { event.preventDefault(); closeMaterialPicker(); }
+      return;
+    }
     if (event.target instanceof HTMLSelectElement) return;
     if (!shouldHandleLauncherKey(event, launcherIme, windows, event.target === inputRef.current)) return;
     const mod = mac ? event.metaKey : event.ctrlKey;
@@ -2438,7 +2508,7 @@ export function Launcher() {
           ref={inputRef}
           className="dispatch-input"
           value={text}
-          readOnly={busy}
+          readOnly={busy || !!materialPicker}
           aria-label={tr("向伙伴交代任务、原地快问或发消息", "Assign a task, quick ask, or message a partner")}
           placeholder={placeholder}
           autoComplete="off"
@@ -2496,7 +2566,7 @@ export function Launcher() {
                 className="dispatch-send-btn"
                 data-ready={!isEmptyInput || undefined}
                 data-continuing={(!quickPeek && !isEmptyInput && continuingTask) || undefined}
-                disabled={busy || Boolean(!quickPeek && routeError)}
+                disabled={busy || !!materialPicker || Boolean(!quickPeek && routeError)}
                 aria-label={
                   isEmptyInput
                     ? tr("打开指挥台", "Open Workspace")
@@ -2678,8 +2748,32 @@ export function Launcher() {
         </div>
       )}
 
+      {materialPicker && (
+        <ToolMaterialPicker
+          items={materialItems}
+          tools={materialTools}
+          toolId={materialPicker.toolId}
+          onResize={setMaterialHeight}
+          onCancel={closeMaterialPicker}
+          onDone={() => { setFeedback(null); closeMaterialPicker(); }}
+          note={materialPicker.pending && feedback?.tone === "error" ? feedback.text : undefined}
+          attach={materialPicker.pending ? {
+            max: MAX_ATTACHMENTS - attachments.length,
+            submit: async (selected, signal) => {
+              const paths = selected.flatMap(i => i.path ? [i.path] : []);
+              const added = paths.length
+                ? (await invoke<DroppedFilePayload[]>("read_dropped_files", { paths })).map(droppedToAttachment)
+                : await Promise.all(selected.map(i => fileToAttachment(i.file!, "drop")));
+              signal.throwIfAborted();
+              if (added.length !== selected.length) throw new Error(tr("未能读取所有文件。", "Unable to read all files."));
+              setAttachments([...attachments, ...added]);
+              setFeedback(null);
+            },
+          } : undefined}
+        />
+      )}
       {/* Unified Minimal Screenshot / Attachment Strip */}
-      {attachments.length > 0 && (
+      {!materialPicker && attachments.length > 0 && (
         <div className="dispatch-attach-region" data-clean-shot={isCleanScreenshotMode || undefined}>
           {singleImageAttachment ? (
             <div className="dispatch-shot-strip">
@@ -2988,7 +3082,7 @@ export function Launcher() {
       )}
 
       {/* Animated Popover Drawer: Partners / Playbooks / Unified Local Desktop + Tools */}
-      {renderedDrawer && !quickPeek && !pendingPlaybookVars && !previewAttachment && (
+      {!materialPicker && renderedDrawer && !quickPeek && !pendingPlaybookVars && !previewAttachment && (
         <div
           className="dispatch-popover-list"
           data-state={renderedDrawer.state}
@@ -3369,7 +3463,7 @@ export function Launcher() {
         </div>
       )}
       {routeError && <div className="dispatch-destination-error" role="alert">{routeError}</div>}
-      {!isCleanScreenshotMode && (
+      {!isCleanScreenshotMode && !materialPicker && (
       <footer className="dispatch-footer launcher-status-bar">
         {quickPeek && !pendingPlaybookVars ? (
           <>

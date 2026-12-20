@@ -1,3 +1,5 @@
+import { canShareFlow } from "../../packages/agent/portable-flows.ts";
+import { formatSignalSourceKindLabel } from "./automation-view-model";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
@@ -5,12 +7,14 @@ import type {
   AgentProfile,
   QuickAction,
   TaskSchedule,
+  SignalFlowRule,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import type {
   ExportKpackResult,
+  PackStart,
   KpackCategory,
   KpackPreflightResult,
   KpackRemixedFromRef,
@@ -32,6 +36,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 }
 
 export interface TemplateShareInitialSelection {
+  start?: PackStart;
   agentIds?: string[];
   playbookIds?: string[];
   toolIds?: string[];
@@ -52,6 +57,7 @@ export interface TemplateShareModalProps {
   tools: readonly ToolRegistryRecord[];
   skills: readonly AgentSkill[];
   schedules: readonly TaskSchedule[];
+  signalFlows?: readonly SignalFlowRule[];
   plugins?: readonly KeylinePluginRecord[];
   cloudSignedIn: boolean;
   initialSelection?: TemplateShareInitialSelection | null;
@@ -97,6 +103,7 @@ export function TemplateShareModal({
   tools,
   skills,
   schedules,
+  signalFlows = [],
   plugins = [],
   cloudSignedIn,
   initialSelection,
@@ -105,6 +112,7 @@ export function TemplateShareModal({
   onOpenCloudSignIn,
 }: TemplateShareModalProps) {
   const { tr } = useI18n();
+  const shareableFlows = signalFlows.filter(canShareFlow);
   const shareablePlaybooks = useMemo(() => playbooks.filter((p) => !p.isBuiltin), [playbooks]);
   const shareableTools = useMemo(() => tools.filter((t) => t.sourceKind !== "builtin"), [tools]);
   const shareableSkills = useMemo(() => skills.filter((s) => s.source === "custom"), [skills]);
@@ -120,6 +128,7 @@ export function TemplateShareModal({
   const pluginFileInputRef = useRef<HTMLInputElement>(null);
   const iconFileInputRef = useRef<HTMLInputElement>(null);
 
+  const [startChoice, setStartChoice] = useState("");
   const [title, setTitle] = useState("");
   const [slug, setSlug] = useState("");
   const [summary, setSummary] = useState("");
@@ -156,6 +165,8 @@ export function TemplateShareModal({
     setSelectedPlugins(new Set(initialSelection?.pluginSlugs ?? []));
     setUploadedPluginBase64(null);
     setUploadedPluginFilename(null);
+    const entry = initialSelection?.start;
+    setStartChoice(entry ? entry.kind + ":" + entry.key : "");
     setTitle("");
     setSlug("");
     setSummary("");
@@ -320,7 +331,18 @@ export function TemplateShareModal({
     ? (initialSelection?.remixedFrom ?? preflight?.detectedRemixedFrom)
     : undefined;
 
+  const starts: (PackStart & { name: string })[] = [
+    ...shareableTools.filter(t => selectedTools.has(t.id)).map(t => ({ kind: "tool" as const, key: t.id, name: tr("打开工具 · ", "Open tool · ") + t.title })),
+    ...agents.filter(a => selectedAgents.has(a.id)).map(a => ({ kind: "partner" as const, key: a.id, name: tr("开始对话 · ", "Chat · ") + a.name })),
+    ...shareablePlaybooks.filter(p => selectedPlaybooks.has(p.id)).map(p => ({ kind: "playbook" as const, key: p.id, name: tr("预览指令 · ", "Preview shortcut · ") + p.title })),
+    ...[...schedules, ...shareableFlows].filter(a => selectedSchedules.has(a.id)).map(a => ({ kind: "automation" as const, key: a.id, name: tr("配置规则 · ", "Configure · ") + a.title })),
+    ...(plugins ?? []).filter(p => selectedPlugins.has(p.slug)).map(p => ({ kind: "plugin" as const, key: p.slug, name: tr("管理插件 · ", "Manage · ") + p.manifest.name })),
+  ];
+  const selectedStart = !isStandalonePlugin && starts.find(s => s.kind + ":" + s.key === startChoice);
+  const start = selectedStart && (initialSelection?.start?.kind === selectedStart.kind && initialSelection.start.key === selectedStart.key
+    ? initialSelection.start : { kind: selectedStart.kind, key: selectedStart.key });
   const buildPayload = () => ({
+    ...(start ? { start } : {}),
     title: title.trim() || preflight?.suggestedTitle || tr("我的 Keyline 模板", "My Keyline Template"),
     slug: slug.trim() || undefined,
     summary: summary.trim(),
@@ -722,16 +744,22 @@ export function TemplateShareModal({
               </div>
             )}
 
-            {schedules.length > 0 && (
+            {schedules.length + shareableFlows.length > 0 && (
               <div className="kl-pack-checklist" data-priority={initialSelection?.scheduleIds?.length ? "true" : undefined}>
                 <div style={{ fontSize: 11.5, color: "var(--keyline-text-secondary)", fontWeight: 600 }}>
                   {tr(
-                    "定时任务（导入后暂停） ({selected}/{total})",
-                    "Schedules (paused on import) ({selected}/{total})",
-                    { selected: selectedSchedules.size, total: schedules.length },
+                    "自动化规则（导入后暂停） ({selected}/{total})",
+                    "Automations (paused on import) ({selected}/{total})",
+                    { selected: selectedSchedules.size, total: schedules.length + shareableFlows.length },
                   )}
                 </div>
-                {schedules.map((sch) => (
+                {shareableFlows.some(f => selectedSchedules.has(f.id)) && (
+                  <div className="kl-pack-check-sub">{tr(
+                    "事件会分享筛选条件、字段名、回写建议和指令，请检查内容。接收人需自行绑定来源、项目和账号。",
+                    "Event filters, field names, draft updates and instructions are shared. Check them first. Recipients bind their own source, project and account.",
+                  )}</div>
+                )}
+                {[...schedules, ...shareableFlows].map((sch) => (
                   <label key={sch.id} className="kl-pack-check-item"
                     data-priority={initialSelection?.scheduleIds?.includes(sch.id) ? "true" : undefined}>
                     <input
@@ -741,7 +769,10 @@ export function TemplateShareModal({
                     />
                     <div className="kl-pack-check-main">
                       <div><strong>{sch.title}</strong></div>
-                      <div className="kl-pack-check-sub">{sch.text.slice(0, 90)}</div>
+                      <div className="kl-pack-check-sub">{"text" in sch ? sch.text.slice(0, 90) :
+                        [formatSignalSourceKindLabel(sch.source.kind), sch.filter.textPattern,
+                          ...((sch.filter.fieldPredicates ?? []).map(p => [p.field, p.op, p.value].join(" "))),
+                          "promptTemplate" in sch.target && sch.target.promptTemplate].filter(Boolean).join(" · ")}</div>
                     </div>
                   </label>
                 ))}
@@ -887,6 +918,16 @@ export function TemplateShareModal({
               />
             </div>
 
+            {!isStandalonePlugin && starts.length > 0 && (
+              <div className="kl-pack-field">
+                <label htmlFor="pack-start">{tr("安装后的首选操作", "First action after installation")}</label>
+                <select id="pack-start" className="kl-pack-input" value={selectedStart ? startChoice : ""}
+                  onChange={event => setStartChoice(event.target.value)}>
+                  <option value="">{tr("仅展示已安装内容", "Show installed items only")}</option>
+                  {starts.map(item => <option key={item.kind + item.key} value={item.kind + ":" + item.key}>{item.name}</option>)}
+                </select>
+              </div>
+            )}
             <div className="kl-pack-field">
               <label>{tr("使用说明（可选，展示在分享页与安装弹窗）", "Usage Notes (optional, shown on share page and install modal)")}</label>
               <textarea
