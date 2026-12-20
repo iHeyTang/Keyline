@@ -508,7 +508,11 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
     assert.equal(wechatPreflight.suggestedKind, "plugin");
     assert.equal(wechatPreflight.suggestedSlug, "agent-wechat");
     assert.equal(wechatPreflight.isStandalonePlugin, true);
-    assert.match(wechatPreflight.suggestedIcon ?? "", /^data:image\/svg\+xml;base64,/);
+    const entries = extractZipArchive(Buffer.from(wechatB64, "base64"));
+    const { icon } = JSON.parse(entries.find(entry => entry.name === "manifest.json").data);
+    const image = entries.find(entry => entry.name === icon).data;
+    assert.match(wechatPreflight.suggestedIcon ?? "", /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,/);
+    assert.equal(wechatPreflight.suggestedIcon.split(",")[1], image.toString("base64"));
     assert.equal(wechatPreflight.pluginPreviews["agent-wechat"]?.checksumVerified, true);
 
     const wechatInstall = await engineC.handle("marketplace_install_remix", {
