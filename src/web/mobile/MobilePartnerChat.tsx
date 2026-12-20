@@ -270,6 +270,7 @@ export function MobilePartnerChat({
               }`}
             />
             <span>
+              {store.workstations.length > 1 && (isRunning || !store.workstationOnline) ? `${store.computerLabel} · ` : ""}
               {isRunning
                 ? formatLiveChatPhaseLabel(activeChatRun?.phase ?? activeRuns[0]?.phase)
                 : store.workstationOnline ? store.workstationName : tr("离线排队", "Queue Mode")}
@@ -439,6 +440,7 @@ export function MobilePartnerChat({
       </div>
 
       <MobileComposer
+        draftSlot={store.draftSlot("chat", target.channelId)}
         placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}
         running={isRunning}
         hintText={

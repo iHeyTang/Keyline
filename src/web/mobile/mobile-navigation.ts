@@ -23,19 +23,19 @@ interface MobileLocation {
   rootScrollY: number;
 }
 
-function initialLocation(accountId: string): MobileLocation {
+function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"): MobileLocation {
   const location = window.history.state?.keylineMobile as MobileLocation | undefined;
   return location?.accountId === accountId
     ? location
-    : { accountId, tab: "tasks", pages: [], picker: null, rootScrollY: 0 };
+    : { accountId, tab: fallbackTab, pages: [], picker: null, rootScrollY: 0 };
 }
 
 function writeLocation(location: MobileLocation, mode: "pushState" | "replaceState") {
   window.history[mode]({ ...window.history.state, keylineMobile: location }, "");
 }
 
-export function useMobileNavigation(accountId: string) {
-  const [location, setLocation] = useState(() => initialLocation(accountId));
+export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTab) {
+  const [location, setLocation] = useState(() => initialLocation(accountId, fallbackTab));
   // Keep invite codes out of browser history and discard them on back/forward.
   const [teamInvite, setTeamInvite] = useState("");
   const goingBack = useRef(false);
@@ -57,7 +57,7 @@ export function useMobileNavigation(accountId: string) {
   useEffect(() => {
     const previousRestoration = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
-    writeLocation(initialLocation(accountId), "replaceState");
+    writeLocation(initialLocation(accountId, fallbackTab), "replaceState");
 
     const onPop = () => {
       goingBack.current = false;

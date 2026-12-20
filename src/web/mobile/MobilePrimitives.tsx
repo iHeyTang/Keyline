@@ -11,6 +11,7 @@ import {
   type ReactNode,
   type TouchEvent,
 } from "react";
+import { useMobileDraft, type DraftSlot } from "./mobile-draft.ts";
 import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -647,6 +648,7 @@ export interface MobileUploadedAttachment {
 }
 
 export function MobileComposer({
+  draftSlot,
   placeholder,
   disabled,
   running,
@@ -655,6 +657,7 @@ export function MobileComposer({
   onStop,
   onUploadFiles,
 }: {
+  draftSlot: DraftSlot;
   placeholder: string;
   disabled?: boolean;
   running?: boolean;
@@ -665,8 +668,7 @@ export function MobileComposer({
 }) {
   const { tr } = useI18n();
   const showNotice = useNotice();
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<MobileUploadedAttachment[]>([]);
+  const { draft: { text, attachments }, edit, setAttachments, clearSubmitted } = useMobileDraft(draftSlot);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -710,8 +712,7 @@ export function MobileComposer({
     setSending(true);
     try {
       await onSend(payloadText, payloadAtts);
-      setText("");
-      setAttachments([]);
+      clearSubmitted();
       if (textareaRef.current) {
         textareaRef.current.style.height = "24px";
       }
@@ -780,7 +781,7 @@ export function MobileComposer({
             placeholder={placeholder}
             value={text}
             disabled={disabled}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => edit({ text: e.target.value })}
           />
         </div>
 

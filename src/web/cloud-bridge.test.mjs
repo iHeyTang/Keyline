@@ -536,6 +536,7 @@ test("personal requests and events follow the selected computer, including when 
       bridge.handleWsFrame({ type: "approval:request", approvalId: device.deviceId, requestDeviceId: device.deviceId });
     }
     assert.deepEqual(events, ["Mac"]);
+    assert.deepEqual(bridge.getSnapshot().approvalDeviceIds, new Set([mac.deviceId, laptop.deviceId]));
     assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [mac.deviceId]);
     await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
     assert.equal(bridge.getSnapshot().lastRecordAt, 12345);
@@ -555,6 +556,8 @@ test("personal requests and events follow the selected computer, including when 
     bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
     assert.equal(bridge.getSnapshot().workstationState, "unavailable");
     assert.equal(bridge.getSnapshot().pendingApprovals.length, 0);
+    bridge.handleWsFrame({ type: "approval:resolved", approvalId: laptop.deviceId });
+    assert.deepEqual(bridge.getSnapshot().approvalDeviceIds, new Set([mac.deviceId]));
     await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"));
     assert.equal(calls.length, 4);
     bridge.handleWsFrame({ type: "presence:update", devices: [mac, { ...laptop, online: true }] });

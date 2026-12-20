@@ -8,8 +8,8 @@ import {
   MobileBottomSheet,
   MobileNavBar,
   PaperclipIcon,
-  type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
+import { useMobileDraft } from "./mobile-draft.ts";
 import type { MobileTaskPicker } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
@@ -31,10 +31,8 @@ export function MobileNewTaskPage({
   const { tr } = useI18n();
   const activeAgents = store.agents.filter((agent) => !agent.archived);
   const activeProjects = store.projects.filter((project) => !project.archived);
-  const [text, setText] = useState("");
-  const [ownerAgentId, setOwnerAgentId] = useState("");
-  const [projectId, setProjectId] = useState(defaultProjectId ?? "");
-  const [attachments, setAttachments] = useState<MobileUploadedAttachment[]>([]);
+  const { draft, edit, setAttachments, clearSubmitted } = useMobileDraft(store.draftSlot("new", defaultProjectId ?? ""));
+  const { text, attachments, ownerAgentId, projectId = defaultProjectId } = draft;
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -77,6 +75,7 @@ export function MobileNewTaskPage({
         ...(project ? { projectId: project.id } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
+      clearSubmitted();
       onCreated(taskId);
     } catch (error) {
       store.showToast(
@@ -119,7 +118,7 @@ export function MobileNewTaskPage({
                 className="m-textarea"
                 placeholder={tr("描述要完成的目标和要求", "Describe the goal and requirements")}
                 value={text}
-                onChange={(event) => setText(event.target.value)}
+                onChange={(event) => edit({ text: event.target.value })}
                 disabled={submitting}
               />
             </div>
@@ -202,7 +201,9 @@ export function MobileNewTaskPage({
             {submitting && <span className="m-spinner is-sm" />}
             {store.workstationOnline
               ? tr("创建并派发", "Create & Dispatch")
-              : tr("排队，等待这台电脑上线", "Queue until this computer is online")}
+              : store.workstations.length > 1 && store.computerLabel.length <= 12
+                ? tr("排队，等「{name}」上线", "Queue for {name}", { name: store.computerLabel })
+                : tr("排队，等待这台电脑上线", "Queue until this computer is online")}
           </button>
         </footer>
       </form>
@@ -223,7 +224,7 @@ export function MobileNewTaskPage({
                 className="m-list-cell"
                 aria-pressed={selected}
                 onClick={() => {
-                  setOwnerAgentId(agent.id);
+                  edit({ ownerAgentId: agent.id });
                   onBack();
                 }}
               >
@@ -249,7 +250,7 @@ export function MobileNewTaskPage({
                 className="m-list-cell"
                 aria-pressed={selected}
                 onClick={() => {
-                  setProjectId(item.id);
+                  edit({ projectId: item.id });
                   onBack();
                 }}
               >

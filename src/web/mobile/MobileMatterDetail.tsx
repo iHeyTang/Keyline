@@ -300,6 +300,7 @@ export function MobileMatterDetail({
             <>
               <MatterStatusGlyph kind={sidebarStatus.iconKind} />
               <span>
+                {store.workstations.length > 1 ? `${store.computerLabel} · ` : ""}
                 {sidebarStatus.statusLabel}
                 {owner ? ` · ${owner.name}` : ""}
               </span>
@@ -782,6 +783,7 @@ export function MobileMatterDetail({
       )}
 
       <MobileComposer
+        draftSlot={store.draftSlot("task", taskId)}
         placeholder={
           isRunning
             ? tr("继续补充要求或插话指导…", "Send a steer or follow-up…")

@@ -1,0 +1,207 @@
+import { useEffect, useState } from "react";
+import { useI18n } from "../../shared/i18n.ts";
+import { formatMobileTime, formatPlatformLabel, type MobileRootTab } from "./mobile-helpers.ts";
+import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+import {
+  CheckIcon, ChevronDownIcon, ChevronRightIcon, ComputerIcon, MobileBottomSheet, MobileNavBar, RefreshIcon,
+} from "./MobilePrimitives.tsx";
+
+interface ComputerProps {
+  store: MobileWorkspaceStore;
+  onSelect: (id: string) => void;
+  onManage: () => void;
+}
+
+function ComputerList({ store, onSelect, onManage }: ComputerProps) {
+  const { tr } = useI18n();
+  return (
+    <div className="m-computers">
+      {store.workstations.map(computer => {
+        const current = computer.deviceId === store.bridge.workstation?.deviceId;
+        const pending = store.bridge.approvalDeviceIds.has(computer.deviceId);
+        const seen = !computer.online && formatMobileTime(computer.lastSeenAt);
+        const duplicate = store.workstations.some(peer => peer !== computer && peer.name === computer.name);
+        return (
+          <button
+            key={computer.deviceId}
+            type="button"
+            className="m-computer-row"
+            data-computer-id={computer.deviceId}
+            aria-pressed={current}
+            onClick={() => onSelect(computer.deviceId)}
+          >
+            <ComputerIcon />
+            <span className="m-computer-copy">
+              <strong>{computer.name}</strong>
+              <span>
+                <i className={computer.online ? "m-live-dot" : "m-live-dot is-off"} />
+                {computer.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                {duplicate && ` · ${formatPlatformLabel(computer.platform)} · ${computer.deviceId.slice(-4)}`}
+                {seen && tr(" · 最后在线 {time}", " · Last seen {time}", { time: seen })}
+                {pending && tr(" · 有待审批", " · Pending review")}
+                {current && store.canSwitchOrganization && tr(" · 切换工作区 ›", " · Switch workspace ›")}
+              </span>
+            </span>
+            {current && <CheckIcon />}
+          </button>
+        );
+      })}
+      <button type="button" className="m-computer-row is-manage" onClick={onManage}>
+        {tr("管理设备", "Manage devices")} <ChevronRightIcon />
+      </button>
+    </div>
+  );
+}
+
+export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage }: ComputerProps & {
+  chooseWorkspace: boolean;
+}) {
+  const { tr } = useI18n();
+  const [sheet, setSheet] = useState<"computer" | "workspace" | null>(chooseWorkspace ? "workspace" : null);
+  const { workstation, approvalDeviceIds } = store.bridge;
+  const multiple = store.workstations.length > 1;
+  useEffect(() => {
+    if (sheet === "workspace" && !store.loading && !store.canSwitchOrganization) setSheet(null);
+    if (sheet === "computer" && !multiple) setSheet(null);
+  }, [sheet, store.loading, store.canSwitchOrganization, multiple]);
+  if (!workstation || (!multiple && !store.canSwitchOrganization)) return null;
+
+  const workspace = store.canSwitchOrganization ? store.activeOrg : null;
+  const pendingElsewhere = store.workstations.some(c => c.deviceId !== workstation.deviceId && approvalDeviceIds.has(c.deviceId));
+  const pickerTitle = multiple ? tr("切换电脑", "Switch computer") : tr("切换个人工作区", "Switch personal workspace");
+  const label = [multiple && workstation.name, workspace?.name].filter(Boolean).join(" · ");
+  const close = () => setSheet(null);
+  const openWorkspace = sheet === "workspace" && !!workspace;
+  const openComputer = sheet === "computer" && multiple;
+
+  return (
+    <>
+      <button
+        type="button"
+        className="m-workstation-trigger"
+        aria-label={`${pickerTitle} · ${label}${pendingElsewhere ? tr(" · 其他电脑有待审批", " · Pending review elsewhere") : ""}`}
+        title={label}
+        aria-haspopup="dialog"
+        aria-expanded={openComputer || openWorkspace}
+        onClick={() => setSheet(multiple ? "computer" : "workspace")}
+      >
+        {multiple
+          ? <i className={workstation.online ? "m-live-dot" : "m-live-dot is-off"} />
+          : <i className="m-org-dot" style={{ background: workspace?.color || "var(--m-text)" }} />}
+        <span className="m-computer-label">
+          <span>{multiple ? store.computerLabel : workspace?.name}</span>
+          {multiple && workspace && <small>{workspace.name}</small>}
+        </span>
+        <ChevronDownIcon />
+        {pendingElsewhere && <i className="m-computer-pending" />}
+      </button>
+      <MobileBottomSheet
+        open={openComputer || openWorkspace}
+        title={openComputer ? pickerTitle : tr("切换个人工作区", "Switch personal workspace")}
+        onClose={close}
+      >
+        {openComputer ? (
+          <ComputerList
+            store={store}
+            onManage={() => { close(); onManage(); }}
+            onSelect={id => {
+              if (id === workstation.deviceId && workspace) setSheet("workspace");
+              else { close(); onSelect(id); }
+            }}
+          />
+        ) : (
+          <>
+            {multiple && (
+              <button type="button" className="m-computer-return" onClick={() => setSheet("computer")}>
+                <ComputerIcon />{workstation.name}<ChevronDownIcon />
+              </button>
+            )}
+            {store.availableOrganizations.map(org => {
+              const selected = org.id === workspace?.id;
+              return (
+                <button
+                  key={org.id}
+                  type="button"
+                  className={`m-action-item${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    close();
+                    if (!selected) void store.switchOrganization(org.id);
+                  }}
+                >
+                  <i className="m-org-dot" style={{ background: org.color || "var(--m-text)" }} />
+                  <span className="m-computer-org">{org.name}</span>
+                  {selected && <CheckIcon />}
+                </button>
+              );
+            })}
+          </>
+        )}
+      </MobileBottomSheet>
+    </>
+  );
+}
+
+export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, onTeams }: ComputerProps & {
+  tab: MobileRootTab;
+  autoOpen: boolean;
+  onTeams: () => void;
+}) {
+  const { tr } = useI18n();
+  const state = store.bridge.workstationState;
+  const [open, setOpen] = useState(() => autoOpen && state === "choose");
+  const canSelect = store.workstations.length > 0 && (state === "choose" || state === "unavailable");
+  const title = state === "unsupported" ? tr("云服务需要升级", "Service update required")
+    : state === "error" ? tr("暂时无法读取电脑列表", "Unable to load computers")
+    : state === "unavailable" ? tr("指定的电脑不可用", "Computer unavailable")
+    : canSelect ? tr("选择要访问的电脑", "Choose a computer")
+    : tr("连接你的电脑", "Connect your computer");
+  return (
+    <>
+      <MobileNavBar
+        title={tab === "tasks" ? tr("任务", "Tasks") : tab === "partners" ? tr("伙伴", "Partners") : tr("审批", "Approvals")}
+        right={
+          <button type="button" className="m-nav-icon-btn" aria-label={tr("刷新电脑列表", "Refresh computers")}
+            onClick={() => { void store.refreshDevices(); }}>
+            <RefreshIcon />
+          </button>
+        }
+      />
+      <div className="m-empty">
+        <div className="m-empty-icon"><ComputerIcon /></div>
+        <h3>{title}</h3>
+        <p>{state === "unsupported"
+          ? tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection.")
+          : canSelect
+            ? tr("任务、伙伴和审批来自你选择的电脑。团队资料可以直接访问。", "Tasks, partners and approvals belong to the selected computer. Team resources are available independently.")
+            : state === "error"
+              ? tr("请稍后刷新。你仍可访问团队资料。", "Try refreshing later. Team resources remain available.")
+              : tr("在电脑上打开 Keyline 并登录同一账号。你也可以直接访问团队资料。", "Open Keyline on your computer and sign in with this account. You can also access your teams directly.")}</p>
+        {canSelect && <button type="button" className="m-btn m-btn-primary m-btn-sm" onClick={() => setOpen(true)}>
+          {tr("选择电脑", "Choose computer")}
+        </button>}
+        <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={onTeams}>
+          {tr("我的团队", "My Teams")}
+        </button>
+      </div>
+      <MobileBottomSheet open={open && canSelect} title={tr("选择电脑", "Choose computer")} onClose={() => setOpen(false)}>
+        <ComputerList store={store} onSelect={onSelect} onManage={() => { setOpen(false); onManage(); }} />
+      </MobileBottomSheet>
+    </>
+  );
+}
+
+export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceStore; tab: MobileRootTab }) {
+  const { tr, formatDateTime } = useI18n();
+  const saved = store.bridge.lastRecordAt;
+  return (
+    <div className="m-workstation-notice" role="status">
+      {tab === "approvals"
+        ? tr("电脑离线，暂不可审批", "Computer offline · Approvals paused")
+        : saved
+          ? tr("电脑离线 · 显示 {time} 的记录", "Computer offline · Saved {time}", {
+              time: formatDateTime(saved, { dateStyle: "short", timeStyle: "short" }),
+            })
+          : store.loading ? tr("电脑离线", "Computer offline") : tr("电脑离线 · 暂无保存的记录", "Computer offline · No saved records")}
+    </div>
+  );
+}

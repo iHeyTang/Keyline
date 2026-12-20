@@ -346,32 +346,69 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   background: var(--m-row-press);
 }
 
-.m-org-pill-btn {
-  appearance: none;
-  border: 0;
-  background: var(--m-surface-subtle);
-  height: 30px;
-  max-width: 124px;
-  padding: 0 9px 0 8px;
-  border-radius: 8px;
+.m-workstation-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  font-weight: 560;
+  gap: 5px;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 3px 0 6px;
+  border: 0;
+  background: transparent;
   color: var(--m-text);
+  font-size: 14px;
+  font-weight: 580;
   cursor: pointer;
 }
 
-.m-org-pill-btn span {
+.m-workstation-trigger:active { opacity: .6; }
+.m-workstation-trigger svg, .m-computer-row svg, .m-computer-return svg { flex: none; }
+.m-computer-label { min-width: 0; text-align: start; }
+.m-computer-label > * {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.m-org-pill-btn:active {
-  background: var(--m-surface-control);
+.m-computer-label small { font-size: 11px; color: var(--m-text-2); font-weight: 450; }
+.m-computer-pending { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--m-accent); }
+
+.m-workstation-notice {
+  padding: 6px 12px;
+  color: var(--m-text-2);
+  background: var(--m-surface-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
 }
+
+.m-computer-row, .m-computer-return {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  gap: 13px;
+  padding: 13px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--m-text);
+  cursor: pointer;
+  font-size: 15px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.m-computer-row + .m-computer-row { border-top: .5px solid var(--m-hairline-strong); }
+.m-computer-row:active, .m-computer-return:active { background: var(--m-row-press); }
+.m-computer-row.is-manage { justify-content: space-between; }
+.m-computer-row[aria-pressed="true"] > svg:last-child { color: var(--m-accent); }
+.m-computer-copy { flex: 1; min-width: 0; }
+.m-computer-copy strong { display: block; font-weight: 600; margin-bottom: 3px; }
+.m-computer-copy > span { font-size: 12.5px; color: var(--m-text-2); }
+.m-computer-copy .m-live-dot { margin: 0 5px 1px 0; }
+.m-computer-org { flex: 1; text-align: start; overflow-wrap: anywhere; }
 
 .m-org-dot {
   width: 7px;

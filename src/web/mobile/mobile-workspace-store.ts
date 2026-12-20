@@ -24,6 +24,8 @@ import {
 import {
   mergePendingApprovals,
 } from "./mobile-helpers.ts";
+import { shortComputerName } from "../workstation-presentation.ts";
+import { mobileDraftKey, type MobileSession } from "./mobile-session.ts";
 import type { MobileUploadedAttachment } from "./MobilePrimitives.tsx";
 
 interface WorkspaceBundlePayload {
@@ -42,7 +44,7 @@ interface WorkspaceBundlePayload {
   activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
-export function useMobileWorkspace({ silentInitialSync = false } = {}) {
+export function useMobileWorkspace(session: MobileSession, { silentInitialSync = false } = {}) {
   const { tr } = useI18n();
   const bridge = useSyncExternalStore(cloudBridge.subscribeState, cloudBridge.getSnapshot);
 
@@ -391,10 +393,15 @@ export function useMobileWorkspace({ silentInitialSync = false } = {}) {
     loading,
     refreshing,
     workspaceVersion,
+    draftSlot: (kind: "new" | "chat" | "task", id: string) => ({
+      cache: session.drafts,
+      key: mobileDraftKey(bridge.workstation?.deviceId ?? "", activeOrgId, kind, id),
+    }),
     availableOrganizations,
     canSwitchOrganization: workstationOnline && availableOrganizations.length > 1,
     workstationOnline,
     workstationName,
+    computerLabel: shortComputerName(workstationName, workstations),
     activeOrgId,
     activeOrg,
     projects,

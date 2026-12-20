@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import {
   APPROVAL_ACTION_KIND_LABELS,
@@ -19,9 +19,11 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalsTab({
   store,
+  leading,
   onOpenMatter,
 }: {
   store: MobileWorkspaceStore;
+  leading: ReactNode;
   onOpenMatter: (taskId: string) => void;
 }) {
   const { tr } = useI18n();
@@ -36,9 +38,10 @@ export function MobileApprovalsTab({
   return (
     <>
       <MobileNavBar
+        left={leading}
         title={tr("审批", "Approvals")}
         subtitle={
-          !store.workstationOnline ? tr("电脑离线，暂不可审批", "Computer offline · Review unavailable")
+          !store.workstationOnline ? null
           : approvals.length > 0
             ? tr("{count} 项等待你确认", "{count} waiting for you", { count: approvals.length })
             : tr("全部已处理", "All caught up")
@@ -60,7 +63,7 @@ export function MobileApprovalsTab({
           <div className="m-empty-icon">
             <ApprovalsTabIcon active />
           </div>
-          <h3>{tr("暂无待审批事项", "No Pending Approvals")}</h3>
+          <h3>{store.workstationOnline ? tr("暂无待审批事项", "No Pending Approvals") : tr("电脑上线后可查看审批", "Review requests when the computer returns")}</h3>
           <p>
             {tr(
               "所选电脑在线时，你可以在这里确认伙伴的操作请求。",
