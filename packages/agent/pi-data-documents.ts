@@ -165,24 +165,24 @@ function cellValue(raw: string, type: string, shared: string[]): Cell {
   return raw.replace(/_x([0-9a-f]{4})_/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 }
 
-export async function workbook(bytes: Buffer, sheet?: string) {
+export async function openWorkbook(bytes: Buffer) {
   const parts = await unpack(bytes);
   const links = relationships(parts, "xl", "workbook", /^xl\/worksheets\/[^/]+\.xml$/);
   const dates = dateStyles(parts);
   let epoch1904 = false;
   const sheets = new Map<string, string>();
+  const hidden = new Set<string>();
   xml(parts, "xl/workbook.xml", {
     open(tag, a) {
       if (tag === "workbookPr") epoch1904 = a.date1904 === "1" || a.date1904 === "true";
       const path = links.get(a["r:id"]);
-      if (tag === "sheet" && a.name && path) sheets.set(a.name, path);
+      if (tag === "sheet" && a.name && path) {
+        sheets.set(a.name, path);
+        if (a.state === "hidden" || a.state === "veryHidden") hidden.add(a.name);
+      }
     },
   });
   const names = [...sheets.keys()];
-  const selected = sheet ?? names[0];
-  const path = sheets.get(selected);
-  if (!path) throw new Error("工作表不存在，可选 " + names.join("、").slice(0, 500));
-
   const shared: string[] = [];
   if (parts.has("xl/sharedStrings.xml")) {
     let word = "";
@@ -194,43 +194,61 @@ export async function workbook(bytes: Buffer, sheet?: string) {
       },
     });
   }
-  let col = 0, cells = 0, size = 0, raw = "", type = "", formula = false, formulas = 0, isDate = false;
-  let row: Cell[] = [];
-  const rows: Cell[][] = [];
-  xml(parts, path, {
-    open(tag, a) {
-      if (tag === "row") row = [];
-      if (tag === "f") { formula = true; formulas++; }
-      if (tag !== "c") return;
-      raw = "";
-      type = a.t ?? "n";
-      isDate = dates.has(Number(a.s ?? 0));
-      formula = false;
-      col = row.length;
-      if (a.r) {
-        if (!/^[A-Z]{1,3}\d+$/.test(a.r)) throw new Error("工作表单元格地址无效。");
-        col = 0;
-        for (const ch of a.r.match(/^[A-Z]+/)![0]) col = col * 26 + ch.charCodeAt(0) - 64;
-        col--;
-      }
-      if (col < row.length || col >= MAX_COLUMNS) throw new Error("工作表列顺序异常或超过 256 列。");
-    },
-    text(tag, text) { if (tag === "v" || tag === "t") raw += text; },
-    close(tag) {
-      if (tag === "c") {
-        if (formula && !raw) throw new Error("公式未缓存结果，请先在表格软件中重新计算并保存。");
-        while (row.length < col) row.push(null);
-        const value = cellValue(raw, type, shared);
-        if ((size += String(value).length) > MAX_TEXT) throw new Error("表格内容超过限制。");
-        row.push(isDate && typeof value === "number" ? excelDate(value, epoch1904) : value);
-      }
-      if (tag === "row" && row.length) {
-        if (rows.length > MAX_ROWS || (cells += row.length) > MAX_CELLS) throw new Error("工作表数据过多，请拆分。");
-        rows.push(row);
-      }
-    },
-  });
-  return { rows, sheet: selected, sheets: names.slice(0, 40), formulas };
+  return { visible: names.filter(name => !hidden.has(name)), readSheet };
+  function readSheet(sheet?: string, preserveRows = false) {
+    const selected = sheet ?? names[0];
+    const path = sheets.get(selected);
+    if (!path) throw new Error("工作表不存在，可选 " + names.join("、").slice(0, 500));
+
+    let col = 0, cells = 0, size = 0, raw = "", type = "", formula = false, formulas = 0, isDate = false;
+    let row: Cell[] = [];
+    const rows: Cell[][] = [];
+    xml(parts, path, {
+      open(tag, a) {
+        if (tag === "row") {
+          row = [];
+          const rowNumber = Number(a.r);
+          if (preserveRows && Number.isInteger(rowNumber) && rowNumber > 0) {
+            if (rowNumber > MAX_ROWS) throw new Error("工作表行号超出限制，请减少空行。");
+            while (rows.length < rowNumber - 1) rows.push([]);
+          }
+        }
+        if (tag === "f") { formula = true; formulas++; }
+        if (tag !== "c") return;
+        raw = "";
+        type = a.t ?? "n";
+        isDate = dates.has(Number(a.s ?? 0));
+        formula = false;
+        col = row.length;
+        if (a.r) {
+          if (!/^[A-Z]{1,3}\d+$/.test(a.r)) throw new Error("工作表单元格地址无效。");
+          col = 0;
+          for (const ch of a.r.match(/^[A-Z]+/)![0]) col = col * 26 + ch.charCodeAt(0) - 64;
+          col--;
+        }
+        if (col < row.length || col >= MAX_COLUMNS) throw new Error("工作表列顺序异常或超过 256 列。");
+      },
+      text(tag, text) { if (tag === "v" || tag === "t") raw += text; },
+      close(tag) {
+        if (tag === "c") {
+          if (formula && !raw) throw new Error("公式未缓存结果，请先在表格软件中重新计算并保存。");
+          while (row.length < col) row.push(null);
+          const value = cellValue(raw, type, shared);
+          if ((size += String(value).length) > MAX_TEXT) throw new Error("表格内容超过限制。");
+          row.push(isDate && typeof value === "number" ? excelDate(value, epoch1904) : value);
+        }
+        if (tag === "row" && row.length) {
+          if (rows.length > MAX_ROWS || (cells += row.length) > MAX_CELLS) throw new Error("工作表数据过多，请拆分。");
+          rows.push(row);
+        }
+      },
+    });
+    return { rows, sheet: selected, sheets: names.slice(0, 40), formulas };
+  }
+}
+
+export async function workbook(bytes: Buffer, sheet?: string) {
+  return (await openWorkbook(bytes)).readSheet(sheet);
 }
 
 export async function extractDocument(file: DataFile, sheet?: string): Promise<{

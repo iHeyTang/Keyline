@@ -15,6 +15,7 @@ mod launcher;
 mod permissions;
 mod platform;
 mod qr_decode;
+mod table_ocr;
 mod records;
 mod session_lifecycle;
 mod shortcut;

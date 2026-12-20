@@ -30,3 +30,16 @@ test("Identify the unreadable or incorrectly encoded file instead of importing d
   }
   await assert.rejects(readTextDrop([ok, { name: "c.txt", size: 1, arrayBuffer() { throw new Error(); } }], {}), /c.txt/);
 });
+
+test("An opted-in mixed batch keeps its other materials and labels failures separately", async () => {
+  const files = [new File(["csv"], "原表.csv"), new File(["raw"], "扫描.PDF"), new File(["x"], "旧表.xls"), new File([Uint8Array.of(0xff)],"损坏.csv")];
+  const batch = await readTextDrop(files, {extensions:["csv","pdf"], extract:async (name,mime,bytes)=>{
+    assert.equal(new TextDecoder().decode(bytes), "raw");
+    return {name,mime,sheets:[{name:"第 1 页",text:"门店,库存\n西湖,3"}]};
+  }});
+  assert.deepEqual(batch.map(f=>f.name),files.map(f=>f.name));
+  assert.equal(batch[0].text,"csv");
+  assert.equal(batch[1].sheets[0].text,"门店,库存\n西湖,3");
+  assert.ok(batch[2].error);
+  assert.match(batch[3].error,/UTF-8/);
+});

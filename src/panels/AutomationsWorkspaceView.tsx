@@ -19,6 +19,7 @@ import { CapabilityPanel } from "./CapabilityPanel";
 import { Button, Modal, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
+import { AutomationDeliveryStatus, type DeliveryControls } from "./AutomationDeliveryStatus";
 import { AutomationCenterView } from "./AutomationCenterView";
 import { SignalFlowEditorModal } from "./SignalFlowEditorModal";
 import {
@@ -343,10 +344,23 @@ export function AutomationsWorkspaceView({
     }
   }, [selectedRuleKey, focusedRule]);
 
+  const deliveryControls: DeliveryControls = {
+    orgId, onSetupSource,
+    onDeliveryChange(receipt) {
+      const apply = (rows: MatterSummary[]) => rows.map(row => row.task.id === receipt.taskId &&
+        (!row.automationDelivery || row.automationDelivery.updatedAt <= receipt.updatedAt)
+        ? { ...row, automationDelivery: receipt } : row);
+      setFetchedScopeMatters(apply);
+      setFetchedRuleMatters(apply);
+      setFetchNonce(n => n + 1);
+    },
+  };
   const prevOrgIdRef = useRef<string | null>(orgId);
   useEffect(() => {
     if (prevOrgIdRef.current === orgId) return;
     prevOrgIdRef.current = orgId;
+    setFetchedScopeMatters([]);
+    setFetchedRuleMatters([]);
     setSelectedRuleKey(null);
     setDetailMatterId(null);
     setSearchQuery("");
@@ -400,6 +414,21 @@ export function AutomationsWorkspaceView({
     ),
     [matters, fetchedScopeMatters, fetchedRuleMatters],
   );
+  // Live task updates arrive separately from channel receipts. Refresh on
+  // completion, and only poll while the channel is still accepting a message.
+  const latestFinish = matters.reduce((latest, m) => m.task.automationSource && m.task.finishedAt
+    ? Math.max(latest, m.task.finishedAt) : latest, 0);
+  useEffect(() => {
+    if (!latestFinish) return;
+    const timer = window.setTimeout(() => setFetchNonce(n => n + 1), 450);
+    return () => window.clearTimeout(timer);
+  }, [latestFinish]);
+  const sending = mergedAutomationMatters.some(m => m.automationDelivery?.status === "sending");
+  useEffect(() => {
+    if (!sending) return;
+    const timer = window.setInterval(() => setFetchNonce(n => n + 1), 3000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
   const allScopedAutomationMatters = useMemo(
     () => filterAutomationTriggeredMatters({
       matters: mergedAutomationMatters,
@@ -423,7 +452,7 @@ export function AutomationsWorkspaceView({
   const automationMattersById = useMemo(() => {
     const map = new Map<string, MatterSummary>(mattersById);
     for (const m of mergedAutomationMatters) {
-      if (!map.has(m.task.id)) map.set(m.task.id, m);
+      map.set(m.task.id, m);
     }
     return map;
   }, [mattersById, mergedAutomationMatters]);
@@ -991,15 +1020,22 @@ export function AutomationsWorkspaceView({
                 )}
               </div>
             );
-            return renderMatterDetail(detailMatterId, {
+            const selected = automationMattersById.get(detailMatterId);
+            const rule = selected?.task.scheduleId ? schedules.find(item => item.id === selected.task.scheduleId) : undefined;
+            return <>
+              {selected?.automationDelivery && <AutomationDeliveryStatus key={detailMatterId} detail
+                {...deliveryControls} receipt={selected.automationDelivery}
+                onEdit={rule && onEditSchedule ? () => onEditSchedule(rule) : undefined} />}
+              {renderMatterDetail(detailMatterId, {
               sidebarToggle: automationDetailLeading,
               onToggleProjectWiki: toggleProjectWiki,
               projectWikiActive: false,
               fallbackMatter: automationMattersById.get(detailMatterId),
               onBack: closeMatterDetail,
-            });
+            })}</>;
           })() : (
             <AutomationCenterView
+              deliveryControls={deliveryControls}
               viewMode={viewMode}
               onViewModeChange={(mode) => {
                 setViewMode(mode);

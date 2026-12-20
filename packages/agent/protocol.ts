@@ -2288,7 +2288,22 @@ export interface MatterSubtaskPreview {
   assigneeAgentId?: string;
 }
 
+/** Channel acceptance is not a read receipt. Uncertain delivery requires explicit reconciliation. */
+export interface AutomationDelivery {
+  taskId: string;
+  status: "sending" | "accepted" | "failed" | "unknown" | "unchanged";
+  attempts: number;
+  updatedAt: number;
+  reason?: string;
+  destination?: string;
+  externalMessageId?: string;
+  canRetry: boolean;
+  manuallyConfirmed?: boolean;
+  action?: "reconnect" | "check_target" | "verify";
+}
+
 export interface MatterSummary {
+  automationDelivery?: AutomationDelivery;
   task: BackgroundTask;
   ownerAgentId: string;
   collaboratorIds: string[];

@@ -174,7 +174,9 @@ export function mergeAutomationTriggeredMatters(
   // Prefer liveMatters so streaming status / unread / activeAsyncCommands stay fresh.
   for (const m of liveMatters) {
     if (getMatterAutomationSource(m)) {
-      byId.set(m.task.id, m);
+      const receipt = byId.get(m.task.id)?.automationDelivery;
+      byId.set(m.task.id, receipt && (!m.automationDelivery || receipt.updatedAt >= m.automationDelivery.updatedAt)
+        ? { ...m, automationDelivery: receipt } : m);
     }
   }
   return Array.from(byId.values()).sort((a, b) => {

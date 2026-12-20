@@ -1768,11 +1768,12 @@ export class BackgroundStore {
       assertScheduleReady({ ...config, text: input.text, toolId: toolId ?? undefined });
     }
     const sourceChanged = (schedule.toolId ?? null) !== toolId || (schedule.toolInputJson ?? null) !== toolInputJson
-      || (schedule.projectId ?? null) !== projectId || (schedule.toolGateMode ?? "always") !== (toolGateMode ?? "always");
+      || (schedule.projectId ?? null) !== projectId || (schedule.toolGateMode ?? null) !== toolGateMode;
     const analysisChanged = sourceChanged || input.text !== schedule.text || (schedule.playbookId ?? null) !== playbookId
       || targetAgentId !== schedule.targetAgentId || JSON.stringify(config.variableValues ?? {}) !== JSON.stringify(schedule.variableValues ?? {});
     const destinationChanged = (schedule.notifyConnectorBindingId ?? null) !== notifyConnectorBindingId
       || (schedule.notifyExternalChatId ?? null) !== notifyExternalChatId;
+    const clearBaseline = Number(analysisChanged || destinationChanged);
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
       project_id = ?, channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
       playbook_id = ?, tool_id = ?, tool_input_json = ?, tool_gate_mode = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,
@@ -1785,7 +1786,7 @@ export class BackgroundStore {
         projectId, channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
         playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
         Object.keys(config).length ? JSON.stringify(config) : null,
-        Number(analysisChanged), Number(analysisChanged || destinationChanged), Number(analysisChanged || destinationChanged),
+        clearBaseline, clearBaseline, clearBaseline,
         nextAt ?? null, at, id);
     return this.schedule(id);
   }

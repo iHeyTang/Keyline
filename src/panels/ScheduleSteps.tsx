@@ -22,10 +22,14 @@ export function ScheduleSteps({ tools, toolId, onTool, draft, onDraft, model, on
   const { tr } = useI18n();
   const tool = tools.find(t => t.id === toolId);
   const fixedValues = useRef(new Map<string, string>());
-  const gateLabels = {
+  const gateLabels = withPrompt ? {
     always: tr("每次都分析", "Analyze every run"),
     on_non_empty: tr("工具有结果时分析", "Only when the tool returns data"),
     on_change: tr("工具结果有变化时分析", "Only when the tool output changes"),
+  } : {
+    always: tr("保留每次结果", "Keep every result"),
+    on_non_empty: tr("仅保留有内容的结果", "Only nonempty results"),
+    on_change: tr("仅保留有变化的结果", "Only changed results"),
   };
   const sources = {
     "{{date}}": tr("执行日期", "Run date"),
@@ -49,6 +53,14 @@ export function ScheduleSteps({ tools, toolId, onTool, draft, onDraft, model, on
       {!tools.length && <small>{tr("暂无可用的小工具，请先在工具页安装或启用。", "Install or enable a tool in Tools first.")}</small>}
     </div>}
     {tool && <div className="pp-sched-fields">
+      {model.choices.length > 1 && <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="sched-input-kind">{tr("数据来源", "Data source")}</label>
+        <CapsuleSelect id="sched-input-kind" className="pp-onboard-select" variant="compact"
+          value={model.fields[0]?.name} selectedLabel={model.choices.find(f => f.name === model.fields[0]?.name)?.choiceLabel ?? ""}
+          onChange={e => onDraft({ ...draft, inputField: e.target.value })}>
+          {model.choices.map(f => <option key={f.name} value={f.name}>{f.choiceLabel}</option>)}
+        </CapsuleSelect>
+      </div>}
       <div className="pp-sched-inputs">{model.fields.map((field, index) => {
         const id = "sched-input-" + index;
         const value = draft.values[field.name];
@@ -77,16 +89,17 @@ export function ScheduleSteps({ tools, toolId, onTool, draft, onDraft, model, on
         <textarea className="pp-onboard-textarea" id="sched-tool-raw" rows={2} value={draft.raw} placeholder="{}"
           onChange={e => onDraft({ ...draft, raw: e.target.value })} />
       </div>}
-      {withPrompt ? <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="sched-gate">{tr("何时请伙伴分析", "When to involve the Partner")}</label>
+      <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="sched-gate">{withPrompt ? tr("何时请伙伴分析", "When to involve the Partner") : tr("何时输出结果", "When to return a result")}</label>
         <CapsuleSelect id="sched-gate" className="pp-onboard-select" variant="compact" value={mode} selectedLabel={gateLabels[mode]}
           onChange={e => onMode(e.target.value as AutomationToolGateMode)}>
           {Object.entries(gateLabels).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </CapsuleSelect>
-        {mode !== "always" && <small>{mode === "on_change"
+        {withPrompt && mode !== "always" && <small>{mode === "on_change"
           ? tr("首次有结果时分析。空结果或内容与上次一致时跳过 AI。", "Analyze the first result. Skip AI for empty or unchanged output.")
           : tr("工具返回空结果时跳过 AI。", "Skip AI when the tool returns no data.")}</small>}
-      </div> : <small>{tr("只运行小工具。填写执行内容后将结果交给伙伴。", "Tool only. Add instructions to pass its result to a Partner.")}</small>}
+      </div>
+      {!withPrompt && <small>{tr("只运行小工具。填写执行内容后将结果交给伙伴。", "Tool only. Add instructions to pass its result to a Partner.")}</small>}
     </div>}
     {model.keys.map((key, index) => {
       const v = model.variableValues[key];
@@ -131,6 +144,8 @@ export function SchedulePreview({ tool, agent, gate, onlyChanges, destination, p
 }) {
   const { tr } = useI18n();
   const policy = !agent && !tool ? tr("请填写执行内容或选择小工具", "Enter instructions or select a tool")
+    : !agent && gate === "on_change" ? tr("本地比对，仅输出变化的结果", "Check locally and return changes only")
+    : !agent && gate === "on_non_empty" ? tr("仅输出非空的工具结果", "Only nonempty tool results")
     : !agent ? tr("无需伙伴分析", "No Partner analysis")
     : tool && gate === "on_change" ? tr("有结果且变化时交给 {name}", "Send changed, nonempty results to {name}", { name: agent })
     : tool && gate === "on_non_empty" ? tr("有结果时交给 {name}", "Send nonempty results to {name}", { name: agent })

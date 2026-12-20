@@ -1,3 +1,4 @@
+import { AUTOMATION_DELIVERIES_V20 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
@@ -264,6 +265,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       if (!db.prepare("PRAGMA table_info(task_schedules)").all().some(c => c.name === "schedule_config_json")) {
         db.exec("ALTER TABLE task_schedules ADD COLUMN schedule_config_json TEXT");
       }
+    },
+  },
+  {
+    version: 20,
+    name: "0020_automation_delivery_receipts",
+    mode: "transactional",
+    up({ db }) {
+      db.exec(AUTOMATION_DELIVERIES_V20);
     },
   },
 ];

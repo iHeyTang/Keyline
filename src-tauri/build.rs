@@ -5,6 +5,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/platform/macos/notifications.m");
         println!("cargo:rerun-if-changed=src/platform/macos/permissions.m");
         println!("cargo:rerun-if-changed=src/platform/macos/qr_decode.m");
+        println!("cargo:rerun-if-changed=src/platform/macos/table_ocr.m");
         println!("cargo:rerun-if-changed=src/platform/macos/screenshot.m");
         println!("cargo:rerun-if-changed=src/platform/macos/speech.m");
         println!("cargo:rerun-if-changed=src/platform/macos/webview_bridge.m");
@@ -19,6 +20,7 @@ fn main() {
             .file("src/platform/macos/notifications.m")
             .file("src/platform/macos/permissions.m")
             .file("src/platform/macos/qr_decode.m")
+            .file("src/platform/macos/table_ocr.m")
             .file("src/platform/macos/screenshot.m")
             .file("src/platform/macos/speech.m")
             .file("src/platform/macos/webview_bridge.m")
@@ -32,6 +34,8 @@ fn main() {
             .compile("keyline_pointer_color");
         println!("cargo:rustc-link-lib=sqlite3");
         println!("cargo:rustc-link-lib=framework=CoreImage");
+        println!("cargo:rustc-link-lib=framework=Vision");
+        println!("cargo:rustc-link-lib=framework=ImageIO");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         println!("cargo:rustc-link-lib=framework=QuartzCore");
         println!("cargo:rustc-link-lib=framework=UserNotifications");

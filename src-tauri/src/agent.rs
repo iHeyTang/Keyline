@@ -749,6 +749,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "feishu_doc_comment"
         | "signal_flow_poll_now"
         | "signal_flow_dry_run"
+        | "automation_delivery_retry"
         | "staged_action_execute"
         | "staged_actions_execute_batch"
         | "workspace_sync_test_connection"
@@ -2376,6 +2377,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "tool_source_resolve_dir",
     "tool_run",
     "tool_embed_get",
+    "tool_extract_table",
     "tool_a2ui_init",
     "tool_a2ui_action",
     "tool_a2ui_close",
@@ -2399,6 +2401,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "schedule_run_now",
     "schedule_history",
     "automation_tasks_list",
+    "automation_delivery_get",
+    "automation_delivery_retry",
+    "automation_delivery_confirm",
     "memory_list",
     "memory_update",
     "memory_delete",
@@ -2768,6 +2773,7 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                 "tools_list"
                     | "tool_run"
                     | "tool_embed_get"
+                    | "tool_extract_table"
                     | "tool_a2ui_init"
                     | "tool_a2ui_action"
                     | "tool_a2ui_close"
@@ -3566,6 +3572,38 @@ pub(crate) async fn agent_pick_files(
     .map_err(|_| {
         crate::i18n::tr("无法打开附件选择窗口。", "Unable to open the attachment picker.")
     })?
+}
+
+// Keep paths in the trusted host. A tool can request a picker but cannot pass
+// a path, and cancellation never registers a source.
+#[tauri::command]
+pub(crate) async fn tool_pick_data_source(
+    window: WebviewWindow,
+    session_id: String,
+    tool_id: String,
+    kind: String,
+) -> Reply {
+    if !is_allowed_workspace_rpc_window(window.label(), "tool_a2ui_action")
+        || !matches!(kind.as_str(), "file" | "folder")
+    {
+        return Err("当前窗口不能选择报表来源。".into());
+    }
+    let app = window.app_handle().clone();
+    let folder = kind == "folder";
+    let selected = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let _dialog = window.state::<files::FileSaveState>().begin(window.label())?;
+        if folder {
+            return files::pick_folder(&window, crate::i18n::tr(
+                "授权持续读取此文件夹中最新的报表（不含子目录）",
+                "Allow ongoing access to the latest report in this folder only",
+            ));
+        }
+        files::pick_report(&window)
+    }).await.map_err(|_| worker_error())??;
+    let Some(path) = selected else { return Ok(Value::Null); };
+    invoke(app, "tool_source_from_picker", json!({
+        "sessionId": session_id, "toolId": tool_id, "kind": kind, "path": path,
+    })).await
 }
 
 #[tauri::command]

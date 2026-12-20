@@ -282,6 +282,8 @@ export type A2UIComponentProps =
       multiple?: boolean;
       maxFiles?: number;
       maxBytes?: number;
+      /** Text batch only. Extract local XLSX/PDF/image tables for explicit review. */
+      extractTables?: boolean;
       extensions?: string[];
       accept?: "image" | "text" | "any";
       label?: A2UIValue<string>;
@@ -404,6 +406,7 @@ export type A2UIEffect =
   | { type: "open_tool"; toolId: string; initialInput?: Record<string, unknown>; pinned?: boolean }
   | { type: "open_url"; url: string }
   | { type: "open_new_task"; text?: string; projectId?: string; agentId?: string; materialIndices?: number[] }
+  | { type: "pick_data_source"; kind: "file" | "folder" }
   | { type: "configure_schedule"; input: Record<string, unknown> }
   | { type: "send_to_partner"; text?: string; imageBase64?: string; imageName?: string }
   | {

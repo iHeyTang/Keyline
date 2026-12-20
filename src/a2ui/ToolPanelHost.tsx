@@ -1,3 +1,4 @@
+import { extractTableMaterials } from "../shared/tool-table-import.ts";
 import { materialDisplayNames } from "../shared/tool-materials.ts";
 import { bytesToBase64 } from "../shared/tool-launcher.ts";
 import { toolReturnRoute } from "../shared/tool-return.ts";
@@ -186,6 +187,19 @@ export function ToolPanelHost({
           if (saved) showToast(trCurrent("已保存 {filename}", "Saved {filename}", { filename: eff.filename }), "ok");
         } else if (eff.type === "open_url") {
           await handleOpenUrl(eff.url);
+        } else if (eff.type === "pick_data_source") {
+          const sessionId = sessionIdRef.current;
+          if (!isTauri() || !sessionId) throw new Error(trCurrent("请在桌面版选择来源。", "Select a source on desktop."));
+          const selected = await invoke<{ id: string; label: string; kind: string } | null>("tool_pick_data_source", {
+            sessionId, toolId, kind: eff.kind,
+          });
+          if (selected && sessionIdRef.current === sessionId && surfaceRef.current) {
+            await dispatchActionRef.current?.({
+              surfaceId: surfaceRef.current.surfaceId,
+              actionName: "source_picked", sourceComponentId: "__host_system__",
+              context: selected, dataModel: surfaceRef.current.dataModel,
+            });
+          }
         } else if (eff.type === "configure_schedule") {
           if (!isTauri()) throw new Error(trCurrent("请在桌面版配置定时规则。", "Configure a schedule in the desktop app."));
           if (!eff.input || typeof eff.input !== "object" || Array.isArray(eff.input)
@@ -474,6 +488,12 @@ export function ToolPanelHost({
               return;
             }
             unlistenUpdates = unlisten;
+          }
+          if (parsedInput.keylineExtractTables === true && Array.isArray(parsedInput.keylineMaterials)) {
+            delete parsedInput.keylineExtractTables;
+            // Keep originals in materialsRef for the separate, opt-in attachment step.
+            parsedInput.keylineMaterials = await extractTableMaterials(parsedInput.keylineMaterials);
+            if (cancelled) return;
           }
           const res = await invoke<A2UIResponse>("agent_workspace_rpc", {
             method: "tool_a2ui_init",

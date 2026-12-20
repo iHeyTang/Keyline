@@ -4,6 +4,7 @@ export interface MaterialInput {
   minFiles?: number;
   maxFiles: number;
   acceptsText: boolean;
+  extractTables?: boolean;
 }
 
 export const MAX_TOOL_FILES = 32;
@@ -21,6 +22,7 @@ export function parseMaterialInput(raw: unknown): MaterialInput | undefined {
       typeof minFiles !== "number" || !Number.isInteger(minFiles) || minFiles < 1 || minFiles > maxFiles) return;
   return {
     extensions: [...new Set(extensions.map(ext => ext.replace(/^\./, "").toLowerCase()))],
+    ...(value.extractTables === true ? { extractTables: true } : {}),
     maxFiles, ...(minFiles > 1 ? { minFiles } : {}), acceptsText,
   };
 }

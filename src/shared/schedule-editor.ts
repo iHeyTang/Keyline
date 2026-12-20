@@ -5,7 +5,7 @@ import { coerceFormValues, defaultFormValues, extractSchemaFields } from "./tool
 import { tr } from "./i18n.ts";
 
 type ToolRef = Pick<ToolRegistryRecord, "id" | "inputSchema" | "enabled" | "title">;
-export type ToolDraft = { raw: string; values: Record<string, unknown>; hasExtra?: boolean };
+export type ToolDraft = { raw: string; values: Record<string, unknown>; hasExtra?: boolean; inputField?: string };
 export type ScheduleIssue = { target: string; message: string };
 
 /** Reuse an identical configuration, then an unfinished pack rule. Never replace other data. */
@@ -70,7 +70,22 @@ export function scheduleEditorState(args: {
   const { text, toolId, tool, draft, variables, imported } = args;
   const fields = extractSchemaFields(tool?.inputSchema);
   // The runtime supplies these two tool inputs on each invocation.
-  const editableFields = fields.filter(f => f.name !== "date" && f.name !== "time");
+  const userFields = fields.filter(f => f.name !== "date" && f.name !== "time");
+  // Support the simple "one named input" schema without inferring exclusivity
+  // for arbitrary tools that happen to take more than one string.
+  const oneOf = tool?.inputSchema?.oneOf;
+  const names = Array.isArray(oneOf) ? oneOf.map(option =>
+    Array.isArray(option?.required) && option.required.length === 1 ? option.required[0] : null) : [];
+  const choices = userFields.length > 1 && names.length === userFields.length &&
+    userFields.every(f => names.includes(f.name) && !f.required && (f.kind === "string" || f.kind === "textarea"))
+    ? names.map((name, i) => {
+      const field = userFields.find(f => f.name === name)!;
+      const label = Array.isArray(oneOf) && oneOf[i]?.title;
+      return { ...field, choiceLabel: typeof label === "string" ? label : field.label };
+    }) : [];
+  const selected = choices.find(f => f.name === draft.inputField)
+    ?? choices.find(f => String(draft.values[f.name] ?? "").trim()) ?? choices[0];
+  const editableFields = selected ? [{ ...selected, required: true }] : userFields;
   const keys = scheduleVariables(text);
   const variableValues = Object.fromEntries(keys.map(k => [k, Object.hasOwn(variables, k) ? variables[k] : ""]));
   // Evaluate the requirement independently of the current choice so the label stays accurate after selection.
@@ -114,7 +129,7 @@ export function scheduleEditorState(args: {
   for (const key of missing) {
     issue("sched-value-" + keys.indexOf(key), tr("请填写变量「{key}」", "Enter {key}", { key }));
   }
-  return { fields: editableFields, keys, variableValues, input, issues, requiresTool };
+  return { fields: editableFields, choices, keys, variableValues, input, issues, requiresTool };
 }
 
 export function scheduleEditText(schedule: TaskSchedule, shortcutText?: string) {

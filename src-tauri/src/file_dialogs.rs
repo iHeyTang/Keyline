@@ -106,6 +106,33 @@ pub(crate) fn pick_files(window: &WebviewWindow, title: &'static str) -> Result<
         .collect()
 }
 
+pub(crate) fn pick_report(window: &WebviewWindow) -> Result<Option<PathBuf>, String> {
+    let title = crate::i18n::tr(
+        "授权持续读取选中的报表",
+        "Allow ongoing read access to this report",
+    );
+    let extensions = &["xlsx", "csv", "tsv", "txt"];
+    #[cfg(target_os = "macos")]
+    if is_transient_panel(window.label()) {
+        return crate::platform::run_panel_modal(window, move || {
+            rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter("XLSX / CSV / TSV / TXT", extensions)
+                .pick_file()
+        });
+    }
+    window
+        .app_handle()
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title(title)
+        .add_filter("XLSX / CSV / TSV / TXT", extensions)
+        .blocking_pick_file()
+        .map(|file| file.into_path().map_err(friendly))
+        .transpose()
+}
+
 pub(crate) fn pick_folder(
     window: &WebviewWindow,
     title: &str,

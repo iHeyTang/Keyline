@@ -240,8 +240,10 @@ test("mergeAutomationTriggeredMatters, filterAutomationTriggeredMatters, and cou
   assert.equal(getMatterAutomationRuleKey(fetchedOlderWatcher), "watcher:watch:w1");
   assert.equal(getMatterAutomationSource(liveManual), null);
 
+  staleFetchedSched.automationDelivery = { taskId: liveSched.task.id, status: "unknown", updatedAt: 4_001 };
   const merged = mergeAutomationTriggeredMatters([liveSched, liveManual], [staleFetchedSched, fetchedOlderWatcher]);
   assert.deepEqual(merged.map((m) => m.task.id), ["m-sched-1", "m-watch-1"]);
+  assert.equal(merged[0].automationDelivery.status, "unknown");
   assert.equal(merged[0].bossSummary, "最新实时摘要", "live matter takes precedence over fetched copy");
 
   const counts = countAutomationMattersByRule(merged);

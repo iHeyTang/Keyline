@@ -4550,9 +4550,14 @@ export function AgentWorkspaceWindow({
       openEditScheduleModal(rule, bundle);
     } else {
       openNewScheduleModal(undefined, "", "");
-      const snapshot = typeof input.snapshot === "string" ? input.snapshot.trim().slice(0, 60) : "";
+      const reference = input.source ?? input.snapshot;
+      const snapshot = typeof reference === "string" ? reference.trim().slice(0, 60) : "";
       setSchedTitle(snapshot ? tool.title + " · " + snapshot : tool.title);
       setSchedToolId(tool.id);
+    }
+    if (input.source && (!rule || rule.setupRequired?.includes("input"))) {
+      setSchedToolGateMode("on_change");
+      setSchedOnlyOnChange(true);
     }
     setToolScheduleDraft({ orgId: bundle.activeOrgId, revision: rule?.updatedAt });
     setSchedToolDraft(initialToolDraft(tool, JSON.stringify(input)));
@@ -4968,7 +4973,7 @@ export function AgentWorkspaceWindow({
         ...(toolScheduleDraft && (editingScheduleId ? { pausedRevision: toolScheduleDraft.revision } : { startPaused: true })),
         toolId: schedToolId,
         toolInputJson: schedModel.input,
-        toolGateMode: schedToolId && schedText.trim() ? schedToolGateMode : "always",
+        toolGateMode: schedToolId ? schedToolGateMode : "always",
         notifyConnectorBindingId: selectedSchedDestination?.id ?? "",
         notifyExternalChatId: schedNotifyBindingId ? schedNotifyChatId.trim() : "",
         onlyNotifyOnChange: schedOnlyOnChange,

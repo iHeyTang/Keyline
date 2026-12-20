@@ -69,7 +69,16 @@ export function evaluateTwoStageGate(input: {
   previousHash?: string;
 }): TwoStageGateEvaluation {
   const mode = normalizeToolGateMode(input.mode);
-  const hash = computeToolOutputHash(input.toolOutputText);
+  // A monitor supplies a stable business key. Report timestamps, prose and
+  // filenames may change even when no action is warranted.
+  const output = input.rawOutput && typeof input.rawOutput === "object"
+    ? input.rawOutput as Record<string, unknown> : undefined;
+  const key = typeof output?.changeKey === "string" ? output.changeKey.trim() : "";
+  const hash = computeToolOutputHash(key ? "business:" + key : input.toolOutputText);
+  if (key && output?.skip === true) {
+    const reason = typeof output.skipReason === "string" ? output.skipReason.trim().slice(0, 240) : "";
+    return { shouldWakeAgent: false, hash, skipReason: reason || "未达到提醒条件，已跳过分析和推送。" };
+  }
 
   if (mode === "always") {
     return { shouldWakeAgent: true, hash };
@@ -99,7 +108,7 @@ export function evaluateTwoStageGate(input: {
     return {
       shouldWakeAgent: false,
       hash,
-      skipReason: "本地小工具预筛结果与上次完全一致，已跳过大模型调用（0 Token）",
+      skipReason: key ? "已检查，关注的业务指标没有变化，已跳过分析和推送。" : "本地小工具预筛结果与上次完全一致，已跳过大模型调用（0 Token）",
     };
   }
   return { shouldWakeAgent: true, hash };

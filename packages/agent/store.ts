@@ -1,3 +1,4 @@
+import { AutomationDeliveries, AUTOMATION_DELIVERIES_V20, type AutomationDeliveryDeps } from "./automation-deliveries.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -360,6 +361,10 @@ function timeline(events: ActivityEvent[]) {
 }
 
 export class AgentStore {
+  createAutomationDeliveries(deps: AutomationDeliveryDeps) {
+    return new AutomationDeliveries(this.db, this, deps);
+  }
+
   private readonly db: DatabaseSync;
   readonly dataDir: string;
   private readonly blobs: string;
@@ -547,6 +552,7 @@ export class AgentStore {
     this.memory.initialize();
     this.skills.initialize();
     this.background.initialize();
+    this.db.exec(AUTOMATION_DELIVERIES_V20);
     this.workspace.initialize();
     this.connectors.initialize();
     this.fts.initialize();
