@@ -1,6 +1,6 @@
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
-import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
+import { DEFAULT_CHANNEL_ID, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
 import { deviceDisplayName, isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
@@ -799,6 +799,16 @@ export class CloudWebBridge {
       }
       throw err;
     }
+  }
+
+  readConversationPage(channelId: string, beforeRunId?: string) {
+    return this.invokeCloudWorkspaceRpc<Snapshot>("snapshot", {
+      channelId, conversationPage: true, ...(beforeRunId ? { beforeRunId } : {}),
+    });
+  }
+
+  readRunTrace(runId: string, scope: { taskId: string } | { channelId: string }) {
+    return this.invokeCloudWorkspaceRpc<RunTrace | null>("run_trace", { runId, ...scope });
   }
 
   async invokeCloudWorkspaceRpc<T = unknown>(

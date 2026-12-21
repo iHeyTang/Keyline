@@ -367,6 +367,38 @@ test("CloudWebBridge recovers when WebSocket emits onerror without onclose durin
   }
 });
 
+test("compact conversation pages and deferred traces stay scoped to the selected computer", async () => {
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async (path, init) => {
+      assert.equal(path, "/v1/workspace/rpc");
+      return Response.json({ ok: true, result: JSON.parse(init.body) });
+    },
+  });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    await assert.rejects(bridge.readConversationPage("chat"));
+    await assert.rejects(bridge.readRunTrace("run", { channelId: "chat" }));
+    loadComputers(bridge);
+    assert.deepEqual(await bridge.readConversationPage("chat"), {
+      method: "snapshot", args: { channelId: "chat", conversationPage: true, targetDeviceId: mac.deviceId },
+    });
+    assert.deepEqual(await bridge.readConversationPage("chat", "cursor"), {
+      method: "snapshot", args: { channelId: "chat", beforeRunId: "cursor", conversationPage: true, targetDeviceId: mac.deviceId },
+    });
+    assert.deepEqual(await bridge.readRunTrace("run", { channelId: "chat" }), {
+      method: "run_trace", args: { runId: "run", channelId: "chat", targetDeviceId: mac.deviceId },
+    });
+    loadComputers(bridge, [{ ...mac, online: false }]);
+    assert.deepEqual(await bridge.readRunTrace("run", { taskId: "task" }), {
+      method: "run_trace", args: { runId: "run", taskId: "task", targetDeviceId: mac.deviceId },
+    });
+  } finally {
+    env.restore();
+  }
+});
+
 test("CloudWebBridge shares in-flight snapshot reads for the same channel and retries after failure", async () => {
   const defaultRead = Promise.withResolvers();
   const calls = [];

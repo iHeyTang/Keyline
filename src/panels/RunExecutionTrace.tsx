@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ConversationPagesContext } from "./conversation-pages";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type { ApprovalRequest, Artifact, Run, RunTrace, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
@@ -647,14 +648,17 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const [deferred, setDeferred] = useState<{ key: string; detail: RunTrace | null }>();
   const [traceRequest, retryTraceRequest] = useState(0);
   const channelId = matterTaskId ? undefined : run.channelId;
-  const canLoadTrace = Boolean((run.traceCount ?? 0) > 0 && (matterTaskId || channelId));
+  const pages = useContext(ConversationPagesContext);
+  const canLoadTrace = Boolean(pages && (run.traceCount ?? 0) > 0 && (matterTaskId || channelId));
   const traceKey = `${matterTaskId ?? channelId}:${run.id}:${run.status}`;
   const deferredDetail = deferred?.key === traceKey ? deferred.detail : undefined;
   const loadedTraceRef = useRef(deferred);
   loadedTraceRef.current = deferred;
 
   useEffect(() => {
-    if (!manualOpen || !canLoadTrace) return;
+    if (!manualOpen || !canLoadTrace || !pages) return;
+    const scope = matterTaskId ? { taskId: matterTaskId } : channelId ? { channelId } : null;
+    if (!scope) return;
     const cached = loadedTraceRef.current;
     if (!running && cached?.key === traceKey && cached.detail !== null) return;
     let mounted = true;
@@ -663,10 +667,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
       if (loading) return;
       loading = true;
       try {
-        const detail = await invoke<RunTrace | null>("agent_workspace_rpc", {
-          method: "run_trace",
-          args: { runId: run.id, ...(matterTaskId ? { taskId: matterTaskId } : { channelId }) },
-        });
+        const detail = await pages.readRunTrace(run.id, scope);
         if (mounted) setDeferred({ key: traceKey, detail });
       } catch {
         if (mounted) setDeferred((previous) => previous?.key === traceKey ? previous : { key: traceKey, detail: null });
@@ -680,7 +681,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
       mounted = false;
       if (timer !== undefined) window.clearInterval(timer);
     };
-  }, [manualOpen, canLoadTrace, run.id, running, matterTaskId, channelId, traceKey, traceRequest]);
+  }, [manualOpen, canLoadTrace, pages, run.id, running, matterTaskId, channelId, traceKey, traceRequest]);
 
   useEffect(() => {
     setManualOpen(false);

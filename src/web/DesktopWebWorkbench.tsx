@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState } from "react";
-import type { CloudBridgeSnapshot } from "./cloud-bridge";
+import { cloudBridge, type CloudBridgeSnapshot } from "./cloud-bridge";
+import { ConversationPagesContext } from "../panels/conversation-pages";
 import { desktopComputerMenu, WorkstationBar } from "./WorkstationBar";
 import { selectWebDraftScope } from "../panels/draft-cache";
 import { consumeServicesLink, isServicesLink } from "./services-link";
@@ -28,13 +29,14 @@ export function DesktopWebWorkbench({ userId, snapshot }: { userId: string; snap
   return (
     <>
       <WorkstationBar snapshot={snapshot} />
-      <AgentWorkspaceWindow
-        key={userId}
-        cloudConversationPages
-        initialSettingsPage={initialPage}
-        computerMenu={desktopComputerMenu(snapshot, allowAutoOpen)}
-        workstationOffline={!snapshot.workstation?.online}
-      />
+      <ConversationPagesContext.Provider value={cloudBridge}>
+        <AgentWorkspaceWindow
+          key={userId}
+          initialSettingsPage={initialPage}
+          computerMenu={desktopComputerMenu(snapshot, allowAutoOpen)}
+          workstationOffline={!snapshot.workstation?.online}
+        />
+      </ConversationPagesContext.Provider>
     </>
   );
 }

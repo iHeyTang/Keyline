@@ -11,7 +11,7 @@ import { getPlatformShortLabels } from "../plugins/connector-catalog";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type FormEvent, type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -68,6 +68,7 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../shared/matter-thread-page";
+import { ConversationPagesContext } from "./conversation-pages";
 import { withPendingApprovals } from "../shared/matter-attention";
 import {
   computeProjectNavActivityMap,
@@ -400,13 +401,13 @@ async function readReturnTask(taskId: string) {
 export function AgentWorkspaceWindow({
   computerMenu,
   workstationOffline,
-  cloudConversationPages = false,
   initialChannelId,
   initialAgentId,
   initialSettingsPage,
   draft: controlledDraft,
   onDraftChange,
 }: AgentWorkspaceProps = {}) {
+  const cloudConversationPages = useContext(ConversationPagesContext);
   const providerEntries = useProviderUis();
   const { tr, locale } = useI18n();
   const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
@@ -758,7 +759,7 @@ export function AgentWorkspaceWindow({
     const request = ++historyRequest.current;
     try {
       const older = cloudConversationPages
-        ? await workspaceRpc<Snapshot>("snapshot", { channelId: chatPage.channelId, beforeRunId, conversationPage: true })
+        ? await cloudConversationPages.readConversationPage(chatPage.channelId, beforeRunId)
         : (await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
             channelId: chatPage.channelId, orgId: bundle?.activeOrgId, beforeRunId,
           })).snapshot;
@@ -1441,7 +1442,7 @@ export function AgentWorkspaceWindow({
       }, delay);
     };
     const scheduleConversationSync = () => {
-      if (!mounted || sectionRef.current !== "chat" || partnerConfigOpenRef.current) return;
+      if (!cloudConversationPages || !mounted || sectionRef.current !== "chat" || partnerConfigOpenRef.current) return;
       if (document.hidden) {
         needsRefreshOnVisible = true;
         return;
@@ -1456,7 +1457,7 @@ export function AgentWorkspaceWindow({
         if (!mounted) return;
         conversationInFlight = true;
         try {
-          const next = await workspaceRpc<Snapshot>("snapshot", { channelId, conversationPage: true });
+          const next = await cloudConversationPages.readConversationPage(channelId);
           if (mounted && next.channelId === channelId) {
             pendingSnapshot = next;
             if (snapshotRafId === 0) snapshotRafId = requestAnimationFrame(flushPendingSnapshot);
