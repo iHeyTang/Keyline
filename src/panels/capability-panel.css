@@ -163,7 +163,7 @@
 .kl-cap-account > select { flex: 1 1 140px; font-weight: 550; border: 0; background-color: transparent; padding-left: 2px; }
 .kl-cap-account > .kl-cap-row { margin-left: auto; }
 .kl-cap-account .kl-cap-grow { flex: none; font-size: 11px; }
-.kl-cap-account .kl-cap-grow::before {
+.kl-cap-account [data-account-status="connected"]::before {
   display: inline-block; content: ""; width: 6px; height: 6px; margin: 0 5px 1px 0;
   border-radius: 50%; background: var(--keyline-status-success, #219660);
 }
