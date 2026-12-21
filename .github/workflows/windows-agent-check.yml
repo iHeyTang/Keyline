@@ -1,21 +1,18 @@
-name: Windows engine regression
+name: Keyline Windows engine checks
 on:
   push:
     branches: [feat/windows-agent-check-040]
 permissions:
   contents: read
+  actions: read
 jobs:
-  regression:
+  engines:
     runs-on: windows-latest
-    timeout-minutes: 18
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        part: [1,2,3,4]
-    env:
-      KEYLINE_DISABLE_CLI_BRIDGE: '1'
-      KEYLINE_TEST_FILE_TIMEOUT_MS: '180000'
-      PART: ${{ matrix.part }}
+        mode: [release-check, original, previous, wrappers]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,24 +20,95 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-      - run: npm ci
-      - run: npm run prepare:runtime -- --runner-only
-      - name: Repeat idle cancellation in isolation
-        if: matrix.part == 1
-        run: |
-          1..5 | ForEach-Object {
-            node --experimental-transform-types --test --test-name-pattern "Pi timeout aborts" packages/agent/pi-harness.test.mjs
-            if ($LASTEXITCODE) { throw 'Idle cancellation failed' }
-          }
-      - name: Run all core suites in four independent groups
+      - uses: actions/download-artifact@v4
+        with:
+          name: Keyline-Windows-Engine-fix
+          run-id: 50848255936
+          github-token: ${{ github.token }}
+          path: package
+      - uses: actions/download-artifact@v4
+        if: matrix.mode == 'previous'
+        with:
+          name: Keyline-Windows-Agent-fix
+          run-id: 50841070193
+          github-token: ${{ github.token }}
+          path: previous
+      - name: Install the test desktop
+        env:
+          MODE: ${{ matrix.mode }}
         shell: pwsh
         run: |
-          $files = foreach ($path in 'packages/agent','src/panels','src/plugins','src/settings','src/shared','src/web','packages/ui','scripts') {
-            if (Test-Path $path) {
-              Get-ChildItem $path -Filter '*.test.mjs' -File | Sort-Object Name | ForEach-Object { "$path/$($_.Name)" }
-            }
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
+          $dir = Join-Path $env:RUNNER_TEMP '引擎 test\Keyline'
+          $setup = (Get-Item package\Keyline-Setup-0.4.0-win-x64-engine-fix.exe).FullName
+          if ((Get-FileHash $setup).Hash -ne 'd43c0ab045adf90fab08eaaea1790fde1a06ef0566b35fb9ad6767c74d14779a') { throw 'Unexpected test installer' }
+          function Install-KeylineTestPackage([string]$installer) {
+            $process = Start-Process $installer -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
           }
-          $batch = for($i = [int]$env:PART - 1; $i -lt $files.Count; $i+=4){$files[$i]}
-          Write-Host "ENGINE part $env:PART includes $($batch.Count) of $($files.Count) files"
-          node scripts/run-tests.mjs @batch
+          $data = Join-Path $env:APPDATA 'dev.keyline.launcher\agent'
+          if (Test-Path $data) { throw 'Requires a clean profile' }
+          if ($env:MODE -in @('original','previous')) {
+            if ($env:MODE -eq 'original') {
+              $previous = Join-Path $env:RUNNER_TEMP 'original.exe'
+              Invoke-WebRequest -Uri 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.0/Keyline-Setup-x86_64-pc-windows-msvc.exe' -OutFile $previous
+              if ((Get-FileHash $previous).Hash -ne 'ecc156f46a821f82d50cf6b03f3b06a7d3dc230b0541b01cf104bf2d9f112435') { throw 'Unexpected original' }
+              $profileDir = $data
+            } else {
+              $previous = (Get-Item previous\Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
+              if ((Get-FileHash $previous).Hash -ne 'a41491373ffc293281e75a13de905b623722e3b02c1157ccb29ae0039455a9b1') { throw 'Unexpected previous' }
+              $profileDir = '\\?\' + $data
+            }
+            Install-KeylineTestPackage $previous
+            $exe = Join-Path $dir 'keyline.exe'
+            $node = Join-Path $dir 'keyline-node.exe'
+            $script = Join-Path $dir 'raycast-runtime\agent-runner.mjs'
+            $original = (Get-FileHash $exe).Hash
+            New-Item -ItemType Directory -Path $data | Out-Null
+            $env:KEYLINE_DISABLE_CLI_BRIDGE = '1'
+            $output = '{"id":1,"method":"cloud_status_get","args":{}}' | & $node $script --data-dir $profileDir
+            if ($LASTEXITCODE -ne 0) { throw 'Seed profile failed' }
+            $response = @($output | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object { $_.id -eq 1 })
+            $device = $response[0].result.deviceId
+            if (!$device) { throw 'Missing seed device' }
+            "FIXTURE_DEVICE=$device" >> $env:GITHUB_ENV
+            $org = '{"id":2,"method":"organization_upsert","args":{"name":"Fixture","slug":"fixture"}}' | & $node $script --data-dir $profileDir
+            if ($LASTEXITCODE -ne 0) { throw 'Seed organization failed' }
+            $workspace = @($org | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object { $_.id -eq 2 })[0].result.workspaceDir
+            if (!$workspace) { throw 'Missing workspace' }
+            if ($env:MODE -eq 'previous' -and !$workspace.StartsWith('\\?\')) { throw 'Missing verbatim path in previous profile' }
+            $normal = $workspace.Replace('\\?\','')
+            Set-Content -LiteralPath (Join-Path $normal 'prior.txt') -Value 'existing fixture'
+            $database = Join-Path $data 'agent.sqlite'
+            $before = (Get-FileHash $database).Hash
+            Install-KeylineTestPackage $setup
+            if ((Get-FileHash $exe).Hash -eq $original) { throw 'Old executable remained in place' }
+            if ((Get-FileHash $database).Hash -ne $before) { throw 'Installer modified the existing Agent database' }
+            Write-Host 'ENGINE PASS in-place upgrade, byte-identical database before launch'
+          } else {
+            Install-KeylineTestPackage $setup
+          }
+          "DESKTOP=$dir" >> $env:GITHUB_ENV
+      - name: Add four real CLI packages in an isolated test prefix
+        if: matrix.mode == 'wrappers'
+        run: |
+          $prefix = Join-Path $env:APPDATA 'dev.keyline.launcher\agent\cli-tools\npm'
+          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
+          if ($LASTEXITCODE) { throw 'npm failed' }
+          "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
+      - name: Check official launchers through packaged Node
+        if: matrix.mode == 'wrappers'
+        run: |
+          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
+      - name: Release workflow desktop sign-in and engine checks
+        if: matrix.mode == 'release-check'
+        run: node scripts/check-windows-installed-agent.mjs "$env:DESKTOP"
+      - name: Exercise actual desktop and local service fixture
+        if: matrix.mode != 'release-check'
+        run: node scripts/check-engine-desktop.mjs "$env:DESKTOP"
+      - name: Uninstall after desktop checks
+        run: |
+          Start-Sleep -Seconds 2
+          $process = Start-Process (Join-Path $env:DESKTOP 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path (Join-Path $env:DESKTOP 'keyline.exe'))) { throw 'Uninstall failed' }
