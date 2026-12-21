@@ -120,11 +120,13 @@ function aiFixture(req,res) {
   return false;
 }
 async function runChecks(worker) {
+  let orgId;
   if (process.env.FIXTURE_DEVICE) {
     assert.equal((await rpc("cloud_status_get")).deviceId,process.env.FIXTURE_DEVICE);
     const org=(await rpc("channel_workspace_bundle")).organizations.find(o=>o.slug==="fixture");
     assert(org?.workspaceDir && !org.workspaceDir.startsWith("\\\\?\\"));
     assert.equal(readFileSync(join(org.workspaceDir,"prior.txt"),"utf8").trim(),"existing fixture");
+    orgId=org.id;
     console.log("ENGINE PASS prior workspace, file and device");
   }
   const discovery = async()=>{
@@ -157,15 +159,15 @@ async function runChecks(worker) {
     'if(process.env.KEYLINE_OUTPUT_DIR) writeFileSync(join(process.env.KEYLINE_OUTPUT_DIR,"结果.md"),"ok");';
   const plain=writeMockRuntime(regular,"helper",mock);
   const controlled=writeMockRuntime(managed,"helper",mock);
-  writeMockRuntime(managed,"codex",mock);
+  // The generic stdin fixture is not a Codex App Server. Register each preset separately below.
   await discovery();
   async function trial(label, fn) {
     try {await fn(); console.log("ENGINE PASS",label)}
     catch(e){console.log("ENGINE FAIL",label,String(e.message).slice(0,300));errors++}
   }
   async function conversation(label, providerId, expected) {
-    const a=await rpc("agent_upsert",{id:"agent:"+label,slug:label,name:label,runtimeProviderId:providerId,workspacePolicy:"isolated_dir"});
-    const c=await rpc("channel_create",{kind:"team",title:label,primaryAgentId:a.id});
+    const a=await rpc("agent_upsert",{orgId,id:"agent:"+label,slug:label,name:label,runtimeProviderId:providerId,workspacePolicy:"isolated_dir"});
+    const c=await rpc("channel_create",{orgId:a.orgId,kind:"team",title:label,primaryAgentId:a.id});
     for (let i=0;i<expected.length;i++){
       const ret=await rpc("send",{channelId:c.id,requestId:label+"-turn-"+i,text:"中文测试 文件 & spaces，回复 OK"});
       let done=false;
@@ -173,7 +175,12 @@ async function runChecks(worker) {
         await delay(180);
         const s=await rpc("snapshot",{channelId:c.id});
         const r=s.runs.find(x=>x.id===ret.runId);
+        if(k===10||k===60||k===190){
+          console.log("ENGINE wait",label,k,r?.status,r?.runtimeProviderId);
+          if (!process.env.ENGINE_BIN && existsSync(join(regular,"trace.log"))) console.log("ENGINE handshake",readFileSync(join(regular,"trace.log"),"utf8").slice(0,240));
+        }
         if(!r||r.status==="running"||r.status==="queued")continue;
+        if (label.startsWith("preset-")) assert.equal(r.runtimeProviderId,providerId);
         console.log("ENGINE turn",label,i,r.status,r.runtimeProviderId, "artifacts=",r.artifacts?.length);
         if(r.status!=="completed")throw new Error(r.error||r.status);
         assert(s.messages.some(m=>m.text?.includes(expected[i])), "Expected reply missing");
@@ -206,7 +213,10 @@ async function runChecks(worker) {
 async function testPresets({rpc,trial,conversation,regular}) {
   const common = String.raw`#!/usr/bin/env node
 import {createInterface} from "node:readline";
+import {appendFileSync} from "node:fs";
+const mark = what => appendFileSync(new URL("./trace.log",import.meta.url),what+" ");
 const args = process.argv.slice(2);
+mark(args.includes("app-server")?"app-server":args.includes("--version")?"version":"cli");
 if (args.includes("--version")) { console.log("mock 1.2.3"); process.exit(0); }
 const lines = createInterface({input:process.stdin,crlfDelay:Infinity});
 const send = (message) => process.stdout.write(JSON.stringify(message)+"\n");
@@ -218,6 +228,7 @@ let mode;
 for await (const line of lines) {
   if (!line.trim()) continue;
   const {id,method,params} = JSON.parse(line);
+  mark(method||"result");
   const reply = (result) => send({jsonrpc:"2.0",id,result});
   if (method === "initialize") {
     reply({userAgent:"mock-codex/1.2.3"});
