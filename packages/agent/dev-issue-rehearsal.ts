@@ -54,6 +54,18 @@ export function checkCart(cwd: string): number[] {
 
 export function allowedInRehearsal(grant: McpRunGrant, name: string, input?: Record<string, unknown>) {
   if (grant.piHostMode === "local" && !grant.taskId) {
+    if (name === "external_mcp_list") return !input || input.server === undefined || input.server === "local-review";
+    if (name === "external_mcp_call") {
+      return (
+        !input ||
+        (input.server === "local-review" &&
+          input.tool === "pull_status" &&
+          !!input.input &&
+          typeof input.input === "object" &&
+          !Array.isArray(input.input) &&
+          !Object.keys(input.input).length)
+      );
+    }
     return name === "shell" && (!input || (input.command === "git --version" && !input.cwd));
   }
   if (!grant.piProjectEdit || !grant.taskId) return false;
@@ -157,6 +169,8 @@ export async function runNativeIssue(
       force: true,
     });
     check(auth[0]?.status === "authenticated", auth[0]?.detail ?? "内置引擎未就绪。");
+    const service = await rpc<{ id: string }>("mcp_server_upsert", local.mcp);
+    check(service.id === local.mcp.id, "无法绑定本地只读 MCP。");
     const agent = ws.upsertAgent({
       orgId: org.id,
       name: "开发伙伴",
@@ -171,7 +185,7 @@ export async function runNativeIssue(
         memoryRead: false,
         memoryWrite: false,
         partnerAdmin: false,
-        serverIds: [],
+        serverIds: [service.id],
         servers: [],
       },
     });
@@ -190,29 +204,38 @@ export async function runNativeIssue(
         );
     };
 
+    const chat = async (text: string) => {
+      const { runId } = await rpc<{ runId: string }>("send", {
+        requestId: randomUUID(),
+        channelId: channel.id,
+        agentId: agent.id,
+        runtimeProviderId: KEYLINE_RUNTIME_ID,
+        text,
+        executionSafetyMode: "workspace_write",
+        connection: { provider: "compatible", model: "", apiKey: null },
+      });
+      return until(
+        () => {
+          const snapshot = db.snapshot(undefined, channel.id);
+          const run = snapshot.runs.find((r) => r.id === runId);
+          if (!run || run.status === "running") return;
+          return {
+            run,
+            answer: snapshot.messages.find((m) => m.runId === runId && m.role === "assistant")?.text ?? "",
+          };
+        },
+        "伙伴私聊",
+        deadline,
+      );
+    };
     report("direct_message");
-    const { runId } = await rpc<{ runId: string }>("send", {
-      requestId: randomUUID(),
-      channelId: channel.id,
-      agentId: agent.id,
-      runtimeProviderId: KEYLINE_RUNTIME_ID,
-      text: "请实际调用 shell 执行 git --version，原样返回命令输出。不要猜测版本号。",
-      executionSafetyMode: "workspace_write",
-      connection: { provider: "compatible", model: "", apiKey: null },
-    });
-    const direct = await until(
-      () => {
-        const snapshot = db.snapshot(undefined, channel.id);
-        const run = snapshot.runs.find((r) => r.id === runId);
-        if (!run || run.status === "running") return;
-        return { run, answer: snapshot.messages.find((m) => m.runId === runId && m.role === "assistant")?.text ?? "" };
-      },
-      "伙伴私聊",
-      deadline,
-    );
+    const direct = await chat("请实际调用 shell 执行 git --version，原样返回命令输出。不要猜测版本号。");
     verifyRun(direct.run, ["shell"]);
-    const version = direct.answer.match(/git version [\w.]+(?: \(Apple Git-[\w.]+\))?/)?.[0];
-    check(version, "私聊未返回实际 Git 版本。");
+    const job = native.asyncCommands
+      .listJobs({ channelId: channel.id })
+      .find((j) => j.runId === direct.run.id && j.command === "git --version" && j.exitCode === 0);
+    const version = job?.tailOutput.trim();
+    check(version?.startsWith("git version ") && direct.answer.includes(version), "私聊回复与 Shell 实际输出不符。");
     report("connect_local_github", { version });
     const endpoint = await rpc<{ id: string; status: string }>("endpoint_upsert", {
       platform: "github",
@@ -323,8 +346,37 @@ export async function runNativeIssue(
         jobs()[0].revisions === 1,
       "PR 或标签回执不符。",
     );
+    report("read_pr_via_mcp", { version });
+    const status = await chat(
+      "用已绑定的外部 MCP 服务 local-review 查询本地 PR 最新状态。先用 external_mcp_list 发现工具，再用 external_mcp_call 查询。只返回 PR 编号、状态和最新 head 前 12 位。",
+    );
+    verifyRun(status.run, ["external_mcp_list", "external_mcp_call"]);
+    const mcpHead = revision.head.slice(0, 12);
+    check(
+      status.answer.includes(mcpHead) &&
+        status.answer.includes(String(pr.number)) &&
+        status.answer.toUpperCase().includes(pr.state),
+      "私聊查询结果与本地 PR 不一致。",
+    );
+    const last = jobs()[0];
+    check(
+      last.status === "review" &&
+        last.headSha === revision.head &&
+        db.backgroundDetail(last.taskId, false).task.disposition === "needs_action",
+      "回读后任务状态已变化。",
+    );
     return {
       plugin: plugin.manifest.version,
+      shell: { command: job?.command, exitCode: job?.exitCode, matched: true },
+      mcp: {
+        transport: local.mcp.transport,
+        service: service.id,
+        tool: "pull_status",
+        head: mcpHead,
+        number: pr.number,
+        state: pr.state,
+        matched: true,
+      },
       version,
       runs,
       channel: channel.id,

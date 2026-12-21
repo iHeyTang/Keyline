@@ -82,6 +82,7 @@ if(cmd==="git"){
     check(match && (!state.pr || match[2]===state.pr.headRefName) && match[1]===git("rev-parse","HEAD").trim());
     git(...args);
     check(head(match[2])===match[1]);
+    state.head = match[1];
     state.pushes++;
     save();
   }else{
@@ -119,6 +120,31 @@ if(cmd==="git"){
   else if(verb==="api" && action==="repos/"+repo+"/pulls/81/reviews" && state.pr) emit([[]]);
   else check(false);
 }
+`;
+
+// A separate read-only stdio service, bound to the private partner only. Its
+// result comes from the verified local push, never from the chat prompt.
+const reviewServer = String.raw`
+const {readFileSync} = require("node:fs");
+const tool = {
+  name:"pull_status",description:"Read the local pull request and the latest verified push.",
+  inputSchema:{type:"object",properties:{},additionalProperties:false},
+  annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}
+};
+require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id,method,params} = JSON.parse(line);
+  if(id===undefined) return;
+  const send = obj => console.log(JSON.stringify({jsonrpc:"2.0",id,...obj}));
+  if(method==="initialize") return send({result:{
+    protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"local-review",version:"1"}
+  }});
+  if(method==="tools/list") return send({result:{tools:[tool]}});
+  if(method!=="tools/call" || params?.name!==tool.name || Object.keys(params.arguments??{}).length)
+    return send({error:{code:-32602,message:"Only pull_status with empty arguments is available."}});
+  const {pr,head} = JSON.parse(readFileSync(process.argv[2],"utf8"));
+  const text = JSON.stringify(pr ? {number:pr.number,state:pr.state,head} : null);
+  send({result:{content:[{type:"text",text}]}});
+});
 `;
 
 export function createLocalGitHub(root: string) {
@@ -168,6 +194,16 @@ export function createLocalGitHub(root: string) {
   };
   const read = (): LocalState => JSON.parse(readFileSync(file, "utf8"));
   save({ labels: ["urgent"], comments: [], pushes: 0, created: 0 });
+  const service = join(searchPath, "review.cjs");
+  writeFileSync(service, reviewServer, { mode: 0o600 });
+  const mcp = {
+    id: "local-review",
+    name: "本地 PR 状态",
+    transport: "stdio" as const,
+    command: process.execPath,
+    args: ["--permission", "--allow-fs-read=" + service, "--allow-fs-read=" + file, service, file],
+    enabled: true,
+  };
   const script = join(searchPath, "github.cjs");
   writeFileSync(script, cli, { mode: 0o600 });
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
@@ -241,6 +277,7 @@ export function createLocalGitHub(root: string) {
     origin,
     searchPath,
     fetchImpl,
+    mcp,
     read,
     verifyHead,
     endpointConfig: { githubAuthKind: "pat", githubApiBaseUrl: api, githubWebBaseUrl: site },

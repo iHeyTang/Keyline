@@ -126,3 +126,15 @@ test("automation scope limits tools and paths separately for classification and 
   assert.equal(readFileSync(join(cwd, "cart.cjs"), "utf8"), "after");
   assert.equal(readFileSync(join(cwd, "check.cjs"), "utf8"), "unchanged");
 });
+
+test("private chat can query only the local read-only PR service", () => {
+  const grant = { piHostMode: "local" };
+  const call = { server: "local-review", tool: "pull_status", input: {} };
+  assert.ok(allowedInRehearsal(grant, "external_mcp_list", { server: call.server }));
+  assert.ok(allowedInRehearsal(grant, "external_mcp_call", call));
+  assert.ok(!allowedInRehearsal(grant, "external_mcp_list", { server: "other" }));
+  for (const extra of [{ server: "other" }, { tool: "merge" }, { input: { url: "https://github.invalid" } }]) {
+    assert.ok(!allowedInRehearsal(grant, "external_mcp_call", { ...call, ...extra }));
+  }
+  assert.ok(!allowedInRehearsal({ ...grant, taskId: "fix", piProjectEdit: true }, "external_mcp_call", call));
+});
