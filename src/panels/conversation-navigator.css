@@ -46,21 +46,24 @@
 }
 .conversation-nav-marks .conversation-nav-earlier:hover { color: inherit; }
 
-.conversation-nav-marks [data-turn-index]::after {
-  content: "";
-  width: 30%;
+.conversation-nav-mark {
+  flex: 0 0 100%;
   height: 2px;
   background: currentColor;
   opacity: 0.2;
   border-radius: 1px;
-  transition: width 130ms ease-out, opacity 130ms ease-out;
+  pointer-events: none;
+  /* Keep the flex layout fixed while hover and scroll change the mark. */
+  transform: scaleX(var(--turn-mark-scale, 0.3));
+  transform-origin: left center;
+  transition: transform 130ms ease-out, opacity 130ms ease-out;
 }
 
-.conversation-nav-marks [aria-current]::after { width: 54%; opacity: 0.85; }
-.conversation-nav-marks [data-distance="3"]::after { width: 42%; }
-.conversation-nav-marks [data-distance="2"]::after { width: 58%; }
-.conversation-nav-marks [data-distance="1"]::after { width: 76%; }
-.conversation-nav-marks [data-distance="0"]::after { width: 96%; opacity: 1; }
+.conversation-nav-marks [aria-current="location"] .conversation-nav-mark { --turn-mark-scale: 0.54; opacity: 0.85; }
+.conversation-nav-marks [data-distance="3"] .conversation-nav-mark { --turn-mark-scale: 0.42; }
+.conversation-nav-marks [data-distance="2"] .conversation-nav-mark { --turn-mark-scale: 0.58; }
+.conversation-nav-marks [data-distance="1"] .conversation-nav-mark { --turn-mark-scale: 0.76; }
+.conversation-nav-marks [data-distance="0"] .conversation-nav-mark { --turn-mark-scale: 0.96; opacity: 1; }
 
 .conversation-nav-preview {
   position: absolute;
@@ -114,5 +117,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .conversation-nav-marks [data-turn-index]::after { transition: none; }
+  .conversation-nav-mark { transition: none; }
 }

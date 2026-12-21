@@ -164,7 +164,9 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
               const target = contentEl?.querySelector<HTMLElement>(`:scope > [data-nav-turn="${CSS.escape(item.id)}"]`);
               if (target) jump(target, index);
             }}
-          />
+          >
+            <span className="conversation-nav-mark" aria-hidden="true" />
+          </button>
         ))}
       </div>
       {preview && turn && (
