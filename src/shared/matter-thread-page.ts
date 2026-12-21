@@ -13,6 +13,17 @@ export function mergeMatterThreadPage(older: MatterXray, current: MatterXray): M
   const restoreRoot = older.threadPage.rootTurnIncluded && !current.threadPage.rootTurnIncluded;
   const edgeKey = ({ fromTaskId, toTaskId }: MatterEdge) => `${fromTaskId}:${toTaskId}`;
   const edges = new Map([...older.edges, ...current.edges].map((edge) => [edgeKey(edge), edge]));
+  const olderSubtasks = new Map(older.subtasks.map((task) => [task.id, task]));
+  const currentSubtaskIds = new Set(current.subtasks.map((task) => task.id));
+  const subtasks = [
+    ...older.subtasks.filter((task) => !currentSubtaskIds.has(task.id)),
+    ...current.subtasks.map((task) => {
+      const previous = olderSubtasks.get(task.id);
+      if (!task.detailsDeferred || !previous || previous.detailsDeferred || previous.runId !== task.runId) return task;
+      const { detailsDeferred: _deferred, text: _empty, ...metadata } = task;
+      return { ...previous, ...metadata };
+    }),
+  ];
   const reviewsByTask = { ...older.reviewsByTask };
   for (const [taskId, reviews] of Object.entries(current.reviewsByTask ?? {})) {
     reviewsByTask[taskId] = mergeById(reviewsByTask[taskId] ?? [], reviews);
@@ -29,7 +40,7 @@ export function mergeMatterThreadPage(older: MatterXray, current: MatterXray): M
           : current.matter.task.result ?? older.matter.task.result,
       },
     } : current.matter,
-    subtasks: mergeById(older.subtasks, current.subtasks),
+    subtasks,
     edges: [...edges.values()],
     timeline: mergeById(older.timeline, current.timeline).sort((a, b) => a.at - b.at),
     decisions: mergeById(older.decisions.filter((approval) => approval.status !== "pending"), current.decisions),

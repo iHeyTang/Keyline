@@ -2213,6 +2213,8 @@ export interface PartnerCreationAction {
 }
 
 export interface BackgroundTask {
+  /** Metadata-only entry outside the current conversation page. */
+  detailsDeferred?: true;
   /** Cloud queue receipt only. A local queued task already belongs to the execution engine. */
   cloudQueued?: boolean;
   partnerCreation?: PartnerCreationState;

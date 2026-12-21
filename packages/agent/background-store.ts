@@ -1009,6 +1009,31 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
+  listMatterSubtaskMetadata(rootTaskId: string): BackgroundTask[] {
+    const rows = this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, parent_task_id AS parentTaskId,
+      root_task_id AS rootTaskId, assignee_agent_id AS assigneeAgentId, run_id AS runId, review_round AS reviewRound,
+      created_at AS createdAt, updated_at AS updatedAt, finished_at AS finishedAt
+      FROM background_tasks WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
+      ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as (Pick<BackgroundTask,
+        "id" | "title" | "status" | "taskKind" | "rootTaskId" | "createdAt" | "updatedAt"> & {
+        parentTaskId: string | null;
+        assigneeAgentId: string | null;
+        runId: string | null;
+        reviewRound: number | null;
+        finishedAt: number | null;
+      })[];
+    return rows.map(({ parentTaskId, assigneeAgentId, runId, reviewRound, finishedAt, ...row }) => ({
+      ...row,
+      text: "",
+      detailsDeferred: true,
+      ...(parentTaskId ? { parentTaskId } : {}),
+      ...(assigneeAgentId ? { assigneeAgentId } : {}),
+      ...(runId ? { runId } : {}),
+      ...(reviewRound !== null ? { reviewRound } : {}),
+      ...(finishedAt !== null ? { finishedAt } : {}),
+    }));
+  }
+
   hasPartnerContinuation(rootTaskId: string): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM background_tasks WHERE root_task_id = ? AND task_kind = 'followup' LIMIT 1").get(rootTaskId));
   }

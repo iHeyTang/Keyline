@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { mergeMatterThreadPage } from "../../src/shared/matter-thread-page.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function createStore(t) {
@@ -112,4 +113,49 @@ test("matter pages pair follow-up instructions with replies and include the root
   assert.equal(store.runTrace(followups.at(-1).runId, { taskId: original.id }).tools[0].output, "output");
   assert.throws(() => store.runTrace(followups.at(-1).runId, { taskId: "other-task" }), /找不到/);
   assert.equal(store.getMatterXray(original.id).documents[0].content, "全文");
+});
+
+test("the first Matter page includes historical child graph metadata without hydrating their bodies or traces", (t) => {
+  const store = createStore(t);
+  const root = store.background.createTask({
+    requestId: "overview-root", title: "Matter overview", text: "Root instruction",
+    channelId: DEFAULT_CHANNEL_ID, taskKind: "matter",
+  }, 1_000);
+  const child = (id, at) => store.background.createTask({
+    requestId: id, title: id, text: `Private body for ${id}`,
+    channelId: DEFAULT_CHANNEL_ID, taskKind: "subtask", parentTaskId: root.id, rootTaskId: root.id,
+  }, at);
+  const olderChild = child("Historical subtask", 2_000);
+  addTurn(store, { text: olderChild.text, taskId: olderChild.id, tool: true });
+  for (let index = 0; index < 8; index++) {
+    store.background.createTask({
+      requestId: `overview-followup-${index}`, title: "Follow-up", text: "Updated instruction",
+      channelId: DEFAULT_CHANNEL_ID, taskKind: "followup", parentTaskId: root.id, rootTaskId: root.id,
+    }, 3_000 + index * 100);
+  }
+  const recentChild = child("Recent subtask", 4_000);
+  addTurn(store, { text: recentChild.text, taskId: recentChild.id, tool: true });
+  store.workspace.addDependency(recentChild.id, olderChild.id);
+
+  const head = store.getMatterXray(root.id, {});
+  const [historicalEntry, recentEntry] = head.subtasks;
+  assert.equal(historicalEntry.id, olderChild.id);
+  assert.equal(historicalEntry.title, olderChild.title);
+  assert.equal(historicalEntry.status, "completed");
+  assert.equal(historicalEntry.parentTaskId, root.id);
+  assert.equal(historicalEntry.detailsDeferred, true);
+  assert.equal(historicalEntry.text, "");
+  assert.equal(historicalEntry.result, undefined);
+  assert.equal(historicalEntry.previousAttempts, undefined);
+  assert.equal(head.timeline.some((item) => item.taskId === olderChild.id), false);
+  assert.equal(head.runsByTask[olderChild.id], undefined);
+  assert.equal(recentEntry.id, recentChild.id);
+  assert.equal(recentEntry.text, recentChild.text);
+  assert.equal(head.runsByTask[recentChild.id].traceCount, 2);
+  assert.ok(head.edges.some(({ fromTaskId, toTaskId }) => fromTaskId === olderChild.id && toTaskId === recentChild.id));
+
+  const earlier = store.getMatterXray(root.id, { before: head.threadPage.nextCursor });
+  const merged = mergeMatterThreadPage(earlier, head);
+  assert.equal(merged.subtasks.find(({ id }) => id === olderChild.id).text, olderChild.text);
+  assert.equal(merged.runsByTask[olderChild.id].traceCount, 2);
 });

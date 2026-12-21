@@ -2818,8 +2818,15 @@ export class AgentStore {
       const result = f.runId && f.finishedAt !== undefined ? this.taskResult(f.runId) : undefined;
       return result ? { ...f, result } : f;
     });
+    const headPage = Boolean(page?.nextCursor && !threadPage?.before);
+    const subtasksById = headPage ? new Map(subtasks.map((subtask) => [subtask.id, subtask])) : undefined;
+    const overviewSubtasks = subtasksById
+      ? this.background.listMatterSubtaskMetadata(rootId).map((subtask) => subtasksById.get(subtask.id) ?? subtask)
+      : subtasks;
     const allIds = [rootId, ...subtasks.map((s) => s.id)];
-    const edges = this.workspace.listDependenciesForTasks(allIds);
+    const edges = this.workspace.listDependenciesForTasks(overviewSubtasks === subtasks
+      ? allIds
+      : [rootId, ...overviewSubtasks.map(({ id }) => id)]);
     const approvals = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
     const pending = page && !threadPage.before
       ? this.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 50 })
@@ -3632,7 +3639,7 @@ export class AgentStore {
 
     return {
       matter,
-      subtasks,
+      subtasks: overviewSubtasks,
       edges,
       timeline: matterTimeline,
       decisions,

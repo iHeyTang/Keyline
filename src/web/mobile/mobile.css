@@ -1477,6 +1477,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   line-height: 1.36;
   font-weight: 620;
   color: var(--m-text);
+  text-wrap: balance;
 }
 
 .m-md h1 { font-size: var(--m-font-title); }
