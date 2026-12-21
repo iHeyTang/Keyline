@@ -1,4 +1,4 @@
-name: Windows in-place repair check
+name: Keyline Windows engine checks
 on:
   push:
     branches: [feat/windows-agent-check-040]
@@ -6,136 +6,48 @@ permissions:
   contents: read
   actions: read
 jobs:
-  upgrade:
+  engines:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [desktop, wrappers]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
+          node-version: '22'
       - uses: actions/download-artifact@v4
         with:
           name: Keyline-Windows-Agent-fix
           run-id: 50841070193
           github-token: ${{ github.token }}
           path: package
-      - name: Verify v0.4.0 in-place repair and desktop login
+      - name: Install the test desktop
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "覆盖 安装-$([guid]::NewGuid())")).FullName
-          $dir = Join-Path $scratch 'Keyline'
-          $data = Join-Path $env:APPDATA 'dev.keyline.launcher\agent'
-          if (Test-Path $data) { throw 'Requires a new profile' }
-          $previous = Join-Path $scratch 'original.exe'
+          $dir = Join-Path $env:RUNNER_TEMP '引擎 test\Keyline'
           $setup = (Get-Item package\Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
           if ((Get-FileHash $setup).Hash -ne 'a41491373ffc293281e75a13de905b623722e3b02c1157ccb29ae0039455a9b1') { throw 'Unexpected test installer' }
-          Invoke-WebRequest -Uri 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.0/Keyline-Setup-x86_64-pc-windows-msvc.exe' -OutFile $previous
-          if ((Get-FileHash $previous).Hash -ne 'ecc156f46a821f82d50cf6b03f3b06a7d3dc230b0541b01cf104bf2d9f112435') { throw 'Unexpected original' }
-          function Install-KeylineTestPackage([string]$installer) {
-            $process = Start-Process $installer -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
-          }
-          Install-KeylineTestPackage $previous
-          $exe = Join-Path $dir 'keyline.exe'
-          $node = Join-Path $dir 'keyline-node.exe'
-          $script = Join-Path $dir 'raycast-runtime\agent-runner.mjs'
-          $original = (Get-FileHash $exe).Hash
-          New-Item -ItemType Directory -Path $data | Out-Null
-          $env:KEYLINE_DISABLE_CLI_BRIDGE = '1'
-          $output = '{"id":1,"method":"cloud_status_get","args":{}}' | & $node $script --data-dir $data
-          if ($LASTEXITCODE -ne 0) { throw 'Seed profile failed' }
-          $response = @($output | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object { $_.id -eq 1 })
-          $env:FIXTURE_DEVICE = $response[0].result.deviceId
-          if (!$env:FIXTURE_DEVICE) { throw 'Missing seed device' }
-          $database = Join-Path $data 'agent.sqlite'
-          $before = (Get-FileHash $database).Hash
-          Install-KeylineTestPackage $setup
-          if ((Get-FileHash $exe).Hash -eq $original) { throw 'Old executable remained in place' }
-          if ((Get-FileHash $database).Hash -ne $before) { throw 'Installer modified the existing Agent database' }
-          Write-Host 'Verified in-place replacement of v0.4.0 and byte-identical database before launch'
-          node scripts/check-windows-upgrade.mjs $dir
-          if ($LASTEXITCODE -ne 0) { throw 'Login verification failed' }
-          Start-Sleep -Seconds 2
-          $process = Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
-          if ($process.ExitCode -ne 0 -or (Test-Path $exe)) { throw 'Uninstall failed' }
-      - run: npm ci
-      - name: Windows runtime and installer test suite
-        run: node --experimental-transform-types --test scripts/installer.test.mjs packages/agent/runtime-command.test.mjs
-  fresh:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-      - uses: actions/download-artifact@v4
-        with:
-          name: Keyline-Windows-Agent-fix
-          run-id: 50841070193
-          github-token: ${{ github.token }}
-          path: package
-      - name: Run the fresh installer release check on the same executable
-        shell: pwsh
-        env:
-          KEYLINE_DISABLE_CLI_BRIDGE: "1"
-          NSIS_DIR: package
-          TAG: v0.4.0
+          $process = Start-Process $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Install failed' }
+          "DESKTOP=$dir" >> $env:GITHUB_ENV
+      - name: Add four real CLI packages in an isolated test prefix
+        if: matrix.mode == 'wrappers'
         run: |
-          $setup = (Get-Item package/Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
-          if ((Get-FileHash $setup).Hash -ne 'a41491373ffc293281e75a13de905b623722e3b02c1157ccb29ae0039455a9b1') { throw 'Unexpected test installer' }
-          Rename-Item $setup 'Keyline-setup.exe'
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub runner' }
-          $setup = @(Get-ChildItem -LiteralPath $env:NSIS_DIR -File -Filter '*-setup.exe')
-          if ($setup.Count -ne 1) { throw 'Expected a single NSIS installer' }
-          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Keyline'
-          if ((Test-Path $registry) -or (Test-Path "$env:LOCALAPPDATA\Keyline")) {
-            throw 'Refusing to replace an existing installation'
-          }
-          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "安装 test-$([guid]::NewGuid())")
-          $dir = Join-Path $scratch.FullName 'Keyline'
-          $data = (New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'agent-data')).FullName
-          $app = Join-Path $dir 'keyline.exe'
-          $node = Join-Path $dir 'keyline-node.exe'
-          $agent = Join-Path $dir 'raycast-runtime\agent-runner.mjs'
-          $uninstaller = Join-Path $dir 'uninstall.exe'
-          try {
-            # NSIS consumes the entire unquoted tail after /D=, including spaces.
-            $process = Start-Process $setup[0].FullName -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
-            foreach ($path in @($app, $node, $agent, $uninstaller)) {
-              if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
-            }
-            $version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
-            if ("v$version" -cne $env:TAG) { throw "Unexpected installed version $version" }
-            $runtime = & $node -p "process.platform + ' ' + process.arch + ' ' + process.versions.node"
-            if ($LASTEXITCODE -ne 0 -or $runtime -notmatch '^win32 x64 22\.') { throw "Unexpected Node runtime $runtime" }
-            $output = '{"id":1,"method":"snapshot","args":{}}' | & $node $agent --data-dir $data
-            if ($LASTEXITCODE -ne 0) { throw 'Installed Agent failed to start' }
-            $reply = @($output | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object { $_.id -eq 1 })
-            if ($reply.Count -ne 1 -or $reply[0].ok -ne $true -or $reply[0].result.messages -isnot [array]) {
-              throw 'No valid Agent snapshot'
-            }
-            Write-Host "Verified Keyline $version and Agent snapshot with $runtime"
-            node scripts/check-windows-installed-agent.mjs $dir
-            if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Agent sign-in check failed' }
-          } finally {
-            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
-              $process = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "Uninstall failed ($($process.ExitCode))" }
-            }
-          }
-          foreach ($path in @($app, $node, $agent, $uninstaller, $registry)) {
-            if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
-          }
-          Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe
+          $prefix = Join-Path $env:RUNNER_TEMP '本机 CLI'
+          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
+          if ($LASTEXITCODE) { throw 'npm failed' }
+          "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
+          "$prefix\node_modules\.bin" >> $env:GITHUB_PATH
+      - name: Check official launchers through packaged Node
+        if: matrix.mode == 'wrappers'
+        run: |
+          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
+      - name: Exercise actual desktop and local service fixture
+        run: node scripts/check-engine-desktop.mjs "$env:DESKTOP"
