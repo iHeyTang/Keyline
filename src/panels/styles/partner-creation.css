@@ -35,17 +35,23 @@
 .pc-examples {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
-  margin: 12px 0;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 12px;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
 }
 
 .pc-examples .keyline-button {
   border-radius: 8px;
-  border: 1px solid var(--pp-hairline-strong);
-  background: var(--pp-surface-subtle);
+  padding-inline: 8px;
+  color: var(--keyline-text-primary);
+  background: transparent;
   font-size: 12px;
   box-shadow: none;
 }
+
+.pc-examples > span { margin-inline-end: 2px; }
 
 .pc-examples .keyline-button:hover {
   background: var(--keyline-state-hover);
@@ -63,7 +69,7 @@
 
 .pc-card,
 .pc-start {
-  --pc-send: color-mix(in srgb, var(--keyline-accent) 86%, #001a57);
+  --pc-send: var(--keyline-accent);
   --pc-hover: color-mix(in srgb, var(--pc-send) 89%, black);
 }
 
@@ -161,7 +167,7 @@
 }
 
 .pc-identity strong {
-  font-size: 18px;
+  font-size: 16px;
 }
 
 .pc-identity > span {
@@ -216,7 +222,9 @@
 .pc-state[data-phase="cancelled"]::before { background: currentColor; }
 
 .pc-card .pc-description {
-  margin: 1px 0;
+  margin: 0;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--pp-hairline);
   font-size: 14px;
   line-height: 1.7;
   white-space: pre-wrap;
@@ -304,7 +312,13 @@
   margin: 0;
 }
 
-.pc-editor > .kl-sc-action { justify-self: start; }
+.pc-profile-fields {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.pc-details { gap: 7px; }
+.pc-details .pc-note { text-wrap: pretty; }
 .pc-editor .pc-policy {
   width: fit-content;
   max-width: 100%;
@@ -416,6 +430,7 @@
 .pc-card[data-compact="true"] .pc-description { font-size: 13px; }
 
 @container partner-creation (max-width: 420px) {
+  .pc-profile-fields { grid-template-columns: minmax(0, 1fr); }
   .pc-heading { gap: 9px; }
   .pc-heading .pp-mofli-avatar[data-size="lg"] { width: 44px; height: 44px; }
   .pc-row { grid-template-columns: 64px minmax(0, 1fr); gap: 7px; }

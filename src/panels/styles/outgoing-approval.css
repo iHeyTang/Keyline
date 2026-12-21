@@ -1,0 +1,110 @@
+/* Share one paper-toned message review between the inbox and task composer.
+   The existing warning pill still identifies the external action. */
+.pp-decision-stream-card:has(.pp-decision-draft-box) {
+  --kl-sc-bg: var(--pp-paper-bg);
+  --kl-sc-border: var(--pp-hairline-strong);
+  padding: 14px 16px 12px;
+}
+
+.pp-decision-stream-card:has(.pp-decision-draft-box) .pp-decision-title-wrap > .pp-dot {
+  display: none;
+}
+
+.pp-composer-approval-dock[data-outgoing] {
+  border-color: var(--pp-hairline-strong);
+  box-shadow: none;
+}
+
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-bar {
+  padding-inline: 13px 8px;
+  background: var(--pp-surface-subtle);
+  border-color: var(--pp-hairline);
+}
+
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-tab[aria-selected="true"] {
+  border-color: var(--pp-hairline);
+}
+
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-pills {
+  overflow-wrap: anywhere;
+}
+
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-title,
+.pp-decision-stream-card:has(.pp-decision-draft-box) .pp-decision-title {
+  font-size: 14px;
+}
+
+.pp-decision-draft-box {
+  min-width: 0;
+  gap: 6px;
+}
+
+.pp-decision-draft-box .pp-approval-detail-label-row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.pp-decision-draft-box .pp-approval-detail-label {
+  font-size: 12px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-decision-draft-box .pp-approval-detail-label-row .pp-text-link {
+  color: var(--keyline-accent);
+  background: transparent;
+}
+
+.pp-decision-draft-box .pp-approval-detail-label-row .pp-text-link:enabled:hover {
+  background: var(--keyline-state-hover);
+}
+
+.pp-decision-draft-box .pp-approval-dock-summary {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--keyline-text-primary);
+}
+
+.pp-decision-draft-box .pp-approval-dock-summary:empty {
+  display: none;
+}
+
+.pp-decision-draft-box [role="alert"] {
+  color: var(--keyline-status-error);
+  font-size: 12px;
+}
+
+.pp-draft-files {
+  margin: 2px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+}
+
+.pp-draft-files li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.pp-draft-files svg { margin-top: 2px; }
+
+.pp-decision-draft-box ~ .pp-decision-options {
+  padding-top: 10px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-actions,
+.pp-composer-approval-dock[data-outgoing] .pp-approval-dock-actions > *,
+.pp-decision-draft-box ~ .pp-decision-options > * {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

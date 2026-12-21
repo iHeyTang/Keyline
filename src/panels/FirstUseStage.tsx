@@ -10,6 +10,7 @@ import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
 import { keylineAiDisclosure } from "./KeylineAiAccess";
+import { AgentFileGlyph } from "./AgentGlyph";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { providerDisplayLabel } from "./runtime-provider-picker";
 import {
@@ -46,9 +47,11 @@ function Choice({ label, detail, icon, hint, online, selected, onClick }: {
   return (
     <button type="button" className="kl-start-row" onClick={onClick} aria-pressed={selected}>
       {icon}
-      <span><strong>{label}</strong>{detail && <small>{detail}</small>}</span>
+      <span className="kl-start-row-text"><strong>{label}</strong>{detail && <small title={detail}>{detail}</small>}</span>
       {hint && <small data-online={online}>{hint}</small>}
-      <span aria-hidden="true">{selected === undefined ? "›" : selected ? "✓" : ""}</span>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        {selected === undefined ? <path d="m6 3.5 4.5 4.5L6 12.5" /> : selected && <path d="m3 8 3.5 3.5L13 5" />}
+      </svg>
     </button>
   );
 }
@@ -302,7 +305,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           </div>
         </> : <div className="kl-start-stack">
           {button(cloudStatus?.signedIn ? tr("继续使用 Keyline", "Continue with Keyline") : tr("登录并使用 Keyline AI", "Sign in to use Keyline AI"), startLogin, "primary")}
-          {button(<>{cliLabel}{engines.length > 0 && <span>{tr(" · 已发现 {n} 个", " · {n} found", { n: engines.length })}</span>}</>, () => go("cli"), "secondary")}
+          {button(<>{cliLabel}{engines.length > 0 && <span>{tr("已发现 {n} 个", "{n} found", { n: engines.length })}</span>}</>, () => go("cli"), "secondary")}
         </div>}
         <div className="kl-start-links">
           {button(inviteLabel, onJoin)}
@@ -391,7 +394,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
       </>;
       case "backup": return <>
-        {heading(backupLabel, tr("选择原电脑从「备份与恢复」导出的文件。导入后请检查本机引擎、项目目录和授权。", "Select a file from Backup & Restore. Check runtimes, project folders and permissions on this computer after importing."))}
+        {heading(backupLabel, file ? undefined : tr("请选择原电脑从「备份与恢复」导出的文件。", "Choose the file exported from Backup & Restore on your old computer."))}
         <input hidden ref={chooser} type="file" accept=".keyline-backup,.zip,.json,application/zip,application/json"
           onChange={(event) => {
             const picked = event.currentTarget.files?.[0];
@@ -399,8 +402,17 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
             if (picked) void reviewBackup(picked);
           }} />
         {file && <>
-          <p><strong>{file.fileName}</strong><br />{tr("{projects} 个项目 · {agents} 位伙伴 · {memories} 条记忆 · {microTools} 个工具", "{projects} projects · {agents} partners · {memories} memories · {microTools} tools", file.summary.counts)}</p>
-          <p>{tr("只合并新增内容，不含完整会话。导入的定时任务、监听器和连接器默认暂停。", "Only new items are merged. Full chat history is excluded. Imported schedules, watchers and connectors start paused.")}</p>
+          <div className="kl-start-file" role="status">
+            <AgentFileGlyph size={26} />
+            <div>
+              <strong>{file.fileName}</strong>
+              <p>{tr("{projects} 个项目 · {agents} 位伙伴 · {memories} 条记忆 · {microTools} 个工具", "{projects} projects · {agents} partners · {memories} memories · {microTools} tools", file.summary.counts)}</p>
+            </div>
+          </div>
+          <p className="kl-start-scope">
+            <span>{tr("仅合并新增内容，不含完整会话。", "Only new items are merged. Full chat history is excluded.")}</span>
+            <span>{tr("导入的定时任务、监听器和连接器默认暂停。", "Imported schedules, watchers and connectors start paused.")}</span>
+          </p>
           {file.summary.requiresPassphrase && <input className="kl-start-field" type="password" autoComplete="off"
             aria-label={tr("备份密码", "Backup password")} placeholder={tr("备份密码，留空跳过凭据", "Passphrase, blank to skip credentials")}
             value={passphrase} onChange={(e) => setPassphrase(e.target.value)} />}
@@ -411,7 +423,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
       </>;
       case "complete": return <>
-        {heading(tr("已完成", "All done"), result)}
+        {heading(tr("备份已导入", "Backup imported"), result)}
+        <p>{tr("继续前请检查本机引擎、项目目录和授权。", "Check runtimes, project folders and permissions on this computer.")}</p>
         <div className="kl-start-stack">
           {button(tr("继续工作", "Continue"), () => { go("home"); void onReady({}); }, "primary")}
           {button(tr("执行引擎设置", "Runtime settings"), () => onSettings("runtimes"), "secondary")}
@@ -423,7 +436,10 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   return (
     <section className="kl-first-use" data-step={step}>
       <fieldset disabled={Boolean(busy)} aria-busy={Boolean(busy)}>
-        {step !== "home" && step !== "complete" && <button type="button" className="kl-start-back" aria-label={tr("返回", "Back")} onClick={back}><span aria-hidden="true">‹ </span>{tr("返回", "Back")}</button>}
+        {step !== "home" && step !== "complete" && <button type="button" className="kl-start-back" aria-label={tr("返回", "Back")} onClick={back}>
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+          {tr("返回", "Back")}
+        </button>}
         <div className="kl-start-logo" aria-hidden="true"><img src={mallow} alt="" draggable={false} /></div>
         {content()}
         {busy && <p role="status">{busy}</p>}

@@ -110,16 +110,16 @@ export function QuickCreatePartnerModal({
         </>
       )}
     >
-      <label className="pc-start-field">
-        {tr("想让新伙伴帮你做什么？", "What should your new partner do?")}
+      <div className="pc-start-field">
         <textarea
+          aria-label={tr("想让新伙伴帮你做什么？", "What should your new partner do?")}
           ref={input}
           className="keyline-input"
           value={brief}
           disabled={sending}
           rows={3}
           maxLength={2000}
-          placeholder={tr("比如，帮我整理客户反馈，按紧急程度列出待办…", "For example, organize customer feedback and prioritize follow-ups…")}
+          placeholder={tr("想让伙伴帮你做什么？比如整理客户反馈，按紧急程度列出待办…", "For example, organize customer feedback and prioritize follow-ups…")}
           onChange={(event) => changeBrief(event.target.value)}
           onCompositionStart={ime.onCompositionStart}
           onCompositionEnd={ime.onCompositionEnd}
@@ -132,12 +132,13 @@ export function QuickCreatePartnerModal({
             }
           }}
         />
-      </label>
+      </div>
       <div className="pc-examples" role="group" aria-label={tr("示例", "Examples")}>
+        <span aria-hidden="true">{tr("试试", "Try")}</span>
         {examples.map(([label, text]) => (
           <Button
             key={label}
-            variant="glass"
+            variant="text"
             disabled={sending}
             onClick={() => fillExample(text)}
           >
@@ -146,8 +147,8 @@ export function QuickCreatePartnerModal({
         ))}
       </div>
       <p className="pc-note">{tr(
-        "发送后可在任务里查看进度、修改名片。确认创建后才会保存伙伴。",
-        "Track progress and edit the draft in Tasks. Your partner is saved only after you confirm.",
+        "任务会生成一张可编辑的名片，确认创建后才保存伙伴。",
+        "Review and edit the card in Tasks. The partner is saved only after you confirm.",
       )}</p>
       {error && <p className="pc-error" role="alert">{error}</p>}
     </Modal>

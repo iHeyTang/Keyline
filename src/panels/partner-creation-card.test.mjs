@@ -56,6 +56,8 @@ test("brief modal starts a task without presenting a native runtime picker or wa
   const html = renderToStaticMarkup(React.createElement(QuickCreatePartnerModal, { open: true, onStart: noop }));
   assert.match(html, /发送并建任务|Start task/);
   assert.match(html, /手动配置|Manual setup/);
+  assert.match(html, /<textarea[^>]+aria-label="(?:想让新伙伴帮你做什么？|What should your new partner do\?)"/);
+  assert.match(html, /role="group" aria-label="(?:示例|Examples)"/);
   assert.doesNotMatch(html, /<select|智能装配中|确认新伙伴配置/);
 });
 
