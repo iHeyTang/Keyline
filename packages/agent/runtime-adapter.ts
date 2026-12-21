@@ -2569,6 +2569,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         await this.getAcpBridge().run(
           {
             ...request,
+            ...(requireGeminiAcp && !request.onPermissionRequest
+              ? { onPermissionRequest: async () => "rejected" as const }
+              : {}),
             provider: {
               ...request.provider,
               kind: "acp_local",
