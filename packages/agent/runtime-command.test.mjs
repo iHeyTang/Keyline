@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import test from "node:test";
-import { nodeShimTarget, windowsBatchCommand, windowsExecutable, spawnRuntime } from "./runtime-command.ts";
+import { nodeShimTarget, runtimeCommand, windowsBatchCommand, windowsExecutable, spawnRuntime } from "./runtime-command.ts";
+import { localRuntimePath } from "./windows-path.ts";
 import { canAutoInstallRuntime, RUNTIME_CATALOG_BY_PRESET } from "./runtime-catalog.ts";
 import { probeRuntimeCommand, resolveExecutable, runVersionProbe } from "./runtime-adapter.ts";
 
@@ -27,6 +28,37 @@ test("npm global and local Windows shims resolve to a direct Node entry", () => 
   assert.equal(nodeShimTarget(win32.join(root, "cli.cmd"), global), expected);
   assert.equal(nodeShimTarget(win32.join(root, "node_modules", ".bin", "cli.cmd"), local), expected);
   assert.equal(nodeShimTarget(win32.join(root, "other.cmd"), "echo hello %*"), undefined);
+});
+
+test("Only ordinary Win32 drive paths lose the verbatim prefix", () => {
+  const local = "C:\\Users\\张 三\\node_modules\\.bin\\助手.cmd";
+  const extended = win32.toNamespacedPath(local);
+  assert.equal(localRuntimePath(extended), process.platform === "win32" ? local : extended);
+  for (const path of [
+    local, "\\\\?\\UNC\\server\\share\\cli.cmd", "\\\\.\\pipe\\test", "\\\\?\\Volume{123}\\cli",
+    "\\\\?\\C:\\NUL.txt", "\\\\?\\C:\\aux\\cli", "\\\\?\\C:\\name.\\x", "\\\\?\\C:\\space \\x",
+    "\\\\?\\C:\\..\\x", "\\\\?\\C:\\" + "a\\".repeat(140) + "b",
+  ]) assert.equal(localRuntimePath(path), path);
+});
+
+test("Native npm launchers forward JSON and multiline prompts directly to the binary", {skip: process.platform !== "win32"}, t => {
+  const root = mkdtempSync(join(tmpdir(), "Keyline 本机 "));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const target = join(root, "node_modules", "@scope", "cli", "bin", "cli.exe");
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, "");
+  const bin = join(root, "node_modules", ".bin");
+  mkdirSync(bin);
+  const path = join(bin, "cli.cmd");
+  const shim = [
+    "@ECHO off", "GOTO start", ":find_dp0", "SET dp0=%~dp0", "EXIT /b", ":start", "SETLOCAL", "CALL :find_dp0",
+    '"%dp0%\\..\\@scope\\cli\\bin\\cli.exe"   %*', "",
+  ].join("\r\n");
+  const args = ["--append-system-prompt", '中 文\n{"value":"& | % !"}'];
+  writeFileSync(path, shim);
+  assert.deepEqual(runtimeCommand(win32.toNamespacedPath(path), args), {executable: target, args});
+  writeFileSync(path, "@set MODE=custom\r\n" + shim);
+  assert.throws(() => runtimeCommand(path, args), /安全/);
 });
 
 test("Windows batch fallback keeps literal paths and rejects cmd expansions and line breaks", () => {
@@ -69,7 +101,8 @@ test("Runtime round-trips Unicode argv and environment via npm .cmd on Windows a
   if (process.platform === "win32") assert.equal(path, stem + ".cmd");
   const args = ['{"value":"中文参数 & spaces | % !"}', "one\ntwo", "--input", root];
   const value = "引擎 & \u0027";
-  const child = spawnRuntime(path, args, {env: {...process.env, KEYLINE_TEST_VAR: value}});
+  const child = spawnRuntime(process.platform === "win32" ? win32.toNamespacedPath(path) : path,
+    args, {env: {...process.env, KEYLINE_TEST_VAR: value}});
   let data = "";
   child.stdout.on("data", chunk => { data += chunk; });
   const status = await new Promise((resolve, reject) => child.once("error", reject).once("close", resolve));

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { join, sep, toNamespacedPath } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -9,6 +9,36 @@ import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { ensureMatterSharedDir, prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
+
+test("Windows reopens stored Agent paths without relocating workspaces or rewriting the database", {skip: process.platform !== "win32"}, t => {
+  const {dir, onCleanup} = createTemporaryDirectory(t, "keyline-win-");
+  const original = new AgentStore(dir);
+  const org = original.workspace.upsertOrganization({ name: "原有工作区" });
+  const shared = ensureMatterSharedDir(org.workspaceDir, "task");
+  writeFileSync(join(shared, "资料.md"), "existing");
+  const command = join(dir, "cli-tools", "npm", "node_modules", ".bin", "helper.cmd");
+  original.workspace.upsertProvider({
+    id: "rt:previous", name: "Existing CLI", kind: "cli_process", preset: "custom", command: toNamespacedPath(command),
+  });
+  original.close();
+  const db = new DatabaseSync(join(dir, "agent.sqlite"));
+  db.prepare("UPDATE organizations SET workspace_dir = ?, state_dir = ? WHERE id = ?")
+    .run(toNamespacedPath(org.workspaceDir), toNamespacedPath(org.stateDir), org.id);
+  db.close();
+
+  const current = new AgentStore(dir);
+  onCleanup(() => current.close());
+  const reopened = current.workspace.getOrganization(org.id);
+  assert.equal(reopened.workspaceDir, org.workspaceDir);
+  assert.equal(reopened.stateDir, org.stateDir);
+  assert.equal(current.workspace.getProvider("rt:previous").command, command);
+  assert.ok(existsSync(join(ensureMatterSharedDir(reopened.workspaceDir, "task"), "资料.md")));
+  const check = new DatabaseSync(join(dir, "agent.sqlite"), {readOnly: true});
+  try {
+    assert.equal(check.prepare("SELECT workspace_dir FROM organizations WHERE id = ?").get(org.id).workspace_dir,
+      toNamespacedPath(org.workspaceDir));
+  } finally { check.close(); }
+});
 
 test("fresh install starts with zero organizations and guides Org -> First Agent seamlessly", (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");

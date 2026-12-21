@@ -1,55 +1,60 @@
-name: Windows engine fix package
+name: Keyline Windows engine checks
 on:
   push:
     branches: [feat/windows-agent-check-040]
 permissions:
   contents: read
+  actions: read
 jobs:
-  package:
+  engines:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [core, wrappers]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
-          cache: npm
-      - run: rustup target add x86_64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@v2
+          node-version: '22'
+      - uses: actions/download-artifact@v4
         with:
-          workspaces: |
-            src-tauri -> target
-            installer/windows -> target
-      - run: npm ci
-      - name: Build x64 NSIS from the patched Windows host
-        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
-      - name: Stage the test installer
-        shell: pwsh
-        run: |
-          $setup = @(Get-ChildItem -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -File -Filter '*-setup.exe')
-          if ($setup.Count -ne 1) { throw 'Expected one installer' }
-          Copy-Item $setup[0].FullName Keyline-Setup-0.4.0-win-x64-engine-fix.exe
-          Get-FileHash Keyline-Setup-0.4.0-win-x64-engine-fix.exe | Format-List
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Keyline-Windows-Engine-fix
-          path: Keyline-Setup-0.4.0-win-x64-engine-fix.exe
-          if-no-files-found: error
-          compression-level: 0
-      - name: Test installed desktop and engines with a local fixture
-        timeout-minutes: 5
+          name: Keyline-Windows-Agent-fix
+          run-id: 50841070193
+          github-token: ${{ github.token }}
+          path: package
+      - name: Install the test desktop
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "应用 test-$([guid]::NewGuid())")).FullName
-          $dir = Join-Path $scratch 'Keyline'
-          $setup = (Get-Item Keyline-Setup-0.4.0-win-x64-engine-fix.exe).FullName
+          $dir = Join-Path $env:RUNNER_TEMP '引擎 test\Keyline'
+          $setup = (Get-Item package\Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
+          if ((Get-FileHash $setup).Hash -ne 'a41491373ffc293281e75a13de905b623722e3b02c1157ccb29ae0039455a9b1') { throw 'Unexpected test installer' }
           $process = Start-Process $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Install failed' }
-          node scripts/check-engine-desktop.mjs $dir
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop verification failed' }
-          $process = Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw 'Uninstall failed' }
+          "DESKTOP=$dir" >> $env:GITHUB_ENV
+      - name: Add four real CLI packages in an isolated test prefix
+        if: matrix.mode == 'wrappers'
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP '本机 CLI'
+          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
+          if ($LASTEXITCODE) { throw 'npm failed' }
+          "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
+          "$prefix\node_modules\.bin" >> $env:GITHUB_PATH
+      - name: Check official launchers through packaged Node
+        if: matrix.mode == 'wrappers'
+        run: |
+          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
+      - name: Install dependencies for Windows tests
+        if: matrix.mode == 'core'
+        run: npm ci
+      - name: Run Windows core and engine tests
+        if: matrix.mode == 'core'
+        env:
+          KEYLINE_DISABLE_CLI_BRIDGE: '1'
+          KEYLINE_TEST_FILE_TIMEOUT_MS: '180000'
+        run: npm run test:core
