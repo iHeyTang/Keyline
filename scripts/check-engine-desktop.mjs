@@ -142,7 +142,7 @@ async function runChecks(worker) {
   };
   let errors=0;
   if (process.env.ENGINE_BIN) {
-    await discovery();
+    try {await discovery();} catch {console.log("ENGINE retrying cold discovery");await discovery();}
     await realLocalClients(trial,conversation);
     assert.equal((await cli("status")).pid,worker.pid);
     assert.equal(errors,0);
@@ -278,6 +278,36 @@ import {writeFileSync, readFileSync} from "node:fs";
 
 async function serveLocalModel(req,res) {
   const path=new URL(req.url,"http://127.0.0.1").pathname;
+  if(path === "/v1/chat/completions" || path.includes("/models/") && path.includes(":")){
+    let body="";
+    for await(const chunk of req)body+=chunk;
+    if(path.endsWith(":countTokens")){res.end(JSON.stringify({totalTokens:25}));return true;}
+    const json=JSON.parse(body);
+    const matches=body.includes("中文测试");
+    if (path==="/v1/chat/completions"){
+      console.log("ENGINE local endpoint OpenCode user text",matches);
+      const text=matches?"OPENCODE_REAL_CLIENT_OK":"Fixture title";
+      const base={id:"chatcmpl-fixture",model:json.model,object:"chat.completion",created:100};
+      if(!json.stream){
+        res.end(JSON.stringify({...base,choices:[{index:0,message:{role:"assistant",content:text},finish_reason:"stop"}]}));
+      } else {
+        res.setHeader("Content-Type","text/event-stream");
+        for(const [i,delta] of [{role:"assistant"},{content:text},{}].entries()){
+          res.write("data: "+JSON.stringify({...base,object:"chat.completion.chunk",choices:[{index:0,delta,finish_reason:i===2?"stop":null}]})+"\n\n");
+        }
+        res.end("data: [DONE]\n\n");
+      }
+    } else {
+      console.log("ENGINE local endpoint Gemini user text",matches);
+      const streaming=path.endsWith(":streamGenerateContent");
+      const text=matches?"GEMINI_REAL_CLIENT_OK":"Fixture title";
+      const message={candidates:[{content:{role:"model",parts:[{text}]},index:0,finishReason:"STOP"}],
+        usageMetadata:{promptTokenCount:25,candidatesTokenCount:5,totalTokenCount:30},modelVersion:"gemini-2.5-flash",responseId:"local-id"};
+      if(streaming)res.setHeader("Content-Type","text/event-stream");
+      res.end(streaming?"data: "+JSON.stringify(message)+"\n\n":JSON.stringify(message));
+    }
+    return true;
+  }
   if(!["/v1/responses","/v1/messages","/v1/messages/count_tokens","/v1/models"].includes(path))return false;
   let raw="";
   for await(const chunk of req)raw+=chunk;
@@ -325,19 +355,25 @@ async function serveLocalModel(req,res) {
 }
 
 async function realLocalClients(trial,conversation) {
-  for(const name of ["codex","claude"]){
+  for(const name of ["gemini","opencode","codex","claude"]){
     const label="local-"+name;
     await trial(label,async()=>{
       const home=join(process.env.RUNNER_TEMP,"test-"+name);
       mkdirSync(home,{recursive:true});
-      const env=name==="codex"?{CODEX_HOME:home,OPENAI_BASE_URL:serverUrl+"/v1"}:
+      const configPath=join(home,"opencode.json");
+      const oc={model:"fixture/keyline",providers:{fixture:{name:"Local test service",env:["FIXTURE_KEY"],package:"@opencode/ai/providers/openai-compatible",
+        settings:{baseURL:serverUrl+"/v1"},models:{keyline:{name:"Keyline fixture"}}}}};
+      if(name==="opencode")writeFileSync(configPath,JSON.stringify(oc));
+      const env=name==="opencode"?{OPENCODE_CONFIG:configPath,OPENCODE_CONFIG_DIR:home,FIXTURE_KEY:"local-placeholder",OPENCODE_DISABLE_AUTOUPDATE:"1"}:
+        name==="gemini"?{GEMINI_API_KEY:"local-placeholder",GOOGLE_GEMINI_BASE_URL:serverUrl,GEMINI_CLI_NO_UPDATE_NOTIFIER:"1"}:
+        name==="codex"?{CODEX_HOME:home,OPENAI_BASE_URL:serverUrl+"/v1"}:
         {CLAUDE_CONFIG_DIR:home,ANTHROPIC_BASE_URL:serverUrl,ANTHROPIC_AUTH_TOKEN:"fixture-placeholder",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1",DISABLE_AUTOUPDATER:"1"};
       if(name==="codex")writeFileSync(join(home,"config.toml"),[
         'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
         'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
       ].join("\n"));
-      const p=await rpc("runtime_provider_upsert",{id:"rt:"+label,name:label,kind:"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
-        config:{env,model:name==="codex"?"gpt-5.4":"sonnet"},available:true});
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+label,name:label,kind:name==="opencode"?"acp_local":"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
+        config:{env,...(name==="opencode"?{args:["acp"]}:{}),model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
       await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
     });
   }
