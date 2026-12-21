@@ -223,13 +223,13 @@ test("partner platforms keep one Feishu entry and retain chat-only and action-on
     ],
     [{ endpoint: { platform: "feishu" } }, { endpoint: { platform: "ext:disabled" } }],
     [
-      capability("keyline-provider-feishu", "feishu"),
+      capability("builtin-feishu", "feishu"),
       capability("keyline-provider-github", "github"),
       capability("keyline-connector-notion"),
     ],
   );
   assert.deepEqual(list.map(row => [row.key, row.channel?.platform, row.access?.slug, row.bindings.length]), [
-    ["platform:feishu", "feishu", "keyline-provider-feishu", 1],
+    ["platform:feishu", "feishu", "builtin-feishu", 1],
     ["platform:ext:agent-wechat", "ext:agent-wechat", undefined, 0],
     ["platform:ext:disabled", undefined, undefined, 1],
     ["platform:github", undefined, "keyline-provider-github", 0],

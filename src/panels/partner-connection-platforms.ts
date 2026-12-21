@@ -32,18 +32,26 @@ export function partnerPlatformRows(
   for (const channel of channels) forPlatform(channel.platform).channel = channel;
   for (const binding of bindings) forPlatform(binding.endpoint.platform).bindings.push(binding);
   for (const plugin of access) {
-    const candidates = metadata.filter(meta => meta.pluginSlug === plugin.slug);
-    // A single connector can share a row. Plugins that bundle multiple
-    // platforms or MCP accounts keep an entry for their combined permissions.
-    const platform = candidates.length === 1 && plugin.accounts.length > 0 &&
-      plugin.accounts.every(account => account.connectorId)
-      ? candidates[0].platform : undefined;
-    if (platform) {
-      forPlatform(platform).access = plugin;
-    } else {
-      const key = "plugin:" + plugin.slug;
-      rows.set(key, { key, access: plugin, bindings: [] });
+    const connectorIds = new Set(plugin.accounts.map(account => account.connectorId));
+    const connectorId = connectorIds.size === 1 ? plugin.accounts[0]?.connectorId : undefined;
+    if (connectorId) {
+      const candidates = metadata.filter(meta => meta.pluginSlug === plugin.slug);
+      // Built-in grants can keep their historical namespace after the provider
+      // is moved into a plugin. Their canonical connector ID stays the same.
+      const declared = metadata.find(meta =>
+        meta.platform === connectorId || meta.platform === "ext:" + plugin.slug + ":" + connectorId);
+      const platform = declared?.platform ?? channels.find(item => item.platform === connectorId)?.platform
+        ?? (candidates.length === 1 ? candidates[0].platform : undefined);
+      if (platform) {
+        const row = forPlatform(platform);
+        if (!row.access) {
+          row.access = plugin;
+          continue;
+        }
+      }
     }
+    const key = "plugin:" + plugin.slug;
+    rows.set(key, { key, access: plugin, bindings: [] });
   }
   return Array.from(rows.values());
 }
