@@ -2571,7 +2571,7 @@ export class AgentStore {
       status: ["staged", "failed"],
       limit: 50,
     });
-    const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id);
+    const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
     const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
 
     return {

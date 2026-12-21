@@ -101,6 +101,13 @@ test("StagedActionsPanel never renders an empty card shell before actions arrive
   assert.match(originHtml, /触发来源/);
   assert.match(originHtml, /飞书缺陷流 · 登录超时/);
 
+  const batchHtml = renderToStaticMarkup(React.createElement(StagedActionsPanel, {
+    matterId:"batch", signalOrigin:{sourceId:"src-1",entityKey:"batch:src-1:xyz",flowTitle:"反馈整理",
+      title:"反馈整理 · 合并处理 2 条记录"},
+  }));
+  assert.match(batchHtml, /反馈整理 · 合并处理 2 条记录/);
+  assert.doesNotMatch(batchHtml, /反馈整理 · 反馈整理|忽略这条记录/);
+
   // Standalone staged action renders the staged action card immediately
   const standaloneHtml = renderToStaticMarkup(
     React.createElement(StagedActionsPanel, {

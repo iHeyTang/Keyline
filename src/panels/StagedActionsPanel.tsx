@@ -1208,6 +1208,8 @@ export function StagedActionsPanel({
     />
   ) : null;
 
+  const isBatchOrigin = signalOrigin?.entityKey.startsWith("batch:"+signalOrigin.sourceId+":") &&
+    signalOrigin.title?.match(/ · 合并处理 (\d+) 条记录$/);
   const showBatchFooter = !standaloneAction && activeActions.length > 1;
   const listToRender = standaloneAction ? actions : activeActions;
 
@@ -1222,9 +1224,10 @@ export function StagedActionsPanel({
             <span className="pp-staged-origin-badge">{tr("触发来源", "Trigger Source")}</span>
             <span className="pp-staged-origin-title">
               {signalOrigin.flowTitle ? `${signalOrigin.flowTitle} · ` : ""}
-              {signalOrigin.title || signalOrigin.entityKey}
+              {isBatchOrigin ? tr("合并处理 {count} 条记录", "Grouped {count} records", {count:isBatchOrigin[1]})
+                : signalOrigin.title || signalOrigin.entityKey}
             </span>
-            {signalOrigin.sourceUrl && (
+            {!isBatchOrigin && signalOrigin.sourceUrl && (
               <button
                 type="button"
                 className="pp-auto-inline-link"
@@ -1236,7 +1239,7 @@ export function StagedActionsPanel({
           </div>
           {onTriggerRule ? <button type="button" className="pp-auto-inline-link" onClick={onTriggerRule}>
             {tr("查看规则","View rule")}
-          </button> : !ignoredOrigin ? (
+          </button> : isBatchOrigin ? null : !ignoredOrigin ? (
             <button
               type="button"
               className="pp-staged-muted-btn"

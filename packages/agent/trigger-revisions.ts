@@ -163,8 +163,8 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
         ignored.push({taskId,label:fileLabel(linked,key)});
     }
   } else if (task && !grant && !plugin && !pending && !record?.count && (!record || sameSource)) {
-    const ent=store.signalFlows.findEntityByLinkedTarget("matter",task.id);
-    if (ent?.flowId===rule.id && ent.sourceId===rule.id && ent.status!=="queued" && ent.status!=="suppressed" &&
+    const ent=store.signalFlows.findEntityByLinkedTarget("matter",task.id,true);
+    if (ent?.flowId===rule.id && ent.sourceId===rule.id && !ent.entityKey.startsWith("batch:"+rule.id+":") && ent.status!=="queued" && ent.status!=="suppressed" &&
       (!record || (record.object===opaque(ent.entityKey) && related.every(d=>d.object===record.object && !d.count)))) {
       entity=ent;
       object={label:ent.title || task.title,ignored:ent.status==="ignored"};

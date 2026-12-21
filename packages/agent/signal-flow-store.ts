@@ -663,9 +663,15 @@ export class SignalFlowStore {
   findEntityByLinkedTarget(
     linkedTargetKind: NonNullable<SignalEntityState["linkedTargetKind"]>,
     linkedTargetId: string,
+    preferBatchOrigin = false,
   ): SignalEntityState | undefined {
+    // A batch links to the same task as each member. Only the user-facing
+    // origin prefers the complete batch over the last member acknowledged.
+    const order = preferBatchOrigin
+      ? "(instr(entity_key, 'batch:' || source_id || ':') = 1 AND title LIKE '% · 合并处理 % 条记录') DESC, "
+      : "";
     const row = this.db.prepare(
-      `SELECT * FROM signal_entity_states WHERE linked_target_kind = ? AND linked_target_id = ? AND source_id NOT LIKE 'detached:%' ORDER BY last_seen_at DESC LIMIT 1`,
+      `SELECT * FROM signal_entity_states WHERE linked_target_kind = ? AND linked_target_id = ? AND source_id NOT LIKE 'detached:%' ORDER BY ${order}last_seen_at DESC LIMIT 1`,
     ).get(linkedTargetKind, linkedTargetId) as EntityRow | undefined;
     return row ? this.mapEntity(row) : undefined;
   }
