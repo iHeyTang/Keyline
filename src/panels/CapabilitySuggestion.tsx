@@ -1,3 +1,4 @@
+import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import type { AgentProfile, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
@@ -185,10 +186,17 @@ function CapabilityOnly(props: Options & { onDismiss: () => void }) {
         toolId={review.kind === "tool" ? review.tool.id : undefined}
         listing={review.kind === "install" ? review.item : undefined}
         onTool={onTool} returnOrgId={returnOrgId} returnScope={returnScope}
-        onCancel={close} onDone={() => { publicCache = undefined; close(); }}
+        onCancel={close} onDone={() => {
+          publicCache = undefined;
+          // A sidebar handoff consumed the suggestion. An install preview
+          // can still be cancelled, so keep its selection available.
+          if (onTool && !installing) props.onDismiss();
+          else close();
+        }}
       />
     ) : <div className="capability-row" role="group" aria-label={tr("处理建议", "Suggestion")}
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); }}>
+      <WorkHistoryIcon kind={partner ? "partner" : "tool"} />
       <span className="capability-copy" title={target.reason}>
         <strong>{title}</strong>
         <span>{installing ? tr("官方提供 · 安装前可查看权限", "Official · Review access first")
@@ -201,7 +209,7 @@ function CapabilityOnly(props: Options & { onDismiss: () => void }) {
         else setSelected({ target, question });
       }}>{label}</button>
       <button type="button" aria-label={tr("忽略建议", "Dismiss suggestion")}
-        onClick={props.onDismiss}>×</button>
+        onClick={props.onDismiss}><WorkHistoryIcon kind="dismiss" /></button>
     </div>}
   </div>;
 }

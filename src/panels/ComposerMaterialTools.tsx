@@ -1,3 +1,4 @@
+import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import { useState } from "react";
 import { matchesMaterials, type MaterialItem } from "../shared/tool-materials";
 import { useI18n } from "../shared/i18n";
@@ -23,6 +24,7 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
   suggest: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [used, setUsed] = useState(false);
   const [visible, setVisible] = useState(false);
   const { tr } = useI18n();
   const workspace = useKeylineMarkdownWorkspace();
@@ -33,8 +35,8 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
   return <>
     {choosing && <ToolMaterialPicker items={items} tools={tools} returnScope={returnScope}
       returnOrgId={returnOrgId} projectId={projectId} question={question} onTool={onTool}
-      onCancel={() => setOpen(false)} onDone={() => setOpen(false)} />}
-    <CapabilitySuggestion paused={!suggest || choosing}
+      onCancel={() => setOpen(false)} onDone={() => { setOpen(false); setUsed(true); }} />}
+    <CapabilitySuggestion paused={!suggest || choosing || used}
       projectId={projectId} historyMode={historyMode} onHistoryClose={onHistoryClose}
       onReference={onReference} disableHistory={disableHistory}
       items={items} tools={registry} question={question} returnOrgId={returnOrgId} returnScope={returnScope}
@@ -44,7 +46,7 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
       onMore={tools.length > 1 ? () => setOpen(true) : undefined}
     />
     {!choosing && !visible && tools.length > 0 && <button className="tool-material-open" type="button" onClick={() => setOpen(true)}>
-      {tr("用工具处理附件…", "Open attachments with…")}
+      <WorkHistoryIcon kind="tool" />{tr("用工具处理附件…", "Open attachments with…")}
     </button>}
   </>;
 }

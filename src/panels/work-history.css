@@ -1,15 +1,18 @@
+@import "../../packages/ui/checkbox.css";
+@import "../../packages/ui/capsule.css";
+
 .work-history-panel {
-  --wh-line: color-mix(in srgb, currentColor 12%, transparent);
-  --wh-hover: color-mix(in srgb, currentColor 6%, transparent);
-  --wh-link: var(--accent, var(--ctx-live, #2477e5));
+  --wh-line: var(--keyline-surface-border);
+  --wh-hover: var(--keyline-state-hover);
+  --wh-link: var(--keyline-accent);
   flex: none;
   box-sizing: border-box;
   container: history / inline-size;
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  color: inherit;
-  font-size: 12px;
+  color: var(--keyline-text-primary);
+  font-size: var(--keyline-font-size-label);
   line-height: 1.45;
   -webkit-app-region: no-drag;
 }
@@ -19,6 +22,8 @@
   gap: 6px;
   padding-block: 6px;
 }
+.agent-composer-box .work-history-panel { padding-inline: 7px; }
+.agent-composer-box .work-history-panel[data-open] { border-bottom: 1px solid var(--wh-line); margin-bottom: 4px; }
 .dispatch-bar .work-history-panel { padding-inline: 14px; }
 .work-history-panel .wh-review:not([hidden]) {
   display: flex;
@@ -32,7 +37,7 @@
   gap: 6px;
   min-width: 0;
 }
-.work-history-panel .wh-row > :first-child:not(button,input[type=checkbox]),
+.work-history-panel .wh-row > :first-child:where(small, strong, [role=alert]),
 .work-history-panel .wh-name, .work-history-panel .wh-candidate,
 .work-history-panel .wh-heading strong { flex: 1; min-width: 0; }
 .work-history-panel :is(strong, small, .wh-name) {
@@ -42,38 +47,60 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.work-history-panel small { font-size: 11px; opacity: .74; }
-.work-history-panel strong { font-weight: 560; }
-.work-history-panel :is(button,select,input[type=search]) {
+.work-history-panel small { font-size: var(--keyline-font-size-caption); color: var(--keyline-text-secondary); }
+.work-history-panel strong { font-weight: 500; }
+.work-history-panel :is(button,input[type=search]) {
   box-sizing: border-box;
   margin: 0;
   padding: 4px 6px;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 6px;
   font: inherit;
   color: inherit;
   background: transparent;
   cursor: pointer;
 }
-.work-history-panel :is(button,select,input):disabled { cursor: default; opacity: .55; }
-.work-history-panel :is(button,select,input):focus-visible { outline: 2px solid var(--wh-link); outline-offset: -2px; }
-.work-history-panel button:enabled:hover, .work-history-panel select:enabled:hover { background: var(--wh-hover); }
-.work-history-panel select { border-color: var(--wh-line); min-width: 0; max-width: 46%; }
-.work-history-panel select option { color: CanvasText; background: Canvas; }
-.work-history-panel input[type=search] { cursor: text; border-color: var(--wh-line); flex: 1; min-width: 0; }
-.work-history-panel input[type=checkbox] { margin: 0; flex: none; cursor: pointer; accent-color: var(--wh-link); }
-.work-history-panel button[data-link] { color: var(--wh-link); font-weight: 550; }
-.work-history-panel button[data-primary] { color: white; background: var(--wh-link); }
-.work-history-panel button[data-primary]:enabled:hover { background: color-mix(in srgb, var(--wh-link) 92%, black); }
+.work-history-panel :is(button,input):disabled { cursor: default; opacity: .55; }
+.work-history-panel :is(button,input):focus-visible { outline: 2px solid var(--wh-link); outline-offset: -2px; }
+.work-history-panel button:enabled:hover { background: var(--wh-hover); }
+.work-history-panel .keyline-capsule-select { max-width: 46%; }
+.work-history-panel .wh-search { position: relative; }
+.work-history-panel .wh-search svg { position: absolute; left: 8px; pointer-events: none; }
+.work-history-panel input[type=search] {
+  cursor: text;
+  background-color: color-mix(in srgb, var(--keyline-text-primary) 4%, transparent);
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px 6px 29px;
+  border-radius: var(--keyline-radius-control);
+}
+.work-history-panel input[type=search]:focus-visible {
+  outline: 1px solid var(--keyline-state-focus);
+  outline-offset: -1px;
+}
+.work-history-panel svg { flex: none; vertical-align: middle; color: var(--keyline-text-secondary); }
+.work-history-panel button[data-link] { color: var(--wh-link); font-weight: 500; }
+.work-history-panel button[data-primary] {
+  color: var(--keyline-surface-dialog);
+  background: var(--wh-link);
+  padding: 5px 12px;
+  font-weight: 500;
+}
+.work-history-panel button[data-primary]:enabled:hover { filter: brightness(.94); background: var(--wh-link); }
 .work-history-panel .wh-suggestion { padding-block: 2px 4px; }
-.work-history-panel .wh-suggestion button[aria-label] { font-size: 16px; line-height: 1; }
+.work-history-panel .wh-suggestion button[aria-label] { display: inline-grid; padding: 5px; margin-inline-start: -4px; }
 .work-history-panel .wh-candidate { display: block; text-align: left; width: 100%; }
-.work-history-panel .wh-suggestion .wh-candidate { display: flex; align-items: baseline; gap: 8px; padding-inline-start: 0; }
+.work-history-panel .wh-scroll[aria-label] { border: 0; padding-block: 0; }
+.work-history-panel .wh-scroll .wh-candidate { padding: 7px 8px; }
+.work-history-panel .wh-scroll .wh-candidate strong { font-size: var(--keyline-font-size-body); margin-bottom: 2px; }
+.work-history-panel .wh-suggestion .wh-candidate { display: flex; align-items: baseline; gap: 8px; padding-inline-start: 0; flex: 0 1 auto; width: auto; }
 .work-history-panel .wh-suggestion .wh-candidate strong { flex: none; max-width: 58%; }
+.work-history-panel .wh-heading strong { font-size: var(--keyline-font-size-body); font-weight: 600; }
+.work-history-panel .wh-heading button[aria-label] { padding-inline: 4px; }
 .work-history-panel .wh-scroll {
   min-width: 0;
   min-height: 32px;
-  max-height: 298px;
+  max-height: clamp(108px, 34vh, 298px);
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -85,34 +112,47 @@
 .context-bg-body .work-history-panel .wh-review { gap: 4px; }
 .context-bg-body .work-history-panel button:not([data-primary]) { padding-block: 1px; }
 .context-bg-body .work-history-panel .wh-material { min-height: 23px; }
-.context-bg-body .work-history-panel .wh-material select { padding-block: 1px; }
+.context-bg-body .work-history-panel .wh-material .keyline-capsule-select > :is(.keyline-select, .keyline-capsule-select-measure) { min-block-size: 23px; }
 .context-bg-body .work-history-panel .wh-scroll section > strong { margin-block: 2px 0; }
 .context-bg-body .work-history-panel .wh-prior { margin-block: 0; }
-.work-history-panel .wh-scroll section > strong { font-size: 11px; margin: 6px 0 2px; }
+.work-history-panel .wh-scroll section > strong { font-size: 11px; color: var(--keyline-text-secondary); margin: 8px 0 3px; }
 .work-history-panel .wh-scroll .wh-name { text-align: left; }
-.work-history-panel .wh-material { min-height: 28px; }
+.work-history-panel .wh-material [data-link] { flex: none; }
+.work-history-panel .wh-material { min-height: 30px; }
 .work-history-panel .wh-material > small { max-width: 42%; }
-.work-history-panel .wh-material select { font-size: 11px; padding: 3px; }
+.work-history-panel .wh-material .keyline-capsule-select { font-size: 11px; }
 .work-history-panel .wh-prior { padding-left: 26px; margin-block: -2px 3px; }
 .work-history-panel .wh-prior button { padding-block: 2px; font-size: 11px; }
 .work-history-panel .wh-note { white-space: normal; }
 .work-history-panel .wh-compare { cursor: pointer; font-size: 11px; }
-.work-history-panel [role=alert] { color: var(--danger, #bf4a30); max-height: 48px; overflow: auto; overflow-wrap: anywhere; }
-.work-history-panel .wh-actions { justify-content: space-between; }
-.work-history-panel .wh-actions select { max-width: 60%; }
-.work-history-panel .wh-preview { user-select: text; -webkit-user-select: text; }
+.work-history-panel [role=alert] { color: var(--keyline-status-error); max-height: 48px; overflow: auto; overflow-wrap: anywhere; }
+.work-history-panel .wh-actions { justify-content: flex-end; }
+.work-history-panel .wh-row.wh-actions small { flex: none; margin-inline-end: 4px; }
+.work-history-panel .wh-row.wh-actions .keyline-capsule-select { flex: 0 1 auto; margin-inline-end: auto; max-width: 60%; }
+.work-history-panel .wh-preview { border-bottom: 0; user-select: text; -webkit-user-select: text; }
 .work-history-panel .wh-columns { display: flex; gap: 6px; }
 .work-history-panel .wh-columns > div { flex: 1; min-width: 0; }
-.work-history-panel .wh-columns img { display: block; width: 100%; max-height: 155px; object-fit: contain; }
+.work-history-panel .wh-columns img { display: block; width: 100%; max-height: 180px; object-fit: contain; margin-top: 6px; border-radius: 6px; }
 .work-history-panel .wh-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; font: inherit; }
-.work-history-panel .wh-preview [data-side="+"] { background: color-mix(in srgb, var(--wh-link) 13%, transparent); }
-.work-history-panel .wh-preview [data-side="-"] { background: var(--wh-hover); text-decoration: line-through; }
+.work-history-panel .wh-legend { display: flex; gap: 12px; font-size: var(--keyline-font-size-caption); margin: 3px 0 6px; color: var(--keyline-text-secondary); }
+.work-history-panel .wh-legend > :last-child { color: var(--keyline-accent); }
+.work-history-panel .wh-preview [data-side] {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  padding: 3px 6px;
+  line-height: 1.55;
+  tab-size: 4;
+}
+.work-history-panel .wh-preview [data-side] > span { user-select: none; color: var(--keyline-text-secondary); }
+.work-history-panel .wh-preview [data-side="+"] { background: color-mix(in srgb, var(--wh-link) 9%, transparent); }
+.work-history-panel .wh-preview [data-side="+"] > span { color: var(--keyline-accent); }
+.work-history-panel .wh-preview [data-side="-"] { background: var(--wh-hover); color: var(--keyline-text-secondary); }
 @container history (width < 420px) {
   .work-history-panel .wh-suggestion .wh-candidate { display: block; }
   .work-history-panel .wh-suggestion .wh-candidate strong { max-width: initial; }
-  .work-history-panel .wh-heading select { max-width: 35%; }
+  .work-history-panel .wh-heading .keyline-capsule-select { max-width: 35%; }
 }
 @container history (width < 285px) {
-  .work-history-panel .wh-actions select { max-width: 48%; }
+  .work-history-panel .wh-actions .keyline-capsule-select { max-width: 48%; }
   .work-history-panel .wh-row { gap: 3px; }
 }

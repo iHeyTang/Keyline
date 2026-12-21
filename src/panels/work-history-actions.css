@@ -1,11 +1,26 @@
 .work-history-actions {
-  display:flex;flex-wrap:wrap;gap:4px;align-items:center;
-  margin:0 8px;padding-block:4px;border-bottom:1px solid var(--keyline-surface-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 0 8px;
+  padding-block: 2px 6px;
+  border-bottom: 1px solid var(--keyline-surface-border);
 }
 .work-history-actions button {
-  border:0;background:none;font:inherit;font-size:12px;font-weight:500;
-  padding:6px 8px;cursor:pointer;border-radius:6px;color:var(--keyline-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--keyline-font-size-label);
+  padding: 6px;
+  cursor: pointer;
+  border-radius: 6px;
+  color: var(--keyline-text-secondary);
 }
-.work-history-actions button:hover,.work-history-actions button:focus-visible {
-  background:var(--keyline-surface-hover);color:var(--keyline-accent);
+.work-history-actions button:is(:hover,:focus-visible) {
+  background: var(--keyline-state-hover);
+  color: var(--keyline-text-primary);
 }

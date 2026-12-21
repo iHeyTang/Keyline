@@ -3,6 +3,7 @@ import { MAX_TOOL_FILES, MAX_TOOL_INPUT_BYTES } from "../../packages/agent/mater
 import { WorkHistoryPanel } from "../panels/WorkHistoryPanel";
 import { useI18n } from "../shared/i18n";
 import { readWorkMaterial } from "../shared/work-handoff";
+import "./save-work.css";
 import { fileDropExtensions } from "../shared/tool-file-batch.ts";
 
 export interface PickRequest {
@@ -37,9 +38,9 @@ export function WorkFilePicker({request,onClose}:{request:PickRequest;onClose:()
       }
     }}
     aria-label={tr("引用历史材料","Use previous files")}>
-    <div className="a2ui-secret-sheet work-save">
+    <div className="a2ui-secret-sheet work-save work-pick">
       <strong className="a2ui-secret-title">{tr("引用历史材料","Use previous files")}</strong>
-      <p className="a2ui-secret-desc">{tr("仅将勾选的文件交给当前工具，最多 {n} 份。","Share only checked files with the current tool, up to {n}.",{n:limit})}</p>
+      <p className="a2ui-secret-desc">{tr("只向当前工具提供所选文件，最多 {n} 份。","Share only checked files with the current tool, up to {n}.",{n:limit})}</p>
       <WorkHistoryPanel orgId={request.orgId} question="" items={[]} tools={[]} manual pickOnly pickLimits={{limit,extensions,bytes:request.bytes}} onClose={onClose}
         onApply={async ({task,items})=>{
           if(!items.length || items.length>limit) throw Error(tr("请选择 1 至 {n} 份文件。","Select 1 to {n} files.",{n:limit}));
