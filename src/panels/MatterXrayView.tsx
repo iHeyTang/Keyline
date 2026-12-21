@@ -1,3 +1,4 @@
+import { TriggerHandoff } from "./TriggerHandoff";
 import { TriggerInsight } from "./TriggerInsight";
 import { triggerBrief } from "../shared/trigger-brief";
 import { TriggerRevision, triggerRequest } from "./TriggerRevision";
@@ -3968,6 +3969,10 @@ export const MatterXrayView = memo(function MatterXrayView({
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const hasComposerLifecycleActions = showComposerShelve || showComposerComplete;
+          const lastInstruction=showComposerComplete && matter.task.automationSource
+            ? timeline.filter(isBossInstructionItem).at(-1) : undefined;
+          const lastHandoff=lastInstruction?.metadata?.triggerKind==="trigger_handoff"
+            ? lastInstruction.toAgentId : undefined;
           const routingStripNode = (
             <MatterComposerRoutingStrip
               draftStore={instructionDraftStore}
@@ -3984,6 +3989,13 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {routingStripNode}
               </div>
               <div className="pp-composer-lifecycle-actions" role="group" aria-label={tr("任务状态操作", "Task status actions")}>
+                {showComposerComplete && owner && matter.task.orgId && matter.task.runId && isTauri() &&
+                  (matter.task.automationSource?.kind==="watcher" || matter.task.automationSource?.kind==="signal_flow") &&
+                  !matter.task.automationSource.ruleId.startsWith("flow:plugin:") && isRootCompleted &&
+                  !isActiveMatter && !hasRunningSubtask && !hasRunningTurn && !canStopCurrentTurn &&
+                  !instructing && !pendingDecisions.length && !matter.pendingDecisionCount &&
+                  <TriggerHandoff key={matter.task.id} task={matter.task} agents={activeMentionAgents}
+                    owner={owner} previousRecipient={lastHandoff} onRefresh={onRefresh}/>}
                 {showComposerShelve && (
                   <button
                     type="button"
