@@ -7,11 +7,16 @@ import { MICRO_TOOL_PACKAGES_DIR_NAME, MICRO_TOOL_SOURCES_DIR_NAME, readMicroToo
 import { day, opaque } from "./proactive-policy.ts";
 import type { BackgroundTask, FolderWatcher, ToolRegistryRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { fileObject, ignoredFiles, sourceKey, triggerConfigKey, triggerDecisions, type TriggerRule } from "./trigger-evidence.ts";
+import { fileObject, ignoredFiles, sourceKey, triggerConfigKey, triggerKey, triggerDecisions, type TriggerRule } from "./trigger-evidence.ts";
 import { type FileToolKind, fileToolKind, fileToolTemplate } from "./trigger-tool-templates.ts";
 
+import { isWatcherKit, kitKind, kitSpec, runWatcherKit, trustedKit, type WatcherKit } from "./trigger-watcher-kits.ts";
+export { isWatcherKit,runWatcherKit };
+type Operation = FileToolKind|WatcherKit;
+const operation=(rule:FolderWatcher)=>fileToolKind(rule)??kitKind(rule);
+
 export type TriggerTool = {
-  kind:FileToolKind;
+  kind:Operation;
   title:string;
   description:string;
   existingId?:string;
@@ -29,12 +34,19 @@ const fits=(rule:FolderWatcher,kind:FileToolKind)=>rule.extensions.length===1 &&
 
 // Prompting or tool names alone never grant a package the contents of watched
 // files. Only exact local templates with no permissions or interactive UI qualify.
-function trusted(record:ToolRegistryRecord,kind:FileToolKind,rule:FolderWatcher) {
+function trusted(record:ToolRegistryRecord,kind:Operation,rule:FolderWatcher) {
+  if (isWatcherKit(kind)) {
+    const kit=trustedKit(record,kind,rule);
+    return kit ? {stamp:kit.stamp,spec:undefined} : undefined;
+  }
   const dir=record.packageDir;
   if (!dir || !record.enabled || !fits(rule,kind) || record.permissions.length || record.hasCustomView ||
       record.uiKind && record.uiKind!=="schema" || record.pluginSlug || record.materialInput ||
       record.sourceKind!=="agent_authored" && record.sourceKind!=="community_package" ||
       record.projectId && record.projectId!==rule.projectId) return;
+  const candidates=[false,true].map(en=>fileToolTemplate(kind,en))
+    .filter(spec=>isDeepStrictEqual(spec.inputSchema,record.inputSchema));
+  if (!candidates.length) return;
   try {
     if (!lstatSync(dir).isDirectory()) return;
     const manifest=readMicroToolManifest(dir);
@@ -42,11 +54,11 @@ function trusted(record:ToolRegistryRecord,kind:FileToolKind,rule:FolderWatcher)
         manifest.headless===false || manifest.exec || manifest.ui!=="schema" || manifest.view ||
         manifest.entry!=="command.mjs" || manifest.id!==record.id || !isDeepStrictEqual(manifest.inputSchema,record.inputSchema)) return;
     const file=join(dir,manifest.entry);
-    if (lstatSync(file).size>120_000) return;
+    const info=lstatSync(file);
+    if (!info.isFile() || info.size>120_000) return;
     const code=readFileSync(file,"utf8").trim();
-    for (const en of [false,true]) {
-      const spec=fileToolTemplate(kind,en);
-      if (code===spec.code && isDeepStrictEqual(spec.inputSchema,record.inputSchema))
+    for (const spec of candidates) {
+      if (code===spec.code)
         return {spec,stamp:opaque(record.id,record.version,record.createdAt,code,record.title)};
     }
   } catch { /* Stale packages and missing files cannot be offered. */ }
@@ -62,10 +74,60 @@ function inScope(store:AgentStore,rule:FolderWatcher) {
   return true;
 }
 
+function trustedStamp(record:ToolRegistryRecord,rule:FolderWatcher) {
+  if (isWatcherKit(record.slug)) return trustedKit(record,record.slug,rule)?.stamp;
+  for (const kind of Object.keys(names) as FileToolKind[]) {
+    const stamp=trusted(record,kind,rule)?.stamp;
+    if (stamp) return stamp;
+  }
+}
 export function assertWatcherTool(store:AgentStore,watcher:FolderWatcher,toolId:string,version?:string) {
   const record=store.workspace.findTool(toolId);
   if (!record || record.id!==toolId || version!==undefined && version!==record.version || !inScope(store,watcher)
-      || !Object.keys(names).some(k=>trusted(record,k as FileToolKind,watcher))) throw stale();
+      || !trustedStamp(record,watcher)) throw stale();
+}
+
+// Being installed or previously linked via a path-only API is not permission
+// to receive file contents. Only the explicit trial→attach transaction grants
+// this, and restoration cannot introduce a grant for a different scope.
+type Grant = {id:string;stamp:string};
+type Grants = {active?:Grant;approved:Grant[]};
+function grantKey(account:string,watcher:FolderWatcher) {
+  return "local_file_tool."+triggerKey(account,watcher);
+}
+function inputRange(watcher:FolderWatcher) {
+  const extensions=[...new Set(watcher.extensions.map(e=>e.replace(/^\./,"").toLowerCase()))].sort();
+  return opaque(watcher.orgId,watcher.projectId,sourceKey(watcher),extensions,watcher.globPattern??"",!!watcher.recursive,
+    watcher.notifyConnectorBindingId,watcher.notifyExternalChatId,watcher.playbookId);
+}
+export function checkWatcherToolRange(store:AgentStore,account:string,before:FolderWatcher,after:FolderWatcher) {
+  if (!before.toolId || before.toolId!==after.toolId || inputRange(before)===inputRange(after)) return;
+  const active=store.workspace.getWorkspaceSettingJson<Grants>(grantKey(account,before))?.active;
+  if (active?.id===before.toolId)
+    throw new Error("请先解除小工具关联，再更改监听范围。新范围需要重新试用后才能接入。");
+}
+const invalidGrant=()=>new Error("小工具、监听目录或权限已变化。请解除关联并重新试用。");
+function grantStamp(record:ToolRegistryRecord,watcher:FolderWatcher) {
+  const stamp=trustedStamp(record,watcher);
+  if (!stamp) throw invalidGrant();
+  try {
+    return opaque(stamp,inputRange(watcher),realpathSync(expandWatchFolderPath(watcher.folderPath)));
+  } catch { throw invalidGrant(); }
+}
+export function markWatcherToolInput(store:AgentStore,account:string,watcher:FolderWatcher,restore=false) {
+  const key=grantKey(account,watcher);
+  const previous=store.workspace.getWorkspaceSettingJson<Grants>(key);
+  const approved=previous?.approved??[];
+  const id=watcher.toolId;
+  if (!id) {
+    if (previous?.active) store.workspace.setWorkspaceSettingJson(key,{approved});
+    return;
+  }
+  if (restore && !approved.some(g=>g.id===id)) return;
+  const stamp=grantStamp(store.workspace.getTool(id),watcher);
+  if (restore && !approved.some(g=>g.id===id && g.stamp===stamp)) throw invalidGrant();
+  const active={id,stamp};
+  store.workspace.setWorkspaceSettingJson(key,{active,approved:[active,...approved.filter(g=>g.stamp!==stamp)].slice(0,12)});
 }
 
 function decode(bytes:Buffer) {
@@ -80,9 +142,11 @@ function decode(bytes:Buffer) {
 
 // Preserve the old path-only contract for all other tools. Recheck identity
 // after the watch debounce to avoid reading a replacement or a linked file.
-export function watcherToolText(record:ToolRegistryRecord,event:DetectedWatcherFile) {
+export function watcherToolText(record:ToolRegistryRecord,event:DetectedWatcherFile,store:AgentStore,account:string) {
   const {watcher,relativePath}=event;
-  if (watcher.toolId!==record.id || !Object.keys(names).some(k=>trusted(record,k as FileToolKind,watcher))) return;
+  const active=store.workspace.getWorkspaceSettingJson<Grants>(grantKey(account,watcher))?.active;
+  if (!active || watcher.toolId!==record.id || active.id!==record.id) return;
+  if (!inScope(store,watcher) || active.stamp!==grantStamp(record,watcher)) throw invalidGrant();
   const dir=expandWatchFolderPath(watcher.folderPath);
   if (!matchesWatcherFile(watcher,relativePath) || !dir || resolve(event.filePath)!==resolve(dir,relativePath)
     || realpathSync(event.filePath)!==join(realpathSync(dir),relativePath) || !lstatSync(event.filePath).isFile()) throw stale();
@@ -103,7 +167,7 @@ function requestedStep(store:AgentStore,rule:FolderWatcher,task:BackgroundTask) 
   const mail=store.workspace.listMail({rootTaskId:task.id,limit:24});
   if (mail.length>=24) return;
   const instructions=mail.filter(m=>m.kind==="boss_instruction");
-  if (!instructions.length) return {kind:fileToolKind(rule),at:task.finishedAt,followup:false};
+  if (!instructions.length) return {kind:operation(rule),at:task.finishedAt,followup:false};
   const [m]=instructions;
   const meta=m.metadata, id=meta?.followupTaskId;
   if (instructions.length!==1 || typeof id!=="string" || !meta || m.fromAgentId || m.artifactIds.length ||
@@ -121,8 +185,8 @@ function requestedStep(store:AgentStore,rule:FolderWatcher,task:BackgroundTask) 
       !step.finishedAt || step.finishedAt<m.createdAt || !run || run.status!=="completed" || run.parentRunId ||
       run.agentId!==task.ownerAgentId || !user || user.externalOrigin || user.attachments.length ||
       user.senderType!=="user" || user.mentions?.length || !result || failed.test(result)) return;
-  const kind=fileToolKind({...rule,promptTemplate:m.body});
-  if (!kind || fileToolKind({...rule,promptTemplate:rule.promptTemplate+"\n"+m.body})!==kind) return;
+  const kind=operation({...rule,promptTemplate:m.body});
+  if (!kind || operation({...rule,promptTemplate:rule.promptTemplate+"\n"+m.body})!==kind) return;
   return {kind,at:step.finishedAt,followup:true};
 }
 
@@ -132,13 +196,13 @@ export function toolCandidate(store:AgentStore,rule:TriggerRule,decisions:Decisi
   en:boolean,account:string,since:number) {
   if ("source" in rule || !rule.enabled || rule.toolId || !inScope(store,rule) ||
       !store.proactive.canHint(account,rule.orgId,undefined)) return;
-  if (rule.extensions.length!==1 || !/^\.?(?:csv|txt|log|json)$/i.test(rule.extensions[0])) return;
+  if (!rule.extensions.length || rule.extensions.some(ext=>!/^\.?(?:csv|tsv|txt|log|json)$/i.test(ext))) return;
   const config=triggerConfigKey(rule),source=sourceKey(rule),ignored=ignoredFiles(store,account,rule);
   const examples=decisions.filter(d=>d.config===config && d.source===source && d.at>=Math.max(now-30*day,since)
     && d.at<=now && d.taskId).slice(0,3);
   if (examples.length!==3 || new Set(examples.map(d=>d.object)).size!==3) return;
   const proof:{taskId:string;at:number}[]=[];
-  let kind:FileToolKind|undefined,followup:boolean|undefined;
+  let kind:Operation|undefined,followup:boolean|undefined;
   let owner=rule.targetAgentId;
   for (const d of examples) {
     if (d.outcome!=="dispatched" || !d.taskId || !d.object || ignored[d.object] || proof.some(row=>row.taskId===d.taskId)) return;
@@ -170,12 +234,15 @@ export function toolCandidate(store:AgentStore,rule:TriggerRule,decisions:Decisi
   }
   if (!kind) return;
   const taskIds=proof.sort((a,b)=>b.at-a.at).map(p=>p.taskId);
-  const spec=fileToolTemplate(kind,en);
+  const spec=isWatcherKit(kind)?kitSpec(kind,en):fileToolTemplate(kind,en);
   const all=store.workspace.listTools();
   const options=all.filter(record=>!record.lastError && trusted(record,kind!,rule))
     .map(({id,title,version})=>({id,title,version}));
-  if (!options.length && all.some(record=>[false,true].some(lang=>
-      record.title.normalize("NFKC").trim().toLowerCase()===fileToolTemplate(kind,lang).title.toLowerCase()))) return;
+  if (!options.length) {
+    if (isWatcherKit(kind)) return;
+    const titles=[false,true].map(lang=>fileToolTemplate(kind,lang).title.toLowerCase());
+    if (all.some(record=>titles.includes(record.title.normalize("NFKC").trim().toLowerCase()))) return;
+  }
   const match=options.length===1?options[0]:undefined;
   const tool:TriggerTool={kind,title:match?.title ?? spec.title,description:spec.description,
     ...(match?{existingId:match.id,version:match.version}:options.length?{options}:{})};
@@ -187,7 +254,7 @@ export function toolCandidate(store:AgentStore,rule:TriggerRule,decisions:Decisi
 
 // Receipts are short-lived, in-memory and scoped to the reviewed configuration.
 // Never keep sample bytes or tool output here.
-type Trial = { expires:number; scope:string; kind:FileToolKind; en:boolean; id?:string; stamp?:string };
+type Trial = { expires:number; scope:string; kind:Operation; en:boolean; id?:string; stamp?:string };
 const trials=new WeakMap<AgentStore,Map<string,Trial>>();
 const scope=(account:string,rule:FolderWatcher,ids:string[])=>opaque(account,triggerConfigKey(rule),ids);
 function current(store:AgentStore,account:string,watcher:FolderWatcher,en:boolean) {
@@ -216,16 +283,26 @@ export async function trialTriggerTool(store:AgentStore,account:string,watcher:F
   const selected=record && trusted(record,proposal.kind,watcher);
   if (id && (!selected || record?.version!==(choice?.version??proposal.version) || tool.version && record.version!==tool.version))
     throw stale();
-  const spec=selected?.spec ?? fileToolTemplate(proposal.kind,en);
   const here=scope(account,watcher,taskIds);
   const attachment=store.background.task(sampleTaskId).attachmentIds![0];
   // Use the immutable attachment saved with this task, never a renderer-supplied
   // path or a later version of the file at the same location.
   const text=decode(store.readArtifactBytes(attachment,maxBytes));
-  const result=await testMicroToolDraft({...spec,slug:"file-step-"+proposal.kind,
-    permissions:[],input:{text},timeoutMs:5000});
-  if (typeof result.output!=="string" || !result.output.trim() || result.output.length>64000 ||
-      result.artifacts.length || result.clipboardText || result.a2ui) throw stale();
+  let output:string;
+  if (isWatcherKit(proposal.kind)) {
+    if (!record || !selected) throw stale();
+    const {output:res}=await runWatcherKit(record,text,watcher);
+    if (proposal.kind==="purchase-comparison" && res.stats?.some(([key,count])=>key==="可比组" && count==="0"))
+      throw Error("请使用至少两家供应商对相同商品、数量和单位的完整报价。");
+    output=[res.heading,res.stats?.map(([label,value])=>label+" "+value).join(" · "),res.detail].filter(Boolean).join("\n");
+  } else {
+    const spec=selected?.spec ?? fileToolTemplate(proposal.kind,en);
+    const result=await testMicroToolDraft({...spec,slug:"file-step-"+proposal.kind,
+      permissions:[],input:{text},timeoutMs:5000});
+    if (typeof result.output!=="string" || !result.output.trim() || result.output.length>64000 ||
+        result.artifacts.length || result.clipboardText || result.a2ui) throw stale();
+    output=result.output;
+  }
   const next=current(store,account,watcher,en);
   if (scope(account,watcher,next.taskIds)!==here || next.tool.kind!==proposal.kind ||
       id && trusted(store.workspace.getTool(id),proposal.kind,watcher)?.stamp!==selected?.stamp) throw stale();
@@ -235,13 +312,13 @@ export async function trialTriggerTool(store:AgentStore,account:string,watcher:F
   while (bucket.size>=24) bucket.delete(bucket.keys().next().value!);
   const receipt=randomUUID();
   bucket.set(receipt,{scope:here,expires:Date.now()+30*60_000,kind:proposal.kind,id,stamp:selected?.stamp,en});
-  return {output:result.output,receipt};
+  return {output,receipt};
 }
 
 export async function saveTriggerTool(store:AgentStore,account:string,watcher:FolderWatcher,tool:TriggerTool,
   receipt:unknown,en:boolean,publish:(input:Record<string,unknown>)=>unknown) {
   const {trial,offer}=cached(store,account,watcher,receipt);
-  if (trial.id || trial.en!==en || trial.kind!==tool.kind || offer.tool.existingId || offer.tool.options) throw stale();
+  if (trial.id || isWatcherKit(trial.kind) || trial.en!==en || trial.kind!==tool.kind || offer.tool.existingId || offer.tool.options) throw stale();
   const spec=fileToolTemplate(trial.kind,en);
   const slug="personal-"+randomUUID();
   if (store.workspace.findTool(slug) || [MICRO_TOOL_PACKAGES_DIR_NAME,MICRO_TOOL_SOURCES_DIR_NAME].some(dir=>
@@ -249,7 +326,7 @@ export async function saveTriggerTool(store:AgentStore,account:string,watcher:Fo
   const record=await publish({...spec,slug,permissions:[],showInLauncher:true}) as ToolRegistryRecord;
   const installed=store.workspace.getTool(record.id);
   const saved=trusted(installed,trial.kind,watcher);
-  if (!saved || saved.spec.code!==spec.code || installed.slug!==slug) throw stale();
+  if (!saved?.spec || saved.spec.code!==spec.code || installed.slug!==slug) throw stale();
   trial.id=installed.id;
   trial.stamp=saved.stamp;
   return {toolId:installed.id};

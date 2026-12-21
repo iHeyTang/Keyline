@@ -5,9 +5,19 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { AgentEngine } from "./engine.ts";
-import { AgentStore } from "./store.ts";
-import { assertWatcherTool, watcherToolText } from "./trigger-tools.ts";
+import { unzipSync } from "fflate";
+import { optionalKits } from "../../scripts/optional-kits.mjs";
+
+// Production bundles inline this catalog. Exercise real kits only when the
+// test runner explicitly provides the separately built official repository.
+const official=optionalKits(process.env.KEYLINE_OFFICIAL_KITS_DIR);
+globalThis.KEYLINE_OPTIONAL_KITS=official;
+const { AgentEngine }=await import("./engine.ts");
+const { AgentStore }=await import("./store.ts");
+const { assertWatcherTool,watcherToolText,checkWatcherToolRange,markWatcherToolInput }=await import("./trigger-tools.ts");
+const { importMicroToolArchive }=await import("./micro-tool-runner.ts");
+const { kitKind }=await import("./trigger-watcher-kits.ts");
+delete globalThis.KEYLINE_OPTIONAL_KITS;
 import { fileToolKind, fileToolTemplate } from "./trigger-tool-templates.ts";
 
 function fixture(t,ext="txt",promptTemplate="逐行去重，分析重复原因。") {
@@ -105,6 +115,33 @@ test("a successful local trial can save an independent tool, attach it, run it w
   assert.equal(revision("restore",{scope:"rule",versionId:restored.history[0].id,confirmed:true,revision:restored.revision}).fields.toolId,toolId);
 });
 
+test("file consent cannot be broadened by an edit, a manual re-link, or a restore to a different directory",async t=>{
+  const {store,watcher,install,run,request,offer}=fixture(t);
+  const installed=install();
+  await run();await run();const task=await run();
+  const advice=offer();
+  const {receipt}=await request(advice,"try_tool",{sampleTaskId:task.id});
+  request(advice,"apply",{scope:"rule",patch:{toolId:installed.id},receipt,confirmed:true});
+  const current=watcher(),other={...current,folderPath:join(current.folderPath,"..")};
+  const check=(patch)=>checkWatcherToolRange(store,"local",current,{...current,...patch});
+  for (const patch of [other,{extensions:["txt","log"]},{recursive:true},{globPattern:"test*"},
+    {projectId:undefined},{notifyExternalChatId:"other-chat"},{playbookId:"other-book"}]) {
+    assert.throws(()=>check(patch),/解除/);
+  }
+  check({title:"新标题",promptTemplate:"分析错别字",enabled:false,extensions:[".TXT"]});
+  check({...other,toolId:undefined});
+  assert.throws(()=>watcherToolText(installed,{watcher:other},store,"local"),/监听目录/);
+  markWatcherToolInput(store,"local",{...current,toolId:undefined});
+  check(other);
+  assert.throws(()=>markWatcherToolInput(store,"local",other,true),/重新试用/);
+  assert.equal(watcherToolText(installed,{watcher:current},store,"local"),undefined);
+  markWatcherToolInput(store,"local",current,true);
+  assert.throws(()=>check(other),/解除/);
+  const script=join(installed.packageDir,"command.mjs");
+  writeFileSync(script,readFileSync(script,"utf8")+"\n// changed");
+  assert.throws(()=>watcherToolText(installed,{watcher:current},store,"local"),/重新试用/);
+});
+
 test("prefer a verified installed tool, recheck its code, version, format and explicit choice",async t=>{
   const {store,install,watcher,run,offer,request}=fixture(t);
   const template=install({title:"去重甲"});
@@ -128,13 +165,15 @@ test("prefer a verified installed tool, recheck its code, version, format and ex
   const entry=join(other.packageDir,"command.mjs");
   writeFileSync(entry,readFileSync(entry,"utf8")+"\n// changed");
   assert.throws(()=>request(advice,"apply",{...args,confirmed:true}));
-  assert.equal(watcherToolText(other,{watcher:{...watcher(),toolId:other.id}}),undefined);
+  assert.equal(watcherToolText(other,{watcher:{...watcher(),toolId:other.id}},store,"local"),undefined);
   assert.equal(watcher().toolId,undefined);
 });
 
 test("skip ambiguous or unrelated instructions, incompatible formats and namesakes",async t=>{
   for(const promptTemplate of ["读取文本并分析","不要逐行去重","按行去重，忽略大小写","只在这次逐行去重","按行去重并回写文件"])
     assert.equal(fileToolKind({extensions:["txt"],promptTemplate}),undefined);
+  for(const promptTemplate of ["不要比较供应商报价","例如，检查库存","如果必要就计算补货缺口","统计销售环比","分析库存并对比供应商报价"])
+    assert.equal(kitKind({extensions:["csv"],promptTemplate}),undefined);
   assert.equal(fileToolKind({extensions:["csv","txt"],promptTemplate:"按行去重"}),undefined);
   assert.equal(fileToolKind({extensions:["csv"],promptTemplate:"按客户去重并汇总金额"}),undefined);
   const {install,run,offer}=fixture(t);
@@ -178,4 +217,52 @@ test("learn only a consistent completed human follow-up on three different files
   assert.equal(offer({taskId:third.id})?.tool.kind,"dedupe-lines");
   await follow(await run(),"这次请按行去重");
   assert.equal(offer(),null);
+});
+
+test("a disabled or similarly named tool with no matching code cannot acquire file content",async t=>{
+  const {store,watcher,install,run,offer}=fixture(t,"csv","比较供应商报价，按到货成本给出采购建议。");
+  const fake=install({slug:"purchase-comparison",title:"采购比价"});
+  const event={watcher:{...watcher(),toolId:fake.id}};
+  assert.equal(watcherToolText(fake,event,store,"local"),undefined);
+  await run();await run();await run();
+  assert.equal(offer(),null);
+  assert.throws(()=>assertWatcherTool(store,watcher(),fake.id));
+});
+
+for (const kit of official) test("a verified, installed "+kit.toolSlug+" processes only the selected table with no existing source or storage",async t=>{
+  const purchase=kit.toolSlug==="purchase-comparison";
+  const {store,ws,watcher,run,offer,request}=fixture(t,purchase?"csv":"tsv",
+    purchase?"比较供应商报价，按到货成本给出采购建议。":"检查库存，计算补货缺口。");
+  const contents=unzipSync(Buffer.from(kit.archiveBase64,"base64"));
+  const installed=ws.upsertTool(importMicroToolArchive(Buffer.from(contents["tools/"+kit.toolSlug+".ktool"]),
+    join(store.dataDir,"micro-tools")));
+  const text=purchase?"供应商,商品,数量,单位,含税单价,运费\n甲,办公椅,100,把,100,包邮\n乙,办公椅,100,把,98,500"
+    :"门店\tSKU\t当前库存\t安全库存\n西湖店\t办公椅\t6\t20";
+  // A user's saved column mappings must neither participate in nor be
+  // modified by the isolated file-input path.
+  const dir=join(store.dataDir,"micro-tools-data",kit.toolSlug);
+  mkdirSync(dir,{recursive:true});
+  const persisted=join(dir,"_kv.json");
+  const columns=text.split("\n")[0].split(/,|\t/);
+  const original=JSON.stringify({["columns:"+JSON.stringify(columns)]:{vendor:"不存在",shop:"不存在"}});
+  writeFileSync(persisted,original);
+  await run("no table");await run(text);const third=await run(text);
+  const advice=offer();
+  assert.equal(advice?.tool.existingId,installed.id);
+  assert.equal(watcherToolText(installed,{watcher:{...watcher(),toolId:installed.id}},store,"local"),undefined);
+  await assert.rejects(request(advice,"try_tool",{sampleTaskId:advice.evidence[2].taskId}));
+  const {receipt,output}=await request(advice,"try_tool",{sampleTaskId:third.id});
+  const expected=purchase?/低 ¥300.00/:/库存低于安全线/;
+  assert.match(output,expected);
+  assert.equal(readFileSync(persisted,"utf8"),original);
+  request(advice,"apply",{scope:"rule",patch:{toolId:installed.id},receipt,confirmed:true});
+  const after=await run(text);
+  assert.match(after.text,expected);
+  assert.equal(readFileSync(persisted,"utf8"),original);
+  assert.throws(()=>watcherToolText(installed,{watcher:{...watcher(),recursive:true}},store,"local"));
+  assert.equal(watcherToolText(installed,{watcher:watcher()},store,"other"),undefined);
+  const script=join(installed.packageDir,"panel.mjs");
+  writeFileSync(script,readFileSync(script,"utf8")+"\n// local replacement");
+  assert.throws(()=>assertWatcherTool(store,watcher(),installed.id));
+  assert.throws(()=>watcherToolText(installed,{watcher:watcher()},store,"local"));
 });
