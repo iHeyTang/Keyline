@@ -74,7 +74,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
   const wasSignedIn = useRef(cloudStatus?.signedIn);
-  const [returnToDevices, setReturnToDevices] = useState(false);
+  const history = useRef<{ step: Step; error: string }[]>([]);
   const [result, setResult] = useState("");
   const chooser = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
@@ -89,7 +89,17 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const webHost = peers.find(p => p.deviceId === cloudStatus?.workstationId);
   const [queueDraft, setQueueDraft] = useState("");
   const queueRequest = useRef<string | undefined>(undefined);
-  const go = (next: Step) => { setError(""); setStep(next); };
+  const go = (next: Step) => {
+    // A detour to a CLI or backup should return to the choice the user just left.
+    if (next === "home" || next === "complete") history.current = [];
+    else if (step !== next) {
+      const previous = history.current.findIndex(item => item.step === next);
+      if (previous < 0) history.current.push({ step, error });
+      else history.current.length = previous;
+    }
+    setError("");
+    setStep(next);
+  };
   const run = async (message: string, action: () => Promise<void>) => {
     if (pending.current || !mounted.current) return;
     pending.current = true;
@@ -162,16 +172,15 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     if (account && (loggedOut || (cloudStatus?.signedIn &&
       (cloudStatus.user?.id !== account.userId || cloudStatus.serverUrl !== account.serverUrl)))) {
       setAccount(undefined);
-      setReturnToDevices(false);
+      history.current = [];
+      setError("");
       setStep("home");
     }
   }, [cloudStatus?.signedIn, cloudStatus?.user?.id, cloudStatus?.serverUrl, account]);
   const inspectAccount = () => run(tr("正在查找你的电脑…", "Looking for your computers…"), async () => {
     const details = await rpc<ReturningAccount>("first_use_account");
     setAccount(details);
-    const choose = needsAccountChoice(details);
-    setReturnToDevices(choose);
-    if (choose) go("account");
+    if (needsAccountChoice(details)) go("account");
     else await checkAI();
   });
   const startLogin = () => {
@@ -241,8 +250,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     setLogin(undefined);
     setPassphrase("");
     setFile(undefined);
-    if (step !== "account" && returnToDevices && account) go("account");
-    else { setReturnToDevices(false); go("home"); }
+    const previous = history.current.pop();
+    setError(previous?.error ?? "");
+    setStep(previous?.step ?? "home");
   };
   const content = () => {
     switch (step) {
@@ -291,7 +301,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
             }), "secondary")}
           </div>
         </> : <div className="kl-start-stack">
-          {button(cloudStatus?.signedIn ? tr("继续使用 Keyline", "Continue with Keyline") : tr("登录 Keyline", "Sign in to Keyline"), startLogin, "primary")}
+          {button(cloudStatus?.signedIn ? tr("继续使用 Keyline", "Continue with Keyline") : tr("登录并使用 Keyline AI", "Sign in to use Keyline AI"), startLogin, "primary")}
           {button(<>{cliLabel}{engines.length > 0 && <span>{tr(" · 已发现 {n} 个", " · {n} found", { n: engines.length })}</span>}</>, () => go("cli"), "secondary")}
         </div>}
         <div className="kl-start-links">
@@ -312,7 +322,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>}
       </>;
       case "cli": return <>
-        {heading(cliLabel, tr("沿用 CLI 的账号和额度，无需登录 Keyline。", "Use your CLI account and quota without signing in to Keyline."))}
+        {heading(cliLabel, tr("使用本机 CLI 的账号和额度，无需登录 Keyline。", "Use your CLI account and quota without signing in to Keyline."))}
         {engines.length ? <div className="kl-start-list">
           {engines.map((engine) => <Choice key={engine.id} label={providerDisplayLabel(engine)}
             detail={needsAuth === engine.id ? tr("需要登录", "Sign-in required") : engine.detectedVersion || engine.command}

@@ -22,6 +22,8 @@ test("settings navigation keeps every page in one group in both languages", () =
 test("new and previous terms locate settings without changing the interface language", () => {
   for (const [query, page, target] of [
     ["开机", "general", "startup"], [" AutoStart ", "general", "startup"],
+    ["关闭推荐", "general", "proactive-help"], ["适时建议", "general", "proactive-help"],
+    ["建议", "general", "proactive-help"], ["suggestions", "general", "proactive-help"],
     ["运行中", "general", "running-send"], ["排错日志", "general", "diagnostics"],
     ["检查更新", "general", "updates"], ["时光机", "backup", "backup-auto"],
     ["换机", "backup", "backup-manual"], ["导入备份", "backup", "backup-manual"],

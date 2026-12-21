@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
+import { applyPrefillFocusToComposer, mergePrefillIntoDraft } from "../shared/composer-prefill";
 import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import "./styles/partner-creation.css";
@@ -22,10 +23,11 @@ export function QuickCreatePartnerModal({
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const requestId = useRef("");
+  const lastExample = useRef<string | undefined>(undefined);
   const examples = [
     [tr("日常小助手", "Daily helper"), tr(
-      "用 Keyline 自带的 AI，建一位独立处理简单任务的伙伴，帮我起个有趣的名字。",
-      "Use Keyline AI for an independent assistant who handles simple tasks. Give them a playful name.",
+      "帮我整理待办、安排日程，给这位伙伴起个有趣的名字。",
+      "Help me organize to-dos and plan my day. Give this partner a playful name.",
     )],
     [tr("行业简报", "Industry brief"), tr(
       "每天追踪 AI 行业动态与竞品更新，提炼简报。",
@@ -40,6 +42,7 @@ export function QuickCreatePartnerModal({
   useEffect(() => {
     if (!open) return;
     requestId.current = "";
+    lastExample.current = undefined;
     setBrief("");
     setError("");
     const frame = requestAnimationFrame(() => input.current?.focus());
@@ -50,6 +53,18 @@ export function QuickCreatePartnerModal({
     if (value.trim() !== brief.trim()) requestId.current = "";
     setBrief(value);
     setError("");
+  }
+
+  function fillExample(text: string) {
+    const merged = mergePrefillIntoDraft(brief, text, lastExample.current);
+    if (!merged || !input.current) return;
+    if (merged.text.length > input.current.maxLength) {
+      setError(tr("内容太长，请精简后再插入示例。", "Shorten your description before inserting this example."));
+      return;
+    }
+    lastExample.current = merged.nextLastPrefilledText;
+    changeBrief(merged.text);
+    requestAnimationFrame(() => applyPrefillFocusToComposer(input.current, merged.cursorOffset));
   }
 
   async function submit() {
@@ -104,7 +119,7 @@ export function QuickCreatePartnerModal({
           disabled={sending}
           rows={3}
           maxLength={2000}
-          placeholder={tr("可以指定执行引擎、工作目录、名字或回复偏好…", "You can specify a runtime, folder, name or style…")}
+          placeholder={tr("比如，帮我整理客户反馈，按紧急程度列出待办…", "For example, organize customer feedback and prioritize follow-ups…")}
           onChange={(event) => changeBrief(event.target.value)}
           onCompositionStart={ime.onCompositionStart}
           onCompositionEnd={ime.onCompositionEnd}
@@ -124,7 +139,7 @@ export function QuickCreatePartnerModal({
             key={label}
             variant="glass"
             disabled={sending}
-            onClick={() => { changeBrief(text); input.current?.focus(); }}
+            onClick={() => fillExample(text)}
           >
             {label}
           </Button>

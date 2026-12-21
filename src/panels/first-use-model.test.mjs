@@ -60,6 +60,7 @@ test("one first screen for every account, with local-only choices and invitation
     for (const signedIn of [false, true]) {
       const html = renderToStaticMarkup(React.createElement(FirstUseStage, { providers, cloudStatus: { ...newUser, signedIn } }));
       assert.match(html, /欢迎使用 Keyline|Welcome to Keyline/);
+      assert.match(html, signedIn ? /继续使用 Keyline|Continue with Keyline/ : /登录并使用 Keyline AI|Sign in to use Keyline AI/);
       assert.match(html, /选择本机 CLI|Choose a local CLI/);
       assert.match(html, /我有团队邀请|I have a team invitation/);
       assert.match(html, /导入备份|Import backup/);

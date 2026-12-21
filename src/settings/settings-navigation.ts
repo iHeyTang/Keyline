@@ -50,6 +50,7 @@ const targets: Partial<Record<SettingsPageId, readonly SettingsEntry[]>> = {
     ["local-workspace", "本机工作区", "Local workspace", "个人空间 管理 工作空间 组织 workspace personal organization"],
     ["language", "语言与地区", "Language & Region", "中文 英文 English locale"],
     ["startup", "开机自动启动", "Launch at Login", "自启动 开机启动 自启 启动项 startup autostart"],
+    ["proactive-help", "主动帮助", "Proactive help", "关闭推荐 关闭建议 主动推荐 适时建议 展开草稿 隐藏的建议 恢复建议 完成后的建议 复用提示 suggestions recommendations drafts"],
     ["running-send", "运行中默认发送方式", "Send While Running", "任务 排队 插入 回车 queue enter"],
     ["updates", "版本与更新", "Version & Updates", "检查更新 关于 升级 about"],
     ["diagnostics", "导出排错日志", "Export Diagnostic Logs", "诊断 troubleshooting"],
