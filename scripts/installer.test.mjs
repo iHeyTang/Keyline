@@ -40,6 +40,8 @@ test("Windows loads the guide in the NSIS build only, keeping deep links and mai
   assert.equal(nsis.installMode, "currentUser");
   const hook = readFileSync(new URL(nsis.installerHooks, file("src-tauri/tauri.windows.conf.json")), "utf8");
   assert.match(hook, /IfSilent native[\s\S]+ExecWait/);
+  // Native makensis fails on a mixed "C:\.../keyline-setup.exe" even if POSIX makensis accepts it.
+  assert.ok(hook.includes('!define KEYLINE_GUIDE_EXE "${__FILEDIR__}\\keyline-setup.exe"'));
   assert.match(hook, /Call FindWixInstall/);
   assert.match(hook, /StrCmp \$0 42 native/);
   assert.match(hook, /Call CreateOrUpdateStartMenuShortcut/);
