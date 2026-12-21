@@ -39,7 +39,7 @@ import {
   resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
 } from "../shared/matter-disposition";
-import { attentionActionLabel, matterAttention, pendingByMatter, type MatterAttentionTarget } from "../shared/matter-attention";
+import { matterAttention, pendingByMatter } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
 import { ContextPreferences } from "../settings/Preferences";
 import { ShortcutPreferences } from "../settings/ShortcutPreferences";
@@ -1454,7 +1454,7 @@ export const TasksView = memo(function TasksView({
     }
   }, [effectiveMatterId, mattersById]);
 
-  const handleSelectMatterItem = (matterId: string, target?: MatterAttentionTarget) => {
+  const handleSelectMatterItem = (matterId: string) => {
     if (single) taskListRail.setOpen(false);
     setSelectedExternalItemId(null);
     setAutomationDetailMatterId(null);
@@ -1462,10 +1462,7 @@ export const TasksView = memo(function TasksView({
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (shortcutsActive) setShortcutsActive(false);
-    if (target) {
-      onOpenMatterXray(matterId, target.kind === "approval" ? { approvalId: target.id }
-        : target.kind === "document" ? { documentId: target.id } : { artifactId: target.id });
-    } else if (onSelectMatter) onSelectMatter(matterId);
+    if (onSelectMatter) onSelectMatter(matterId);
     else onOpenMatterXray(matterId);
   };
 
@@ -1657,22 +1654,7 @@ export const TasksView = memo(function TasksView({
             {statusTag && (
               <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
             )}
-            {attention?.target && !isRenamingRow ? (
-              <button
-                type="button"
-                className="pp-task-rail-meta-text pp-task-rail-jump"
-                data-no-task-drag="true"
-                title={attentionActionLabel(attention.target.kind, subtitleText)}
-                aria-label={attentionActionLabel(attention.target.kind, subtitleText)}
-                onPointerDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  handleSelectMatterItem(matter.task.id, attention.target);
-                }}
-              ><span>{subtitleText}</span><span aria-hidden="true">›</span></button>
-            ) : (
-              <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
-            )}
+            <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
           </div>
         </div>
 
