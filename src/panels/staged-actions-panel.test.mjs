@@ -21,7 +21,13 @@ async function loadStagedActionsModule(t) {
   ]);
 
   const result = await build({
-    entryPoints: [path.join(REPO_ROOT, "src/panels/StagedActionsPanel.tsx")],
+    stdin: {
+      contents: `
+        export * from "./StagedActionsPanel.tsx";
+        export { MatterTriggerSource } from "./MatterTriggerSource.tsx";
+      `,
+      resolveDir: HERE,
+    },
     bundle: true,
     write: false,
     format: "esm",
@@ -56,24 +62,7 @@ async function loadStagedActionsModule(t) {
 }
 
 test("StagedActionsPanel never renders an empty card shell before actions arrive", async (t) => {
-  const { StagedActionsPanel, shouldRenderStagedActionsCard } = await loadStagedActionsModule(t);
-
-  assert.equal(
-    shouldRenderStagedActionsCard({ actionsCount: 0, hasSignalOrigin: false, hasFeedback: false }),
-    false,
-  );
-  assert.equal(
-    shouldRenderStagedActionsCard({ actionsCount: 1, hasSignalOrigin: false, hasFeedback: false }),
-    true,
-  );
-  assert.equal(
-    shouldRenderStagedActionsCard({ actionsCount: 0, hasSignalOrigin: true, hasFeedback: false }),
-    true,
-  );
-  assert.equal(
-    shouldRenderStagedActionsCard({ actionsCount: 0, hasSignalOrigin: false, hasFeedback: true }),
-    true,
-  );
+  const { StagedActionsPanel, MatterTriggerSource } = await loadStagedActionsModule(t);
 
   // Switching to a matter without staged actions or signalOrigin must render nothing
   const emptyHtml = renderToStaticMarkup(
@@ -84,29 +73,36 @@ test("StagedActionsPanel never renders an empty card shell before actions arrive
   );
   assert.equal(emptyHtml, "");
 
-  // Signal origin renders a populated card with the expected class
   const originHtml = renderToStaticMarkup(
-    React.createElement(StagedActionsPanel, {
-      matterId: "matter-with-origin",
-      className: "pp-matter-staged-panel",
-      signalOrigin: {
+    React.createElement(MatterTriggerSource, {
+      origin: {
         sourceId: "src-1",
         entityKey: "ent-1",
         flowTitle: "飞书缺陷流",
         title: "登录超时",
+        sourceUrl: "https://example.test/record",
       },
+      onOpenRule() {},
     }),
   );
-  assert.match(originHtml, /class="pp-staged-card pp-matter-staged-panel"/);
-  assert.match(originHtml, /触发来源/);
+  assert.doesNotMatch(originHtml, /pp-staged-card/);
+  assert.match(originHtml, /aria-expanded="false"[^>]*>触发来源/);
   assert.match(originHtml, /飞书缺陷流 · 登录超时/);
+  assert.match(originHtml, /查看原记录/);
+  assert.match(originHtml, /查看规则/);
+  assert.doesNotMatch(originHtml, /忽略这条记录/);
 
-  const batchHtml = renderToStaticMarkup(React.createElement(StagedActionsPanel, {
-    matterId:"batch", signalOrigin:{sourceId:"src-1",entityKey:"batch:src-1:xyz",flowTitle:"反馈整理",
-      title:"反馈整理 · 合并处理 2 条记录"},
+  const batchHtml = renderToStaticMarkup(React.createElement(MatterTriggerSource, {
+    origin: {
+      sourceId: "src-1",
+      entityKey: "batch:src-1:xyz",
+      flowTitle: "反馈整理",
+      title: "反馈整理 · 合并处理 2 条记录",
+      sourceUrl: "https://example.test/record",
+    },
   }));
   assert.match(batchHtml, /反馈整理 · 合并处理 2 条记录/);
-  assert.doesNotMatch(batchHtml, /反馈整理 · 反馈整理|忽略这条记录/);
+  assert.doesNotMatch(batchHtml, /反馈整理 · 反馈整理|忽略这条记录|查看原记录/);
 
   // Standalone staged action renders the staged action card immediately
   const standaloneHtml = renderToStaticMarkup(
@@ -138,6 +134,7 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
   assert.doesNotMatch(panelSrc, /if\s*\(\s*!loading\s*&&\s*actions\.length\s*===\s*0/);
   assert.doesNotMatch(panelSrc, /全部执行成功后自动完结此任务|pp-staged-close-check/);
   assert.match(xraySrc, /<StagedActionsPanel[\s\S]*?className="pp-matter-staged-panel"/);
+  assert.match(xraySrc, /className="pp-composer-top-rail"[^>]*>[\s\S]*?<MatterTriggerSource[\s\S]*?className="pp-composer-lifecycle-actions"/);
 
   assert.match(css, /\.pp-staged-card\s*\{[^}]*box-sizing:\s*border-box/s);
   assert.match(

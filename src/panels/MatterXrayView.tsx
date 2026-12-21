@@ -107,6 +107,7 @@ import {
   WorkspacePluginBadges,
 } from "./WorkspaceBottomDrawer";
 import { StagedActionsPanel } from "./StagedActionsPanel";
+import { MatterTriggerSource } from "./MatterTriggerSource";
 import { MatterThreadReceiptRow } from "./MatterThreadReceiptRow";
 import {
   buildMatterThreadReceipts,
@@ -3731,9 +3732,6 @@ export const MatterXrayView = memo(function MatterXrayView({
         <StagedActionsPanel
           className="pp-matter-staged-panel"
           matterId={matter.task.id}
-          signalOrigin={matter.signalOrigin}
-          onTriggerRule={matter.task.automationSource?.kind==="signal_flow" && matter.task.orgId && isTauri()
-            ?()=>setTriggerReview({taskId:matter.task.id}):undefined}
           compact={embedded}
           refreshSeq={workspaceRefreshSeq}
           onOpenLink={onOpenLink}
@@ -3983,52 +3981,69 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
           return (
         <>
-          {hasComposerLifecycleActions ? (
-            <div className="pp-composer-top-rail">
+          {hasComposerLifecycleActions || matter.signalOrigin ? (
+            <div className="pp-composer-top-rail" data-has-source={Boolean(matter.signalOrigin) || undefined}>
+              {matter.signalOrigin && (
+                <MatterTriggerSource
+                  key={matter.task.id}
+                  origin={matter.signalOrigin}
+                  placement="up"
+                  onOpenLink={onOpenLink}
+                  onOpenRule={matter.task.automationSource?.kind === "signal_flow" && matter.task.orgId && isTauri()
+                    ? () => setTriggerReview({ taskId: matter.task.id })
+                    : undefined}
+                  onChanged={() => {
+                    setWorkspaceRefreshSeq((n) => n + 1);
+                    onRefresh(matter.task.id);
+                  }}
+                />
+              )}
               <div className="pp-composer-top-rail-leading">
                 {routingStripNode}
               </div>
-              <div className="pp-composer-lifecycle-actions" role="group" aria-label={tr("任务状态操作", "Task status actions")}>
-                {showComposerComplete && owner && matter.task.orgId && matter.task.runId && isTauri() &&
-                  (matter.task.automationSource?.kind==="watcher" || matter.task.automationSource?.kind==="signal_flow") &&
-                  !matter.task.automationSource.ruleId.startsWith("flow:plugin:") && isRootCompleted &&
-                  !isActiveMatter && !hasRunningSubtask && !hasRunningTurn && !canStopCurrentTurn &&
-                  !instructing && !pendingDecisions.length && !matter.pendingDecisionCount &&
-                  <TriggerHandoff key={matter.task.id} task={matter.task} agents={activeMentionAgents}
-                    owner={owner} previousRecipient={lastHandoff} onRefresh={onRefresh}/>}
-                {showComposerShelve && (
-                  <button
-                    type="button"
-                    className="pp-composer-lifecycle-btn"
-                    data-action="shelve"
-                    data-open={actionConfirm?.kind === "shelve" || undefined}
-                    aria-haspopup="dialog"
-                    aria-expanded={actionConfirm?.kind === "shelve"}
-                    disabled={instructing}
-                    onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
-                  >
-                    <PauseCircleGlyph size={12} />
-                    <span>{tr("搁置", "Shelve")}</span>
-                  </button>
-                )}
-                {showComposerComplete && (
-                  <button
-                    type="button"
-                    className="pp-composer-lifecycle-btn"
-                    data-action="complete"
-                    data-open={actionConfirm?.kind === "complete" || undefined}
-                    aria-haspopup="dialog"
-                    aria-expanded={actionConfirm?.kind === "complete"}
-                    disabled={instructing}
-                    onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="m3.5 8.5 3 3 6-6.5" />
-                    </svg>
-                    <span>{tr("标记完成", "Mark complete")}</span>
-                  </button>
-                )}
-              </div>
+              {hasComposerLifecycleActions && (
+                <div className="pp-composer-lifecycle-actions" role="group" aria-label={tr("任务状态操作", "Task status actions")}>
+                  {showComposerComplete && owner && matter.task.orgId && matter.task.runId && isTauri() &&
+                    (matter.task.automationSource?.kind==="watcher" || matter.task.automationSource?.kind==="signal_flow") &&
+                    !matter.task.automationSource.ruleId.startsWith("flow:plugin:") && isRootCompleted &&
+                    !isActiveMatter && !hasRunningSubtask && !hasRunningTurn && !canStopCurrentTurn &&
+                    !instructing && !pendingDecisions.length && !matter.pendingDecisionCount &&
+                    <TriggerHandoff key={matter.task.id} task={matter.task} agents={activeMentionAgents}
+                      owner={owner} previousRecipient={lastHandoff} onRefresh={onRefresh}/>}
+                  {showComposerShelve && (
+                    <button
+                      type="button"
+                      className="pp-composer-lifecycle-btn"
+                      data-action="shelve"
+                      data-open={actionConfirm?.kind === "shelve" || undefined}
+                      aria-haspopup="dialog"
+                      aria-expanded={actionConfirm?.kind === "shelve"}
+                      disabled={instructing}
+                      onClick={(e) => { openActionConfirm("shelve", e.currentTarget); }}
+                    >
+                      <PauseCircleGlyph size={12} />
+                      <span>{tr("搁置", "Shelve")}</span>
+                    </button>
+                  )}
+                  {showComposerComplete && (
+                    <button
+                      type="button"
+                      className="pp-composer-lifecycle-btn"
+                      data-action="complete"
+                      data-open={actionConfirm?.kind === "complete" || undefined}
+                      aria-haspopup="dialog"
+                      aria-expanded={actionConfirm?.kind === "complete"}
+                      disabled={instructing}
+                      onClick={(e) => { openActionConfirm("complete", e.currentTarget); }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m3.5 8.5 3 3 6-6.5" />
+                      </svg>
+                      <span>{tr("标记完成", "Mark complete")}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : routingStripNode}
         <IsolatedAgentComposer
