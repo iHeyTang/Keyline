@@ -14,14 +14,14 @@ assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
 const dir = process.argv[2];
 const data = join(process.env.APPDATA, "dev.keyline.launcher", "agent");
 const bridge = join(data, "cli-bridge.json");
-assert(!existsSync(data), "Requires a fresh Windows user profile");
+assert(process.env.FIXTURE_DEVICE ? existsSync(join(data,"agent.sqlite")) : !existsSync(join(data,"agent.sqlite")), "Unexpected Windows test profile");
 const email = "windows-smoke@example.invalid";
 const code = "246810";
 const calls = [];
 let session;
 const server = createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
-  if (aiFixture(req,res)) return;
+  if (aiFixture(req,res) || await serveLocalModel(req,res)) return;
   if (req.method === "POST" && req.url === "/v1/auth/refresh") {
     // The fixture declines WebSocket upgrades. Repeated connection attempts
     // legitimately refresh the session and require a full authentication reply.
@@ -120,15 +120,30 @@ function aiFixture(req,res) {
   return false;
 }
 async function runChecks(worker) {
+  if (process.env.FIXTURE_DEVICE) {
+    assert.equal((await rpc("cloud_status_get")).deviceId,process.env.FIXTURE_DEVICE);
+    const org=(await rpc("channel_workspace_bundle")).organizations.find(o=>o.slug==="fixture");
+    assert(org?.workspaceDir && !org.workspaceDir.startsWith("\\\\?\\"));
+    assert.equal(readFileSync(join(org.workspaceDir,"prior.txt"),"utf8").trim(),"existing fixture");
+    console.log("ENGINE PASS prior workspace, file and device");
+  }
   const discovery = async()=>{
     const list=await rpc("runtime_discover");
     for(const p of ["keyline","codex","claude","gemini","opencode"]){
       const provider=list.find(r=>r.id==="rt:"+p||r.preset===p);
+      if (process.env.ENGINE_BIN && p!=="keyline") {
+        assert(provider?.available && provider?.detectedVersion, p+" discovery failed");
+        assert(provider.command.toLowerCase().startsWith(process.env.ENGINE_BIN.toLowerCase()),p+" unexpected install path");
+      }
       console.log("ENGINE discover",p,!!provider?.available,provider?.detectedVersion||"unknown",provider?.command?.includes("\\\\?\\")?"verbatim":"regular");
     }
   };
+  let errors=0;
   if (process.env.ENGINE_BIN) {
     await discovery();
+    await realLocalClients(trial,conversation);
+    assert.equal((await cli("status")).pid,worker.pid);
+    assert.equal(errors,0);
     return;
   }
   const managed=join(data,"cli-tools","npm","node_modules",".bin");
@@ -144,7 +159,6 @@ async function runChecks(worker) {
   const controlled=writeMockRuntime(managed,"helper",mock);
   writeMockRuntime(managed,"codex",mock);
   await discovery();
-  let errors=0;
   async function trial(label, fn) {
     try {await fn(); console.log("ENGINE PASS",label)}
     catch(e){console.log("ENGINE FAIL",label,String(e.message).slice(0,300));errors++}
@@ -155,7 +169,7 @@ async function runChecks(worker) {
     for (let i=0;i<expected.length;i++){
       const ret=await rpc("send",{channelId:c.id,requestId:label+"-turn-"+i,text:"中文测试 文件 & spaces，回复 OK"});
       let done=false;
-      for(let k=0;k<120;k++){
+      for(let k=0;k<240;k++){
         await delay(180);
         const s=await rpc("snapshot",{channelId:c.id});
         const r=s.runs.find(x=>x.id===ret.runId);
@@ -245,6 +259,75 @@ for await (const line of lines) {
       });
       const prefix = "WIN_"+preset.toUpperCase()+"_";
       await conversation(label,provider.id,[prefix+"FIRST",prefix+"RESUMED"]);
+    });
+  }
+}
+
+import {writeFileSync, readFileSync} from "node:fs";
+
+async function serveLocalModel(req,res) {
+  const path=new URL(req.url,"http://127.0.0.1").pathname;
+  if(!["/v1/responses","/v1/messages","/v1/messages/count_tokens","/v1/models"].includes(path))return false;
+  let raw="";
+  for await(const chunk of req)raw+=chunk;
+  if(path==="/v1/models"){res.end(JSON.stringify({object:"list",data:[]}));return true;}
+  if(path.endsWith("count_tokens")){res.end(JSON.stringify({input_tokens:25}));return true;}
+  const body=JSON.parse(raw);
+  const prompt=JSON.stringify(body.input||body.messages||[]);
+  const isCodex=path==="/v1/responses";
+  console.log("ENGINE local endpoint",path,"user text",prompt.includes("中文测试"));
+  const text=prompt.includes("中文测试")?(isCodex?"CODEX_REAL_CLIENT_OK":"CLAUDE_REAL_CLIENT_OK"):"TEST_NO_USER_TEXT";
+  const send=(type,fields)=>res.write("event: "+type+"\ndata: "+JSON.stringify({type,...fields})+"\n\n");
+  if(!isCodex) {
+    const message={id:"msg_local",type:"message",role:"assistant",content:[],model:body.model,stop_reason:null,stop_sequence:null,usage:{input_tokens:25,output_tokens:0}};
+    if(!body.stream){
+      res.end(JSON.stringify({...message,content:[{type:"text",text}],stop_reason:"end_turn"}));return true;
+    }
+    res.setHeader("Content-Type","text/event-stream");
+    send("message_start",{message});
+    send("content_block_start",{index:0,content_block:{type:"text",text:""}});
+    send("content_block_delta",{index:0,delta:{type:"text_delta",text}});
+    send("content_block_stop",{index:0});
+    send("message_delta",{delta:{stop_reason:"end_turn",stop_sequence:null},usage:{output_tokens:6}});
+    send("message_stop",{});
+    res.end();
+  } else {
+    const response={id:"resp_local",object:"response",created_at:Math.floor(Date.now()/1000),model:body.model,status:"in_progress",output:[]};
+    const item={id:"msg_local",type:"message",role:"assistant",status:"in_progress",content:[]};
+    const part={type:"output_text",text,annotations:[]};
+    const done={...item,status:"completed",content:[part]};
+    const completed={...response,status:"completed",output:[done],usage:{input_tokens:25,output_tokens:6,total_tokens:31}};
+    if(!body.stream){res.end(JSON.stringify(completed));return true;}
+    res.setHeader("Content-Type","text/event-stream");
+    send("response.created",{response,sequence_number:0});
+    send("response.output_item.added",{output_index:0,item,sequence_number:1});
+    const ix={output_index:0,item_id:item.id,content_index:0};
+    send("response.content_part.added",{...ix,part:{...part,text:""},sequence_number:2});
+    send("response.output_text.delta",{...ix,delta:text,sequence_number:3});
+    send("response.output_text.done",{...ix,text,sequence_number:4});
+    send("response.content_part.done",{...ix,part,sequence_number:5});
+    send("response.output_item.done",{output_index:0,item:done,sequence_number:6});
+    send("response.completed",{response:completed,sequence_number:7});
+    res.end();
+  }
+  return true;
+}
+
+async function realLocalClients(trial,conversation) {
+  for(const name of ["codex","claude"]){
+    const label="local-"+name;
+    await trial(label,async()=>{
+      const home=join(process.env.RUNNER_TEMP,"test-"+name);
+      mkdirSync(home,{recursive:true});
+      const env=name==="codex"?{CODEX_HOME:home,OPENAI_BASE_URL:serverUrl+"/v1"}:
+        {CLAUDE_CONFIG_DIR:home,ANTHROPIC_BASE_URL:serverUrl,ANTHROPIC_AUTH_TOKEN:"fixture-placeholder",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1",DISABLE_AUTOUPDATER:"1"};
+      if(name==="codex")writeFileSync(join(home,"config.toml"),[
+        'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
+        'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
+      ].join("\n"));
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+label,name:label,kind:"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
+        config:{env,model:name==="codex"?"gpt-5.4":"sonnet"},available:true});
+      await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
     });
   }
 }

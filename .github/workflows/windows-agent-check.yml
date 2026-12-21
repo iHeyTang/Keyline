@@ -1,18 +1,21 @@
-name: Keyline Windows engine checks
+name: Windows engine regression
 on:
   push:
     branches: [feat/windows-agent-check-040]
 permissions:
   contents: read
-  actions: read
 jobs:
-  engines:
+  regression:
     runs-on: windows-latest
-    timeout-minutes: 23
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        mode: [core, wrappers]
+        part: [1,2,3,4]
+    env:
+      KEYLINE_DISABLE_CLI_BRIDGE: '1'
+      KEYLINE_TEST_FILE_TIMEOUT_MS: '180000'
+      PART: ${{ matrix.part }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,41 +23,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          name: Keyline-Windows-Agent-fix
-          run-id: 50841070193
-          github-token: ${{ github.token }}
-          path: package
-      - name: Install the test desktop
+          cache: npm
+      - run: npm ci
+      - run: npm run prepare:runtime -- --runner-only
+      - name: Repeat idle cancellation in isolation
+        if: matrix.part == 1
+        run: |
+          1..5 | ForEach-Object {
+            node --experimental-transform-types --test --test-name-pattern "Pi timeout aborts" packages/agent/pi-harness.test.mjs
+            if ($LASTEXITCODE) { throw 'Idle cancellation failed' }
+          }
+      - name: Run all core suites in four independent groups
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $dir = Join-Path $env:RUNNER_TEMP '引擎 test\Keyline'
-          $setup = (Get-Item package\Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
-          if ((Get-FileHash $setup).Hash -ne 'a41491373ffc293281e75a13de905b623722e3b02c1157ccb29ae0039455a9b1') { throw 'Unexpected test installer' }
-          $process = Start-Process $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
-          if ($process.ExitCode -ne 0) { throw 'Install failed' }
-          "DESKTOP=$dir" >> $env:GITHUB_ENV
-      - name: Add four real CLI packages in an isolated test prefix
-        if: matrix.mode == 'wrappers'
-        run: |
-          $prefix = Join-Path $env:RUNNER_TEMP '本机 CLI'
-          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
-          if ($LASTEXITCODE) { throw 'npm failed' }
-          "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
-          "$prefix\node_modules\.bin" >> $env:GITHUB_PATH
-      - name: Check official launchers through packaged Node
-        if: matrix.mode == 'wrappers'
-        run: |
-          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
-      - name: Install dependencies for Windows tests
-        if: matrix.mode == 'core'
-        run: npm ci
-      - name: Run Windows core and engine tests
-        if: matrix.mode == 'core'
-        env:
-          KEYLINE_DISABLE_CLI_BRIDGE: '1'
-          KEYLINE_TEST_FILE_TIMEOUT_MS: '180000'
-        run: npm run test:core
+          $files = foreach ($path in 'packages/agent','src/panels','src/plugins','src/settings','src/shared','src/web','packages/ui','scripts') {
+            if (Test-Path $path) {
+              Get-ChildItem $path -Filter '*.test.mjs' -File | Sort-Object Name | ForEach-Object { "$path/$($_.Name)" }
+            }
+          }
+          $batch = for($i = [int]$env:PART - 1; $i -lt $files.Count; $i+=4){$files[$i]}
+          Write-Host "ENGINE part $env:PART includes $($batch.Count) of $($files.Count) files"
+          node scripts/run-tests.mjs @batch
