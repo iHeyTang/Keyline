@@ -469,7 +469,7 @@ rl.on("line", (line) => {
     runtimeProviderId: provider.id,
     executionSafetyMode: "auto_approve",
   });
-  const ch = engine.handle("channel_create", { kind: "direct", title: "熔断测试", primaryAgentId: agent.id });
+  const ch = engine.handle("channel_create", { kind: "team", title: "熔断测试", primaryAgentId: agent.id });
 
   const runTurn = async (reqId, text) => {
     const sent = engine.handle("send", { requestId: reqId, channelId: ch.id, text });

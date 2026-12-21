@@ -485,6 +485,11 @@ rl.on("line", (line) => {
   // --- ENGINE 1 ---
   const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "s1" });
   seedTestTeam(store1.workspace);
+  const channel = store1.workspace.createChannel({
+    kind: "team",
+    title: "Broker approval restart",
+    primaryAgentId: "agent:coder",
+  });
   store1.workspace.upsertProvider({
     id: "rt:mock-broker-acp",
     name: "Antigravity CLI Mock",
@@ -518,11 +523,11 @@ rl.on("line", (line) => {
     if (!store1Closed) { store1Closed = true; store1.close(); }
   });
 
-  // Submit a foreground chat run that will pause waiting for approval.
+  // Submit a foreground work run that will pause waiting for approval.
   engine1.handle("send", {
     requestId: "req-e2e-acp-1",
     text: "提交单实例录屏架构并构建签名包",
-    channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+    channelId: channel.id,
     agentId: "agent:coder",
   });
 
@@ -534,7 +539,6 @@ rl.on("line", (line) => {
   }, 4_000).catch((err) => {
     const list = store1.workspace.listApprovals({ limit: 10 });
     const status = engine1.handle("runtime_work_status", {});
-    const snap = store1.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
     const evs = store1.db.prepare("SELECT kind, payload FROM events ORDER BY seq ASC").all();
     throw new Error(`${err.message} | approvals=${JSON.stringify(list)} | workStatus=${JSON.stringify(status)} | events=${JSON.stringify(evs.slice(-15))}`);
   });
@@ -606,7 +610,7 @@ rl.on("line", (line) => {
 
   // Wait until the SAME live child process receives the approval and streams AFTER_APPROVAL!
   await waitUntil(() => {
-    const snap = store2.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
+    const snap = store2.snapshot(undefined, channel.id);
     return snap.messages.some((m) => m.role === "assistant" && m.text.includes("AFTER_APPROVAL(selected:allow_once)"));
   }, 8_000);
 
@@ -650,7 +654,7 @@ rl.on("line", (line) => {
   // Wait for the run to complete cleanly with BOTH pre-restart and mid-gap-replayed text on the SAME PID!
   await waitUntil(() => engine3.handle("runtime_work_status", {}).busy === false, 8_000);
 
-  const finalSnap = store3.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
+  const finalSnap = store3.snapshot(undefined, channel.id);
   const assistantMsg = finalSnap.messages.find((m) => m.role === "assistant" && m.text.includes("LIVE_SURVIVED_PID="));
   assert.ok(assistantMsg, `expected completed assistant message, got: ${JSON.stringify(finalSnap.messages.map((m) => m.text))}`);
   assert.match(assistantMsg.text, /AFTER_APPROVAL\(selected:allow_once\)/);
@@ -942,6 +946,11 @@ if (n === 1) {
 
     const store1 = new AgentStore(dir);
     seedTestTeam(store1.workspace);
+    const channel = store1.workspace.createChannel({
+      kind: "team",
+      title: "Broker loss fallback",
+      primaryAgentId: "agent:coder",
+    });
     store1.workspace.upsertProvider({
       id: "rt:mock-vanish",
       name: "Mock Vanish CLI",
@@ -972,13 +981,13 @@ if (n === 1) {
     engine1.handle("send", {
       requestId: "req-e2e-vanish-1",
       text: "测试 Broker 意外消失后降级 Phase 1 断点续跑",
-      channelId: DEFAULT_SECRETARY_CHANNEL_ID,
+      channelId: channel.id,
       agentId: "agent:coder",
     });
 
     await waitUntil(() => {
       const ws = engine1.handle("runtime_work_status", {});
-      const snap = store1.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
+      const snap = store1.snapshot(undefined, channel.id);
       return ws.brokerProtectedRuns === 1 && snap.messages.some((m) => m.text.includes("FIRST_RUN_IN_PROGRESS"));
     }, 10_000);
     const prep = engine1.handle("prepare_planned_restart", {
@@ -1016,11 +1025,11 @@ if (n === 1) {
     assert.equal(resumed.payload.resumedCount, 1, "missing broker run must gracefully fall back to Phase 1 auto-resume");
 
     await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 3_000).catch((err) => {
-      const snap = store2.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
+      const snap = store2.snapshot(undefined, channel.id);
       const evs = store2.db.prepare("SELECT kind, payload FROM events ORDER BY seq ASC").all();
       throw new Error(`wait2: ${err.message} | work=${JSON.stringify(engine2.handle("runtime_work_status", {}))} | msgs=${JSON.stringify(snap.messages.map((m) => m.text))} | events=${JSON.stringify(evs.slice(-10))}`);
     });
-    const snap2 = store2.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID);
+    const snap2 = store2.snapshot(undefined, channel.id);
     const fallbackMsg = snap2.messages.find((m) => m.role === "assistant" && m.text.includes("FALLBACK_RESUMED:"));
     assert.ok(fallbackMsg, `expected Phase 1 fallback resume message, got: ${JSON.stringify(snap2.messages.map((m) => m.text))}`);
     assert.match(fallbackMsg.text, /FALLBACK_RESUMED:HAS_BRIEF/);

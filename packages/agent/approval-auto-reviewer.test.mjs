@@ -468,9 +468,10 @@ if (!isAcp) {
     slug: "dev",
     name: "superun 开发工程师",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "auto_approve",
   });
-  const ch = engine.handle("channel_create", { kind: "direct", title: "全量 AI 审查测试", primaryAgentId: agent.id });
+  const ch = engine.handle("channel_create", { kind: "team", title: "全量 AI 审查测试", primaryAgentId: agent.id });
   const readLog = () => JSON.parse(readFileSync(logFile, "utf8"));
 
   const runAndWait = async (requestId, text) => {
@@ -562,9 +563,10 @@ if (!isAcp) {
     slug: "ws-sync-explain",
     name: "按需批准测试伙伴",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
-  const wsCh = engine.handle("channel_create", { kind: "direct", title: "同步纯解读测试", primaryAgentId: wsAgent.id });
+  const wsCh = engine.handle("channel_create", { kind: "team", title: "同步纯解读测试", primaryAgentId: wsAgent.id });
   const reviewCountBeforeWs = readLog().reviewPrompts.length;
   const explainCountBeforeWs = readLog().explainCalls;
   const rWs = engine.handle("send", { requestId: "r-ws-probe", channelId: wsCh.id, text: "DO_PROBE" });

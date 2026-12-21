@@ -429,10 +429,11 @@ rl.on("line", (line) => {
     slug: "dev",
     name: "superun 开发工程师",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "auto_approve",
   });
-  const ch1 = engine.handle("channel_create", { kind: "direct", title: "测试会话 1", primaryAgentId: agent.id });
-  const ch2 = engine.handle("channel_create", { kind: "direct", title: "测试会话 2", primaryAgentId: agent.id });
+  const ch1 = engine.handle("channel_create", { kind: "team", title: "测试会话 1", primaryAgentId: agent.id });
+  const ch2 = engine.handle("channel_create", { kind: "team", title: "测试会话 2", primaryAgentId: agent.id });
 
   // 1. First lark-cli external_send pops up with plain-language inspection + async AI explanation + always-allow option
   const run1 = engine.handle("send", { requestId: "lark-1", channelId: ch1.id, text: "RUN_LARK_1" });

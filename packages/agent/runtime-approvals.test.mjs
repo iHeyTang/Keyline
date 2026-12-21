@@ -265,6 +265,7 @@ rl.on("line", (line) => {
     const summary = JSON.stringify({
       hasNetFlag: spawnArgs.includes("sandbox_workspace_write.network_access=true"),
       netAccess: startedSandboxPolicy?.networkAccess,
+      sandboxType: startedSandboxPolicy?.type,
       cmdDecision,
       fileDecision,
       permScope: permGrant?.scope,
@@ -295,10 +296,11 @@ rl.on("line", (line) => {
     slug: "codex-test",
     name: "飞书事务助理",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
   const channel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "Codex 审批测试",
     primaryAgentId: agent.id,
   });
@@ -342,6 +344,24 @@ rl.on("line", (line) => {
   assert.equal(payload.fileDecision, "decline");
   assert.equal(payload.permScope, "session");
   assert.equal(payload.permNet, true);
+
+  const partnerChat = store.workspace.ensureAgentDirectChannel(agent);
+  const privateRun = engine.handle("send", {
+    requestId: "codex-private-approval-1", channelId: partnerChat.id, text: "测试 GitLab 连通性和原仓库写权限",
+  });
+  const privateSnap = await waitUntil(() => {
+    const snap = engine.handle("snapshot", { channelId: partnerChat.id });
+    const run = snap.runs.find(item => item.id === privateRun.runId);
+    return run && run.status !== "running" ? snap : null;
+  });
+  assert.equal(privateSnap.runs[0].status, "completed", privateSnap.runs[0].error);
+  const privatePayload = JSON.parse(privateSnap.messages.at(-1).text);
+  assert.equal(privatePayload.sandboxType, "readOnly");
+  assert.equal(privatePayload.cmdDecision, "decline");
+  assert.equal(privatePayload.fileDecision, "decline");
+  assert.equal(privatePayload.permScope, "turn");
+  assert.equal(privatePayload.permNet, undefined);
+  assert.deepEqual(engine.handle("approvals_list", { channelId: partnerChat.id }), []);
 });
 
 test("Claude Code bidirectional stream-json routes can_use_tool through popup approvals and caches session allow", async (t) => {
@@ -424,10 +444,11 @@ rl.on("line", (line) => {
     slug: "claude-test",
     name: "Claude 助手",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "approve_high_risk",
   });
   const channel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "Claude 审批测试",
     primaryAgentId: agent.id,
   });
@@ -558,10 +579,11 @@ rl.on("line", (line) => {
     slug: "agy-test",
     name: "AGY 助手",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
   const channel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "AGY ACP 自动升级测试",
     primaryAgentId: agent.id,
   });
@@ -1385,15 +1407,16 @@ rl.on("line", (line) => {
     slug: "cua-dev",
     name: "superun 开发工程师",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
   const ch1 = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "iPhone Mirroring 测试 1",
     primaryAgentId: agent.id,
   });
   const ch2 = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "iPhone Mirroring 测试 2",
     primaryAgentId: agent.id,
   });
@@ -1607,10 +1630,11 @@ rl.on("line", (line) => {
     slug: "agy-ask",
     name: "AGY 审批测试",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
   const askChannel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "AGY 超长命令审批测试",
     primaryAgentId: askAgent.id,
   });
@@ -1643,10 +1667,11 @@ rl.on("line", (line) => {
     slug: "agy-auto",
     name: "AGY 自动放行测试",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "auto_approve",
   });
   const autoChannel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "AGY wechat 分支命令自动放行",
     primaryAgentId: autoAgent.id,
   });

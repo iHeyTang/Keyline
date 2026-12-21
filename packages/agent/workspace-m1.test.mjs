@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -11,15 +11,14 @@ import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
-function createMockExternalCli(dir) {
-  const logFile = join(dir, "mock-cli-requests.jsonl");
+function createMockExternalCli(dir, historyMarkers = []) {
   const scriptPath = join(dir, "mock-external-cli.mjs");
   writeFileSync(scriptPath, `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
-appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ prompt: input }) + "\\n");
+const markers = ${JSON.stringify(historyMarkers)};
+if (markers.length) console.error("mock-history:" + JSON.stringify(markers.map(text => input.includes(text))));
 if (input.includes("PPT-ROLE-TAG")) {
   process.stdout.write("PPT回复:" + input.trim().split("\\n").at(-1));
 } else if (input.includes("项目总控")) {
@@ -31,16 +30,7 @@ if (input.includes("PPT-ROLE-TAG")) {
 }
 `);
   chmodSync(scriptPath, 0o755);
-  return {
-    scriptPath,
-    readRequests: () => {
-      try {
-        return readFileSync(logFile, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-      } catch {
-        return [];
-      }
-    },
-  };
+  return { scriptPath };
 }
 
 test("migrates a populated v1 agent.sqlite to v2 without data loss and stays idempotent", (t) => {
@@ -279,12 +269,17 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
 
 test("isolates multi-channel conversations, restarts, and custom agent prompts via external CLI", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
-  const cli = createMockExternalCli(dir);
+  const generalQuestion = "你好通用频道";
+  const pptQuestion = "季度汇报一般有哪些部分？";
+  const cli = createMockExternalCli(dir, [generalQuestion, pptQuestion]);
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
   const snapshots = [];
   const engine = new AgentEngine(store, async () => ({}), (snap) => snapshots.push(snap));
   onCleanup(() => engine.close());
+  const promptMarkers = (runId) => engine.handle("run_logs", { runId })
+    .filter(log => log.stream === "stderr" && log.line.startsWith("mock-history:"))
+    .map(log => JSON.parse(log.line.slice("mock-history:".length)));
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:mock-cli",
@@ -330,7 +325,7 @@ test("isolates multi-channel conversations, restarts, and custom agent prompts v
   // Send in general channel
   const r1 = engine.handle("send", {
     requestId: "ch-req-1",
-    text: "你好通用频道",
+    text: generalQuestion,
   });
   const generalSnap = await waitCompleted(DEFAULT_CHANNEL_ID, r1.runId);
   assert.equal(generalSnap.runs.length, 1);
@@ -341,7 +336,7 @@ test("isolates multi-channel conversations, restarts, and custom agent prompts v
   const r2 = engine.handle("send", {
     requestId: "ch-req-2",
     channelId: pptChannel.id,
-    text: "做一份季度汇报",
+    text: pptQuestion,
   });
   const pptSnap = await waitCompleted(pptChannel.id, r2.runId);
   assert.equal(pptSnap.channelId, pptChannel.id);
@@ -350,7 +345,8 @@ test("isolates multi-channel conversations, restarts, and custom agent prompts v
   assert.equal(pptSnap.runs[0].agentId, pptAgent.id);
   assert.ok(pptSnap.messages.at(-1).text.startsWith("PPT回复:"));
 
-  assert.equal(cli.readRequests().length, 2);
+  assert.deepEqual(promptMarkers(r1.runId), [[true, false]]);
+  assert.deepEqual(promptMarkers(r2.runId), [[false, true]]);
 
   // Restart PPT channel only — general channel must remain un-restarted.
   engine.handle("restart", { channelId: pptChannel.id });
@@ -365,10 +361,10 @@ test("isolates multi-channel conversations, restarts, and custom agent prompts v
     channelId: pptChannel.id,
     text: "全新一页",
   });
-  await waitCompleted(pptChannel.id, r3.runId);
-  const thirdPrompt = cli.readRequests()[2]?.prompt ?? "";
-  assert.equal(thirdPrompt.includes("你好通用频道"), false);
-  assert.equal(thirdPrompt.includes("做一份季度汇报"), false);
+  const restarted = await waitCompleted(pptChannel.id, r3.runId);
+  const thirdRun = restarted.runs.find(run => run.id === r3.runId);
+  assert.equal(thirdRun.status, "completed", thirdRun.error);
+  assert.deepEqual(promptMarkers(r3.runId), [[false, false]]);
 });
 
 test("isolates specialist personas and migrates legacy builtin_api DB cleanly", async (t) => {

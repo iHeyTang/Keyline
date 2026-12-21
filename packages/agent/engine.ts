@@ -16113,6 +16113,9 @@ export class AgentEngine {
             }
           },
           onPermissionRequest: async (perm) => {
+            if (privateChatTaskRouting && perm.detail.requestType !== "user_input") {
+              return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
+            }
             const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
             const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
               ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
@@ -19711,6 +19714,9 @@ export class AgentEngine {
               active.timeoutControl = control ?? undefined;
             },
             onPermissionRequest: async (perm) => {
+              if (record.privateChatTaskRouting && perm.detail.requestType !== "user_input") {
+                return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
+              }
               const elicitationSessionScope = resolvedRootTaskId ? `matter:${resolvedRootTaskId}` : `channel:${channel.id}`;
               const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
                 ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);

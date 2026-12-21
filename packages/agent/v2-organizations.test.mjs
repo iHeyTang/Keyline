@@ -413,7 +413,7 @@ test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-sta
   assert.ok(existsSync(join(externalUserProject, "keep-me.txt")), "External user project directory strictly preserved!");
 });
 
-test("direct CLI agent turns persist files in agent's own workstation dir across runs without exposing runtime-state secrets", async (t) => {
+test("work persists across task turns, and direct chat stays in its own workstation", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
@@ -429,7 +429,7 @@ const cwd = process.cwd();
 const noteFile = join(cwd, "agent-memory.txt");
 const hadPrev = existsSync(noteFile);
 const prev = hadPrev ? readFileSync(noteFile, "utf8").trim() : "NONE";
-writeFileSync(noteFile, hadPrev ? prev + "+turn2" : "turn1", "utf8");
+if (process.env.KEYLINE_TASK_ID) writeFileSync(noteFile, hadPrev ? prev + "+turn2" : "turn1", "utf8");
 const leakedMcp = existsSync(join(cwd, "mcp.json")) || existsSync(join(cwd, "..", "mcp.json"));
 console.log(JSON.stringify({ cwd, prev, leakedMcp }));
 `, { mode: 0o755 });
@@ -449,6 +449,7 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
     name: "幕僚长",
     description: "统筹",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
   });
   const ch = store.workspace.listChannels(false, org.id)[0];
 
@@ -464,12 +465,12 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
 
   const turn1 = engine.handle("send", { requestId: "t1", text: "第一轮", channelId: ch.id, agentId: agent.id });
   const res1 = await waitRun(turn1.runId);
-  assert.equal(res1.run.status, "completed");
+  assert.equal(res1.run.status, "completed", res1.run.error);
   const out1 = JSON.parse(res1.snap.messages.filter((m) => m.runId === turn1.runId && m.role === "assistant")[0].text.trim());
 
   const turn2 = engine.handle("send", { requestId: "t2", text: "第二轮", channelId: ch.id, agentId: agent.id });
   const res2 = await waitRun(turn2.runId);
-  assert.equal(res2.run.status, "completed");
+  assert.equal(res2.run.status, "completed", res2.run.error);
   const older = engine.handle("channel_workspace_bundle", { orgId: org.id, channelId: ch.id, beforeRunId: turn2.runId });
   assert.equal(older.snapshot.channelId, ch.id);
   assert.deepEqual(older.snapshot.runs.map(r => r.id), [turn1.runId]);
@@ -481,9 +482,38 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
   assert.equal(realpathSync(out1.cwd), expectedWorkstation, "Turn 1 runs in agent's persistent workstation");
   assert.equal(realpathSync(out2.cwd), expectedWorkstation, "Turn 2 reuses the exact same agent workstation");
   assert.equal(out1.prev, "NONE");
-  assert.equal(out2.prev, "turn1", "Turn 2 sees file written by Turn 1 in agent workstation");
+  assert.equal(out2.prev, "NONE", "Conversation did not write a work file in the agent workstation");
   assert.equal(out1.leakedMcp, false, "mcp.json never appears in agent cwd or parent");
   assert.equal(out2.leakedMcp, false);
+
+  const created = await engine.handle("matter_create", {
+    orgId: org.id, channelId: ch.id, ownerAgentId: agent.id,
+    requestId: "task-workspace", title: "维护工作记录", text: "创建工作记录",
+  });
+  const taskId = created.task.id;
+  const waitTaskResult = async (selectTurn) => {
+    for (let i = 0; i < 80; i++) {
+      const turn = selectTurn();
+      if (turn?.status === "failed") assert.fail(turn.error);
+      if (turn?.result?.text && turn.status === "completed") return JSON.parse(turn.result.text);
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail("Task turn did not deliver a result");
+  };
+  const first = await waitTaskResult(() => store.backgroundDetail(taskId, false).task);
+  await engine.handle("matter_instruct", { taskId, instruction: "继续更新这份工作记录" });
+  const second = await waitTaskResult(() => {
+    const followup = store.background.listFollowupsForMatter(taskId)[0];
+    return followup ? store.backgroundDetail(followup.id, false).task : undefined;
+  });
+  const taskWorkspace = realpathSync(first.cwd);
+  assert.ok(taskWorkspace.startsWith(realpathSync(org.workspaceDir) + "/"));
+  assert.notEqual(taskWorkspace, expectedWorkstation);
+  assert.equal(realpathSync(second.cwd), taskWorkspace);
+  assert.equal(first.prev, "NONE");
+  assert.equal(second.prev, "turn1", "The task follow-up sees the first turn's saved work");
+  assert.equal(first.leakedMcp, false);
+  assert.equal(second.leakedMcp, false);
 });
 
 test("agent defaultCwd expands leading tilde paths and clears whitespace-only values", (t) => {

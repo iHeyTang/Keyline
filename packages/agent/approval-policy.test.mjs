@@ -387,9 +387,10 @@ if (!args.includes("acp")) {
     slug: "dev",
     name: "开发工程师",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "auto_approve",
   });
-  const ch = engine.handle("channel_create", { kind: "direct", title: "动态策略闭环测试", primaryAgentId: agent.id });
+  const ch = engine.handle("channel_create", { kind: "team", title: "动态策略闭环测试", primaryAgentId: agent.id });
 
   const runCompleted = async (requestId, text) => {
     const sent = engine.handle("send", { requestId, channelId: ch.id, text });

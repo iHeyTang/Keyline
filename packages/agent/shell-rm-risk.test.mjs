@@ -353,9 +353,10 @@ rl.on("line", (line) => {
     slug: "dev",
     name: "superun 开发工程师",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "auto_approve",
   });
-  const ch = engine.handle("channel_create", { kind: "direct", title: "测试频道", primaryAgentId: agent.id });
+  const ch = engine.handle("channel_create", { kind: "team", title: "测试频道", primaryAgentId: agent.id });
 
   // 1. Safe temp-dir test script runs with ZERO popups under auto_approve
   const run1 = engine.handle("send", { requestId: "safe-temp-1", channelId: ch.id, text: "SAFE_TEMP_SCRIPT" });
@@ -469,10 +470,11 @@ rl.on("line", (line) => {
     slug: "ws",
     name: "开发助手",
     runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
     executionSafetyMode: "workspace_write",
   });
-  const ch1 = engine.handle("channel_create", { kind: "direct", title: "会话 1", primaryAgentId: agent.id });
-  const ch2 = engine.handle("channel_create", { kind: "direct", title: "会话 2", primaryAgentId: agent.id });
+  const ch1 = engine.handle("channel_create", { kind: "team", title: "会话 1", primaryAgentId: agent.id });
+  const ch2 = engine.handle("channel_create", { kind: "team", title: "会话 2", primaryAgentId: agent.id });
 
   // 1. Grant persistent safe_temp_rm on /tmp/build-1
   const r1 = engine.handle("send", { requestId: "t1", channelId: ch1.id, text: "TMP_1" });
