@@ -18,7 +18,7 @@ const target = { repo, number: "42" };
 
 // Exercise the installed archive through the desktop and partner MCP entry points.
 // Only the network boundary and native keychain / tab creation are simulated.
-async function fixture(t, { mismatchedReadback = false } = {}) {
+async function fixture(t, { mismatchedReadback = false, issueReads = [] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-github-capability-"));
   const store = new AgentStore(dir);
   const workspace = store.workspace;
@@ -58,7 +58,7 @@ async function fixture(t, { mismatchedReadback = false } = {}) {
     if (method === "GET") {
       if (pathname === "/user") return Response.json(user);
       if (pathname === repoPath) return Response.json({ id: 501, full_name: repo, html_url: "https://github.com/" + repo });
-      if (pathname === issuePath) return Response.json(issue);
+      if (pathname === issuePath) return Response.json({ ...issue, ...issueReads.shift() });
       if (pathname === repoPath + "/pulls/52") return Response.json(pull);
       if (pathname === repoPath + "/pulls/52/files") return Response.json([{ filename: "app.css", status: "modified" }]);
       if (pathname === repoPath + "/issues/43") return Response.json({
@@ -242,7 +242,7 @@ test("a changed GitHub issue invalidates approval, and ambiguous delivery never 
 });
 
 test("GitHub changes seed only once, publish each transition locally and respect organization and grant boundaries", async t => {
-  const { workspace, rpc, scope, calls, grant, list, endpoint, issue } = await fixture(t);
+  const { engine, workspace, rpc, scope, calls, grant, list, endpoint, issue } = await fixture(t);
   await grant("issue.read");
   const flow = {
     ...scope, slug, endpointId: endpoint.id, actionId: "issue.read", sourceId: "issue.changed",
@@ -280,7 +280,9 @@ test("GitHub changes seed only once, publish each transition locally and respect
   assert.equal(calls.some(c => c.method === "POST"), false);
 
   // Editing a rule must not publish the new issue's pre-existing content as a change.
+  for (let i = 0; i < 10; i++) engine.store.signalFlows.recordPollState(id,{polledAt:Date.now(),error:"old object"});
   const replacement = await save({ filters: { repo, number: "43" } });
+  assert.equal(engine.store.signalFlows.getFlow(id).consecutiveErrors,0);
   assert.equal(replacement.id, id);
   const baseline = await poll();
   assert.deepEqual([baseline.seeded, baseline.dispatched], [true, 0], baseline.error ?? "Replaced subscription needs a new baseline");
@@ -291,6 +293,13 @@ test("GitHub changes seed only once, publish each transition locally and respect
   assert.equal((await poll()).seeded, true);
   Object.assign(issue, changed);
   assert.equal((await poll()).dispatched, 1);
+
+  await save({delivery:undefined});
+  Object.assign(issue, original);
+  assert.equal((await poll()).dispatched, 1);
+  await save();
+  Object.assign(issue, changed);
+  assert.equal((await poll()).dispatched, 1, "A silent read must supersede the previously delivered digest");
 
   const count = calls.length;
   const active = workspace.getActiveOrganizationId();
@@ -335,4 +344,22 @@ test("PR and issue subscriptions share an account but resolve separate actions, 
   const reference = await rpc("plugin_capability_reference", { ...scope, id: change.id });
   assert.equal(reference.resourceId, repo + "#52");
   assert.equal(reference.url, pull.html_url);
+});
+
+test("a change during polling is deduplicated against the confirmed read, not the earlier probe", async t => {
+  const revisions = ["A","B","A","B","C","C","B","B"].map(title => ({title}));
+  const { rpc, grant, scope, endpoint, list } = await fixture(t, {issueReads:revisions});
+  await grant("issue.read");
+  const {id} = await rpc("plugin_capability_flow_upsert", {
+    ...scope, slug, endpointId:endpoint.id, actionId:"issue.read", sourceId:"issue.changed",
+    filters:target, enabled:true, delivery:"summary",
+  });
+  const poll = () => rpc("signal_flow_poll_now",{id});
+  assert.equal((await poll()).seeded,true);
+  assert.equal((await poll()).dispatched,0, "B reverted to the baseline before delivery");
+  assert.equal((await poll()).dispatched,1, "B advanced to C during readback");
+  assert.equal((await poll()).dispatched,0, "C is already visible");
+  assert.equal((await poll()).dispatched,1, "C went back to B");
+  const visible = (await list()).receipts.filter(r=>r.showChange);
+  assert.deepEqual(visible.map(r=>r.result.data.issue.title).sort(),["B","C"]);
 });

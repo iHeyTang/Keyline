@@ -647,6 +647,7 @@ export class AgentEngine {
       if(!p.runtime || this.providerRuntimes.has(p.meta.platform)) continue;
       const runtime=new p.runtime(this.store,this.connectors,{
         isClosed:()=>this.closed,
+        managesActions:(agentId:string)=>!!p.capability && this.capabilities.managesProvider(p.capability.slug,agentId),
         changed:(channelId?:string)=>this.publish(this.snapshot(undefined,channelId)),
         wake:()=>this.tickBackground(),
         removed:(id:string)=>{
@@ -1867,6 +1868,7 @@ export class AgentEngine {
     });
     this.signalFlows = new SignalFlowEngine({
       store: store.signalFlows,
+      pollPluginSource: flow => this.capabilities.pollSubscription(flow),
       linkedPluginMatter: id => this.capabilities.linkedMatter(id),
       syncPluginMatter: (id, taskId) => this.capabilities.syncMatter(id, taskId),
       publishPluginSummary: id => this.capabilities.runtime.publishAutomationSummary(id),

@@ -57,7 +57,7 @@ export interface CapabilityEventSource {
   resource: string;
   actionId?: string;
   paramsTemplate?: Record<string,string>;
-  filters?: {key:string; title:string; idFormat?:"uuid"}[];
+  filters?: {key:string; title:string; required?:boolean; idFormat?:"uuid"}[];
   /** The approved read action provides a semantic fingerprint and local summary. */
   changeDigest?: boolean;
   delivery: ("poll" | "webhook" | "stream")[];

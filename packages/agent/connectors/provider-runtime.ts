@@ -18,7 +18,13 @@ export interface ConnectorProvider {
   runtimeMethods?:readonly string[];
   runtime?: new (...args:any[]) => any;
   exports: Record<string, any>;
-  capability?: {slug:string; bind:(manager:ConnectorManager)=>CapabilityBinding; legacy?:LegacyConnectorGuidance};
+  capability?: {
+    slug:string;
+    bind:(manager:ConnectorManager)=>CapabilityBinding;
+    legacy?:LegacyConnectorGuidance;
+    /** Opt in to polling a fixed object through an authorised read, without an IM binding. */
+    pollInput?:(sourceId:string, filters:Record<string,string>)=>Record<string,string>;
+  };
   qr?: BundledQrProvider;
   // Public configuration fields accepted in the legacy credentials object.
   legacyConfigSecrets?: readonly string[];

@@ -1,5 +1,6 @@
 import { checkPortableBinding, portableSourceKey } from "./portable-flows.ts";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -367,16 +368,23 @@ export class SignalFlowStore {
     this.checkImportedFlow({...input, id, orgId: orgId ?? undefined, projectId, filter}, !!enabled);
     const governor = normalizeGovernor(input.governor ?? existing?.governor);
     const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
-    const sourceChanged = existing && JSON.stringify(existing.source) !== JSON.stringify(input.source);
+    // A plugin can bind a different object on the same account. Its first read must seed again.
+    const sourceChanged = existing && (JSON.stringify(existing.source) !== JSON.stringify(input.source) ||
+      (isPluginTarget(input.target) && isPluginTarget(existing.target) &&
+        (!isDeepStrictEqual(input.target.plugin.filters,existing.target.plugin.filters) ||
+         !isDeepStrictEqual(input.target.paramsTemplate,existing.target.paramsTemplate))));
     const seeded = existing && !sourceChanged ? (existing.seeded ? 1 : 0) : 0;
     const cursor = existing && !sourceChanged ? (existing.cursor ?? null) : null;
 
     if (existing) {
+      const resume = isPluginTarget(input.target) && enabled && (!existing.enabled || sourceChanged) ? 1 : 0;
       this.db.prepare(`
         UPDATE signal_flow_rules
         SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
             source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
-            cursor = ?, seeded = ?, updated_at = ?
+            cursor = ?, seeded = ?, updated_at = ?,
+            consecutive_errors = CASE WHEN ? THEN 0 ELSE consecutive_errors END,
+            last_error = CASE WHEN ? THEN NULL ELSE last_error END
         WHERE id = ?
       `).run(
         orgId,
@@ -392,6 +400,8 @@ export class SignalFlowStore {
         cursor,
         seeded,
         now,
+        resume,
+        resume,
         id,
       );
     } else {
