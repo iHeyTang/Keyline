@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, watch, type FSWatcher } from "node:fs";
+import { lstatSync, opendirSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import type { FolderWatcher } from "./protocol.ts";
@@ -82,64 +82,128 @@ export function matchesWatcherGlob(relativePath: string, fileName: string, globP
   if (!raw) return true;
   const normalizedRel = relativePath.replace(/\\/g, "/");
   const patterns = raw.split(/[,，\n]+/).map((p) => p.trim()).filter(Boolean);
-  if (patterns.length === 0) return true;
-  return patterns.some((pat) => {
-    const re = globToRegExp(pat.replace(/\\/g, "/"));
-    return re.test(normalizedRel) || (!pat.includes("/") && re.test(fileName));
-  });
+  let included = false;
+  let hasPositive = false;
+  for (const item of patterns) {
+    // Keep literal !names working. Only the reserved prefix denotes an exclusion.
+    const exclude = item.startsWith("!exclude:") && item.length > "!exclude:".length;
+    const pattern = (exclude ? item.slice("!exclude:".length) : item).replace(/\\/g, "/");
+    if (!exclude) hasPositive = true;
+    const re = globToRegExp(pattern);
+    if (re.test(normalizedRel) || (!pattern.includes("/") && re.test(fileName))) {
+      if (exclude) return false;
+      included = true;
+    }
+  }
+  return !hasPositive || included;
 }
 
-function collectWatchCandidateRelPaths(rootDir: string, recursive: boolean): string[] {
-  const results: string[] = [];
-  const walk = (currentDir: string, prefix: string, depth: number) => {
-    if (results.length >= MAX_SCAN_FILES) return;
-    let entries;
-    try {
-      entries = readdirSync(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const entry of entries) {
-      if (results.length >= MAX_SCAN_FILES) return;
-      const name = entry.name;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory()) {
-        if (!recursive || depth >= MAX_RECURSIVE_DEPTH) continue;
-        if (name.startsWith(".") || IGNORED_DIRS.has(name)) continue;
-        const nextPrefix = prefix ? `${prefix}/${name}` : name;
-        walk(join(currentDir, name), nextPrefix, depth + 1);
-      } else if (entry.isFile()) {
-        if (shouldIgnoreWatchFileName(name)) continue;
-        results.push(prefix ? `${prefix}/${name}` : name);
-      }
-    }
+type WatchFilter = Pick<FolderWatcher, "extensions" | "recursive" | "globPattern">;
+type WatchSource = WatchFilter & Pick<FolderWatcher, "folderPath">;
+type Candidate = Omit<DetectedWatcherFile, "watcher"> & { ctimeMs: number };
+
+/** Shared by native events, polling, and the read-only editor preview. */
+export function matchesWatcherFile(rule: WatchFilter, relativePath: string): boolean {
+  const rel = relativePath.replace(/\\/g, "/");
+  const segments = rel.split("/");
+  if ((!rule.recursive && segments.length > 1) || segments.length > MAX_RECURSIVE_DEPTH + 1) return false;
+  if (segments.some(s => !s || s.startsWith(".") || IGNORED_DIRS.has(s))) return false;
+  const fileName = segments.at(-1)!;
+  return !shouldIgnoreWatchFileName(fileName) && matchesWatcherExtensions(fileName, rule.extensions)
+    && matchesWatcherGlob(rel, fileName, rule.globPattern);
+}
+
+function candidate(rule: WatchFilter, dir: string, relativePath: string): Candidate | undefined {
+  if (!matchesWatcherFile(rule, relativePath)) return;
+  const filePath = join(dir, relativePath);
+  // A path returned by fs.watch can be delayed. Recheck all components so a
+  // directory replaced by a symlink during the debounce cannot escape the root.
+  let parent = dir;
+  for (const part of relativePath.split("/").slice(0, -1)) {
+    parent = join(parent, part);
+    if (!lstatSync(parent).isDirectory()) return;
+  }
+  const st = lstatSync(filePath);
+  if (!st.isFile() || !st.size) return;
+  return {
+    filePath, fileName: basename(relativePath), relativePath, size: st.size, mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs, signature: relativePath + ":" + st.size + ":" + st.mtimeMs,
   };
-  walk(rootDir, "", 0);
-  return results;
+}
+
+function visitCandidates(rule: WatchFilter, root: string, visit: (file: Candidate) => void) {
+  let scanned = 0, limited = false;
+  function walk(dir: string, prefix: string, depth: number) {
+    const entries = opendirSync(dir);
+    try {
+      for (let entry; (entry = entries.readSync());) {
+        if (scanned >= MAX_SCAN_FILES) { limited = true; break; }
+        const name = entry.name;
+        if (entry.isSymbolicLink() || name.startsWith(".") || IGNORED_DIRS.has(name)) continue;
+        const rel = prefix + name;
+        if (entry.isDirectory()) {
+          if (!rule.recursive || depth >= MAX_RECURSIVE_DEPTH) continue;
+          try { walk(join(dir, name), rel + "/", depth + 1); }
+          catch { limited = true; }
+        } else if (entry.isFile() && !shouldIgnoreWatchFileName(name)) {
+          scanned++;
+          let file: Candidate | undefined;
+          try { file = candidate(rule, root, rel); }
+          catch { limited = true; }
+          if (file) visit(file);
+        }
+      }
+    } finally {
+      entries.closeSync();
+    }
+  }
+  walk(root, "", 0);
+  return { scanned, limited };
+}
+
+/** Reads names and metadata only. No processed markers, tools, or tasks. */
+export function previewWatcherFiles(rule: WatchSource, limit = 6) {
+  const examples: string[] = [];
+  let matched = 0;
+  try {
+    const scan = visitCandidates(rule, expandWatchFolderPath(rule.folderPath), file => {
+      matched++;
+      if (examples.length < Math.min(limit, 20)) examples.push(file.relativePath);
+    });
+    return { ...scan, matched, examples };
+  } catch {
+    throw new Error("无法读取监听目录，请确认文件夹存在且有访问权限。");
+  }
+}
+
+interface Binding {
+  key: string;
+  dir: string;
+  handle?: FSWatcher;
+  pending: Map<string, NodeJS.Timeout>;
+  // The SQLite deduplication ring contains only the last 300 signatures.
+  // Keep a full baseline for the active scan window, rebuilt on every rebind.
+  seen: Map<string, string>;
+  startedAt: number;
+  partial: boolean;
+}
+
+interface WatcherCallbacks {
+  listEnabled: () => FolderWatcher[];
+  isProcessed: (watcherId: string, signature: string) => boolean;
+  markProcessed: (watcherId: string, signature: string, fileName: string, countIncrement: boolean) => void;
+  isIgnored?: (event: DetectedWatcherFile) => boolean;
+  onNewFile: (event: DetectedWatcherFile) => void;
 }
 
 export class FolderWatcherService {
-  private readonly listEnabled: () => FolderWatcher[];
-  private readonly isProcessed: (watcherId: string, signature: string) => boolean;
-  private readonly markProcessed: (watcherId: string, signature: string, fileName: string, countIncrement: boolean) => void;
-  private readonly onNewFile: (event: DetectedWatcherFile) => void;
-
-  private readonly fsWatchers = new Map<string, FSWatcher>();
-  private readonly pendingTimers = new Map<string, NodeJS.Timeout>();
-  private readonly seededWatchers = new Set<string>();
+  private readonly callbacks: WatcherCallbacks;
+  private readonly bindings = new Map<string, Binding>();
   private pollTimer: NodeJS.Timeout | null = null;
   private closed = false;
 
-  constructor(options: {
-    listEnabled: () => FolderWatcher[];
-    isProcessed: (watcherId: string, signature: string) => boolean;
-    markProcessed: (watcherId: string, signature: string, fileName: string, countIncrement: boolean) => void;
-    onNewFile: (event: DetectedWatcherFile) => void;
-  }) {
-    this.listEnabled = options.listEnabled;
-    this.isProcessed = options.isProcessed;
-    this.markProcessed = options.markProcessed;
-    this.onNewFile = options.onNewFile;
+  constructor(callbacks: WatcherCallbacks) {
+    this.callbacks = callbacks;
   }
 
   start() {
@@ -147,179 +211,152 @@ export class FolderWatcherService {
     this.sync();
     if (!this.pollTimer) {
       this.pollTimer = setInterval(() => {
-        if (!this.closed) this.scanAll(false);
+        if (!this.closed) this.reconcile(true);
       }, POLL_INTERVAL_MS);
       this.pollTimer.unref?.();
     }
   }
 
   sync() {
-    if (this.closed) return;
-    const enabled = this.listEnabled();
-    const activeIds = new Set(enabled.map((w) => w.id));
+    if (!this.closed) this.reconcile(false);
+  }
 
-    for (const [id, handle] of this.fsWatchers) {
-      if (!activeIds.has(id)) {
-        try { handle.close(); } catch { /* ignore */ }
-        this.fsWatchers.delete(id);
-      }
+  private reconcile(scan: boolean) {
+    const enabled = this.callbacks.listEnabled();
+    const active = new Set(enabled.map(w => w.id));
+    for (const id of this.bindings.keys()) {
+      if (!active.has(id)) this.detach(id);
     }
+    for (const rule of enabled) {
+      const binding = this.bind(rule);
+      if (binding && scan) this.scan(rule, binding);
+    }
+  }
 
-    for (const watcher of enabled) {
-      const dir = expandWatchFolderPath(watcher.folderPath);
-      if (!dir || !existsSync(dir)) continue;
+  private detach(id: string) {
+    const binding = this.bindings.get(id);
+    if (!binding) return;
+    this.bindings.delete(id);
+    for (const timer of binding.pending.values()) clearTimeout(timer);
+    binding.pending.clear();
+    try { binding.handle?.close(); } catch { /* already closed */ }
+  }
 
-      if (!this.seededWatchers.has(watcher.id)) {
-        // Seed currently present files on first boot/enable so turning on a watcher never blasts old files
-        this.seedDirectory(watcher, dir);
-        this.seededWatchers.add(watcher.id);
-      }
+  private bind(rule: FolderWatcher) {
+    const dir = expandWatchFolderPath(rule.folderPath);
+    let key: string;
+    try {
+      const st = statSync(dir, { bigint: true });
+      if (!st.isDirectory()) { this.detach(rule.id); return; }
+      key = JSON.stringify([dir, String(st.dev), String(st.ino), rule.createdAt, rule.orgId, rule.projectId,
+        !!rule.recursive, rule.globPattern?.trim(), [...rule.extensions].sort()]);
+    } catch {
+      this.detach(rule.id);
+      return;
+    }
+    let binding = this.bindings.get(rule.id);
+    if (binding?.key !== key) {
+      this.detach(rule.id);
+      const fresh: Binding = { key, dir, pending: new Map(), seen: new Map(), startedAt: Date.now(), partial: false };
+      // Rebinding (including resume and filter widening) always starts from
+      // what exists now. Reading the baseline never increments trigger counts.
+      try {
+        const { limited } = visitCandidates(rule, dir, file => fresh.seen.set(file.relativePath, file.signature));
+        fresh.partial = limited;
+      } catch { return; } // Retry the baseline on the next poll when the folder is readable.
+      this.bindings.set(rule.id, fresh);
+      binding = fresh;
+    }
+    if (!binding.handle) this.attach(rule, binding);
+    return binding;
+  }
 
-      if (!this.fsWatchers.has(watcher.id)) {
-        const attachWatch = (useRecursive: boolean) => watch(
-          dir,
-          { persistent: false, ...(useRecursive ? { recursive: true } : {}) },
-          (_eventType, fileName) => {
-            if (this.closed) return;
-            if (typeof fileName === "string" && fileName) {
-              const normalizedRel = fileName.replace(/\\/g, "/");
-              if (!watcher.recursive && normalizedRel.includes("/")) return;
-              this.scheduleInspect(watcher.id, dir, normalizedRel);
-            } else {
-              this.scanSingle(watcher, false);
-            }
-          },
-        );
-        try {
-          let handle: FSWatcher;
+  private attach(rule: FolderWatcher, binding: Binding) {
+    const id = rule.id;
+    const attachWatch = (recursive: boolean) => watch(
+      binding.dir, { persistent: false, recursive },
+      (_eventType, name) => {
+        if (this.closed || this.bindings.get(id) !== binding) return;
+        const rel = name?.replace(/\\/g, "/") || "";
+        if (rel && !matchesWatcherFile(rule, rel)) return;
+        clearTimeout(binding.pending.get(rel));
+        const timer = setTimeout(() => {
+          binding.pending.delete(rel);
+          if (this.closed || this.bindings.get(id) !== binding) return;
+          const current = this.callbacks.listEnabled().find(w => w.id === id);
+          if (!current) { this.detach(id); return; }
+          if (this.bind(current) !== binding) return;
+          if (!rel) { this.scan(current, binding); return; }
           try {
-            handle = attachWatch(Boolean(watcher.recursive));
-          } catch {
-            handle = attachWatch(false);
-          }
-          handle.on("error", () => {
-            try { handle.close(); } catch { /* ignore */ }
-            this.fsWatchers.delete(watcher.id);
-          });
-          this.fsWatchers.set(watcher.id, handle);
-        } catch {
-          // Fallback polling continues to cover this watcher safely
-        }
+            const file = candidate(current, binding.dir, rel);
+            if (file) this.inspect(current, binding, file);
+          } catch { /* a transient file can disappear before the timer fires */ }
+        }, DEBOUNCE_MS);
+        timer.unref?.();
+        binding.pending.set(rel, timer);
+      },
+    );
+    try {
+      let handle: FSWatcher;
+      try { handle = attachWatch(Boolean(rule.recursive)); }
+      catch {
+        if (!rule.recursive) return;
+        handle = attachWatch(false);
       }
-    }
+      binding.handle = handle;
+      handle.on("error", () => {
+        if (binding.handle === handle) binding.handle = undefined;
+        try { handle.close(); } catch { /* already closed */ }
+      });
+    } catch { /* polling continues when native notifications are unavailable */ }
   }
 
   scanWatcherNow(watcherId: string): number {
     if (this.closed) return 0;
-    const watcher = this.listEnabled().find((w) => w.id === watcherId);
-    if (!watcher) return 0;
-    return this.scanSingle(watcher, false);
+    const rule = this.callbacks.listEnabled().find(w => w.id === watcherId);
+    if (!rule) { this.detach(watcherId); return 0; }
+    const binding = this.bind(rule);
+    return binding ? this.scan(rule, binding) : 0;
   }
 
-  private seedDirectory(watcher: FolderWatcher, dir: string) {
-    try {
-      const relPaths = collectWatchCandidateRelPaths(dir, Boolean(watcher.recursive));
-      for (const relPath of relPaths) {
-        const fileName = basename(relPath);
-        if (!matchesWatcherExtensions(fileName, watcher.extensions)) continue;
-        if (!matchesWatcherGlob(relPath, fileName, watcher.globPattern)) continue;
-        const full = join(dir, relPath);
-        try {
-          const st = lstatSync(full);
-          if (st.isSymbolicLink() || !st.isFile()) continue;
-          const sig = `${relPath}:${st.size}:${Math.floor(st.mtimeMs)}`;
-          if (!this.isProcessed(watcher.id, sig)) {
-            this.markProcessed(watcher.id, sig, relPath, false);
-          }
-        } catch { /* ignore */ }
-      }
-    } catch { /* ignore */ }
-  }
-
-  private scheduleInspect(watcherId: string, dir: string, relPath: string) {
-    if (shouldIgnoreWatchFileName(relPath)) return;
-    const key = `${watcherId}:${relPath}`;
-    const existing = this.pendingTimers.get(key);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
-      this.pendingTimers.delete(key);
-      if (this.closed) return;
-      const watcher = this.listEnabled().find((w) => w.id === watcherId);
-      if (!watcher) return;
-      this.inspectFile(watcher, dir, relPath);
-    }, DEBOUNCE_MS);
-    timer.unref?.();
-    this.pendingTimers.set(key, timer);
-  }
-
-  private scanAll(seedOnly: boolean) {
-    for (const watcher of this.listEnabled()) {
-      this.scanSingle(watcher, seedOnly);
-    }
-  }
-
-  private scanSingle(watcher: FolderWatcher, seedOnly: boolean): number {
-    const dir = expandWatchFolderPath(watcher.folderPath);
-    if (!dir || !existsSync(dir)) return 0;
-    if (seedOnly) {
-      this.seedDirectory(watcher, dir);
-      return 0;
-    }
+  private scan(rule: FolderWatcher, binding: Binding): number {
     let triggered = 0;
+    const seen = new Map<string, string>();
     try {
-      const relPaths = collectWatchCandidateRelPaths(dir, Boolean(watcher.recursive));
-      for (const relPath of relPaths) {
-        if (this.inspectFile(watcher, dir, relPath)) {
-          triggered += 1;
-        }
-      }
-    } catch { /* ignore */ }
+      const { limited } = visitCandidates(rule, binding.dir, file => {
+        try {
+          if (this.inspect(rule, binding, file)) triggered++;
+          seen.set(file.relativePath, file.signature);
+        } catch { /* a single callback must not block the remaining files */ }
+      });
+      binding.partial ||= limited;
+      // A busy downloads folder can cycle through many thousands of paths.
+      // Keep the live scan window instead of all names seen since startup.
+      binding.seen = seen;
+    } catch { this.detach(rule.id); }
     return triggered;
   }
 
-  private inspectFile(watcher: FolderWatcher, dir: string, relPath: string): boolean {
-    const normalizedRel = relPath.replace(/\\/g, "/");
-    const segments = normalizedRel.split("/");
-    if (segments.some((seg) => !seg || seg === "." || seg === ".." || IGNORED_DIRS.has(seg) || seg.startsWith("."))) {
-      return false;
-    }
-    const fileName = basename(normalizedRel);
-    if (shouldIgnoreWatchFileName(fileName)) return false;
-    if (!matchesWatcherExtensions(fileName, watcher.extensions)) return false;
-    if (!matchesWatcherGlob(normalizedRel, fileName, watcher.globPattern)) return false;
-    const filePath = join(dir, normalizedRel);
-    try {
-      const st = lstatSync(filePath);
-      if (st.isSymbolicLink() || !st.isFile() || st.size === 0) return false;
-      const signature = `${normalizedRel}:${st.size}:${Math.floor(st.mtimeMs)}`;
-      if (this.isProcessed(watcher.id, signature)) return false;
-      this.markProcessed(watcher.id, signature, normalizedRel, true);
-      this.onNewFile({
-        watcher,
-        filePath,
-        fileName,
-        relativePath: normalizedRel,
-        size: st.size,
-        mtimeMs: st.mtimeMs,
-        signature,
-      });
-      return true;
-    } catch {
-      return false;
-    }
+  private inspect(rule: FolderWatcher, binding: Binding, file: Candidate): boolean {
+    const { relativePath, signature, ctimeMs, ...metadata } = file;
+    if (this.bindings.get(rule.id) !== binding || binding.seen.get(relativePath) === signature) return false;
+    // An older file just outside a truncated initial scan is not a new arrival.
+    const preexisting = binding.partial && !binding.seen.has(relativePath)
+      && Math.max(ctimeMs, file.mtimeMs) < binding.startedAt;
+    const known = preexisting || this.callbacks.isProcessed(rule.id, signature);
+    const event = { watcher: rule, ...metadata, signature, relativePath };
+    const ignored = !known && !!this.callbacks.isIgnored?.(event);
+    if (!known) this.callbacks.markProcessed(rule.id, signature, relativePath, !ignored);
+    binding.seen.set(relativePath, signature);
+    if (known || ignored) return false;
+    this.callbacks.onNewFile(event);
+    return true;
   }
 
   close() {
     this.closed = true;
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
-    for (const timer of this.pendingTimers.values()) clearTimeout(timer);
-    this.pendingTimers.clear();
-    for (const handle of this.fsWatchers.values()) {
-      try { handle.close(); } catch { /* ignore */ }
-    }
-    this.fsWatchers.clear();
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
+    for (const id of this.bindings.keys()) this.detach(id);
   }
 }

@@ -1884,19 +1884,25 @@ export class BackgroundStore {
     return this.watcher(id);
   }
 
-  updateWatcher(id: string, input: FolderWatcherInput, at: number): FolderWatcher {
+  updateWatcher(id: string, input: FolderWatcherInput, at: number, options?: { replaceConfig: true }): FolderWatcher {
     const existing = this.watcher(id);
-    const exts = (input.extensions ?? existing.extensions)
+    // An editor patch inherits omitted fields. A full revision also restores
+    // the absence of filters, tools, and external delivery.
+    const fallback: Partial<FolderWatcherInput> = options?.replaceConfig ? {} : existing;
+    const exts = (input.extensions ?? fallback.extensions ?? [])
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean)
       .map((s) => (s.startsWith(".") ? s : `.${s}`));
     const folderChanged = existing.folderPath.trim() !== input.folderPath.trim();
-    const recursiveChanged = Boolean(existing.recursive) !== Boolean(input.recursive ?? existing.recursive);
+    const recursive = Boolean(input.recursive ?? fallback.recursive);
+    const toolId = input.toolId !== undefined ? (input.toolId?.trim() || null) : (fallback.toolId ?? null);
+    const binding = input.notifyConnectorBindingId !== undefined
+      ? (input.notifyConnectorBindingId?.trim() || null) : (fallback.notifyConnectorBindingId ?? null);
     this.db.prepare(`UPDATE folder_watchers SET
       project_id = ?, title = ?, folder_path = ?, extensions_json = ?, recursive = ?, glob_pattern = ?, prompt_template = ?,
       playbook_id = ?, tool_id = ?, tool_gate_mode = ?, target_agent_id = ?, channel_id = ?,
       notify_connector_binding_id = ?, notify_external_chat_id = ?,
-      ${folderChanged || recursiveChanged ? "processed_files_json = '{}'," : ""}
+      ${folderChanged ? "processed_files_json = '{}'," : ""}
       updated_at = ?
       WHERE id = ?`)
       .run(
@@ -1904,20 +1910,18 @@ export class BackgroundStore {
         input.title.trim(),
         input.folderPath.trim(),
         JSON.stringify([...new Set(exts)]),
-        input.recursive !== undefined ? (input.recursive ? 1 : 0) : (existing.recursive ? 1 : 0),
-        input.globPattern !== undefined ? (input.globPattern?.trim() || null) : (existing.globPattern ?? null),
+        Number(recursive),
+        input.globPattern !== undefined ? (input.globPattern?.trim() || null) : (fallback.globPattern ?? null),
         (input.promptTemplate ?? "").trim(),
-        input.playbookId !== undefined ? (input.playbookId?.trim() || null) : (existing.playbookId ?? null),
-        input.toolId !== undefined ? (input.toolId?.trim() || null) : (existing.toolId ?? null),
-        input.toolGateMode !== undefined ? (input.toolGateMode ?? null) : (existing.toolGateMode ?? null),
-        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (existing.targetAgentId ?? null),
+        input.playbookId !== undefined ? (input.playbookId?.trim() || null) : (fallback.playbookId ?? null),
+        toolId,
+        !toolId && existing.toolId ? null : (input.toolGateMode ?? fallback.toolGateMode ?? null),
+        input.targetAgentId !== undefined ? (input.targetAgentId?.trim() || null) : (fallback.targetAgentId ?? null),
         input.channelId?.trim() || existing.channelId || DEFAULT_CHANNEL_ID,
-        input.notifyConnectorBindingId !== undefined
-          ? (input.notifyConnectorBindingId?.trim() || null)
-          : (existing.notifyConnectorBindingId ?? null),
-        input.notifyExternalChatId !== undefined
+        binding,
+        !binding ? null : input.notifyExternalChatId !== undefined
           ? (input.notifyExternalChatId?.trim() || null)
-          : (existing.notifyExternalChatId ?? null),
+          : binding === fallback.notifyConnectorBindingId ? (fallback.notifyExternalChatId ?? null) : null,
         at,
         id,
       );
