@@ -6,6 +6,7 @@ import { Button } from "../../packages/ui/index.js";
 import { PersonalFiles } from "../panels/TeamFiles";
 import { AiUpgrade, PlanGuide } from "../shared/PlanGuide";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import { useNotice } from "../shared/FloatingNotice";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
 import { weeklyResetLabel } from "../shared/ai-allowance";
@@ -70,9 +71,24 @@ function included(plan: ServicePlan, weekly: boolean) {
   }
 }
 
-function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "ready" }> }) {
+function PersonalUsage({ result, onClaimTrial, claimingTrial }: {
+  result: Extract<ServiceResult, { state: "ready" }>;
+  onClaimTrial?: () => void;
+  claimingTrial?: boolean;
+}) {
   const { ai, cloud } = result.summary;
   const remaining = formatQuotaPercent(ai.remainingPercent);
+  const trialDays = cloud.trialDaysAvailable ?? 0;
+  const trialOffer = trialDays > 0 && onClaimTrial && (
+    <SettingsRow
+      label={tr("免费体验个人云服务", "Try Personal Cloud for free")}
+      description={tr("免费体验 {duration}，开通后开始计时。", "Your free trial lasts {duration} from activation.", { duration: days(trialDays) })}
+    >
+      <Button variant="filled" size="small" disabled={claimingTrial} onClick={onClaimTrial}>
+        {claimingTrial ? tr("开通中…", "Activating…") : tr("领取并开通", "Claim and activate")}
+      </Button>
+    </SettingsRow>
+  );
   return (
     <>
       <SettingsGroup title={serviceName("ai")}>
@@ -97,21 +113,24 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
       </SettingsGroup>
       {cloud.enabled === false ? (
         <SettingsGroup title={serviceName("cloud")}>
-          <SettingsRow
-            label={tr("未开通个人云服务", "Personal cloud is inactive")}
-            description={tr(
-              "开通后可使用云同步、远程访问电脑、查看近期记录、中转文件和向团队分享资源。接收团队分享无需开通。",
-              "Activate for cloud sync, remote access, recent activity, file transfers and sharing with teams. Receiving team shares is free.",
-            )}
-          >
-            <Button variant="filled" size="small" onClick={e =>
-              e.currentTarget.closest(".service-settings")?.querySelector(".service-catalog")?.scrollIntoView({ block: "start" })}>
-              {tr("查看套餐", "View plans")}
-            </Button>
-          </SettingsRow>
+          {trialOffer || (
+            <SettingsRow
+              label={tr("未开通个人云服务", "Personal cloud is inactive")}
+              description={tr(
+                "开通后可使用云同步、远程访问电脑、查看近期记录、中转文件和向团队分享资源。接收团队分享无需开通。",
+                "Activate for cloud sync, remote access, recent activity, file transfers and sharing with teams. Receiving team shares is free.",
+              )}
+            >
+              <Button variant="filled" size="small" onClick={e =>
+                e.currentTarget.closest(".service-settings")?.querySelector(".service-catalog")?.scrollIntoView({ block: "start" })}>
+                {tr("查看套餐", "View plans")}
+              </Button>
+            </SettingsRow>
+          )}
         </SettingsGroup>
       ) : (
         <SettingsGroup title={serviceName("cloud")}>
+          {trialOffer}
           <SettingsRow
             label={tr("多设备访问", "Access across devices")}
             description={tr("可开启云同步，从手机、网页或另一台电脑查看已保存的记录。远程执行任务需要目标电脑在线。", "Enable cloud sync and view saved records on your phone, the web or another computer. The selected computer must be online to run tasks.")}
@@ -197,11 +216,13 @@ function ServicePlans({ summary }: { summary: ServiceSummary }) {
   );
 }
 
-export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin }: ServiceNavigation & {
+export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin, onClaimTrial, claimingTrial }: ServiceNavigation & {
   result?: ServiceResult;
   busy: boolean;
   onRefresh: () => void;
   onLogin: () => void;
+  onClaimTrial?: () => void;
+  claimingTrial?: boolean;
 }) {
   const { tr } = useI18n();
   const refresh = <Button variant="capsule" size="small" disabled={busy} onClick={onRefresh}>
@@ -228,13 +249,13 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
   }
   const { summary } = result;
   return (
-    <div className="settings-page service-settings" aria-busy={busy}>
+    <div className="settings-page service-settings" aria-busy={busy || claimingTrial}>
       <div className="service-account">
         <span>{summary.account.email}</span>
         <PlanGuide serverUrl={result.serverUrl} />
         {refresh}
       </div>
-      <PersonalUsage result={result} />
+      <PersonalUsage result={result} onClaimTrial={onClaimTrial} claimingTrial={claimingTrial} />
       {summary.cloud.usedHubItems !== undefined && (
         <PersonalFiles key={result.serverUrl + "/" + summary.account.id} resourceRequest={resourceRequest} canShare={summary.cloud.enabled !== false} />
       )}
@@ -245,8 +266,11 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
 
 export default function ServiceSettings(navigation: ServiceNavigation) {
   const { tr } = useI18n();
+  const showNotice = useNotice();
+  const showError = useNotice("error");
   const [result, setResult] = useState<ServiceResult>();
   const [busy, setBusy] = useState(true);
+  const [claimingAccount, setClaimingAccount] = useState<string>();
   const generation = useRef(0);
   const account = useRef<string | undefined>(undefined);
   const cloudAccess = useRef<boolean | undefined>(undefined);
@@ -296,6 +320,7 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     return () => {
       window.removeEventListener("keyline-sharing-change", refresh);
       mounted = false;
+      account.current = undefined;
       generation.current++;
       void unsubscribe.then(stop => stop?.());
     };
@@ -315,8 +340,37 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     }
   }, [result, refresh]);
 
-  return <ServiceOverview {...navigation} result={result} busy={busy} onRefresh={refresh} onLogin={() => openKeylineAccountAuthModal({
-    contextHint: tr("登录后查看个人套餐与用量。", "Sign in to view your plans and usage."),
-    onSuccess: accountChanged,
-  })} />;
+  const claimTrial = async () => {
+    if (result?.state !== "ready" || !result.summary.cloud.trialDaysAvailable) return;
+    const { serverUrl, summary } = result;
+    const userId = summary.account.id;
+    const key = serverUrl + "|" + userId;
+    if (account.current !== key || claimingAccount === key) return;
+    setClaimingAccount(key);
+    try {
+      const reply = await invoke<{ ok: boolean }>("agent_workspace_rpc", {
+        method: "cloud_trial_claim", args: { serverUrl, userId },
+      });
+      if (account.current !== key) return;
+      if (reply.ok) {
+        showNotice(tr("个人云服务体验已开通。", "Your Personal Cloud trial is active."));
+      } else {
+        showError(tr("当前暂无法领取个人云体验。", "The Personal Cloud trial is currently unavailable."));
+      }
+    } catch {
+      if (account.current === key) {
+        showError(tr("暂时无法确认开通结果，请刷新后重试。", "Could not confirm activation. Refresh and try again."));
+      }
+    } finally {
+      if (account.current === key) await refresh();
+      setClaimingAccount(current => current === key ? undefined : current);
+    }
+  };
+
+  return <ServiceOverview {...navigation} result={result} busy={busy} onRefresh={refresh}
+    onClaimTrial={claimTrial} claimingTrial={!!claimingAccount && claimingAccount === account.current}
+    onLogin={() => openKeylineAccountAuthModal({
+      contextHint: tr("登录后查看个人套餐与用量。", "Sign in to view your plans and usage."),
+      onSuccess: accountChanged,
+    })} />;
 }

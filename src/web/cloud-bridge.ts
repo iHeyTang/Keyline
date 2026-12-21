@@ -1,5 +1,5 @@
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
-import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
+import { claimCloudTrial, readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
 import { deviceDisplayName, isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
@@ -610,6 +610,15 @@ export class CloudWebBridge {
       this.emitState();
     }
     return result;
+  }
+
+  async claimCloudTrial(account: { userId: string; serverUrl: string }) {
+    if (this.session?.user.id !== account.userId || window.location.origin !== account.serverUrl) {
+      throw new Error(tr("Keyline 登录已变更，请刷新后再试。", "Your Keyline account changed. Refresh and try again."));
+    }
+    return claimCloudTrial(path => this.authedJson<{ ok: true }>(path, {
+      method: "POST", body: JSON.stringify({ userId: account.userId }),
+    }));
   }
 
   async init(): Promise<void> {

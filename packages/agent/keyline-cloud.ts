@@ -6,7 +6,7 @@ import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-ve
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
-import { readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
+import { claimCloudTrial, readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
 export const DEFAULT_KEYLINE_CLOUD_SERVER_URL = (
@@ -1275,16 +1275,32 @@ export class KeylineCloudService {
     return result;
   }
 
+  async claimCloudTrial(account: { userId: string; serverUrl: string }) {
+    await this.init();
+    return claimCloudTrial(path => this.authenticatedJson<{ ok: true }>(path, {
+      method: "POST", body: { userId: account.userId },
+    }, account));
+  }
+
   async authenticatedJson<T>(
     path: string,
     init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
+    expectedAccount?: { userId: string; serverUrl: string },
   ): Promise<T> {
+    const checkAccount = () => {
+      if (expectedAccount && (expectedAccount.userId !== this.state.user?.id ||
+          expectedAccount.serverUrl !== this.state.serverUrl)) {
+        throw new Error("Keyline 登录已变更，请刷新后再试。");
+      }
+    };
     const nudgePendingReconnect = () => {
       if (!this.closed && this.state.user && this.wsReconnectTimer && !this.ws) {
         void this.connectRealtime({ resetBackoff: true }).catch(() => {});
       }
     };
+    checkAccount();
     let accessToken = await this.getValidAccessToken();
+    checkAccount();
     try {
       const result = await this.rawJson<T>(this.state.serverUrl, path, {
         ...init,
@@ -1299,7 +1315,9 @@ export class KeylineCloudService {
       const status = (err as { statusCode?: number })?.statusCode;
       const code = (err as { code?: string })?.code;
       if (status === 401 && code !== "DEVICE_REVOKED") {
+        checkAccount();
         const refreshed = await this.refreshTokens();
+        checkAccount();
         accessToken = refreshed.accessToken;
         const result = await this.rawJson<T>(this.state.serverUrl, path, {
           ...init,

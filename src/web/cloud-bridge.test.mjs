@@ -548,6 +548,36 @@ test("inactive cloud keeps the web account and devices but blocks remote reads u
   }
 });
 
+test("the browser claims a cloud trial through the signed-in account without a workstation", async () => {
+  const requests = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
+    requests.push([path, init.method, init.headers.get("authorization"), JSON.parse(init.body)]);
+    return Response.json({ ok: true });
+  } });
+  const { cloudBridge } = await import("./cloud-bridge.ts");
+  const { invoke } = await import("./tauri-core-shim.ts");
+  try {
+    cloudBridge.session = webUser;
+    cloudBridge.meta = { capabilities: ["personal_cloud.v1", "entitlements.v1"] };
+    cloudBridge.handleWsFrame({ type: "welcome", personalCloudEnabled: false, devices: [] });
+    const claim = userId => invoke("agent_workspace_rpc", {
+      method: "cloud_trial_claim", args: { userId, serverUrl: "https://cloud.test" },
+    });
+    await assert.rejects(claim("stale-user"));
+    assert.deepEqual(requests, []);
+    assert.deepEqual(await claim(webUser.user.id), { ok: true });
+    assert.deepEqual(requests, [[
+      "/v1/entitlements/cloud-trial/claim", "POST", "Bearer " + webUser.accessToken, { userId: webUser.user.id },
+    ]]);
+  } finally {
+    cloudBridge.session = null;
+    cloudBridge.meta = null;
+    cloudBridge.resetWorkstation();
+    cloudBridge.emitState();
+    env.restore();
+  }
+});
+
 test("free accounts receive team shares and retrieve or revoke their own originals without a workstation", async () => {
   const requests = [];
   const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
