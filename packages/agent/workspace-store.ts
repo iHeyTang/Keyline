@@ -3,6 +3,7 @@ import { parseToolRecommendation } from "./tool-recommendation.ts";
 import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
+import { localRuntimePath } from "./windows-path.ts";
 import { join, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { deriveInternalAgentSlug, resolveMentionToken } from "./agent-mention.ts";
@@ -2445,7 +2446,7 @@ export class WorkspaceStore {
       title: row.title,
       description: row.description,
       ...(row.primary_agent_id ? { primaryAgentId: row.primary_agent_id } : {}),
-      ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+      ...(row.default_cwd ? { defaultCwd: localRuntimePath(row.default_cwd) } : {}),
       guardrails: normalizeGuardrails(parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {}), { upgradeLegacyDefault: true }),
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
