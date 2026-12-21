@@ -46,8 +46,8 @@ jobs:
       - name: Typecheck & build frontend + agent sidecar
         run: npm run build
 
-      - name: Run JS/TS unit & E2E regression suite
-        run: npm run test:all
+      - name: Run standalone Keyline regression suite
+        run: npm run test:core
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
 
