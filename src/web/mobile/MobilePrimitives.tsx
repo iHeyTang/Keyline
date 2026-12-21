@@ -753,7 +753,9 @@ export function MobileComposer({
     }
   };
 
-  const canSend = !disabled && !uploading && !sending && (text.trim().length > 0 || attachments.length > 0);
+  const hasDraft = text.trim().length > 0 || attachments.length > 0;
+  const canSend = !disabled && !uploading && !sending && hasDraft;
+  const canStop = running && onStop;
 
   const handleSubmit = async (ev?: FormEvent) => {
     ev?.preventDefault();
@@ -774,16 +776,7 @@ export function MobileComposer({
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
-      {hintText && (
-        <div className="m-composer-hint">
-          <span>{hintText}</span>
-          {running && onStop && (
-            <button type="button" className="m-conn-banner-btn" onClick={onStop}>
-              {tr("停止", "Stop")}
-            </button>
-          )}
-        </div>
-      )}
+      {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
 
       {attachments.length > 0 && (
         <div className="m-composer-files">
@@ -833,7 +826,7 @@ export function MobileComposer({
           />
         </div>
 
-        {running && !text.trim() && attachments.length === 0 && onStop ? (
+        {canStop && (
           <button
             type="button"
             className="m-composer-send-btn is-stop"
@@ -842,7 +835,8 @@ export function MobileComposer({
           >
             <StopSquareIcon />
           </button>
-        ) : (
+        )}
+        {(!canStop || hasDraft) && (
           <button
             type="submit"
             className="m-composer-send-btn"

@@ -27,7 +27,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-import { MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
+import { MobileAssistantMessage } from "./MobileExecutionTrace.tsx";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 
 function withEarlierSnapshot(earlier: Snapshot, latest: Snapshot): Snapshot {
@@ -264,6 +264,15 @@ export function MobilePartnerChat({
     onPrefillPrompt: prompt => prefillRef.current?.(prompt),
   };
 
+  const executionTraceForChat = (run: Run) => ({
+    runId: run.id,
+    scope: { channelId: target.channelId },
+    count: run.traceCount,
+    cliLogCount: run.cliLogCount,
+    tools: run.tools,
+    thinking: run.thinking,
+  });
+
   const quickPrompts = [
     tr("帮我总结一下当前项目的最近进展", "Summarize recent progress on this project"),
     tr("检查一下有没有待办或风险需要我拍板", "Check if there are any open items or risks for me"),
@@ -354,75 +363,58 @@ export function MobilePartnerChat({
           <MobileCardInteraction.Provider value={cardInteraction}>
             {history.control}
             {messages.map((msg) => {
-              const isUser = msg.role === "user";
-              const run = msg.runId ? runsById.get(msg.runId) : undefined;
-              const senderAgent = !isUser
-                ? (msg.senderAgentId ? store.agentsById.get(msg.senderAgentId) : agent)
-                : undefined;
-              const senderName = isUser
-                ? tr("你", "You")
-                : senderAgent?.name || target.title;
+              const attachments = (msg.attachments?.length ?? 0) > 0 && (
+                <div className="m-att-list">
+                  {msg.attachments.map((att) => (
+                    <button
+                      key={att.id}
+                      type="button"
+                      className="m-att-chip"
+                      onClick={() => { void store.downloadArtifact(att.id, att.name); }}
+                    >
+                      <span>📎 {att.name}</span>
+                    </button>
+                  ))}
+                </div>
+              );
+              const time = formatMobileTime(msg.createdAt);
 
-              return (
-                <div key={msg.id} className={`m-msg-row ${isUser ? "is-user" : "is-assistant"}`}>
-                  <div className="m-msg-meta">
-                    {!isUser && <PartnerAvatar agent={senderAgent} size="xs" />}
-                    <strong>{senderName}</strong>
-                    <time>{formatMobileTime(msg.createdAt)}</time>
-                  </div>
-                  {isUser ? (
+              if (msg.role === "user") {
+                return (
+                  <div key={msg.id} className="m-msg-row is-user">
+                    <div className="m-msg-meta">
+                      <strong>{tr("你", "You")}</strong>
+                      <time>{time}</time>
+                    </div>
                     <div className="m-bubble-user">
                       <div>{msg.text}</div>
-                      {(msg.attachments?.length ?? 0) > 0 && (
-                        <div className="m-att-list">
-                          {msg.attachments.map((att) => (
-                            <button
-                              key={att.id}
-                              type="button"
-                              className="m-att-chip"
-                              onClick={() => { void store.downloadArtifact(att.id, att.name); }}
-                            >
-                              <span>📎 {att.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      {attachments}
                     </div>
-                  ) : (
-                    <div className="m-bubble-assistant">
-                      {run && (
-                        <MobileExecutionTrace
-                          key={run.id}
-                          runId={run.id}
-                          scope={{ channelId: target.channelId }}
-                          count={run.traceCount}
-                          cliLogCount={run.cliLogCount}
-                          tools={run.tools}
-                          thinking={run.thinking}
-                        />
-                      )}
-                      <MobileMarkdown
-                        text={msg.text}
-                        streaming={run?.status === "running" && msg === lastMsg}
-                        superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
-                      />
-                      {(msg.attachments?.length ?? 0) > 0 && (
-                        <div className="m-att-list">
-                          {msg.attachments.map((att) => (
-                            <button
-                              key={att.id}
-                              type="button"
-                              className="m-att-chip"
-                              onClick={() => { void store.downloadArtifact(att.id, att.name); }}
-                            >
-                              <span>📎 {att.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                  </div>
+                );
+              }
+
+              const run = msg.runId ? runsById.get(msg.runId) : undefined;
+              const sender = msg.senderAgentId ? store.agentsById.get(msg.senderAgentId) : agent;
+              return (
+                <MobileAssistantMessage
+                  key={msg.id}
+                  author={(
+                    <>
+                      <PartnerAvatar agent={sender} size="xs" />
+                      <strong>{sender?.name || target.title}</strong>
+                    </>
                   )}
-                </div>
+                  time={time}
+                  trace={run ? executionTraceForChat(run) : undefined}
+                >
+                  <MobileMarkdown
+                    text={msg.text}
+                    streaming={run?.status === "running" && msg === lastMsg}
+                    superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
+                  />
+                  {attachments}
+                </MobileAssistantMessage>
               );
             })}
 
@@ -433,37 +425,29 @@ export function MobilePartnerChat({
                 </div>
               )}
             {activeRuns.map((run) => {
-              const activeTool = [...(run.tools ?? [])].reverse().find((t) => t.status === "running");
+              const activeTool = [...(run.tools ?? [])].reverse().find((tool) => tool.status === "running");
+              const phase = formatLiveChatPhaseLabel(run.phase);
               return (
-                <div key={run.id} className="m-msg-row is-assistant">
-                  <div className="m-msg-meta">
-                    <PartnerAvatar agent={agent} size="xs" dotState="busy" />
-                    <strong>{target.title}</strong>
-                    <time>
-                      {formatLiveChatPhaseLabel(run.phase)}
-                      {activeTool ? ` · ${activeTool.label || activeTool.name}` : ""}
-                    </time>
-                  </div>
-                  <div className="m-bubble-assistant">
-                    <MobileExecutionTrace
-                      key={run.id}
-                      runId={run.id}
-                      scope={{ channelId: target.channelId }}
-                      count={run.traceCount}
-                      cliLogCount={run.cliLogCount}
-                      tools={run.tools}
-                      thinking={run.thinking}
-                    />
-                    {run.draftText?.trim() ? (
-                      <MobileMarkdown text={run.draftText} streaming />
-                    ) : (
-                      <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
-                        <span className="m-spinner is-sm" />
-                        <span>{tr("正在思考并处理中…", "Thinking and working…")}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
+                <MobileAssistantMessage
+                  key={run.id}
+                  author={(
+                    <>
+                      <PartnerAvatar agent={agent} size="xs" dotState="busy" />
+                      <strong>{target.title}</strong>
+                    </>
+                  )}
+                  time={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
+                  trace={executionTraceForChat(run)}
+                >
+                  {run.draftText?.trim() ? (
+                    <MobileMarkdown text={run.draftText} streaming />
+                  ) : (
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                      <span className="m-spinner is-sm" />
+                      <span>{tr("正在思考并处理中…", "Thinking and working…")}</span>
+                    </div>
+                  )}
+                </MobileAssistantMessage>
               );
             })}
           </MobileCardInteraction.Provider>
@@ -495,13 +479,9 @@ export function MobilePartnerChat({
         draftSlot={store.draftSlot("chat", target.channelId)}
         placeholder={tr("给 {name} 发消息…", "Message {name}…", { name: target.title })}
         running={isRunning}
-        hintText={
-          isRunning
-            ? tr("伙伴正在回复中…", "Partner is responding…")
-            : !store.workstationOnline
-              ? tr("消息等待「{name}」上线后发送", "Messages wait for {name}", { name: store.workstationName })
-              : undefined
-        }
+        hintText={!store.workstationOnline
+          ? tr("消息等待「{name}」上线后发送", "Messages wait for {name}", { name: store.workstationName })
+          : undefined}
         onSend={handleSend}
         onStop={isRunning ? () => { void store.stopDirectRun(target.channelId); } : undefined}
         onUploadFiles={store.uploadFiles}

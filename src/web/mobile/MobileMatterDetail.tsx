@@ -46,7 +46,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-import { MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
+import { MobileAssistantMessage, MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../../shared/matter-thread-page.ts";
 
@@ -298,17 +298,14 @@ export function MobileMatterDetail({
     },
   });
 
-  const renderTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment) => (
-    <MobileExecutionTrace
-      key={run?.runId}
-      runId={run?.runId}
-      scope={{ taskId }}
-      count={run?.traceCount}
-      cliLogCount={run?.cliLogCount}
-      tools={segment?.tools}
-      thinking={segment?.thinking}
-    />
-  );
+  const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment) => ({
+    runId: run?.runId,
+    scope: { taskId },
+    count: run?.traceCount,
+    cliLogCount: run?.cliLogCount,
+    tools: segment?.tools,
+    thinking: segment?.thinking,
+  });
 
   const jumpState = deliveryJumpState(target, xray, fallbackMatter);
   const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
@@ -549,40 +546,38 @@ export function MobileMatterDetail({
               {threadModel?.entries.map((entry, entryIndex, entries) => {
                 if (entry.kind === "root_report" && matter?.task.result?.text) {
                   return (
-                    <div key={entry.id} className="m-msg-row is-assistant">
-                      <div className="m-msg-meta">
-                        {hasRootReportAuthor && (
-                          <>
-                            <PartnerAvatar agent={rootActor} size="xs" />
-                            <strong>{rootActor?.name ?? rootActorId}</strong>
-                          </>
-                        )}
-                        <time>{formatMobileTime(entry.at)}</time>
-                      </div>
-                      <div className="m-bubble-assistant">
-                        {renderTrace(rootRun, entry.runSegment)}
-                        <MobileMarkdown
-                          text={matter.task.result.text}
-                          streaming={matter.task.status === "running" || matter.task.status === "queued"}
-                          superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(entries, entryIndex)}
-                        />
-                        {(matter.task.result.artifacts?.length ?? 0) > 0 && (
-                          <div className="m-att-list">
-                            {matter.task.result.artifacts.map((art) => (
-                              <button
-                                key={art.id}
-                                type="button"
-                                className="m-att-chip"
-                                disabled={!store.workstationOnline}
-                                onClick={() => { void store.downloadArtifact(art.id, art.name); }}
-                              >
-                                <span>📎 {art.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    <MobileAssistantMessage
+                      key={entry.id}
+                      author={hasRootReportAuthor && (
+                        <>
+                          <PartnerAvatar agent={rootActor} size="xs" />
+                          <strong>{rootActor?.name ?? rootActorId}</strong>
+                        </>
+                      )}
+                      time={formatMobileTime(entry.at)}
+                      trace={executionTrace(rootRun, entry.runSegment)}
+                    >
+                      <MobileMarkdown
+                        text={matter.task.result.text}
+                        streaming={matter.task.status === "running" || matter.task.status === "queued"}
+                        superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(entries, entryIndex)}
+                      />
+                      {(matter.task.result.artifacts?.length ?? 0) > 0 && (
+                        <div className="m-att-list">
+                          {matter.task.result.artifacts.map((art) => (
+                            <button
+                              key={art.id}
+                              type="button"
+                              className="m-att-chip"
+                              disabled={!store.workstationOnline}
+                              onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                            >
+                              <span>📎 {art.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </MobileAssistantMessage>
                   );
                 }
 
@@ -593,23 +588,24 @@ export function MobileMatterDetail({
                     </div>;
                   }
                   return (
-                    <div key={entry.id} className="m-msg-row is-assistant">
-                      <div className="m-msg-meta">
-                        <PartnerAvatar agent={rootActor} size="xs" />
-                        <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
-                        <time>{sidebarStatus?.statusLabel}</time>
+                    <MobileAssistantMessage
+                      key={entry.id}
+                      author={(
+                        <>
+                          <PartnerAvatar agent={rootActor} size="xs" />
+                          <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                        </>
+                      )}
+                      time={sidebarStatus?.statusLabel}
+                      trace={executionTrace(rootRun, entry.runSegment)}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                        <span className="m-spinner is-sm" />
+                        <span>
+                          {summary || tr("伙伴正在电脑上推进任务…", "Partner is working on this task…")}
+                        </span>
                       </div>
-                      <div className="m-bubble-assistant">
-                        {renderTrace(rootRun, entry.runSegment)}
-                        <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
-                          <span className="m-spinner is-sm" />
-                          <span>
-                            {summary
-                              || tr("伙伴正在电脑上推进任务…", "Partner is working on this task…")}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
+                    </MobileAssistantMessage>
                   );
                 }
 
@@ -624,7 +620,7 @@ export function MobileMatterDetail({
                 if (entry.kind === "run_segment") {
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
-                      {renderTrace(entry.runSummary, entry.segment)}
+                      <MobileExecutionTrace key={entry.runSummary.runId} {...executionTrace(entry.runSummary, entry.segment)} />
                     </div>
                   );
                 }
@@ -640,8 +636,8 @@ export function MobileMatterDetail({
                     return (
                       <div key={entry.id} className="m-msg-row is-user">
                         <div className="m-msg-meta">
-                          <span>{item.subKind === "followup_queued" ? tr("追问 · 等待上线", "Follow-up · Queued") : tr("补充指令", "Follow-up")}</span>
-                          <span>{formatMobileTime(item.at)}</span>
+                          {item.subKind === "followup_queued" && <span>{tr("等待上线", "Waiting for computer")}</span>}
+                          <time>{formatMobileTime(item.at)}</time>
                         </div>
                         <div className="m-bubble-user">{item.body || item.title}</div>
                       </div>
@@ -655,40 +651,45 @@ export function MobileMatterDetail({
                       .filter((a): a is Artifact => Boolean(a));
                     if (!item.body?.trim() && !item.title?.trim()) return null;
                     return (
-                      <div key={entry.id} className="m-msg-row is-assistant">
-                        <div className="m-msg-meta">
-                          <PartnerAvatar agent={sender} size="xs" />
-                          <strong>{sender?.name ?? item.title}</strong>
-                          <time>{formatMobileTime(item.at)}</time>
-                        </div>
-                        <div className="m-bubble-assistant">
-                          {renderTrace(item.taskId && item.kind === "followup" ? xray?.runsByTask?.[item.taskId] : undefined, entry.runSegment)}
-                          {item.body?.trim() ? (
-                            <MobileMarkdown
-                              text={item.body}
-                              streaming={isActiveFollowupItem(item) || item.metadata?.status === "running" || item.metadata?.status === "queued"}
-                              superseded={hasSubsequentConversationAfter(entries, entryIndex)}
-                            />
-                          ) : (
-                            <div>{item.title}</div>
-                          )}
-                          {attachedArts.length > 0 && (
-                            <div className="m-att-list">
-                              {attachedArts.map((art) => (
-                                <button
-                                  key={art.id}
-                                  type="button"
-                                  className="m-att-chip"
-                                  disabled={!store.workstationOnline}
-                                  onClick={() => { void store.downloadArtifact(art.id, art.name); }}
-                                >
-                                  <span>📎 {art.name}</span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                      <MobileAssistantMessage
+                        key={entry.id}
+                        author={(
+                          <>
+                            <PartnerAvatar agent={sender} size="xs" />
+                            <strong>{sender?.name ?? item.title}</strong>
+                          </>
+                        )}
+                        time={formatMobileTime(item.at)}
+                        trace={executionTrace(
+                          item.taskId && item.kind === "followup" ? xray?.runsByTask?.[item.taskId] : undefined,
+                          entry.runSegment,
+                        )}
+                      >
+                        {item.body?.trim() ? (
+                          <MobileMarkdown
+                            text={item.body}
+                            streaming={isActiveFollowupItem(item) || item.metadata?.status === "running" || item.metadata?.status === "queued"}
+                            superseded={hasSubsequentConversationAfter(entries, entryIndex)}
+                          />
+                        ) : (
+                          <div>{item.title}</div>
+                        )}
+                        {attachedArts.length > 0 && (
+                          <div className="m-att-list">
+                            {attachedArts.map((art) => (
+                              <button
+                                key={art.id}
+                                type="button"
+                                className="m-att-chip"
+                                disabled={!store.workstationOnline}
+                                onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+                              >
+                                <span>📎 {art.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </MobileAssistantMessage>
                     );
                   }
 
@@ -945,13 +946,9 @@ export function MobileMatterDetail({
             : tr("补充要求、追问或继续推进…", "Reply with follow-up instructions…")
         }
         running={isRunning}
-        hintText={
-          isRunning
-            ? tr("伙伴正在推进中…", "Partner is working…")
-            : !store.workstationOnline
-              ? tr("追问等待「{name}」上线，文件与审批暂不可用", "Follow-ups wait for {name}. Files and approvals are unavailable.", { name: store.workstationName })
-              : undefined
-        }
+        hintText={!store.workstationOnline
+          ? tr("追问等待「{name}」上线，文件与审批暂不可用", "Follow-ups wait for {name}. Files and approvals are unavailable.", { name: store.workstationName })
+          : undefined}
         onSend={handleInstruct}
         onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
         onUploadFiles={store.uploadFiles}

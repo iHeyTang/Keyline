@@ -1397,6 +1397,46 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   margin-bottom: 8px;
 }
 
+.m-msg-meta.has-trace {
+  container: m-trace-header / inline-size;
+  min-width: 0;
+}
+
+.m-msg-meta.has-trace :is(strong, time) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-msg-meta.has-trace time {
+  max-width: 45%;
+}
+
+.m-trace-toggle.is-inline {
+  flex: none;
+  justify-content: center;
+  margin: 0;
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 6px;
+  background: transparent;
+  white-space: nowrap;
+}
+
+.m-trace-toggle.is-inline:is(:hover, :active, [aria-expanded="true"]) {
+  background: var(--m-surface-subtle);
+}
+
+.m-trace-toggle.is-inline:focus-visible {
+  outline: 2px solid var(--m-accent);
+  outline-offset: -2px;
+}
+
+@container m-trace-header (max-width: 330px) {
+  .m-trace-toggle.is-inline .m-trace-label { display: none; }
+}
+
 .m-trace-box {
   margin-bottom: 10px;
   padding: 9px 11px;
@@ -1768,6 +1808,11 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-composer-send-btn.is-stop {
   background: var(--m-danger);
   color: #ffffff;
+}
+
+.m-composer-send-btn.is-stop:not(:last-child) {
+  background: var(--m-surface-control);
+  color: var(--m-text);
 }
 
 .m-composer-send-btn:disabled {
