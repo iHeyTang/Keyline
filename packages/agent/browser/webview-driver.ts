@@ -5,6 +5,7 @@ import {
   buildPageMetaScript,
   buildPollElementPickerScript,
   buildReadDiagnosticsScript,
+  buildReadNavigationScript,
   buildReferenceSnapshotScript,
   buildScrollScript,
   buildSelectionScript,
@@ -25,6 +26,8 @@ import {
   type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
+  type BrowserReadNavigation,
+  type BrowserReadNavigationTarget,
   type BrowserSnapshotOptions,
   type BrowserScreenshotResult,
   type BrowserScrollDirection,
@@ -157,6 +160,10 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
       tabId, script,
       { url: "", title: "", textExcerpt: "", elements: [] },
     );
+  }
+
+  async readNavigation(tabId: string, target: BrowserReadNavigationTarget): Promise<BrowserReadNavigation | null> {
+    return this.evalJson(tabId, buildReadNavigationScript(target), null);
   }
 
   async click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult> {

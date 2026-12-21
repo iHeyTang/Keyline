@@ -3335,6 +3335,7 @@ export interface BrokerMcpGrantSnapshot {
   externalTrustScope?: ConnectorTrustScope;
   /** The originating user's overrides for a task started from a conversational turn. */
   privateChatTaskRouting?: { executionSafetyMode?: ExecutionSafetyMode; runtimeProviderId?: string };
+  workspaceInspection?: boolean;
   unlockedToolsets?: string[];
 }
 

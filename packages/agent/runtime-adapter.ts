@@ -2028,7 +2028,7 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   const parts: string[] = [];
   const trimmedSystem = request.systemContext.trim();
   if (trimmedSystem) parts.push(trimmedSystem);
-  if (!trimmedSystem.includes("【执行与上下文效率规范】")) {
+  if (!request.privateChatTaskRouting && !trimmedSystem.includes("【执行与上下文效率规范】")) {
     parts.push(SHARED_EXECUTION_EFFICIENCY_GUIDANCE);
   }
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
@@ -2072,9 +2072,11 @@ export function composeTurnPrompt(
   if (systemInstructions) {
     parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
   }
-  parts.push(
-    `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
-  );
+  if (!request.privateChatTaskRouting) {
+    parts.push(
+      `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
+    );
+  }
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
@@ -3460,6 +3462,10 @@ export function classifyAcpPermissionRequest(
     ? rawInput as Record<string, unknown>
     : undefined;
   const mcp = geminiMcpMetadata(toolCall);
+  if (mcp?.server_name === "keyline" && mcp.tool_name === "workspace_read_command") {
+    const native = classifyKeylineNativeMcpPermission("mcp__keyline__workspace_read_command", safetyMode, rawInput);
+    if (native) return native;
+  }
   if (/^(other|mcp|read|fetch|search|)$/.test(kindRaw) || (mcp && !extractShellCommandFromInput(rawInput))) {
     const server = mcp?.server_name ?? rawInputObj?.serverName ?? rawInputObj?.ServerName ?? rawInputObj?.server;
     const tool = mcp?.tool_name ?? rawInputObj?.toolName ?? rawInputObj?.ToolName ?? rawInputObj?.tool ?? rawInputObj?.name;
@@ -3814,10 +3820,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const mcp = geminiMcpMetadata(toolCall);
         const permissionTitle = mcp?.server_name === "keyline" && mcp.tool_name && /^[a-zA-Z0-9_]+$/.test(mcp.tool_name)
           ? `mcp__keyline__${mcp.tool_name}` : rawTitle;
+        const permissionKind = mcp?.server_name === "keyline" && mcp.tool_name === "workspace_read_command" ? "mcp" : kindRaw;
         const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
           && turn.request.aiAutoReviewEnabled === true
           && Boolean(turn.request.onPermissionRequest)
-          && shouldDeferAutoApproveToAiReviewer(permissionTitle, kindRaw, rawInput);
+          && shouldDeferAutoApproveToAiReviewer(permissionTitle, permissionKind, rawInput);
         const sessionKey = turn.sessionId() || "__default__";
         const engineLabel = turn.request.provider.name || "ACP";
         const inspection = inspectRuntimePermissionRequest({

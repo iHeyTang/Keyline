@@ -678,6 +678,12 @@ export function classifyKeylineNativeMcpPermission(
   const qualified = /^(?:run\s+)?(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)(?:\s|$)/.exec(titleLower.trim())?.[1];
   const envelopeTool = isMcpEnvelope || /^mcp tool\s/.test(titleLower) ? inputTool : undefined;
   const named = qualified ?? envelopeTool ?? (isMcpEnvelope ? titleLower.trim() : "");
+  if (isMcpEnvelope && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    return { decision: "allow", actionKind: "extension_write" };
+  }
   if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
     if (browser) return browser;
@@ -946,6 +952,44 @@ const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
 
 const SENSITIVE_READONLY_PATH_RE =
   /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers))(?=$|[\s"'/:;,])/i;
+
+const WORKSPACE_INSPECTION_COMMANDS = new Set([
+  "pwd", "ls", "stat", "cat", "nl", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "cmp",
+]);
+
+const WORKSPACE_INSPECTION_GIT_SUBCOMMANDS = new Set([
+  "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base",
+]);
+
+/** The host accepts this subset only inside its dedicated read-only sandbox. */
+export function isWorkspaceInspectionCommand(command: string): boolean {
+  if (/[\\$\u0000-\u0008\u000B-\u001F\u007F]/u.test(command) || !isStrictlySafeReadOnlyShellCommand(command)) {
+    return false;
+  }
+
+  return splitSafeShellSegments(command)?.every((segment) => {
+    const [name, ...args] = tokenizeSimpleShellSegment(segment) ?? [];
+    if (!name || args.some((arg) => SENSITIVE_READONLY_PATH_RE.test(arg))) return false;
+    if (WORKSPACE_INSPECTION_COMMANDS.has(name) || SAFE_AUXILIARY_SHELL_COMMANDS.has(name)) return true;
+    if (name === "rg") {
+      // Only the search/reporting switches are permitted. In particular, no
+      // preprocessors, hostname programs, arbitrary config or archive readers.
+      return args.every((arg) => !arg.startsWith("-") || /^(?:--|-[nHiwFSlscqU]+|-A|-B|-C|-e|-g|-t|-T|--files|--line-number|--no-heading|--color=never|--glob=.+|--max-count=\d+)$/.test(arg));
+    }
+    if (name === "sed") {
+      return args.length >= 2 && args[0] === "-n" && /^\d+(?:,\d+)?p$/.test(args[1]!)
+        && args.slice(2).every((arg) => arg === "-" || !arg.startsWith("-"));
+    }
+    if (name !== "git") return false;
+    let index = 0;
+    while (args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C") {
+      index += args[index] === "-C" ? 2 : 1;
+    }
+    if (args[index] === "branch") return args[index + 1] === "--show-current" && args.length === index + 2;
+    if (!WORKSPACE_INSPECTION_GIT_SUBCOMMANDS.has(args[index]!)) return false;
+    return !args.slice(index + 1).some((arg) => /^--(?:output|ext-diff|textconv|show-signature|recurse-submodules|submodule)(?:=|$)/.test(arg));
+  }) === true;
+}
 
 function splitSafeShellSegments(command: string): string[] | null {
   const segments: string[] = [];

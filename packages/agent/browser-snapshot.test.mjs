@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import {
-  buildClickScript, buildSnapshotScript, buildTypeScript, buildVerifyTextScript,
+  buildClickScript, buildReadNavigationScript, buildSnapshotScript, buildTypeScript, buildVerifyTextScript,
 } from "./browser/page-scripts.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
 import { EmbeddedWebViewDriver } from "./browser/webview-driver.ts";
@@ -154,6 +154,59 @@ test("webview driver never reuses an old action ref after navigation", async () 
   assert.equal((await driver.type("one", { ref: first.elements[0].ref, text: "x" })).ok, false);
   assert.equal((await driver.type("one", { ref: second.elements[0].ref, text: "x" })).valueMatched, true);
   assert.equal(await driver.verifyText("one", "订单已完成"), true);
+});
+
+test("the webview reports plain links and explicit GET search without firing page events", async () => {
+  const namespaceURI = "http://www.w3.org/1999/xhtml";
+  const attr = { href: "/orders/42" };
+  const anchor = { ...node("a", "查看详情", attr), namespaceURI, href: "https://example.org/orders/42" };
+  const input = { ...node("input", "", { type: "search" }), namespaceURI, type: "search", name: "q", value: "" };
+  const button = { ...node("button", "查询"), namespaceURI, type: "submit" };
+  const formAttr = { method: "get" };
+  const form = {
+    ...node("form", "", formAttr), namespaceURI, action: "https://example.org/search",
+    elements: [input, button], contains: item => form.elements.includes(item),
+  };
+  input.form = button.form = form;
+  const bySelector = { "#link": anchor, "#q": input, "#search": button };
+  // The page's ordinary handlers remain available for the approved path.
+  let events = 0;
+  for (const el of [anchor, input, button, form]) {
+    el.click = el.dispatchEvent = el.submit = () => { events++; };
+  }
+  const document = { querySelectorAll: selector => [bySelector[selector]].filter(Boolean), querySelector: () => null };
+  const location = { href: url };
+  const sandbox = vm.createContext({ document, location, window: { location }, URL, URLSearchParams });
+  const execute = target => JSON.parse(vm.runInContext(buildReadNavigationScript(target), sandbox));
+  const driver = new EmbeddedWebViewDriver(async (_, { script }) => ({ result: vm.runInContext(script, sandbox) }));
+
+  assert.deepEqual(await driver.readNavigation("one", { selector: "#link" }), {
+    sourceUrl: url, url: "https://example.org/orders/42", label: "查看详情",
+  });
+  const query = { selector: "#q", query: { text: "今日 订单&", append: false } };
+  assert.equal(execute(query).url, "https://example.org/search?q=%E4%BB%8A%E6%97%A5+%E8%AE%A2%E5%8D%95%26");
+  assert.equal(input.value, "");
+  input.value = "pending";
+  assert.equal(execute({ selector: "#search" }).url, "https://example.org/search?q=pending");
+  assert.equal(execute({ ...query, query: { text: " orders", append: true } }).url, "https://example.org/search?q=pending+orders");
+
+  formAttr.method = "post";
+  assert.equal(execute(query), null);
+  formAttr.method = "get";
+  form.elements.push({ ...node("input", "", { type: "hidden" }), namespaceURI, type: "hidden" });
+  assert.equal(execute(query), null);
+  form.elements.pop();
+  form.action = "https://other.example/search";
+  assert.equal(execute(query), null);
+  anchor.href = "https://other.example/orders/42";
+  assert.equal(execute({ selector: "#link" }), null);
+  anchor.href = "https://example.org/orders/42";
+  anchor.innerText = "合并";
+  assert.equal(execute({ selector: "#link" }), null);
+  anchor.innerText = "查看详情";
+  attr.target = "_blank";
+  assert.equal(execute({ selector: "#link" }), null);
+  assert.equal(events, 0);
 });
 
 test("verification polls only the receipt, stops on user takeover and never repeats a click", async () => {

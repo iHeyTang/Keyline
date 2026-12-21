@@ -25,6 +25,7 @@ import {
   type BrowserPageContextResult,
   type BrowserPageLocation,
   type BrowserPageSnapshot,
+  type BrowserReadNavigationTarget,
   type BrowserSnapshotOptions,
   type BrowserScreenshotResult,
   type BrowserScrollDirection,
@@ -1046,6 +1047,9 @@ export class ControlledBrowserManager {
     action: BrowserNavigateAction;
     url?: string;
     context?: BrowserActionContext;
+    expectedUrl?: string;
+    expectedRevision?: number;
+    checkAccess?: () => void;
   }): Promise<BrowserPageLocation & { tabId: string }> {
     const actor = params.context?.actor ?? "agent";
     if (params.action === "url" && !params.tabId) {
@@ -1065,6 +1069,8 @@ export class ControlledBrowserManager {
     if (actor === "human") this.keepTab(tab.tabId);
     const action = this.prepareAction(tab, params.context, true);
     if (action.wait) await action.wait;
+    params.checkAccess?.();
+    this.verifyApprovedTarget(tab, params);
     action.begin();
 
     const normalizedUrl = params.action === "url"
@@ -1283,6 +1289,45 @@ export class ControlledBrowserManager {
       if (textFound) break;
     }
     return { textFound };
+  }
+
+  async tryReadNavigation(params: BrowserReadNavigationTarget & {
+    tabId?: string;
+    context: BrowserActionContext;
+    checkAccess: () => void;
+  }) {
+    if (!this.driver.readNavigation) return null;
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    params.checkAccess();
+    action.begin();
+    const expectedUrl = tab.url;
+    const expectedRevision = this.actionRevision(tab.tabId);
+    const navigation = await this.driver.readNavigation(tab.tabId, params).catch(() => null);
+    params.checkAccess();
+    this.verifyApprovedTarget(tab, { expectedUrl, expectedRevision });
+    if (!navigation || navigation.sourceUrl !== expectedUrl || !URL.canParse(expectedUrl) || !URL.canParse(navigation.url)) return null;
+    const url = new URL(navigation.url);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin !== new URL(expectedUrl).origin
+      || url.username || url.password) return null;
+    const location = await this.navigate({
+      tabId: tab.tabId,
+      action: "url",
+      url: url.href,
+      context: params.context,
+      checkAccess: params.checkAccess,
+      expectedUrl,
+      expectedRevision,
+    });
+    return {
+      ...location,
+      ok: true,
+      ...(params.query
+        ? {}
+        : { clickedLabel: typeof navigation.label === "string" ? navigation.label.slice(0, 100) : undefined }),
+      ...(params.verifyText ? { verification: await this.verifyText(tab, params.verifyText, params.context) } : {}),
+    };
   }
 
   async click(params: BrowserClickTarget & {
