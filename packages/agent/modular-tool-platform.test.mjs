@@ -10,6 +10,8 @@ import {
 } from "./micro-tool-runner.ts";
 import { KeylinePluginRegistry, packKeylinePluginDir } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
+import { trackChildProcesses } from "./test-child-processes.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import {
   findToolForTrigger,
   matchBuiltinContextToolTriggers,
@@ -58,100 +60,100 @@ test("filterPermittedA2UIEffects enforces strict permission gating for host_* ef
   assert.deepEqual(full.map((e) => e.type), allEffects.map((e) => e.type));
 });
 
-test("MicroToolA2UISessionManager gates host_* effects according to tool manifest permissions", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-a2ui-host-gate-"));
+test("MicroToolA2UISessionManager gates host_* effects according to tool manifest permissions", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-a2ui-host-gate-");
+  const pendingChildren = trackChildProcesses(t, dir, onCleanup);
   const sessions = new MicroToolA2UISessionManager(process.execPath);
-  try {
-    const pkgUnauth = join(dir, "unauth-tool");
-    mkdirSync(pkgUnauth, { recursive: true });
-    writeFileSync(join(pkgUnauth, "manifest.json"), JSON.stringify({
-      schemaVersion: 2,
-      slug: "unauth-sampler",
-      title: "未授权取色",
-      description: "测试权限拦截",
-      version: "1.0.0",
-      entry: "tool.mjs",
-      ui: "a2ui",
-      permissions: [],
-    }), "utf8");
-    writeFileSync(join(pkgUnauth, "tool.mjs"), `
+  onCleanup(() => sessions.closeAll());
+  const pkgUnauth = join(dir, "unauth-tool");
+  mkdirSync(pkgUnauth, { recursive: true });
+  writeFileSync(join(pkgUnauth, "manifest.json"), JSON.stringify({
+    schemaVersion: 2,
+    slug: "unauth-sampler",
+    title: "未授权取色",
+    description: "测试权限拦截",
+    version: "1.0.0",
+    entry: "tool.mjs",
+    ui: "a2ui",
+    permissions: [],
+  }), "utf8");
+  writeFileSync(join(pkgUnauth, "tool.mjs"), `
 export function init() {
-  return {
-    rootId: "root",
-    components: [{ id: "root", type: "Text", text: "ready" }],
-    dataModel: {},
-    effects: [
-      { type: "toast", text: "hi" },
-      { type: "host_sample_color", afterAction: "picked" },
-      { type: "host_open_path", path: "/etc/hosts" },
-    ],
-  };
+return {
+  rootId: "root",
+  components: [{ id: "root", type: "Text", text: "ready" }],
+  dataModel: {},
+  effects: [
+    { type: "toast", text: "hi" },
+    { type: "host_sample_color", afterAction: "picked" },
+    { type: "host_open_path", path: "/etc/hosts" },
+  ],
+};
 }
 `, "utf8");
 
-    const pkgAuth = join(dir, "auth-tool");
-    mkdirSync(pkgAuth, { recursive: true });
-    writeFileSync(join(pkgAuth, "manifest.json"), JSON.stringify({
-      schemaVersion: 2,
-      slug: "auth-sampler",
-      title: "已授权取色",
-      description: "测试权限放行",
-      version: "1.0.0",
-      entry: "tool.mjs",
-      ui: "a2ui",
-      permissions: ["system:color-sampler"],
-    }), "utf8");
-    writeFileSync(join(pkgAuth, "tool.mjs"), `
+  const pkgAuth = join(dir, "auth-tool");
+  mkdirSync(pkgAuth, { recursive: true });
+  writeFileSync(join(pkgAuth, "manifest.json"), JSON.stringify({
+    schemaVersion: 2,
+    slug: "auth-sampler",
+    title: "已授权取色",
+    description: "测试权限放行",
+    version: "1.0.0",
+    entry: "tool.mjs",
+    ui: "a2ui",
+    permissions: ["system:color-sampler"],
+  }), "utf8");
+  writeFileSync(join(pkgAuth, "tool.mjs"), `
 export function init() {
-  return {
-    rootId: "root",
-    components: [{ id: "root", type: "Text", text: "ready" }],
-    dataModel: {},
-    effects: [
-      { type: "host_sample_color", afterAction: "picked" },
-      { type: "host_open_path", path: "/etc/hosts" },
-    ],
-  };
+return {
+  rootId: "root",
+  components: [{ id: "root", type: "Text", text: "ready" }],
+  dataModel: {},
+  effects: [
+    { type: "host_sample_color", afterAction: "picked" },
+    { type: "host_open_path", path: "/etc/hosts" },
+  ],
+};
 }
 `, "utf8");
 
-    const makeRecord = (slug, pkgDir, permissions) => ({
-      id: `tool:${slug}`,
-      slug,
-      title: slug,
-      description: slug,
-      sourceKind: "community_package",
-      version: "1.0.0",
-      packageDir: pkgDir,
-      hasCustomView: true,
-      inputSchema: { type: "object", properties: {} },
-      outputSchema: {},
-      permissions,
-      showInLauncher: true,
-      enabled: true,
-      humanRunCount: 0,
-      agentRunCount: 0,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    });
+  const makeRecord = (slug, pkgDir, permissions) => ({
+    id: `tool:${slug}`,
+    slug,
+    title: slug,
+    description: slug,
+    sourceKind: "community_package",
+    version: "1.0.0",
+    packageDir: pkgDir,
+    hasCustomView: true,
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: {},
+    permissions,
+    showInLauncher: true,
+    enabled: true,
+    humanRunCount: 0,
+    agentRunCount: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  });
 
-    const unauthInit = await sessions.initSession(makeRecord("unauth-sampler", pkgUnauth, []), {}, { rootDataDir: join(dir, "data") });
-    assert.deepEqual(
-      unauthInit.effects.filter((e) => e.type !== "toast" || e.tone !== "error").map((e) => e.type),
-      ["toast"],
-    );
-    assert.equal(unauthInit.effects.filter((e) => e.type === "toast" && e.tone === "error").length, 2);
+  const unauthInit = await sessions.initSession(makeRecord("unauth-sampler", pkgUnauth, []), {}, { rootDataDir: join(dir, "data") });
+  assert.deepEqual(
+    unauthInit.effects.filter((e) => e.type !== "toast" || e.tone !== "error").map((e) => e.type),
+    ["toast"],
+  );
+  assert.equal(unauthInit.effects.filter((e) => e.type === "toast" && e.tone === "error").length, 2);
 
-    const authInit = await sessions.initSession(makeRecord("auth-sampler", pkgAuth, ["system:color-sampler"]), {}, { rootDataDir: join(dir, "data") });
-    assert.deepEqual(
-      authInit.effects.filter((e) => e.type !== "toast" || e.tone !== "error").map((e) => e.type),
-      ["host_sample_color"],
-    );
-    assert.equal(authInit.effects.filter((e) => e.type === "toast" && e.tone === "error").length, 1);
-  } finally {
-    await sessions.closeAll();
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const authInit = await sessions.initSession(makeRecord("auth-sampler", pkgAuth, ["system:color-sampler"]), {}, { rootDataDir: join(dir, "data") });
+  assert.deepEqual(
+    authInit.effects.filter((e) => e.type !== "toast" || e.tone !== "error").map((e) => e.type),
+    ["host_sample_color"],
+  );
+  assert.equal(authInit.effects.filter((e) => e.type === "toast" && e.tone === "error").length, 1);
+
+  await Promise.all([sessions.closeAll(), sessions.closeAll()]);
+  assert.equal(pendingChildren().length, 0, "closing both sessions must release their processes");
 });
 
 test(".kplugin contributes.microTools supports WebView & A2UI tools end-to-end via PluginRegistry and AgentEngine", async () => {

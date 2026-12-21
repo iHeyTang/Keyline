@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MICRO_TOOL_DATA_DIR_NAME, readMicroToolManifest, runMicroToolSandbox } from "./micro-tool-runner.ts";
@@ -78,6 +79,6 @@ export async function tryDraftSource(engine: Pick<AgentEngine, "microToolTestHos
     // The source kit appends raw table rows after its three-line overview.
     return summary.split("\n").slice(0, 3).join("\n").slice(0, 1000);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 }
