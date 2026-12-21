@@ -18,6 +18,7 @@ import {
   mergeRuntimePoolPolicyPatch,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
+  resolveRuntimeAttempt,
 } from "./runtime-pool.ts";
 import { RuntimeQuotaService } from "./runtime-quota.ts";
 
@@ -36,6 +37,38 @@ function makeProvider(id, preset, overrides = {}) {
 }
 
 describe("runtime multi-slot catalog specs & directory isolation", () => {
+  it("scopes overrides to the selected backup engine and keeps them out of partner and slot defaults", () => {
+    const main = makeProvider("rt:agy", "agy");
+    const partner = { runtimeProviderId: main.id, runtimeOverride: { model: "main-model", pinProviderSlot: true } };
+    const codex = makeProvider("rt:codex:slot", "codex", { config: { model: "slot-default" } });
+    const cloud = makeProvider("rt:keyline", "keyline");
+    const settings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:agy": {
+          backupEngineKeys: ["preset:keyline", "preset:codex", "preset:claude", "id:rt:local"],
+          backupModels: {
+            "preset:agy": "wrong-primary", "preset:dsh": "removed",
+            "preset:keyline": "cloud-model", "preset:codex": "  chosen  ",
+            "preset:claude": "  ", "id:rt:local": "invalid\nname",
+          },
+        },
+      },
+    });
+    assert.deepEqual(settings.failoverByEngine["preset:agy"].backupModels,
+      { "preset:keyline": "cloud-model", "preset:codex": "chosen" });
+    const attempt = (provider, route) => resolveRuntimeAttempt(partner, provider, main, settings, route);
+    assert.deepEqual(attempt(codex).agent.runtimeOverride, { model: "chosen" });
+    assert.deepEqual(attempt(cloud).agent.runtimeOverride, { model: "cloud-model" });
+    assert.equal(attempt(codex, "budget-model").model, "budget-model");
+    assert.equal(attempt(main).agent, partner);
+    assert.equal(attempt(main).model, "main-model");
+    assert.equal(codex.config.model, "slot-default");
+    const otherPartner = { runtimeProviderId: cloud.id, runtimeOverride: { model: "other" } };
+    const other = resolveRuntimeAttempt(otherPartner, codex, cloud, settings);
+    assert.equal(other.model, "slot-default");
+    assert.equal(other.agent.runtimeOverride, undefined);
+  });
+
   it("declares official OAuth isolation, API Key presets, and explicit unsupported engines accurately", () => {
     // Official isolated OAuth directory support (strict compliance: bind-only isolation; Gemini excluded to avoid Google OAuth ban risk)
     for (const [preset, expectedEnv] of [

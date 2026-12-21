@@ -593,7 +593,7 @@ export default function AgentRuntimeSettings({
     .map((group) => ({
       key: group.key,
       name: findCatalogForProvider(group.primary)?.shortName ?? providerDisplayLabel(group.primary),
-      isKeylineAI: isKeylineRuntime(group.primary),
+      provider: group.poolEligibleSlots.find((slot) => slot.available) ?? group.poolEligibleSlots[0]!,
     }));
 
   const outdatedEntries = useMemo(() => {
@@ -1406,7 +1406,10 @@ export default function AgentRuntimeSettings({
           const failover = poolState?.settings.failoverByEngine?.[group.key];
           const backupName = (key: string) => backupChoices.find((choice) => choice.key === key)?.name
             ?? tr("已停用或移除", "Disabled or removed");
-          const backupOrder = failover?.backupEngineKeys.map(backupName).join(" → ");
+          const backupOrder = failover?.backupEngineKeys.map((key) => {
+            const model = failover.backupModels?.[key];
+            return model ? `${backupName(key)} (${model})` : backupName(key);
+          }).join(" → ");
           const failoverStatus = failover?.preferredEngineKey
             ? tr("已手动切换至 {name}", "Manually switched to {name}", { name: backupName(failover.preferredEngineKey) })
             : failover?.reservePercent
