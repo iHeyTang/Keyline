@@ -18,6 +18,8 @@ import {
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
 } from "../shared/approval-presentation.ts";
+import { AgentFileGlyph } from "./AgentGlyph";
+import "./styles/outgoing-approval.css";
 import { ApprovalExternalUrlLink, ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import { useI18n } from "../shared/i18n";
@@ -356,14 +358,15 @@ export function ApprovalMessageDraft({
   return (
     <div className="pp-decision-draft-box pp-approval-detail-section">
       <div className="pp-approval-detail-label-row">
-        <span className="pp-approval-detail-label">{label}</span>
+        <span className="pp-approval-detail-label">{tr("待发送正文", "Message")}</span>
         <button
           type="button"
           className="pp-text-link"
           disabled={busy || (editing && empty)}
+          aria-label={editing ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
           onClick={() => setEditing(!editing)}
         >
-          {editing ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
+          {editing ? tr("完成", "Done") : tr("编辑", "Edit")}
         </button>
       </div>
       {editing ? (
@@ -384,7 +387,9 @@ export function ApprovalMessageDraft({
         </p>
       )}
       {!!files?.length && (
-        <p className="pp-approval-dock-summary">{tr("附件：{files}", "Attachments: {files}", { files: files.join("、") })}</p>
+        <ul className="pp-draft-files" aria-label={tr("附件", "Attachments")}>
+          {files.map((file, index) => <li key={index}><AgentFileGlyph size={15} /><span>{file}</span></li>)}
+        </ul>
       )}
       {empty && <span role="alert">{tr("请输入发送正文，或取消发送。", "Enter a message or cancel sending.")}</span>}
     </div>
@@ -483,6 +488,7 @@ export function ComposerApprovalDock({
     : (rawKindLabel ?? tr("操作审批", "Action Approval"));
   const displayTitle = formatApprovalDisplayTitle(current, { contextTitle });
   const orderedOptions = resolveApprovalOptions(current);
+  const singleOutgoing = meta.isConnectorExternalSend && approvals.length === 1;
   const choiceListOptions = meta.shouldRenderChoiceList
     ? orderDecisionChoicesForList(current.options ?? orderedOptions, meta.recommendedOptionId)
     : [];
@@ -505,9 +511,10 @@ export function ComposerApprovalDock({
     setSubmitError("");
     const isReject = isRejectApprovalOption(opt);
     const resolvedNote = isReject && meta.isConnectorExternalSend ? undefined : draft.note;
-    const extra: ApprovalResolveExtra | undefined = meta.canRememberPreference && rememberPreference
-      ? { rememberPreference: true }
-      : undefined;
+    const extra: ApprovalResolveExtra = {
+      inlineError: true,
+      ...(meta.canRememberPreference && rememberPreference ? { rememberPreference: true } : {}),
+    };
     try {
       const outcome = await onResolve(
         current.id,
@@ -537,39 +544,62 @@ export function ComposerApprovalDock({
     }
   };
 
+  const badges = (
+    <div className="pp-approval-dock-pills">
+      <span className="pp-approval-pill is-warn">{kindLabel}</span>
+      {meta.questionKindLabel && current.actionKind === "owner_escalation" && (
+        <span className="pp-approval-pill is-accent">{meta.questionKindLabel}</span>
+      )}
+      {meta.reversibilityLabel && (
+        <span className={meta.reversibility === "one_way" ? "pp-approval-pill is-warn" : "pp-approval-pill"}>
+          {meta.reversibilityLabel}
+        </span>
+      )}
+      {showAgentBadge && agent && (
+        <span className="pp-approval-pill">{agent.name}</span>
+      )}
+      {meta.engineLabel && (
+        <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
+      )}
+    </div>
+  );
+
   return (
     <section
       className={className ? `pp-composer-approval-dock ${className}` : "pp-composer-approval-dock"}
+      data-outgoing={meta.isConnectorExternalSend || undefined}
       data-collapsed={collapsed || undefined}
       aria-label={tr("待处理审批", "Pending approvals")}
     >
       <div className="pp-approval-dock-bar">
-        <div className="pp-approval-dock-tabs" role="tablist" aria-label={tr("审批页签", "Approval tabs")}>
-          {approvals.map((ap, idx) => {
-            const isActive = ap.id === current.id;
-            const tab = formatApprovalTabLabel(ap, { contextTitle });
-            return (
-              <button
-                key={ap.id}
-                type="button"
-                role="tab"
-                className="pp-approval-dock-tab"
-                aria-selected={isActive}
-                title={tab.tooltip}
-                onClick={() => {
-                  setActiveId(ap.id);
-                  setCollapsed(false);
-                }}
-              >
-                <span className="pp-dot" data-state="warn" aria-hidden="true" />
-                {approvals.length > 1 && (
-                  <span className="pp-approval-dock-tab-idx">{idx + 1}</span>
-                )}
-                <span className="pp-approval-dock-tab-label">{tab.tabLabel}</span>
-              </button>
-            );
-          })}
-        </div>
+        {singleOutgoing && !collapsed ? badges : (
+          <div className="pp-approval-dock-tabs" role="tablist" aria-label={tr("审批页签", "Approval tabs")}>
+            {approvals.map((ap, idx) => {
+              const isActive = ap.id === current.id;
+              const tab = formatApprovalTabLabel(ap, { contextTitle });
+              return (
+                <button
+                  key={ap.id}
+                  type="button"
+                  role="tab"
+                  className="pp-approval-dock-tab"
+                  aria-selected={isActive}
+                  title={tab.tooltip}
+                  onClick={() => {
+                    setActiveId(ap.id);
+                    setCollapsed(false);
+                  }}
+                >
+                  <span className="pp-dot" data-state="warn" aria-hidden="true" />
+                  {approvals.length > 1 && (
+                    <span className="pp-approval-dock-tab-idx">{idx + 1}</span>
+                  )}
+                  <span className="pp-approval-dock-tab-label">{tab.tabLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <div className="pp-approval-dock-controls">
           {approvals.length > 1 && (
@@ -612,28 +642,12 @@ export function ComposerApprovalDock({
       {!collapsed && (
         <div
           className="pp-approval-dock-panel"
-          role="tabpanel"
+          role={singleOutgoing ? undefined : "tabpanel"}
           data-secret={current.actionKind === "secret_input" ? "true" : undefined}
         >
           <div className="pp-approval-dock-scroll" data-keyline-selectable="">
             <div className="pp-approval-dock-heading">
-              <div className="pp-approval-dock-pills">
-                <span className="pp-approval-pill is-warn">{kindLabel}</span>
-                {meta.questionKindLabel && current.actionKind === "owner_escalation" && (
-                  <span className="pp-approval-pill is-accent">{meta.questionKindLabel}</span>
-                )}
-                {meta.reversibilityLabel && (
-                  <span className={meta.reversibility === "one_way" ? "pp-approval-pill is-warn" : "pp-approval-pill"}>
-                    {meta.reversibilityLabel}
-                  </span>
-                )}
-                {showAgentBadge && agent && (
-                  <span className="pp-approval-pill">{agent.name}</span>
-                )}
-                {meta.engineLabel && (
-                  <span className="pp-approval-pill is-mono">{meta.engineLabel}</span>
-                )}
-              </div>
+              {!singleOutgoing && badges}
               <div className="pp-approval-dock-title">{displayTitle}</div>
             </div>
 

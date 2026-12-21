@@ -9,7 +9,7 @@ import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./Sche
 import { ProactiveRevision } from "./ProactiveRevision";
 import { ProactiveTool } from "./ProactiveTool";
 import { ProactiveDraft } from "./ProactiveDraft";
-import "./proactive-help.css";
+import { SuggestionRow } from "./SuggestionRow";
 
 type Source = { draftKey?: string | null; orgId?: string; runId?: string; taskId?: string; stream?: HTMLElement | null };
 type Offer = {
@@ -144,11 +144,15 @@ function Suggestion({ orgId, offer, stream, onTask, draftKey }: { draftKey?: str
     shortcut: tr("试用快捷指令", "Try shortcut"), schedule: tr("查看定时", "Review schedule"),
     watcher: tr("查看监听", "Review trigger"),
   }[kind];
+  const editorTitle = intent === "revise" ? title : {
+    partner: tr("新建伙伴", "Create partner"), skill: tr("保存工作规范", "Save guidelines"),
+    shortcut: tr("新建快捷指令", "Create shortcut"), schedule: tr("定时任务草稿", "Schedule draft"),
+    watcher: tr("文件夹监听草稿", "Folder trigger draft"), calculator: title, tool: title,
+  }[kind];
   const reuseLabel = kind === "partner" ? tr("打开伙伴", "Open partner")
     : kind === "shortcut" ? tr("使用原指令", "Use shortcut")
     : kind === "schedule" || kind === "watcher" ? tr("查看规则", "View rule")
     : kind === "skill" ? tr("查看技能", "View skill") : tr("打开工具", "Open tool");
-  const closeLabel = tr("暂不需要，14 天内不再建议", "Dismiss for 14 days");
   const shared = {
     orgId, suggestion,
     onSaved: (id?: string, savedKind?: ProactiveKind) => {
@@ -163,9 +167,13 @@ function Suggestion({ orgId, offer, stream, onTask, draftKey }: { draftKey?: str
     onClickCapture={event => {
       if ((event.target as Element).closest("button,summary")) revealUntil.current = performance.now() + 2200;
     }}>
-    <div className="ph-summary" ref={badge}>
-      <button type="button" className="ph-toggle" disabled={working}
-        aria-expanded={intent === "reuse" ? undefined : expanded} onClick={() => {
+    <SuggestionRow badge={badge} kind={kind} title={expanded ? editorTitle : title} reason={reason} disabled={working}
+      expanded={intent === "reuse" ? undefined : expanded} updated={updated}
+      action={intent === "reuse" ? reuseLabel : expanded ? tr("收起", "Collapse")
+        : updated ? tr("版本记录", "History") : label}
+      onDismiss={() => updated ? setHidden(true) : react("later")}
+      onNever={updated ? undefined : () => react("never")}
+      onAction={() => {
         if (intent === "reuse" && existingId) {
           react("tried");
           setHidden(true);
@@ -176,20 +184,7 @@ function Suggestion({ orgId, offer, stream, onTask, draftKey }: { draftKey?: str
         setVisited(true);
         setExpanded(true);
         react("tried");
-      }}>
-        <span>{title}</span>
-        <span>{intent === "reuse" ? reuseLabel : expanded ? tr("收起", "Collapse")
-          : updated ? tr("版本记录", "History") : label}</span>
-      </button>
-      <button type="button" className="ph-dismiss" disabled={working}
-        aria-label={updated ? tr("关闭", "Close") : closeLabel} title={updated ? tr("关闭", "Close") : closeLabel}
-        onClick={() => updated ? setHidden(true) : react("later")}>×</button>
-    </div>
-    {!updated && <div className="ph-reason">{reason}
-      {intent === "reuse" && <button type="button" className="ph-never" onClick={() => react("never")}>
-        {tr("不再建议这类工作", "Don't suggest this again")}
-      </button>}
-    </div>}
+      }} />
     {visited && <div hidden={!expanded} className="ph-body">
       {intent === "revise" && existingId && kind === "schedule" && offer.schedule ?
         <ScheduleRevision id={existingId} orgId={orgId} proposal={offer.schedule} ticket={ticket}
@@ -201,9 +196,6 @@ function Suggestion({ orgId, offer, stream, onTask, draftKey }: { draftKey?: str
           onClose={collapse} onChanged={() => { setUpdated(true); actions?.saved(); }}/>
         : kind === "calculator" || kind === "tool" ? <ProactiveTool {...shared} />
         : <ProactiveDraft {...shared} agentId={offer.agentId} projectId={offer.projectId} channelId={offer.channelId} />}
-      {!updated && <button type="button" disabled={working} className="ph-never" onClick={() => react("never")}>
-        {tr("不再建议这类工作", "Don't suggest this again")}
-      </button>}
     </div>}
     {error && <span role="alert">{tr("未能保存偏好，请重试", "Could not save preference. Please retry.")}</span>}
   </section>;

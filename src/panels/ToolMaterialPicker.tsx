@@ -1,3 +1,4 @@
+import { CapsuleSelect } from "../../packages/ui/index.js";
 import type { RecommendationListing } from "../../packages/agent/recommendation-catalog.ts";
 import type { InlineToolSidebarRequest } from "./AgentSnippetCard";
 import { candidateInput, installationHandoff } from "../shared/recommended-handoff";
@@ -95,6 +96,9 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
     return () => observer.disconnect();
   }, [onResize]);
 
+  const choiceLabel = target ? tr("工具已失效，请重新选择", "Tool unavailable. Choose another")
+    : attach ? tr("选择处理方式…", "Open with…") : tr("选择工具…", "Choose a tool…");
+  const attachLabel = tr("作为闪派附件", "Attach to dispatch");
   const cancel = () => {
     active.current?.abort();
     remember?.({ picked, includeQuestion });
@@ -159,7 +163,8 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
       }}>
       <div className="tool-material-row">
         {tools.length + Number(!!attach) > 1 || choosing ? (
-          <select aria-label={tr("处理方式", "Open with")} value={choosing ? "__choose__" : target} disabled={busy || (!tools.length && !attach)}
+          <CapsuleSelect variant="compact" selectedLabel={choosing ? choiceLabel : tool?.title ?? attachLabel}
+            aria-label={tr("处理方式", "Open with")} value={choosing ? "__choose__" : target} disabled={busy || (!tools.length && !attach)}
             onChange={e => {
               const next = e.target.value;
               const nextInput = tools.find(t => t.id === next)?.materialInput;
@@ -167,14 +172,11 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
               setTarget(next);
               setError("");
             }}>
-            {choosing && <option value="__choose__" disabled>
-              {target ? tr("工具已失效，请重新选择", "Tool unavailable. Choose another")
-                : attach ? tr("选择处理方式…", "Open with…") : tr("选择工具…", "Choose a tool…")}
-            </option>}
+            {choosing && <option value="__choose__" disabled>{choiceLabel}</option>}
             {tools.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
-            {attach && <option value="">{tr("作为闪派附件", "Attach to dispatch")}</option>}
-          </select>
-        ) : <strong>{listing?.title || tool?.title || tr("作为闪派附件", "Attach to dispatch")}</strong>}
+            {attach && <option value="">{attachLabel}</option>}
+          </CapsuleSelect>
+        ) : <strong>{listing?.title || tool?.title || attachLabel}</strong>}
         {items.length > 0 && <span aria-live="polite">{tr("已选 {n} / {total}", "{n} / {total} selected", { n: selected.length, total: items.length })}</span>}
         {items.length > 1 && <button type="button" disabled={busy || !available.length || max === 0}
           onClick={() => {
@@ -186,15 +188,15 @@ export function ToolMaterialPicker({ items, tools, toolId, returnScope, returnOr
       {note && <small>{note}</small>}
       {question.trim() && !attaching && (
         <label className="tool-material-question">
-          <input type="checkbox" checked={includeQuestion} disabled={busy || !items.length}
+          <input className="keyline-checkbox" type="checkbox" checked={includeQuestion} disabled={busy || !items.length}
             onChange={e => setIncludeQuestion(e.target.checked)} />
-          <span title={question}>{tr("带上问题「{question}」", "Include “{question}”", { question: question.trim() })}</span>
+          <span title={question}>{returnScope && items.length ? tr("同时提供当前问题", "Include current question") : tr("带上问题「{question}」", "Include “{question}”", { question: question.trim() })}</span>
         </label>
       )}
       {items.length > 0 && <div className="tool-material-list">
         {items.map((item, index) => (
           <label key={item.id} data-unsupported={!compatible(item) || undefined}>
-            <input type="checkbox" disabled={busy || !compatible(item)}
+            <input className="keyline-checkbox" type="checkbox" disabled={busy || !compatible(item)}
               checked={compatible(item) && picked.has(item.id)} onChange={e => {
                 const next = new Set(picked);
                 if (e.target.checked) next.add(item.id);

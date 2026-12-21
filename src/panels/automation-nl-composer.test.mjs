@@ -23,7 +23,7 @@ function mount(invoke) {
   };
   const stubs = {
     react:hooks, "react/jsx-runtime":jsx, "@tauri-apps/api/core":{invoke},
-    "../../packages/ui/index.js":{Button:"button",Tooltip:"tooltip"},
+    "../../packages/ui/index.js":{Button:"button",Tooltip:"tooltip",Switch:"input"},
     "../shared/FloatingNotice":{useNotice:()=>()=>{}},
     "../shared/i18n":{useI18n:()=>({tr:zh=>zh})},
     "../shared/useImeGuard":{useImeCompositionGuard:()=>({shouldIgnoreKeyDown:()=>false})},
@@ -54,7 +54,9 @@ test("a starter runs once, tab switches retain title edits and changed text cann
     return {kind:"schedule",title:"检查订单",schedule:{text:"检查订单"}};
   });
   await render()("示例").onClick();
+  assert.equal(render()("执行动作"),undefined,"an identical title and action only need one line");
   edit(render()("pp-nl-auto-title-input"),"手工改名");
+  assert.equal(render()("pp-nl-auto-cell-value pp-nl-auto-cell-clamp").title,"检查订单","renaming must reveal the unchanged action");
   assert.equal(render(false)("确认启用"),undefined);
   enter(render()("pp-nl-auto-input"));
   await tick();

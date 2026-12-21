@@ -1,3 +1,4 @@
+import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import "./work-history-actions.css";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
@@ -1518,10 +1519,10 @@ export const AgentComposer = memo(function AgentComposer({
               {returnOrgId && isTauri() && paletteMode === "plus" && !activeQuery && (activeTab === "all" || activeTab === "file") &&
                 <div className="work-history-actions">
                   <button type="button" onClick={()=>{setPlusPickerOpen(false);setHistoryMode("search");}}>
-                    {tr("引用历史工作", "Use previous work")}</button>
+                    <WorkHistoryIcon kind="history" />{tr("引用历史工作", "Use previous work")}</button>
                   {browserScopeId?.startsWith("task:") &&
                     <button type="button" onClick={()=>{setPlusPickerOpen(false);setHistoryMode("versions");}}>
-                      {tr("本任务的材料与版本", "Files and versions")}</button>}
+                      <WorkHistoryIcon kind="versions" />{tr("本任务的材料与版本", "Files and versions")}</button>}
                 </div>}
               {paletteItems.length === 0 ? (
                 <div className="agent-cmd-empty">
@@ -1991,6 +1992,9 @@ export const AgentComposer = memo(function AgentComposer({
                 return existing ?? {id:item.id,name:item.name,type:item.type||item.mime,
                   artifactId:item.artifactId,size:item.size};
               });
+              // The new attachments remount ComposerMaterialTools, aborting its
+              // in-flight handler before it can dismiss the manual history.
+              setHistoryMode(undefined);
               onDraftChange(current=>({...addAgentDraftInput(current,text,[]),attachments,requestId:crypto.randomUUID()}));
             }}
             question={draft.text}

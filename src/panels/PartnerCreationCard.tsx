@@ -123,17 +123,14 @@ function DraftEditor({ draft, busy, onEdit }: {
   const { tr } = useI18n();
   return (
     <fieldset disabled={busy} className="pc-editor">
-      <Action size="sm" onClick={() => onEdit({
-        avatarMofli: randomizePartnerMofli(resolvePartnerMofliConfig(draft, draft.avatarMofli)) as unknown as AgentMofliConfig,
-      })}>
-        <AgentGlyph size={14} /> {tr("换个造型", "Change look")}
-      </Action>
-      <label>{tr("伙伴名称", "Name")}
-        <TextField autoFocus maxLength={120} value={draft.name} onChange={(e) => onEdit({ name: e.target.value })} />
-      </label>
-      <label>{tr("角色", "Role")}
-        <TextField maxLength={80} value={draft.roleTitle} onChange={(e) => onEdit({ roleTitle: e.target.value })} />
-      </label>
+      <div className="pc-profile-fields">
+        <label>{tr("伙伴名称", "Name")}
+          <TextField autoFocus maxLength={120} value={draft.name} onChange={(e) => onEdit({ name: e.target.value })} />
+        </label>
+        <label>{tr("角色", "Role")}
+          <TextField maxLength={80} value={draft.roleTitle} onChange={(e) => onEdit({ roleTitle: e.target.value })} />
+        </label>
+      </div>
       <label>{tr("职责", "Responsibilities")}
         <textarea className="keyline-input" rows={2} maxLength={1024} value={draft.description}
           onChange={(e) => onEdit({ description: e.target.value })} />
@@ -237,18 +234,27 @@ function CreationRevision({
           {showProfile && draft ? (
             <>
               <PartnerAvatar agent={draft} mofliConfig={draft.avatarMofli} size={compact ? "md" : "lg"} />
-              <div className="pc-identity">
-                {canEdit && !edits ? (
-                  <button type="button" className="pc-name" disabled={busy} onClick={() => setEdits({})}
-                    aria-label={tr("编辑伙伴名称 · {name}", "Edit partner name · {name}", { name: draft.name })}>
-                    <strong>{draft.name}</strong>
-                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round">
-                      <path d="M10 3.5 13 6.5M2 11.5 11.5 2a2.1 2.1 0 0 1 3 3L5 14.5l-3.5.5z" />
-                    </svg>
-                  </button>
-                ) : <strong>{draft.name || tr("未命名", "Unnamed")}</strong>}
-                <span>{draft.roleTitle}</span>
-              </div>
+              {edits ? (
+                <Action tone="ghost" size="sm" disabled={busy} onClick={() => setEdits({
+                  ...edits,
+                  avatarMofli: randomizePartnerMofli(resolvePartnerMofliConfig(draft, draft.avatarMofli)) as unknown as AgentMofliConfig,
+                })}>
+                  <AgentGlyph size={14} /> {tr("换个造型", "Change look")}
+                </Action>
+              ) : (
+                <div className="pc-identity">
+                  {canEdit ? (
+                    <button type="button" className="pc-name" disabled={busy} onClick={() => setEdits({})}
+                      aria-label={tr("编辑伙伴名称 · {name}", "Edit partner name · {name}", { name: draft.name })}>
+                      <strong>{draft.name}</strong>
+                      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round">
+                        <path d="M10 3.5 13 6.5M2 11.5 11.5 2a2.1 2.1 0 0 1 3 3L5 14.5l-3.5.5z" />
+                      </svg>
+                    </button>
+                  ) : <strong>{draft.name || tr("未命名", "Unnamed")}</strong>}
+                  <span>{draft.roleTitle}</span>
+                </div>
+              )}
             </>
           ) : <strong>{saved ? tr("伙伴名片", "Partner card") : tr("伙伴草稿", "Partner draft")}</strong>}
           <span role="status" className="pc-state" data-phase={phase}>{status}</span>
@@ -284,7 +290,7 @@ function CreationRevision({
         </div>
       )}
       {!compact && showProfile && draft && (!saved || showDetails) && (
-        <>
+        <div className="pc-details">
           <div className="pc-row"><span>{tr("工作目录", "Workspace")}</span><span>{folderName(draft)}</span></div>
           {draft.matchedSkillNames?.length > 0 && (
             <div className="pc-row"><span>{tr("技能", "Skills")}</span><span>{draft.matchedSkillNames.join("、")}</span></div>
@@ -305,7 +311,7 @@ function CreationRevision({
             </div>
           )}
           {builtin && !saved && <p className="pc-note">{keylineAiDisclosure()}</p>}
-        </>
+        </div>
       )}
       {(compact || canAct || saved) && (
         <StreamCardFooter className="pc-actions">

@@ -6,7 +6,7 @@ import { useI18n } from "../shared/i18n";
 import { composerDraftCache, matterDraftKey } from "./draft-cache";
 import { ProactiveActions } from "./ProactiveHelp";
 import { TriggerRevision } from "./TriggerRevision";
-import "./proactive-help.css";
+import { SuggestionRow } from "./SuggestionRow";
 
 type Props = InsightRef & {onChanged?:()=>void; onTask?:(id:string)=>void; stamp?:string|number};
 const ask = <T,>(args:object) => invoke<T>("agent_workspace_rpc",{method:"proactive_help",args});
@@ -48,7 +48,6 @@ export function TriggerInsight({orgId,kind,id,taskId,onChanged,onTask,stamp}:Pro
       setOffer(null);setReview(null);setFailed(false);
     }).catch(()=>setFailed(true));
   }
-  const closeLabel=tr("暂不需要，14 天内不再建议","Dismiss for 14 days");
   const prepare=offer?.mode==="prepare";
   const patch=offer?.plan.intent.scope==="rule" ? offer.plan.intent.patch : undefined;
   const condition=patch?.fieldPredicates?.at(-1);
@@ -56,20 +55,18 @@ export function TriggerInsight({orgId,kind,id,taskId,onChanged,onTask,stamp}:Pro
   return <>
     {offer && !saved && <section className="ph-help ph-trigger" ref={slot} aria-label={tr("规则调整建议","Suggested rule change")}
       data-expanded={prepare||undefined}>
-      <div className="ph-summary">
-        <span className="ph-trigger-reason">{offer.reason}
-          {offer.type==="correction" && !prepare && tr(" 保存到「{name}」？"," Save to {name}?",{name:offer.title})}
-        </span>
-        <button type="button" className="ph-trigger-review" onClick={()=>{
+      <SuggestionRow key={offer.ticket} kind="rule"
+        title={offer.reason + (offer.type==="correction" && !prepare
+          ? tr(" 保存到「{name}」？"," Save to {name}?",{name:offer.title}) : "")}
+        action={offer.tool ? offer.tool.existingId || offer.tool.options ? tr("试用工具","Try tool") : tr("查看工具草稿","Review tool draft")
+          : tr("查看调整","Review changes")}
+        onDismiss={()=>dismiss(offer,"later")}
+        onAction={()=>{
           reacted.current=true;
           setReview(offer);
           void ask({orgId,ticket:offer.ticket,action:"tried"}).catch(()=>{});
-        }}>{offer.tool ? offer.tool.existingId || offer.tool.options ? tr("试用工具","Try tool") : tr("查看工具草稿","Review tool draft")
-          : tr("查看调整","Review changes")}</button>
-        <button type="button" className="ph-dismiss" title={closeLabel} aria-label={closeLabel}
-          onClick={()=>dismiss(offer,"later")}>×</button>
-      </div>
-      {prepare && <div className="ph-reason">
+        }}
+        detail={prepare && <>
         {tr("「{name}」调整草稿","Draft for {name}",{name:offer.title})}
         {patch?.batchWindowSec && <div>{tr("从第一条开始等待约 {n} 分钟，只有一条也会等待。","Wait about {n} minutes from the first item, even for a single item.",{n:patch.batchWindowSec/60})}</div>}
         {patch?.toolGateMode && <div>{tr("继续运行工具，未命中时不调用伙伴。","Keep running the tool. Skip analysis when there is no match.")}</div>}
@@ -82,7 +79,7 @@ export function TriggerInsight({orgId,kind,id,taskId,onChanged,onTask,stamp}:Pro
         {condition?.op==="neq" && <div>{tr("今后仅处理「{field}」不等于「{value}」的记录。","Only process future records where {field} is not {value}.",{field:condition.field,value:String(condition.value)})}</div>}
         {exclude && <div>{tr("今后排除文件名包含「{text}」的文件。","Exclude future file names containing “{text}”.",{text:exclude})}</div>}
         {patch?.extensions && <div>{tr("保留监听类型 {types}","Keep watching {types}",{types:patch.extensions.join(", ")})}</div>}
-      </div>}
+        </>} />
       {failed && <span role="alert">{tr("暂未保存偏好，请重试。","Could not save preference. Please retry.")}</span>}
     </section>}
     {review && <TriggerRevision target={{orgId,kind,id}} plan={review.plan} insight={review}

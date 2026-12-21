@@ -419,26 +419,42 @@
   gap: 8px;
 }
 
+/* The same list rhythm for selecting the contents of a pack and reviewing an import. */
 .kl-pack-checklist {
   display: grid;
-  gap: 6px;
+  min-width: 0;
+  gap: 2px;
 }
 
 .kl-pack-check-item {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: var(--keyline-surface-dialog);
-  border: 1px solid var(--keyline-dialog-border, rgb(128 128 128 / 12%));
-  font-size: 12.5px;
+  padding: 8px;
+  border-radius: var(--keyline-radius-control);
+  font-size: var(--keyline-font-size-body);
   cursor: pointer;
 }
 
-.kl-pack-check-item input[type="checkbox"] {
-  margin-top: 2px;
+.kl-pack-check-item input[type="checkbox"], .kl-pd-asset-row-main input[type="checkbox"] {
+  margin: 3px 0 0;
+  accent-color: var(--keyline-accent);
+  flex: none;
 }
+
+.kl-pack-sample { margin-inline-start: 22px; line-height: 1.6; }
+.kl-pack-sample summary { width: fit-content; cursor: pointer; color: var(--keyline-accent); }
+.kl-pack-sample-row {
+  display: flex;
+  gap: 2px 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--keyline-surface-border);
+}
+.kl-pack-sample-row strong { color: var(--keyline-text-primary); font-weight: 500; }
+.kl-pack-sample-row:not(:has(+ .kl-pack-sample-row)) { margin-bottom: 6px; }
 
 .kl-pack-check-main {
   flex: 1 1 auto;
@@ -458,6 +474,7 @@
 }
 
 .kl-pack-dependencies {
+  flex-wrap: wrap;
   padding: 10px 12px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--keyline-accent) 7%, transparent);
@@ -488,18 +505,21 @@
 }
 
 .kl-pd-schedule-setup {
+  flex-wrap: wrap;
   border-top: 1px solid var(--keyline-surface-border);
   padding-top: 12px;
 }
 
 .kl-pack-check-sub {
-  font-size: 11.5px;
+  font-size: var(--keyline-font-size-label);
+  line-height: 1.5;
   color: var(--keyline-text-secondary);
   margin-top: 2px;
 }
 
 .kl-pack-field-grid {
   display: grid;
+  align-items: end;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
@@ -657,8 +677,10 @@
 }
 
 .kl-share-assets .kl-pack-check-item:has(input:checked) {
-  border-color: color-mix(in srgb, var(--keyline-accent) 35%, transparent);
+  background: var(--pp-surface-subtle, var(--keyline-state-hover));
 }
+.kl-share-assets .kl-pack-check-item:hover { background: var(--keyline-state-hover); }
+.kl-share-assets .kl-pack-check-item:focus-within { outline: 1px solid var(--keyline-focus-ring); outline-offset: -1px; }
 
 .kl-share-col-right {
   padding: 16px 24px 20px 20px;
@@ -1215,10 +1237,6 @@
 }
 
 .kl-pd-installed-card {
-  padding: 16px 18px;
-  border-radius: 12px;
-  border: 1px solid var(--keyline-surface-border);
-  background: color-mix(in srgb, var(--keyline-text-primary) 2%, transparent);
   font-size: 13px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -1227,7 +1245,19 @@
   gap: 8px;
 }
 
+.kl-pd-installed-card .kl-pack-sanitize-list {
+  padding-inline-start: 0;
+  gap: 0;
+}
+
+.kl-pd-installed-card .kl-market-acquired-item {
+  min-height: 34px;
+  color: var(--keyline-text-primary);
+  border-block-start: 1px solid var(--keyline-surface-border);
+}
 .kl-pd-installed-actions {
+  border-top: 1px solid var(--keyline-surface-border);
+  padding-top: 14px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1236,6 +1266,26 @@
   margin-top: 4px;
 }
 
+.kl-pd-installed-actions .keyline-button[data-variant="filled"] {
+  --keyline-button-fill: var(--pp-primary-bg, var(--keyline-text-primary));
+  --keyline-button-hover-fill: var(--pp-primary-hover, var(--keyline-text-primary));
+  --keyline-button-focus-fill: var(--keyline-button-hover-fill);
+  --keyline-button-pressed-fill: var(--keyline-button-hover-fill);
+  color: var(--pp-accent-fg, var(--keyline-surface-dialog));
+}
+.kl-pd-installed-actions .keyline-button:first-child { margin-inline-end: auto; }
+.kl-pd-installed-actions .kl-pd-primary-btn,
+.kl-market-share-modal .kl-pd-primary-btn,
+.kl-pd-schedule-setup .kl-pd-primary-btn {
+  height: var(--keyline-control-height);
+  padding-inline: 12px;
+  max-width: 100%;
+  background: var(--pp-primary-bg, var(--keyline-text-primary));
+  color: var(--pp-accent-fg, var(--keyline-surface-dialog));
+  border-radius: var(--keyline-radius-control);
+  font-weight: var(--keyline-font-weight-medium);
+  box-shadow: none;
+}
 .kl-pd-loading {
   padding: 64px 24px;
   text-align: center;

@@ -45,11 +45,11 @@ test("mobile approvals default to one send and show the actual message and attac
       { id: "approve_and_auto_send", label: "以后自动发送", recommended: true },
       { id: "reject", label: "取消发送", tone: "destructive" },
     ],
-    detail: { endpointId: "ep", externalChatId: "chat", text: "完整正文见附件", attachments: [{ name: "报价.pdf" }] },
+    detail: { endpointId: "ep", externalChatId: "chat", text: "完整正文见附件", attachments: [{ name: "报价.pdf" }, { name: "清单.csv" }] },
   };
   const html = renderToStaticMarkup(h(MobileApprovalCard, { store, approval }));
   assert.match(html, /完整正文见附件/);
-  assert.match(html, /报价\.pdf/);
+  assert.match(html, /<ul[^>]*aria-label="(?:附件|Attachments)"[^>]*><li>.*报价\.pdf.*<\/li><li>.*清单\.csv.*<\/li><\/ul>/s);
   assert.doesNotMatch(html, /已截短的摘要|添加说明/);
   const choices = [...html.matchAll(/role="radio" aria-checked="(true|false)"[^>]*>(.*?)<\/button>/gs)];
   assert.equal(choices.length, 2);
@@ -75,9 +75,25 @@ test("mobile task rows show the project independently of plain file summaries", 
     })),
   };
   const html = renderToStaticMarkup(h(MobileTasksTab, { store }));
+  // Project opens a dialog, independently of which task status is selected.
+  assert.match(html, /aria-haspopup="dialog"[^>]*>.*role="tablist"/);
+  assert.doesNotMatch(html.split('role="tablist"')[1].split('</div>')[0], /aria-haspopup="dialog"/);
   assert.equal(html.match(/class="task-project-label"/g)?.length, 1);
   assert.match(html, /class="m-task-owner"><span class="task-project-label"[^>]*--task-project-color:#0f766e[^>]*>春季活动<\/span>/);
   assert.equal(html.match(/<p class="m-task-summary">图册\.html<\/p>/g)?.length, 2);
+});
+
+test("task rows keep a distinct summary while avoiding a repeated request", () => {
+  const store = {
+    workstationOnline: true, agentsById: new Map(), pendingApprovals: [], projects: [],
+    matters: ["核对报价", "整理名单"].map((title, i) => ({
+      task: { id: String(i), title, text: i ? "分地区整理" : title, status: "completed", updatedAt: 1 },
+      disposition: "needs_action", matterPhase: "completed", pendingDecisionCount: 0,
+    })),
+  };
+  const html = renderToStaticMarkup(h(MobileTasksTab, { store }));
+  assert.equal(html.match(/核对报价/g)?.length, 1);
+  assert.match(html, /<p class="m-task-summary">分地区整理<\/p>/);
 });
 
 async function render(text, props = {}) {

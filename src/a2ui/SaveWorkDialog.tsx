@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button } from "../../packages/ui/index.js";
+import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type { SaveWorkEffect } from "../../packages/agent/a2ui.ts";
 import type { WorkDetail, WorkSaveInput, WorkTask } from "../../packages/agent/work-history-types.ts";
 import { type WorkBinding, type ResolvedWorkFile, workFilePayload } from "../shared/work-save.ts";
@@ -73,13 +73,17 @@ export function SaveWorkDialog({ request, toolId, question, binding, origin, onC
       setSaved(detail);onSaved(detail);
     } catch(e) {setError(String(e));} finally {lock.current=false;setBusy(false);}
   };
+  const resultLabel = files.length
+    ? tr("本次结果和 {n} 份材料","Result and {n} files",{n:files.length})
+    : tr("本次结果","Result");
   return <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true" aria-label={tr("保存到任务","Save to task")}
     onKeyDown={e=>{
       e.stopPropagation();
       if(e.key==="Escape" && !busy) onClose();
       if(e.key==="Tab") {
-        const nodes=form.current?.querySelectorAll<HTMLElement>("button:enabled,input:enabled,summary");
-        if(nodes?.length && e.target===nodes[e.shiftKey?0:nodes.length-1]) {
+        const nodes=Array.from(form.current?.querySelectorAll<HTMLElement>("button:enabled,input:enabled,summary") ?? [])
+          .filter(node => node.getClientRects().length);
+        if(nodes.length && e.target===nodes[e.shiftKey?0:nodes.length-1]) {
           e.preventDefault();nodes[e.shiftKey?nodes.length-1:0].focus();
         }
       }
@@ -87,9 +91,9 @@ export function SaveWorkDialog({ request, toolId, question, binding, origin, onC
     <form ref={form} className="a2ui-secret-sheet work-save" onSubmit={e=>{e.preventDefault();void save();}}>
       <strong className="a2ui-secret-title">{saved ? tr("已保存到「{name}」","Saved to “{name}”",{name:saved.title}) : tr("保存到任务","Save to task")}</strong>
       {saved ? <>
-        <p className="a2ui-secret-desc">{tr("结果和 {n} 份材料已留存，未发送消息。","Result and {n} materials saved. No message sent.",{n:files.length})}</p>
+        <p className="a2ui-secret-desc">{tr("{result}已保存，未发送消息。","{result} saved. No message sent.",{result:resultLabel})}</p>
         <div className="a2ui-secret-actions">
-          <Button type="button" size="small" variant="glass" onClick={onClose}>{tr("完成","Done")}</Button>
+          <Button type="button" size="small" variant="text" onClick={onClose}>{tr("完成","Done")}</Button>
           <Button type="button" size="small" variant="filled" autoFocus onClick={async()=>{
             try {
               await rpc("work_history_get",{orgId,taskId:saved.id});
@@ -99,29 +103,31 @@ export function SaveWorkDialog({ request, toolId, question, binding, origin, onC
           }}>{tr("查看任务","View task")}</Button>
         </div>
       </> : <>
-        <div className="work-save-switch">{[false,true].map(v=>
-          <button type="button" key={String(v)} disabled={busy} aria-pressed={v===existing} onClick={()=>{setExisting(v);setError("");}}>
-            {v?tr("已有任务","Existing task"):tr("新建任务保存","New task")}</button>)}</div>
-        {!existing ? <input className="a2ui-secret-input" autoFocus aria-label={tr("任务名称","Task title")} maxLength={120}
+        <SegmentedCapsule className="work-save-switch" aria-label={tr("保存位置","Save destination")}>
+          {[false,true].map(v=>
+          <Button variant="capsule" key={String(v)} disabled={busy} aria-pressed={v===existing} onClick={()=>{setExisting(v);setError("");}}>
+            {v?tr("已有任务","Existing task"):tr("新建任务","New task")}</Button>)}
+        </SegmentedCapsule>
+        {!existing ? <input className="a2ui-secret-input" autoFocus aria-label={tr("任务名称","Task title")} placeholder={tr("任务名称","Task title")} maxLength={120}
           value={title} disabled={busy} onChange={e=>setTitle(e.target.value)} /> :
           taskId ? <div className="work-save-target"><span>{current?.title ?? (pending?tr("读取中…","Loading…"):tr("任务不可用","Task unavailable"))}
-            {current?.project && " · "+current.project}</span>
+            {current && <small>{[current.project,current.owner].filter(Boolean).join(" · ")}</small>}</span>
             <button type="button" autoFocus disabled={busy} onClick={()=>{setTask(undefined);setTaskId(undefined);setTasks([]);}}>{tr("更换","Change")}</button></div>
           : <><input className="a2ui-secret-input" type="search" autoFocus value={query}
-              placeholder={tr("查找已有任务","Search tasks")} onChange={e=>{setTasks([]);setQuery(e.target.value);}}/>
+              aria-label={tr("查找已有任务","Search tasks")} placeholder={tr("查找已有任务","Search tasks")} onChange={e=>{setTasks([]);setQuery(e.target.value);}}/>
             <div className="work-save-list">{pending ? tr("查找中…","Searching…") : !tasks.length ? tr("没有匹配的任务","No tasks found")
               :tasks.map(t=><button type="button" key={t.id} onClick={()=>setTaskId(t.id)}>{t.title}
                 <small>{[t.project,t.owner,new Date(t.updatedAt).toLocaleDateString()].filter(Boolean).join(" · ")}</small></button>)}</div></>}
-        <details className="work-save-details"><summary>{tr("本次结果和 {n} 份材料","Result and {n} materials",{n:files.length})}</summary>
-          <ul>{names.map((name,i)=><li key={i}>{name}{files[i].batch ? " · "+files[i].batch : ""}</li>)}</ul>
-          <p>{question}</p><p>{effect.summary}</p>
+        <details className="work-save-details"><summary>{resultLabel}</summary>
+          {!!names.length && <ul>{names.map((name,i)=><li key={i}>{name}{files[i].batch ? " · "+files[i].batch : ""}</li>)}</ul>}
+          {question && <p>{question}</p>}<p>{effect.summary}</p>
           {effect.data && <details><summary>{tr("比较数据","Comparison data")}</summary><pre>{JSON.stringify(effect.data,null,2)}</pre></details>}
         </details>
-        <p className="a2ui-secret-desc">{stale?tr("原任务已有更新，请重新核对材料或另存为新任务。","The task changed. Check your materials or save a new task."):
-          existing?tr("追加一版结果和材料，保留历史版本。不会发送消息或重开任务。","Keep prior versions. No message will be sent or task reopened."):
-          tr("保存为已完成任务，供下次继续。不会启动伙伴。","Save as a completed task without starting an agent.")}</p>
+        <p className="a2ui-secret-desc" role={stale ? "alert" : undefined}>{stale?tr("原任务已有更新，请重新核对材料或另存为新任务。","The task changed. Check your materials or save a new task."):
+          existing?tr("保留历史版本，不发消息，不重开任务。","Keep prior versions. No message will be sent or task reopened."):
+          tr("存为已完成任务，不发消息，不启动伙伴。","Save as completed without sending a message or starting an agent.")}</p>
         <div className="a2ui-secret-actions">
-          <Button type="button" size="small" variant="glass" disabled={busy} onClick={onClose}>{tr("取消","Cancel")}</Button>
+          <Button type="button" size="small" variant="text" disabled={busy} onClick={onClose}>{tr("取消","Cancel")}</Button>
           <Button type="submit" size="small" variant="filled" disabled={disabled}>{busy?tr("保存中…","Saving…"):tr("确认保存","Confirm save")}</Button>
         </div>
       </>}

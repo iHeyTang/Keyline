@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { ScheduleRevisionPatch as Patch, ScheduleRevisionDetail as Detail, ScheduleRevisionPreview } from "../../packages/agent/schedule-revisions.ts";
 import type { ScheduleSimulation } from "../../packages/agent/schedule-evidence.ts";
 import { nextRun, ruleClock, scheduleChanges, timing, weekdays } from "../shared/schedule-revision";
+import { RevisionSelect } from "./RevisionSelect";
 import { useI18n } from "../shared/i18n";
 import "./proactive-draft.css";
 import "./schedule-revision.css";
@@ -114,10 +115,10 @@ export function ScheduleRevision(props:Props) {
       {current.enabled && <div className="pd-note">{tr("下次执行","Next run")} · {nextRun(current,isEn)}</div>}
     </div>
     <div className="pd-line pd-actions">
-      <button type="button" className="pd-quiet" onClick={onClose}>{tr("完成","Done")}</button>
-      {!!detail.history.length && <button type="button" onClick={()=>{setConfirm(false);setHistory(true);}}>
+      {!!detail.history.length && <button type="button" className="pd-quiet" onClick={()=>{setConfirm(false);setHistory(true);}}>
         {tr("查看或恢复旧版","Review or restore")}
       </button>}
+      <button type="button" className="pd-primary" onClick={onClose}>{tr("完成","Done")}</button>
     </div>
   </div>;
   if (history && !version) return <div className="pd-draft sr-panel">
@@ -164,25 +165,25 @@ export function ScheduleRevision(props:Props) {
       <div className="sr-context">{secondary}</div>
       {changedSinceRun && <div role="status" className="pd-note">{tr("规则已修改，以下调整以最新版为准。请核对后再确认。","The schedule has changed. Review the latest settings before confirming.")}</div>}
       {history && <label className="pd-field">{tr("本机版本记录","Local history")}
-        <select value={version} disabled={confirm} onChange={e=>{setVersion(e.target.value);setError("");}}>
+        <RevisionSelect value={version} disabled={confirm} onChange={e=>{setVersion(e.target.value);setError("");}}>
           {detail.history.map((v,i)=><option key={v.id} value={v.id}>
             {i?tr("前 {n} 版","{n} revisions ago",{n:i+1}):tr("上一版","Previous")} · {new Date(v.at).toLocaleString(locale)}
           </option>)}
-        </select>
+        </RevisionSelect>
       </label>}
       {edit && !history && !confirm && <>
         <div className="pd-line">
           <label className="pd-field">{tr("重复方式","Repeat")}
-            <select value={cadence} onChange={e=>correct({cadence:e.target.value as Patch["cadence"],weekday:undefined})}>
+            <RevisionSelect value={cadence} onChange={e=>correct({cadence:e.target.value as Patch["cadence"],weekday:undefined})}>
               {current.cadence==="once" && <option value="once">{tr("单次","Once")}</option>}
               <option value="hourly">{tr("每小时","Hourly")}</option><option value="daily">{tr("每天","Daily")}</option>
               <option value="weekdays">{tr("工作日","Weekdays")}</option><option value="weekly">{tr("每周","Weekly")}</option>
-            </select>
+            </RevisionSelect>
           </label>
-          {cadence==="weekly" && <label className="pd-field">{tr("星期","Day")}<select value={patch.weekday ?? clock.weekday}
+          {cadence==="weekly" && <label className="pd-field">{tr("星期","Day")}<RevisionSelect value={patch.weekday ?? clock.weekday}
             onChange={e=>correct({weekday:Number(e.target.value),shiftMinutes:undefined})}>
             {weekdays(isEn).map((name,i)=><option key={name} value={i}>{name}</option>)}
-          </select></label>}
+          </RevisionSelect></label>}
           <label className="pd-field">{tr("执行时间","Time")}
             <input type="time" value={patch.time ?? (patch.shiftMinutes && next ? ruleClock(next).time : clock.time)}
               onChange={e=>correct({time:e.target.value,shiftMinutes:undefined})}/>
@@ -192,18 +193,18 @@ export function ScheduleRevision(props:Props) {
           <textarea rows={3} value={patch.text ?? current.text} onChange={e=>correct({text:e.target.value})}/>
         </label>
         {!!(patch.text ?? current.text).trim() && <label className="pd-field">{tr("执行伙伴","Partner")}
-          <select value={patch.targetAgentId ?? current.targetAgentId ?? ""} onChange={e=>correct({targetAgentId:e.target.value||undefined})}>
+          <RevisionSelect value={patch.targetAgentId ?? current.targetAgentId ?? ""} onChange={e=>correct({targetAgentId:e.target.value||undefined})}>
             {!current.targetAgentId && <option value="">{tr("默认伙伴","Default partner")}</option>}
             {agents.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
-          </select>
+          </RevisionSelect>
         </label>}
         {current.toolId && <label className="pd-field">{tr("小工具检查后何时继续处理","When to continue after checking")}
-          <select value={patch.toolGateMode ?? current.toolGateMode ?? "always"}
+          <RevisionSelect value={patch.toolGateMode ?? current.toolGateMode ?? "always"}
             onChange={e=>correct({toolGateMode:e.target.value as Patch["toolGateMode"]})}>
             <option value="always">{tr("每次处理","Every check")}</option>
             <option value="on_non_empty">{tr("工具有结果时","If there is a result")}</option>
             <option value="on_change">{tr("工具结果变化时","Only if the tool result changes")}</option>
-          </select>
+          </RevisionSelect>
         </label>}
         <label className="pd-check"><input type="checkbox" checked={!!(patch.onlyNotifyOnChange ?? current.onlyNotifyOnChange)}
           onChange={e=>correct({onlyNotifyOnChange:e.target.checked})}/>{tr("仅在最终结果有变化时提醒","Notify only when the final result changes")}</label>
@@ -213,7 +214,7 @@ export function ScheduleRevision(props:Props) {
       {preview && next && <>
         <div className="sr-change" aria-live="polite">
           {diffs.map(d=><div key={d.label}>
-            <span>{d.label}</span><div><span>{d.before}</span><span aria-hidden="true"> → </span><b>{d.after}</b></div>
+            <span>{d.label}</span><div><span>{d.before}</span><span className="sr-arrow" aria-hidden="true"> → </span><b>{d.after}</b></div>
           </div>)}
           {!diffs.some(d=>d.label===tr("执行时间","Schedule")) &&
             <div><span>{tr("执行时间","Schedule")}</span><div>{timing(next,isEn)}</div></div>}
@@ -233,9 +234,9 @@ export function ScheduleRevision(props:Props) {
       {!issue && !preview && <div role="status">{tr("正在核对调整…","Checking changes…")}</div>}
       {issue && <div className="pd-error" role="alert">{issue} {/刷新/.test(issue) && refresh}</div>}
       <div className="pd-line pd-actions">
+        {!confirm && !receipt && props.alternative && <div className="sr-send">{props.alternative}</div>}
         {confirm ? <button type="button" className="pd-quiet" onClick={()=>setConfirm(false)}>{tr("返回","Back")}</button>
           : receipt ? <button type="button" className="pd-quiet" onClick={()=>setHistory(false)}>{tr("返回","Back")}</button>:close}
-        {!confirm && !receipt && props.alternative}
         {!history && !confirm && <button type="button" onClick={()=>setEdit(!edit)}>
           {edit ? tr("收起编辑","Hide editor") : tr("修改方案","Edit changes")}</button>}
         <button type="button" className="pd-primary" disabled={!preview || !!error} onClick={()=>void save()}>

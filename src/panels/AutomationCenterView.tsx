@@ -644,11 +644,10 @@ export function AutomationCenterView({
                   <span className="pp-auto-rule-icon" data-kind={scenario.kind} data-active="true">
                     {scenario.kind === "schedule" ? <ClockGlyph /> : <FolderGlyph />}
                   </span>
-                  <span className="pp-auto-starter-badge">{scenario.badge}</span>
                 </div>
-                <div className="pp-auto-starter-title">{scenario.title}</div>
+                <div className="pp-auto-starter-title">{scenario.title}<span className="pp-nl-auto-inline-tag">{scenario.badge}</span></div>
                 <p className="pp-auto-starter-desc">{scenario.description}</p>
-                <span className="pp-auto-starter-cta">{tr("生成草稿 →", "Generate draft →")}</span>
+                <span className="pp-auto-starter-cta">{tr("生成草稿", "Create draft")}</span>
               </button>
             ))}
           </div>
@@ -813,22 +812,22 @@ export function AutomationCenterView({
           )}
 
           {focusedRule && focusedRule.kind === "signal_flow" && (
-            <section className="pp-auto-ledger-card" aria-label={tr("来源记录去重账本", "Source deduplication ledger")}>
+            <section className="pp-auto-ledger-card" aria-label={tr("来源记录", "Source records")}>
               <div className="pp-auto-ledger-head">
                 <span>
                   {isEn ? (
                     <>
-                      Source deduplication: tracking <strong>{flowEntities.length}</strong> external {flowEntities.length === 1 ? "record" : "records"} (
+                      Tracking <strong>{flowEntities.length}</strong> source {flowEntities.length === 1 ? "record" : "records"} (
                       {flowEntities.filter((e) => e.status === "ignored").length} ignored)
                     </>
                   ) : (
                     <>
-                      来源去重记录：已追踪 <strong>{flowEntities.length}</strong> 条外部记录（
+                      已跟踪 <strong>{flowEntities.length}</strong> 条来源记录（
                       {flowEntities.filter((e) => e.status === "ignored").length} 条已忽略）
                     </>
                   )}
                 </span>
-                <Button variant="text" size="small" onClick={() => setShowFlowEntities((v) => !v)}>
+                <Button variant="text" size="small" aria-expanded={showFlowEntities} onClick={() => setShowFlowEntities((v) => !v)}>
                   {showFlowEntities ? tr("收起记录", "Hide Records") : tr("查看记录", "View Records")}
                 </Button>
               </div>
@@ -1121,8 +1120,8 @@ export function AutomationCenterView({
             <div className="pp-auto-section-bar">
               <span className="pp-auto-section-label">
                 {selectedProject
-                  ? tr("{name} 的无人值守规则", "Unattended Rules for {name}", { name: selectedProject.name })
-                  : tr("全部无人值守规则", "All Unattended Rules")}
+                  ? tr("{name} 的自动化规则", "Automation rules for {name}", { name: selectedProject.name })
+                  : tr("全部自动化规则", "All automation rules")}
               </span>
               <div style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
                 <span className="pp-auto-section-meta">

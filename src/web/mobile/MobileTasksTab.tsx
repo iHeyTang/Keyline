@@ -141,30 +141,34 @@ export function MobileTasksTab({
         </div>
       )}
 
-      <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
+      <div className="m-task-filters">
         {activeProjects.length > 0 && (
           <button
             type="button"
-            className={`m-chip${projectFilter !== "all" ? " is-active" : ""}`}
+            aria-haspopup="dialog"
+            aria-expanded={projectSheetOpen}
+            className={`m-chip m-task-project-filter${projectFilter !== "all" ? " is-active" : ""}`}
             onClick={() => setProjectSheetOpen(true)}
           >
             <span>{selectedProjectLabel}</span>
             <ChevronDownIcon />
           </button>
         )}
-        {filterChips.map((chip) => (
-          <button
-            key={chip.id}
-            type="button"
-            role="tab"
-            aria-selected={filter === chip.id}
-            className={`m-chip${filter === chip.id ? " is-active" : ""}`}
-            onClick={() => setFilter(chip.id)}
-          >
-            <span>{chip.label}</span>
-            {chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
-          </button>
-        ))}
+        <div className="m-chip-rail" role="tablist" aria-label={tr("任务筛选", "Task filters")}>
+          {filterChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              role="tab"
+              aria-selected={filter === chip.id}
+              className={`m-chip${filter === chip.id ? " is-active" : ""}`}
+              onClick={() => setFilter(chip.id)}
+            >
+              <span>{chip.label}</span>
+              {chip.count > 0 && <span className="m-chip-count">{chip.count}</span>}
+            </button>
+          ))}
+        </div>
       </div>
 
       {store.loading ? (
@@ -233,7 +237,7 @@ export function MobileTasksTab({
                     <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
                   </div>
 
-                  {summary && <p className="m-task-summary">{summary}</p>}
+                  {summary && summary.trim() !== matter.task.title?.trim() && <p className="m-task-summary">{summary}</p>}
 
                   <div className="m-task-foot">
                     <div className="m-task-owner">

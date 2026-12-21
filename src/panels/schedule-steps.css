@@ -23,7 +23,18 @@
 }
 .pp-sched-var > * { flex: 1 1 135px; min-width: 0; }
 .pp-sched-review summary { cursor: pointer; font-weight: 500; }
-.pp-sched-review ol { padding-inline-start: 20px; margin: 8px 0; }
+.pp-sched-review dl {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  padding-block: 10px;
+  margin: 10px 0;
+  border-block: 1px solid var(--pp-hairline);
+}
+.pp-sched-review dd { margin: 0; }
+.pp-sched-review dt { color: var(--keyline-text-secondary); font-size: 12px; }
+.pp-sched-review summary::marker { color: var(--keyline-text-secondary); }
 .pp-schedule-editor .pp-sched-minute { flex: 0 0 116px; }
 .pp-schedule-editor .pp-auto-advanced-badge {
   overflow: hidden;

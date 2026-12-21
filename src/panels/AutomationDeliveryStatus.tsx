@@ -52,11 +52,11 @@ export function AutomationDeliveryStatus({ receipt, orgId, detail, onSetupSource
   if (!detail && !needsAction) return <span className="pp-auto-badge" title={[info, receipt.reason].filter(Boolean).join(" · ")}>{labels[status]}</span>;
   return <div className="pp-auto-delivery" data-detail={detail || undefined} data-attention={needsAction || undefined} aria-live="polite">
     <div className="pp-auto-delivery-info">
-      <strong>{labels[status]}</strong> {info}
-      {(receipt.reason || error) && <div>{error || receipt.reason}</div>}
-      {detail && receipt.externalMessageId && <div>{tr("渠道回执", "Channel receipt")} {receipt.externalMessageId}</div>}
+      <div className="pp-delivery-meta"><strong>{labels[status]}</strong><span>{info}</span></div>
+      {(receipt.reason || error) && <div role={error ? "alert" : undefined}>{error || receipt.reason}</div>}
+      {detail && receipt.externalMessageId && <details><summary>{tr("渠道回执", "Channel receipt")}</summary>{receipt.externalMessageId}</details>}
     </div>
-    {needsAction && <div className="pp-auto-delivery-actions">
+    {needsAction && <div className="pp-auto-delivery-actions" aria-busy={busy}>
       {status === "unknown" ? <>
         <Button variant="text" size="small" disabled={busy} onClick={() => void run("automation_delivery_confirm", true)}>{tr("已核实收到", "Confirmed received")}</Button>
         <Button variant="text" size="small" disabled={busy} onClick={() => void run("automation_delivery_confirm", false)}>{tr("已核实未收到", "Confirmed missing")}</Button>

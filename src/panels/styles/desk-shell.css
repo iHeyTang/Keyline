@@ -306,7 +306,9 @@
   display: flex;
   flex-direction: column;
   background: transparent;
-  overflow: hidden;
+  /* The task rail and panels own their own scrollports. A focused control
+     must never scroll this shell into the space reserved for a closed pane. */
+  overflow: clip;
 }
 
 /* Top Header Bar Inside Right Content Column (Continuous macOS Window Drag Region) */
@@ -1044,6 +1046,7 @@
 }
 
 .pp-sidebar-nav-primary {
+  container: nav-primary / inline-size;
   flex: none;
   display: flex;
   flex-direction: column;
@@ -1367,6 +1370,13 @@
   line-height: 1;
 }
 
+/* Keep the destination legible when two badges share a narrow sidebar.
+   The full counts remain in the button title and accessible name. */
+.pp-count-short { display: none; }
+@container nav-primary (max-width: 154px) {
+  .pp-nav-item[data-split-counts] .pp-count-short { display: inline; }
+  .pp-nav-item[data-split-counts] .pp-count-long { display: none; }
+}
 .pp-tab-badge[data-tone="warn"] {
   background: var(--keyline-status-warning);
   color: #ffffff;

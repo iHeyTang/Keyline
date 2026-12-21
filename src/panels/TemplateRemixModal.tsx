@@ -1374,14 +1374,14 @@ export function TemplateRemixModal({
                               </div>
                             </label>
                             {event.examples?.length ? (
-                              <details className="kl-pack-check-sub" style={{ marginInlineStart: 22 }}>
-                                <summary style={{ cursor: "pointer" }}>{tr("看模拟数据和预期结果", "View simulated inputs and outcomes")}</summary>
+                              <details className="kl-pack-check-sub kl-pack-sample">
+                                <summary>{tr("看模拟数据和预期结果", "View simulated inputs and outcomes")}</summary>
                                 {event.examples.map((example, i) => (
-                                  <div key={i} style={{ marginBlock: 5, overflowWrap: "anywhere" }}>
-                                    {Object.entries(example.fields).map(([k, v]) => k + " = " + (v || tr("空", "empty"))).join(listSep) || example.title}
-                                    {" → "}{example.matches === undefined ? tr("配置后核对筛选条件", "Check the filter during setup")
+                                  <div key={i} className="kl-pack-sample-row">
+                                    <span>{Object.entries(example.fields).map(([k, v]) => k + " = " + (v || tr("空", "empty"))).join(listSep) || example.title}</span>
+                                    <strong>{example.matches === undefined ? tr("配置后核对筛选条件", "Check the filter during setup")
                                       : !example.matches ? tr("不命中，跳过", "Filtered out")
-                                      : tr("命中，进入后续判断", "Matched for further evaluation")}
+                                      : tr("命中，进入后续判断", "Matched for further evaluation")}</strong>
                                   </div>
                                 ))}
                                 <div>{tr("仅模拟新增数据的筛选，不读取账号、不执行操作。", "Only the filter is simulated. No accounts accessed or actions performed.")}</div>

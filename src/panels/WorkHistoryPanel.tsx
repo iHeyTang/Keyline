@@ -1,3 +1,5 @@
+import { CapsuleSelect } from "../../packages/ui/index.js";
+import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
@@ -173,6 +175,7 @@ function History(props: Props) {
       if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); back(); }
     }}>
     {!open && best ? <div className="wh-row wh-suggestion">
+      <WorkHistoryIcon kind="history" />
       <button type="button" className="wh-candidate" onClick={() => more ? list() : show(best.id)}
         title={[best.title, best.owner, best.project, best.reason, displayDate(best.updatedAt,locale)].filter(Boolean).join(" · ")}>
         <strong>{more ? tr("找到 {n} 个相关任务", "{n} related tasks", {n:candidates.length}) : best.title}</strong>
@@ -183,9 +186,10 @@ function History(props: Props) {
           more ? tr("选择任务", "Choose") : best.status === "closed" || best.status === "cancelled"
           ? tr("查看上次结果", "View previous") : tr("接着做", "Continue")}
       </button>
-      <button type="button" aria-label={tr("忽略历史建议", "Dismiss history")} onClick={close}>×</button>
+      <button type="button" aria-label={tr("忽略历史建议", "Dismiss history")} onClick={close}><WorkHistoryIcon kind="dismiss" /></button>
     </div> : <>
-      {search && <div className="wh-row">
+      {search && <div className="wh-row wh-search">
+        <WorkHistoryIcon kind="search" />
         <input type="search" value={query} placeholder={tr("搜索任务、材料或成果…","Search tasks, files or results…")}
           aria-label={tr("搜索历史工作","Search work history")} onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
@@ -238,6 +242,8 @@ function Review(props: ReviewProps) {
   useLayoutEffect(() => {
     if (!preview) heading.current?.focus({preventScroll:true});
   }, [preview]);
+  const versionLabel = (index: number) => index === 0 ? tr("最近一次","Latest") :
+    tr("第 {n} 次","Run {n}", {n:task.snapshots.length-index});
   return <div className="wh-review" onKeyDown={e => {
     if (preview || busy) {
       e.stopPropagation();
@@ -248,14 +254,15 @@ function Review(props: ReviewProps) {
     <div className="wh-review" hidden={!!preview}>
       <div className="wh-row wh-heading">
         <button type="button" ref={heading} disabled={busy} onClick={props.back ?? props.onClose}
-          aria-label={props.back ? tr("返回历史任务列表","Back to past tasks") : tr("返回任务","Back to task")}>←</button>
+          aria-label={props.back ? tr("返回历史任务列表","Back to past tasks") : tr("返回任务","Back to task")}><WorkHistoryIcon kind="back" /></button>
         <strong title={task.title}>{task.title}</strong>
-        {task.snapshots.length > 1 && <select aria-label={tr("历史版本","Previous versions")} value={snapshot?.id}
+        {task.snapshots.length > 1 && <CapsuleSelect variant="compact" selectedLabel={versionLabel(snapshot ? task.snapshots.indexOf(snapshot) : 0)}
+          aria-label={tr("历史版本","Previous versions")} value={snapshot?.id}
           title={snapshot && displayDate(snapshot.savedAt,locale)} disabled={busy} onChange={e => setSnapshotId(e.target.value)}>
           {task.snapshots.map((s,i) => <option value={s.id} key={s.id}>
-            {i === 0 ? tr("最近一次","Latest") : tr("第 {n} 次","Run {n}",{n:task.snapshots.length-i})}
+            {versionLabel(i)}
           </option>)}
-        </select>}
+        </CapsuleSelect>}
         <button type="button" disabled={busy} onClick={props.onClose}>{tr("取消","Cancel")}</button>
       </div>
       <Selection key={snapshot?.id ?? task.id} {...props} snapshot={snapshot} busy={busy} setBusy={setBusy} preview={setPreview}/>
@@ -348,6 +355,12 @@ function Selection(props: ReviewProps & {
     closed:tr("已完成","Completed"), active:tr("进行中","Active"), waiting:tr("等待中","Waiting"), cancelled:tr("已终止","Cancelled"),
   };
   const status = [statusText[task.status],task.owner || tr("未指定负责人","Unassigned"),task.project,displayDate(snapshot?.savedAt ?? task.updatedAt, locale)].filter(Boolean).join(" · ");
+  const actionLabels = {
+    tool: tool?.title ?? "",
+    reference: props.referenceToNewTask ? tr("引用到新任务草稿","Quote in new task draft") : tr("引用到当前草稿","Quote in draft"),
+    new: tr("按上次方式新建","Start a similar task"),
+    continue: tr("继续原任务","Continue task"),
+  };
   const buttonText = {
     continue:closed ? tr("带回原任务","Open draft") : tr("接着做","Continue"),
     reference:pickOnly ? tr("引用所选材料","Use files") : tr("引用","Reference"), new:tr("填写新任务","Draft task"), tool:tr("打开工具","Open tool"),
@@ -400,6 +413,7 @@ function Selection(props: ReviewProps & {
     const relation = selection.relations[index];
     const previous = originals.find(o => o.id === relation.oldId);
     const checked = selection.incoming.has(item.id);
+    const revise = (name: string) => tr("更新「{name}」","Revise “{name}”",{name});
     const update = (relation: WorkRelation) => {
       const relations = [...selection.relations]; relations[index] = relation;
       const reused = new Set(selection.reused);
@@ -409,11 +423,13 @@ function Selection(props: ReviewProps & {
     };
     return <div key={item.id}>
       <div className="wh-row wh-material">
-        <input type="checkbox" disabled={busy} checked={checked} aria-label={labels[index]}
+        <input className="keyline-checkbox" type="checkbox" disabled={busy} checked={checked} aria-label={labels[index]}
           onChange={() => { setSelection({...selection,incoming:toggle(selection.incoming,item.id)}); setError(""); }}/>
         <button type="button" className="wh-name" title={item.name} disabled={busy}
           onClick={() => preview([{name:item.name,incoming:item}])}>{labels[index]}</button>
-        {originals.length > 0 && <select aria-label={tr("「{name}」与上次的关系","Relation to previous · {name}",{name:item.name})}
+        {originals.length > 0 && <CapsuleSelect variant="compact" selectedLabel={relation.kind === "revision" && previous
+          ? revise(oldLabels[originals.indexOf(previous)]) : relationText[relation.kind]}
+          aria-label={tr("「{name}」与上次的关系","Relation to previous · {name}",{name:item.name})}
           disabled={busy || !checked} value={relation.kind === "revision" ? "revision:"+relation.oldId : relation.kind}
           onChange={e => {
             const value = e.target.value;
@@ -427,9 +443,9 @@ function Selection(props: ReviewProps & {
           <option value="supplement">{relationText.supplement}</option>
           <option value="batch">{relationText.batch}</option>
           {originals.map((m,i) => <option value={"revision:"+m.id} key={m.id}>
-            {tr("更新「{name}」","Revise “{name}”",{name:oldLabels[i]})}
+            {revise(oldLabels[i])}
           </option>)}
-        </select>}
+        </CapsuleSelect>}
       </div>
       {previous && checked && <div className="wh-row wh-prior">
         <small title={previous.name}>{tr("上次 · {name}", "Previous · {name}", {name:previous.name})}</small>
@@ -441,7 +457,7 @@ function Selection(props: ReviewProps & {
   const file = (m:WorkMaterial) => {
     const older = m.previousId && task.snapshots.flatMap(s => s.materials).find(o => o.id === m.previousId && !o.missing);
     return <div className="wh-row wh-material" key={m.id}>
-      <input type="checkbox" aria-label={m.name} checked={selection.reused.has(m.id)}
+      <input className="keyline-checkbox" type="checkbox" aria-label={m.name} checked={selection.reused.has(m.id)}
         disabled={busy || m.missing || unsupported(m.name)} onChange={() => {
           setSelection({...selection,reused:toggle(selection.reused,m.id)}); setError("");
         }}/>
@@ -461,7 +477,7 @@ function Selection(props: ReviewProps & {
         {!props.initialTaskId && !pickOnly && <button type="button" data-link disabled={busy} onClick={() => void submit(true)}>{tr("查看原任务","View task")}</button>}
       </div>
       {summary && <div className="wh-row wh-material">
-        {!applyTool && <input aria-label={tr("引用上次结论","Quote previous result")} type="checkbox" disabled={busy}
+        {!applyTool && <input aria-label={tr("引用上次结论","Quote previous result")} className="keyline-checkbox" type="checkbox" disabled={busy}
           checked={useSummary} onChange={() => setUseSummary(!useSummary)}/>}
         <button type="button" disabled={busy} className="wh-name" title={summary}
           onClick={() => preview([{name:task.title,text:summary}])}>{tr("上次结论","Previous")} · {summary.split("\n").find(line => line.trim())}</button>
@@ -476,7 +492,7 @@ function Selection(props: ReviewProps & {
       {(outputs.length > 0 || (!applyTool && !pickOnly && documents.length > 0)) && <section>
         <strong>{tr("任务成果","Task outputs")}</strong>{outputs.map(file)}
         {!applyTool && !pickOnly && documents.map(d => <div className="wh-row wh-material" key={d.id}>
-          <input type="checkbox" aria-label={d.title} disabled={busy} checked={docs.has(d.id)} onChange={() => setDocs(toggle(docs,d.id))}/>
+          <input className="keyline-checkbox" type="checkbox" aria-label={d.title} disabled={busy} checked={docs.has(d.id)} onChange={() => setDocs(toggle(docs,d.id))}/>
           <button type="button" className="wh-name" disabled={busy} onClick={() => preview([{name:d.title,docId:d.id}])}>{d.title}</button>
           <small>{tr("文档","Document")}</small>
         </div>)}
@@ -492,7 +508,7 @@ function Selection(props: ReviewProps & {
       <button type="button" data-link onClick={props.refresh}>{tr("刷新","Refresh")}</button>
     </div> : error || toolError ? <div role="alert">{error || toolError}</div>
       : applyTool && canCompare ? <label className="wh-row wh-compare">
-        <input type="checkbox" checked={compare} disabled={busy} onChange={() => setCompare(!compare)}/>
+        <input className="keyline-checkbox" type="checkbox" checked={compare} disabled={busy} onChange={() => setCompare(!compare)}/>
         {tr("将上次结果交给同一工具对比","Compare with the saved result in the same tool")}
       </label>
       : <small className="wh-note">{pickOnly ? tr("仅向工具提供勾选的文件。","Only checked files go to the tool.") : action === "continue" && closed
@@ -501,14 +517,13 @@ function Selection(props: ReviewProps & {
         : applyTool ? tr("只使用勾选的材料，历史版本保留。","Only checked files will be used. History is kept.")
         : tr("勾选的内容将带入草稿，确认后发送。","Review the selected content in your draft before sending.")}</small>}
     <div className="wh-row wh-actions">
-      {!pickOnly && <select aria-label={tr("处理方式","Action")} value={action} disabled={busy}
+      {!pickOnly && <CapsuleSelect variant="compact" selectedLabel={actionLabels[action]} aria-label={tr("处理方式","Action")} value={action} disabled={busy}
         onChange={e => { setAction(e.target.value as WorkChoice["action"]); setError(""); }}>
-        {tool && <option value="tool">{tool.title}</option>}
-        <option value="reference">{props.referenceToNewTask
-          ? tr("引用到新任务草稿","Quote in new task draft") : tr("引用到当前草稿","Quote in draft")}</option>
-        <option value="new">{tr("按上次方式新建","Start a similar task")}</option>
-        {!cancelled && task.agentId && <option value="continue">{tr("继续原任务","Continue task")}</option>}
-      </select>}
+        {tool && <option value="tool">{actionLabels.tool}</option>}
+        <option value="reference">{actionLabels.reference}</option>
+        <option value="new">{actionLabels.new}</option>
+        {!cancelled && task.agentId && <option value="continue">{actionLabels.continue}</option>}
+      </CapsuleSelect>}
       <small>{tr("已选 {n} 项","{n} selected",{n:selected.length + (applyTool ? 0 : docs.size + Number(useSummary))})}</small>
       <button type="button" data-primary disabled={disabled} onClick={() => void submit()}>
         {busy ? tr("读取中…","Loading…") : buttonText[action]}

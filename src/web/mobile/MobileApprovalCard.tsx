@@ -13,6 +13,7 @@ import {
 import { useI18n } from "../../shared/i18n.ts";
 import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import { formatMobileTime, mobileCardSummary } from "./mobile-helpers.ts";
+import { FileIcon } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalCard({
@@ -141,7 +142,9 @@ export function MobileApprovalCard({
         <div className="m-approval-summary m-approval-outgoing">
           {detail.initialDraftText || (!detail.outboundFileNames?.length && approval.summary)}
           {!!detail.outboundFileNames?.length && (
-            <div>{tr("附件：{files}", "Attachments: {files}", { files: detail.outboundFileNames.join("、") })}</div>
+            <ul className="m-approval-files" aria-label={tr("附件", "Attachments")}>
+              {detail.outboundFileNames.map((file, index) => <li key={index}><FileIcon /><span>{file}</span></li>)}
+            </ul>
           )}
         </div>
       ) : (approval.summary || detail.instantSummary || detail.reason) && (
@@ -224,7 +227,7 @@ export function MobileApprovalCard({
                 <span className="m-radio" aria-hidden="true" />
                 <div className="m-cell-body">
                   <div className="m-cell-top">
-                    <span className="m-cell-title" style={{ whiteSpace: "normal" }}>
+                    <span className="m-cell-title">
                       {opt.label}
                     </span>
                     {!outgoing && opt.recommended && (
@@ -232,7 +235,7 @@ export function MobileApprovalCard({
                     )}
                   </div>
                   {opt.description && (
-                    <span className="m-cell-sub" style={{ whiteSpace: "normal" }}>
+                    <span className="m-cell-sub">
                       {opt.description}
                     </span>
                   )}

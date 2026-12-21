@@ -155,11 +155,14 @@ export function SchedulePreview({ tool, agent, gate, onlyChanges, destination, p
       if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: "nearest" });
     }}>
       <summary>{tr("预览执行步骤", "Preview steps")}</summary>
-      <ol>
-        <li>{[when, project, tool].filter(Boolean).join(" · ")}</li>
-        <li>{policy}{prompt && <div className="pp-sched-prompt">{prompt}</div>}</li>
-        <li>{destination || tr("仅保留在工作台", "Workspace only")}{onlyChanges ? tr(" · 最终结果相同时静默", " · Suppress unchanged results") : ""}</li>
-      </ol>
+      <dl>
+        <dt>{tr("触发条件", "Trigger")}</dt>
+        <dd>{[when, project, tool].filter(Boolean).join(" · ")}</dd>
+        <dt>{tr("执行方式", "Action")}</dt>
+        <dd>{policy}{prompt && <div className="pp-sched-prompt">{prompt}</div>}</dd>
+        <dt>{tr("结果去向", "Delivery")}</dt>
+        <dd>{destination || tr("仅保留在工作台", "Workspace only")}{onlyChanges ? tr(" · 最终结果相同时静默", " · Suppress unchanged results") : ""}</dd>
+      </dl>
       <small>{tr("这里只检查配置，不会运行工具、调用模型、对外发送或更改上次结果。", "Configuration only. No tools, models, deliveries or changes to previous results.")}</small>
     </details>
   </div>;

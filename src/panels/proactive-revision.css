@@ -10,7 +10,7 @@
 }
 .pr-history .pr-link:disabled { opacity: .55; cursor: default; }
 .pr-history .pr-link:hover:not(:disabled) { text-decoration: underline; }
-.pr-history .pr-editor { padding: 10px; border-radius: 9px; background: color-mix(in srgb,currentColor 3%,transparent); }
+.pr-history .pr-editor { padding: 12px 0; border-top: 1px solid var(--pd-border); }
 .pr-editor summary { cursor: pointer; color: var(--pd-blue); font-size: 12px; width: fit-content; }
 .pr-editor details[open] > summary { margin-bottom: 5px; }
 .pr-editor .pr-rule { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 9px; align-items: start; }
@@ -21,9 +21,11 @@
 .pr-test > button { justify-self: end; }
 .pr-editor .pr-scope, .pr-pair b, .pr-change b { font-size: 12px; color: var(--keyline-text-secondary, inherit); }
 .pr-pair { grid-template-columns: repeat(2,minmax(0,1fr)); }
-.pr-pair > div, .pr-change { min-width: 0; padding: 7px 9px; border: 1px solid var(--pd-border); border-radius: 7px; }
+.pr-pair > div, .pr-change { min-width: 0; padding: 8px 10px; background: var(--pp-surface-subtle, var(--keyline-state-hover)); border-radius: var(--keyline-radius-control); }
 .pr-pair > div > div, .pr-change > div { white-space: pre-wrap; overflow: auto; max-height: 180px; cursor: text; user-select: text; -webkit-user-select: text; }
-.pr-change[data-change=add], .pr-pair > div:last-child { background: color-mix(in srgb,var(--pd-blue) 6%,transparent); }
+.pr-change { display: grid; grid-template-columns: minmax(44px,auto) minmax(0,1fr); gap: 8px; }
+.pr-pair > div:last-child b { color: var(--pd-blue); }
+.pr-change b, .pr-pair b { font-weight: var(--keyline-font-weight-medium); }
 .pr-change[data-change=add] b { color: var(--pd-blue); }
 .pr-receipt { display: flex; flex-wrap: wrap; align-items: center; }
 .pr-receipt span { flex: 1 1 150px; }

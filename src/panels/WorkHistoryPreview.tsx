@@ -1,3 +1,4 @@
+import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { MatterDocument } from "../../packages/agent/protocol.ts";
@@ -122,17 +123,17 @@ export function WorkPreview({task, sources, onBack}: {task: WorkDetail; sources:
     ? previewChanges(views[0].text, views[1].text) : undefined;
   return <>
     <div className="wh-row">
-      <button type="button" ref={back} onClick={onBack}>← {tr("返回","Back")}</button>
+      <button type="button" ref={back} onClick={onBack}><WorkHistoryIcon kind="back" />{tr("返回","Back")}</button>
       <strong title={sources.map(s => s.name).join(" → ")}>{sources.map(s => s.name).join(" → ")}</strong>
     </div>
     <div className="wh-scroll wh-preview" tabIndex={0}>
       {error ? <div role="alert">{error}</div> : !views.length ? tr("读取中…", "Loading…") : <>
         {views.some(v => v.limited) && <small>{tr("仅预览开头部分", "Showing the beginning only")}</small>}
         {diff ? <>
-          <small>{diff.some(r => r.side !== " ")
-            ? tr("− 上次文字  /  + 本次文字", "− Previous text  /  + Current text")
-            : tr("预览文字一致，版式或图片可能不同。", "The preview text matches. Formatting or images may differ.")}</small>
-          <pre>{diff.map((r,i) => <span key={i} data-side={r.side}>{r.side} {r.text}{"\n"}</span>)}</pre>
+          {diff.some(r => r.side !== " ") ? <div className="wh-legend">
+            <span>{tr("− 上次", "− Previous")}</span><span>{tr("+ 本次", "+ Current")}</span>
+          </div> : <small>{tr("预览文字一致，版式或图片可能不同。", "The preview text matches. Formatting or images may differ.")}</small>}
+          <pre>{diff.map((r,i) => <span key={i} data-side={r.side}><span aria-hidden="true">{r.side}</span>{r.text || "\u00a0"}</span>)}</pre>
         </> : <div className="wh-columns">{views.map((v,i) => <div key={i}>
           {views.length > 1 && <small>{i ? tr("本次","Current") : tr("上次","Previous")}</small>}
           {v.image ? <img src={v.image} alt={v.name}/> : <pre>{v.text}</pre>}
