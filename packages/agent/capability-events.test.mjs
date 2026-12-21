@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-event-tests-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return createTemporaryDirectory(t, "keyline-event-tests-");
 }
 
 function inbound(ep, id = "event-one") {
@@ -18,7 +14,7 @@ function inbound(ep, id = "event-one") {
 }
 
 test("connector batch and both cursors roll back together, retry survives restart and receipts lose their payload", async (t) => {
-  const dir = fixture(t);
+  const { dir, onCleanup } = fixture(t);
   const seed = new AgentStore(dir);
   const ep = seed.connectors.upsertEndpoint({ platform: "webhook", label: "feed" });
   seed.connectors.setCursor(ep.id, "poll_cursor", "before");
@@ -52,7 +48,7 @@ test("connector batch and both cursors roll back together, retry survives restar
   manager.close();
   seed.close();
   const resumed = new AgentStore(dir);
-  t.after(() => resumed.close());
+  onCleanup(() => resumed.close());
   const retry = new ConnectorManager({
     store: resumed.connectors,
     plugins: [{ platform: ep.platform, async poll(ctx) {
@@ -63,7 +59,7 @@ test("connector batch and both cursors roll back together, retry survives restar
     } }],
     onInboundEventObserved: async () => { deliveries++; },
   });
-  t.after(() => retry.close());
+  onCleanup(() => retry.close());
   resumed.connectors.inbox.retryNow(ep.id);
   await retry.pollEndpointOnce(ep.id);
   assert.equal(deliveries, 2);
@@ -74,7 +70,9 @@ test("connector batch and both cursors roll back together, retry survives restar
 });
 
 test("scheduled refresh shares an in-flight poll, and cancellation or provider failure does not save a cursor", async (t) => {
-  const store = new AgentStore(fixture(t));
+  const { dir, onCleanup } = fixture(t);
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const ep = store.connectors.upsertEndpoint({ platform: "webhook", label: "feed" });
   const stop = new AbortController();
   let calls = 0;
@@ -88,7 +86,7 @@ test("scheduled refresh shares an in-flight poll, and cancellation or provider f
       return [inbound(ep)];
     } }],
   });
-  t.after(() => { manager.close(); store.close(); });
+  onCleanup(() => manager.close());
   const result = await Promise.allSettled([manager.pollEndpointOnce(ep.id), manager.pollEndpointOnce(ep.id)]);
   assert.equal(calls, 1);
   assert.deepEqual(result.map(r => r.status), ["rejected", "rejected"]);
@@ -101,7 +99,7 @@ test("scheduled refresh shares an in-flight poll, and cancellation or provider f
 });
 
 test("version watermarks and completed rules survive restarts, equal IDs in other sources remain independent", t => {
-  const dir = fixture(t);
+  const { dir, onCleanup } = fixture(t);
   const store = new AgentStore(dir);
   const ep = store.connectors.upsertEndpoint({platform:"ext:test",label:"test"});
   const first = {...inbound(ep),sourceId:"alpha",resourceId:"ref",resourceVersion:2};
@@ -114,7 +112,7 @@ test("version watermarks and completed rules survive restarts, equal IDs in othe
   inbox.flowDelivery(ep.id,jobs[0].event_id).complete("rule-a");
   store.close();
   const next = new AgentStore(dir);
-  t.after(() => next.close());
+  onCleanup(() => next.close());
   const resumed = next.connectors.inbox;
   assert.equal(resumed.flowDelivery(ep.id,jobs[0].event_id).completed("rule-a"),true);
   assert.equal(resumed.flowDelivery(ep.id,jobs[1].event_id).completed("rule-a"),false);
@@ -127,7 +125,7 @@ test("version watermarks and completed rules survive restarts, equal IDs in othe
 
 test("plugin removal revokes all cloud subscriptions after offline restart without relying on a poll worker", async t => {
   const { CapabilityWebhooks } = await import("./plugins/capability-events.ts");
-  const dir = fixture(t);
+  const { dir, onCleanup } = fixture(t);
   const store = new AgentStore(dir);
   const ep = store.connectors.upsertEndpoint({platform:"ext:generic",label:"test"});
   const sub = {workspace:"space",actor:"account",cloud_origin:"https://example.org", cloud_user:"owner"};
@@ -138,7 +136,7 @@ test("plugin removal revokes all cloud subscriptions after offline restart witho
   manager.close();
   store.close();
   const restored = new AgentStore(dir);
-  t.after(() => restored.close());
+  onCleanup(() => restored.close());
   const deleted = [];
   let owner = "other";
   const hooks = new CapabilityWebhooks(restored.connectors.inbox,()=>({

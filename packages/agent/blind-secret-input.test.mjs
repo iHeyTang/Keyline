@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -17,12 +16,7 @@ import {
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t, prefix = "keyline-secret-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function mcpPost(url, token, body) {
   const res = await fetch(url, {
@@ -37,8 +31,9 @@ async function mcpPost(url, token, body) {
 }
 
 test("boss_request_secret availability, keychain_generic blind flow, and strict zero-leak guardrails", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-secret-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const chief = store.workspace.getAgent("agent:coordinator");
   const toolSecretMap = createInMemoryToolSecretStore();
@@ -63,10 +58,7 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
     },
     () => {},
   );
-  t.after(async () => {
-    await engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Ensure autonomy prompt instructs agents to use boss_request_secret and forbids Terminal/.command workarounds
   const promptText = buildAutonomyProtocolLines({
@@ -285,15 +277,13 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
 });
 
 test("boss_request_secret supports mcp_secret placeholder sync and tool_secret permission gating", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-secret-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const chief = store.workspace.getAgent("agent:coordinator");
   const engine = new AgentEngine(store, async () => null, () => {});
-  t.after(async () => {
-    await engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Register an MCP server with no secrets yet
   const srv = store.workspace.upsertMcpServer({
@@ -426,7 +416,7 @@ test("boss_request_secret supports mcp_secret placeholder sync and tool_secret p
 });
 
 test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leaked secrets, and preserves prompt_secret effect", async (t) => {
-  const root = tempDir(t, "keyline-tool-secrets-");
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-tool-secrets-");
   const pkgAllowed = join(root, "pkg-allowed");
   const pkgDenied = join(root, "pkg-denied");
   const pkgA2ui = join(root, "pkg-a2ui");
@@ -621,7 +611,7 @@ test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leak
     secretStore,
     ({ update }) => { pushedUpdates.push(update); },
   );
-  t.after(() => sessions.closeAll());
+  onCleanup(() => sessions.closeAll());
   const a2uiTool = { ...allowedTool, packageDir: pkgA2ui, hasCustomView: true };
   const initRes = await sessions.initSession(a2uiTool, {});
   assert.match(JSON.stringify(initRes), /CHECKING/);
@@ -657,7 +647,7 @@ test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leak
 });
 
 test("legacy SQLite approval_requests schema upgrades cleanly to accept secret_input", (t) => {
-  const dir = tempDir(t, "keyline-migrate-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrate-");
   const initialStore = new AgentStore(dir);
   seedTestTeam(initialStore.workspace);
   const chief = initialStore.workspace.getAgent("agent:coordinator");
@@ -694,7 +684,7 @@ test("legacy SQLite approval_requests schema upgrades cleanly to accept secret_i
 
   // Re-opening AgentStore should run ensureApprovalActionKindsSchema() cleanly
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const created = store.workspace.createApproval({
     channelId: "channel:general",
     agentId: chief.id,
@@ -713,15 +703,13 @@ test("redactSecretText and redactSecretValues handle nested objects and ignore s
 });
 
 test("boss_request_secret publishes readable guidance to Matter mail and Direct Chat messages with clickable actionUrl", async (t) => {
-  const dir = tempDir(t, "keyline-secret-guide-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-secret-guide-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const chief = store.workspace.getAgent("agent:coordinator");
   const engine = new AgentEngine(store, async () => null, () => {});
-  t.after(async () => {
-    await engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // 1) Matter flow: guidance is posted as a persistent status mail linked via guidanceForApprovalId
   const matter = store.createBackgroundTask({
@@ -861,8 +849,9 @@ test("boss_request_secret publishes readable guidance to Matter mail and Direct 
 });
 
 test("boss_request_secret supports ephemeral_secret one-time flow, target-aware options, and matter-close purge", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-secret-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const chief = store.workspace.getAgent("agent:coordinator");
   const hostCalls = [];
@@ -877,10 +866,7 @@ test("boss_request_secret supports ephemeral_secret one-time flow, target-aware 
     },
     () => {},
   );
-  t.after(async () => {
-    await engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Autonomy prompts explicitly steer one-time passwords to ephemeral_secret
   const promptText = buildAutonomyProtocolLines({

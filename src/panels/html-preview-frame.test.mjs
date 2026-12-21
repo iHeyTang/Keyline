@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import {
   exceedsHtmlPreviewLimit,
@@ -12,7 +13,7 @@ import {
   htmlPreviewWithLinks,
 } from "./html-preview-frame.ts";
 
-const repoRoot = path.resolve(new URL("../..", import.meta.url).pathname);
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
 test("htmlPreviewUrl builds isolated keyline-preview URLs for macOS and Windows", () => {
   const token = "123e4567-e89b-12d3-a456-426614174000";

@@ -1,31 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 // Minimal valid 1x1 transparent PNG
 const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const TINY_PNG_BYTES = Buffer.from(TINY_PNG_BASE64, "base64");
 
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-chat-img-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
-
 test("matter initial prompt & follow-up preserve inputArtifacts without leaking into deliverables and backfill legacy mails", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-chat-img-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // 1. Create a root matter with an image attachment
   const rootTask = store.createBackgroundTask({
@@ -97,14 +89,12 @@ test("matter initial prompt & follow-up preserve inputArtifacts without leaking 
 });
 
 test("run_tool_image_resolve and run_tool_image_read authorize only run-referenced images and fall back to stored artifacts", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-chat-img-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Create a run and seed a real image file + a non-image secret file + an unreferenced image
   const workDir = join(dir, "work");

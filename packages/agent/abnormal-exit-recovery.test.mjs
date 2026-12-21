@@ -8,10 +8,40 @@ import { DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 
-function tempDir(t) {
+function recoveryFixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-abnormal-exit-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  const openResources = new Set();
+  const track = (resource) => {
+    openResources.add(resource);
+    return resource;
+  };
+  t.after(() => {
+    const errors = [];
+    // Close each engine before its store. On Windows, deleting an open
+    // SQLite database can fail and prevent subsequent hooks from running.
+    for (const resource of [...openResources].reverse()) {
+      try {
+        resource.close();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch (error) {
+      errors.push(error);
+    }
+    if (errors.length > 0) throw new AggregateError(errors, "Failed to clean up the recovery fixture");
+  });
+  return {
+    dir,
+    openStore: (options) => track(new AgentStore(dir, options)),
+    closeStore: (store) => {
+      store.close();
+      openResources.delete(store);
+    },
+    openEngine: (store) => track(new AgentEngine(store, async () => ({}), () => {})),
+  };
 }
 
 function attachMockCliRuntime(dir, store, scriptBody) {
@@ -41,8 +71,8 @@ function attachMockCliRuntime(dir, store, scriptBody) {
 }
 
 test("normal exit recovery marks running tasks interrupted without creating an abnormal-exit prompt", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { openStore, closeStore } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
 
   const matter = store1.createBackgroundTask({
@@ -60,10 +90,9 @@ test("normal exit recovery marks running tasks interrupted without creating an a
     channelId: DEFAULT_SECRETARY_CHANNEL_ID,
     agentId: "agent:coder",
   }, "整理季度数据", matter.id);
-  store1.close();
+  closeStore(store1);
 
-  const store2 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-2" });
-  t.after(() => store2.close());
+  const store2 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-2" });
 
   const xray = store2.getMatterXray(matter.id);
   assert.equal(xray.matter.task.status, "interrupted");
@@ -72,25 +101,24 @@ test("normal exit recovery marks running tasks interrupted without creating an a
 });
 
 test("abnormal exit with zero running tasks does not create an empty recovery prompt", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { openStore, closeStore } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
-  store1.close();
+  closeStore(store1);
 
-  const store2 = new AgentStore(dir, {
+  const store2 = openStore({
     abnormalExitReason: "app_crash",
     launchSessionId: "sess-2",
     previousSessionId: "sess-1",
     previousSessionStartedAt: Date.now() - 60_000,
   });
-  t.after(() => store2.close());
 
   assert.equal(store2.getPendingAbnormalExitRecovery(), null);
 });
 
 test("abnormal exit captures matters, grouped parallel subtasks, followups, and direct chats and resumes all in one click", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { dir, openStore, closeStore, openEngine } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
   attachMockCliRuntime(dir, store1, `
 process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "已继续完成" } }) + "\\n");
@@ -200,20 +228,16 @@ process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", 
   }, "帮我总结本周重点事项");
 
   // Simulate abrupt crash (no graceful engine close, raw store close).
-  store1.close();
+  closeStore(store1);
 
   // Launch 2 detects abnormal exit from previous session.
-  const store2 = new AgentStore(dir, {
+  const store2 = openStore({
     abnormalExitReason: "app_crash",
     launchSessionId: "sess-2",
     previousSessionId: "sess-1",
     previousSessionStartedAt: Date.now() - 120_000,
   });
-  const engine2 = new AgentEngine(store2, async () => ({}), () => {});
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  const engine2 = openEngine(store2);
 
   const bundle = engine2.handle("channel_workspace_bundle", { channelId: DEFAULT_SECRETARY_CHANNEL_ID });
   const recovery = bundle.abnormalExitRecovery;
@@ -290,8 +314,8 @@ process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", 
 });
 
 test("live filtering prunes manually resumed tasks, dismiss clears batch, and clean relaunch clears stale records", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { openStore, closeStore, openEngine } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
 
   const taskA = store1.createBackgroundTask({
@@ -324,10 +348,10 @@ test("live filtering prunes manually resumed tasks, dismiss clears batch, and cl
     channelId: DEFAULT_SECRETARY_CHANNEL_ID,
     agentId: "agent:coder",
   }, "执行任务 B", taskB.id);
-  store1.close();
+  closeStore(store1);
 
   // Launch 2 after crash.
-  const store2 = new AgentStore(dir, {
+  const store2 = openStore({
     abnormalExitReason: "app_crash",
     launchSessionId: "sess-2",
     previousSessionId: "sess-1",
@@ -344,17 +368,17 @@ test("live filtering prunes manually resumed tasks, dismiss clears batch, and cl
   assert.equal(filtered.items[0].id, `matter:${taskB.id}`);
 
   // Close cleanly without dismissing Task B -> next clean launch (sess-3) must NOT falsely report abnormal exit.
-  store2.close();
-  const store3 = new AgentStore(dir, {
+  closeStore(store2);
+  const store3 = openStore({
     abnormalExitReason: "none",
     launchSessionId: "sess-3",
     previousSessionId: "sess-2",
   });
   assert.equal(store3.getPendingAbnormalExitRecovery(), null);
-  store3.close();
+  closeStore(store3);
 
   // Verify worker_crash reason and explicit dismiss RPC.
-  const store4 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-4" });
+  const store4 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-4" });
   const taskC = store4.createBackgroundTask({
     requestId: "req-worker-crash",
     title: "任务 C",
@@ -370,17 +394,13 @@ test("live filtering prunes manually resumed tasks, dismiss clears batch, and cl
     channelId: DEFAULT_SECRETARY_CHANNEL_ID,
     agentId: "agent:coder",
   }, "执行任务 C", taskC.id);
-  store4.close();
+  closeStore(store4);
 
-  const store5 = new AgentStore(dir, {
+  const store5 = openStore({
     abnormalExitReason: "worker_crash",
     launchSessionId: "sess-4",
   });
-  const engine5 = new AgentEngine(store5, async () => ({}), () => {});
-  t.after(() => {
-    engine5.close();
-    store5.close();
-  });
+  const engine5 = openEngine(store5);
 
   const workerRec = engine5.handle("abnormal_exit_recovery_get", {});
   assert.ok(workerRec);
@@ -395,8 +415,8 @@ test("live filtering prunes manually resumed tasks, dismiss clears batch, and cl
 });
 
 test("partial selection resumes chosen tasks and redacts secret-bearing direct-chat prompts", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { openStore, closeStore, openEngine } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
 
   const task1 = store1.createBackgroundTask({
@@ -435,17 +455,13 @@ test("partial selection resumes chosen tasks and redacts secret-bearing direct-c
     channelId: DEFAULT_SECRETARY_CHANNEL_ID,
     agentId: "agent:coder",
   }, "请帮我配置密钥 sk-1234567890abcdefghijklmnop");
-  store1.close();
+  closeStore(store1);
 
-  const store2 = new AgentStore(dir, {
+  const store2 = openStore({
     abnormalExitReason: "app_crash",
     launchSessionId: "sess-2",
   });
-  const engine2 = new AgentEngine(store2, async () => ({}), () => {});
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  const engine2 = openEngine(store2);
 
   const rec = engine2.handle("abnormal_exit_recovery_get", {});
   assert.ok(rec);
@@ -469,8 +485,8 @@ test("partial selection resumes chosen tasks and redacts secret-bearing direct-c
 });
 
 test("retains failed items in remainingRecovery when partial batch resume fails", (t) => {
-  const dir = tempDir(t);
-  const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const { openStore, closeStore, openEngine } = recoveryFixture(t);
+  const store1 = openStore({ abnormalExitReason: "none", launchSessionId: "sess-1" });
   seedTestTeam(store1.workspace);
 
   const matter = store1.createBackgroundTask({
@@ -496,17 +512,13 @@ test("retains failed items in remainingRecovery when partial batch resume fails"
     channelId: DEFAULT_SECRETARY_CHANNEL_ID,
     agentId: "agent:coder",
   }, "继续分析日志");
-  store1.close();
+  closeStore(store1);
 
-  const store2 = new AgentStore(dir, {
+  const store2 = openStore({
     abnormalExitReason: "app_crash",
     launchSessionId: "sess-2",
   });
-  const engine2 = new AgentEngine(store2, async () => ({}), () => {});
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  const engine2 = openEngine(store2);
 
   const rec = engine2.handle("abnormal_exit_recovery_get", {});
   assert.ok(rec);

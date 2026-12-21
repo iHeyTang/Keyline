@@ -68,14 +68,15 @@ function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 25) {
 
 test("AsyncCommandManager executes shell command, flushes disk log, strips ANSI, and fires completion callback immediately", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-unit-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const finished = [];
   const manager = new AsyncCommandManager({
     logDir: join(dir, "logs"),
     onJobFinished: (snap) => finished.push(snap),
   });
-  t.after(() => manager.close());
+  t.after(() => {
+    manager.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
 
   const started = manager.start({
     command: isWindows ? "echo BUILD_PASSED& echo line-2" : "printf '\\033[32mBUILD_PASSED\\033[0m\\nline-2\\n'",
@@ -129,15 +130,16 @@ test("AsyncCommandManager executes shell command, flushes disk log, strips ANSI,
 
 test("AsyncCommandManager reports failures, enforces timeouts, suppresses wakeup on cancel, and tracks acknowledgement", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-edge-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const finished = [];
   const manager = new AsyncCommandManager({
     logDir: join(dir, "logs"),
     maxConcurrentPerScope: 2,
     onJobFinished: (snap) => finished.push(snap),
   });
-  t.after(() => manager.close());
+  t.after(() => {
+    manager.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
 
   // 1. Non-zero exit code -> failed + wakeup callback
   const failJob = manager.start({
@@ -228,9 +230,13 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   const store = new AgentStore(join(dir, "agent.sqlite"));
   const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
   t.after(async () => {
-    engine.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
+    try {
+      await engine["mcp"].close();
+    } finally {
+      engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
   });
 
   // Permission classifier checks
@@ -521,8 +527,15 @@ test("Windows restart retains only a scoped, read-only status without replay, ca
 
 test("A planned restart does not replay interrupted steps with unverified Windows commands", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-unknown-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const original = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "before" });
+  let original = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "before" });
+  let store;
+  let engine;
+  t.after(() => {
+    engine?.close();
+    store?.close();
+    original?.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   seedTestTeam(original.workspace);
   const channelId = DEFAULT_SECRETARY_CHANNEL_ID;
   const agentId = "agent:coder";
@@ -535,6 +548,7 @@ test("A planned restart does not replay interrupted steps with unverified Window
   const checkpoint = original.capturePlannedRestartCheckpoint({ reason: "update_restart", autoResume: true });
   assert.equal(checkpoint.items.length, 2);
   original.close();
+  original = undefined;
 
   const logDir = join(dir, "async-commands");
   mkdirSync(logDir, { recursive: true });
@@ -544,9 +558,8 @@ test("A planned restart does not replay interrupted steps with unverified Window
     { ...meta, runId: step.id, jobId, taskId: matter.id, rootTaskId: matter.id },
     { ...meta, runId: chat.id, jobId: "acmd_321fedcba1" },
   ] }));
-  const store = new AgentStore(dir, { abnormalExitReason: "app_crash", launchSessionId: "after", previousSessionId: "before" });
-  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {}, undefined, { plannedResumeDelayMs: 0 });
-  t.after(() => { engine.close(); store.close(); });
+  store = new AgentStore(dir, { abnormalExitReason: "app_crash", launchSessionId: "after", previousSessionId: "before" });
+  engine = new AgentEngine(store, async () => ({ ok: true }), () => {}, undefined, { plannedResumeDelayMs: 0 });
   const reattach = engine.asyncCommands.reattachPersistedJobs.bind(engine.asyncCommands);
   engine.asyncCommands.reattachPersistedJobs = () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform");

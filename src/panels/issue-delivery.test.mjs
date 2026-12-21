@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -79,7 +80,10 @@ test("links are scoped to the saved account site, repository and pull request", 
 
 async function components() {
   const {outputFiles} = await build({
-    stdin:{contents:'export * from "./IssueDelivery.tsx"; export {setLocaleForTest} from "../shared/i18n.ts"',resolveDir:new URL(".",import.meta.url).pathname},
+    stdin:{
+      contents:'export * from "./IssueDelivery.tsx"; export {setLocaleForTest} from "../shared/i18n.ts"',
+      resolveDir:fileURLToPath(new URL(".", import.meta.url)),
+    },
     bundle:true, write:false, format:"cjs", platform:"node", jsx:"automatic", external:["react","react-dom"],
     loader:{".css":"empty"},logLevel:"silent",
   });

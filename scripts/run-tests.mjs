@@ -5,6 +5,8 @@ import { join } from "node:path";
 
 const major = Number(process.versions.node.split(".")[0] || "22");
 const tsFlags = major < 24 ? ["--experimental-transform-types"] : [];
+const fileTimeoutMs = process.env.KEYLINE_TEST_FILE_TIMEOUT_MS;
+const testFlags = fileTimeoutMs ? [`--test-timeout=${fileTimeoutMs}`] : [];
 const agentTests = "packages/agent";
 const uiTests = [
   "src/panels", "src/plugins", "src/settings", "src/shared", "src/web", "packages/ui", "scripts",
@@ -39,7 +41,7 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, [...tsFlags, "--test", ...files], {
+const result = spawnSync(process.execPath, [...tsFlags, "--test", ...testFlags, ...files], {
   stdio: "inherit",
 });
 process.exit(result.status ?? 1);
