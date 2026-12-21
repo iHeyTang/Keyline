@@ -1577,3 +1577,59 @@ test("KeylineCloudService aborts stalled CONNECTING socket on timeout and on exp
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("desktop signup returns challenges without signing in and preserves OAuth PKCE through retries", async (t) => {
+  const { KeylineCloudService } = await import("./keyline-cloud.ts");
+  const { readHumanAnswer } = await import("./human-verification.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-human-test-"));
+  const store = new AgentStore(dir);
+  const email = "new@example.test";
+  const challenge = { id: "test-image", image: "data:image/png;base64,AA==", expiresAt: Date.now() + 60_000 };
+  const required = () => Response.json({ code: "HUMAN_VERIFICATION_REQUIRED", message: "Check image", challenge }, { status: 403 });
+  const human = { id: challenge.id, answer: "00123" };
+  let firstVerifier, count = 0;
+  const service = new KeylineCloudService({
+    store,
+    secrets: { get: async () => null, set: async () => {}, delete: async () => {} },
+    fetchImpl: async (url, init) => {
+      const path = new URL(url).pathname;
+      const body = JSON.parse(init.body);
+      if (path === "/v1/auth/email/code") {
+        assert.equal(body.email, email);
+        if (!body.human) return required();
+        assert.deepEqual(body.human, human);
+        return Response.json({ ok: true, sent: true });
+      }
+      if (path === "/v1/auth/oauth/github/start") return Response.json({ state: "test-state", authorizationUrl: "https://example.test" });
+      assert.equal(path, "/v1/auth/oauth/github/exchange");
+      assert.equal(body.grantCode, "grant-test");
+      assert.ok(body.codeVerifier);
+      firstVerifier ??= body.codeVerifier;
+      assert.equal(body.codeVerifier, firstVerifier);
+      count++;
+      if (!body.human) return required();
+      assert.deepEqual(body.human, human);
+      return Response.json({ code: "EXPIRED", message: "Test grant expired" }, { status: 400 });
+    },
+  });
+  t.after(() => {
+    service.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.deepEqual(readHumanAnswer({ ...human, extra: 1 }), human);
+  assert.throws(() => readHumanAnswer({ id: human.id, answer: "123" }));
+  const first = await service.sendEmailCode({ email });
+  assert.equal(first.sent, false);
+  assert.deepEqual(first.challenge, challenge);
+  assert.equal((await service.sendEmailCode({ email, human })).sent, true);
+  const { state } = await service.startOAuth({ provider: "github" });
+  const request = { provider: "github", grantCode: "grant-test", state };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual((await service.completeOAuth(request)).challenge, challenge);
+    assert.equal(service.isSignedIn(), false);
+  }
+  await assert.rejects(service.completeOAuth({ ...request, human }), /Test grant expired/);
+  assert.equal(count, 3);
+  assert.equal(service.pendingOAuth.has(state), false);
+});

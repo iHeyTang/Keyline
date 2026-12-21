@@ -435,6 +435,7 @@ import {
   type WorkspaceContextSnapshot,
   type WorkspaceStatusBadge,
 } from "./plugins/index.ts";
+import { readHumanAnswer } from "./human-verification.ts";
 import {
   KeylineCloudService,
   normalizeCloudServerUrl,
@@ -6796,6 +6797,7 @@ export class AgentEngine {
         const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
         const inviteCode = typeof args.inviteCode === "string" && args.inviteCode.trim() ? args.inviteCode.trim() : undefined;
         return this.cloudService.sendEmailCode({
+          human: readHumanAnswer(args.human),
           email,
           ...(inviteCode ? { inviteCode } : {}),
           ...(serverUrl ? { serverUrl } : {}),
@@ -6841,11 +6843,13 @@ export class AgentEngine {
         const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
         return (async () => {
           const status = await this.cloudService.completeOAuth({
+            human: readHumanAnswer(args.human),
             provider: rawProvider,
             grantCode,
             ...(state ? { state } : {}),
             ...(serverUrl ? { serverUrl } : {}),
           });
+          if ("challenge" in status) return status;
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
           void this.syncCloudSpaceMemberships().catch(() => {});
           return status;
