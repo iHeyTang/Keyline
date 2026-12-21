@@ -400,7 +400,7 @@ export function CommandPaletteModal({
       {
         id: "cmd:services",
         group: quickCommandsGroup,
-        title: tr("打开套餐与用量", "Open Plans & Usage"),
+        title: tr("打开权益与用量", "Open Benefits & Usage"),
         subtitle: tr("查看 AI 额度、个人云服务和共享资源", "View your AI allowance, personal cloud and shared resources"),
         keywords: ["云服务", "增值服务", "套餐", "中转", "额度", "cloud", "services", "plans", "quota"],
         onSelect: () => onNavigate("settings", "services"),

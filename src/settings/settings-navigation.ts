@@ -15,7 +15,7 @@ const groups = [
   ]],
   ["账号与数据", "Account & Data", [
     ["account", "Keyline 账号", "Keyline Account", "账户 登录 我的设备 远程访问 近期记录 自动上传 同事 工位 login devices remote access recent activity uploads"],
-    ["services", "套餐与用量", "Plans & Usage", "云服务 Cloud services 增值服务 套餐 权益 开通 AI 额度 个人云服务 云服务与用量 多设备访问 中转 我的共享资源 个人资源 私有发布 附件 文件 Add-on Services plans quota personal cloud access across devices my shared resources private publications file transfer"],
+    ["services", "权益与用量", "Benefits & Usage", "套餐与用量 Plans & Usage 云服务 Cloud services 增值服务 套餐 权益 开通 AI 额度 个人云服务 云服务与用量 多设备访问 中转 我的共享资源 个人资源 私有发布 附件 文件 Add-on Services plans quota personal cloud access across devices my shared resources private publications file transfer"],
     ["backup", "备份与恢复", "Backup & Restore"],
   ]],
   ["引擎与扩展", "Runtimes & Extensions", [

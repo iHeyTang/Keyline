@@ -373,7 +373,7 @@ export function AccountSettings({
               <SettingsRow label={tr("个人云服务未开通", "Personal cloud inactive")}
                 description={tr("开通后可远程访问电脑、查看近期记录和同步资料。本机工作和备份不受影响。", "Activate to access computers remotely, view recent activity and sync data. Local work and backups remain available.")}>
                 {onOpenServices && (
-                  <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看套餐", "View plans")}</Button>
+                  <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看权益", "View benefits")}</Button>
                 )}
               </SettingsRow>
             ) : (

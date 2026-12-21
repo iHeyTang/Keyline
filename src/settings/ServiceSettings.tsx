@@ -1,15 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAiUpgrade, personalOffers, personalPlanKinds, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
+import { personalGrants, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { Button } from "../../packages/ui/index.js";
 import { PersonalFiles } from "../panels/TeamFiles";
-import { AiUpgrade, PlanGuide } from "../shared/PlanGuide";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { useNotice } from "../shared/FloatingNotice";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
 import { weeklyResetLabel } from "../shared/ai-allowance";
+import { isWebShellDocument } from "../shared/mobile-web";
 import { SettingsGroup, SettingsRow } from "./controls";
 import { formatQuotaPercent } from "./runtime-quota-presentation";
 import "./service-settings.css";
@@ -18,7 +18,28 @@ const MiB = 1024 * 1024;
 
 type ServiceNavigation = { resourceRequest?: object };
 
-function serviceName(kind: typeof personalPlanKinds[number]) {
+function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
+  const { tr } = useI18n();
+  const showError = useNotice("error");
+  const origin = "https://keyline.iheytang.com";
+  try {
+    const server = new URL(serverUrl);
+    if (server.protocol !== "https:" || server.origin !== origin) return null;
+  } catch { return null; }
+  const url = origin + "/services";
+  return (
+    <a className="service-guide" href={url} target="_blank" rel="noopener noreferrer" onClick={event => {
+      if (isWebShellDocument()) return;
+      event.preventDefault();
+      void invoke("agent_runtime_open_url", { url }).catch(() =>
+        showError(tr("无法打开 Keyline 官网。", "Could not open the Keyline website.")));
+    }}>
+      {tr("官网服务", "Services website")}<span aria-hidden="true"> ↗</span>
+    </a>
+  );
+}
+
+function serviceName(kind: Exclude<ServicePlan["kind"], "team">) {
   if (kind === "ai") return tr("AI 额度", "AI allowance");
   if (kind === "cloud") return tr("个人云服务", "Personal cloud");
   return tr("AI 额度 + 个人云服务", "AI allowance + personal cloud");
@@ -50,10 +71,6 @@ function cloudBenefit(limits: Extract<ServicePlan, { kind: "cloud" }>["limits"])
   ].filter(Boolean).join(" · ");
 }
 
-function price(plan: ServicePlan) {
-  return formatNumber(plan.priceFen / 100, { style: "currency", currency: "CNY" });
-}
-
 function included(plan: ServicePlan, weekly: boolean) {
   const { kind, limits } = plan;
   switch (kind) {
@@ -71,24 +88,9 @@ function included(plan: ServicePlan, weekly: boolean) {
   }
 }
 
-function PersonalUsage({ result, onClaimTrial, claimingTrial }: {
-  result: Extract<ServiceResult, { state: "ready" }>;
-  onClaimTrial?: () => void;
-  claimingTrial?: boolean;
-}) {
+function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "ready" }> }) {
   const { ai, cloud } = result.summary;
   const remaining = formatQuotaPercent(ai.remainingPercent);
-  const trialDays = cloud.trialDaysAvailable ?? 0;
-  const trialOffer = trialDays > 0 && onClaimTrial && (
-    <SettingsRow
-      label={tr("免费体验个人云服务", "Try Personal Cloud for free")}
-      description={tr("免费体验 {duration}，开通后开始计时。", "Your free trial lasts {duration} from activation.", { duration: days(trialDays) })}
-    >
-      <Button variant="filled" size="small" disabled={claimingTrial} onClick={onClaimTrial}>
-        {claimingTrial ? tr("开通中…", "Activating…") : tr("领取并开通", "Claim and activate")}
-      </Button>
-    </SettingsRow>
-  );
   return (
     <>
       <SettingsGroup title={serviceName("ai")}>
@@ -108,29 +110,20 @@ function PersonalUsage({ result, onClaimTrial, claimingTrial }: {
               <strong>{remaining}</strong>
             </div>
           )}
-          <AiUpgrade result={result} />
         </SettingsRow>
       </SettingsGroup>
       {cloud.enabled === false ? (
         <SettingsGroup title={serviceName("cloud")}>
-          {trialOffer || (
-            <SettingsRow
-              label={tr("未开通个人云服务", "Personal cloud is inactive")}
-              description={tr(
-                "开通后可使用云同步、远程访问电脑、查看近期记录、中转文件和向团队分享资源。接收团队分享无需开通。",
-                "Activate for cloud sync, remote access, recent activity, file transfers and sharing with teams. Receiving team shares is free.",
-              )}
-            >
-              <Button variant="filled" size="small" onClick={e =>
-                e.currentTarget.closest(".service-settings")?.querySelector(".service-catalog")?.scrollIntoView({ block: "start" })}>
-                {tr("查看套餐", "View plans")}
-              </Button>
-            </SettingsRow>
-          )}
+          <SettingsRow
+            label={tr("个人云服务未开通", "Personal cloud is inactive")}
+            description={tr(
+              "云同步、远程访问和文件中转暂不可用。仍可接收团队分享。",
+              "Cloud sync, remote access and file transfer are unavailable. You can still receive team shares.",
+            )}
+          />
         </SettingsGroup>
       ) : (
         <SettingsGroup title={serviceName("cloud")}>
-          {trialOffer}
           <SettingsRow
             label={tr("多设备访问", "Access across devices")}
             description={tr("可开启云同步，从手机、网页或另一台电脑查看已保存的记录。远程执行任务需要目标电脑在线。", "Enable cloud sync and view saved records on your phone, the web or another computer. The selected computer must be online to run tasks.")}
@@ -159,82 +152,47 @@ function PersonalUsage({ result, onClaimTrial, claimingTrial }: {
   );
 }
 
-function ServicePlans({ summary }: { summary: ServiceSummary }) {
+function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
   const now = Date.now();
-  const offers = personalOffers(summary);
   const weekly = summary.ai.resetPeriodDays === 7;
-  const active = offers.grants.filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt)
+  const active = personalGrants(summary).filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt)
     .sort((a, b) => a.expiresAt - b.expiresAt);
-  const plans = offers.plans.filter(p => p.active && !isAiUpgrade(p));
-  const instructions = tr("请将个人账号邮箱和套餐名称发给管理员开通。此处不收款。",
-    "Ask an administrator to activate a plan with your account email and the plan name. No payment is taken here.");
   return (
-    <>
-      <SettingsGroup title={tr("生效中的权益", "Active benefits")}>
-        {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
-          ? tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
-          : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
-        {active.map(({ id, plan, expiresAt, gift }) => (
-          <SettingsRow key={id} label={plan.name}
-            description={plan.kind === "bundle" ? included(plan, weekly)
-              : [serviceName(plan.kind), included(plan, weekly)].join(" · ")}>
-            <div className="service-price">
-              {gift && (plan.kind === "cloud" || plan.kind === "bundle")
-                ? <strong>{tr("赠送 · 到期不自动续费", "Gift · No automatic renewal")}</strong>
-                : plan.kind === "bundle" && <strong>{tr("套餐价 {amount}", "Plan price {amount}", { amount: price(plan) })}</strong>}
-              <span>{tr("{time} 到期", "Expires {time}", { time: formatDateTime(expiresAt, { dateStyle: "medium", timeStyle: "short" }) })}</span>
-            </div>
-          </SettingsRow>
-        ))}
-      </SettingsGroup>
-      <section className="service-catalog">
-        <h3>{tr("可选套餐", "Available plans")}</h3>
-        <p className="settings-note">{plans.length ? instructions : tr("当前没有可选套餐。", "No plans are currently available.")}</p>
-        {personalPlanKinds.map(kind => {
-          const options = plans.filter(plan => plan.kind === kind);
-          if (!options.length) return null;
-          return (
-            <SettingsGroup key={kind} title={serviceName(kind)}>
-              {options.map(plan => (
-                <SettingsRow key={plan.id} label={plan.name} description={
-                  <>
-                    <div>{included(plan, weekly)}</div>
-                    {plan.description && <div className="service-description">{plan.description}</div>}
-                  </>
-                }>
-                  <div className="service-price">
-                    <strong>{price(plan)}</strong>
-                    <span>{days(plan.durationDays)}</span>
-                  </div>
-                </SettingsRow>
-              ))}
-            </SettingsGroup>
-          );
-        })}
-      </section>
-    </>
+    <SettingsGroup title={tr("生效中的权益", "Active benefits")}>
+      {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
+        ? tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
+        : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
+      {active.map(({ id, plan, expiresAt, gift }) => (
+        <SettingsRow key={id} label={plan.name}
+          description={plan.kind === "bundle" ? included(plan, weekly)
+            : [serviceName(plan.kind), included(plan, weekly)].join(" · ")}>
+          <div className="service-expiry">
+            {gift && <strong>{tr("赠送", "Gift")}</strong>}
+            <span>{tr("{time} 到期", "Expires {time}", { time: formatDateTime(expiresAt, { dateStyle: "medium", timeStyle: "short" }) })}</span>
+          </div>
+        </SettingsRow>
+      ))}
+    </SettingsGroup>
   );
 }
 
-export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin, onClaimTrial, claimingTrial }: ServiceNavigation & {
+export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin }: ServiceNavigation & {
   result?: ServiceResult;
   busy: boolean;
   onRefresh: () => void;
   onLogin: () => void;
-  onClaimTrial?: () => void;
-  claimingTrial?: boolean;
 }) {
   const { tr } = useI18n();
   const refresh = <Button variant="capsule" size="small" disabled={busy} onClick={onRefresh}>
     {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
   </Button>;
-  if (!result) return <p role="status" className="settings-note">{tr("正在读取套餐与用量…", "Loading plans and usage…")}</p>;
+  if (!result) return <p role="status" className="settings-note">{tr("正在读取权益与用量…", "Loading benefits and usage…")}</p>;
   if (result.state !== "ready") {
     const messages = {
       signedOut: tr("登录 Keyline 账号，查看 AI 额度和个人云服务。", "Sign in to Keyline to view your AI allowance and personal cloud services."),
-      unsupported: tr("当前版本暂不支持查看套餐与用量，请在云端升级后刷新。", "This server does not support cloud usage and plans yet. Refresh after the server is upgraded."),
+      unsupported: tr("当前版本暂不支持查看权益与用量，请在云端升级后刷新。", "This server does not support benefits and usage yet. Refresh after the server is upgraded."),
       upgrade: tr("请更新 Keyline 客户端后重试。", "Update Keyline and try again."),
-      error: tr("暂时无法读取套餐与用量，请检查网络后刷新。", "Could not load plans and usage. Check your connection and refresh."),
+      error: tr("暂时无法读取权益与用量，请检查网络后刷新。", "Could not load benefits and usage. Check your connection and refresh."),
     };
     return (
       <div className="settings-page service-settings">
@@ -249,28 +207,25 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
   }
   const { summary } = result;
   return (
-    <div className="settings-page service-settings" aria-busy={busy || claimingTrial}>
+    <div className="settings-page service-settings" aria-busy={busy}>
       <div className="service-account">
         <span>{summary.account.email}</span>
-        <PlanGuide serverUrl={result.serverUrl} />
+        <OfficialServicesLink serverUrl={result.serverUrl} />
         {refresh}
       </div>
-      <PersonalUsage result={result} onClaimTrial={onClaimTrial} claimingTrial={claimingTrial} />
+      <PersonalUsage result={result} />
       {summary.cloud.usedHubItems !== undefined && (
         <PersonalFiles key={result.serverUrl + "/" + summary.account.id} resourceRequest={resourceRequest} canShare={summary.cloud.enabled !== false} />
       )}
-      <ServicePlans summary={summary} />
+      <ActiveBenefits summary={summary} />
     </div>
   );
 }
 
 export default function ServiceSettings(navigation: ServiceNavigation) {
   const { tr } = useI18n();
-  const showNotice = useNotice();
-  const showError = useNotice("error");
   const [result, setResult] = useState<ServiceResult>();
   const [busy, setBusy] = useState(true);
-  const [claimingAccount, setClaimingAccount] = useState<string>();
   const generation = useRef(0);
   const account = useRef<string | undefined>(undefined);
   const cloudAccess = useRef<boolean | undefined>(undefined);
@@ -316,9 +271,11 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
       if (mounted) accountChanged(payload);
     }).catch(() => undefined);
     window.addEventListener("keyline-sharing-change", refresh);
+    window.addEventListener("focus", refresh);
     void refresh();
     return () => {
       window.removeEventListener("keyline-sharing-change", refresh);
+      window.removeEventListener("focus", refresh);
       mounted = false;
       account.current = undefined;
       generation.current++;
@@ -330,7 +287,7 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     if (result?.state !== "ready") return;
     const now = Date.now();
     const deadlines = [
-      result.summary.ai.resetsAt ?? 0, result.summary.ai.requestBlockedUntil ?? 0,
+      result.summary.ai.resetsAt ?? 0,
       ...result.summary.grants.flatMap(g => [g.startsAt, g.expiresAt]),
     ].filter(t => t > now);
     const delay = Math.min(...deadlines) - now;
@@ -340,37 +297,9 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     }
   }, [result, refresh]);
 
-  const claimTrial = async () => {
-    if (result?.state !== "ready" || !result.summary.cloud.trialDaysAvailable) return;
-    const { serverUrl, summary } = result;
-    const userId = summary.account.id;
-    const key = serverUrl + "|" + userId;
-    if (account.current !== key || claimingAccount === key) return;
-    setClaimingAccount(key);
-    try {
-      const reply = await invoke<{ ok: boolean }>("agent_workspace_rpc", {
-        method: "cloud_trial_claim", args: { serverUrl, userId },
-      });
-      if (account.current !== key) return;
-      if (reply.ok) {
-        showNotice(tr("个人云服务体验已开通。", "Your Personal Cloud trial is active."));
-      } else {
-        showError(tr("当前暂无法领取个人云体验。", "The Personal Cloud trial is currently unavailable."));
-      }
-    } catch {
-      if (account.current === key) {
-        showError(tr("暂时无法确认开通结果，请刷新后重试。", "Could not confirm activation. Refresh and try again."));
-      }
-    } finally {
-      if (account.current === key) await refresh();
-      setClaimingAccount(current => current === key ? undefined : current);
-    }
-  };
-
   return <ServiceOverview {...navigation} result={result} busy={busy} onRefresh={refresh}
-    onClaimTrial={claimTrial} claimingTrial={!!claimingAccount && claimingAccount === account.current}
     onLogin={() => openKeylineAccountAuthModal({
-      contextHint: tr("登录后查看个人套餐与用量。", "Sign in to view your plans and usage."),
+      contextHint: tr("登录后查看个人权益与用量。", "Sign in to view your benefits and usage."),
       onSuccess: accountChanged,
     })} />;
 }

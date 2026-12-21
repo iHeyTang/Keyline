@@ -499,10 +499,11 @@ test("web add-on services recheck the server capability and use the current brow
     capabilities = ["entitlements.v1"];
     const result = await bridge.getEntitlements();
     assert.equal(result.state, "ready");
-    assert.equal(result.summary.isAdmin, false);
+    assert.equal("isAdmin" in result.summary, false);
+    assert.equal("plans" in result.summary, false);
     assert.equal("adminUrl" in result.summary, false);
     assert.equal(result.serverUrl, "https://cloud.test");
-    assert.deepEqual(requests, [["/v1/entitlements?bundles=1", "Bearer test-access", "web"]]);
+    assert.deepEqual(requests, [["/v1/entitlements?bundles=1&view=usage", "Bearer test-access", "web"]]);
   } finally {
     env.restore();
   }
@@ -512,7 +513,7 @@ test("inactive cloud keeps the web account and devices but blocks remote reads u
   const calls = [];
   const env = installMockBrowserEnv({ fetchImpl: async path => {
     calls.push(path);
-    if (path === "/v1/entitlements?bundles=1") return Response.json({
+    if (path === "/v1/entitlements?bundles=1&view=usage") return Response.json({
       ok: true, account: webUser.user, plans: [], grants: [],
       ai: { enabled: true, remainingPercent: 100, resetPeriodDays: 7, resetsAt: null },
       cloud: { enabled: true },
@@ -535,7 +536,7 @@ test("inactive cloud keeps the web account and devices but blocks remote reads u
     assert.equal(bridge.getSnapshot().workstationState, "selected");
     assert.equal(bridge.getSnapshot().workstation.deviceId, mac.deviceId);
     await assert.rejects(bridge.invokeCloudWorkspaceRpc("snapshot"));
-    assert.deepEqual(calls, ["/v1/entitlements?bundles=1", "/v1/workspace/rpc"]);
+    assert.deepEqual(calls, ["/v1/entitlements?bundles=1&view=usage", "/v1/workspace/rpc"]);
     assert.equal(bridge.getSnapshot().workstationState, "inactive");
     assert.equal(bridge.getSnapshot().workstation, null);
     assert.equal(bridge.getSnapshot().session.user.id, webUser.user.id);
@@ -548,11 +549,14 @@ test("inactive cloud keeps the web account and devices but blocks remote reads u
   }
 });
 
-test("the browser claims a cloud trial through the signed-in account without a workstation", async () => {
+test("the workbench reads entitlement and usage without a workstation", async () => {
   const requests = [];
   const env = installMockBrowserEnv({ fetchImpl: async (path, init) => {
-    requests.push([path, init.method, init.headers.get("authorization"), JSON.parse(init.body)]);
-    return Response.json({ ok: true });
+    requests.push([path, init.method ?? "GET", init.headers.get("authorization")]);
+    return Response.json({ ok: true, account: webUser.user, grants: [],
+      ai: { enabled: true, remainingPercent: 50, resetsAt: null, packRemainingPercent: null },
+      cloud: { enabled: false, storageMB: 0, usedBytes: 0, retentionDays: 1 },
+    });
   } });
   const { cloudBridge } = await import("./cloud-bridge.ts");
   const { invoke } = await import("./tauri-core-shim.ts");
@@ -560,15 +564,11 @@ test("the browser claims a cloud trial through the signed-in account without a w
     cloudBridge.session = webUser;
     cloudBridge.meta = { capabilities: ["personal_cloud.v1", "entitlements.v1"] };
     cloudBridge.handleWsFrame({ type: "welcome", personalCloudEnabled: false, devices: [] });
-    const claim = userId => invoke("agent_workspace_rpc", {
-      method: "cloud_trial_claim", args: { userId, serverUrl: "https://cloud.test" },
-    });
-    await assert.rejects(claim("stale-user"));
-    assert.deepEqual(requests, []);
-    assert.deepEqual(await claim(webUser.user.id), { ok: true });
-    assert.deepEqual(requests, [[
-      "/v1/entitlements/cloud-trial/claim", "POST", "Bearer " + webUser.accessToken, { userId: webUser.user.id },
-    ]]);
+    const result = await invoke("agent_workspace_rpc", { method: "cloud_entitlements_get", args: {} });
+    assert.equal(result.state, "ready");
+    assert.equal(result.summary.account.id, webUser.user.id);
+    assert.equal(result.summary.ai.remainingPercent, 50);
+    assert.deepEqual(requests, [["/v1/entitlements?bundles=1&view=usage", "GET", "Bearer " + webUser.accessToken]]);
   } finally {
     cloudBridge.session = null;
     cloudBridge.meta = null;

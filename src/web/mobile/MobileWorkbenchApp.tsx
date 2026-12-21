@@ -156,7 +156,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const openDevices = () => handleOpenMePage({ kind: "devices" });
   // A restored history entry may predate a change in server capabilities.
   const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
-  const serviceTitle = tr("套餐与用量", "Plans & Usage");
+  const serviceTitle = tr("权益与用量", "Benefits & Usage");
   const tabLabel = {
     tasks: tr("任务", "Tasks"),
     partners: tr("伙伴", "Partners"),
@@ -279,7 +279,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                   } />
                   <div className="m-scroll">
                     <div className="m-scroll-pad">
-                      <Suspense fallback={<p role="status">{tr("正在读取套餐与用量…", "Loading plans and usage…")}</p>}>
+                      <Suspense fallback={<p role="status">{tr("正在读取权益与用量…", "Loading benefits and usage…")}</p>}>
                         {current && <ServiceSettings
                           resourceRequest={page.target === "personal-files" && canShare ? page : undefined}
                         />}

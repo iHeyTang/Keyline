@@ -10,8 +10,6 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
-import { AI_ACCOUNT_EMPTY, AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
-import { LiveAiUpgrade } from "../shared/PlanGuide";
 import { StreamCard, StreamCardAction as Action, StreamCardFooter } from "../shared/StreamCard";
 import { tr, useI18n } from "../shared/i18n";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
@@ -323,7 +321,6 @@ function CreationRevision({
           {canCancel && <Action tone="ghost" onClick={() => void send({ action: "cancel" })}>{tr("放弃草稿", "Discard draft")}</Action>}
           {canAct && (blocked || failed) && (
             <>
-              {builtin && (issue === AI_ACCOUNT_EMPTY || issue === AI_ACCOUNT_LIMIT) && <LiveAiUpgrade />}
               {blocked && onOpenSettings && <Action disabled={busy} onClick={onOpenSettings}>{tr("引擎设置", "Runtime settings")}</Action>}
               {failed && state.canUseLocal && <Action disabled={busy} onClick={() => void send({ action: "use_local" })}>{tr("使用基础草稿", "Use local draft")}</Action>}
               {needsSignIn ? (

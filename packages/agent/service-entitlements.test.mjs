@@ -19,8 +19,7 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
     accessToken: "test-access", refreshToken: "test-refresh",
   });
   let capabilities = [];
-  let trialAvailable = true;
-  let trialClaimed = false;
+  let cloudEnabled = false;
   const queries = [];
   const cloud = new KeylineCloudService({
     store,
@@ -30,16 +29,10 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
       if (url === serverUrl + "/v1/auth/oauth/providers") return Response.json({ok: true, providers: []});
       if (url === serverUrl + "/v1/auth/logout") return Response.json({ok: true});
       queries.push([url, init]);
-      if (url === serverUrl + "/v1/entitlements/cloud-trial/claim") {
-        if (!trialAvailable) return Response.json({ code: "CLOUD_TRIAL_UNAVAILABLE" }, { status: 409 });
-        trialClaimed = true;
-        return Response.json({ ok: true });
-      }
       return Response.json({
         ok: true, account: user, plans: [], grants: [], teams: [], isAdmin: true, adminUrl: "/admin/services",
         ai: { enabled: false, remainingPercent: 0, resetsAt: Date.now(), packRemainingPercent: null },
-        cloud: { enabled: trialClaimed, storageMB: null, usedBytes: 0, retentionDays: 1,
-          ...(!trialClaimed && { trialDaysAvailable: 30 }) },
+        cloud: { enabled: cloudEnabled, storageMB: null, usedBytes: 0, retentionDays: 1, trialDaysAvailable: 30 },
       });
     },
   });
@@ -55,33 +48,25 @@ test("service entitlements use the signed-in account, recheck cloud upgrades and
   capabilities = ["entitlements.v1"];
   const result = await cloud.getEntitlements();
   assert.equal(result.state, "ready");
-  assert.equal(result.summary.isAdmin, false);
+  assert.equal("isAdmin" in result.summary, false);
+  assert.equal("plans" in result.summary, false);
   assert.equal("adminUrl" in result.summary, false);
   assert.equal(result.serverUrl, serverUrl);
   assert.equal(result.summary.account.id, user.id);
-  assert.equal(result.summary.cloud.trialDaysAvailable, 30);
+  assert.equal("trialDaysAvailable" in result.summary.cloud, false);
+  assert.equal(cloud.getStatusSnapshot().personalCloudEnabled, false);
   assert.equal(queries.length, 1);
   const [[url, init]] = queries;
-  assert.equal(url, serverUrl + "/v1/entitlements?bundles=1");
+  assert.equal(url, serverUrl + "/v1/entitlements?bundles=1&view=usage");
   assert.equal(init.method, "GET");
   assert.equal(init.headers.authorization, "Bearer test-access");
   assert.equal(init.headers["x-keyline-client-kind"], "desktop");
   assert.ok(init.headers["x-keyline-client-version"]);
-  await assert.rejects(cloud.claimCloudTrial({ serverUrl, userId: "stale-user" }), /登录已变更/);
-  assert.equal(queries.length, 1);
-  const account = { serverUrl, userId: user.id };
-  trialAvailable = false;
-  assert.deepEqual(await cloud.claimCloudTrial(account), { ok: false });
-  const [claimUrl, claimInit] = queries[1];
-  assert.equal(claimUrl, serverUrl + "/v1/entitlements/cloud-trial/claim");
-  assert.equal(claimInit.method, "POST");
-  assert.deepEqual(JSON.parse(claimInit.body), { userId: user.id });
-  assert.equal(claimInit.headers.authorization, "Bearer test-access");
-  trialAvailable = true;
-  assert.deepEqual(await cloud.claimCloudTrial(account), { ok: true });
-  assert.equal((await cloud.getEntitlements()).summary.cloud.trialDaysAvailable, undefined);
+  cloudEnabled = true;
+  const refreshed = await cloud.getEntitlements();
+  assert.equal(refreshed.summary.cloud.enabled, true);
   assert.equal(cloud.getStatusSnapshot().personalCloudEnabled, true);
   await cloud.logout();
   assert.deepEqual(await cloud.getEntitlements(), {state:"signedOut"});
-  assert.equal(queries.length, 4);
+  assert.equal(queries.length, 2);
 });

@@ -221,8 +221,8 @@ test("inactive personal cloud keeps local work, team membership and free receivi
   assert.equal(desktopComputerMenu(inactive, true), undefined);
   assert.equal(bar(inactive), "");
   const panel = renderMobile(MobileComputerStart, { bridge: inactive }, "tasks", { onTeams() {} });
-  assert.match(panel, /开通个人云服务|Activate personal cloud/);
-  assert.match(panel, /查看套餐|View plans/);
+  assert.match(panel, /个人云服务未开通|Personal cloud is inactive/);
+  assert.match(panel, /权益与用量|Benefits &amp; Usage/);
   assert.match(panel, /团队管理|Manage teams/);
   assert.doesNotMatch(panel, /选择电脑|Choose computer|电脑离线|Computer offline/);
   const hub = renderToStaticMarkup(React.createElement(TeamHub, { teams: [], current: "", canShare: false }));
@@ -260,14 +260,14 @@ test("mobile Me offers team management before joining a team and shows the count
     teamCount, installGuide: { isStandalone: true },
   });
   const personal = me(0);
-  assert.match(personal, /套餐与用量|Plans &amp; Usage/);
+  assert.match(personal, /权益与用量|Benefits &amp; Usage/);
   assert.doesNotMatch(personal, /我的共享资源|My Shared Resources/);
   assert.doesNotMatch(me(0, ["team_relay.v1"]), /我的共享资源|My Shared Resources/);
-  assert.match(me(0, ["personal_sharing.v1"]), /(?:套餐与用量|Plans &amp; Usage).*?(?:我的共享资源|My Shared Resources).*?(?:团队管理|Manage teams)/);
+  assert.match(me(0, ["personal_sharing.v1"]), /(?:权益与用量|Benefits &amp; Usage).*?(?:我的共享资源|My Shared Resources).*?(?:团队管理|Manage teams)/);
   assert.match(personal, /设备管理|Devices/);
   assert.match(personal, /团队管理|Manage teams/);
   assert.doesNotMatch(personal, /增值服务|Add-on Services|m-cell-value">0</);
-  assert.match(me(2), /(?:套餐与用量|Plans &amp; Usage).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
+  assert.match(me(2), /(?:权益与用量|Benefits &amp; Usage).*?(?:团队管理|Manage teams).*?m-cell-value">2<.*?(?:设备管理|Devices)/);
 });
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
@@ -283,7 +283,7 @@ test("offline and invalid computer states stay explicit and keep cloud services 
   };
   const invalid = renderMobile(MobileComputerStart, unavailable);
   assert.match(invalid, /指定的电脑不可用|Computer unavailable/);
-  assert.match(invalid, /套餐与用量|Plans &amp; Usage/);
+  assert.match(invalid, /权益与用量|Benefits &amp; Usage/);
   assert.doesNotMatch(invalid, /团队管理|Manage teams/);
   assert.match(invalid, /选择电脑|Choose computer/);
   assert.match(renderMobile(MobileComputerStart, unavailable, "tasks", { onTeams() {} }), /团队管理|Manage teams/);

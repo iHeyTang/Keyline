@@ -290,7 +290,7 @@ test("Pi does not retry quota failures or surface provider diagnostics", async (
 test("Pi distinguishes personal AI shortfalls from platform throttling without using error text", async () => {
   const rejection = { code:"AI_QUOTA_EXCEEDED", scope:"account", upgradeAvailable:true, message:"upstream-secret" };
   for (const [patch, expected] of [
-    [{}, AI_ACCOUNT_LIMIT], [{upgradeAvailable:false}, AI_REQUEST_TOO_LARGE],
+    [{}, AI_ACCOUNT_LIMIT], [{upgradeAvailable:false}, AI_ACCOUNT_LIMIT],
     [{scope:"requests"}], [{scope:undefined}], [{code:"AI_BUSY"}], [{code:"UPSTREAM_ERROR"}],
   ]) {
     const result = await run({}, () => Response.json({ ...rejection, ...patch }, { status:429 }));
