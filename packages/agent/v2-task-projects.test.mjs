@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
+import { handleTeamMcpTool } from "./mcp/handlers-team.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
@@ -225,4 +226,105 @@ test("auto project matching, cross-org isolation, and prompt/cwd inheritance", a
   // Purging Org 1 removes Org 1's projects cleanly
   engine.handle("organization_delete", { id: org.id });
   assert.equal(store.workspace.findProject(apollo.id), undefined);
+});
+
+function setupProjectHandoff(t) {
+  const { engine, store, org, chief, coder } = setupOrgAndAgents(t);
+  engine.tickBackground = () => {};
+  const createMatter = (projectId = "auto") => engine.handle("matter_create", {
+    orgId: org.id,
+    title: "为智能体工厂的智能体命名添加关键词过滤",
+    text: "智能体工厂的名称也需要走一轮关键词过滤。",
+    ownerAgentId: coder.id,
+    projectId,
+  }).task;
+  const handoff = (root, args) => handleTeamMcpTool({
+    store,
+    callbacks: {
+      onMatterHandoff: input => engine.orchestrator.dispatchMatterHandoff({ ...input, deferTick: true }),
+    },
+  }, {
+    agent: coder,
+    agentId: coder.id,
+    taskId: root.id,
+    rootTaskId: root.id,
+    channelId: root.channelId,
+  }, "team_handoff", {
+    toAgentId: chief.id,
+    subject: "补齐 Superun 智能体工厂的名称关键词校验",
+    summary: "请为智能体名称补齐服务端校验。",
+    intent: "revision",
+    ...args,
+  });
+  return { engine, store, org, chief, coder, createMatter, handoff };
+}
+
+test("handoff assigns a confirmed project to the root and its subtasks", async (t) => {
+  const { engine, store, org, chief, coder, createMatter, handoff } = setupProjectHandoff(t);
+  const superun = engine.handle("project_upsert", { orgId: org.id, name: "superun" });
+  const root = createMatter();
+  const priorSubtask = store.createBackgroundTask({
+    orgId: org.id,
+    requestId: "check-agent-name",
+    title: "检查名称校验入口",
+    text: "定位保存名称的接口。",
+    parentTaskId: root.id,
+    rootTaskId: root.id,
+    assigneeAgentId: coder.id,
+    taskKind: "subtask",
+  });
+  assert.equal(root.projectId, undefined);
+  assert.equal(priorSubtask.projectId, undefined);
+  const prompt = engine.v2PromptLines(coder, true, root.id);
+  assert.ok(prompt.some(line => line.includes("team_handoff") && line.includes("projectId")));
+  assert.ok(prompt.some(line => line.includes(`projectId: ${superun.id}`)));
+
+  const result = await handoff(root, { projectId: superun.id });
+  const updatedRoot = store.background.task(root.id);
+  const relayTask = store.background.task(result.wokenTaskId);
+  assert.equal(result.assignedProjectId, superun.id);
+  assert.equal(updatedRoot.projectId, superun.id);
+  assert.equal(updatedRoot.ownerAgentId, coder.id);
+  assert.equal(store.background.task(priorSubtask.id).projectId, superun.id);
+  assert.equal(relayTask.projectId, superun.id);
+  assert.equal(relayTask.assigneeAgentId, chief.id);
+  assert.ok(engine.handle("matter_list", { projectId: superun.id }).some(matter => matter.task.id === root.id));
+});
+
+test("handoff preserves an existing project and leaves the project unset without a selection", async (t) => {
+  const { engine, store, org, createMatter, handoff } = setupProjectHandoff(t);
+  const superun = engine.handle("project_upsert", { orgId: org.id, name: "superun" });
+  const other = engine.handle("project_upsert", { orgId: org.id, name: "另一个项目" });
+
+  const assigned = createMatter(other.id);
+  const assignedResult = await handoff(assigned, { projectId: superun.id });
+  assert.equal(store.background.task(assigned.id).projectId, other.id);
+  assert.equal(store.background.task(assignedResult.wokenTaskId).projectId, other.id);
+
+  const unassigned = createMatter();
+  const unassignedResult = await handoff(unassigned);
+  assert.equal(store.background.task(unassigned.id).projectId, undefined);
+  assert.equal(store.background.task(unassignedResult.wokenTaskId).projectId, undefined);
+});
+
+test("handoff leaves the task unchanged if validation or dispatch fails", async (t) => {
+  const { engine, store, org, createMatter, handoff } = setupProjectHandoff(t);
+  const local = engine.handle("project_upsert", { orgId: org.id, name: "superun" });
+  const archived = engine.handle("project_upsert", { orgId: org.id, name: "历史项目" });
+  engine.handle("project_set_archived", { projectId: archived.id, archived: true });
+  const otherOrg = engine.handle("organization_upsert", { name: "另一个空间", mission: "其他业务" });
+  const foreign = engine.handle("project_upsert", { orgId: otherOrg.id, name: "外部项目" });
+  const root = createMatter();
+  const unrelated = createMatter();
+
+  await assert.rejects(handoff(root, { projectId: foreign.id }), /项目/);
+  await assert.rejects(handoff(root, { projectId: archived.id }), /项目/);
+  await assert.rejects(handoff(root, { rootTaskId: unrelated.id, taskId: unrelated.id, projectId: local.id }), /任务/);
+  await assert.rejects(handoff(root, { rootTaskId: root.id, taskId: unrelated.id, projectId: local.id }), /任务/);
+  await assert.rejects(handoff(root, { projectId: local.id, subject: "a".repeat(321) }), /主题/);
+  for (const task of [root, unrelated]) {
+    assert.equal(store.background.task(task.id).projectId, undefined);
+    assert.equal(store.listSubtasksForMatter(task.id, false).length, 0);
+    assert.equal(store.workspace.listMail({ rootTaskId: task.id }).some(mail => mail.kind === "handoff"), false);
+  }
 });

@@ -577,6 +577,15 @@ export async function handleTeamMcpTool(
         const nextAction = typeof args.nextAction === "string" && args.nextAction.trim() ? args.nextAction.trim() : undefined;
         const artifactIds = Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [];
         const autoWake = args.autoWake === undefined ? Boolean(rootTaskId) : args.autoWake === true;
+        const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+        if (projectId) {
+          const grantedTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
+          const grantedRootId = grant.rootTaskId ?? grantedTask?.rootTaskId ?? grantedTask?.id;
+          if (!rootTaskId || rootTaskId !== grantedRootId || !ctx.callbacks.onMatterHandoff
+            || (taskId && (!currentTask || (currentTask.rootTaskId ?? currentTask.id) !== grantedRootId))) {
+            throw new Error("仅可在交接当前任务时补充其项目归属。");
+          }
+        }
 
         if (rootTaskId && ctx.callbacks.onMatterHandoff) {
           if (artifactIds.length) assertAttachmentGrant(ctx.store, grant, rootTaskId);
@@ -584,6 +593,7 @@ export async function handleTeamMcpTool(
             channelId: grant.channelId,
             rootTaskId,
             ...(taskId ? { sourceTaskId: taskId } : {}),
+            ...(projectId ? { projectId } : {}),
             fromAgentId: grant.agentId,
             toAgentId,
             subject,

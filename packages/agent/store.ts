@@ -1847,24 +1847,63 @@ export class AgentStore {
     return task ? this.withTaskResults(task) : undefined;
   }
 
+  private insertBackgroundTask(
+    input: Omit<BackgroundTaskInput, "attachments"> & { attachments?: Send["attachments"] },
+    written: string[],
+  ) {
+    const existing = this.findBackgroundRequest(input.requestId);
+    if (existing) return existing;
+    this.background.ensureQueueCapacity();
+    const taskOrgId = input.orgId
+      ?? (input.channelId
+        ? ((this.db.prepare("SELECT org_id FROM channels WHERE id = ?").get(input.channelId) as { org_id?: string | null } | undefined)?.org_id ?? null)
+        : null);
+    const attachments = this.saveAttachments(null, input.attachments, written, taskOrgId).map(({ id }) => id);
+    return this.background.createTask({ ...input, attachments }, Date.now());
+  }
+
   createBackgroundTask(input: Omit<BackgroundTaskInput, "attachments"> & { attachments?: Send["attachments"] }) {
     const written: string[] = [];
     try {
-      return this.transaction(() => {
-        const existing = this.findBackgroundRequest(input.requestId);
-        if (existing) return existing;
-        this.background.ensureQueueCapacity();
-        const taskOrgId = input.orgId
-          ?? (input.channelId
-            ? ((this.db.prepare("SELECT org_id FROM channels WHERE id = ?").get(input.channelId) as { org_id?: string | null } | undefined)?.org_id ?? null)
-            : null);
-        const attachments = this.saveAttachments(null, input.attachments, written, taskOrgId).map(({ id }) => id);
-        return this.background.createTask({ ...input, attachments }, Date.now());
-      });
+      return this.transaction(() => this.insertBackgroundTask(input, written));
     } catch (error) {
       for (const filename of written) rmSync(filename, { force: true });
       throw error;
     }
+  }
+
+  commitMatterHandoff(input: {
+    rootTaskId: string;
+    projectId?: string;
+    wakeTask?: BackgroundTaskInput;
+    mail: Parameters<WorkspaceStore["sendMail"]>[0];
+  }) {
+    return this.transaction(() => {
+      const root = this.background.task(input.rootTaskId);
+      let assignedProject: ReturnType<WorkspaceStore["findProject"]>;
+      if (input.projectId && !root.projectId) {
+        const project = this.workspace.findProject(input.projectId);
+        if (!project || project.archived || project.orgId !== root.orgId) {
+          throw new Error("只能归入当前空间的有效项目。");
+        }
+        this.background.setMatterProject(root.id, project.id);
+        assignedProject = project;
+      }
+      const projectId = root.projectId ?? assignedProject?.id;
+      // Relay attachments are authorized references to existing artifacts.
+      const wokenTask = input.wakeTask ? this.insertBackgroundTask({ ...input.wakeTask, projectId }, []) : undefined;
+      const mail = this.workspace.sendMail({
+        ...input.mail,
+        taskId: wokenTask?.id ?? input.mail.taskId,
+        metadata: {
+          ...input.mail.metadata,
+          ...(assignedProject ? { assignedProjectId: assignedProject.id } : {}),
+          ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
+          ...(wokenTask && input.mail.kind === "review_request" ? { systemReviewDispatch: true, reviewTaskId: wokenTask.id } : {}),
+        },
+      }, wokenTask?.createdAt);
+      return { mail, wokenTask, assignedProject };
+    });
   }
 
   /** Atomically attach an optional local chat turn and create a non-schedulable Matter. */
