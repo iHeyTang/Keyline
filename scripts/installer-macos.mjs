@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installerHtml } from "./installer-ui.mjs";
-import { verifyAgentRuntimes } from "./dev-macos.mjs";
+import { nodeEntitlements, verifyAgentRuntimes } from "./dev-macos.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sources = join(root, "installer/macos");
@@ -98,7 +98,7 @@ function bundle(work) {
   }
   if (signApp) {
     // V8 needs JIT under the hardened runtime. Keep that entitlement off the host.
-    sign(node, ["--identifier", nodeId, "--entitlements", "src-tauri/entitlements/node.plist"]);
+    sign(node, ["--identifier", nodeId, "--entitlements", nodeEntitlements(target)]);
     sign(app, ["--entitlements", "src-tauri/entitlements/app.plist"]);
   }
   checkSignature(node, nodeId);

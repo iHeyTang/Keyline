@@ -5,12 +5,21 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { computeRuntimeHashForBundle, decideInstallAction } from "./dev-macos.mjs";
+import { computeRuntimeHashForBundle, decideInstallAction, nodeEntitlements } from "./dev-macos.mjs";
 import {
   computeStagedUpdatePopoverPosition,
   describeStagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
 } from "../src/panels/staged-update-presentation.ts";
+
+test("macOS Node gets only the V8 entitlement for its target architecture", () => {
+  for (const [target, key] of [["x86_64-apple-darwin", "allow-unsigned-executable-memory"], ["aarch64-apple-darwin", "allow-jit"]]) {
+    const plist = readFileSync(nodeEntitlements(target), "utf8");
+    assert.deepEqual([...plist.matchAll(/<key>([^<]+)<\/key>\s*<true\/>/g)].map(match => match[1]), ["com.apple.security.cs." + key]);
+  }
+  const host = readFileSync(new URL("../src-tauri/entitlements/app.plist", import.meta.url), "utf8");
+  assert.doesNotMatch(host, /allow-unsigned-executable-memory|allow-jit/);
+});
 
 test("dev-macos decideInstallAction routes idle, UI-only, busy, browser-busy, stage, and force-restart cases cleanly", () => {
   // 1. Not running -> direct install

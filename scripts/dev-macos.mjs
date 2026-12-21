@@ -21,7 +21,10 @@ const cliBridgeFile = join(appDataAgentDir, "cli-bridge.json");
 const daemonManifestFile = join(appDataAgentDir, "agent-daemon.json");
 const stagedUpdateManifestFile = join(appDataAgentDir, "staged-update.json");
 const appEntitlements = join(root, "src-tauri", "entitlements", "app.plist");
-const nodeEntitlements = join(root, "src-tauri", "entitlements", "node.plist");
+// Intel Node 22 uses mprotect for executable V8 pages. Apple Silicon uses MAP_JIT.
+export function nodeEntitlements(target) {
+  return join(root, "src-tauri", "entitlements", target === "x86_64-apple-darwin" ? "node-intel.plist" : "node.plist");
+}
 const previewRecord = join("Contents", "Resources", "keyline-dev-build.json");
 const agentRuntime = join("Contents", "Resources", "raycast-runtime", "agent-runner.mjs");
 const mcpBridgeRuntime = join("Contents", "Resources", "raycast-runtime", "mcp-stdio-bridge.mjs");
@@ -406,7 +409,7 @@ async function installBundle(bundle, identity, previous, source, options) {
     }, null, 2) + "\n");
     checkPreview(incoming, source);
     const sign = ["--force", "--sign", identity, "--timestamp=none", "--options", "runtime"];
-    run("/usr/bin/codesign", [...sign, "--entitlements", nodeEntitlements, join(incoming, "Contents", "MacOS", "keyline-node")]);
+    run("/usr/bin/codesign", [...sign, "--entitlements", nodeEntitlements(options.target), join(incoming, "Contents", "MacOS", "keyline-node")]);
     run("/usr/bin/codesign", [...sign, "--entitlements", appEntitlements, incoming]);
     run("/usr/bin/codesign", ["--verify", "--deep", "--strict", incoming]);
     if (previous) {
@@ -558,6 +561,7 @@ async function main() {
   ], { ...process.env, CARGO_TARGET_DIR: targetDir, KEYLINE_HOSTS_DEV: "1" });
   const bundle = join(targetDir, target, "debug", "bundle", "macos", bundleName);
   const result = await installBundle(bundle, identity, previous, source, {
+    target,
     stageOnly: args.includes("--stage"),
     forceRestart: args.includes("--force-restart"),
   });
