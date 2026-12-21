@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
@@ -43,8 +43,8 @@ function errorMessageText(err: unknown): string {
 export interface AutomationNLComposerProps {
   activeProjectId?: string;
   channelId?: string;
-  hideInspirationPills?: boolean;
-  externalPromptRequest?: { id: number; prompt: string } | null;
+  visible: boolean;
+  renderStarters?: (generate: (prompt: string) => void) => ReactNode;
   onAutomationApplied: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft: (draft: AutomationDraft) => void;
 }
@@ -52,8 +52,8 @@ export interface AutomationNLComposerProps {
 export function AutomationNLComposer({
   activeProjectId,
   channelId,
-  hideInspirationPills = false,
-  externalPromptRequest,
+  visible,
+  renderStarters,
   onAutomationApplied,
   onFineTuneAutomationDraft,
 }: AutomationNLComposerProps) {
@@ -70,7 +70,7 @@ export function AutomationNLComposer({
   const showNotice = useNotice();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const lastExternalRequestIdRef = useRef<number | null>(null);
+  const dryRunId = useRef(0);
   const ime = useImeCompositionGuard();
 
   const buildEffectiveDraft = (): AutomationDraft | null => {
@@ -94,7 +94,7 @@ export function AutomationNLComposer({
 
   const handleGenerate = async (overridePrompt?: string) => {
     const text = (overridePrompt ?? prompt).trim();
-    if (!text || drafting || applying) return;
+    if (!text || drafting || applying || draft || (overridePrompt && prompt.trim())) return;
     if (overridePrompt !== undefined) setPrompt(overridePrompt);
     setDrafting(true);
     setError(null);
@@ -117,17 +117,18 @@ export function AutomationNLComposer({
     }
   };
 
-  useEffect(() => {
-    if (!externalPromptRequest || !externalPromptRequest.prompt.trim()) return;
-    if (lastExternalRequestIdRef.current === externalPromptRequest.id) return;
-    lastExternalRequestIdRef.current = externalPromptRequest.id;
-    void handleGenerate(externalPromptRequest.prompt);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [externalPromptRequest]);
+  const clearPreview = () => {
+    // A late dry run must never attach its results to a different draft.
+    dryRunId.current++;
+    setDryRunning(false);
+    setDryRunResult(null);
+    setDraft(null);
+    setError(null);
+  };
 
   const handleApply = async () => {
     const effective = buildEffectiveDraft();
-    if (!effective || applying) return;
+    if (!effective || applying || dryRunning) return;
     setApplying(true);
     setError(null);
     try {
@@ -156,22 +157,21 @@ export function AutomationNLComposer({
 
   const handleFineTune = () => {
     const effective = buildEffectiveDraft();
-    if (!effective || applying) return;
-    setDraft(null);
-    setError(null);
+    if (!effective || applying || dryRunning) return;
+    clearPreview();
     onFineTuneAutomationDraft(effective);
   };
 
   const handleCancelDraft = () => {
     if (applying) return;
-    setDraft(null);
-    setError(null);
+    clearPreview();
     requestAnimationFrame(() => inputRef.current?.focus());
   };
 
   const handleDryRunDraft = async () => {
     const effective = buildEffectiveDraft();
     if (!effective || effective.kind !== "signal_flow" || !effective.signalFlow || dryRunning) return;
+    const id = ++dryRunId.current;
     setDryRunning(true);
     setError(null);
     setDryRunResult(null);
@@ -180,16 +180,18 @@ export function AutomationNLComposer({
         flow: { ...effective.signalFlow, title: effective.title },
         limit: 4,
       });
+      if (id !== dryRunId.current) return;
       setDryRunResult(res);
       if (!res.ok && res.error) setError(res.error);
     } catch (failure) {
-      setError(errorMessageText(failure));
+      if (id === dryRunId.current) setError(errorMessageText(failure));
     } finally {
-      setDryRunning(false);
+      if (id === dryRunId.current) setDryRunning(false);
     }
   };
 
-  const showInspirationPills = !hideInspirationPills && !prompt.trim() && !draft && !drafting;
+  if (!visible) return null;
+  const showExamples = !prompt.trim() && !draft && !drafting && !applying;
   const actionPreview = draft
     ? (draft.playbookTitle
       ? `/${draft.playbookTitle}`
@@ -200,7 +202,7 @@ export function AutomationNLComposer({
           : (draft.watcher?.promptTemplate || draft.title))
     : "";
 
-  return (
+  return (<>
     <section
       className="pp-nl-auto-card"
       data-has-draft={draft ? "true" : undefined}
@@ -221,8 +223,8 @@ export function AutomationNLComposer({
           aria-label={t("说说你想让伙伴自动做什么", "Describe what you want your Partner to automate")}
           placeholder={t("说说你想让伙伴自动做什么，例如：工作日早 9 点汇总昨日进展…", "Describe what you want a Partner to automate, e.g. Summarize yesterday's progress every weekday at 9 AM…")}
           onChange={(e) => {
+            if (prompt.trim() !== e.target.value.trim()) clearPreview();
             setPrompt(e.target.value);
-            if (error) setError(null);
           }}
           onCompositionStart={ime.onCompositionStart}
           onCompositionEnd={ime.onCompositionEnd}
@@ -245,15 +247,13 @@ export function AutomationNLComposer({
             aria-label={t("清空描述", "Clear prompt")}
             onClick={() => {
               setPrompt("");
-              setDraft(null);
-              setError(null);
-              requestAnimationFrame(() => inputRef.current?.focus());
+              handleCancelDraft();
             }}
           >
             ×
           </button>
         )}
-        <Tooltip content={drafting ? t("生成中…", "Generating…") : t("回车发送", "Press Enter to send")} placement="up" renderAnchor={(props) => (
+        {!draft && <Tooltip content={drafting ? t("生成中…", "Generating…") : t("按回车生成草稿", "Press Enter to generate a draft")} placement="up" renderAnchor={(props) => (
           <Button
             {...props}
             variant="filled"
@@ -261,7 +261,7 @@ export function AutomationNLComposer({
             type="button"
             className="pp-nl-auto-send-btn"
             disabled={!prompt.trim() || drafting || applying}
-            aria-label={drafting ? t("生成中", "Generating") : t("发送", "Send")}
+            aria-label={drafting ? t("生成中", "Generating") : t("生成草稿", "Generate draft")}
             aria-keyshortcuts="Enter"
             onClick={() => { void handleGenerate(); }}
           >
@@ -283,10 +283,10 @@ export function AutomationNLComposer({
               </svg>
             )}
           </Button>
-        )} />
+        )} />}
       </div>
 
-      {showInspirationPills && (
+      {showExamples && !renderStarters && (
         <div className="pp-nl-auto-pills" role="group" aria-label={t("快捷示例", "Quick examples")}>
           {INSPIRATION_PILLS.map((pill) => {
             const example = t(pill.zh, pill.en);
@@ -447,7 +447,7 @@ export function AutomationNLComposer({
               <Button
                 variant="glass"
                 size="small"
-                disabled={applying}
+                disabled={applying || dryRunning}
                 onClick={handleFineTune}
               >
                 {t("微调详情", "Fine-tune Details")}
@@ -475,7 +475,7 @@ export function AutomationNLComposer({
               <Button
                 variant="filled"
                 size="small"
-                disabled={applying || !(editedTitle.trim() || draft.title.trim())}
+                disabled={applying || dryRunning || !(editedTitle.trim() || draft.title.trim())}
                 onClick={() => { void handleApply(); }}
               >
                 {applying ? t("启用中…", "Enabling…") : t("确认启用", "Enable")}
@@ -485,5 +485,6 @@ export function AutomationNLComposer({
         </div>
       )}
     </section>
-  );
+    {showExamples && renderStarters?.(handleGenerate)}
+  </>);
 }
