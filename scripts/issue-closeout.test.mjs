@@ -134,7 +134,9 @@ test("a changed fix on main or new Issue activity after approval blocks the cand
     pathsMatch: (_left, _right, paths) => !paths.includes(input.issues[0].devCommits[0]),
     timeline: [{ event: "reopened", created_at: "2026-12-22T00:01:00Z" }],
   }));
-  assert.deepEqual(report.issues[0].blockers, ["public_fix_unverified"]);
+  assert.equal(report.issues[0].included, true);
+  assert.equal(report.issues[0].matchesCurrentMain, false);
+  assert.deepEqual(report.issues[0].blockers, ["public_fix_paths_changed"]);
   assert.deepEqual(report.issues[1].blockers, ["issue_changed_since_approval"]);
 });
 

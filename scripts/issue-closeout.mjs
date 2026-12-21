@@ -104,9 +104,10 @@ function planIssue(record, context) {
   }
   const includedInSnapshot = record.devCommits.every((commit) => readers.isAncestor(commit, verifiedDevCommit));
   const issuePaths = includedInSnapshot ? [...new Set(record.devCommits.flatMap((commit) => readers.changedPaths(commit)))] : [];
-  result.included = issuePaths.length > 0 && issuePaths.every((path) => mainPaths.has(path))
-    && readers.pathsMatch(mainCommit, mainHead, issuePaths);
+  result.included = issuePaths.length > 0 && issuePaths.every((path) => mainPaths.has(path));
+  result.matchesCurrentMain = result.included ? readers.pathsMatch(mainCommit, mainHead, issuePaths) : null;
   if (!result.included) result.blockers.push("public_fix_unverified");
+  if (result.matchesCurrentMain === false) result.blockers.push("public_fix_paths_changed");
   if (issue.state !== "open") result.blockers.push("issue_not_open");
   if (acceptance.status !== "passed") result.blockers.push(`acceptance_${acceptance.status}`);
 
@@ -124,7 +125,7 @@ function planIssue(record, context) {
   }
 
   const marker = `<!-- keyline-closeout:${REPO}:${id}:${mainCommit} -->`;
-  const reply = result.included && artifact && acceptance.status === "passed"
+  const reply = result.matchesCurrentMain && artifact && acceptance.status === "passed"
     ? `已修复：${record.summary}\n\n验证：${acceptance.detail}\n\n[${artifact.version}](${artifact.url})`
       + (artifact.url === commitUrl ? "" : ` · [修复提交](${commitUrl})`)
       + `\n\n如果在该版本仍能复现，请补充版本、平台和操作步骤。\n\n${marker}`
