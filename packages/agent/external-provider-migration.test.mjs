@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
+import { packageDigest, verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { migrateConnectorProviders } from "./connectors/provider-migration.ts";
 import { providers, replaceProvider } from "./connectors/provider-runtime.ts";
+import { historicalProviderPins, providerPins } from "./connectors/provider-trust.ts";
 // Deliberately resolve the archives without loading the preinstalled test fixture.
 import { providerPacks as directory } from "./connectors/provider-test-packs.mjs";
-import { buildChecksumsDocument, createZipArchive, extractZipArchive } from "./ktool-zip.ts";
+import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { CapabilityHost } from "./plugins/capability-host.ts";
 import { KeylinePluginRegistry } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
 
@@ -208,6 +211,105 @@ test("six native providers retain accounts, original secret keys, bindings, mess
       assert.ok((await manager.listPartnerConnectors()).every(({ endpoint }) => endpoint.hasSecret));
     });
   });
+});
+
+test("reviewed historical providers load only for their existing installation and upgrade in place", async t => {
+  // Simulate a host update in this test process without shipping an old executable.
+  const index = providerPins.findIndex(pin => pin.id === "github");
+  const current = providerPins[index];
+  const next = archive(current.id);
+  const entries = extractZipArchive(next);
+  verifyProviderPackage(current.slug, current.id, entries);
+  const files = entries.filter(e => e.name !== "checksums.json");
+  const manifest = files.find(e => e.name === "manifest.json");
+  const release = JSON.parse(manifest.data);
+  manifest.data = Buffer.from(JSON.stringify({ ...release, version: "0.9.0" }));
+  files.push({ name: "checksums.json", data: Buffer.from(JSON.stringify(buildChecksumsDocument(files))) });
+  const old = createZipArchive(files);
+  const previous = { ...current, digest: packageDigest(files), sha256: sha256Hex(old) };
+  const historySize = historicalProviderPins.length;
+  t.after(() => {
+    providerPins[index] = current;
+    historicalProviderPins.length = historySize;
+  });
+  const dir = dataFolder(t);
+  const vault = new Map();
+  providerPins[index] = previous;
+  await open(dir, vault, async (store, manager) => {
+    seed(store, vault, [current.id]);
+    await load(store, manager, registry => registry.importPlugin({ archiveBuffer: old }));
+  });
+
+  providerPins[index] = current;
+  historicalProviderPins.push(previous);
+  assert.throws(() => verifyProviderPackage(current.slug, current.id, files, current.digest), /无法验证连接器插件/);
+  const modified = files.map(f => f === manifest ? { ...f, data: Buffer.concat([f.data, Buffer.from("\n")]) } : f);
+  assert.throws(() => verifyProviderPackage(current.slug, current.id, modified, packageDigest(modified)), /无法验证连接器插件/);
+  await open(dir, vault, async (store, manager) => {
+    const before = snapshot(store);
+    assert.deepEqual(await migrateConnectorProviders(store, { directory }), { installed: [], missing: [] });
+    await load(store, manager, async registry => {
+      assert.equal(manager.getPlatformMeta(current.id)?.pluginVersion, "0.9.0");
+      await assert.rejects(registry.importPlugin({ archiveBuffer: old }), /无法验证连接器插件/);
+      await registry.togglePlugin(current.slug, false);
+      const upgraded = await registry.importPlugin({ archiveBuffer: next });
+      assert.equal(upgraded.enabled, false);
+      assert.equal(manager.hasPlatform(current.id), false);
+      await registry.togglePlugin(current.slug, true);
+      assert.equal(manager.getPlatformMeta(current.id)?.pluginVersion, release.version);
+      assert.deepEqual(snapshot(store), before);
+    });
+  });
+});
+
+test("provider lifecycle retires only same-slug grants and pending approvals, preserving accounts and watchers", async t => {
+  for (const change of ["disable", "upgrade", "uninstall"]) {
+    const dataDir = dataFolder(t);
+    const vault = new Map();
+    await open(dataDir, vault, async (store, manager) => {
+      const ids = ["github", "feishu", "webhook"];
+      seed(store, vault, ids);
+      const before = snapshot(store);
+      const watcher = store.background.createGitHubWatcher({
+        title: "Existing watcher", endpointId: "ep:github-0", repo: "example/demo",
+      }, Date.now());
+      // Restore a previous session. The Feishu and Webhook capability IDs predate
+      // independent provider packages and differ from their distribution slugs.
+      const actions = [slug("github"), "builtin-feishu", "builtin-webhook"].map((slug, i) => ({
+        slug, endpointId: "ep:" + ids[i] + "-" + i, agentId: "owner", actionId: "send", revision: "previous",
+      }));
+      const journal = join(dataDir, "capability-journal.json");
+      writeFileSync(journal, JSON.stringify({
+        version: 1, grants: actions,
+        receipts: actions.map(a => ({ ...a, id: a.slug, risk: "send", status: "pending" })),
+      }));
+      const registry = new KeylinePluginRegistry({
+        dataDir, connectorManager: manager, onCapabilityRetired: (...args) => host.retire(...args),
+      });
+      const host = new CapabilityHost({ store, connectors: manager, registry, mcp: { close() {} } });
+      try {
+        for (const id of ids) await registry.importPlugin({ archiveBuffer: archive(id) });
+        assert.equal(host.runtime.upgradeImpact(slug("github"))?.pending, 1);
+        for (const id of ids) {
+          if (change === "upgrade") await registry.importPlugin({ archiveBuffer: archive(id) });
+          if (change === "uninstall") await registry.uninstallPlugin(slug(id));
+          if (change === "disable") {
+            await registry.togglePlugin(slug(id), false);
+            await registry.togglePlugin(slug(id), true);
+          }
+        }
+        const saved = JSON.parse(readFileSync(journal, "utf8"));
+        assert.deepEqual(saved.grants, actions.slice(1), change);
+        assert.deepEqual(saved.receipts.map(r => r.status), ["rejected", "pending", "pending"], change);
+        assert.deepEqual(host.runtime.pendingActions(slug("github"), "owner"), change === "upgrade" ? ["send"] : []);
+        assert.deepEqual(snapshot(store), before);
+        assert.deepEqual(store.background.githubWatcher(watcher.id), watcher);
+      } finally {
+        host.close();
+        await registry.stopAll();
+      }
+    });
+  }
 });
 
 test("a changed package with matching slug and regenerated internal checksums cannot replace a trusted provider", async t => {

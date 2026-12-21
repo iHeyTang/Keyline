@@ -22,6 +22,8 @@ export interface CapabilityBinding {
   /** Trusted bundled providers can add an optional pageToken within an existing read grant. */
   paginatedReads?: readonly string[];
   legacyAction?: (name:string,args:CapabilityInput) => {actionIds:string[]; endpointId?:string;input:CapabilityInput} | undefined;
+  /** Trusted adapters may verify a compound locator against the readback ID. */
+  referenceId?: (action:CapabilityAction,input:CapabilityInput) => string | undefined;
   validateTarget?: (action: CapabilityAction, input:CapabilityInput) => void;
   preview?: (action: CapabilityAction, endpointId: string, input: CapabilityInput, scope:CapabilityScope) => Promise<unknown>;
   recovery?: (action: CapabilityAction, input: CapabilityInput, id: string) => CapabilityInput | undefined;
@@ -270,6 +272,12 @@ export class CapabilityRuntime {
     try { return this.resolve(g).revision === g.revision; } catch { return false; }
   }
 
+  activeGrants(agentId?:string):CapabilityGrant[] {
+    check(!this.disabled,"能力记录不可用，请检查本地备份");
+    return this.journal.grants.filter(g => (!agentId || g.agentId === agentId) && this.activeGrant(g))
+      .map(({revision, ...g}) => g);
+  }
+
   list(scope: CapabilityScope): CapabilitySnapshot {
     check(!this.disabled,"能力记录不可用，请检查本地备份");
     const receipts: CapabilityReceipt[] = [];
@@ -306,7 +314,7 @@ export class CapabilityRuntime {
     }
     const active = (r:CapabilityReceipt) => Number(["pending","running","unknown"].includes(r.status));
     return { plugins:this.options.bindings().map(b => b.plugin),
-      grants:this.journal.grants.filter(g => (!scope.agentId || g.agentId === scope.agentId) && this.activeGrant(g)).map(({revision, ...g}) => g),
+      grants:this.activeGrants(scope.agentId),
       receipts:receipts.filter(r => !r.canLink || !linked.has(candidates.get(r.id)!))
         .sort((a,b) => active(b) - active(a) ||
         Number(!!b.reference?.linked) - Number(!!a.reference?.linked) || b.updatedAt - a.updatedAt)
@@ -444,6 +452,25 @@ export class CapabilityRuntime {
       changed ||= handoffs.length !== this.journal.handoffs.length;
     }
     if (!this.disabled && changed) this.save();
+  }
+
+  // Compare only the digest. Unchanged polls do not accumulate receipts or persist remote bodies.
+  // A change is read again through invoke() under the live flow before any delivery.
+  async probeChange(t: Target, input: CapabilityInput, scope: CapabilityScope, current: () => void) {
+    const {binding,action,revision} = this.resolve(t);
+    check(action.risk === "read" && action.expose.includes("automation"),"订阅仅支持已授权读取");
+    validateRequest(binding,action,input);
+    const now = Date.now();
+    const probe: SavedReceipt = {...t,...scope,revision,input,source:"automation",risk:"read",status:"running",
+      request:"",id:randomUUID(),createdAt:now,updatedAt:now};
+    const guard = () => { current(); this.verify(probe,true); };
+    guard();
+    const raw = await binding.run(action,t.endpointId,structuredClone(input),probe.id,guard,undefined,scope);
+    guard();
+    const result = checkedResult(raw,binding.plugin,action);
+    const locator = this.locator(probe,result,action);
+    check(locator && result.change && (!result.status || result.status === "success"),"订阅读取未返回可核对的目标和变更摘要");
+    return {resourceId:locator.resourceId, fingerprint:result.change.fingerprint};
   }
 
   async invoke(t: Target, input: CapabilityInput, requestId: string, scope: CapabilityScope, source: CapabilityReceipt["source"]) {
@@ -626,10 +653,11 @@ export class CapabilityRuntime {
   // account, partner, grant and project are checked again on every readback.
   private locator(r: SavedReceipt, result: CapabilityResult, action: CapabilityAction) {
     const field = action.resourceKey;
-    const id = field && r.input[field];
-    if (r.risk !== "read" || action.risk !== "read" || !action.resource ||
-        typeof id !== "string" || !id.trim() || id.length > 512 || Object.keys(r.input).length !== 1 ||
-        (result.remoteId !== undefined && result.remoteId !== id)) return;
+    if (r.risk !== "read" || action.risk !== "read" || !action.resource || !field) return;
+    const compound = Object.keys(r.input).length !== 1;
+    const id = compound ? this.resolve(r).binding.referenceId?.(action,r.input) : r.input[field];
+    if (typeof id !== "string" || !id.trim() || id.length > 512 ||
+        ((compound || result.remoteId !== undefined) && result.remoteId !== id)) return;
     const version = isRecord(result.data) ? result.data.version : undefined;
     return {
       resourceId:id,

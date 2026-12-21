@@ -149,6 +149,8 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
   const [filters,setFilters] = useState<Record<string,string>>({});
   const [delivery, setDelivery] = useState<"summary" | "matter">();
   const { slug, endpointId, agentId, channelId, actionId, sourceId } = target;
+  const fixedTarget = event.filters?.some(f => f.required);
+  const incomplete = event.filters?.some(f => f.required && !filters[f.key]?.trim());
   useEffect(() => {
     let live = true;
     setActive(undefined);
@@ -156,10 +158,10 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
     setDelivery(undefined);
     setFilters({});
     capabilities.flowStatus({ slug, endpointId, agentId, channelId, actionId, sourceId })
-      .then((r) => { if (live) { setActive(r.enabled); setFilters(r.filters ?? {}); setDelivery(r.delivery); } })
+      .then((r) => { if (live) { setActive(r.enabled); setFilters(r.filters ?? {}); setDelivery(!r.id && fixedTarget && event.changeDigest ? "summary" : r.delivery); } })
       .catch((e) => { if (live) setError(String(e)); });
     return () => { live = false; };
-  }, [slug, endpointId, agentId, channelId, actionId, sourceId]);
+  }, [slug, endpointId, agentId, channelId, actionId, sourceId, fixedTarget, event.changeDigest]);
   const title = event.title;
 
   async function toggle() {
@@ -179,7 +181,9 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
   return (
     <section className="kl-cap-block">
       <strong>{title}</strong>
-      <p>{tr("允许「{name}」自动读取符合条件的变更。留空表示不限。", "Allow {name} to read matching changes. Leave filters empty for all.", {name})}</p>
+      <p>{fixedTarget
+        ? tr("「{name}」首次读取用于比对，之后仅在指定内容变化时触发。", "The first read sets a baseline for {name}. Only later changes trigger this rule.", {name})
+        : tr("允许「{name}」自动读取符合条件的变更。留空表示不限。", "Allow {name} to read matching changes. Leave filters empty for all.", {name})}</p>
       {event.changeDigest && <>
         <label className="kl-cap-field">
           {tr("变更处理", "Handle changes")}
@@ -197,13 +201,13 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
       </>}
       {event.filters?.map(field => (
         <label key={field.key} className="kl-cap-field">{field.title}
-          <input disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}
+          <input required={field.required} disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}
             onChange={e => setFilters({...filters,[field.key]:e.target.value})} />
         </label>
       ))}
       {!authorized && <p>{tr("请先为伙伴授权对应读取操作。", "Grant read access to this partner first.")}</p>}
       {error && <p role="alert">{error}</p>}
-      <button type="button" disabled={pending || active === undefined || (!authorized && !active)} onClick={() => void toggle()}>
+      <button type="button" disabled={pending || active === undefined || (!active && (!authorized || incomplete))} onClick={() => void toggle()}>
         {active ? tr("停用自动读取", "Disable automatic reading") : tr("启用自动读取", "Enable automatic reading")}
       </button>
     </section>
