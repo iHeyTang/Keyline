@@ -404,6 +404,22 @@
   border-radius: 7px;
 }
 
+.kl-cap .kl-cap-action-select[data-variant="compact"] {
+  inline-size: 100%;
+  --keyline-capsule-select-indicator-inset: 9px;
+}
+
+.kl-cap .kl-cap-action-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
+  min-block-size: 36px;
+  padding-inline-start: 11px;
+  border-radius: var(--keyline-radius-control);
+  text-align: start;
+}
+
+.kl-cap .kl-cap-action-select > select.keyline-select:focus-visible {
+  outline-offset: 2px;
+}
+
 .kl-cap-event-controls,
 .kl-cap-event-fields {
   display: grid;

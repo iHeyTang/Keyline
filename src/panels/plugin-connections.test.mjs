@@ -263,6 +263,9 @@ test("partner action access starts with a compact grant and keeps skills and sub
   assert.match(html, /aria-pressed="false">配套技能/);
   assert.match(html, /aria-pressed="false">变更订阅/);
   assert.match(html, /<div hidden=""><div class="kl-cap-skill-settings"/);
+  assert.match(html, /class="keyline-capsule-select kl-cap-action-select" data-variant="compact"/);
+  assert.match(html, /class="keyline-capsule-select-label">Read item · 读取<\/span>/);
+  assert.match(html, /<select aria-label="授权操作"[^>]*><option value="item.read" selected="">Read item · 读取<\/option>/);
   assert.match(html, /填写资源范围/);
   assert.match(html, /<button[^>]*kl-cap-primary[^>]*disabled="">授权此操作/);
   assert.doesNotMatch(html, /<summary|启用自动读取/);
