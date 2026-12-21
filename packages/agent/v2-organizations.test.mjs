@@ -427,6 +427,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const cwd = process.cwd();
 const noteFile = join(cwd, "agent-memory.txt");
+for await (const chunk of process.stdin) { /* consume the full mock request before exiting */ }
 const hadPrev = existsSync(noteFile);
 const prev = hadPrev ? readFileSync(noteFile, "utf8").trim() : "NONE";
 if (process.env.KEYLINE_TASK_ID) writeFileSync(noteFile, hadPrev ? prev + "+turn2" : "turn1", "utf8");

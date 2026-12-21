@@ -2915,6 +2915,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const promptPassedAsArg = isAgy && args.some((a) => (
       a.startsWith("-p=") || a.startsWith("--print=") || a.startsWith("--prompt=")
     ));
+    let stdinFailed = false;
     if (brokerHandle) {
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
         brokerHandle.write(activePrompt + "\n", true);
@@ -2922,6 +2923,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         brokerHandle.endStdin();
       }
     } else if (child) {
+      // The child may exit before reading stdin. Its pipe emits errors separately
+      // from ChildProcess, so wait for close to preserve stderr and the exit code.
+      child.stdin.once("error", () => { stdinFailed = true; });
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
         child.stdin.write(activePrompt + "\n");
       }
@@ -3018,6 +3022,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           error: formatCliFailureMessage(lastJsonError || stderrTail.trim(), code),
           recoverable: true,
         });
+        return;
+      }
+      if (stdinFailed) {
+        emit({ type: "failed", error: "本地 CLI 提前关闭了输入，未能完整发送任务。", recoverable: true });
         return;
       }
       let finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();

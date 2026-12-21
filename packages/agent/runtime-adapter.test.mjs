@@ -794,6 +794,30 @@ test("LocalMcpBridge attaches standard MCP safety annotations to matter_create a
   }
 });
 
+test("CliProcessAdapter reports early CLI exit without an uncaught stdin pipe error", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-cli-early-exit-");
+  const script = join(dir, "early-exit.cjs");
+  writeFileSync(script, 'console.error("mock CLI could not start"); process.exitCode = 2;');
+  const adapter = new CliProcessAdapter();
+  t.after(() => adapter.dispose());
+  const events = [];
+  await adapter.run({
+    runId: "early-exit", channelId: "channel:default",
+    agent: { id: "agent:test", name: "Test", runtimeOverride: {} },
+    provider: {
+      id: "early-exit", name: "Mock", kind: "cli_process", command: process.execPath,
+      config: { argsTemplate: [script], promptMode: "stdin", outputMode: "plain_text" },
+      available: true, createdAt: Date.now(), updatedAt: Date.now(),
+    },
+    cwd: dir, taskDir: dir, prompt: "x".repeat(1024 * 1024),
+    systemContext: "", attachments: [], timeoutMs: 10_000, signal: new AbortController().signal,
+  }, event => events.push(event));
+  const terminal = events.filter(event => event.type === "completed" || event.type === "failed");
+  assert.equal(terminal.length, 1);
+  assert.equal(terminal[0].type, "failed");
+  assert.match(terminal[0].error, /mock CLI could not start/);
+});
+
 test("CliProcessAdapter abort terminates grandchild processes holding stdio open and settles promptly", async () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-cli-abort-"));
   const scriptPath = join(dir, "spawn-grandchild.cjs");
