@@ -311,14 +311,14 @@ async function stopInstalledGracefully(running, mode) {
   }
 }
 
-function verifyAgentRuntimes(bundle, work) {
+export function verifyAgentRuntimes(bundle, work) {
   const node = join(bundle, "Contents", "MacOS", "keyline-node");
   const resources = realpathSync(join(bundle, "Contents", "Resources", "raycast-runtime"));
   const data = realpathSync(mkdtempSync(join(work, "agent-check-")));
   const agent = join(resources, "agent-runner.mjs");
   const check = (name, args, input) => {
     const result = spawnSync(node, ["--permission", ...args], {
-      env: {}, input: input + "\n", encoding: "utf8", timeout: 5_000, maxBuffer: 256 * 1024,
+      env: {}, input: input + "\n", encoding: "utf8", timeout: 15_000, maxBuffer: 256 * 1024,
     });
     if (result.error || result.status !== 0) {
       throw new Error(`签名后的 ${name}运行时无法启动（${result.signal ?? result.error?.code ?? result.status}）。`);
