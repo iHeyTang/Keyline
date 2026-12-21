@@ -570,6 +570,7 @@ export interface StagedActionsPanelProps {
   matterId?: string;
   standaloneAction?: StagedActionRecord;
   signalOrigin?: MatterSignalOrigin;
+  onTriggerRule?:()=>void;
   compact?: boolean;
   className?: string;
   refreshSeq?: number;
@@ -589,6 +590,7 @@ export function StagedActionsPanel({
   matterId,
   standaloneAction,
   signalOrigin,
+  onTriggerRule,
   compact = false,
   className,
   refreshSeq = 0,
@@ -1232,13 +1234,15 @@ export function StagedActionsPanel({
               </button>
             )}
           </div>
-          {!ignoredOrigin ? (
+          {onTriggerRule ? <button type="button" className="pp-auto-inline-link" onClick={onTriggerRule}>
+            {tr("查看规则","View rule")}
+          </button> : !ignoredOrigin ? (
             <button
               type="button"
               className="pp-staged-muted-btn"
               onClick={() => { void handleIgnoreSignalOrigin(); }}
             >
-              {tr("忽略该来源（不再触发）", "Ignore source (don't trigger again)")}
+              {tr("忽略这条记录", "Ignore source (don't trigger again)")}
             </button>
           ) : (
             <span className="pp-staged-footer-hint">{tr("已标记忽略", "Ignored")}</span>

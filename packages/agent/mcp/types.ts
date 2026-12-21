@@ -310,6 +310,7 @@ export interface McpBridgeCallbacks {
     reversibility?: DecisionReversibility;
     preferenceKey?: string;
   }) => unknown;
+  editTrigger?: <T extends import("../trigger-evidence.ts").TriggerRule>(kind:"watcher"|"signal_flow",id:string|undefined,save:()=>T)=>T;
   updateSchedule?: (id: string, input: TaskScheduleInput) => TaskSchedule;
   onMatterChanged?: (channelId: string) => void;
   onMatterDocumentWritten?: (doc: MatterDocument, meta: { agentId: string; runId?: string; taskId?: string }) => void;

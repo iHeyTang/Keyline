@@ -608,7 +608,7 @@ export async function handleConnectorsMcpTool(
         if (!title || !args.source || typeof args.source !== "object" || !args.target || typeof args.target !== "object") {
           throw new Error("创建连线流需要 title、source 和 target。");
         }
-        const saved = ctx.store.signalFlows.upsertFlow({
+        const save = () => ctx.store.signalFlows.upsertFlow({
           ...(typeof args.id === "string" && args.id.trim() ? { id: args.id.trim() } : {}),
           ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
           ...(typeof args.projectId === "string" && args.projectId.trim() ? { projectId: args.projectId.trim() } : {}),
@@ -621,6 +621,7 @@ export async function handleConnectorsMcpTool(
           target: args.target as SignalFlowRuleInput["target"],
           ...(args.effectPolicy && typeof args.effectPolicy === "object" ? { effectPolicy: args.effectPolicy as SignalFlowRuleInput["effectPolicy"] } : {}),
         });
+        const saved=ctx.callbacks.editTrigger?.("signal_flow",typeof args.id==="string"?args.id.trim():undefined,save) ?? save();
         ctx.callbacks.onSignalFlowsChanged?.();
         return saved;
       }

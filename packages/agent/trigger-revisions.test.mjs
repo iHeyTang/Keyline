@@ -114,6 +114,7 @@ test("ignoring one file changes neither the rule nor other files; unignore never
   const ignored = apply(ref,base,undefined,intent);
   assert.deepEqual(ignored.fields,base.fields);
   assert.equal(ignored.object.ignored,true);
+  assert.equal(ignored.object.label,"first.pdf");
   assert.deepEqual(ignored.ignored.map(item=>item.taskId),[task.id]);
   writeFileSync(join(folderPath,"first.pdf"),"updated");
   writeFileSync(join(folderPath,"second.pdf"),"new");
@@ -332,4 +333,27 @@ test("a pending kit cannot be activated from a revision; invalid notification ro
   assert.equal(paused.fields.enabled,false);
   assert.throws(()=>apply(ref,paused,{enabled:true}),/通知/);
   assert.equal(tasks().length,0);
+});
+
+test("an in-flight file tool cannot create a new task or failure task after changing folders", async t => {
+  const {store,db,engine,createWatcher,tasks,folderPath} = fixture(t);
+  const rule = createWatcher();
+  const next = join(folderPath, "next");
+  mkdirSync(next);
+  store.workspace.getTool = () => ({title:"归档检查"});
+  for (const fail of [false,true]) {
+    const watcher = db.updateWatcher(rule.id,{...rule,toolId:"test-tool"},Date.now());
+    let finish;
+    engine.executeRegisteredTool = () => new Promise((resolve,reject) => {
+      finish = () => fail ? reject(new Error("obsolete")) : resolve({output:"旧目录"});
+    });
+    const pending = engine.handleWatcherNewFile({
+      watcher, fileName:"file.pdf", relativePath:"file.pdf", signature:"old", size:123,
+      filePath:join(folderPath,"file.pdf"),
+    });
+    db.updateWatcher(rule.id,{...watcher,folderPath:next},Date.now());
+    finish();
+    await pending;
+    assert.equal(tasks().length,0);
+  }
 });
