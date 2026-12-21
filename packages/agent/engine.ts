@@ -477,7 +477,6 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "cloud_auth_oauth_complete",
   "cloud_server_url_set",
   "cloud_projection_set",
-  "cloud_trial_claim",
   "cloud_device_remark",
   "browser_viewport_sync",
   "browser_chrome_import",
@@ -6860,11 +6859,6 @@ export class AgentEngine {
       }
       case "cloud_entitlements_get":
         return this.cloudService.getEntitlements();
-      case "cloud_trial_claim":
-        return this.cloudService.claimCloudTrial({
-          userId: String(args.userId ?? ""),
-          serverUrl: String(args.serverUrl ?? ""),
-        });
       case "cloud_projection_set": {
         if (typeof args.enabled !== "boolean") throw new Error("请选择是否启用云工作台自动上传。");
         const status = this.cloudService.setProjectionEnabled(args.enabled, String(args.userId), String(args.serverUrl));

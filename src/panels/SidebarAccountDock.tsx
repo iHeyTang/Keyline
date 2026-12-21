@@ -268,7 +268,7 @@ export function SidebarAccountDock({
           <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
           </svg>
-          <span className="pp-account-pop-item-label">{tr("套餐与用量", "Plans & Usage")}</span>
+          <span className="pp-account-pop-item-label">{tr("权益与用量", "Benefits & Usage")}</span>
           <span className="pp-account-pop-item-end">›</span>
         </button>
 

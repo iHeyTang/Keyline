@@ -92,7 +92,7 @@ test("one first screen for every account, with local-only choices and invitation
     const noTeam = renderToStaticMarkup(React.createElement(FirstUseStage, {
       providers: [], cloudStatus: { ...newUser, signedIn: true },
     }));
-    assert.match(noTeam, /套餐与用量|Plans &amp; Usage/);
+    assert.match(noTeam, /权益与用量|Benefits &amp; Usage/);
     assert.doesNotMatch(noTeam, /团队管理|Manage teams/);
     assert.match(browser, /查看我的设备|My devices/);
     assert.doesNotMatch(browser, /本机 CLI|local CLI|导入备份|Import backup/);

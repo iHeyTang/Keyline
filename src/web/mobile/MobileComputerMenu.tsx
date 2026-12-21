@@ -157,8 +157,8 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
   const [open, setOpen] = useState(() => autoOpen && state === "choose");
   const canSelect = store.workstations.length > 0 && (state === "choose" || state === "unavailable");
   const inactive = state === "inactive";
-  const title = inactive ? tr("开通个人云服务", "Activate personal cloud")
-    : state === "entitlementError" ? tr("暂时无法确认云服务状态", "Unable to check your plan")
+  const title = inactive ? tr("个人云服务未开通", "Personal cloud is inactive")
+    : state === "entitlementError" ? tr("暂时无法确认云服务状态", "Unable to check your cloud status")
     : state === "unsupported" ? tr("云服务需要升级", "Service update required")
     : state === "error" ? tr("暂时无法读取电脑列表", "Unable to load computers")
     : state === "unavailable" ? tr("指定的电脑不可用", "Computer unavailable")
@@ -179,20 +179,20 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
         <div className="m-empty-icon"><ComputerIcon /></div>
         <h3>{title}</h3>
         <p>{inactive
-          ? tr("开通后可从手机查看电脑上的任务、与伙伴对话和处理审批。接收团队分享无需开通。", "Activate to view tasks, chat with partners and review approvals remotely. Receiving team shares is free.")
+          ? tr("手机远程访问电脑需要个人云服务。仍可接收团队分享。", "Remote computer access requires personal cloud. You can still receive team shares.")
           : state === "unsupported"
           ? tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection.")
           : canSelect
             ? tr("任务、伙伴和审批来自你选择的电脑。", "Tasks, partners and approvals belong to the selected computer.")
             : state === "error" || state === "entitlementError"
-              ? tr("请稍后刷新。你仍可查看套餐和团队。", "Try refreshing later. Plans and teams are still available.")
+              ? tr("请稍后刷新。仍可查看账号权益和团队。", "Try refreshing later. You can still view your benefits and teams.")
               : tr("在电脑上打开 Keyline，登录同一账号后即可连接。", "Open Keyline on your computer and sign in with this account to connect.")}</p>
         {canSelect && <button type="button" className="m-btn m-btn-primary" onClick={() => setOpen(true)}>
           {tr("选择电脑", "Choose computer")}
         </button>}
         <div className="m-computer-cloud-actions">
           <button type="button" className={inactive ? "m-btn m-btn-primary" : "m-btn m-btn-secondary"} onClick={onServices}>
-            {inactive ? tr("查看套餐", "View plans") : tr("套餐与用量", "Plans & Usage")}
+            {tr("权益与用量", "Benefits & Usage")}
           </button>
           {onTeams && <button type="button" className="m-btn m-btn-secondary" onClick={onTeams}>
             {tr("团队管理", "Manage teams")}

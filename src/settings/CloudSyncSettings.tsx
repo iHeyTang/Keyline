@@ -826,7 +826,7 @@ export function CloudSyncPreferences({
   const cloudPrompt = (
     <div className="sync-confirm-bar">
       <span>{tr("Keyline 官方云同步需开通个人云服务。本机备份和其他云盘仍可使用。", "Keyline Cloud sync requires personal cloud. Local backups and other providers remain available.")}</span>
-      {onOpenServices && <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看套餐", "View plans")}</Button>}
+      {onOpenServices && <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看权益", "View benefits")}</Button>}
     </div>
   );
   const desktopOnly = remoteName && tr("请在「{name}」的桌面端操作。", "Use Keyline Desktop on “{name}” for this step.", { name: remoteName });

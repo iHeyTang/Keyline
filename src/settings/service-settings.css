@@ -36,13 +36,13 @@
   font-size: var(--keyline-font-size-label);
 }
 
-.service-settings .settings-row-control:has(> .service-guide) {
-  display: grid;
-  justify-items: end;
-  gap: 4px;
+.service-guide {
+  color: var(--keyline-accent);
+  padding: 6px 4px;
+  font-size: var(--keyline-font-size-label);
+  text-decoration: none;
 }
-
-.service-settings .settings-row-control .service-guide { padding: 2px 0; }
+.service-guide:hover { text-decoration: underline; }
 
 .service-settings strong { font-weight: var(--keyline-font-weight-semibold); }
 .service-meter {
@@ -65,22 +65,12 @@
 
 .service-settings > .settings-group:has(.kl-personal-library) { margin: 10px 0 20px; }
 .service-empty { padding: 12px 14px; }
-.service-catalog { margin-top: 24px; }
-.service-catalog h3 { margin: 0 4px 6px; font-size: var(--keyline-font-size-reading); font-weight: 600; }
-.service-catalog > p { margin: 0 4px; }
-.service-catalog .settings-section { margin-top: 16px; }
-.service-description { margin-top: 4px; white-space: pre-line; }
-.service-price { display: grid; gap: 2px; white-space: nowrap; }
-.service-price strong { font-size: var(--keyline-font-size-reading); }
-.service-price span { color: var(--keyline-text-secondary); }
+.service-expiry { display: grid; gap: 2px; white-space: nowrap; }
+.service-expiry span { color: var(--keyline-text-secondary); }
 
 @container (max-width: 430px) {
   .service-settings .settings-section .settings-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .service-settings .settings-section .settings-row-control { justify-content: flex-start; text-align: left; }
-  .service-settings .settings-section .settings-row-control:has(> .service-guide) {
-    justify-content: stretch;
-    justify-items: start;
-  }
   .service-account:has(.service-guide) > span { width: 100%; }
   .service-account:not(:has(.service-guide)) > span { flex: 1 1 120px; }
   .service-meter { width: 100%; }

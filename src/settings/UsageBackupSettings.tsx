@@ -656,7 +656,7 @@ function WebBackupPreferences(props: BackupPageProps) {
     <SettingsGroup>
       <SettingsRow label={tr("远程访问需开通个人云服务", "Remote access requires personal cloud")}
         description={tr("本机备份和恢复仍可在电脑上使用。", "Local backup and restore are available on the computer.")}>
-        {props.onOpenServices && <Button variant="filled" size="small" onClick={props.onOpenServices}>{tr("查看套餐", "View plans")}</Button>}
+        {props.onOpenServices && <Button variant="filled" size="small" onClick={props.onOpenServices}>{tr("查看权益", "View benefits")}</Button>}
       </SettingsRow>
     </SettingsGroup>
   );

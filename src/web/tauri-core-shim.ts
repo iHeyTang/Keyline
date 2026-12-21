@@ -263,12 +263,6 @@ export async function invoke<T = unknown>(
     if (method === "cloud_entitlements_get") {
       return await cloudBridge.getEntitlements() as T;
     }
-    if (method === "cloud_trial_claim") {
-      return await cloudBridge.claimCloudTrial({
-        userId: String(rpcArgs.userId ?? ""),
-        serverUrl: String(rpcArgs.serverUrl ?? ""),
-      }) as T;
-    }
     if (method === "cloud_devices_refresh") {
       const status = await cloudBridge.refreshDevices();
       return { ok: true, status } as T;

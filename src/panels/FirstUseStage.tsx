@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { weeklyResetLabel } from "../shared/ai-allowance";
-import { AiUpgrade } from "../shared/PlanGuide";
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
@@ -260,12 +259,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const content = () => {
     switch (step) {
       case "home": return web && cloudInactive ? <>
-        {heading(tr("开通个人云服务", "Activate personal cloud"), tr(
+        {heading(tr("个人云服务未开通", "Personal cloud is inactive"), tr(
           "从网页访问电脑、查看近期记录和处理审批需要个人云服务。接收团队分享无需开通。",
-          "Activate to access computers, see recent activity and review approvals on the web. Receiving team shares is free.",
+          "Remote computer access, recent activity and approvals on the web require personal cloud. You can still receive team shares.",
         ))}
         <div className="kl-start-stack">
-          {button(tr("查看套餐", "View plans"), () => onSettings("services"), "primary")}
+          {button(tr("查看权益", "View benefits"), () => onSettings("services"), "primary")}
           {onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams, "secondary")}
         </div>
         <div className="kl-start-links">
@@ -309,7 +308,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>}
         <div className="kl-start-links">
           {button(inviteLabel, onJoin)}
-          {web ? button(tr("套餐与用量", "Plans & Usage"), () => onSettings("services")) : button(backupLabel, openBackup)}
+          {web ? button(tr("权益与用量", "Benefits & Usage"), () => onSettings("services")) : button(backupLabel, openBackup)}
           {web && onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams)}
         </div>
         {onResumeCreation && button(tr("继续创建伙伴", "Resume partner creation"), onResumeCreation)}
@@ -360,7 +359,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           {button(cliLabel, () => go("cli"), "secondary")}
         </div>
         {exhausted && benefits && <div className="kl-start-links">
-          <AiUpgrade result={benefits} />
           {button(tr("查看权益", "View benefits"), () => onSettings("services"))}
         </div>}
       </>;
@@ -389,7 +387,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
         <div className="kl-start-links">
           {button(backupLabel, openBackup)}
-          {cloudInactive && button(tr("查看套餐", "View plans"), () => onSettings("services"))}
+          {cloudInactive && button(tr("查看权益", "View benefits"), () => onSettings("services"))}
           {button(retry, inspectAccount)}
         </div>
       </>;

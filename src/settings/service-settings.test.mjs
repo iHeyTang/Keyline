@@ -46,9 +46,9 @@ const html = (result, props) => renderToStaticMarkup(React.createElement(Service
 const page = (overrides, props) => html({ state:"ready", serverUrl, summary:{...summary,...overrides} }, props);
 
 test("account navigation and sign-in, upgrade and retry states", () => {
-  for (const query of ["套餐与用量", "Plans & Usage", "云服务", "Cloud services", "增值服务", "Add-on Services", "个人云服务", "AI 额度", "云服务与用量", "我的共享资源", "私有发布", "Personal cloud"]) {
+  for (const query of ["权益与用量", "Benefits & Usage", "套餐与用量", "Plans & Usage", "云服务", "Cloud services", "增值服务", "Add-on Services", "个人云服务", "AI 额度", "云服务与用量", "我的共享资源", "私有发布", "Personal cloud"]) {
     assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
-    assert.equal(searchSettings(query, "en-US")[0].label, "Plans & Usage");
+    assert.equal(searchSettings(query, "en-US")[0].label, "Benefits & Usage");
   }
   for (const query of ["席位", "团队管理", "Manage teams", "team seats"]) {
     assert.ok(!searchSettings(query, "zh-CN").some(hit => hit.page === "services"));
@@ -64,7 +64,7 @@ test("account navigation and sign-in, upgrade and retry states", () => {
   assert.match(html({state:"error"}), /检查网络|Check your connection/);
 });
 
-test("services only show personal benefits, including when an older daemon still sends team plans", async () => {
+test("services only show personal benefits, including when legacy servers send plans and team grants", async () => {
   const seat = {...plan, id:"team-plan", kind:"team", name:"Team Plus", limits:{seats:20}};
   const legacy = {
     ...summary,
@@ -77,24 +77,26 @@ test("services only show personal benefits, including when an older daemon still
   };
   const result = await readEntitlements(identity, true, async () => legacy);
   assert.equal(result.state, "ready");
-  assert.deepEqual(result.summary.plans, summary.plans);
-  assert.deepEqual(result.summary.grants, summary.grants);
-  assert.deepEqual(result.summary.teams, summary.teams);
-  assert.equal((await readEntitlements(identity, true, async () => ({ ...summary, teams: undefined }))).state, "ready");
+  assert.equal("plans" in result.summary, false);
+  assert.equal("teams" in result.summary, false);
+  assert.equal("isAdmin" in result.summary, false);
+  assert.deepEqual(result.summary.grants.map(g => g.id), summary.grants.map(g => g.id));
+  assert.deepEqual(result.summary.grants[0].plan, { id: "p", name: "Snapshot-active", kind: "ai", limits: plan.limits });
+  assert.equal((await readEntitlements(identity, true, async () => ({ ...summary, teams: undefined, plans: undefined }))).state, "ready");
 
   const nav = { teamId:"space", onBackToTeam() {}, onOpenTeams() {} };
   const stale = page(legacy, nav);
   assert.match(stale, /Snapshot-active/);
-  assert.match(stale, /Daily/);
+  assert.doesNotMatch(stale, /Daily|Sample description|12\.34/);
   for (const view of [stale, page({teams:[]}), html(result), html({state:"signedOut"}, nav), html({state:"error"}, nav)]) {
     assert.doesNotMatch(view, /Team Plus|Unrelated grant|>Lab<|4 \/ 12|席位|seats|团队编号|Team ID|返回团队|Back to team|团队管理|Manage teams|加入团队|join a team/i);
   }
   const onlyTeam = page({plans:[seat], grants:[legacy.grants[3]]});
-  assert.match(onlyTeam, /当前没有可选套餐|No plans are currently available/);
+  assert.doesNotMatch(onlyTeam, /可选套餐|Available plans/);
   assert.match(onlyTeam, /暂无额外权益|No add-ons active/);
 });
 
-test("summary shows only the combined percent, effective grants and published plans", () => {
+test("summary shows only the combined percent, effective grants and usage", () => {
   const view = page();
   assert.match(view, /94.5%/);
   assert.match(view, /3 MiB \/ (不限|Unlimited)/);
@@ -104,8 +106,7 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(view, /4 \/ 12/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
   assert.match(view, /Snapshot-active/);
-  assert.match(view, /Sample description/);
-  assert.match(view, /12\.34/);
+  assert.doesNotMatch(view, /可选套餐|Available plans|Sample description|12\.34/);
   assert.doesNotMatch(view, /987|36%|Snapshot-expired|Snapshot-revoked|Paused|Manage services|管理增值服务|Token|Buy now|立即购买/);
   const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,storageMB:0}});
   assert.match(empty, /未开通 AI|AI is disabled/);
@@ -114,7 +115,7 @@ test("summary shows only the combined percent, effective grants and published pl
   assert.doesNotMatch(empty, /团队用量|Team usage/);
 });
 
-test("legacy storage, publication and seat grants are not shown as personal usage or offers", () => {
+test("legacy storage, publication and seat grants do not count as personal usage", () => {
   const teams = [{...summary.teams[0], teamStorageMB:256, teamUsedBytes:8388608, teamRetentionDays:11}];
   const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10,teamStorageMB:1024,teamRetentionDays:14}};
   const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{storageMB:128,retentionDays:9,hubItems:40}};
@@ -127,10 +128,7 @@ test("legacy storage, publication and seat grants are not shown as personal usag
   assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
   assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days/);
-  const [granted, options] = view.split('class="service-catalog"');
-  assert.doesNotMatch(granted, /Legacy|席位|seats/);
-  assert.doesNotMatch(options, /Legacy/);
-  assert.match(options, /40 项私有发布|40 private publications/);
+  assert.doesNotMatch(view, /Legacy|席位|seats|40 项私有发布|40 private publications/);
   assert.match(page({cloud:{...summary.cloud,hubItems:12}}), /5 \/ 12/);
   const previous = page({teams,cloud:{storageMB:null,usedBytes:3145728,retentionDays:6}});
   assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的共享资源|My Shared Resources/);
@@ -141,31 +139,34 @@ test("legacy storage, publication and seat grants are not shown as personal usag
 test("personal cloud must be active and the seven-day AI period starts at first use", () => {
   const ai = { ...summary.ai, resetPeriodDays: 7, resetsAt: null };
   const inactive = page({ ai, cloud: { ...summary.cloud, enabled: false }, grants: [] });
-  assert.match(inactive, /未开通个人云服务|Personal cloud is inactive/);
-  assert.match(inactive, /接收团队分享无需开通|Receiving team shares is free/);
+  assert.match(inactive, /个人云服务未开通|Personal cloud is inactive/);
+  assert.match(inactive, /仍可接收团队分享|You can still receive team shares/);
   assert.match(inactive, /首次使用后每 7 天重置|Resets every 7 days from first use/);
   assert.match(inactive, /94\.5%/);
   assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备访问|Access across devices|3 MiB/);
   const active = page({ ai: { ...ai, resetsAt: new Date(2030,0,21,16,33).valueOf() }, cloud: { ...summary.cloud, enabled: true } });
   assert.match(active, /下次为 [^<]*21[^<]*:33|Next reset [^<]*21[^<]*:33/);
   assert.match(active, /多设备访问|Access across devices/);
-  assert.doesNotMatch(active, /每日额度|Daily allowance|未开通个人云服务|Personal cloud is inactive/);
+  assert.doesNotMatch(active, /每日额度|Daily allowance|个人云服务未开通|Personal cloud is inactive/);
 });
 
-test("eligible accounts can claim a timed cloud trial without replacing an active plan", () => {
-  const props = { onClaimTrial: () => {} };
-  const cloud = { ...summary.cloud, enabled: false };
-  assert.doesNotMatch(page({ cloud }, props), /领取并开通|Claim and activate/);
-  const offer = { ...cloud, trialDaysAvailable: 14 };
-  const available = page({ cloud: offer }, props);
-  assert.match(available, /领取并开通|Claim and activate/);
-  assert.match(available, /14 天，开通后开始计时|14 days from activation/);
-  const active = page({ cloud: { ...offer, enabled: true } }, { ...props, claimingTrial: true });
-  assert.match(active, /多设备访问|Access across devices/);
-  assert.match(active, /<button[^>]* disabled=""[^>]*>[^<]*(?:开通中|Activating)/);
+test("older servers cannot expose trial activation in workbench settings", async () => {
+  const cloud = { ...summary.cloud, enabled: false, trialDaysAvailable: 14 };
+  const ai = { ...summary.ai, remainingPercent: 0, upgradeAvailable: true, requestBlockedUntil: now + 60000 };
+  const legacy = { ...summary, cloud, ai };
+  const result = await readEntitlements(identity, true, async () => legacy);
+  assert.equal(result.state, "ready");
+  assert.equal("trialDaysAvailable" in result.summary.cloud, false);
+  assert.equal("upgradeAvailable" in result.summary.ai, false);
+  assert.equal("requestBlockedUntil" in result.summary.ai, false);
+  const input = { state: "ready", serverUrl: "https://keyline.iheytang.com", summary: legacy };
+  for (const view of [html(input), html(result)]) {
+    assert.match(view, /个人云服务未开通|Personal cloud is inactive/);
+    assert.doesNotMatch(view, /领取并开通|Claim and activate|开通后开始计时|days from activation/);
+  }
 });
 
-test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {
+test("each personal bundle shows its active benefits and one expiry, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,
     limits:{ storageMB:1536, retentionDays:11, packTokens:123456789, hubItems:25 },
@@ -176,18 +177,11 @@ test("each personal bundle has one price and expiry for AI and cloud, including 
   };
   const grant = { ...summary.grants[0], plan:snapshot, subjectName:"private-account-name" };
   const view = page({plans:[bundle, {...snapshot,name:"Off shelf"}], grants:[grant], teams:[]});
-  const [active, catalog] = view.split('class="service-catalog"');
-  assert.equal(active.match(/Earlier plan/g)?.length, 1);
-  assert.equal(active.match(/19\.83/g)?.length, 1);
-  assert.equal(active.match(/到期|Expires/g)?.length, 1);
-  assert.match(active, /Keyline AI · (每日额度|Daily allowance)/);
-  assert.match(active, /(个人云服务|Personal cloud) · 768 MiB · (附件保留 8 天|Files retained for 8 days)/);
-  assert.equal(catalog.match(/Flexible plan/g)?.length, 1);
-  assert.equal(catalog.match(/25\.71/g)?.length, 1);
-  assert.match(catalog, /AI 额度 \+ 个人云服务|AI allowance \+ personal cloud/);
-  assert.match(catalog, /43 天|43 days/);
-  assert.match(catalog, /Keyline AI · (一次性加量包|One-time boost)/);
-  assert.match(catalog, /(个人云服务|Personal cloud) · 1\.5 GiB · (25 项私有发布|25 private publications) · (附件保留 11 天|Files retained for 11 days)/);
+  assert.equal(view.match(/Earlier plan/g)?.length, 1);
+  assert.doesNotMatch(view, /19\.83|25\.71|Flexible plan|43 天|43 days/);
+  assert.equal(view.match(/到期|Expires/g)?.length, 1);
+  assert.match(view, /Keyline AI · (每日额度|Daily allowance)/);
+  assert.match(view, /(个人云服务|Personal cloud) · 768 MiB · (附件保留 8 天|Files retained for 8 days)/);
   assert.doesNotMatch(view, /123456789|87654321|Token|private-account-name|Off shelf|Manage services|管理增值服务/);
   const expired = page({plans:[], grants:[{...grant,expiresAt:now}]});
   assert.doesNotMatch(expired, /Earlier plan|19\.83/);
@@ -198,27 +192,27 @@ test("unknown service kinds are skipped instead of being labelled as collaborati
   assert.doesNotMatch(page({plans:[unknown],grants:[{...summary.grants[0],plan:unknown}]}), /Future entitlement/);
 });
 
-test("active cloud gifts show expiry and no auto renewal without implying a purchase", () => {
+test("active cloud gifts show their source and expiry", () => {
   for (const kind of ["cloud", "bundle"]) {
     const plan = { kind, name:"Gifted access", priceFen:1990, limits:{ storageMB:2048, retentionDays:30 } };
     const grant = { ...summary.grants[0], plan, gift:true };
     const view = (patch = {}) => page({plans:[], grants:[{...grant,...patch}]});
-    assert.match(view(), /赠送 · 到期不自动续费|Gift · No automatic renewal/);
+    assert.match(view(), /赠送|Gift/);
     assert.match(view(), /到期<|Expires /);
     assert.doesNotMatch(view(), /19\.9/);
-    assert.doesNotMatch(view({gift:false}), /赠送|No automatic renewal/);
-    assert.doesNotMatch(view({expiresAt:now}), /Gifted access|赠送|No automatic renewal/);
+    assert.doesNotMatch(view({gift:false}), /赠送|>Gift</);
+    assert.doesNotMatch(view({expiresAt:now}), /Gifted access|赠送|>Gift</);
   }
 });
 
-test("plan details use only the official public URL without client parameters or referrers", () => {
+test("services link opens only the official public site without client parameters", () => {
   const render = serverUrl => html({ state:"ready", serverUrl, summary });
   const official = render("https://keyline.iheytang.com/app/?settings=services#private");
-  assert.match(official, /套餐说明|Plan details/);
+  assert.match(official, /官网服务|Services website/);
   assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services" target="_blank" rel="noopener noreferrer"/);
   assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
   for (const host of [serverUrl, "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com", "bad-url"]) {
-    assert.doesNotMatch(render(host), /套餐说明|Plan details|keyline\.iheytang\.com/);
+    assert.doesNotMatch(render(host), /官网服务|Services website|keyline\.iheytang\.com/);
   }
 });
 
@@ -233,48 +227,15 @@ test("personal benefits never offer service administration, even for legacy admi
   }
 });
 
-test("AI Plus is only offered on an eligible personal shortfall, keeping active grants and unrelated packs", () => {
-  const upgrade = { ...plan, id:"plus", kind:"ai", name:"AI 进阶", placement:"ai-upgrade", priceFen:1490, durationDays:30 };
-  const pro = { ...plan, id:"pro", kind:"bundle", name:"个人专业版", priceFen:1990, durationDays:30,
-    limits:{ dailyTokens:987654321, storageMB:2048, retentionDays:30 } };
-  const cloud = { ...plan, id:"cloud", kind:"cloud", name:"个人云服务", priceFen:690, durationDays:30,
-    limits:{ storageMB:2048, retentionDays:30 } };
-  const ai = { ...summary.ai, remainingPercent:0, packRemainingPercent:null, upgradeAvailable:true };
-  const offer = (patch={}, resultPatch={}) => html({
-    state:"ready", serverUrl:"https://keyline.iheytang.com/app?private=1",
-    summary:{ ...summary, ai, plans:[pro, upgrade, cloud], grants:[], ...patch }, ...resultPatch,
-  });
-  const link = /href="https:\/\/keyline\.iheytang\.com\/services#ai-upgrade" target="_blank" rel="noopener noreferrer"/;
-  const exhausted = offer();
-  const [usage, catalog] = exhausted.split('class="service-catalog"');
-  assert.match(usage, link);
-  assert.match(usage, /14\.9/);
-  assert.doesNotMatch(usage, /private=1|987654321/);
-  assert.doesNotMatch(catalog, /AI 进阶|ai-upgrade|14\.9/);
-  assert.match(catalog, /个人专业版/);
-  assert.match(catalog, /个人云服务/);
-  assert.doesNotMatch(offer({ ai:{...ai, remainingPercent:0.000001} }), /AI 进阶|ai-upgrade|14\.9/);
-  assert.doesNotMatch(offer({ ai:{...ai, packRemainingPercent:1} }), link);
-  assert.doesNotMatch(offer({ ai:{...ai, enabled:false} }), link);
-  assert.doesNotMatch(offer({ ai:{...ai, upgradeAvailable:false} }), link);
-  assert.doesNotMatch(offer({ ai:{...ai, resetsAt:now-1} }), link);
-  assert.doesNotMatch(offer({ plans:[{ ...upgrade, active:false }] }), link);
-  assert.doesNotMatch(offer({}, { serverUrl:"https://cloud.test" }), link);
-  const positive = { ai:{...ai, remainingPercent:10} };
-  assert.match(offer({ ai:{...positive.ai, requestBlockedUntil:now+60000} }), link);
-  assert.doesNotMatch(offer({ ai:{...positive.ai, requestBlockedUntil:now-1} }), link);
-  const old = { ...upgrade, placement:undefined };
-  const legacy = { plans:[old], ai:{...ai, upgradeAvailable:undefined} };
-  assert.match(offer(legacy), link);
-  assert.doesNotMatch(offer({plans:[old], ...positive}), /AI 进阶|ai-upgrade|14\.9/);
-  for (const existing of [old, pro]) {
-    const paid = offer({ ...legacy, grants:[{ ...summary.grants[0], plan:existing }] });
-    assert.doesNotMatch(paid, link);
-    assert.ok(paid.includes(existing.name));
-  }
-  const boost = { ...old, name:"Boost", limits:{ packTokens:10000 } };
-  assert.match(offer({plans:[boost], ...positive}), /Boost/);
-  assert.match(offer({plans:[{...upgrade, name:"Adjusted", priceFen:1790}]}), /17\.9/);
+test("AI allowance exhaustion remains visible without a price or upgrade offer", () => {
+  const upgrade = { ...plan, id: "plus", name: "AI 进阶", placement: "ai-upgrade", priceFen: 1490, durationDays: 30 };
+  const ai = { ...summary.ai, remainingPercent: 0, packRemainingPercent: null, upgradeAvailable: true };
+  const result = { state: "ready", serverUrl: "https://keyline.iheytang.com/app?private=1",
+    summary: { ...summary, ai, plans: [upgrade], grants: [] } };
+  const view = html(result);
+  assert.match(view, /0%/);
+  assert.match(view, /官网服务|Services website/);
+  assert.doesNotMatch(view, /AI 进阶|ai-upgrade|14\.9|private=1|Available plans|可选套餐/);
 });
 
 test("entitlements gate missing sessions and capabilities, and reject stale account results", async () => {
@@ -288,7 +249,7 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
   });
   assert.deepEqual(changed, {state:"error"});
   const success = await readEntitlements(identity, true, async path => {
-    assert.equal(path, "/v1/entitlements?bundles=1");
+    assert.equal(path, "/v1/entitlements?bundles=1&view=usage");
     return summary;
   });
   assert.equal(success.state,"ready");

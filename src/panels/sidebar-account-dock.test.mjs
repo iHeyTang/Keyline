@@ -196,7 +196,7 @@ test("SidebarAccountDock hides cleanly when signed out and renders signed-in pop
   assert.doesNotMatch(windowSrc, /<CloudNavigation|servicesActive/);
   assert.match(windowSrc, /onOpenServices=.*setSettingsPage\("services"\)/);
   assert.match(windowSrc, /onOpenResources=.*setSettingsPage\("services", "personal-files"\)/);
-  assert.match(src, /套餐与用量.*supportsPersonalSharing === true.*我的共享资源.*团队管理/s);
+  assert.match(src, /权益与用量.*supportsPersonalSharing === true.*我的共享资源.*团队管理/s);
   assert.match(src, /刷新在线状态/);
   assert.match(src, /再次点击确认退出/);
   assert.match(windowSrc, /className="pp-sidebar-foot-utilities"/);
