@@ -19,7 +19,7 @@ interface Props {
 }
 
 export function CapabilityGrants({
-  agentId, agentName, projectId, projectName, plugin, identity, grants, initialAction, initialResource, onChange,
+  agentId, projectId, projectName, plugin, identity, grants, initialAction, initialResource, onChange,
 }: Props) {
   const { tr } = useI18n();
   const actions = plugin.actions.filter((a) => a.account === identity.account && a.expose.includes("agent"));
@@ -46,7 +46,7 @@ export function CapabilityGrants({
     grant.actionId === target.actionId && grant.projectId === target.projectId && grant.resourceId === target.resourceId);
 
   return (
-    <div className="kl-cap-stack">
+    <div className="kl-cap-stack kl-cap-grants">
       {!!review?.length && (
         <section className="kl-cap-block">
           <strong>{tr("核对升级前的授权", "Review previous access")}</strong>
@@ -69,7 +69,7 @@ export function CapabilityGrants({
         </section>
       )}
       <section className="kl-cap-block">
-        <strong>{tr("允许「{name}」使用此账号", "Allow {name} to use this account", { name: agentName })}</strong>
+        <strong>{tr("添加操作授权", "Add operation access")}</strong>
         <p>{tr("仅授权所选操作。修改、外发、删除和付费仍需逐次确认。", "Only the selected action is granted. Changes, sends, deletes and charges still require review.")}</p>
         {action && target && identity.connected ? (
           <>
@@ -107,15 +107,18 @@ export function CapabilityGrants({
             )}
             <p>{target.projectId ? projectName ?? target.projectId : tr("全部项目", "All projects")}
               {" · "}{target.resourceId ?? tr("账号可访问的全部资源", "All resources available to this account")}</p>
-            <button type="button" disabled={duplicate || target.resourceId === ""} onClick={() => onChange(target, true)}>
-              {duplicate ? tr("已授权", "Granted") : tr("授权此操作", "Grant action")}
-            </button>
+            <div className="kl-cap-grant-submit">
+              <button type="button" disabled={duplicate || target.resourceId === ""} onClick={() => onChange(target, true)}>
+                {duplicate ? tr("已授权", "Granted") : tr("授权此操作", "Grant action")}
+              </button>
+            </div>
           </>
         ) : <p>{identity.connected ? tr("没有可授权的操作。", "No actions to grant.") : tr("连接后可授权。", "Connect to grant access.")}</p>}
       </section>
       <section className="kl-cap-block">
-        <strong>{tr("该伙伴已有的权限", "Current access for this partner")}</strong>
-        {!mine.length && <p>{tr("尚未授权此账号。", "No access to this account yet.")}</p>}
+        <strong>{mine.length
+          ? tr("已授权 · {count}", "Granted · {count}", { count: mine.length })
+          : tr("尚未授权任何操作", "No operation access yet")}</strong>
         {mine.map((grant) => (
           <div className="kl-cap-row" key={JSON.stringify([grant.actionId, grant.projectId, grant.resourceId])}>
             <div className="kl-cap-grow">

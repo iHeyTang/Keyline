@@ -2525,6 +2525,7 @@ export function PartnerSettingsView({
               {/* Section 6: 外部平台连接 */}
               {activeSection === "connectors" && (
                 <PartnerConnectorsSection
+                  key={creating ? "new" : selectedAgent?.id}
                   agentId={creating ? undefined : selectedAgent?.id}
                   agentName={draft.name.trim() || selectedAgent?.name || tr("伙伴", "Partner")}
                   onOpenChannel={onOpenChannel}

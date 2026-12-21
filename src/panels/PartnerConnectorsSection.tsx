@@ -2,7 +2,9 @@ import { providerUnavailable, useProviderUis } from "../plugins/provider-ui";
 import {readConnectorFields, serializeConnectorFields} from "../shared/connector-form";
 import { useConnectorStatus } from "../shared/connector-status";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { CapabilityPanel } from "./CapabilityPanel";
+import { PartnerPlatformAccess, usePartnerPlatformAccess } from "./CapabilityPanel";
+import { partnerPlatformRows } from "./partner-connection-platforms";
+import { PluginIcon } from "../shared/PluginIcon";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
@@ -51,7 +53,7 @@ import { AgentMarkdown } from "./AgentMarkdown";
 import { connectorPlugin } from "../plugins/connectors";
 import {
   defaultPartnerPlatform, directMessageScanHint, getPartnerCatalog as getPlatformCatalog,
-  getPlatformLabels, getPlatformShortLabels as getPlatformShort, PLATFORM_LOGOS, sharesAccountBridge,
+  getPlatformLabels, getPlatformShortLabels as getPlatformShort, PLATFORM_LOGOS,
   mergePlatformCatalog, pluginVersionLabel, usesGenericFields, usesProviderUi,
   type PlatformCatalogItem as ConnectorPlatformCatalogItem,
 } from "../plugins/connector-catalog";
@@ -381,7 +383,9 @@ export function PartnerConnectorsSection({
 
   const [records, setRecords] = useState<PartnerConnectorRecord[]>([]);
   const getConnectorStatus = useConnectorStatus();
-  const [accessOpen, setAccessOpen] = useState(false);
+  const accessState = usePartnerPlatformAccess(isTauri() ? agentId : undefined);
+  const [expanded, setExpanded] = useState<string>();
+  const [section, setSection] = useState<"channel" | "access">("channel");
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
@@ -911,21 +915,6 @@ export function PartnerConnectorsSection({
   };
 
   const totalUndigested = records.reduce((sum, item) => sum + item.undigestedCount, 0);
-  const connectedCountByPlatform = useMemo(() => {
-    const counts = new Map<ConnectorPlatform, number>();
-    for (const rec of records) {
-      counts.set(rec.endpoint.platform, (counts.get(rec.endpoint.platform) ?? 0) + 1);
-    }
-    return counts;
-  }, [records]);
-  const connectedPlatforms = useMemo(
-    () => effectiveCatalog.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) > 0),
-    [connectedCountByPlatform, effectiveCatalog],
-  );
-  const unconnectedPlatforms = useMemo(
-    () => effectiveCatalog.filter((item) => (connectedCountByPlatform.get(item.platform) ?? 0) === 0),
-    [connectedCountByPlatform, effectiveCatalog],
-  );
   const getThreadsForConnection = useCallback((endpointId: string | undefined, platform: ConnectorPlatform) => (
     threads.filter((th) => (th.endpointId && endpointId ? th.endpointId === endpointId : th.platform === platform))
   ), [threads]);
@@ -1113,10 +1102,6 @@ export function PartnerConnectorsSection({
     ) : null
   );
 
-  const softwareSharedBridges = useMemo(
-    () => allEndpoints.filter((item) => item.endpoint.enabled && sharesAccountBridge(item.endpoint.platform)),
-    [allEndpoints],
-  );
   const boundEndpointIdSet = useMemo(() => new Set(records.map((r) => r.endpoint.id)), [records]);
   const reusableEndpointsForModal = useMemo(
     () => allEndpoints.filter(
@@ -1133,344 +1118,276 @@ export function PartnerConnectorsSection({
     return map;
   }, [allEndpoints, boundEndpointIdSet]);
 
-  const renderPlatformTile = (item: ConnectorPlatformCatalogItem, connectedCount = 0) => {
-    const disabled = !agentId;
-    const reusableCount = reusableCountByPlatform.get(item.platform) ?? 0;
-    return (
-      <button
-        key={item.platform}
-        type="button"
-        className="pp-conn-tile"
-        data-platform={item.platform}
-        disabled={disabled}
-        onClick={() => openCreateModal(item.platform)}
-      >
-        <div className="pp-conn-tile-top">
-          <div className="pp-conn-tile-brand">
-            <span className="pp-conn-brand-icon" data-platform={item.platform}>
-              {renderDynamicPlatformIcon(item.platform)}
-            </span>
-            <div className="pp-conn-tile-titles">
-              <span className="pp-conn-tile-name">{item.name}</span>
-              <span className="pp-conn-tile-cat">{item.category}{pluginVersionLabel(catalogByPlatform.get(item.platform), tr)}</span>
+  const rows = partnerPlatformRows(effectiveCatalog, platformCatalogMeta, records, accessState.plugins)
+    .sort((a, b) => {
+      const priority = (row: typeof a) => row.bindings.length || row.access?.identities.some(i => i.connected)
+        ? 0 : row.platform && reusableCountByPlatform.get(row.platform) ? 1 : 2;
+      return priority(a) - priority(b);
+    });
+
+  const renderBinding = (record: PartnerConnectorRecord) => {
+  const { status, lastError } = getConnectorStatus(record.endpoint);
+  const st = statusMeta[status] ?? statusMeta.idle;
+  const busy = busyBindingId === record.binding.id;
+  const unavailable = providerUnavailable(record.endpoint.platform);
+  const liveState = !unavailable && record.binding.enabled ? st.state : "offline";
+  const platformShort = getShort(record.endpoint.platform);
+  const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
+  const recMeta = catalogByPlatform.get(record.endpoint.platform);
+  const versionLabel = unavailable ? "" : pluginVersionLabel(recMeta, tr);
+  const isChatPlatform = recMeta?.role === "im_chat";
+  const recPersonalIm = isPersonalAccountIm(recMeta, record.endpoint.identityKind);
+  const recSupportsGroups = !!recMeta?.supportsGroups;
+  const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
+  return (
+    <div key={record.binding.id} className="pp-conn-live-item">
+      <div className="pp-conn-live-top">
+        <div className="pp-conn-live-lead">
+          <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={record.endpoint.platform}>
+            {renderDynamicPlatformIcon(record.endpoint.platform)}
+            <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
+          </span>
+          <div className="pp-conn-live-identity">
+            <div className="pp-conn-live-head">
+              <span className="pp-set-label">{record.endpoint.label}</span>
+              {(!labelIncludesPlatform || versionLabel) && (
+                <span className="pp-skill-source">
+                  {labelIncludesPlatform ? versionLabel.replace(/^ · /, "") : platformShort + versionLabel}
+                </span>
+              )}
+              {record.endpoint.externalActorName && (
+                <span className="pp-conn-handle">@{record.endpoint.externalActorName}</span>
+              )}
+            </div>
+            <div className="pp-conn-live-sub">
+              <span className="pp-conn-status-text" data-state={liveState}>
+                {unavailable ? tr("请安装或启用对应插件，原绑定已保留", "Install or enable the plugin to restore this binding") : record.binding.enabled ? st.label : tr("已停用", "Disabled")}
+              </span>
+              {!unavailable && connThreads.length > 0 && (
+                <>
+                  <span className="pp-conn-live-stat" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    className="pp-conn-live-stat-btn"
+                    onClick={() => openEditModal(record, "sessions")}
+                  >
+                    {connThreads.length === 1
+                      ? tr("{count} 个会话", "{count} session", { count: connThreads.length })
+                      : tr("{count} 个会话", "{count} sessions", { count: connThreads.length })}
+                  </button>
+                </>
+              )}
+              {record.undigestedCount > 0 && (
+                <span className="pp-conn-live-stat">
+                  {tr("· {count} 条待汇总", "· {count} pending digest", { count: record.undigestedCount })}
+                </span>
+              )}
             </div>
           </div>
-          <span className="pp-conn-tile-cta">
-            {reusableCount > 0
-              ? tr("可选已有 ({count})", "Use existing ({count})", { count: reusableCount })
-              : connectedCount > 0
-                ? tr("+ 再添一个", "+ Add another")
-                : tr("接入", "Connect")}
-          </span>
         </div>
-        <p className="pp-conn-tile-desc">{item.tagline}</p>
-        <div className="pp-conn-tile-tags">
-          {item.capabilities.map((cap) => (
-            <span key={cap} className="pp-conn-tile-tag">{cap}</span>
-          ))}
+
+        <div className="pp-conn-live-trail">
+          <div className="pp-conn-live-actions">
+            {unavailable ? (
+              onOpenGlobalConnections && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpenGlobalConnections}>
+                {tr("管理外部连接", "Manage Connections")}
+              </button>
+            ) : <>
+            <button
+              type="button"
+              className="pp-conn-act-btn"
+              disabled={busy}
+              onClick={() => { void handleSync(record.binding.id); }}
+            >
+              {recMeta?.role === "feed"
+                ? tr("同步", "Sync")
+                : tr("重连", "Reconnect")}
+            </button>
+            <button
+              type="button"
+              className="pp-conn-act-btn pp-conn-act-btn-primary"
+              disabled={busy}
+              onClick={() => openEditModal(record)}
+            >
+              {tr("配置", "Configure")}
+            </button>
+            </>}
+            <button
+              type="button"
+              className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
+              disabled={busy}
+              title={tr("仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥", "Unbinds from this Partner only without deleting the bot or credentials from the app connection pool")}
+              onClick={() => { void handleDelete(record.binding.id); }}
+            >
+              {tr("解绑", "Unbind")}
+            </button>
+          </div>
+          <span className="pp-conn-trail-sep" aria-hidden="true" />
+          <Switch
+            checked={!unavailable && record.binding.enabled}
+            disabled={unavailable || busy}
+            onChange={(e) => { void handleToggle(record.binding.id, e.target.checked); }}
+          />
         </div>
-      </button>
-    );
+      </div>
+
+      {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "owner_only" && (
+        <div className="pp-conn-warn-banner">
+          {tr(
+            "当前为「仅本人私聊」，个人号收到的其他好友私聊消息会被全部拦截，可在「配置」中改为「允许所有好友私聊」或「仅白名单好友私聊」。",
+            "Set to \"Owner only\" on a personal account — incoming DMs from other contacts will all be blocked. Switch to \"Allow all friend DMs\" or \"Allowlisted friends only\" in Configure.",
+          )}
+        </div>
+      )}
+      {record.binding.enabled && isChatPlatform && record.binding.scope.dmPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length || record.binding.scope.allowSenderIds?.length) && (
+        <div className="pp-conn-warn-banner">
+          {tr(
+            "当前为「仅白名单私聊」但尚未填写任何好友/会话 ID，所有非本人私聊都会被忽略。",
+            "Set to \"Allowlisted DMs only\" with no contact or chat IDs configured — all non-owner DMs will be ignored.",
+          )}
+        </div>
+      )}
+      {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "open" && record.binding.outboundPolicy === "auto_in_allowlist" && (
+        <div className="pp-conn-warn-banner">
+          {tr(
+            "当前对所有好友开放私聊且允许免审批自动发送，任意好友私聊都会直接以你的个人账号回复，建议在「配置」中开启外发审批或设置白名单。",
+            "Open to all friend DMs with auto-send enabled — any contact's DM will auto-reply from your personal account. Enable outbound approval or an allowlist in Configure.",
+          )}
+        </div>
+      )}
+      {record.binding.enabled && isChatPlatform && recSupportsGroups && !recPersonalIm && record.binding.scope.groupPolicy === "disabled" && (
+        <div className="pp-conn-warn-banner">
+          {tr(
+            "当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。",
+            "Group chat replies are currently disabled. @mentioning the bot in groups will not trigger replies. You can enable this in Configure.",
+          )}
+        </div>
+      )}
+      {record.binding.enabled && isChatPlatform && recSupportsGroups && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
+        <div className="pp-conn-warn-banner">
+          {tr(
+            "当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。",
+            "Set to \"Allowlisted groups only\" with no group IDs configured — all group messages will be ignored.",
+          )}
+        </div>
+      )}
+      {lastError && record.binding.enabled && (
+        <div className="pp-conn-warn-banner">
+          {tr("最近异常：{error}", "Last error: {error}", { error: lastError })}
+        </div>
+      )}
+    </div>
+  );
   };
 
   return (
-    <div className="pp-conn-stack">
-      {agentId && isTauri() && (
-        <details className="pp-set-card kl-cap-settings" onToggle={(e) => setAccessOpen(e.currentTarget.open)}>
-          <summary>{tr("应用账号与操作授权", "Application accounts and action grants")}</summary>
-          {accessOpen && (
-            <CapabilityPanel key={agentId} grantsOnly agentId={agentId} agentName={agentName}
-              onOpenSettings={onOpenGlobalConnections} />
+    <div className="pp-conn-stack pp-partner-platforms">
+      <div className="pp-partner-platform-head">
+        <p>{agentId
+          ? tr("为此伙伴绑定聊天渠道，或按操作授权使用外部账号。", "Bind chat channels or grant this Partner access to individual account operations.")
+          : tr("保存伙伴后即可配置渠道和账号授权。", "Save the Partner to configure channels and account access.")}</p>
+        <div className="pp-set-inline-actions">
+          {totalUndigested > 0 && (
+            <Button variant="capsule" size="small" onClick={() => { void handleDigest(); }}>
+              {tr("汇总动态 ({count})", "Digest ({count})", { count: totalUndigested })}
+            </Button>
           )}
-        </details>
-      )}
-      {/* Software-level shared bridge bar */}
-      <div className="pp-set-card">
-        <div className="pp-set-row" style={{ alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div className="pp-set-copy">
-            <span className="pp-set-label">{tr("软件级公共桥接", "App-Level Shared Bridges")}</span>
-            <span className="pp-set-desc">
-              {softwareSharedBridges.length > 0
-                ? tr(
-                    "已通过软件连接池自动共享：{bridges}。已授权的工具可直接按需使用，无需重复绑定。",
-                    "Automatically shared via the app connection pool: {bridges}. Authorized tools can be used on demand without binding again.",
-                    {
-                      bridges: softwareSharedBridges
-                        .map((s) => tr("{platform}（{label}）", "{platform} ({label})", {
-                          platform: getShort(s.endpoint.platform),
-                          label: s.endpoint.label,
-                        }))
-                        .join(tr("、", ", ")),
-                    },
-                  )
-                : tr(
-                    "所有外部账号与机器人均托管在软件层（支持同平台多实例）；在此绑定或解绑仅调整当前伙伴的聊天归属，不会删除底层连接与密钥。",
-                    "All external accounts and bots are managed at the app level (multiple instances per platform supported). Binding or unbinding here only changes which Partner owns the chat and never deletes underlying connections or credentials.",
-                  )}
-            </span>
-          </div>
           {onOpenGlobalConnections && (
             <Button variant="capsule" size="small" onClick={onOpenGlobalConnections}>
-              {tr("管理全局连接", "Manage Global Connections")}
+              {tr("管理外部账号", "Manage external accounts")}
             </Button>
           )}
         </div>
       </div>
-
-      {!agentId && (
-        <div className="pp-set-card">
-          <div className="pp-set-row">
-            <div className="pp-set-copy">
-              <span className="pp-set-label">{tr("先创建伙伴再接入外部平台", "Create Partner before adding connections")}</span>
-              <span className="pp-set-desc">
-                {tr(
-                  "点击底部「创建伙伴」保存后，即可从下方平台列表中接入一个或多个外部渠道。密钥仅加密保存在系统钥匙串。",
-                  "Click \"Create Partner\" at the bottom to save first, then connect one or more external platforms below. Credentials are stored encrypted in your system keychain.",
-                )}
-              </span>
-            </div>
-          </div>
-        </div>
+      {agentId && accessState.error && <p className="pp-partner-platform-message" role="alert">
+        {tr("操作授权加载失败。", "Could not load operation access.")}
+        {" "}<button type="button" className="pp-set-inline-btn" onClick={() => { void accessState.load(); }}>
+          {tr("重试", "Retry")}
+        </button>
+      </p>}
+      {agentId && (loading || (isTauri() && !accessState.snapshot && !accessState.error)) && (
+        <p className="pp-partner-platform-message" role="status">
+          {tr("正在读取外部平台…", "Loading external platforms…")}
+        </p>
       )}
-
-      {agentId && loading && records.length === 0 && (
-        <div className="pp-set-card">
-          <div className="pp-set-row">
-            <span className="pp-set-desc">{tr("正在加载该伙伴的外部连接…", "Loading connections for this Partner…")}</span>
-          </div>
-        </div>
+      {agentId && !loading && !rows.length && (!isTauri() || accessState.snapshot) && (
+        <p className="pp-partner-platform-message">{tr("暂无可用的外部平台。", "No external platforms available.")}</p>
       )}
-
-      {/* Group 1: 已接入 */}
-      {agentId && records.length > 0 && (
-        <div className="pp-set-section">
-          <div className="pp-set-section-head pp-set-section-head-bar">
-            <div className="pp-set-section-title-group">
-              <h3>{tr("已接入", "Connected")}</h3>
-              <span className="pp-set-count-tag">{records.length}</span>
-            </div>
-            <div className="pp-set-inline-actions">
-              {totalUndigested > 0 && (
-                <button
-                  type="button"
-                  className="pp-set-action-btn pp-set-head-btn"
-                  onClick={() => { void handleDigest(); }}
-                >
-                  {tr("汇总动态 ({count})", "Digest ({count})", { count: totalUndigested })}
+      {agentId && rows.length > 0 && (
+        <div className="pp-partner-platform-list">
+          {rows.map(row => {
+            const { key, platform, channel, access, bindings } = row;
+            const showChannel = Boolean(channel || bindings.length);
+            const showAccess = Boolean(access);
+            const hasBoth = showChannel && showAccess;
+            const active = expanded === key;
+            const activeSection = hasBoth ? section : showChannel ? "channel" : "access";
+            const name = channel?.name ?? access?.name ?? (platform ? getLabel(platform) : "");
+            const count = platform ? reusableCountByPlatform.get(platform) ?? 0 : 0;
+            const accounts = access?.identities.filter(i => i.connected).length ?? 0;
+            const channelLabel = platform && catalogByPlatform.get(platform)?.role === "feed"
+              ? tr("动态订阅", "Feed subscriptions") : tr("聊天接入", "Chat connection");
+            const descriptions = [
+              showChannel ? bindings.length
+                ? tr("已绑定 {count} 个渠道", "{count} bound channels", { count: bindings.length })
+                : count > 0 ? tr("可绑定 {count} 个已有账号", "{count} accounts available to bind", { count })
+                  : channelLabel : "",
+              showAccess ? accounts > 0
+                ? tr("操作授权 · {count} 个账号", "Operation access · {count} accounts", { count: accounts })
+                : tr("操作授权 · 未连接账号", "Operation access · no connected accounts") : "",
+            ].filter(Boolean);
+            const id = "pp-platform-" + key;
+            return (
+              <section className="pp-partner-platform" key={key} data-expanded={active}>
+                <button type="button" className="pp-partner-platform-toggle" aria-expanded={active} aria-controls={id}
+                  onClick={() => {
+                    setExpanded(active ? undefined : key);
+                    setSection(showChannel ? "channel" : "access");
+                  }}>
+                  <span className="pp-partner-platform-logo">
+                    <PluginIcon className="pp-partner-platform-image" iconDataUrl={access?.iconDataUrl} fallback={platform ? getLogo(platform) : undefined} />
+                  </span>
+                  <span className="pp-partner-platform-name">{name}</span>
+                  <span className="pp-partner-platform-state">{descriptions.join(" · ")}</span>
+                  <span className="keyline-disclosure-chevron" aria-hidden="true" />
                 </button>
-              )}
-              {unconnectedPlatforms.length > 0 && connectedPlatforms.map((item) => (
-                <button
-                  key={item.platform}
-                  type="button"
-                  className="pp-set-inline-btn"
-                  onClick={() => openCreateModal(item.platform)}
-                >
-                  {tr("+ 添加{platform}", "+ Add {platform}", { platform: getShort(item.platform) })}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pp-set-card pp-conn-live-card">
-            {records.map((record) => {
-              const { status, lastError } = getConnectorStatus(record.endpoint);
-              const st = statusMeta[status] ?? statusMeta.idle;
-              const busy = busyBindingId === record.binding.id;
-              const unavailable = providerUnavailable(record.endpoint.platform);
-              const liveState = !unavailable && record.binding.enabled ? st.state : "offline";
-              const platformShort = getShort(record.endpoint.platform);
-              const labelIncludesPlatform = record.endpoint.label.toLowerCase().includes(platformShort.toLowerCase());
-              const recMeta = catalogByPlatform.get(record.endpoint.platform);
-              const versionLabel = unavailable ? "" : pluginVersionLabel(recMeta, tr);
-              const isChatPlatform = recMeta?.role === "im_chat";
-              const recPersonalIm = isPersonalAccountIm(recMeta, record.endpoint.identityKind);
-              const recSupportsGroups = !!recMeta?.supportsGroups;
-              const connThreads = getThreadsForConnection(record.endpoint.id, record.endpoint.platform);
-              return (
-                <div key={record.binding.id} className="pp-conn-live-item">
-                  <div className="pp-conn-live-top">
-                    <div className="pp-conn-live-lead">
-                      <span className="pp-conn-brand-icon pp-conn-brand-icon-live" data-platform={record.endpoint.platform}>
-                        {renderDynamicPlatformIcon(record.endpoint.platform)}
-                        <span className="pp-conn-status-dot" data-state={liveState} aria-hidden="true" />
-                      </span>
-                      <div className="pp-conn-live-identity">
-                        <div className="pp-conn-live-head">
-                          <span className="pp-set-label">{record.endpoint.label}</span>
-                          {(!labelIncludesPlatform || versionLabel) && (
-                            <span className="pp-skill-source">
-                              {labelIncludesPlatform ? versionLabel.replace(/^ · /, "") : platformShort + versionLabel}
-                            </span>
-                          )}
-                          {record.endpoint.externalActorName && (
-                            <span className="pp-conn-handle">@{record.endpoint.externalActorName}</span>
-                          )}
-                        </div>
-                        <div className="pp-conn-live-sub">
-                          <span className="pp-conn-status-text" data-state={liveState}>
-                            {unavailable ? tr("请安装或启用对应插件，原绑定已保留", "Install or enable the plugin to restore this binding") : record.binding.enabled ? st.label : tr("已停用", "Disabled")}
-                          </span>
-                          {!unavailable && connThreads.length > 0 && (
-                            <>
-                              <span className="pp-conn-live-stat" aria-hidden="true">·</span>
-                              <button
-                                type="button"
-                                className="pp-conn-live-stat-btn"
-                                onClick={() => openEditModal(record, "sessions")}
-                              >
-                                {connThreads.length === 1
-                                  ? tr("{count} 个会话", "{count} session", { count: connThreads.length })
-                                  : tr("{count} 个会话", "{count} sessions", { count: connThreads.length })}
-                              </button>
-                            </>
-                          )}
-                          {record.undigestedCount > 0 && (
-                            <span className="pp-conn-live-stat">
-                              {tr("· {count} 条待汇总", "· {count} pending digest", { count: record.undigestedCount })}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="pp-conn-live-trail">
-                      <div className="pp-conn-live-actions">
-                        {unavailable ? (
-                          onOpenGlobalConnections && <button type="button" className="pp-conn-act-btn pp-conn-act-btn-primary" onClick={onOpenGlobalConnections}>
-                            {tr("管理外部连接", "Manage Connections")}
-                          </button>
-                        ) : <>
-                        <button
-                          type="button"
-                          className="pp-conn-act-btn"
-                          disabled={busy}
-                          onClick={() => { void handleSync(record.binding.id); }}
-                        >
-                          {recMeta?.role === "feed"
-                            ? tr("同步", "Sync")
-                            : tr("重连", "Reconnect")}
+                <div id={id} className="pp-partner-platform-body" hidden={!active}>
+                  {active && <>
+                    {hasBoth && (
+                      <div className="pp-partner-platform-tabs" role="group" aria-label={name}>
+                        <button type="button" aria-pressed={activeSection === "channel"} onClick={() => setSection("channel")}>
+                          {channelLabel}
                         </button>
-                        <button
-                          type="button"
-                          className="pp-conn-act-btn pp-conn-act-btn-primary"
-                          disabled={busy}
-                          onClick={() => openEditModal(record)}
-                        >
-                          {tr("配置", "Configure")}
-                        </button>
-                        </>}
-                        <button
-                          type="button"
-                          className="pp-conn-act-btn pp-conn-act-btn-subtle-danger"
-                          disabled={busy}
-                          title={tr("仅解除与当前伙伴的绑定，不会删除软件连接池里的机器人与密钥", "Unbinds from this Partner only without deleting the bot or credentials from the app connection pool")}
-                          onClick={() => { void handleDelete(record.binding.id); }}
-                        >
-                          {tr("解绑", "Unbind")}
+                        <button type="button" aria-pressed={activeSection === "access"} onClick={() => setSection("access")}>
+                          {tr("操作授权", "Operation access")}
                         </button>
                       </div>
-                      <span className="pp-conn-trail-sep" aria-hidden="true" />
-                      <Switch
-                        checked={!unavailable && record.binding.enabled}
-                        disabled={unavailable || busy}
-                        onChange={(e) => { void handleToggle(record.binding.id, e.target.checked); }}
-                      />
-                    </div>
-                  </div>
-
-                  {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "owner_only" && (
-                    <div className="pp-conn-warn-banner">
-                      {tr(
-                        "当前为「仅本人私聊」，个人号收到的其他好友私聊消息会被全部拦截，可在「配置」中改为「允许所有好友私聊」或「仅白名单好友私聊」。",
-                        "Set to \"Owner only\" on a personal account — incoming DMs from other contacts will all be blocked. Switch to \"Allow all friend DMs\" or \"Allowlisted friends only\" in Configure.",
-                      )}
-                    </div>
-                  )}
-                  {record.binding.enabled && isChatPlatform && record.binding.scope.dmPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length || record.binding.scope.allowSenderIds?.length) && (
-                    <div className="pp-conn-warn-banner">
-                      {tr(
-                        "当前为「仅白名单私聊」但尚未填写任何好友/会话 ID，所有非本人私聊都会被忽略。",
-                        "Set to \"Allowlisted DMs only\" with no contact or chat IDs configured — all non-owner DMs will be ignored.",
-                      )}
-                    </div>
-                  )}
-                  {record.binding.enabled && isChatPlatform && recPersonalIm && record.binding.scope.dmPolicy === "open" && record.binding.outboundPolicy === "auto_in_allowlist" && (
-                    <div className="pp-conn-warn-banner">
-                      {tr(
-                        "当前对所有好友开放私聊且允许免审批自动发送，任意好友私聊都会直接以你的个人账号回复，建议在「配置」中开启外发审批或设置白名单。",
-                        "Open to all friend DMs with auto-send enabled — any contact's DM will auto-reply from your personal account. Enable outbound approval or an allowlist in Configure.",
-                      )}
-                    </div>
-                  )}
-                  {record.binding.enabled && isChatPlatform && recSupportsGroups && !recPersonalIm && record.binding.scope.groupPolicy === "disabled" && (
-                    <div className="pp-conn-warn-banner">
-                      {tr(
-                        "当前群聊回复已禁用，拉入群内 @ 机器人不会触发回复，可在「配置」中开启。",
-                        "Group chat replies are currently disabled. @mentioning the bot in groups will not trigger replies. You can enable this in Configure.",
-                      )}
-                    </div>
-                  )}
-                  {record.binding.enabled && isChatPlatform && recSupportsGroups && record.binding.scope.groupPolicy === "allowlist" && !(record.binding.scope.allowChatIds?.length) && (
-                    <div className="pp-conn-warn-banner">
-                      {tr(
-                        "当前为「仅白名单群」但尚未填写任何群 ID，所有群消息都会被忽略。",
-                        "Set to \"Allowlisted groups only\" with no group IDs configured — all group messages will be ignored.",
-                      )}
-                    </div>
-                  )}
-                  {lastError && record.binding.enabled && (
-                    <div className="pp-conn-warn-banner">
-                      {tr("最近异常：{error}", "Last error: {error}", { error: lastError })}
-                    </div>
-                  )}
+                    )}
+                    {activeSection === "channel" && (
+                      <div className="pp-partner-channel">
+                        {bindings.map(renderBinding)}
+                        {channel && (
+                          <div className="pp-partner-channel-footer">
+                            <p>{bindings.length
+                              ? tr("绑定仅调整聊天归属，账号和密钥由 Keyline 管理。", "Binding controls chat ownership. Keyline manages the account and credentials.")
+                              : channel.tagline}</p>
+                            <Button variant="capsule" size="small" onClick={() => openCreateModal(channel.platform)}>
+                              {count > 0 ? tr("绑定账号", "Bind account")
+                                : tr("添加连接", "Add connection")}
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {activeSection === "access" && access && (
+                      <PartnerPlatformAccess agentId={agentId} agentName={agentName} plugin={access}
+                        state={accessState} onOpenSettings={onOpenGlobalConnections} />
+                    )}
+                  </>}
                 </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Group 2: 未接入 / 可接入平台（方格目录） */}
-      {(!agentId || !loading || records.length > 0) && (
-        <div className="pp-set-section">
-          <div className="pp-set-section-head">
-            <div className="pp-set-section-title-group">
-              <h3>
-                {!agentId || records.length === 0
-                  ? tr("可接入平台", "Available Platforms")
-                  : unconnectedPlatforms.length > 0
-                    ? tr("未接入", "Not Connected")
-                    : tr("添加更多连接", "Add More Connections")}
-              </h3>
-              <span className="pp-set-hint">
-                {!agentId || records.length === 0
-                  ? (effectiveCatalog.length === 1
-                    ? tr("{count} 个平台", "{count} platform", { count: effectiveCatalog.length })
-                    : tr("{count} 个平台", "{count} platforms", { count: effectiveCatalog.length }))
-                  : unconnectedPlatforms.length > 0
-                    ? (unconnectedPlatforms.length === 1
-                      ? tr("{count} 个平台", "{count} platform", { count: unconnectedPlatforms.length })
-                      : tr("{count} 个平台", "{count} platforms", { count: unconnectedPlatforms.length }))
-                    : tr("支持同一伙伴挂载多个同平台机器人或账号", "A Partner can bind multiple bots or accounts on the same platform")}
-              </span>
-            </div>
-            {records.length === 0 && (
-              <span className="pp-set-hint">{tr("密钥仅加密保存在系统钥匙串", "Credentials are encrypted in your system keychain")}</span>
-            )}
-          </div>
-
-          <div className="pp-conn-grid">
-            {(!agentId || records.length === 0
-              ? effectiveCatalog
-              : unconnectedPlatforms.length > 0
-                ? unconnectedPlatforms
-                : effectiveCatalog
-            ).map((item) => renderPlatformTile(
-              item,
-              unconnectedPlatforms.length === 0 ? (connectedCountByPlatform.get(item.platform) ?? 0) : 0,
-            ))}
-          </div>
+              </section>
+            );
+          })}
         </div>
       )}
 

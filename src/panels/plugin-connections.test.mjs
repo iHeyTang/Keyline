@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { tr } from "../shared/i18n.ts";
 import { connectorModel } from "../plugins/connector-model.ts";
 import { parseAgentSnippetBlock } from "./agent-snippets.ts";
+import { partnerPlatformRows } from "./partner-connection-platforms.ts";
 
 const model = connectorModel("feishu");
 
@@ -142,9 +143,9 @@ test("MCP setup shows account identity and source without exposing a tool or ski
   const linked = render({ connected: true, accountLabel: "Taylor", source: "codex", sourceName: "local-demo" });
   assert.match(linked, /已连接 · Taylor/);
   assert.match(linked, /Codex \/ local-demo/);
-  assert.match(linked, /应用账号与操作授权/);
+  assert.match(linked, /外部平台连接/);
   const setup = render({ connected: false });
-  assert.doesNotMatch(setup, /应用账号与操作授权/);
+  assert.doesNotMatch(setup, /外部平台连接/);
   assert.match(linked, /解除关联.*切换账号.*测试连接/);
   assert.doesNotMatch(linked, /private-value|正在检测/);
   const native = render({ connected: true, source: "keyline", title: "OAuth placeholder" });
@@ -206,4 +207,32 @@ test("MCP settings keep old hosts on browser OAuth and preserve subscription con
   assert.match(render("keyline"), /正在检测本机授权.*Updates/);
   assert.match(render(undefined), /授权 · Cloud OAuth.*Updates/);
   assert.doesNotMatch(render(undefined), /正在检测本机授权/);
+});
+
+test("partner platforms keep one Feishu entry and retain chat-only and action-only entries", () => {
+  const capability = (slug, connectorId) => ({
+    slug,
+    accounts: [connectorId ? { connectorId } : { mcpUrl: "https://mcp.example.invalid" }],
+    identities: [],
+  });
+  const list = partnerPlatformRows(
+    [{ platform: "feishu" }, { platform: "ext:agent-wechat" }],
+    [
+      { platform: "feishu", pluginSlug: "keyline-provider-feishu" },
+      { platform: "github", pluginSlug: "keyline-provider-github" },
+    ],
+    [{ endpoint: { platform: "feishu" } }, { endpoint: { platform: "ext:disabled" } }],
+    [
+      capability("keyline-provider-feishu", "feishu"),
+      capability("keyline-provider-github", "github"),
+      capability("keyline-connector-notion"),
+    ],
+  );
+  assert.deepEqual(list.map(row => [row.key, row.channel?.platform, row.access?.slug, row.bindings.length]), [
+    ["platform:feishu", "feishu", "keyline-provider-feishu", 1],
+    ["platform:ext:agent-wechat", "ext:agent-wechat", undefined, 0],
+    ["platform:ext:disabled", undefined, undefined, 1],
+    ["platform:github", undefined, "keyline-provider-github", 0],
+    ["plugin:keyline-connector-notion", undefined, "keyline-connector-notion", 0],
+  ]);
 });
