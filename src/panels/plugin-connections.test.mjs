@@ -236,3 +236,34 @@ test("partner platforms keep one Feishu entry and retain chat-only and action-on
     ["plugin:keyline-connector-notion", undefined, "keyline-connector-notion", 0],
   ]);
 });
+
+test("partner action access starts with a compact grant and keeps skills and subscriptions on separate tabs", async () => {
+  const { PartnerPlatformAccess } = await loadComponents("./CapabilityPanel.tsx");
+  const plugin = {
+    slug: "example", version: "1.0.0", name: "Example",
+    accounts: [{ id: "account", connectorId: "demo" }],
+    identities: [{ account: "account", endpointId: "identity", title: "Example Work", connected: true }],
+    actions: [{
+      id: "item.read", title: "Read item", account: "account", expose: ["agent"], risk: "read",
+      resourceKey: "repo", inputSchema: { properties: { repo: { title: "Repository" } } },
+    }],
+    resources: [{ id: "item", account: "account" }],
+    eventSources: [{ id: "item-change", resource: "item", actionId: "item.read", title: "Item changes" }],
+    skillChoices: [{ id: "review", title: "Review item", enabled: true }],
+  };
+  const state = {
+    busy: false,
+    snapshot: { grants: [], receipts: [], localChannels: [{ id: "channel", title: "Direct" }] },
+    run: assert.fail, load: assert.fail, dismissError: assert.fail,
+  };
+  const html = renderToStaticMarkup(React.createElement(PartnerPlatformAccess, {
+    agentId: "partner", agentName: "Demo", plugin, state,
+  }));
+  assert.match(html, /aria-pressed="true">操作授权/);
+  assert.match(html, /aria-pressed="false">配套技能/);
+  assert.match(html, /aria-pressed="false">变更订阅/);
+  assert.match(html, /<div hidden=""><div class="kl-cap-skill-settings"/);
+  assert.match(html, /填写资源范围/);
+  assert.match(html, /<button[^>]*kl-cap-primary[^>]*disabled="">授权此操作/);
+  assert.doesNotMatch(html, /<summary|启用自动读取/);
+});
