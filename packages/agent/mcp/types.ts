@@ -195,6 +195,7 @@ export interface McpBridgeCallbacks {
     channelId: string;
     rootTaskId: string;
     sourceTaskId?: string;
+    projectId?: string;
     fromAgentId: string;
     toAgentId: string;
     subject: string;

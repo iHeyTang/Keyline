@@ -16690,6 +16690,9 @@ export class AgentEngine {
         formatPartnerRosterLine(a, capabilities[a.id], 0, agentProfile.id, { stableForSystemPrompt: true }),
       )
       : [];
+    const projectHandoffRule = canTeam && !taskProject && projectRosterLines.length > 0
+      ? "主任务待归类时，准备调用 team_handoff 前，结合用户要求、涉及的产品、已确认的仓库或文件和下列项目资料判断归属。确定唯一项目时带上其 projectId，由系统在交接时归类主任务。接手伙伴只提供辅助线索。若证据不足、涉及多个项目或用户要求保持未分类，省略 projectId。"
+      : undefined;
 
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       return [
@@ -16739,7 +16742,8 @@ export class AgentEngine {
           `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 小工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
-            ? ["当前空间活跃项目/场景列表（仅在建议拆出新任务 `splitMatter.projectId` 时按需选用）：\n" + projectRosterLines.join("\n")]
+            ? ["当前空间活跃项目/场景列表（建议拆出新任务时也可通过 splitMatter.projectId 指定归属）：\n" + projectRosterLines.join("\n"),
+              ...(projectHandoffRule ? [projectHandoffRule] : [])]
             : []),
         ];
       }
@@ -16795,6 +16799,7 @@ export class AgentEngine {
             : []),
           `4. 用户要求保存的计划、核查报告或技术明细写入 \`matter_doc_write\` 供右侧文档栏查阅；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取。${taskProject ? "授权归档且属于本项目长期复用的文档知识或正式文件，主动调用 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿只留任务产物。" : ""}`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+          ...(projectHandoffRule ? ["当前空间活跃项目：\n" + projectRosterLines.join("\n"), projectHandoffRule] : []),
         ];
       }
       if (task?.taskKind === "review") {
@@ -16842,6 +16847,9 @@ export class AgentEngine {
             ]
             : []),
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
+          ...(projectHandoffRule && !isStrictReadOnly && !hasAutoReturn
+            ? ["当前空间活跃项目：\n" + projectRosterLines.join("\n"), projectHandoffRule]
+            : []),
         ];
       }
       if (task?.taskKind === "recovery") {

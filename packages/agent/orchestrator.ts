@@ -14,6 +14,7 @@ import {
   type IndependentVerifyCheckedPath,
 } from "./independent-verify.ts";
 import type { AgentStore } from "./store.ts";
+import type { BackgroundTaskInput } from "./background-store.ts";
 import {
   buildMatterRelayChain,
   computeMatterRelayWaveState,
@@ -1191,6 +1192,7 @@ export class TeamOrchestrator {
     channelId?: string;
     rootTaskId: string;
     sourceTaskId?: string;
+    projectId?: string;
     fromAgentId: string;
     toAgentId: string;
     subject: string;
@@ -1213,6 +1215,10 @@ export class TeamOrchestrator {
     const toAgent = this.store.workspace.getAgent(params.toAgentId);
     if (toAgent.archived) {
       throw new Error(`目标伙伴「${toAgent.name}」已归档，无法接收交接。`);
+    }
+    if (params.projectId && (matter.taskKind !== "matter" || !matter.orgId || channelId !== matter.channelId
+      || fromAgent.orgId !== matter.orgId || toAgent.orgId !== matter.orgId)) {
+      throw new Error("仅可在当前任务及其所在空间内补充项目归属。");
     }
 
     const targetHasPriorRunInMatter = Boolean(
@@ -1263,7 +1269,7 @@ export class TeamOrchestrator {
     const artifactIds = this.store.matterHandoffArtifacts(matter, { ...params, channelId, autoWake });
     const intentLabel = MATTER_RELAY_INTENT_LABELS[params.intent];
 
-    let wokenTask: BackgroundTask | undefined;
+    let wakeTask: BackgroundTaskInput | undefined;
     if (autoWake) {
       const docs = this.store.workspace.listDocuments({ rootTaskId: rootId, limit: 5 });
       const waveMails = this.store.workspace.listMail({ rootTaskId: rootId, limit: 200 });
@@ -1328,9 +1334,8 @@ export class TeamOrchestrator {
             : "协助";
       const requestId = `relay:${params.intent}${isolateSession ? ":fresh" : ""}:${randomUUID().slice(0, 8)}`;
 
-      wokenTask = this.store.createBackgroundTask({
+      wakeTask = {
         ...(matter.orgId ? { orgId: matter.orgId } : {}),
-        ...(matter.projectId ? { projectId: matter.projectId } : {}),
         requestId,
         title: `${taskTitlePrefix}：${boundText(subject, 88)}`,
         text: targetPrompt,
@@ -1344,39 +1349,41 @@ export class TeamOrchestrator {
         workspaceMode: matter.workspaceMode ?? "shared",
         ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
         priority: (matter.priority ?? 0) + 5,
-      });
+      };
     }
 
     const mailBody = nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary;
-    const mail = this.store.workspace.sendMail({
-      channelId,
-      taskId: wokenTask?.id ?? params.sourceTaskId ?? rootId,
+    const { mail, wokenTask, assignedProject } = this.store.commitMatterHandoff({
       rootTaskId: rootId,
-      fromAgentId: fromAgent.id,
-      toAgentId: toAgent.id,
-      kind: params.intent === "review" ? "review_request" : "handoff",
-      subject,
-      body: mailBody,
-      artifactIds,
-      hopCount: hop,
-      metadata: {
-        ...(autoWake ? { matterRelay: true } : {}),
-        relayIntent: params.intent,
-        contextMode,
-        ...(autoWake ? { relayHop: hop, relayMaxHops: waveState.maxHops, relayWaveId: waveState.waveId } : {}),
-        relayFromAgentId: fromAgent.id,
-        relayToAgentId: toAgent.id,
-        ...(params.sourceTaskId ? { sourceTaskId: params.sourceTaskId } : {}),
-        ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
-        ...(freshContext ? { freshContext: true } : {}),
-        ...(nextAction ? { nextAction } : {}),
-        ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId } : {}),
-        ...(params.autoReturn ? { autoReturn: true } : {}),
-        ...(params.intent === "review" && wokenTask
-          ? { systemReviewDispatch: true, ...(isolateSession ? { independentReview: true } : {}), reviewTaskId: wokenTask.id }
-          : {}),
+      projectId: params.projectId,
+      wakeTask,
+      mail: {
+        channelId,
+        taskId: params.sourceTaskId ?? rootId,
+        rootTaskId: rootId,
+        fromAgentId: fromAgent.id,
+        toAgentId: toAgent.id,
+        kind: params.intent === "review" ? "review_request" : "handoff",
+        subject,
+        body: mailBody,
+        artifactIds,
+        hopCount: hop,
+        metadata: {
+          ...(autoWake ? { matterRelay: true } : {}),
+          relayIntent: params.intent,
+          contextMode,
+          ...(autoWake ? { relayHop: hop, relayMaxHops: waveState.maxHops, relayWaveId: waveState.waveId } : {}),
+          relayFromAgentId: fromAgent.id,
+          relayToAgentId: toAgent.id,
+          ...(params.sourceTaskId ? { sourceTaskId: params.sourceTaskId } : {}),
+          ...(freshContext ? { freshContext: true } : {}),
+          ...(nextAction ? { nextAction } : {}),
+          ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId } : {}),
+          ...(params.autoReturn ? { autoReturn: true } : {}),
+          ...(params.intent === "review" && autoWake && isolateSession ? { independentReview: true } : {}),
+        },
       },
-    }, wokenTask?.createdAt);
+    });
 
     this.addMatterCollaborators(rootId, fromAgent.id, toAgent.id, effectiveReturnToId);
 
@@ -1406,6 +1413,7 @@ export class TeamOrchestrator {
       ok: true,
       mail,
       ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
+      ...(assignedProject ? { assignedProjectId: assignedProject.id } : {}),
       relayIntent: params.intent,
       contextMode,
       hopCount: hop,

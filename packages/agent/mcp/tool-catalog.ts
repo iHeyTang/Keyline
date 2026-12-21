@@ -860,6 +860,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             toAgentId: { type: "string" },
             taskId: { type: "string" },
             rootTaskId: { type: "string" },
+            projectId: {
+              type: "string",
+              description: "For the current unassigned Matter, provide the ID of an active project in its space only when the work clearly belongs to it. Use the task and project context as evidence. Omit if uncertain or already assigned.",
+            },
             subject: { type: "string" },
             summary: { type: "string" },
             nextAction: { type: "string" },
