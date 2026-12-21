@@ -9487,6 +9487,16 @@ export function AgentWorkspaceWindow({
                 />
               </div>
 
+              {selectedWatchTool && watchPrompt.trim() && <div className="pp-onboard-field">
+                <label className="pp-onboard-label" htmlFor="watch-gate">{tr("何时请伙伴分析","When to ask the partner")}</label>
+                <select id="watch-gate" className="pp-onboard-input" value={watchToolGateMode}
+                  onChange={e=>setWatchToolGateMode(e.target.value as AutomationToolGateMode)}>
+                  <option value="always">{tr("每次都分析","Every check")}</option>
+                  <option value="on_non_empty">{tr("有有效结果时分析","Only on matches")}</option>
+                  <option value="on_change">{tr("同一文件的有效结果变化时分析","Only on changes to the same file")}</option>
+                </select>
+              </div>}
+
               <div className="pp-project-advanced-wrap">
                 <button
                   type="button"

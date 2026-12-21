@@ -11,6 +11,8 @@ export type TriggerPatch = {
   globPattern?: string;
   promptTemplate?: string;
   targetAgentId?: string;
+  toolId?: string;
+  toolGateMode?: import("./protocol.ts").AutomationToolGateMode;
   fieldPredicates?: SignalFieldPredicate[];
   textPattern?: string;
   excludePattern?: string;

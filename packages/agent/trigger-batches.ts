@@ -69,11 +69,11 @@ export function batchCandidate(store: AgentStore, rule: TriggerRule, decisions: 
 
   const minutes = quick ? 5 : 10;
   const [latest, earlier] = waves.map(w => w.length);
-  const reason = en
-    ? `Two recent ${minutes}-minute periods created ${earlier} and ${latest} separate tasks. Group future records for ${minutes} minutes?`
+  const basis = en
+    ? `Two recent ${minutes}-minute periods created ${earlier} and ${latest} separate tasks.`
     : (latest === earlier
         ? `最近有两次在 ${minutes} 分钟内各新建了 ${latest} 个任务。`
-        : `最近两次在 ${minutes} 分钟内分别新建了 ${earlier} 个和 ${latest} 个任务。`)
-      + `以后按 ${minutes} 分钟合并整理？`;
-  return {type:"batch" as const, key:"batch", reason, at:samples[0].at, taskIds, patch:{batchWindowSec:minutes * 60}};
+        : `最近两次在 ${minutes} 分钟内分别新建了 ${earlier} 个和 ${latest} 个任务。`);
+  const reason = basis + (en ? ` Group future records for ${minutes} minutes?` : `以后按 ${minutes} 分钟合并整理？`);
+  return {type:"batch" as const, key:"batch", reason, basis, at:samples[0].at, taskIds, patch:{batchWindowSec:minutes * 60}};
 }

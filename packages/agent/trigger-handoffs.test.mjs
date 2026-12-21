@@ -81,6 +81,8 @@ test("three distinct explicit takeovers keep original attribution and only chang
   assert.deepEqual(item.evidence.map(row=>row.taskId),roots);
   assert.throws(()=>rpc("trigger_revision",{...ref,action:"apply",scope:"rule",confirmed:true,
     insightTicket:item.ticket,revision:item.plan.revision,patch:{targetAgentId:owner.id}}),/其他伙伴/);
+  assert.throws(()=>rpc("trigger_revision",{...ref,action:"apply",scope:"rule",confirmed:true,
+    insightTicket:item.ticket,revision:item.plan.revision,patch:{targetAgentId:selected.id,recursive:true}}),/已变化/);
   const saved=apply(item);
   assert.equal(saved.fields.targetAgentId,selected.id);
   for(const id of roots) assert.equal(store.background.task(id).ownerAgentId,owner.id);

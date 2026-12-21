@@ -289,6 +289,9 @@ import {
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
 import { opaque } from "./proactive-policy.ts";
+import { observeGate, type GateObservation } from "./trigger-gates.ts";
+import { handoffTrigger } from "./trigger-handoffs.ts";
+import { watcherToolText, isWatcherKit, runWatcherKit, trialTriggerTool, saveTriggerTool } from "./trigger-tools.ts";
 import { recordTriggerIgnore } from "./trigger-ignores.ts";
 import { editTrigger, handleTriggerRevision, markTriggerBoundary } from "./trigger-revisions.ts";
 import { captureFileDecision, captureSignalDecision, previousFileResult, skipIgnoredFile, triggerConfigKey } from "./trigger-evidence.ts";
@@ -4561,6 +4564,32 @@ export class AgentEngine {
       }
       case "trigger_revision": {
         const account=this.cloudService.getStatusSnapshot().user?.id ?? "local";
+        if (args.action==="handoff") {
+          const out=handoffTrigger(this.store,this.orchestrator,args,account);
+          this.tickBackground();
+          this.publish(this.snapshot());
+          return out;
+        }
+        if (args.action==="try_tool" || args.action==="save_tool") {
+          const item=this.store.proactive.validateTriggerOffer(args,account,this.connectors);
+          if (args.kind!=="watcher" || item.type!=="tool" || !item.tool || typeof args.id!=="string")
+            throw new Error("工具方案已变化，请重新查看。");
+          const watcher=this.store.background.watcher(args.id), tool=item.tool, en=args.locale==="en-US";
+          if (args.action==="try_tool") {
+            const sample=validation(args.sampleTaskId,"试用材料",180);
+            if (!item.evidence.some(e=>e.taskId===sample)) throw new Error("请从当前规则选择试用材料。");
+            const selected=tool.options?.find(option=>option.id===args.toolId);
+            if (tool.options?.length && !selected) throw new Error("请选择试用工具。");
+            return trialTriggerTool(this.store,account,watcher,selected
+              ? {...tool,existingId:selected.id,version:selected.version}:tool,sample,en);
+          }
+          if (args.confirmed!==true || typeof args.receipt!=="string" || tool.existingId || tool.options?.length)
+            throw new Error("请先试用并确认保存工具。");
+          return saveTriggerTool(this.store,account,watcher,tool,args.receipt,en,(input):unknown=>{
+            this.store.proactive.validateTriggerOffer(args,account,this.connectors);
+            return this.handle("micro_tool_publish",input);
+          });
+        }
         // Only explicit local workspace clicks count as preferences. An MCP tool
         // setting an entity status uses the ordinary signal_flow_entity_* path.
         if (args.action==="entity") {
@@ -18119,7 +18148,8 @@ export class AgentEngine {
     if (this.closed) return;
     const { watcher, filePath, fileName, relativePath } = event;
     const account=this.cloudService.getStatusSnapshot().user?.id ?? "local";
-    let resultHash:string|undefined;
+    let resultHash:string|undefined, observation:GateObservation|undefined;
+    let checkedTool:import("./protocol.ts").ToolRegistryRecord|undefined;
     const rememberTarget = this.deliveries.captureWatcher(watcher);
     const tokens = formatDateTokens();
     const playbook = watcher.playbookId
@@ -18142,10 +18172,21 @@ export class AgentEngine {
       };
       try {
         const toolRecord = this.store.workspace.getTool(watcher.toolId);
+        checkedTool=toolRecord;
         toolTitle = toolRecord.title;
-        const ran = await this.executeRegisteredTool({
+        const text=watcherToolText(toolRecord,event,this.store,account);
+        const ran = text!==undefined && isWatcherKit(toolRecord.slug)
+          ? await runWatcherKit(toolRecord,text,watcher).then(result=>{
+              this.store.workspace.recordToolRun(toolRecord.id,"agent",null);
+              return result;
+            },error=>{
+              this.store.workspace.recordToolRun(toolRecord.id,"agent",errorMessage(error));
+              throw error;
+            })
+          : await this.executeRegisteredTool({
           toolId: watcher.toolId,
           input: {
+            ...(text===undefined ? {} : {text}),
             filePath,
             fileName,
             relativePath,
@@ -18158,6 +18199,9 @@ export class AgentEngine {
         if (!stillCurrent()) return;
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
+        // Summary totals can stay identical even when individual records have changed.
+        if (text!==undefined && toolOutputText && !isWatcherKit(toolRecord.slug))
+          toolRawOutput={changeKey:opaque(text.replace(/\r\n/g,"\n"),toolOutputText)};
       } catch (err) {
         if (!stillCurrent()) return;
         const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
@@ -18185,19 +18229,19 @@ export class AgentEngine {
     const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
     const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
 
-    // Two-stage 0-token gate for folder watchers: if pre-filter tool says skip / empty, do not wake LLM.
-    if (watcher.toolId && hasAgentStep && watcher.toolGateMode && watcher.toolGateMode !== "always") {
-      const gate = evaluateTwoStageGate({
-        mode: watcher.toolGateMode,
-        toolOutputText,
-        rawOutput: toolRawOutput,
-        previousHash: watcher.toolGateMode==="on_change" ? previousFileResult(this.store,account,event) : undefined,
-      });
-      resultHash=gate.hash;
-      if (!gate.shouldWakeAgent) {
-        captureFileDecision(this.store,account,event,"duplicate",undefined,gate.hash);
-        return;
-      }
+    if (watcher.toolId && checkedTool && hasAgentStep) {
+      const current=this.store.workspace.findTool(watcher.toolId);
+      if (!current?.enabled || current.version!==checkedTool.version || current.createdAt!==checkedTool.createdAt) return;
+      try {
+        const gate=observeGate(this.store,watcher,checkedTool,account,
+          toolOutputText,toolRawOutput,watcher.toolGateMode==="on_change" ? previousFileResult(this.store,account,event) : undefined);
+        resultHash=gate.hash;
+        observation=gate.observation;
+        if (!gate.wake) {
+          captureFileDecision(this.store,account,event,"duplicate",undefined,resultHash,observation);
+          return;
+        }
+      } catch { /* An unavailable comparison is not evidence to suppress the partner. */ }
     }
 
     // Pure 0-token folder watcher: micro-tool ran deterministically, complete immediately with zero LLM cost.
@@ -18293,7 +18337,7 @@ export class AgentEngine {
         ownerAgentId: targetAgentId,
         ...(attachments.length > 0 ? { attachments } : {}),
       });
-      captureFileDecision(this.store,account,event,"dispatched",task.id,resultHash);
+      captureFileDecision(this.store,account,event,"dispatched",task.id,resultHash,observation);
       rememberTarget(task);
       this.publish(this.snapshot(undefined, task.channelId ?? channelId));
       setImmediate(() => {

@@ -2,6 +2,7 @@ import { signalSourceIdentity } from "./signal-flow-store.ts";
 import { opaque, day } from "./proactive-policy.ts";
 import { canonicalJsonStringify } from "./sync-conflicts.ts";
 import type { FolderWatcher, SignalFlowRule } from "./protocol.ts";
+import { gateAuthority, type GateObservation } from "./trigger-gates.ts";
 import type { AgentStore } from "./store.ts";
 import type { SignalDecision } from "./signal-flow-engine.ts";
 import type { DetectedWatcherFile } from "./folder-watcher.ts";
@@ -26,6 +27,7 @@ type Decision = {
   priorTaskId?:string;
   priorOpen?:boolean;
   result?:string;
+  gate?:GateObservation;
 };
 
 export const digest = (input:unknown) => opaque(canonicalJsonStringify(input));
@@ -63,7 +65,7 @@ function write(store:AgentStore,account:string,rule:TriggerRule,d:Decision) {
   // Repeated unchanged polls shouldn't crowd out actual deliveries.
   const same=(r:Decision)=>!r.taskId && !d.taskId && r.object===d.object && r.outcome===d.outcome
     && r.config===d.config && r.reason===d.reason;
-  if (records.some(r=>same(r) && d.at-r.at<3600000)) return;
+  if (!d.gate && records.some(r=>same(r) && d.at-r.at<3600000)) return;
   const next=[d,...records.filter(r=>!same(r))];
   let other=0;
   store.workspace.setWorkspaceSettingJson(evidenceKey(account,rule),
@@ -107,19 +109,27 @@ export function captureSignalDecision(store:AgentStore,account:string,d:SignalDe
 
 export function fileObject(relativePath:string) { return opaque(relativePath.replace(/\\/g,"/")); }
 export function captureFileDecision(store:AgentStore,account:string,event:DetectedWatcherFile,
-  outcome:"ignored"|"dispatched"|"tool"|"error"|"duplicate",taskId?:string,result?:string) {
+  outcome:"ignored"|"dispatched"|"tool"|"error"|"duplicate",taskId?:string,result?:string,gate?:GateObservation) {
   try {
     const {watcher,relativePath,signature}=event;
     write(store,account,watcher,{at:Date.now(),taskId,config:triggerConfigKey(watcher),source:sourceKey(watcher),
       outcome,reason:outcome,object:fileObject(relativePath),inputs:[opaque(signature)],
-      fileType:/\.[a-z0-9]{1,12}$/i.exec(relativePath)?.[0].toLowerCase(),result});
+      fileType:/\.[a-z0-9]{1,12}$/i.exec(relativePath)?.[0].toLowerCase(),result,gate});
   } catch { /* Best effort only. */ }
 }
 
 export function previousFileResult(store:AgentStore,account:string,event:DetectedWatcherFile) {
   const object=fileObject(event.relativePath);
   const config=triggerConfigKey(event.watcher);
-  return triggerDecisions(store,account,event.watcher).find(d=>d.object===object && d.config===config && d.result && !!d.taskId && store.background.findTask(d.taskId)?.status==="completed")?.result;
+  const rule=event.watcher;
+  const tool=rule.toolId && store.workspace.findTool(rule.toolId);
+  if (!tool) return;
+  const boundary=store.workspace.getWorkspaceSettingJson<{since:number}>("local_trigger_boundary."+triggerKey(account,rule));
+  const latest=triggerDecisions(store,account,rule).find(d=>d.object===object &&
+    d.at>(boundary?.since??0) && d.gate?.skip!=="unchanged");
+  if (!latest?.taskId || !latest.result || latest.config!==config || latest.gate?.gateConfig!==gateAuthority(store,rule,tool)) return;
+  const task=store.background.findTask(latest.taskId);
+  if (task?.status==="completed" && task.matterPhase==="completed" && !task.error) return latest.result;
 }
 
 function ignoredKey(account:string,w:FolderWatcher) {

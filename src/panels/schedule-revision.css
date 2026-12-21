@@ -47,7 +47,17 @@
 .pp-chat-user-bubble .pp-trigger-input-toggle:is(:hover,:focus-visible) { opacity:1; text-decoration:underline; }
 
 .tr-modal .tr-basis { display:grid; gap:5px; font-size:13px; line-height:1.55; }
+.tr-modal .tr-basis .sr-rows { max-height:min(160px,24dvh); overflow:auto; }
 .tr-modal .tr-basis summary { color:var(--pd-blue); font-size:12px; }
 .tr-modal .tr-basis button { margin:0; text-align:start; overflow-wrap:anywhere; }
 .tr-modal .pd-draft .tr-never { justify-self:start; padding:0; font-size:12px; opacity:.75; }
 .tr-modal .pd-preview strong { display:block; margin-top:5px; }
+
+.tr-modal .tr-trial { display:grid; min-width:0; gap:9px; }
+.tr-modal .tr-trial .tr-output { user-select:text; -webkit-user-select:text; max-height:min(195px,27dvh); white-space:pre-wrap; }
+.tr-modal .tr-trial .tr-output b { font-size:12px; }
+.tr-modal .tr-window { flex-wrap:wrap; }
+.tr-modal .tr-window button[aria-pressed=true] { color:var(--pd-blue); border-color:var(--pd-blue); background:color-mix(in srgb,var(--pd-blue) 7%,transparent); }
+.tr-modal .tr-checks > div { display:flex; justify-content:space-between; gap:8px; margin-top:6px; font-size:12px; }
+.tr-modal .tr-available { justify-self:start; color:var(--pd-blue); }
+.tr-modal .tr-checks .tr-check-label { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }

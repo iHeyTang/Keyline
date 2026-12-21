@@ -4,6 +4,10 @@ import type { ConnectorManager } from "./connectors/connector-manager.ts";
 import { day, opaque } from "./proactive-policy.ts";
 import { digest, sourceKey, triggerConfigKey, triggerDecisions, triggerKey } from "./trigger-evidence.ts";
 import { handleTriggerRevision, type TriggerPlan } from "./trigger-revisions.ts";
+import { batchCandidate } from "./trigger-batches.ts";
+import { gateCandidate } from "./trigger-gates.ts";
+import { handoffCandidate } from "./trigger-handoffs.ts";
+import { toolCandidate, type TriggerTool } from "./trigger-tools.ts";
 import { correctionCandidate } from "./trigger-corrections.ts";
 import { repeatCandidate } from "./trigger-repeats.ts";
 import { ignoreCandidate } from "./trigger-ignores.ts";
@@ -13,13 +17,15 @@ export type InsightRef = {orgId:string; kind:"watcher" | "signal_flow"; id:strin
 export type TriggerInsight = {
   ticket:string;
   mode:"smart"|"prepare";
-  type:"correction"|"ignore"|"unchanged"|"continue";
+  type:"correction"|"ignore"|"unchanged"|"continue"|"gate"|"batch"|"handoff"|"tool";
+  tool?:TriggerTool;
   title:string;
   reason:string;
+  basis?:string;
   evidence:{taskId:string;title:string;at:number}[];
   plan:TriggerPlan;
 };
-type Candidate = Pick<TriggerInsight,"type"|"reason"> & {
+type Candidate = Pick<TriggerInsight,"type"|"reason"|"tool"|"basis"> & {
   key:string; at:number; taskIds:string[]; patch:TriggerPatch;
 };
 
@@ -63,7 +69,11 @@ export function triggerInsight(store:AgentStore, db:DatabaseSync, account:string
   const candidate:Candidate | undefined =
     correctionCandidate(store,rule,decisions,now,en,db) ??
     ignoreCandidate(store,rule,decisions,now,en,account,since) ??
-    repeatCandidate(store,rule,decisions,now,en);
+    repeatCandidate(store,rule,decisions,now,en) ??
+    batchCandidate(store,rule,decisions,now,en) ??
+    gateCandidate(store,rule,decisions,en) ??
+    handoffCandidate(store,rule,decisions,now,en,account,since,db) ??
+    toolCandidate(store,rule,decisions,now,en,account,since);
   if (!candidate || candidate.at<since || candidate.at>now+60_000 ||
       now-candidate.at>(taskId?day:7*day) || (taskId && candidate.taskIds[0]!==taskId)) return;
   const evidence:TriggerInsight["evidence"]=[];
@@ -78,8 +88,9 @@ export function triggerInsight(store:AgentStore, db:DatabaseSync, account:string
   if (!detail || !("revision" in detail) || !("fields" in detail) || detail.delivery || detail.plugin || detail.pending) return;
   const plan:TriggerPlan={revision:detail.revision,intent:{scope:"rule",patch:candidate.patch}};
   // Check the exact same constraints as a human edit, without applying it.
-  handleTriggerRevision(store,{...base,...plan.intent,revision:plan.revision,action:"preview"},account,manager);
+  // A new tool only becomes a valid patch after a trial and explicit save.
+  if (!candidate.tool) handleTriggerRevision(store,{...base,...plan.intent,revision:plan.revision,action:"preview"},account,manager);
   const topic=opaque("trigger-change",target,candidate.type,candidate.key);
-  const eventId=opaque(topic,config,candidate.at,candidate.taskIds,digest(candidate.patch));
-  return {eventId,topic,target,plan,reason:candidate.reason,type:candidate.type,title:rule.title,evidence};
+  const eventId=opaque(topic,config,candidate.at,candidate.taskIds,candidate.tool?.kind ?? digest(candidate.patch));
+  return {eventId,topic,target,plan,tool:candidate.tool,reason:candidate.reason,basis:candidate.basis,type:candidate.type,title:rule.title,evidence};
 }
