@@ -244,7 +244,7 @@ const batching = {source:hook,target:batchTarget,governor:{batchWindowSec:60,ded
 test("a delayed dispatch cannot pull the next window in early or join it to the previous task",async t=>{
   let clock=Date.now();
   t.mock.method(Date,"now",()=>clock);
-  const {engine,id,created}=fixture(t,batching);
+  const {engine,id,created,store}=fixture(t,batching);
   const emit=key=>engine.ingestWebhook(id,{id:key,title:key});
   await emit("a");
   clock+=61_000;
@@ -256,6 +256,7 @@ test("a delayed dispatch cannot pull the next window in early or join it to the 
   clock+=55_000;
   await engine.tickDue();
   assert.deepEqual(created.map(c=>c.signal.payload.items.map(i=>i.entityKey)),[["a"],["b","c"]]);
+  assert.equal(store.findEntityByLinkedTarget("matter","task-2",true)?.title,"资料核查 · 合并处理 2 条记录");
 });
 
 test("batch limits preserve unprocessed rows; failed readonly dispatch is recoverable after restart",async t=>{

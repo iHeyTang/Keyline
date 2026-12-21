@@ -18,16 +18,29 @@ export function triggerBrief(source: AutomationTaskSource | undefined, text: str
   const parts = [match[1]];
   try {
     const data = JSON.parse(match[2]);
-    const fields = data?.fields && typeof data.fields === "object" ? data.fields : data;
-    if (fields && typeof fields === "object" && !Array.isArray(fields)) {
-      const summary = [];
-      for (const [key,value] of Object.entries(fields)) {
-        if (!key.trim() || key.length>28 || /[\r\n]|^(id|title|url|entityKey|originRef|timestamp|sourceId|eventType)$|password|token|secret|auth|cookie|credential|api.?key|密码|密钥|口令|验证码/i.test(key)) continue;
-        if (!(typeof value === "number" || typeof value === "string" && value.trim() && value.length<=60 && !/[\r\n]/.test(value))) continue;
-        summary.push(key+" "+value);
-        if (summary.length===3) break;
+    if (match[0].includes("来源标识：`batch:" + source.ruleId + ":") &&
+        Array.isArray(data?.items) && data.items.length > 0 && data.items.length===data.batchCount &&
+        match[1].endsWith(" · 合并处理 "+data.batchCount+" 条记录")) {
+      // Only display record titles. Keep URLs, payloads and internal keys in the full input.
+      const titles:string[]=[];
+      for (const item of data.items.slice(0,4)) {
+        const title=typeof item?.title==="string" ? item.title.trim() : "";
+        if (!title || /[\r\n]|https?:\/\/|password|token|secret|auth|cookie|credential|api.?key|密码|密钥|口令|验证码/i.test(title)) continue;
+        titles.push(title.length>52 ? title.slice(0,51)+"…" : title);
       }
-      if (summary.length) parts.push(summary.join(" · "));
+      if (titles.length) parts.push(titles.join(" · ")+(titles.length<data.items.length?" …":""));
+    } else {
+      const fields = data?.fields && typeof data.fields === "object" ? data.fields : data;
+      if (fields && typeof fields === "object" && !Array.isArray(fields)) {
+        const summary = [];
+        for (const [key,value] of Object.entries(fields)) {
+          if (!key.trim() || key.length>28 || /[\r\n]|^(id|title|url|entityKey|originRef|timestamp|sourceId|eventType)$|password|token|secret|auth|cookie|credential|api.?key|密码|密钥|口令|验证码/i.test(key)) continue;
+          if (!(typeof value === "number" || typeof value === "string" && value.trim() && value.length<=60 && !/[\r\n]/.test(value))) continue;
+          summary.push(key+" "+value);
+          if (summary.length===3) break;
+        }
+        if (summary.length) parts.push(summary.join(" · "));
+      }
     }
   } catch { /* Truncated payloads remain available in the full brief. */ }
   const instructions = text.slice(0,start).trim();

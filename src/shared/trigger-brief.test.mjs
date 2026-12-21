@@ -28,3 +28,13 @@ test("folder brief keeps subfolders and instructions without repeating tool outp
   assert.equal(triggerBrief({kind:"watcher",ruleId:"w"},input),"江南/设计稿.pdf\n提炼重点。");
   assert.equal(triggerBrief(source,input),undefined);
 });
+
+test("a batch brief identifies its records without exposing the batchCount field or private data",()=>{
+  const key = "`";
+  const batch = generated.replace("订单 A012","反馈 · 合并处理 3 条记录")
+    .replace(key+"A012"+key,key+"batch:flow:123:hash"+key);
+  const items=[{title:"反馈 A",payload:{token:"sensitive"}},{title:"反馈 B"},{title:"密码 sensitive"}];
+  const text=prefix+batch+JSON.stringify({batchCount:3,items})+suffix;
+  assert.equal(triggerBrief(source,text),"反馈 · 合并处理 3 条记录\n反馈 A · 反馈 B …\n核对金额，整理待办。");
+  assert.doesNotMatch(triggerBrief({...source,ruleId:"other"},text),/反馈 A/);
+});
