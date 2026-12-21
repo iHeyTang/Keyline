@@ -3,7 +3,7 @@ import { isBuiltin, createRequire } from "node:module";
 import { compileFunction } from "node:vm";
 import { join } from "node:path";
 import * as sdk from "./provider-sdk.ts";
-import { providerPins } from "./provider-trust.ts";
+import { historicalProviderPins, providerPins } from "./provider-trust.ts";
 import type { ConnectorProvider } from "./provider-runtime.ts";
 
 type File = { name:string; data:Buffer };
@@ -13,22 +13,28 @@ export function packageDigest(entries: readonly File[]): string {
   files.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   return sha(JSON.stringify(files));
 }
-export function verifyProviderPackage(slug:string, id:string|undefined, entries: readonly File[]) {
+export function verifyProviderPackage(slug:string, id:string|undefined, entries: readonly File[], installedDigest?:string) {
   const pin = providerPins.find(p=>p.slug===slug);
   if (!pin && !id) return;
-  if (!pin || pin.id!==id || pin.digest!==packageDigest(entries)) {
-    throw new Error("无法验证连接器插件来源或版本，旧账号不会转交给该包。");
+  if (pin && pin.id === id) {
+    const digest = packageDigest(entries);
+    if (pin.digest === digest) return;
+    // A registry record alone cannot authorize code. Require the same reviewed
+    // package (including its manifest/version) that was installed previously.
+    if (installedDigest === digest && historicalProviderPins.some(previous =>
+      previous.slug === slug && previous.id === id && previous.digest === digest)) return;
   }
+  throw new Error("无法验证连接器插件来源或版本，旧账号不会转交给该包。");
 }
 
 // This is a privileged extension point for reviewed code, not a sandbox.
 // The executable, manifest, UI and resources are pinned together. Do not use
 // a checksum supplied by a plugin, installation or registry as a trust root.
-export function readProvider(dir:string, entries:readonly File[]):ConnectorProvider {
+export function readProvider(dir:string, entries:readonly File[], installedDigest?:string):ConnectorProvider {
   const file = (name:string) => entries.find(e=>e.name===name)?.data;
   const manifest = JSON.parse(file("manifest.json")!.toString());
   const {id,entry}=manifest.contributes.provider;
-  verifyProviderPackage(manifest.slug,id,entries);
+  verifyProviderPackage(manifest.slug,id,entries,installedDigest);
   if (!id || !providerPins.some(p=>p.id===id && p.slug===manifest.slug)) throw new Error("未受信的连接器");
   const localRequire = createRequire(import.meta.url);
   const module = {exports:{} as {default:ConnectorProvider}};

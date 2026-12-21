@@ -3,8 +3,10 @@ import { SkillMounts } from "./skill-mounts.ts";
 import { RemoteTools } from "./remote-tools.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentStore } from "../store.ts";
-import type { SignalPluginBinding } from "../protocol.ts";
-import { handleCapabilityFlow } from "./capability-flows.ts";
+import { isDeepStrictEqual } from "node:util";
+import { providers } from "../connectors/provider-runtime.ts";
+import type { SignalPluginBinding, SignalFlowRule } from "../protocol.ts";
+import { handleCapabilityFlow, isPluginTarget, validatePluginFlow } from "./capability-flows.ts";
 import type { ConnectorManager } from "../connectors/connector-manager.ts";
 import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
 import type { KeylinePluginRegistry } from "./plugin-registry.ts";
@@ -530,7 +532,8 @@ export class CapabilityHost {
     const channel = this.deps.store.workspace.getChannel(channelId);
     check(!channel.archived && channel.kind === "direct" && channel.primaryAgentId === agentId &&
       !this.deps.connectors.store.listChannelLinksByChannelIds([channelId]).length,"请选择伙伴的本地私聊");
-    const plugin = this.bindings().find(b => b.plugin.slug === slug)?.plugin;
+    const binding = this.bindings().find(b => b.plugin.slug === slug);
+    const plugin = binding?.plugin;
     const action = plugin?.actions.find(a => a.id === actionId && a.expose.includes("automation"));
     check(action && plugin?.identities.some(i => i.account === action.account && i.connected && i.endpointId === endpointId) &&
       plugin.eventSources.filter(event => event.resource === action.resource &&
@@ -538,8 +541,35 @@ export class CapabilityHost {
         (!target.delivery || (action.risk === "read" && event.changeDigest && event.actionId === action.id)) &&
         Object.keys(target.filters ?? {}).every(key => event.filters?.some(f => f.key === key))).length === 1,
       "缺少唯一匹配的业务事件声明");
-    check(this.runtime.list({agentId,channelId}).grants.some(g => g.slug === slug && g.agentId === agentId &&
-      g.actionId === actionId && g.endpointId === endpointId && !g.projectId),"请先在该伙伴的本地对话中授权动作");
+    const provider = providers.find(p=>p.capability?.slug === slug);
+    const fixed = provider?.capability?.pollInput;
+    const input = fixed?.(target.sourceId ?? "",target.filters ?? {});
+    if (input) {
+      check(provider?.meta.platform === platform && action.risk === "read", "订阅账号或动作不匹配");
+      validateInput(action,input);
+      binding?.validateTarget?.(action,input);
+    }
+    check(this.runtime.activeGrants(agentId).some(g => g.slug === slug && g.agentId === agentId &&
+      g.actionId === actionId && g.endpointId === endpointId && !g.projectId &&
+      (!input || !g.resourceId || (action.resourceKey && input[action.resourceKey] === g.resourceId))),
+      "请先在该伙伴的本地对话中授权对应的动作和资源");
+  }
+
+  async pollSubscription(flow: SignalFlowRule) {
+    const {binding,sourcePlatform} = validatePluginFlow(flow);
+    const provider = providers.find(p => p.capability?.slug === binding.slug);
+    const input = provider?.capability?.pollInput?.(binding.sourceId ?? "", binding.filters ?? {});
+    check(input && isPluginTarget(flow.target) && isDeepStrictEqual(input,flow.target.paramsTemplate),
+      "订阅对象已变更，请重新设置");
+    const current = () => {
+      const saved = this.deps.store.signalFlows.getFlow(flow.id);
+      check(saved?.enabled && saved.updatedAt === flow.updatedAt && saved.orgId === flow.orgId &&
+        saved.orgId === this.deps.store.workspace.getChannel(binding.channelId).orgId &&
+        isDeepStrictEqual(saved.target, flow.target) && isDeepStrictEqual(saved.source,flow.source),
+        "订阅已变更或停用");
+      this.authorizeFlow(binding,sourcePlatform);
+    };
+    return this.runtime.probeChange(binding,input,{agentId:binding.agentId,channelId:binding.channelId},current);
   }
 
   async automate(target:SignalPluginBinding,input:CapabilityInput,requestId:string,endpointId:string,platform:string) {
@@ -588,7 +618,14 @@ export class CapabilityHost {
               }
             }
           }
-          args = {...args, filters, paramsTemplate:source.paramsTemplate};
+          const provider = providers.find(p => p.capability?.slug === args.slug);
+          const fixed = provider?.capability?.pollInput;
+          if (fixed) {
+            const selected = Object.fromEntries(Object.entries(isRecord(filters) ? filters : {}).map(([key,v])=>[key,text(v) ?? ""]));
+            args = {...args, filters, paramsTemplate:fixed(source.id,selected), platform:provider.meta.platform};
+          } else {
+            args = {...args, filters, paramsTemplate:source.paramsTemplate};
+          }
         }
         return handleCapabilityFlow(this.deps.store.signalFlows, method, args,
           (target, platform) => this.authorizeFlow(target, platform), orgId);
@@ -610,7 +647,7 @@ export class CapabilityHost {
           if (pendingActions.length && s.agentId && !s.taskId && !s.channelId && args.includeLocalChannels === true) {
             plugin = {...plugin,pendingGrants:this.runtime.pendingGrants(plugin.slug,s.agentId)};
           }
-          if (s.agentId && bundledCapabilityProviders.some(p=>p.slug===plugin.slug && p.legacy)) {
+          if (s.agentId && this.bindings().some(b=>b.plugin.slug===plugin.slug && b.legacyAction)) {
             plugin = {...plugin, replacesLegacyAccess:this.managesProvider(plugin.slug,s.agentId)};
           }
           return !sources.length ? plugin : {...plugin,skillChoices:sources.map(({id,title,description,summary,actionIds}) =>

@@ -1,5 +1,5 @@
 import { portableSourceKey } from "./portable-flows.ts";
-import { connectorHooks } from "./connectors/provider-runtime.ts";
+import { connectorHooks, providers } from "./connectors/provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -446,7 +446,14 @@ function buildAutonomyDirective(
   return lines.join("\n\n");
 }
 
+function usesProviderPoll(flow:SignalFlowRule) {
+  if (flow.source.kind !== "connector_event" || !isPluginTarget(flow.target)) return false;
+  const {slug} = flow.target.plugin;
+  return providers.some(p => p.capability?.slug === slug && p.capability.pollInput);
+}
+
 export interface SignalFlowEngineDeps extends BundledSignalDeps {
+  pollPluginSource?: (flow:SignalFlowRule) => Promise<{resourceId:string;fingerprint:string}>;
   store: SignalFlowStore;
   runMicroTool: (params: {
     toolId: string;
@@ -554,7 +561,7 @@ export class SignalFlowEngine {
     for (const flow of enabled) {
       const intervalSec = this.getPollIntervalSec(flow);
       if (intervalSec === null) continue;
-      if (!this.nextDueAt.has(flow.id)) {
+      if (!this.nextDueAt.has(flow.id) || (!flow.seeded && !flow.consecutiveErrors && usesProviderPoll(flow))) {
         const due = !flow.seeded
           ? now
           : (flow.lastPolledAt ? flow.lastPolledAt + intervalSec * 1000 : now);
@@ -572,6 +579,7 @@ export class SignalFlowEngine {
       case "folder":
         return Math.max(MIN_POLL_INTERVAL_SEC, 45);
       case "connector_event":
+        return usesProviderPoll(flow) ? 120 : null;
       case "webhook":
         return null;
       default: {
@@ -652,7 +660,7 @@ export class SignalFlowEngine {
     let deliveryFailed = false;
     for (const flow of flows) {
       if (obs.flowDelivery?.completed(flow.id)) continue;
-      if (flow.source.kind !== "connector_event") continue;
+      if (flow.source.kind !== "connector_event" || usesProviderPoll(flow)) continue;
       const src = flow.source;
       const pluginFlow = isPluginTarget(flow.target);
       if (pluginFlow && (obs.sourceKind !== "feed" || !obs.externalEventId || obs.isLocalManagedBot)) continue;
@@ -994,7 +1002,7 @@ export class SignalFlowEngine {
 
       const wantsSeed = !flow.seeded && Boolean(
         ("seedExisting" in flow.source && flow.source.seedExisting === true)
-        || bundledSeedExisting(flow.source),
+        || usesProviderPoll(flow) || bundledSeedExisting(flow.source),
       );
       const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
 
@@ -1053,6 +1061,22 @@ export class SignalFlowEngine {
   }> {
     const src = flow.source;
     const now = Date.now();
+
+    if (usesProviderPoll(flow)) {
+      if (!flow.enabled || !this.deps.pollPluginSource) throw new Error("订阅未启用");
+      const {binding, sourcePlatform:platform} = validatePluginFlow(flow);
+      const {resourceId,fingerprint} = await this.deps.pollPluginSource(flow);
+      const endpointId = binding.endpointId;
+      const entityKey = JSON.stringify([platform,endpointId,binding.sourceId,resourceId]);
+      // An object may return to an earlier value. Each transition needs a distinct receipt.
+      const externalEventId = computeSignalFingerprint([entityKey,flow.lastPolledAt,fingerprint]);
+      return {signals:[{
+        id:"sig:"+randomUUID(),sourceKind:"connector_event",sourceId:flow.id,entityKey,fingerprint,
+        eventType:"updated",title:flow.title,occurredAt:now,
+        payload:{platform,endpointId,sourceKind:"feed",externalEventId,resourceId},
+        originRef:{platform,endpointId,resourceId},
+      }]};
+    }
 
     const extension = pollBundledSource(flow, this.deps, {
       pickRecordTitle, pickRecordSummary, computeSignalFingerprint, now, etags: this.etags, forceFresh,
@@ -1287,7 +1311,8 @@ export class SignalFlowEngine {
           title: signal.title,
           sourceUrl: signal.url,
           fingerprint: signal.fingerprint,
-          status: existing?.status ?? "completed",
+          ...(usesProviderPoll(flow) ? {metadata:{}, status:"completed" as const}
+            : {status: existing?.status ?? "completed"}),
           originRef: signal.originRef,
           at: now,
         });
@@ -1653,6 +1678,20 @@ export class SignalFlowEngine {
           !["pending", "running", "success"].includes(receipt.status)) {
         throw new Error("插件调用未获批准或回执不匹配。");
       }
+      let fingerprint = signal.fingerprint;
+      if (usesProviderPoll(flow)) {
+        // The object might have changed again after the lightweight comparison.
+        // Deduplicate against the actual authorised readback, including reversions.
+        const result = receipt.result;
+        const live = this.deps.store.getFlow(flow.id);
+        if (!live?.enabled || live.updatedAt !== flow.updatedAt || receipt.status !== "success" ||
+            receipt.risk !== "read" || !result?.change || result.remoteId !== signal.payload.resourceId) {
+          throw new Error("订阅或读取目标已变更，请重新核对。");
+        }
+        fingerprint = result.change.fingerprint;
+        const prior = this.deps.store.getEntityState(flow.id, signal.entityKey);
+        if (prior?.lastFingerprint === fingerprint && prior.status !== "queued") return {kind:"unchanged"};
+      }
       if (binding.delivery) {
         const live = this.deps.store.getFlow(flow.id);
         const change = receipt.result?.change;
@@ -1664,9 +1703,9 @@ export class SignalFlowEngine {
         const prior = this.deps.store.getEntityState(flow.id, signal.entityKey);
         const state = {
           sourceId: flow.id, entityKey: signal.entityKey, flowId: flow.id, sourceKind: signal.sourceKind,
-          fingerprint: signal.fingerprint, at: now,
+          fingerprint, at: now,
         };
-        if (prior?.metadata?.changeFingerprint === change.fingerprint && prior.metadata.delivery === binding.delivery) {
+        if (!usesProviderPoll(flow) && prior?.metadata?.changeFingerprint === change.fingerprint && prior.metadata.delivery === binding.delivery) {
           this.deps.store.upsertEntityState({...state, status: prior.linkedTargetKind === "matter" ? "active" : "completed"});
           return {kind: "unchanged"};
         }
@@ -1726,7 +1765,7 @@ export class SignalFlowEngine {
       }
       this.deps.store.upsertEntityState({
         sourceId: flow.id, entityKey: signal.entityKey, flowId: flow.id, sourceKind: signal.sourceKind,
-        title: signal.title, sourceUrl: signal.url, fingerprint: signal.fingerprint,
+        title: signal.title, sourceUrl: signal.url, fingerprint,
         status: receipt.status === "success" ? "completed" : "active",
         linkedTargetKind: "action", linkedTargetId: receipt.id,
         incrementTrigger: true, originRef: signal.originRef, at: now,
