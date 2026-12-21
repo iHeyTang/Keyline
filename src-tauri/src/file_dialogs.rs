@@ -460,15 +460,22 @@ mod tests {
         let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let info_plist = std::fs::read_to_string(manifest_dir.join("Info.plist"))
             .expect("Info.plist should exist");
+        let lines: Vec<_> = info_plist.lines().map(str::trim).collect();
         assert!(
-            info_plist.contains("<key>CFBundleAllowMixedLocalizations</key>\n\t<true/>"),
+            lines
+                .windows(2)
+                .any(|pair| pair == ["<key>CFBundleAllowMixedLocalizations</key>", "<true/>"]),
             "Info.plist should allow mixed localizations so macOS system panels follow OS language"
         );
-        assert!(info_plist.contains("<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>"));
-        assert!(info_plist.contains("<key>CFBundleLocalizations</key>"));
+        assert!(lines.windows(2).any(|pair| pair
+            == [
+                "<key>CFBundleDevelopmentRegion</key>",
+                "<string>en</string>",
+            ]));
+        assert!(lines.contains(&"<key>CFBundleLocalizations</key>"));
         for locale in ["zh-Hans", "zh-Hant", "en"] {
             assert!(
-                info_plist.contains(&format!("<string>{locale}</string>")),
+                lines.contains(&format!("<string>{locale}</string>").as_str()),
                 "Info.plist CFBundleLocalizations should include {locale}"
             );
         }
