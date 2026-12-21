@@ -19,7 +19,7 @@ function setup(t, allowsNativeTool = allowedInRehearsal) {
   const manager = new AsyncCommandManager({ logDir: join(root, "logs"), onJobFinished() {} });
   const approvals = [], pluginCalls = [];
   const bridge = new LocalMcpBridge(store, {
-    allowsNativeTool,
+    allowsNativeTool: allowsNativeTool ?? undefined,
     asyncCommands: manager,
     canEditPiProject: (taskId, dir) => taskId === "fix" && dir === cwd,
     requestApproval: async input => { approvals.push(input); return "rejected"; },
@@ -137,4 +137,28 @@ test("private chat can query only the local read-only PR service", () => {
     assert.ok(!allowedInRehearsal(grant, "external_mcp_call", { ...call, ...extra }));
   }
   assert.ok(!allowedInRehearsal({ ...grant, taskId: "fix", piProjectEdit: true }, "external_mcp_call", call));
+});
+
+
+test("built-in repository delivery permits only worktree file tools without the rehearsal callback", async t => {
+  const { issue, cwd, manager, approvals, pluginCalls } = setup(t, null);
+  const classify = await issue({ piHostMode: "automation", taskId: "classify", nativeToolAllowlist: [] });
+  assert.deepEqual(await classify.names(), []);
+  await assert.rejects(classify.call("shell", version), denied);
+  const fix = await issue({
+    piHostMode: "automation", taskId: "fix", piProjectEdit: true,
+    nativeToolAllowlist: ["project_list_files", "project_read_file", "project_write_file"],
+  });
+  assert.deepEqual(await fix.names(), ["project_list_files", "project_read_file", "project_write_file"]);
+  for (const [name, args] of [
+    ["shell", version], ["async_command_start", version], ["external_mcp_list", {}],
+    ["sample_read", {}], ["keyline_toolset_exec", { tool: "async_command_start", input: version }],
+  ]) await assert.rejects(fix.call(name, args), denied);
+  writeFileSync(join(cwd, "cart.cjs"), "before");
+  const { hash } = await fix.call("project_read_file", { path: "cart.cjs" });
+  await fix.call("project_write_file", { path: "cart.cjs", content: "after", expectedHash: hash });
+  assert.equal(readFileSync(join(cwd, "cart.cjs"), "utf8"), "after");
+  assert.deepEqual(manager.listJobs(), []);
+  assert.deepEqual(approvals, []);
+  assert.deepEqual(pluginCalls, []);
 });

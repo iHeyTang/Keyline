@@ -15807,6 +15807,9 @@ export class AgentEngine {
           explicitSkillIds,
         });
         const piAttachmentIds = builtin && owner ? submission.artifacts.map(a => a.id) : undefined;
+        const deliveryTools = builtin
+          ? this.repositoryDelivery.nativeTaskTools(backgroundTaskId, executionWorkspace.cwd)
+          : undefined;
         const issued = supportsMcp ? await this.mcp.issueToken({
           runId,
           channelId: channel.id,
@@ -15833,7 +15836,10 @@ export class AgentEngine {
           rootHumanMessageId: extMeta?.rootHumanMessageId,
           hotContext,
           ...(piAttachmentIds ? { piAttachmentIds } : {}),
-          ...(builtin && owner && this.repositoryDelivery.canEdit(backgroundTaskId,executionWorkspace.cwd) ? {piProjectEdit:true} : {}),
+          ...(deliveryTools ? {
+            nativeToolAllowlist: deliveryTools,
+            ...(owner && deliveryTools.length ? { piProjectEdit: true } : {}),
+          } : {}),
           ...(builtin ? { piHostMode: !owner || externalLink || extMeta ? "external" as const
             : task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId
               ? "automation" as const : "local" as const } : {}),
