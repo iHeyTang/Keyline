@@ -1,0 +1,266 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Switch } from "../../packages/ui/index.js";
+import { useI18n } from "../shared/i18n";
+import type { SignalFlowRuleInput, TaskProject } from "../../packages/agent/protocol.ts";
+import { issueDraft, jobPrUrl, labelNames, type IssueDraft, type IssueInspection, type IssueJob, type IssuePolicy } from "./issue-delivery.ts";
+import "./issue-delivery.css";
+
+export interface DeliveryReview {
+  flow: SignalFlowRuleInput;
+  policy: IssuePolicy | null;
+  account: string;
+  partner: string;
+  project: string;
+  directory?: string;
+  revokeOnly?: boolean;
+}
+
+export function useIssueDelivery(open: boolean, flowId: string | undefined, orgId: string | null) {
+  const [inspection, setInspection] = useState<IssueInspection>();
+  const [draft, setDraft] = useState<IssueDraft>(() => issueDraft());
+  const [enabled, setEnabled] = useState(false);
+  const [legacy, setLegacy] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const revision = useRef(0);
+
+  const refresh = async (jobId?: string, hydrate = !inspection) => {
+    if (!open || !flowId) return;
+    const request = ++revision.current;
+    setBusy(true);
+    setError("");
+    const args = {flowId, orgId};
+    try {
+      if (jobId) {
+        await invoke("agent_workspace_rpc", {method: "signal_flow_delivery_retry", args: {...args, id: jobId}});
+        if (request !== revision.current) return;
+      }
+      const state = await invoke<IssueInspection>("agent_workspace_rpc", {method: "signal_flow_delivery_inspect", args});
+      if (request !== revision.current) return;
+      if (!state || !Array.isArray(state.jobs)) throw new Error("Invalid delivery status");
+      setInspection(state);
+      if (hydrate) {
+        setDraft(issueDraft(state.policy));
+        setEnabled(Boolean(state.policy));
+      }
+    } catch (err) {
+      if (request !== revision.current) return;
+      const message = err instanceof Error ? err.message : String(err);
+      if (hydrate && /不支持的工作台方法|未知的 Agent 请求|Unsupported Workspace method|Unknown Agent request/i.test(message)) {
+        setLegacy(true);
+      } else setError(message);
+    } finally {
+      if (request === revision.current) setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    setInspection(undefined);
+    setEnabled(false);
+    setDraft(issueDraft());
+    setLegacy(false);
+    setError("");
+    setBusy(false);
+    void refresh(undefined, true);
+    return () => { revision.current++; };
+    // Refresh job status separately so retries never overwrite unsaved edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, flowId, orgId]);
+
+  return {inspection, draft, setDraft, enabled, setEnabled, legacy, error, busy, refresh,
+    blocked: !!(flowId && !inspection && !legacy)};
+}
+
+type Controller = ReturnType<typeof useIssueDelivery>;
+
+function Toggle({title, detail, checked, onChange}: {
+  title: string; detail: string; checked: boolean; onChange(value:boolean):void;
+}) {
+  return <label className="pp-auto-flat-switch">
+    <span className="pp-auto-flat-switch-copy">
+      <span className="pp-auto-flat-switch-title">{title}</span>
+      <span className="pp-auto-flat-switch-sub">{detail}</span>
+    </span>
+    <Switch checked={checked} aria-label={title} onChange={e => onChange(e.target.checked)} />
+  </label>;
+}
+
+export function IssueDeliveryFields({control, project, children}: {
+  control: Controller; project?: TaskProject; children: ReactNode;
+}) {
+  const {tr} = useI18n();
+  const {enabled, setEnabled, draft, setDraft} = control;
+  const labels = labelNames(draft.allowedLabels);
+  const update = (patch: Partial<IssueDraft>) => setDraft(prev => ({...prev,...patch}));
+  return <section className="pp-issue-delivery">
+    <Toggle title={tr("自动处理新 Issue", "Process new issues automatically")}
+      detail={tr("仅在本机运行。跳过已有 Issue，每个新 Issue 处理一次，包括本人新建的 Issue。", "Runs on this computer. Skips existing issues and processes each new issue once, including your own.")}
+      checked={enabled} onChange={setEnabled} />
+    {enabled && <>
+      {children}
+      <div className="pp-auto-ai-hint">
+        {project?.defaultCwd && <code>{project.defaultCwd}</code>}
+        {project && !project.defaultCwd && <span className="pp-auto-inline-error">{tr("请先在项目设置中指定默认目录。", "Set a default folder in project settings first.")}</span>}
+        {tr("项目默认目录须绑定该仓库。本机 gh 登录身份须与所选账号一致。",
+          "The default project folder must point to this Git repository. Sign in to gh locally with the selected account.")}
+      </div>
+      <label className="pp-onboard-field">
+        <span className="pp-onboard-label">{tr("允许自动追加的已有标签", "Existing labels that can be added automatically")}</span>
+        <input className="pp-onboard-input" value={draft.allowedLabels}
+          placeholder={tr("例如 bug, docs, needs triage", "e.g. bug, docs, needs triage")}
+          onChange={e => {
+            const allowedLabels = e.target.value;
+            const next = labelNames(allowedLabels);
+            update({allowedLabels, repairLabels: draft.repairLabels.filter(label => next.includes(label))});
+          }} />
+        <span className="pp-auto-ai-hint">{tr("用逗号分隔，最多 32 个。伙伴分类后可直接为 Issue 追加这些标签。",
+          "Separate up to 32 labels with commas. The partner can add these labels to issues without further approval.")}</span>
+      </label>
+      <Toggle title={tr("允许自动修复并提交 PR", "Allow automatic fixes and pull requests")}
+        detail={tr("测试通过后直接推送专用分支并创建 PR，不自动合并。", "After tests pass, push a dedicated branch and open a PR. No automatic merge.")}
+        checked={draft.autoPr} onChange={autoPr => update({autoPr, followUp: false})} />
+      {draft.autoPr && <>
+        <div className="pp-onboard-field" role="group" aria-label={tr("自动修复范围", "Automatic repair scope")}>
+          <span className="pp-onboard-label">{tr("仅自动修复这些分类", "Automatically fix only these categories")}</span>
+          {!labels.length && <span className="pp-auto-ai-hint">{tr("请先填写上方标签。", "Enter allowed labels above first.")}</span>}
+          <div className="pp-auto-field-chips">
+            {labels.map(label => <label key={label} className="pp-issue-check">
+              <input type="checkbox" checked={draft.repairLabels.includes(label)}
+                onChange={e => update({repairLabels: e.target.checked
+                  ? [...draft.repairLabels,label] : draft.repairLabels.filter(value => value !== label)})} />
+              {label}
+            </label>)}
+          </div>
+        </div>
+        <div className="pp-auto-modal-grid">
+          <label className="pp-onboard-field">
+            <span className="pp-onboard-label">{tr("基线分支", "Base branch")}</span>
+            <input className="pp-onboard-input" autoCapitalize="none" spellCheck={false}
+              value={draft.baseBranch} onChange={e => update({baseBranch:e.target.value})} />
+          </label>
+          <label className="pp-onboard-field">
+            <span className="pp-onboard-label">{tr("固定本地测试命令", "Fixed local test command")}</span>
+            <input className="pp-onboard-input" value={draft.testCommand} placeholder="npm test" maxLength={500}
+              autoCapitalize="none" spellCheck={false} onChange={e => update({testCommand:e.target.value})} />
+          </label>
+        </div>
+        <Toggle title={tr("自动跟进审核意见和 CI", "Follow up on reviews and CI")}
+          detail={tr("允许根据反馈修改、测试并更新同一分支。自己审核时，在最新提交的行内评论开头写 /keyline fix 可触发修订。", "Revise, test and update the same branch. To request a revision yourself, start an inline comment on the latest commit with /keyline fix.")}
+          checked={draft.followUp} onChange={followUp => update({followUp})} />
+        {draft.followUp && <label className="pp-onboard-field">
+          <span className="pp-onboard-label">{tr("最多修订次数（1–5）", "Maximum revisions (1–5)")}</span>
+          <input className="pp-onboard-input" type="number" min={1} max={5} step={1}
+            value={draft.maxRevisions || ""} onChange={e => update({maxRevisions:Number(e.target.value)})} />
+        </label>}
+      </>}
+    </>}
+  </section>;
+}
+
+export function IssueDeliveryReview({review, checked, onChange, onResume}: {
+  review: DeliveryReview; checked: boolean; onChange(value: boolean): void; onResume?(enabled: boolean): void;
+}) {
+  const {tr} = useI18n();
+  const {policy, flow} = review;
+  const source = flow.source;
+  const repo = source.kind === "github_repo" ? source.repo : "";
+  return <div className="pp-org-modal-form pp-issue-review">
+    <div className="pp-auto-readonly-note">{policy
+      ? tr("保存后，本机会处理新 Issue，包括本人新建的 Issue。每条只处理一次，首次检查跳过已有 Issue。",
+        "This computer will process each new issue once, including those you open yourself. The first check skips existing issues.")
+      : tr("保存将撤销这条规则的自动处理授权。已追加的标签、已推送的分支和已创建的 PR 会保留。",
+        "Saving revokes this rule’s automatic issue permissions. Existing labels, pushed branches and PRs will remain.")}</div>
+    {review.revokeOnly && <div className="pp-auto-readonly-note">{tr("当前连接不可用，将仅撤销授权，其他编辑不会保存。",
+      "The connection is unavailable. Only permission will be revoked. Other edits will be discarded.")}</div>}
+    <dl>
+      <dt>{tr("自动化", "Rule")}</dt><dd>{flow.title}</dd>
+      {repo && <><dt>{tr("仓库", "Repository")}</dt><dd>{repo}</dd></>}
+      {policy && <>
+        <dt>{tr("账号", "Account")}</dt><dd>{review.account}</dd>
+        <dt>{tr("项目", "Project")}</dt><dd>{review.project}<code>{review.directory}</code></dd>
+        <dt>{tr("负责伙伴", "Partner")}</dt><dd>{review.partner}</dd>
+        {"promptTemplate" in flow.target && flow.target.promptTemplate &&
+          <><dt>{tr("任务说明", "Task instructions")}</dt><dd>{flow.target.promptTemplate}</dd></>}
+        <dt>{tr("自动追加标签", "Add labels")}</dt><dd>{policy.allowedLabels.join(", ")}</dd>
+        <dt>{tr("自动提交 PR", "Automatic PRs")}</dt><dd>{policy.autoPr
+          ? tr("仅限 {labels}", "Only for {labels}", {labels:policy.repairLabels.join(", ")})
+          : tr("关闭", "Off")}</dd>
+        {policy.autoPr && <>
+          <dt>{tr("基线分支", "Base branch")}</dt><dd>{policy.baseBranch}</dd>
+          <dt>{tr("本地测试", "Local test")}</dt><dd><code>{policy.testCommand}</code></dd>
+          <dt>{tr("审核和 CI", "Reviews and CI")}</dt><dd>{policy.followUp
+            ? tr("最多自动修订 {n} 次", "Up to {n} automatic revisions", {n:policy.maxRevisions}) : tr("不跟进", "Off")}</dd>
+        </>}
+      </>}
+    </dl>
+    {policy && <>
+      <p className="pp-auto-ai-hint">{policy.autoPr
+        ? tr("Issue 和审核内容来自外部。伙伴将修改代码并在本机运行测试，测试可能执行仓库脚本。允许的标签、专用分支推送和 PR 创建无需逐次确认。不会自动合并。",
+          "Issues and reviews contain external input. The partner edits code and runs tests that can execute repository scripts locally. Labels, dedicated branch pushes and PR creation proceed without individual approval. No automatic merge.")
+        : tr("伙伴会读取外部 Issue，分类后直接追加允许的标签。不会自动推送代码或创建 PR。",
+          "The partner reads external issues, classifies them and adds allowed labels directly. Automatic pushes and PRs are off.")}</p>
+      {onResume && <label className="pp-issue-check">
+        <input type="checkbox" checked={flow.enabled === true} onChange={e => onResume(e.target.checked)} />
+        {tr("保存后重新启用这条已暂停的规则", "Resume this paused rule after saving")}
+      </label>}
+      {flow.enabled === false && <p className="pp-auto-ai-hint">{tr("规则将保持暂停。要重新启用，请在此勾选并确认授权。",
+        "The rule stays paused. To resume, select the option above and confirm authorization.")}</p>}
+      <label className="pp-issue-check">
+        <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} />
+        {tr("我已核对账号和范围，允许本机自动执行以上操作", "I have reviewed the account and authorize these actions on this computer")}
+      </label>
+    </>}
+  </div>;
+}
+
+export function IssueDeliveryStatus({control, site, onOpenMatter}: {
+  control: Controller; site?: string; onOpenMatter?: (id:string) => void;
+}) {
+  const {tr, formatDateTime} = useI18n();
+  const [linkError, setLinkError] = useState("");
+  const {inspection, error, busy, refresh} = control;
+  const openLink = (url:string) => {
+    setLinkError("");
+    void invoke("agent_open_link",{url}).catch(e => setLinkError(String(e)));
+  };
+  const labels: Record<IssueJob["status"],string> = {
+    queued: tr("排队中", "Queued"), running: tr("处理中", "Running"), testing: tr("测试中", "Testing"),
+    delivering: tr("提交中", "Delivering"), review: tr("待审核", "In review"), blocked: tr("受阻", "Blocked"), done: tr("已完成", "Done"),
+  };
+  if (!busy && !error && !inspection?.warning && !inspection?.policy && !inspection?.jobs.length) return null;
+  return <section className="pp-issue-delivery" aria-busy={busy}>
+    <div className="pp-auto-label-row">
+      <strong className="pp-auto-flat-switch-title">{tr("本机最近执行", "Recent activity on this computer")}</strong>
+      <button type="button" className="pp-auto-inline-link" disabled={busy} onClick={() => void refresh()}>
+        {busy ? tr("读取中…", "Loading…") : tr("刷新", "Refresh")}
+      </button>
+    </div>
+    {(error || linkError || inspection?.warning) && <div role="alert" className="pp-auto-inline-error">{error || linkError || inspection?.warning}</div>}
+    {inspection && !inspection.jobs.length && <div className="pp-auto-ai-hint">{tr("尚无执行记录。", "No runs yet.")}</div>}
+    {inspection && !!inspection.jobs.length && <div className="pp-issue-jobs">
+      {inspection.jobs.map(job => {
+        const url = jobPrUrl(job, site);
+        const issue = site && /^[\w-]+\/[\w.-]+$/.test(job.repo) && Number.isSafeInteger(job.number)
+          ? site + "/" + job.repo + "/issues/" + job.number : undefined;
+        return <div key={job.id} className="pp-issue-job">
+          <div className="pp-auto-label-row"><strong>{job.repo} #{job.number}</strong><span>{labels[job.status] ?? job.status}</span></div>
+          <span>{job.message}</span>
+          <div className="pp-auto-field-chips">
+            <span className="pp-auto-ai-hint">{formatDateTime(job.updatedAt)}</span>
+            {job.branch && <span>{job.branch}</span>}
+            {job.taskId && onOpenMatter && <button type="button" className="pp-auto-inline-link" onClick={() => onOpenMatter(job.taskId!)}>{tr("查看任务", "Open task")}</button>}
+            {issue && <button type="button" className="pp-auto-inline-link" onClick={() => openLink(issue)}>{tr("打开 Issue ↗", "Open issue ↗")}</button>}
+            {url && <button type="button" className="pp-auto-inline-link" onClick={() => openLink(url)}>{tr("打开 PR ↗", "Open PR ↗")}</button>}
+            {(job.status === "blocked" || job.status === "review") && (
+              <button type="button" className="pp-auto-inline-link" disabled={busy || !inspection.policy || !!inspection.warning}
+                onClick={() => void refresh(job.id)}>
+                {job.status === "blocked" ? tr("重试", "Retry") : tr("立即检查", "Check now")}
+              </button>
+            )}
+          </div>
+        </div>;
+      })}
+    </div>}
+  </section>;
+}

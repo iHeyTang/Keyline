@@ -31,6 +31,8 @@ import type {
   TaskProject,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow } from "./issue-delivery.ts";
+import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
 
@@ -284,6 +286,19 @@ export function SignalFlowEditorModal({
   const [dryRunResult, setDryRunResult] = useState<SignalFlowDryRunResult | null>(null);
   const [manualError, setManualError] = useState<string | null>(null);
 
+  const [manualBase, setManualBase] = useState<SignalFlowRuleInput>();
+  const localEditor = isTauri() && !!orgId && !binding;
+  const existingDeliveryFlow = localEditor && isEditingExisting && isIssueSource(initialFlow.source.kind)
+    ? initialFlow.id : undefined;
+  const delivery = useIssueDelivery(open, existingDeliveryFlow, orgId);
+  const showDelivery = localEditor && !delivery.legacy && isIssueSource(sourceKind) && isTaskTarget(targetKind);
+  const localProcessing = showDelivery && delivery.enabled;
+  const storedSource = initialFlow?.source;
+  const storedEndpoint = storedSource && "endpointId" in storedSource ?
+    endpoints.find(endpoint => endpoint.id === storedSource.endpointId) : undefined;
+  const [review, setReview] = useState<DeliveryReview | null>(null);
+  const [acknowledged, setAcknowledged] = useState(false);
+
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
   const enabledMicroTools = useMemo(
@@ -292,19 +307,21 @@ export function SignalFlowEditorModal({
   );
 
   const hydrateManualFromFlow = (flow: SignalFlowRule | SignalFlowRuleInput) => {
+    setManualBase(flow);
     setTitle(flow.title || "");
-    setProjectId(flow.projectId ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    const targetProject = "projectId" in flow.target ? flow.target.projectId : undefined;
+    setProjectId(flow.projectId ?? targetProject ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
     setLocalToolInput(flow.source.kind === "micro_tool" && flow.source.toolInput
       ? JSON.stringify(flow.source.toolInput, null, 2) : "");
     setCheckedKeys({source:"", preview:""});
     setInspectedFields([]);
     setSourceKind(flow.source.kind);
-    setPluginSource(automationSource(flow.source.kind) ? flow.source : undefined);
+    setPluginSource(flow.source);
     setDryRunResult(null);
     setManualError(null);
 
     const src = flow.source;
-    if (automationSource(src.kind)) {
+    if (automationSource(src.kind) || isIssueSource(src.kind)) {
       setPollIntervalSec(("pollIntervalSec" in src && src.pollIntervalSec) || 180);
       setSeedExisting(!("seedExisting" in src) || src.seedExisting !== false);
     } else if (src.kind === "connector_event") {
@@ -382,6 +399,10 @@ export function SignalFlowEditorModal({
     setDryRunResult(null);
     setManualError(null);
 
+    setReview(null);
+    setAcknowledged(false);
+    setManualBase(undefined);
+
     if (initialFlow) {
       setMode("manual");
       hydrateManualFromFlow(initialFlow);
@@ -423,7 +444,7 @@ export function SignalFlowEditorModal({
     setStagedTemplates([]);
     setShowAdvanced(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialFlow, initialMode, defaultProjectId]);
+  }, [open, initialFlow, initialMode, defaultProjectId, orgId]);
 
   const buildManualInput = (): SignalFlowRuleInput => {
     let source: SignalSourceConfig;
@@ -481,6 +502,7 @@ export function SignalFlowEditorModal({
       throw new Error(tr("请先安装并启用该自动化来源的插件。","Enable the plugin for this source first."));
     }
 
+    const previousTarget = manualBase?.target;
     let target: SignalTargetConfig;
     if (targetKind === "run_micro_tool") {
       target = { kind: "run_micro_tool", toolId: targetToolId };
@@ -495,29 +517,17 @@ export function SignalFlowEditorModal({
       };
     } else if (targetKind === "execute_action" && preservedExecuteTarget) {
       target = preservedExecuteTarget;
-    } else if (targetKind === "create_matter") {
-      target = {
-        kind: "create_matter",
-        ...(projectId ? { projectId } : {}),
-        ...(ownerAgentId ? { ownerAgentId } : {}),
-        ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
-      };
     } else {
+      const task = previousTarget?.kind === "create_matter" || previousTarget?.kind === "wake_or_create_matter"
+        ? previousTarget : undefined;
       target = {
-        kind: "wake_or_create_matter",
-        ...(projectId ? { projectId } : {}),
-        ...(ownerAgentId ? { ownerAgentId } : {}),
-        ...(promptTemplate.trim() ? { promptTemplate: promptTemplate.trim() } : {}),
+        ...task,
+        kind: targetKind === "create_matter" ? "create_matter" : "wake_or_create_matter",
+        projectId: projectId || undefined,
+        ownerAgentId: ownerAgentId || undefined,
+        promptTemplate: promptTemplate.trim() || undefined,
       };
-    }
-
-    const previousTarget = initialFlow?.target;
-    if (binding && (target.kind === "create_matter" || target.kind === "wake_or_create_matter")
-      && (previousTarget?.kind === "create_matter" || previousTarget?.kind === "wake_or_create_matter")) {
-      target.titleTemplate = previousTarget.titleTemplate;
-      if (target.kind === "wake_or_create_matter" && previousTarget.kind === "wake_or_create_matter") {
-        target.wakeInstructionTemplate = previousTarget.wakeInstructionTemplate;
-      }
+      if (target.kind === "create_matter" && "wakeInstructionTemplate" in target) delete target.wakeInstructionTemplate;
     }
 
     const cleanPreds = fieldPredicates.filter((p) => p.field.trim().length > 0);
@@ -528,14 +538,16 @@ export function SignalFlowEditorModal({
       sourceEditor?.titleHint(source),
     );
 
-    return {
+    const input: SignalFlowRuleInput = {
       ...(isEditingExisting ? { id: initialFlow.id } : {}),
       title: effectiveTitle,
+      description: manualBase?.description,
       ...(projectId ? { projectId } : {}),
       enabled: isEditingExisting ? initialFlow.enabled : true,
       source,
       filter: {
         ...(binding ? {packBinding: {...binding, pending: false}} : {}),
+        filterToolId: manualBase?.filter?.filterToolId,
         ...(cleanPreds.length > 0 ? { fieldPredicates: cleanPreds } : {}),
         ...(textPattern.trim() ? { textPattern: textPattern.trim() } : {}),
         ...(excludePattern.trim() ? { excludePattern: excludePattern.trim() } : {}),
@@ -545,17 +557,19 @@ export function SignalFlowEditorModal({
       governor: {
         dedupMode,
         maxConcurrentActive: Math.max(1, maxConcurrentActive),
-        maxDispatchPerRun: initialFlow?.governor?.maxDispatchPerRun ?? 5,
+        maxDispatchPerRun: manualBase?.governor?.maxDispatchPerRun ?? 5,
         dailyDispatchLimit: Math.max(1, dailyDispatchLimit),
-        cooldownSec: initialFlow?.governor?.cooldownSec ?? 0,
+        cooldownSec: manualBase?.governor?.cooldownSec ?? 0,
         batchWindowSec: Math.max(0, batchWindowSec),
       },
       target,
       effectPolicy: {
         defaultWriteMode: writeMode,
+        autoNotifyOnStage: manualBase?.effectPolicy?.autoNotifyOnStage,
         ...(stagedTemplates.length > 0 ? { stagedActionTemplates: stagedTemplates } : {}),
       },
     };
+    return localProcessing ? prepareIssueFlow(input) : input;
   };
 
   // ---- AI handlers ----
@@ -631,6 +645,8 @@ export function SignalFlowEditorModal({
     if (!nlDraft) return;
     const finalTitle = nlEditedTitle.trim() || nlDraft.title;
     if (nlDraft.kind === "signal_flow" && nlDraft.signalFlow) {
+      delivery.setEnabled(false);
+      delivery.setDraft(issueDraft());
       hydrateManualFromFlow({ ...nlDraft.signalFlow, title: finalTitle });
       setMode("manual");
       return;
@@ -672,7 +688,7 @@ export function SignalFlowEditorModal({
   // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
   const selectedEndpoint = sourceEditor?.active(pluginSource, endpoints);
   const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId]);
-  const previewKey = JSON.stringify([sourceKey, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
+  const previewKey = JSON.stringify([sourceKey, localProcessing, pollIntervalSec, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
     projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction]);
   const sampleFields = inspectedFields.length ? inspectedFields
     : checkedKeys.source === sourceKey ? dryRunResult?.schemaHints?.fields ?? [] : [];
@@ -684,8 +700,8 @@ export function SignalFlowEditorModal({
   const unavailable = !!(binding && setupPage);
   const errorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (manualError && binding) errorRef.current?.scrollIntoView({ block: "nearest" });
-  }, [manualError, binding]);
+    if (manualError) errorRef.current?.scrollIntoView({ block: "nearest" });
+  }, [manualError]);
   useEffect(() => {
     setPickingFolder(false);
     setDryRunning(false);
@@ -754,8 +770,16 @@ export function SignalFlowEditorModal({
   };
 
   const handleManualSave = async () => {
-    if (dryRunning || saving || unavailable || pickingFolder) return;
+    if (dryRunning || saving || unavailable || pickingFolder || delivery.blocked || delivery.busy) return;
     const problem = sourceError();
+    if (!localProcessing && delivery.inspection?.policy && initialFlow && (!sourceEditor || problem) && isIssueSource(sourceKind)) {
+      // A missing connection or plugin must not prevent revocation. Keep the saved rule intact.
+      const {id, title, description, enabled, projectId, source, filter, governor, target, effectPolicy} = initialFlow;
+      setReview({flow:{id, title, description, enabled, projectId, source, filter, governor, target, effectPolicy},
+        policy:null, account:"", partner:"", project:"", revokeOnly:true});
+      setManualError(null);
+      return;
+    }
     if (problem) return setManualError(problem);
     if (sourceKind === "micro_tool" && !sourceToolId) {
       setManualError(tr("请选择一个用于拉取数据的小工具。", "Please select a Micro-Tool to fetch data."));
@@ -778,7 +802,39 @@ export function SignalFlowEditorModal({
           throw new Error(tr("请用当前配置完成一次只读预检。", "Run a read-only preview with the current settings first."));
         }
       }
+      if (localProcessing || delivery.inspection?.policy) {
+        if (localProcessing && (!selectedAgent || !selectedProject || !selectedEndpoint)) {
+          throw new Error(tr("请选择有效的账号、本机项目和负责伙伴。", "Select an active account, local project and partner."));
+        }
+        if (localProcessing && !selectedProject?.defaultCwd) {
+          throw new Error(tr("请先在项目设置中将默认目录绑定到本机 Git 仓库。", "Point the default project folder to your local Git repository first."));
+        }
+        setAcknowledged(false);
+        setReview({
+          flow: input, policy: localProcessing ? issuePolicy(delivery.draft) : null,
+          account: selectedEndpoint ? issueAccount(selectedEndpoint) : "", partner: selectedAgent?.name ?? "",
+          project: selectedProject?.name ?? "", directory: selectedProject?.defaultCwd,
+        });
+        return;
+      }
       const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { flow: input, orgId });
+      await Promise.resolve(onSaved(saved));
+      onClose();
+    } catch (err) {
+      setManualError(errorMessageText(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmDelivery = async () => {
+    if (!review || saving || (review.policy && !acknowledged)) return;
+    setSaving(true);
+    setManualError(null);
+    try {
+      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_delivery_save", {
+        flow: review.flow, policy: review.policy, orgId,
+      });
       await Promise.resolve(onSaved(saved));
       onClose();
     } catch (err) {
@@ -812,7 +868,8 @@ export function SignalFlowEditorModal({
   const selectedConnectorEndpoint = endpoints.find((ep) => ep.id === connectorEndpointId);
   const selectedSourceTool = enabledMicroTools.find((t) => t.id === sourceToolId);
   const selectedTargetTool = enabledMicroTools.find((t) => t.id === targetToolId);
-  const selectedDedupLabel = dedupOptions.find((d) => d.value === dedupMode)?.label ?? dedupOptions[0]!.label;
+  const effectiveDedup = localProcessing ? "once_per_entity" : dedupMode;
+  const selectedDedupLabel = dedupOptions.find((d) => d.value === effectiveDedup)?.label ?? dedupOptions[0]!.label;
   const selectedTargetModeLabel = targetModeOptions.find((t) => t.value === targetKind)?.label
     ?? (targetKind === "execute_action" ? tr("直接执行/暂存外部动作", "Execute / Stage External Action") : targetModeOptions[0]!.label);
 
@@ -990,13 +1047,84 @@ export function SignalFlowEditorModal({
         <button
           type="button"
           className="pp-onboard-primary-btn pp-org-save-btn"
-          disabled={saving || dryRunning || pickingFolder}
+          disabled={saving || dryRunning || pickingFolder || delivery.blocked || delivery.busy}
           onClick={() => { void (needsPreview ? handleManualDryRun() : handleManualSave()); }}
         >
           {needsPreview ? (dryRunning ? tr("预检中…", "Previewing…") : tr("只读预检", "Read-only preview")) :
             saving ? tr("保存中…", "Saving…") : binding?.pending ? tr("保存并保持暂停", "Save paused") :
+            localProcessing ? tr("预览授权", "Review permissions") :
+            delivery.inspection?.policy ? tr("预览撤销", "Review revocation") :
             isEditingExisting ? tr("保存", "Save") : tr("创建", "Create")}
         </button>
+      </div>
+    </div>
+  );
+
+  if (open && review) {
+    const back = () => {
+      if (saving) return;
+      setReview(null);
+      setManualError(null);
+      setAcknowledged(false);
+    };
+    return <Modal open className="pp-org-modal pp-auto-form-modal pp-auto-unified-modal"
+      title={review.policy ? tr("确认本机自动处理授权", "Authorize automatic processing") : tr("撤销本机授权", "Revoke local permission")}
+      onCancel={back}
+      actions={<div className="pp-org-modal-footer">
+        <button type="button" className="pp-org-ghost-btn" disabled={saving} onClick={back}>
+          {tr("返回修改", "Back to edit")}
+        </button>
+        <button type="button" className="pp-onboard-primary-btn pp-org-save-btn"
+          disabled={saving || (!!review.policy && !acknowledged)} onClick={() => void confirmDelivery()}>
+          {saving ? tr("保存中…", "Saving…") : review.policy
+            ? tr("确认授权并保存", "Authorize and save") : tr("撤销授权并保存", "Revoke and save")}
+        </button>
+      </div>}>
+      <IssueDeliveryReview review={review} checked={acknowledged} onChange={setAcknowledged}
+        onResume={isEditingExisting && !initialFlow.enabled ? enabled => {
+          setAcknowledged(false);
+          setReview({...review, flow:{...review.flow, enabled}});
+        } : undefined} />
+      {manualError && <div ref={errorRef} className="pp-auto-inline-error" role="alert">{manualError}</div>}
+    </Modal>;
+  }
+
+  const noAgent = localProcessing ? tr("请选择伙伴", "Select partner") : tr("自动指派", "Auto-assign");
+  const noProject = localProcessing ? tr("请选择项目", "Select project") : tr("不归属项目", "No project");
+  const assignmentFields = (
+    <div className="pp-auto-modal-grid">
+      <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="auto-adv-agent">{tr("负责伙伴", "Assigned Partner")}</label>
+        <CapsuleSelect
+          id="auto-adv-agent"
+          className="pp-onboard-select"
+          variant="compact"
+          selectedLabel={selectedAgent ? selectedAgent.name : noAgent}
+          value={ownerAgentId}
+          onChange={(e) => setOwnerAgentId(e.target.value)}
+        >
+          <option value="">{noAgent}</option>
+          {activeAgents.map((a) => (
+            <option key={a.id} value={a.id}>{a.name}</option>
+          ))}
+        </CapsuleSelect>
+      </div>
+
+      <div className="pp-onboard-field">
+        <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属项目", "Project")}</label>
+        <CapsuleSelect
+          id="auto-adv-project"
+          className="pp-onboard-select"
+          variant="compact"
+          selectedLabel={selectedProject ? selectedProject.name : noProject}
+          value={projectId}
+          onChange={(e) => setProjectId(e.target.value)}
+        >
+          <option value="">{noProject}</option>
+          {activeProjects.map((p) => (
+            <option key={p.id} value={p.id}>{p.name}</option>
+          ))}
+        </CapsuleSelect>
       </div>
     </div>
   );
@@ -1274,6 +1402,7 @@ export function SignalFlowEditorModal({
 
             {!binding && <CapsuleSelect
               id="auto-trigger-kind"
+              disabled={localProcessing}
               className="pp-onboard-select"
               variant="compact"
               selectedLabel={selectedSourceLabel}
@@ -1513,6 +1642,15 @@ export function SignalFlowEditorModal({
             </div>
           </div>
 
+          {existingDeliveryFlow && <IssueDeliveryStatus control={delivery} site={issueSite(storedEndpoint)}
+            onOpenMatter={onOpenMatter && (id => { onClose(); onOpenMatter(id); })} />}
+          {showDelivery && !delivery.blocked && <IssueDeliveryFields control={delivery} project={selectedProject}>
+            {assignmentFields}
+          </IssueDeliveryFields>}
+          {!localProcessing && delivery.inspection?.policy && <div className="pp-auto-readonly-note">
+            {tr("保存后将撤销本机自动处理授权。", "Saving will revoke automatic processing on this computer.")}
+          </div>}
+
           {/* 3. Task instruction */}
           {targetKind !== "run_micro_tool" && targetKind !== "execute_action" && (
             <div className="pp-onboard-field">
@@ -1525,7 +1663,9 @@ export function SignalFlowEditorModal({
                 rows={4}
                 className="pp-onboard-textarea"
                 value={promptTemplate}
-                placeholder={tr(
+                placeholder={localProcessing
+                  ? tr("可选，补充分类依据或项目约定。", "Optional classification criteria or project conventions.")
+                  : tr(
                   "像平时派活一样自然描述，例如：先排查问题根因，在隔离工作区修复并跑通测试；完成后整理修复结论，把提 PR 和更新表格状态暂存到草稿箱等我确认。",
                   "Describe the work naturally, e.g. Investigate the root cause, fix it in an isolated workspace, and verify tests; then summarize the fix and stage the PR and table update as drafts for my approval.",
                 )}
@@ -1535,7 +1675,7 @@ export function SignalFlowEditorModal({
           )}
 
           {/* 4. Single clean review switch */}
-          <div className="pp-auto-flat-switch">
+          {!localProcessing && <div className="pp-auto-flat-switch">
             <div className="pp-auto-flat-switch-copy">
               <span className="pp-auto-flat-switch-title">{tr("对外写操作先存草稿，等我确认收尾", "Stage external writes as drafts for review")}</span>
               <span className="pp-auto-flat-switch-sub">
@@ -1551,7 +1691,7 @@ export function SignalFlowEditorModal({
               aria-label={tr("对外写操作先存草稿", "Stage external writes as drafts")}
               onChange={(e) => setWriteMode(e.target.checked ? "stage_for_review" : "auto")}
             />
-          </div>
+          </div>}
 
           {/* 5. Collapsed Advanced Settings */}
           <div className="pp-project-advanced-wrap">
@@ -1585,41 +1725,7 @@ export function SignalFlowEditorModal({
 
             {showAdvanced && (
               <div className="pp-project-advanced-body">
-                <div className="pp-auto-modal-grid">
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-agent">{tr("负责伙伴", "Assigned Partner")}</label>
-                    <CapsuleSelect
-                      id="auto-adv-agent"
-                      className="pp-onboard-select"
-                      variant="compact"
-                      selectedLabel={selectedAgent ? selectedAgent.name : tr("自动指派", "Auto-assign")}
-                      value={ownerAgentId}
-                      onChange={(e) => setOwnerAgentId(e.target.value)}
-                    >
-                      <option value="">{tr("自动指派", "Auto-assign")}</option>
-                      {activeAgents.map((a) => (
-                        <option key={a.id} value={a.id}>{a.name}</option>
-                      ))}
-                    </CapsuleSelect>
-                  </div>
-
-                  <div className="pp-onboard-field">
-                    <label className="pp-onboard-label" htmlFor="auto-adv-project">{tr("所属项目", "Project")}</label>
-                    <CapsuleSelect
-                      id="auto-adv-project"
-                      className="pp-onboard-select"
-                      variant="compact"
-                      selectedLabel={selectedProject ? selectedProject.name : tr("不归属项目", "No project")}
-                      value={projectId}
-                      onChange={(e) => setProjectId(e.target.value)}
-                    >
-                      <option value="">{tr("不归属项目", "No project")}</option>
-                      {activeProjects.map((p) => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </CapsuleSelect>
-                  </div>
-                </div>
+                {!localProcessing && assignmentFields}
 
                 <div className="pp-auto-modal-grid">
                   <div className="pp-onboard-field">
@@ -1668,7 +1774,8 @@ export function SignalFlowEditorModal({
                       className="pp-onboard-select"
                       variant="compact"
                       selectedLabel={selectedDedupLabel}
-                      value={dedupMode}
+                      value={effectiveDedup}
+                      disabled={localProcessing}
                       onChange={(e) => setDedupMode(e.target.value as SignalDedupMode)}
                     >
                       {dedupOptions.map((opt) => (
@@ -1709,7 +1816,7 @@ export function SignalFlowEditorModal({
                   <label className="pp-onboard-label" htmlFor="auto-adv-target-mode">{tr("执行方式", "Execution Mode")}</label>
                   <CapsuleSelect
                     id="auto-adv-target-mode"
-                    disabled={!!binding}
+                    disabled={!!binding || localProcessing}
                     className="pp-onboard-select"
                     variant="compact"
                     selectedLabel={selectedTargetModeLabel}
@@ -1825,7 +1932,8 @@ export function SignalFlowEditorModal({
                       <span className="pp-auto-flat-switch-sub">{tr("开启后先记住当前内容，只处理后续新增或变化", "Snapshots current items first and only processes future additions or updates")}</span>
                     </div>
                     <Switch
-                      checked={seedExisting}
+                      checked={localProcessing || seedExisting}
+                      disabled={localProcessing}
                       aria-label={tr("首次启用不追溯历史旧数据", "Skip existing history on first enable")}
                       onChange={(e) => setSeedExisting(e.target.checked)}
                     />
@@ -1854,7 +1962,7 @@ export function SignalFlowEditorModal({
                   />
                 )}
 
-                {stagedTemplates.length > 0 && (
+                {!localProcessing && stagedTemplates.length > 0 && (
                   <div className="pp-auto-readonly-link">
                     <span className="pp-auto-readonly-link-copy">
                       {tr(
@@ -1880,7 +1988,7 @@ export function SignalFlowEditorModal({
           </div>
 
           {manualError && !binding && (
-            <div className="pp-auto-inline-error" role="alert">{manualError}</div>
+            <div ref={errorRef} className="pp-auto-inline-error" role="alert">{manualError}</div>
           )}
 
           {!binding && preview}

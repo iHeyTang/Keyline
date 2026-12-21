@@ -1,3 +1,4 @@
+import { localProcessEnv, redactCommandOutput } from "./pi-process.ts";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -28,6 +29,7 @@ export type AsyncCommandStatus =
   | "cancelled";
 
 export interface AsyncCommandStartInput {
+  restrictedEnv?: boolean;
   command: string;
   label?: string;
   cwd: string;
@@ -72,6 +74,7 @@ export interface AsyncCommandJobSnapshot {
 }
 
 interface PersistedAsyncCommandJob {
+  restrictedEnv?: boolean;
   jobId: string;
   label: string;
   command: string;
@@ -95,6 +98,8 @@ type WindowsPendingJob = Pick<PersistedAsyncCommandJob,
 >;
 
 interface AsyncCommandJobInternal {
+  foreground?: () => void;
+  restrictedEnv?: boolean;
   jobId: string;
   label: string;
   command: string;
@@ -377,6 +382,7 @@ export class AsyncCommandManager {
         }
         if (!job.usesDirectLogFile || !job.pid || !job.exitPath) continue;
         running.push({
+          ...(job.restrictedEnv ? { restrictedEnv: true } : {}),
           jobId: job.jobId,
           label: job.label,
           command: job.command,
@@ -452,12 +458,13 @@ export class AsyncCommandManager {
     const label = deriveLabel(command, input.label);
     const now = Date.now();
 
-    const env = buildEnhancedShellEnv({
+    const baseEnv = buildEnhancedShellEnv({
       ...(input.extraEnv ?? {}),
       CI: process.env.CI ?? "1",
       KEYLINE_ASYNC_COMMAND_ID: jobId,
     });
 
+    const env = input.restrictedEnv ? localProcessEnv(baseEnv) : baseEnv;
     const useDirectPosixFile = process.platform !== "win32";
     let child: ChildProcess;
     let logStream: WriteStream | undefined;
@@ -508,6 +515,7 @@ export class AsyncCommandManager {
       ...(typeof child.pid === "number" ? { pid: child.pid } : {}),
       startedAt: now,
       timeoutSec,
+      restrictedEnv: input.restrictedEnv,
       logPath,
       ...(useDirectPosixFile ? { exitPath } : {}),
       usesDirectLogFile: useDirectPosixFile,
@@ -567,6 +575,30 @@ export class AsyncCommandManager {
     this.pruneHistory();
     this.persistActiveJobs();
     return this.toSnapshot(job, DEFAULT_TAIL_CHARS);
+  }
+
+  /** Finish inline if possible. After the wait budget, keep the same job and its normal wakeup. */
+  waitForResult(jobId: string, waitMs: number, signal: AbortSignal): Promise<AsyncCommandJobSnapshot> {
+    const job = this.jobs.get(jobId);
+    if (!job || job.foreground) throw new Error("后台命令不可用。");
+    return new Promise((resolve, reject) => {
+      const finish = () => {
+        clearTimeout(timer);
+        delete job.foreground;
+        signal.removeEventListener("abort", finish);
+        if (signal.aborted) {
+          this.cancel(jobId, { suppressWakeup: true, reason: "当前运行已取消" });
+          reject(new Error("当前运行已取消。"));
+          return;
+        }
+        if (job.status !== "running") job.wakeAcknowledged = true;
+        resolve(this.toSnapshot(job, 8_000));
+      };
+      const timer = setTimeout(finish, waitMs);
+      job.foreground = finish;
+      signal.addEventListener("abort", finish, { once: true });
+      if (job.finalized || signal.aborted) finish();
+    });
   }
 
   private armTimeoutTimer(job: AsyncCommandJobInternal, remainingMs: number): void {
@@ -708,6 +740,7 @@ export class AsyncCommandManager {
         pid: entry.pid,
         startedAt: entry.startedAt,
         timeoutSec: entry.timeoutSec,
+        restrictedEnv: entry.restrictedEnv,
         logPath: entry.logPath,
         exitPath: entry.exitPath,
         usesDirectLogFile: true,
@@ -1020,6 +1053,7 @@ export class AsyncCommandManager {
     job.logStream = undefined;
 
     const notify = () => {
+      job.foreground?.();
       if (this.closed) return;
       const snap = this.toSnapshot(job, 4_000);
       if (!job.suppressWakeup && job.wakeOnComplete && job.status !== "cancelled" && !job.wakeAcknowledged) {
@@ -1068,7 +1102,7 @@ export class AsyncCommandManager {
       outputBytes = disk.outputBytes;
       rawTail = disk.tailText;
     }
-    const cleaned = stripAnsi(rawTail);
+    const cleaned = job.restrictedEnv ? redactCommandOutput(stripAnsi(rawTail)) : stripAnsi(rawTail);
     const tailOutput = tailChars === 0
       ? ""
       : (cleaned.length > tailChars ? cleaned.slice(cleaned.length - tailChars) : cleaned);

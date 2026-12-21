@@ -22,7 +22,7 @@ function parseFrame(text: string) {
   try { return JSON.parse(text); } catch { throw transportError(); }
 }
 
-async function responseFrame(res: Response, id: number): Promise<Dict> {
+export async function responseFrame(res: Response, id: number): Promise<Dict> {
   if (!res.body) throw transportError();
   const sse = res.headers.get("content-type")?.includes("text/event-stream");
   const decoder = new TextDecoder();
