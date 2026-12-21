@@ -1,22 +1,10 @@
 .task-project-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  box-sizing: border-box;
   flex: none;
   min-width: 0;
-  color: var(--keyline-text-primary);
+  background: color-mix(in srgb, var(--task-project-color) 14%, var(--pp-surface-subtle, var(--m-surface-subtle)));
+  color: color-mix(in srgb, var(--task-project-color) 35%, var(--keyline-text-primary));
   font-weight: var(--keyline-font-weight-medium, 500);
-}
-
-.task-project-swatch {
-  flex: none;
-  width: 0.7em;
-  height: 0.7em;
-  border-radius: 2px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
-}
-
-.task-project-name {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
