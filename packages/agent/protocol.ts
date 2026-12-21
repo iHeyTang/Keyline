@@ -1071,6 +1071,8 @@ export interface RuntimePresetPoolPolicy {
 
 export interface RuntimeEngineFailoverPolicy {
   backupEngineKeys: string[];
+  /** Model IDs keyed by backup engine. Missing entries use that engine's default. */
+  backupModels?: Record<string, string>;
   /** Prefer backups at or below this remaining percentage. Zero disables early switching. */
   reservePercent: number;
   /** Manually route new runs to this backup until automatic routing is restored. */

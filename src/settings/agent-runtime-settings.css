@@ -2857,6 +2857,28 @@
   overflow-wrap: anywhere;
 }
 
+.rt-failover-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 5px;
+  padding-bottom: 10px;
+}
+
+.rt-failover-entry > .rt-slot-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rt-failover-entry > :is(.pp-model-picker-row, .rt-slot-row-sub, .rt-path-modal-error) {
+  grid-column: 1 / -1;
+}
+
+.rt-failover-entry .rt-icon-btn:disabled {
+  opacity: .35;
+  cursor: default;
+}
+
 .rt-failover-order-actions {
   display: flex;
   flex: 0 0 auto;

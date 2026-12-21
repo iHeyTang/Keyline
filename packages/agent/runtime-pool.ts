@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import type {
+  AgentProfile,
   RuntimeEngineFailoverPolicy,
   RuntimePoolSettings,
   RuntimePresetPoolPolicy,
@@ -419,11 +420,47 @@ export function normalizeEngineFailoverPolicy(raw: unknown, engineKey: string): 
     ? Math.max(0, Math.min(99, Math.round(reserve)))
     : 0;
   const preferred = policy?.preferredEngineKey;
+  const rawModels = asRecord(policy?.backupModels);
+  const backupModels: Record<string, string> = {};
+  for (const key of backupEngineKeys) {
+    const rawModel = rawModels?.[key];
+    const model = typeof rawModel === "string" ? rawModel.trim() : "";
+    if (model && model.length <= 160 && !/[\0\r\n]/.test(model)) backupModels[key] = model;
+  }
   return {
     backupEngineKeys,
+    ...(Object.keys(backupModels).length ? { backupModels } : {}),
     reservePercent,
     ...(typeof preferred === "string" && backupEngineKeys.includes(preferred) ? { preferredEngineKey: preferred } : {}),
   };
+}
+
+/** Resolve a single attempt without changing the partner or a shared slot's defaults. */
+export function resolveRuntimeAttempt(
+  agent: AgentProfile,
+  provider: RuntimeProviderRecord,
+  bound: RuntimeProviderRecord | undefined,
+  settings: RuntimePoolSettings,
+  routedModel?: string,
+) {
+  const boundKey = bound && runtimeEngineKey(bound);
+  const targetKey = runtimeEngineKey(provider);
+  const sameEngine = provider.id === agent.runtimeProviderId || targetKey === boundKey;
+  // A sibling slot keeps partner overrides. A different engine must never
+  // inherit the original model, arguments or environment.
+  const inherited = sameEngine ? agent.runtimeOverride : undefined;
+  const backupModel = !sameEngine && boundKey
+    ? settings.failoverByEngine?.[boundKey]?.backupModels?.[targetKey]
+    : undefined;
+  const selected = routedModel || backupModel;
+  const runtimeOverride = selected ? { ...inherited, model: selected } : inherited;
+  const attemptAgent = provider.id === agent.runtimeProviderId && runtimeOverride === agent.runtimeOverride
+    ? agent
+    : { ...agent, runtimeProviderId: provider.id, runtimeOverride };
+  const model = (typeof runtimeOverride?.model === "string" && runtimeOverride.model.trim())
+    || (typeof provider.config?.model === "string" && provider.config.model.trim())
+    || undefined;
+  return { agent: attemptAgent, model };
 }
 
 export function isEngineBackupSlot(provider: RuntimeProviderRecord): boolean {

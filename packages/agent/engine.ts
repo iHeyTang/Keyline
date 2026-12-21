@@ -242,7 +242,6 @@ import {
   getPresetPoolSlots,
   getProviderSlotMeta,
   isAgentSlotPinned,
-  isPoolableRuntimePreset,
   isPrimaryCatalogProvider,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
@@ -250,6 +249,7 @@ import {
   isEngineBackupSlot,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
+  resolveRuntimeAttempt,
   sanitizeEnvMap,
   validateEnvKey,
   type PooledProviderChainResolution,
@@ -9848,8 +9848,8 @@ export class AgentEngine {
     });
 
     const isolatedAgent: AgentProfile = {
-      ...reviewerAgent,
-      runtimeProviderId: reviewerProvider.id,
+      ...resolveRuntimeAttempt(reviewerAgent, reviewerProvider,
+        this.store.workspace.findProvider(reviewerAgent.runtimeProviderId), this.readRuntimePoolSettings()).agent,
       ...(strictReadOnly ? { executionSafetyMode: "readonly" as const } : {}),
       mcpPolicy: {
         team: false,
@@ -15198,9 +15198,9 @@ export class AgentEngine {
         await this.ensureRuntimeBrokerReady().catch(() => null);
       }
 
-      const configuredModel = typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim()
-        ? agent.runtimeOverride.model.trim()
-        : (typeof provider.config?.model === "string" && provider.config.model.trim() ? provider.config.model.trim() : undefined);
+      const boundProvider = this.store.workspace.findProvider(agent.runtimeProviderId);
+      const poolSettings = this.readRuntimePoolSettings();
+      const { model: configuredModel } = resolveRuntimeAttempt(currentAgent, provider, boundProvider, poolSettings);
 
       this.store.event(runId, "started", {
         provider: provider.id,
@@ -15620,38 +15620,15 @@ export class AgentEngine {
       let currentResumeSessionId = resumeSession?.externalSessionId;
       let lastRecordedProviderId = provider.id;
       let lastRecordedModel = configuredModel;
-      const boundProviderPreset = (
-        this.store.workspace.findProvider(currentAgent.runtimeProviderId)?.preset
-        ?? findRuntimeCatalogEntry(this.store.workspace.findProvider(currentAgent.runtimeProviderId))?.preset
-      )?.toLowerCase();
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentProvider = orderedChain[attemptIdx]!;
         activeProvider = currentProvider;
         const attemptAdapter = this.adapterFor(currentProvider);
-        const currentProviderPreset = (
-          currentProvider.preset ?? findRuntimeCatalogEntry(currentProvider)?.preset
-        )?.toLowerCase();
-        const samePresetAsAgent = Boolean(
-          isPoolableRuntimePreset(boundProviderPreset)
-          && boundProviderPreset === currentProviderPreset,
+        const { agent: attemptAgent, model: attemptConfiguredModel } = resolveRuntimeAttempt(
+          currentAgent, currentProvider, boundProvider, poolSettings,
+          attemptIdx === 0 ? routedModelOverride : undefined,
         );
-        const baseAttemptAgent: AgentProfile = currentProvider.id === currentAgent.runtimeProviderId
-          ? currentAgent
-          : samePresetAsAgent
-            ? { ...currentAgent, runtimeProviderId: currentProvider.id }
-            : { ...currentAgent, runtimeProviderId: currentProvider.id, runtimeOverride: undefined };
-        const attemptAgent: AgentProfile = routedModelOverride && attemptIdx === 0
-          ? {
-            ...baseAttemptAgent,
-            runtimeOverride: { ...(baseAttemptAgent.runtimeOverride ?? {}), model: routedModelOverride },
-          }
-          : baseAttemptAgent;
-        const attemptConfiguredModel = typeof attemptAgent.runtimeOverride?.model === "string" && attemptAgent.runtimeOverride.model.trim()
-          ? attemptAgent.runtimeOverride.model.trim()
-          : (typeof currentProvider.config?.model === "string" && currentProvider.config.model.trim()
-            ? currentProvider.config.model.trim()
-            : undefined);
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
           lastRecordedProviderId = currentProvider.id;
@@ -17392,7 +17369,8 @@ export class AgentEngine {
         await adapter.run({
           runId: `quick:${streamId}`,
           channelId: DEFAULT_CHANNEL_ID,
-          agent,
+          agent: resolveRuntimeAttempt(agent, provider,
+            this.store.workspace.findProvider(agent.runtimeProviderId), this.readRuntimePoolSettings()).agent,
           provider,
           cwd,
           prompt: promptParts.join("\n\n"),

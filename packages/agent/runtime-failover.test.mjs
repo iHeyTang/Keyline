@@ -220,6 +220,74 @@ describe("runtime failover & retry-with-runtime", () => {
     });
   }
 
+  it("applies the backup model to the CLI and started events for manual, quota and mid-run switches", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-backup-model-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const provider = (name, script) => store.workspace.upsertProvider({
+        id: `rt:${name}`, name, kind: "cli_process", preset: "custom", available: true,
+        command: makeMockCli(dir, `${name}.mjs`, script),
+        config: { model: `${name}-default`, argsTemplate: ["{{model}}", "{{prompt}}"], promptMode: "arg" },
+      });
+      const main = provider("main", `
+        if (process.argv[2] !== "partner-model") throw new Error("Unexpected main model");
+        console.error("HTTP 429 rate limit exceeded");
+        process.exit(1);
+      `);
+      const backup = provider("backup", 'console.log("received:" + process.argv[2]);');
+      const backupKey = runtimeEngineKey(backup);
+      const agent = store.workspace.upsertAgent({
+        name: "备用模型测试", runtimeProviderId: main.id, runtimeOverride: { model: "partner-model" },
+        workspacePolicy: "isolated_dir",
+      });
+
+      const check = async (mode, model) => {
+        await engine.handle("runtime_pool_settings_update", {
+          engineKey: runtimeEngineKey(main),
+          failoverPolicy: {
+            backupEngineKeys: [backupKey], backupModels: { [backupKey]: model },
+            reservePercent: mode === "quota" ? 20 : 0,
+            ...(mode === "manual" ? { preferredEngineKey: backupKey } : {}),
+          },
+        });
+        const matter = await engine.handle("matter_create", {
+          title: `测试备用模型 ${mode}`, text: "请确认执行模型", ownerAgentId: agent.id,
+        });
+        const deadline = Date.now() + 12_000;
+        let task = store.getMatterXray(matter.task.id).matter.task;
+        while (Date.now() < deadline && !["completed", "failed"].includes(task.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          task = store.getMatterXray(matter.task.id).matter.task;
+        }
+        assert.equal(task.status, "completed", task.error);
+        const expected = model || "backup-default";
+        assert.equal(task.result.text, `received:${expected}`, mode);
+        const starts = store.db.prepare("SELECT payload FROM events WHERE kind = 'started' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload));
+        assert.deepEqual(starts.map((e) => [e.provider, e.model]), [
+          ...(mode === "mid_run" ? [[main.id, "partner-model"]] : []),
+          [backup.id, expected],
+        ], mode);
+        assert.equal(store.workspace.getAgent(agent.id).runtimeOverride.model, "partner-model");
+        assert.equal(store.workspace.getProvider(main.id).config.model, "main-default");
+        assert.equal(store.workspace.getProvider(backup.id).config.model, "backup-default");
+      };
+
+      await check("manual", "selected-manual");
+      await check("manual", "");
+      engine.runtimeQuota.recordStreamQuota(main.id, {
+        windows: [{ id: "week", label: "7 天", usedPercent: 80, remainingPercent: 20, status: "warning" }],
+      });
+      await check("quota", "selected-quota");
+      await check("mid_run", "selected-on-error");
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("uses the engine settings for mid-run 429 and subsequent agents while preserving explicit retries", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-failover-"));
     const store = new AgentStore(dir);

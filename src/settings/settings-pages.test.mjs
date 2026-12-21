@@ -14,6 +14,7 @@ const { outputFiles } = await build({
       'export { GeneralPreferences } from "./GeneralPreferences";',
       'export { ShortcutPreferences } from "./ShortcutPreferences";',
       'export { AccountSettings } from "./AccountSettings";',
+      'export { RuntimeEngineFailoverModal } from "./RuntimeEngineFailoverModal";',
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
@@ -27,6 +28,24 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings } = module.exports;
+
+test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
+  const choices = ["codex", "claude", "keyline"].map((preset) => ({
+    key: `preset:${preset}`,
+    name: preset,
+    provider: { id: `rt:${preset}`, name: preset, kind: "cli_process", preset, available: preset !== "keyline" },
+  }));
+  const render = (backupModels) => renderToStaticMarkup(createElement(module.exports.RuntimeEngineFailoverModal, {
+    choices, engineName: "Antigravity", quotaReadable: true,
+    policy: { backupEngineKeys: ["preset:claude", "preset:codex", "preset:keyline"], reservePercent: 10, backupModels },
+  }));
+  const original = render();
+  assert.equal(original.match(/沿用默认模型|Use default model/g)?.length, 2);
+  assert.match(original, /登录 Keyline 后可选择模型|Sign in to Keyline to choose a model/);
+  const saved = render({ "preset:codex": "codex-model", "preset:claude": "claude-model" });
+  assert.match(saved, /1\. claude[\s\S]*claude-model[\s\S]*2\. codex[\s\S]*codex-model/);
+  assert.equal(saved.match(/class="pp-model-picker-trigger"/g)?.length, 2);
+});
 
 test("general settings exposes startup, send behavior, language, updates, and logs before native status arrives", () => {
   const general = renderToStaticMarkup(createElement(GeneralPreferences));

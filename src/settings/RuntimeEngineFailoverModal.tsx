@@ -1,15 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { RuntimeEngineFailoverPolicy } from "../../packages/agent/protocol.ts";
+import type { RuntimeEngineFailoverPolicy, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { useI18n } from "../shared/i18n";
 import { SettingsSelect } from "./controls";
 import { keylineAiDisclosure } from "../panels/KeylineAiAccess";
+import { RuntimeModelSelect } from "../panels/RuntimeModelSelect";
+import { isKeylineRuntime } from "../panels/runtime-provider-picker";
 import { errorMessage } from "./Preferences";
 
 interface BackupChoice {
   key: string;
   name: string;
-  isKeylineAI?: boolean;
+  provider: RuntimeProviderRecord;
 }
 
 export function RuntimeEngineFailoverModal({
@@ -29,13 +31,19 @@ export function RuntimeEngineFailoverModal({
 }) {
   const { tr } = useI18n();
   const [order, setOrder] = useState(policy?.backupEngineKeys ?? []);
+  const [models, setModels] = useState<Record<string, string>>(policy?.backupModels ?? {});
+  const [staleCloudModel, setStaleCloudModel] = useState<string | null>(null);
   const [reserve, setReserve] = useState(String(policy?.reservePercent ?? 0));
   const [preferred, setPreferred] = useState(policy?.preferredEngineKey ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const nameFor = (key: string) => choices.find((choice) => choice.key === key)?.name;
+  const choiceFor = (key: string) => choices.find((choice) => choice.key === key);
+  const nameFor = (key: string) => choiceFor(key)?.name;
   const remainingChoices = choices.filter((choice) => !order.includes(choice.key));
-  const usableOrder = order.filter(nameFor);
+  const usableOrder = order.filter(choiceFor);
+  const cloudChoice = choices.find((choice) => isKeylineRuntime(choice.provider) && order.includes(choice.key));
+  const stale = cloudChoice?.provider.available && staleCloudModel === (models[cloudChoice.key] ?? "");
+  const tooLong = usableOrder.some((key) => models[key]?.length > 160);
   const addLabel = remainingChoices.length
     ? tr("添加备用引擎…", "Add backup engine…")
     : tr("没有其他可加入的引擎", "No more engines to add");
@@ -51,11 +59,14 @@ export function RuntimeEngineFailoverModal({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (saving || stale || tooLong) return;
     setSaving(true);
     setError("");
     try {
+      const backupModels = Object.fromEntries(usableOrder.filter((key) => models[key]).map((key) => [key, models[key]]));
       await onSave({
         backupEngineKeys: usableOrder,
+        ...(Object.keys(backupModels).length ? { backupModels } : {}),
         reservePercent: Number(reserve),
         ...(usableOrder.includes(preferred) ? { preferredEngineKey: preferred } : {}),
       });
@@ -77,7 +88,7 @@ export function RuntimeEngineFailoverModal({
         <>
           <div className="rt-path-modal-spacer" />
           <Button variant="text" disabled={saving} onClick={onClose}>{tr("取消", "Cancel")}</Button>
-          <Button variant="filled" className="rt-sheet-primary-btn" type="submit" form="rt-failover-form" disabled={saving}>
+          <Button variant="filled" className="rt-sheet-primary-btn" type="submit" form="rt-failover-form" disabled={saving || stale || tooLong}>
             {saving ? tr("保存中…", "Saving…") : tr("保存", "Save")}
           </Button>
         </>
@@ -90,9 +101,11 @@ export function RuntimeEngineFailoverModal({
         </p>
         <div className="rt-slot-group">
           {order.map((key, index) => {
-            const name = nameFor(key) ?? tr("已停用或移除的引擎", "Disabled or removed engine");
+            const choice = choiceFor(key);
+            const name = choice?.name ?? tr("已停用或移除的引擎", "Disabled or removed engine");
+            const builtin = isKeylineRuntime(choice?.provider);
             return (
-              <div key={key} className="rt-slot-row">
+              <div key={key} className="rt-slot-row rt-failover-entry" role="group" aria-label={name} inert={saving}>
                 <span className="rt-slot-row-label">{index + 1}. {name}</span>
                 <div className="rt-failover-order-actions">
                   <button type="button" className="rt-icon-btn" disabled={saving || index === 0}
@@ -103,9 +116,28 @@ export function RuntimeEngineFailoverModal({
                     aria-label={tr("移除 {name}", "Remove {name}", { name })}
                     onClick={() => {
                       setOrder(order.filter((candidate) => candidate !== key));
+                      setModels((current) => ({ ...current, [key]: "" }));
+                      if (builtin) setStaleCloudModel(null);
                       if (preferred === key) setPreferred("");
                     }}>×</button>
                 </div>
+                {choice && (builtin && !choice.provider.available ? (
+                  <span className="rt-slot-row-sub">
+                    {tr("登录 Keyline 后可选择模型。", "Sign in to Keyline to choose a model.")}
+                  </span>
+                ) : (
+                  <RuntimeModelSelect
+                    provider={choice.provider}
+                    value={models[key] ?? ""}
+                    onStaleModel={builtin ? setStaleCloudModel : undefined}
+                    onChange={(id) => setModels((current) => ({ ...current, [key]: id.trim() }))}
+                  />
+                ))}
+                {models[key]?.length > 160 && (
+                  <span className="rt-path-modal-error" role="alert">
+                    {tr("模型 ID 不能超过 160 个字符。", "Model IDs must be 160 characters or fewer.")}
+                  </span>
+                )}
               </div>
             );
           })}
@@ -124,7 +156,7 @@ export function RuntimeEngineFailoverModal({
           </div>
         </div>
 
-        {choices.some((choice) => choice.isKeylineAI && order.includes(choice.key)) && (
+        {cloudChoice && (
           <p className="rt-slot-row-sub">{keylineAiDisclosure()}</p>
         )}
         <div className="rt-slot-group">
