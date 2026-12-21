@@ -196,7 +196,8 @@ if (profileImport) {
       runtimeHash: runtimeHash ?? undefined,
       daemonMode: true,
       ...(typeof KEYLINE_DEV_REHEARSAL !== "undefined" && KEYLINE_DEV_REHEARSAL &&
-        process.env.KEYLINE_INSTANCE_ID === "dev.keyline.launcher.dev" ? { localRehearsal } : {}),
+        process.env.KEYLINE_INSTANCE_ID === "dev.keyline.launcher.dev"
+          ? { localRehearsal: { method: "dev_issue_rehearsal", startOrRead: localRehearsal } } : {}),
     },
   );
 

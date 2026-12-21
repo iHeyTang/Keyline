@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createLocalGitHub } from "./dev-local-github.ts";
 import "./connectors/provider-test-fixture.mjs";
+import { PiMcpClient } from "./pi-mcp-client.ts";
 import { providers } from "./connectors/provider-runtime.ts";
 import {
   prepareDeliveryWorkspace,
@@ -117,6 +118,14 @@ test("the pinned provider verifies a local account, labels an Issue and revises 
   assert.equal(local.read().pr.state, "OPEN");
   assert.equal(local.read().pushes, 2);
   assert.equal(local.read().created, 1);
+  const client = new PiMcpClient({ ...local.mcp, legacySse: false }, cwd, new AbortController().signal);
+  t.after(() => client.close());
+  const tools = await client.list();
+  assert.deepEqual([...tools.keys()], ["pull_status"]);
+  assert.equal(tools.get("pull_status").annotations.readOnlyHint, true);
+  const response = await client.call("pull_status", {});
+  assert.deepEqual(JSON.parse(response.content[0].text), { number: 81, state: "OPEN", head: second });
+  await assert.rejects(client.call("pull_status", { other: true }));
   assert.equal(git("remote", "get-url", "origin").trim(), origin);
   const bundle = join(root, "review.bundle");
   writeFileSync(bundle, Buffer.from(local.bundle(branch), "base64"));

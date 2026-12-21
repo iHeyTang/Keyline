@@ -809,7 +809,10 @@ export class AgentEngine {
       brokerIdleOrphanExitMs?: number;
       brokerMcpReconnectGraceMs?: number;
       // Internal construction only. No workspace or remote RPC can supply these.
-      localRehearsal?: (engine: AgentEngine, args: Record<string, unknown>) => unknown;
+      localRehearsal?: {
+        method: string;
+        startOrRead: (engine: AgentEngine, args: Record<string, unknown>) => unknown;
+      };
       isolatedWorkspace?: {
         aiCloud: KeylineCloudService;
         connectorFetch: typeof fetch;
@@ -2261,7 +2264,7 @@ export class AgentEngine {
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
       handleRpc: (method, args) => {
-        if (method === "dev_issue_rehearsal" && options?.localRehearsal) return options.localRehearsal(this, args);
+        if (method === options?.localRehearsal?.method) return options.localRehearsal.startOrRead(this, args);
         if (method === "plugin_capability_invoke") return this.capabilities.invokeCli(args);
         if (method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_")) throw new Error("请在本机工作台管理应用授权。");
         return this.handle(method, args);
