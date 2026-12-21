@@ -1,0 +1,31 @@
+{
+  "repo": "iHeyTang/Keyline",
+  "mainCommit": "f32148cae53a7de3b962082aa7c8320e4326d818",
+  "verifiedDevCommit": "765c05dc480dd7acf5871dfd20f168258edc0905",
+  "issues": [
+    {
+      "number": 1,
+      "id": 7098332906,
+      "devCommits": ["f4b682b501f1332d32175013b45d044a0994cb0b"],
+      "summary": "Codex 套餐窗口用尽时，有可用积分且未触及支出上限的账号仍可优先运行 Codex。",
+      "acceptance": { "status": "pending", "detail": "37 项模拟回归通过，真实 Pro 账号开跑与扣费待验证。" },
+      "delivery": { "kind": "release" }
+    },
+    {
+      "number": 2,
+      "id": 7146699596,
+      "devCommits": ["f52eb4110e522b4a312eabd6b4b12339ed06184f", "29f29e1181569f02a743a46a83828c987f7a40b6"],
+      "summary": "macOS 内置浏览器会回收已结束任务的后台临时页签，重连时同步原生页签，并保留关闭失败的页签供重试。",
+      "acceptance": { "status": "pending", "detail": "62 项浏览器与重连专项通过，真机回收、后台重连及关闭全部待验证。" },
+      "delivery": { "kind": "release" }
+    },
+    {
+      "number": 3,
+      "id": 7146704662,
+      "devCommits": ["5d076fd18e30c06d79cdd701b240fe1f7dde4ad1"],
+      "summary": "定时任务主列表只展示最新的常规报告，历史运行记录仍可逐条查看，确认无变化的场次不增加未读。",
+      "acceptance": { "status": "pending", "detail": "自动化测试已覆盖常规重复运行和静默，真实桌面的列表、未读和历史待验证。" },
+      "delivery": { "kind": "release" }
+    }
+  ]
+}
