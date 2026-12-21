@@ -104,6 +104,15 @@ jobs:
       - name: Release workflow desktop sign-in and engine checks
         if: matrix.mode == 'release-check'
         run: node scripts/check-windows-installed-agent.mjs "$env:DESKTOP"
+      - name: Select Gemini API key authentication for the disposable runner
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
+          $cfg = Join-Path $env:USERPROFILE '.gemini'
+          $file = Join-Path $cfg 'settings.json'
+          if (Test-Path $file) { throw 'Expected a pristine profile' }
+          if (!(Test-Path $cfg)) { New-Item -Type Directory -Path $cfg | Out-Null }
+          Set-Content -LiteralPath $file -Encoding utf8 -Value '{"security":{"auth":{"selectedType":"gemini-api-key"}},"model":{"name":"gemini-2.5-flash"}}'
       - name: Exercise actual desktop and local service fixture
         if: matrix.mode != 'release-check'
         run: node scripts/check-engine-desktop.mjs "$env:DESKTOP"
