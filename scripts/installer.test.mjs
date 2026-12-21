@@ -112,7 +112,13 @@ test("Windows-only dispatch uploads the tested installer without release permiss
   assert.ok(smoke > 0 && upload > smoke);
   assert.match(job.steps[smoke].run, /RUNNER_TEMP[\s\S]+\/S \/NS \/D=\$dir[\s\S]+snapshot[\s\S]+finally[\s\S]+Start-Process \$uninstaller/);
   assert.equal(job.steps[upload].with["if-no-files-found"], "error");
-  assert.match(job.steps[upload].with.path, /\*-setup\.exe$/);
+  const filename = "Keyline-Setup-x86_64-pc-windows-msvc.exe";
+  assert.equal(job.steps[upload].with.path, filename);
+  assert.ok(job.steps[smoke].run.includes("-Destination " + filename));
+  const attach = workflow.jobs["build-release"].steps.find(step => step.run?.includes('gh release upload "$env:TAG"'));
+  assert.equal(attach.if, "runner.os == 'Windows'");
+  assert.match(attach.run, /isDraft/);
+  assert.ok(attach.run.includes('gh release upload "$env:TAG" ' + filename));
 });
 
 test("normal packaging skips published releases and stops on unexpected lookup errors", async () => {

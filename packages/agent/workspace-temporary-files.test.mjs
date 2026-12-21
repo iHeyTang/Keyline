@@ -22,7 +22,8 @@ import {
 } from "./workspace-temporary-files.ts";
 
 function fixture(t) {
-  const root = realpathSync(createTemporaryDirectory(t, "keyline-owned-temporary-files-").dir);
+  // Compare against the same filesystem spelling as the recorded lease, including Windows short names.
+  const root = realpathSync.native(createTemporaryDirectory(t, "keyline-owned-temporary-files-").dir);
   const workspace = join(root, "workspace");
   const sources = join(workspace, "SuperunFDETests");
   mkdirSync(sources, { recursive: true });

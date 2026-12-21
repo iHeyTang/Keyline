@@ -54,7 +54,8 @@ test("only the local workspace inspection grammar accepts read commands and sequ
 
 test("linked worktree inspection requires reciprocal Git metadata", async (t) => {
   const { dir } = createTemporaryDirectory(t, "keyline-inspection-worktree-");
-  const root = realpathSync(dir);
+  // Git for Windows expands an 8.3 TEMP path (e.g. RUNNER~1) in the backlink.
+  const root = realpathSync.native(dir);
   const repository = join(root, "repository");
   const worktree = join(root, "worktree");
   mkdirSync(repository);

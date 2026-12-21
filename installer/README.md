@@ -41,5 +41,7 @@ npm run installer:mac -- --target="$target"
 
 ## 正式分发前的实机验收
 
+官网通过 [最新正式版](https://github.com/iHeyTang/Keyline/releases/latest) 的固定文件名下载。后续版本必须保留 `Keyline-Setup-aarch64-apple-darwin.zip`、`Keyline-Setup-x86_64-apple-darwin.zip` 和 `Keyline-Setup-x86_64-pc-windows-msvc.exe`。先将三份文件上传同一版本的草稿并核对摘要，再将其设为 Latest。手动运行 Release 的 `windows_only` 模式时，从工作流产物取出 EXE，上传解压后的原文件。
+
 - Mac 验证从下载目录启动公证后的助手、复制、已有版本替换、普通用户目录回退和首次启动。
 - Windows 验证干净用户、WebView2 缺失回退、中文和空格路径、快捷方式、不同缩放比例、深链、更新与卸载。交叉检查无法覆盖真实系统安装行为。

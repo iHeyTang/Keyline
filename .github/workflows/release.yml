@@ -109,11 +109,12 @@ jobs:
           foreach ($path in @($app, $node, $agent, $uninstaller, $registry)) {
             if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
           }
+          Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe
       - name: Upload the verified installer as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: Keyline-${{ inputs.tag }}-windows-x64
-          path: ${{ env.NSIS_DIR }}/*-setup.exe
+          path: Keyline-Setup-x86_64-pc-windows-msvc.exe
           if-no-files-found: error
           compression-level: 0
 
@@ -246,3 +247,16 @@ jobs:
         run: |
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$TAG" "installer/macos/target/Keyline-Setup-${{ matrix.target }}.zip" --clobber
+
+      - name: Attach the Windows installer under the permanent website filename
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          $draft = gh release view "$env:TAG" --json isDraft --jq .isDraft
+          if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { throw 'Expected a release draft' }
+          $setup = @(Get-ChildItem 'src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe' -File)
+          if ($setup.Count -ne 1) { throw 'Expected a single NSIS installer' }
+          Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe
+          gh release upload "$env:TAG" Keyline-Setup-x86_64-pc-windows-msvc.exe --clobber
