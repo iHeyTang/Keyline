@@ -116,6 +116,7 @@ function createFakeEnv() {
     anchor.isConnected = true;
     anchor.hidden = false;
     anchor.parentElement = null;
+    anchor.closest = () => null;
     anchor.dataset = {
       placement,
       ...(delay !== undefined ? { tooltipDelay: String(delay) } : {}),
@@ -175,6 +176,61 @@ test("instant tooltip shows immediately on pointerenter", () => {
     assert.equal(item.isVisible(), false);
     assert.equal(item.isPopoverOpen(), false);
     detach();
+  } finally {
+    env.restore();
+  }
+});
+
+test("right tooltip prefers the right, then left, then vertical placement within viewport insets", () => {
+  const env = createFakeEnv();
+  try {
+    const item = env.makeAnchor({ delay: "instant", placement: "right" });
+    const detach = attachTooltip(item.anchor);
+    item.anchor.dispatch("pointerenter");
+    const position = () => [
+      item.anchor.dataset.tooltipSide,
+      item.styleMap.get("--keyline-tooltip-x"),
+      item.styleMap.get("--keyline-tooltip-y"),
+    ];
+    assert.deepEqual(position(), ["right", "229px", "200px"]);
+    const move = (left, top, width) => {
+      item.anchor.getBoundingClientRect = () => ({ left, top, width, height: 24, right: left + width, bottom: top + 24 });
+      env.viewport.dispatch("scroll");
+      return position();
+    };
+    assert.deepEqual(move(883, 0, 24), ["right", "912px", "8px"]);
+    assert.deepEqual(move(884, 776, 24), ["left", "799px", "768px"]);
+    assert.deepEqual(move(50, 200, 900), ["down", "460px", "229px"]);
+    assert.deepEqual(move(50, 776, 900), ["up", "460px", "747px"]);
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
+test("only native right placement uses a row reference, and clipping still follows the trigger", () => {
+  const env = createFakeEnv();
+  try {
+    const row = { getBoundingClientRect: () => ({ left: 100, top: 180, width: 400, height: 52, right: 500, bottom: 232 }) };
+    for (const [placement, popover, x, y] of [
+      ["right", true, "505px", "194px"],
+      ["up", true, "172px", "171px"],
+      ["down", true, "172px", "229px"],
+      ["right", false, "-28px", undefined],
+    ]) {
+      const item = env.makeAnchor({ delay: "instant", placement, popover });
+      item.anchor.closest = (selector) => selector === "[data-tooltip-reference]" ? row : null;
+      const detach = attachTooltip(item.anchor);
+      item.anchor.dispatch("pointerenter");
+      assert.equal(item.styleMap.get("--keyline-tooltip-x"), x);
+      assert.equal(item.styleMap.get("--keyline-tooltip-y"), y);
+      if (popover) {
+        item.anchor.getBoundingClientRect = () => ({ left: 200, top: -24, width: 24, height: 24, right: 224, bottom: 0 });
+        env.viewport.dispatch("scroll");
+        assert.equal(item.isVisible(), false);
+      }
+      detach();
+    }
   } finally {
     env.restore();
   }
