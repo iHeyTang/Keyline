@@ -1,0 +1,44 @@
+name: Windows Agent installation check
+on:
+  push:
+    branches: [feat/windows-agent-check-040]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare startup paths using the published Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
+          $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "应用 test-$([guid]::NewGuid())")).FullName
+          $setup = Join-Path $scratch 'setup.exe'
+          Invoke-WebRequest -Uri 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.0/Keyline-Setup-x86_64-pc-windows-msvc.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'ecc156f46a821f82d50cf6b03f3b06a7d3dc230b0541b01cf104bf2d9f112435') { throw 'Unexpected installer' }
+          $dir = Join-Path $scratch 'Keyline'
+          $process = Start-Process $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Install failed' }
+          & (Join-Path $dir 'keyline-node.exe') scripts/windows-agent-check.mjs $dir --matrix
+          if ($LASTEXITCODE -ne 0) { throw 'Comparison failed' }
+          $env:KEYLINE_CLOUD_SERVER_URL = 'http://127.0.0.1:1'
+          $p = Start-Process (Join-Path $dir 'keyline.exe') -ArgumentList '--show' -WorkingDirectory $dir -PassThru
+          $data = Join-Path $env:APPDATA 'dev.keyline.launcher\agent'
+          try {
+            foreach ($i in 1..12) {
+              Start-Sleep 2
+              $children = @(Get-Process -Name 'keyline-node' -ErrorAction SilentlyContinue)
+              $bridge = Test-Path (Join-Path $data 'cli-bridge.json')
+              $db = Test-Path (Join-Path $data 'agent.sqlite')
+              Write-Host "Host alive=$(!$p.HasExited) workers=$($children.Id -join ',') database=$db bridge=$bridge"
+              if ($i -ge 4 -and $db -and $bridge -and $children.Count) { break }
+            }
+            if ($p.HasExited -or !$db -or !$bridge -or !$children.Count) { throw 'Desktop startup failed' }
+          } finally {
+            if (!$p.HasExited) { Stop-Process -Id $p.Id }
+          }
