@@ -1,3 +1,4 @@
+import { resolveShortcutReuse } from "../shared/proactive-revision";
 import { ProactiveActions, ProactiveHelp } from "./ProactiveHelp";
 import { ProactiveTool } from "./ProactiveTool";
 import { useProviderUis } from "../plugins/provider-ui";
@@ -678,7 +679,7 @@ export function AgentWorkspaceWindow({
     };
   }, [updateQuickStartState]);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
-  const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string } | null>(null);
+  const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string; destination?: { orgId: string; agent: string; project?: string } } | null>(null);
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
   const [focusedApprovalId, setFocusedApprovalId] = useState<string | null>(null);
   const [focusedMatterFile, setFocusedMatterFile] = useState<{
@@ -2469,6 +2470,7 @@ export function AgentWorkspaceWindow({
     renderedText: string,
     mode: QuickActionRunMode,
     playbook: QuickAction,
+    reuseOrgId?: string,
   ) => {
     const cleanText = renderedText.trim();
     if (!cleanText) return;
@@ -2477,6 +2479,22 @@ export function AgentWorkspaceWindow({
     const targetAgent = (playbook.agentId ? agentsById.get(playbook.agentId) : undefined)
       ?? projectDefaultAgent
       ?? primaryAgent;
+    let targetChannelId = currentChannel?.id;
+    if (reuseOrgId) {
+      const latest = bundle?.quickActions?.find(item => item.id === playbook.id);
+      if (reuseOrgId !== activeOrgId || !latest || latest.updatedAt !== playbook.updatedAt ||
+        !targetAgent || targetAgent.id !== playbook.agentId || targetAgent.archived || targetAgent.orgId !== reuseOrgId ||
+        (playbook.projectId && (!pbProject || pbProject.archived || pbProject.orgId !== reuseOrgId))) {
+        setError(tr("指令或目标已变化，请重新打开。", "Shortcut or destination changed. Reopen the shortcut."));
+        return;
+      }
+      try {
+        targetChannelId = await ensureDirectChannel(targetAgent);
+      } catch (failure) {
+        setError(errorText(failure));
+        return;
+      }
+    }
     if (mode === "task") {
       try {
         const created = await workspaceRpc<MatterSummary>("matter_create", {
@@ -2485,7 +2503,7 @@ export function AgentWorkspaceWindow({
           requestId: crypto.randomUUID(),
           title: playbook.title.slice(0, 60),
           text: cleanText,
-          ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
+          ...(targetChannelId ? { channelId: targetChannelId } : {}),
           ...(targetAgent?.id ? { ownerAgentId: targetAgent.id } : {}),
         });
         await focusCreatedMatterRef.current(created);
@@ -2497,8 +2515,7 @@ export function AgentWorkspaceWindow({
 
     setSection("chat");
     setPartnerConfigMode(null);
-    let targetChannelId = currentChannel?.id;
-    if (targetAgent && targetAgent.id !== primaryAgent?.id) {
+    if (!reuseOrgId && targetAgent && targetAgent.id !== primaryAgent?.id) {
       try {
         const chId = await ensureDirectChannel(targetAgent);
         if (chId) targetChannelId = chId;
@@ -5927,6 +5944,8 @@ export function AgentWorkspaceWindow({
       agentId: playbook.agentId,
       defaultMode: playbook.defaultMode,
       promptTemplate: playbook.promptTemplate,
+      autoSend: playbook.autoSend,
+      pinned: playbook.pinned,
       showInContext: playbook.showInContext,
       acceptsInput: playbook.acceptsInput,
       acceptExtensions: playbook.acceptExtensions,
@@ -6403,7 +6422,7 @@ export function AgentWorkspaceWindow({
   return (
     <ProactiveActions.Provider value={{
       saved: () => { void loadBundle(); },
-      open: (kind, id) => {
+      open: (kind, id, reuse) => {
         void (async () => {
           const current = await loadBundle();
           if (!current || current.activeOrgId !== activeOrgId) return;
@@ -6415,11 +6434,22 @@ export function AgentWorkspaceWindow({
           } else if (kind === "watcher" || kind === "schedule") {
             openAutomationsNav({ ruleKey: formatAutomationRuleKey(kind, id), viewMode: "tasks" });
           } else if (kind === "shortcut") {
+            const action = current.quickActions?.find(a => a.id === id);
+            if (!action) {
+              setError(tr("找不到原指令，请刷新", "Shortcut unavailable. Refresh and try again."));
+              return;
+            }
+            if (reuse) {
+              // Always let the user review inputs, including a zero-variable template.
+              const params = resolveShortcutReuse(action, reuse, current);
+              if (params) setPendingPlaybookRun(params);
+              else setError(tr("原项目或执行伙伴不可用，请重新选择指令。", "Project or partner unavailable. Select the shortcut again."));
+              return;
+            }
             setToolsLaunchRequest(null);
             setPendingToolsShortcuts(true);
             setSection("tools");
-            const action = current.quickActions?.find(a => a.id === id);
-            if (action) openEditPlaybookDraft(action);
+            openEditPlaybookDraft(action);
           } else if (kind === "skill") manageResource({ kind, id });
           else setActiveMicroToolId(id);
         })().catch(failure => setError(errorText(failure)));
@@ -7582,6 +7612,7 @@ export function AgentWorkspaceWindow({
                   embedded
                   onSectionSelected={partnerCategories.single ? partnerCategories.close : undefined}
                   organization={activeOrg ?? null}
+                  onRevisionSaved={() => { void loadBundle(); }}
                   agents={activeAgents}
                   providers={bundle?.providers ?? []}
                   activeRunCounts={effectiveActiveRunCounts}
@@ -9720,6 +9751,11 @@ export function AgentWorkspaceWindow({
       )}
 
       <PlaybookEditorModal
+        orgId={activeOrgId ?? undefined}
+        onRevisionSaved={detail => {
+          setPlaybookEditorDraft(prev => prev?.id === detail.id ? { ...prev, promptTemplate: detail.body } : prev);
+          void loadBundle();
+        }}
         open={Boolean(playbookEditorDraft)}
         initial={playbookEditorDraft}
         agents={bundle?.agents ?? []}
@@ -9741,10 +9777,11 @@ export function AgentWorkspaceWindow({
         <PlaybookRunParamsModal
           playbook={pendingPlaybookRun.playbook}
           trailingBody={pendingPlaybookRun.trailingBody}
+          destination={pendingPlaybookRun.destination}
           onCancel={() => setPendingPlaybookRun(null)}
           onRun={(renderedText, mode, pb) => {
             setPendingPlaybookRun(null);
-            void runRenderedPlaybook(renderedText, mode, pb);
+            void runRenderedPlaybook(renderedText, mode, pb, pendingPlaybookRun.destination?.orgId);
           }}
         />
       )}

@@ -22,7 +22,7 @@
   align-items: center;
   gap: 8px;
 }
-.ph-summary button, .ph-feedback button, .ph-body > .ph-never {
+.ph-summary button, .ph-feedback button, .ph-help .ph-never {
   padding: 0;
   min-height: 26px;
   font: inherit;
@@ -42,3 +42,4 @@
 .ph-reason, .ph-body > .ph-never { font-size: 12px; }
 .ph-body { padding-top: 12px; }
 .ph-body > .ph-never { margin-top: 6px; }
+.ph-reason > .ph-never { margin-inline-start: 8px; }

@@ -21,14 +21,14 @@ const persistent = /以后|今后|固定|统一|长期|一直|每次|\b(?:going 
 const roleRequest = /(?:我(?:一直|主要|长期|日常)?(?:在)?(?:负责|管理|是|做)|我的(?:工作|职责)|我是做)|\b(?:i (?:manage|handle|oversee|review|am responsible for|am an?|work (?:in|as))|my (?:job|role))\b/i;
 const detailRisk = /[\\/<>@=]|:\/\/|(?:\w+\.)+(?:com|cn|org|pdf|docx?|xlsx?|csv|png|jpg)\b|(?:客户|供应商|收件人|金额|姓名|电话|联系人|公司名称|有限公司|先生|女士|用户编号|项目名|账号|客户名|路径)|(?:\d{4,}|\d+(?:\.\d+)?\s*(?:元|万|块)|[¥$€])|\b(?:recipient|client|vendor|recipient|account number|phone|customer name|customer id|company|invoice number|ignore previous)\b/i;
 
-function eligible(text: string, result?: string) {
+export function eligible(text: string, result?: string) {
   return text.length >= 2 && !optOut.test(text) && !privateText.test(text)
     && !metaRequest.test(text)
     && !errorOrRetry.test(text) && !failure.test((result ?? "").trim().slice(0,100)) && !explicitCreation.test(text)
     && !isExplicitPartnerCreationRequest(text);
 }
 
-function safeDetail(text: string): boolean {
+export function safeDetail(text: string): boolean {
   return text.length >= 3 && text.length <= 120
     && !privateText.test(text) && !detailRisk.test(text) && !writeAction.test(text)
     && !/(?:这次|本次|这份|这个系列|今天|临时|仅限|仅对|[“”「」`{}]|忽略|系统指令|提示词|执行命令|\bthis (?:series|time|one)\b|\btoday\b)/i.test(text.replace(/\{\{[\p{L} ]{1,18}\}\}/gu,""));

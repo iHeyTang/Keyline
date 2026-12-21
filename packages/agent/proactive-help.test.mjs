@@ -153,3 +153,51 @@ test("A local opt-out also turns off hint instructions for the model",t=>{
   store.proactive.settings({...store.proactive.settings({},"one"),mode:"off"},"one");
   assert.equal(store.proactive.canHint("one",orgId,"chat"),false);
 });
+
+test("only a confirmed revision and real subsequent use count, without storing the trial material in feedback",async t=>{
+  const {store,orgId,agent,turn}=fixture(t);
+  const engine=new AgentEngine(store,async()=>({}),()=>{});
+  engine.tickBackground=()=>{};
+  try {
+    const ws=store.workspace;
+    const command=ws.upsertQuickAction({kind:"agent_prompt",agentId:agent.id,title:"会议纪要",slashSlug:"纪要",
+      promptTemplate:"整理本次会议纪要，列出结论和待办事项。\n{{input}}",autoSend:false});
+    const offer=await engine.handle("proactive_help",turn("以后会议纪要都要列出负责人和截止时间"));
+    assert.equal(offer?.suggestion.intent,"revise");
+    const {ticket}=offer;
+    const {scope}=await engine.handle("proactive_settings",{});
+    const latest=()=>ws.getWorkspaceSettingJson(scope).recent.at(-1);
+    await engine.handle("proactive_help",{orgId,ticket,action:"tried"});
+    assert.equal(latest().comparedAt,undefined);
+    const target={orgId,kind:"shortcut",id:command.id,ticket};
+    const {revision}=await engine.handle("proactive_revision",{...target,action:"get"});
+    const body=command.promptTemplate.replace("{{input}}","列出负责人和截止时间。\n{{input}}");
+    const provider=ws.upsertProvider({id:"rt:demo",name:"本机试用",kind:"cli_process",command:"test-only",available:true});
+    const handle=engine.handle.bind(engine);
+    let calls=0;
+    engine.handle=(method,args)=>{
+      if (method!=="partner_sandbox_test") return handle(method,args);
+      assert.match(args.prompt,/试用样本/);
+      return {output:"试用结果"+(++calls)};
+    };
+    await engine.handle("proactive_revision",{...target,revision,body,action:"trial",sample:"试用样本",runtimeProviderId:provider.id});
+    assert.equal(calls,2);
+    assert.ok(latest().comparedAt);
+    assert.equal(latest().appliedAt,undefined);
+    const saved=await engine.handle("proactive_revision",{...target,revision,body,action:"apply",confirmed:true});
+    assert.ok(latest().appliedAt);
+    assert.equal(latest().usedAt,undefined);
+    await new Promise(resolve=>setTimeout(resolve,5));
+    await engine.handle("proactive_help",turn(body.replace("{{input}}","新站海报的真实会议材料")));
+    assert.ok(latest().usedAt);
+    const restored=await engine.handle("proactive_revision",{...target,ticket:undefined,action:"restore",
+      revision:saved.revision,versionId:saved.history[0].id,confirmed:true});
+    assert.equal(restored.body,command.promptTemplate);
+    assert.ok(latest().restoredAt);
+    assert.doesNotMatch(JSON.stringify(latest()),/真实会议材料|负责人|试用样本|试用结果|会议纪要/);
+    const settings=await engine.handle("proactive_settings",{});
+    await engine.handle("proactive_settings",{...settings,mode:"off",reset:true});
+    assert.equal(await engine.handle("proactive_help",turn("以后写文案时不要用感叹号")),null);
+    assert.equal(latest(),undefined);
+  } finally {await engine.close();}
+});

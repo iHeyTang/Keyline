@@ -3,10 +3,15 @@ import type { DatabaseSync } from "node:sqlite";
 import type { AgentStore } from "./store.ts";
 import type { ProactiveHint, ProactiveKind, ProactiveResource, ProactiveSample } from "./proactive-types.ts";
 import { day, mayOffer, opaque, readPreferences, recordReaction, type HelpPreferences } from "./proactive-policy.ts";
+import { withOrigins } from "./proactive-origin.ts";
+import { detectProactiveRefinement } from "./proactive-refine.ts";
 import { detectProactive } from "./proactive-detect.ts";
 
 type Source = ProactiveSample & { finished:number; result:string; namesJson?:string; requestId?:string };
-type Ticket = { scope:string; id:string; topic:string; kind:ProactiveKind; expires:number };
+type Ticket = {
+  scope:string; id:string; topic:string; kind:ProactiveKind; expires:number;
+  intent?: "reuse" | "revise"; target?:string;
+};
 const automation = /^(?:watcher|web-watcher|github-watcher|schedule(?:-manual)?|signal(?:-flow)?|connector|webhook|external|flow|wakeup|automation|cloud-remote|topic|partner-creation):/;
 const kinds = new Set(["shortcut","partner","skill","tool","watcher","schedule"]);
 const privateText = /(?:-----BEGIN [A-Z ]*PRIVATE KEY|\bBearer\s+\S+|\bsk-[\w-]{12,}|(?:口令|密钥|验证码|密码|password|secret|access[_ -]?token|API[_ -]?key)\s*[:=：是]\s*\S+)/i;
@@ -127,17 +132,43 @@ export class ProactiveHelp {
       ...this.db.prepare(tasks+" AND t.project_id IS ? AND t.updated_at>=? ORDER BY t.updated_at DESC LIMIT 64")
         .all(orgId,group,from),
     ] as unknown as Source[];
-    // Use the actual user instruction, not the model-facing generated follow-up prompt.
-    if (!run) {
-      const turns = this.db.prepare(`SELECT b.id,b.request_id requestId,b.finished_at finished,b.created_at AS at,
-          substr(m.body,1,3000) text,substr(a.text,-6000) result
-        FROM agent_mailbox m JOIN background_tasks b ON b.id=json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END,'$.followupTaskId')
+    // The model-facing followup task contains generated instructions, old
+    // answers and document context. Only the human mailbox entry is evidence.
+    // Resolve followups for the bounded set of already eligible roots so a
+    // correction on another independent task can be recognised as repeated.
+    const roots = new Map(history.filter(s => s.taskId === s.id && !!normalize(s)).map(s => [s.id,s]));
+    if (!run && !roots.has(current.id)) {
+      roots.set(current.id,current);
+      history.push(current);
+    }
+    if (roots.size) {
+      const turns = this.db.prepare(`SELECT b.id,b.request_id requestId,b.root_task_id taskId,
+          b.finished_at finished,b.created_at AS at,b.assignee_agent_id agentId,
+          CASE WHEN b.request_id LIKE 'boss-instruct:%'
+            AND json_extract(m.metadata_json,'$.triggerKind') IS NULL
+            AND json_extract(m.metadata_json,'$.deliveryMode') IN ('queue','interrupt')
+            AND json_extract(m.metadata_json,'$.emptyText') IS NOT 1
+            THEN substr(m.body,1,3000) ELSE '' END text,
+          substr(a.text,-6000) result
+        FROM agent_mailbox m
+        JOIN background_tasks b ON b.id=json_extract(CASE WHEN json_valid(m.metadata_json) THEN m.metadata_json END,'$.followupTaskId')
         JOIN runs r ON r.id=b.run_id JOIN messages a ON a.id=r.assistant_id
-        WHERE m.root_task_id=? AND m.kind='boss_instruction' AND b.org_id=? AND b.root_task_id=m.root_task_id
-          AND b.task_kind='followup' AND b.status='completed' AND b.finished_at>=?
-        ORDER BY b.finished_at DESC LIMIT 16`).all(current.id,orgId,from) as unknown as Source[];
-      for (const turn of turns) history.push({...current,...turn});
-      if (turns[0] && turns[0].at >= current.at) Object.assign(current,turns[0]);
+        WHERE m.root_task_id IN (SELECT value FROM json_each(?))
+          AND m.kind='boss_instruction' AND m.from_agent_id IS NULL
+          AND b.root_task_id=m.root_task_id AND b.org_id=? AND b.project_id IS ?
+          AND b.task_kind='followup' AND b.status='completed' AND b.schedule_id IS NULL
+          AND b.finished_at>=? AND b.finished_at<=? AND r.status='completed' AND r.rewound_at IS NULL
+        ORDER BY m.root_task_id IS ? DESC,b.finished_at DESC,m.rowid DESC LIMIT 96`)
+        .all(JSON.stringify([...roots.keys()]),orgId,group,from,now,run ? null : current.id) as unknown as Source[];
+      let latest: Source | undefined;
+      for (const turn of turns) {
+        const root = roots.get(turn.taskId!);
+        if (!root || turn.at < root.at) continue;
+        const sample = {...root,...turn,agentId:turn.agentId || root.agentId};
+        if (!run && root.id === current.id) latest ??= sample;
+        history.push(sample);
+      }
+      if (latest) return {current:latest, history};
     }
     return {current,history};
   }
@@ -145,11 +176,18 @@ export class ProactiveHelp {
   private inventory(orgId:string, projectId?:string): ProactiveResource[] {
     const {workspace,background} = this.store;
     const resources:ProactiveResource[] = [];
-    for (const a of workspace.listAgents(false,orgId)) resources.push({kind:"partner",id:a.id,title:a.name,description:a.description});
+    const agents = workspace.listAgents(false,orgId).filter(a => a.orgId === orgId && !a.archived);
+    for (const a of agents) resources.push({kind:"partner",id:a.id,title:a.name,description:a.description,
+      input:a.systemPrompt,editable:true});
     for (const t of workspace.listTools({enabledOnly:true})) resources.push({kind:"tool",id:t.id,slug:t.slug,title:t.title,
       description:[t.description,...(t.keywords??[])].join(" ").slice(0,600)});
     for (const c of workspace.listQuickActions()) {
-      if (!c.projectId || c.projectId===projectId) resources.push({kind:"shortcut",id:c.id,title:c.title,description:c.description,projectId:c.projectId});
+      if (c.kind !== "agent_prompt" || !c.promptTemplate || (c.projectId && c.projectId !== projectId)) continue;
+      if (c.agentId && !agents.some(a => a.id === c.agentId)) continue;
+      if (c.channelId && !this.db.prepare("SELECT 1 FROM channels WHERE id=? AND org_id=? AND archived=0")
+        .get(c.channelId, orgId)) continue;
+      resources.push({kind:"shortcut",id:c.id,title:c.title,description:c.description,projectId:c.projectId,
+        slug:c.slashSlug,agentId:c.agentId,input:c.promptTemplate,editable:!c.isBuiltin});
     }
     // Avoid hydrating skill packages or reading documents to identify duplicates.
     for (const row of this.db.prepare("SELECT id,name,description FROM agent_skills WHERE enabled=1").all())
@@ -165,6 +203,33 @@ export class ProactiveHelp {
     return resources;
   }
 
+  // These receipts share the existing per-account retention and reset policy.
+  // Opening an editor or attempting a trial never counts as applying a change.
+  revisionOutcome(args: Record<string,unknown>, account:string, revision?:string) {
+    const orgId = this.store.workspace.getActiveOrganizationId();
+    if (!orgId || args.orgId !== orgId) return;
+    const now = Date.now();
+    const scope = "local_help."+opaque(account,orgId);
+    const prefs = readPreferences(this.store.workspace.getWorkspaceSettingJson<HelpPreferences>(scope),now);
+    if (prefs.mode === "off") return;
+    const target = opaque(args.kind,args.id);
+    if (args.action === "restore") {
+      const applied = prefs.recent.find(r=>r.target === target && r.appliedRevision === args.revision);
+      if (!applied) return;
+      applied.restoredAt = now;
+    } else {
+      const ticket = typeof args.ticket==="string" ? this.offered.get(args.ticket) : undefined;
+      if (!ticket || ticket.scope !== scope || ticket.intent !== "revise" || ticket.target !== target
+          || ticket.expires < now || (args.action!=="trial" && args.action!=="apply")) return;
+      const {id,topic,kind,intent} = ticket;
+      if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action:args.action==="trial"?"tried":"saved"})) return;
+      const item = prefs.recent.find(r=>r.id===id)!;
+      if (args.action==="trial") item.comparedAt=now;
+      else { item.appliedAt=now; item.appliedRevision=revision; }
+    }
+    this.store.workspace.setWorkspaceSettingJson(scope,prefs);
+  }
+
   request(args:Record<string,unknown>, account:string, now = Date.now()) {
     const orgId = this.store.workspace.getActiveOrganizationId();
     if (!orgId || orgId !== args.orgId) return null;
@@ -176,8 +241,8 @@ export class ProactiveHelp {
       const action = args.action;
       if (!ticket || ticket.scope !== scope || ticket.expires < now ||
         (action !== "shown" && action !== "later" && action !== "never" && action !== "tried" && action !== "collapsed" && action !== "saved")) return null;
-      const {topic,id,kind}=ticket;
-      if (!recordReaction(prefs,{id,topic,kind,at:now,action})) return null;
+      const {topic,id,kind,intent,target}=ticket;
+      if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action})) return null;
       this.store.workspace.setWorkspaceSettingJson(scope,prefs);
       return {ok:true};
     }
@@ -197,19 +262,36 @@ export class ProactiveHelp {
     if (!privateText.test(result)) current.result = result.slice(0,1600);
     const prior = history.filter(h => h.id !== current.id && h.at <= current.at && h.result && !blockedReply.test(h.result.trim()))
       .map(normalize).filter((h):h is ProactiveSample => !!h).sort((a,b)=>a.at-b.at);
-    const suggestion = detectProactive({current,history:prior,now,locale:args.locale === "en-US" ? "en-US" : "zh-CN",
-      hint:readHint(row.result),resources:this.inventory(orgId,current.projectId)});
+    const resources = this.inventory(orgId,current.projectId);
+    // Attribute actual later completed work only, never a click on "open".
+    const used = (kind:ProactiveKind,id:string) => {
+      const target = opaque(kind,id);
+      const latest = prefs.recent.filter(r => r.target===target).at(-1);
+      if (!latest || latest.usedAt || latest.restoredAt || (latest.appliedAt ?? latest.at) >= current.at
+          || (!latest.appliedAt && (latest.intent!=="reuse" || latest.action!=="tried"))) return;
+      latest.usedAt = row.finished;
+      this.store.workspace.setWorkspaceSettingJson(scope,prefs);
+    };
+    if (current.agentId) used("partner",current.agentId);
+    if (current.toolId) used("tool",current.toolId);
+    const prepared = withOrigins({current,history:prior,now,locale:args.locale === "en-US" ? "en-US" : "zh-CN",
+      hint:readHint(row.result),resources}, id => used("shortcut",id));
+    if (!prepared) return null;
+    const suggestion = detectProactiveRefinement(prepared) ?? (prepared.current.shortcutId ? undefined : detectProactive(prepared));
     if (!suggestion) return null;
+    const existing = suggestion.existingId && resources.find(r => r.kind===suggestion.kind && r.id===suggestion.existingId);
+    if (suggestion.intent && (!existing || (suggestion.intent==="revise" && !existing.editable))) return null;
     const topic = opaque(current.projectId,suggestion.key);
     const id = opaque(current.id,topic);
     const kind = suggestion.kind;
     if (!mayOffer(prefs,{id,topic,kind},now)) return null;
     const ticket = randomUUID();
-    this.offered.set(ticket,{scope,id,topic,kind,expires:now+day});
+    this.offered.set(ticket,{scope,id,topic,kind,expires:now+day,intent:suggestion.intent,
+      target:existing ? opaque(kind,existing.id) : undefined});
     if (this.offered.size>96) this.offered.delete(this.offered.keys().next().value!);
     const last = prefs.recent.filter(item => item.topic === topic).at(-1);
     const collapsed = last?.action === "collapsed" && now-last.at < day;
-    return {ticket,mode:prefs.mode,collapsed,projectId:current.projectId,channelId:current.channelId,agentId:current.agentId,
+    return {ticket,mode:prefs.mode,collapsed,projectId:existing && suggestion.intent === "revise" ? existing.projectId : current.projectId,channelId:current.channelId,agentId:current.agentId,
       suggestion:{...suggestion,evidence:suggestion.evidence.map(e=>opaque(e))}};
   }
 }

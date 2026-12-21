@@ -664,6 +664,8 @@ pub(crate) fn notify_browser_native_event(app: &AppHandle, event: Value) {
 
 fn rpc_timeout_for_method(method: &str) -> Duration {
     match method {
+        // A revision trial runs two isolated versions with the same input.
+        "proactive_revision" => Duration::from_secs(135),
         // Long-running remote installs/sync, runtime discovery/quota/updates,
         // LLM sandbox & quick-run (up to 95s), micro-tool execution (up to 60s),
         // browser creation/navigation, and full v2 backup/snapshot/git-sync archives.
@@ -685,6 +687,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "browser_tab_navigate"
         | "context_quick_run"
         | "partner_sandbox_test"
+        | "proactive_draft_preview"
+        | "proactive_tool"
         | "tool_run"
         | "tool_chain_run"
         | "micro_tool_test"
@@ -2500,6 +2504,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "space_invite_preview",
     "space_invite_accept",
     "proactive_help",
+    "proactive_revision",
     "proactive_settings",
     "proactive_tool",
     "proactive_draft_save",
@@ -6982,6 +6987,7 @@ mod tests {
         ));
         for method in [
             "proactive_tool",
+            "proactive_revision",
             "proactive_draft_save",
             "proactive_draft_preview",
             "proactive_help",
@@ -7401,6 +7407,8 @@ mod tests {
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
+        assert!(rpc_timeout_for_method("proactive_revision") > LONG_RPC_TIMEOUT);
+        assert_eq!(rpc_timeout_for_method("proactive_draft_preview"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("tool_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("workspace_sync_run"), LONG_RPC_TIMEOUT);
 

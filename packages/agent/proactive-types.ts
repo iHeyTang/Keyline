@@ -14,6 +14,9 @@ export interface ProactiveSample {
   toolId?: string;
   names?: string[];
   correction?: boolean;
+  shortcutId?: string;
+  /** Short root subject for matching a follow-up locally, never a proposed change. */
+  context?: string;
 }
 
 export interface ProactiveHint {
@@ -34,7 +37,10 @@ export interface ProactiveResource {
   kind: ProactiveKind;
   projectId?: string;
   toolId?: string;
+  /** Existing instructions used locally to avoid suggesting duplicate changes. */
   input?: string;
+  agentId?: string;
+  editable?: boolean;
   enabled?: boolean;
 }
 
@@ -66,6 +72,7 @@ export interface ProactiveSuggestion {
   /** Calculator price, cost, shipping, rate (5 = 5%), refund, ads. */
   variables?: Record<string, number>;
   existingId?: string;
+  intent?: "reuse" | "revise";
   source?: string;
   confidence?: number;
 }

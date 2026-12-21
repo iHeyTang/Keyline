@@ -1,3 +1,4 @@
+import { RevisionHistory } from "./ProactiveRevision";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
@@ -616,6 +617,7 @@ export interface PartnerSavePayload {
 
 export interface PartnerSettingsViewProps {
   organization?: Organization | null;
+  onRevisionSaved?: () => void;
   agents: AgentProfile[];
   providers: RuntimeProviderRecord[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
@@ -646,6 +648,7 @@ export interface PartnerSettingsViewProps {
 
 export function PartnerSettingsView({
   organization,
+  onRevisionSaved,
   agents,
   providers,
   activeRunCounts,
@@ -707,6 +710,7 @@ export function PartnerSettingsView({
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
   const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
@@ -2198,9 +2202,18 @@ export function PartnerSettingsView({
                         </Button>
                       </div>
                     )}
+                    {!creating && organization?.id && selectedAgent && selectedAgent.orgId === organization.id && (
+                      <RevisionHistory key={selectedAgent.id} id={selectedAgent.id} orgId={organization.id} kind="partner"
+                        onBusy={setRevisionBusy} disabled={saving || isDirty} original={selectedAgent.systemPrompt ?? ""}
+                        onRestored={detail => {
+                          setDraft(prev => ({ ...prev, systemPrompt: detail.body }));
+                          onRevisionSaved?.();
+                        }}/>
+                    )}
                     <div className="pp-set-card pp-set-card-editor">
                       <textarea
                         id="partner-prompt"
+                        disabled={revisionBusy}
                         className="pp-set-prompt"
                         rows={12}
                         value={draft.systemPrompt}
