@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import {
   BUILTIN_CLI_PRESETS,
   CliProcessAdapter,
@@ -26,10 +26,17 @@ import {
   LEGACY_DEFAULT_TASK_TIMEOUT_MS,
 } from "./workspace-store-mappers.ts";
 
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-approvals-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function writeMockRuntime(dir, name, source) {
+  const windows = process.platform === "win32";
+  const filename = windows ? name + ".mjs" : name;
+  const executable = join(dir, filename);
+  writeFileSync(executable, source, { mode: 0o755 });
+  if (!windows) return executable;
+
+  // Use the same Node launcher form as an installed CLI on Windows.
+  const launcher = join(dir, name + ".cmd");
+  writeFileSync(launcher, '@echo off\r\nnode "%~dp0' + filename + '" %*\r\n');
+  return launcher;
 }
 
 async function waitUntil(check, timeoutMs = 8_000, stepMs = 25) {
@@ -134,9 +141,9 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
   );
 
   // Store persists auto_approve cleanly on partner profile
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const store = new AgentStore(join(dir, "agent.sqlite"));
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const saved = store.workspace.upsertAgent({
     name: "测试伙伴",
     description: "验证 auto_approve",
@@ -156,9 +163,8 @@ test("buildClaudeControlArgs appends bidirectional stream-json and stdio permiss
 });
 
 test("Codex App Server runs with networkAccess=true and routes command/file/permission approvals through Keyline approval popups", async (t) => {
-  const dir = tempDir(t);
-  const mockCodex = join(dir, "codex");
-  writeFileSync(mockCodex, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -267,14 +273,12 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId, turnId, turn: { id: turnId, status: "completed", items: [], error: null } } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex",
@@ -340,9 +344,8 @@ rl.on("line", (line) => {
 });
 
 test("Claude Code bidirectional stream-json routes can_use_tool through popup approvals and caches session allow", async (t) => {
-  const dir = tempDir(t);
-  const mockClaude = join(dir, "claude");
-  writeFileSync(mockClaude, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockClaude = writeMockRuntime(dir, "claude", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -399,14 +402,12 @@ rl.on("line", (line) => {
     }
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:claude",
@@ -468,9 +469,9 @@ rl.on("line", (line) => {
 
 test("CliProcessAdapter auto-upgrades ACP-capable CLIs (e.g. agy) for interactive popup approvals and session allowlist", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  onCleanup(clearCliInteractiveProtocolCache);
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -530,15 +531,12 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
@@ -589,9 +587,8 @@ rl.on("line", (line) => {
 });
 
 test("Rejecting a live runtime permission approval inside a background Matter does not cancel the Matter", async (t) => {
-  const dir = tempDir(t);
-  const mockCodex = join(dir, "codex");
-  writeFileSync(mockCodex, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -615,14 +612,12 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thr-matter-1", turnId: "t1", turn: { id: "t1", status: "completed", items: [], error: null } } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex",
@@ -679,9 +674,9 @@ test("PauseableTimeout pauses countdown while waiting for human approval", async
 
 test("CliProcessAdapter falls back cleanly if an ACP-capable binary fails before session startup", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
-  const mockGemini = join(dir, "gemini");
-  writeFileSync(mockGemini, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  onCleanup(clearCliInteractiveProtocolCache);
+  const mockGemini = writeMockRuntime(dir, "gemini", `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
   console.log("Options:\\n  --acp  Experimental ACP mode");
@@ -693,13 +688,10 @@ if (args.includes("--acp")) {
 }
 console.log(JSON.stringify({ type: "message", role: "assistant", content: "FALLBACK_CLI_OK" }));
 console.log(JSON.stringify({ type: "result", status: "success" }));
-`, { mode: 0o755 });
+`);
 
   const adapter = new CliProcessAdapter();
-  t.after(() => {
-    adapter.dispose();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   const controller = new AbortController();
@@ -753,13 +745,11 @@ console.log(JSON.stringify({ type: "result", status: "success" }));
 });
 
 test("matter executionSafetyMode persists in SQLite across restart, propagates to subtasks/followups, and clears to inherit partner default", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   let store = new AgentStore(dir);
+  onCleanup(() => store?.close());
   let engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine?.close());
 
   // Partner without a bound external runtime provider so tasks stay queued cleanly for deterministic DB assertions
   const agent = engine.handle("agent_upsert", {
@@ -792,7 +782,9 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
 
   // Simulate app restart against the same SQLite directory
   engine.close();
+  engine = undefined;
   store.close();
+  store = undefined;
   store = new AgentStore(dir);
   engine = new AgentEngine(store, async () => ({}), () => {});
 
@@ -829,9 +821,8 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
 });
 
 test("Codex App Server supports live mid-turn turn/steer via matter_instruct without queueing a duplicate followup", async (t) => {
-  const dir = tempDir(t);
-  const mockCodex = join(dir, "codex");
-  writeFileSync(mockCodex, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -876,14 +867,12 @@ rl.on("line", (line) => {
     });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex-steer",
@@ -936,9 +925,8 @@ rl.on("line", (line) => {
 });
 
 test("matter_cancel_followup cancels only the queued item and matter_prioritize_followup interrupts active turn to run immediately", async (t) => {
-  const dir = tempDir(t);
-  const mockCodex = join(dir, "codex");
-  writeFileSync(mockCodex, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -982,14 +970,12 @@ rl.on("line", (line) => {
     });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex-int",
@@ -1070,8 +1056,7 @@ rl.on("line", (line) => {
 });
 
 test("idle matter_instruct and matter_retry_with_runtime start immediately without flashing followup_queued", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-no-queued-flash-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-no-queued-flash-");
 
   const mockCodex = join(dir, "mock-codex-immediate.mjs");
   writeFileSync(mockCodex, `#!/usr/bin/env node
@@ -1121,13 +1106,11 @@ rl.on("line", (line) => {
 
   const publishedSnapshots = [];
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), (snapshot) => {
     publishedSnapshots.push(snapshot);
   });
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex-no-flash",
@@ -1274,9 +1257,8 @@ rl.on("line", (line) => {
 });
 
 test("AgentEngine persists Codex MCP elicitation always-grants across channels, cascades parallel pending approvals, and supports revoke", async (t) => {
-  const dir = tempDir(t);
-  const mockCodex = join(dir, "codex");
-  writeFileSync(mockCodex, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  const mockCodex = writeMockRuntime(dir, "codex", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -1381,14 +1363,12 @@ rl.on("line", (line) => {
     maybeFinish();
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:codex-cua",
@@ -1535,7 +1515,8 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter safely bounds oversized multi-line agy CommandLine approvals and never crashes on callback errors", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  onCleanup(clearCliInteractiveProtocolCache);
   const longMultiLineCommand = [
     'S="/Users/dev/CodeRepo/superun"',
     'echo "=== macbuild local branches ==="',
@@ -1546,8 +1527,7 @@ test("AcpLocalAdapter safely bounds oversized multi-line agy CommandLine approva
   ].join("\n");
   const hugeExtraBlob = "z".repeat(40_000);
 
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -1602,15 +1582,12 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
@@ -1690,11 +1667,11 @@ rl.on("line", (line) => {
   //    sends a selected reject_once response back to ACP child, and NEVER produces an unhandledRejection.
   const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
   const adapter = new AcpLocalAdapter();
-  t.after(() => adapter.dispose());
   let unhandledCount = 0;
   const onUnhandled = () => { unhandledCount += 1; };
   process.on("unhandledRejection", onUnhandled);
-  t.after(() => process.off("unhandledRejection", onUnhandled));
+  onCleanup(() => process.off("unhandledRejection", onUnhandled));
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   await adapter.run({
@@ -1795,9 +1772,9 @@ test("PauseableTimeout supports activity-renewed idle watchdog, hard total ceili
 });
 
 test("WorkspaceStore upgrades legacy 15-minute channel guardrails while preserving explicit custom values", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const defaultCh = store.workspace.getChannel(DEFAULT_CHANNEL_ID);
   assert.equal(defaultCh.guardrails.taskTimeoutMs, DEFAULT_TASK_TOTAL_TIMEOUT_MS);
@@ -1847,7 +1824,7 @@ test("WorkspaceStore upgrades legacy 15-minute channel guardrails while preservi
 });
 
 test("Engine pauses active run timeout while blocked on MCP boss_ask_decision card", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const mockAgy = join(dir, "mock-agy-mcp-pause.mjs");
   writeFileSync(mockAgy, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1888,11 +1865,9 @@ rl.on("line", async (line) => {
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(async () => {
-    await engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = store.workspace.upsertProvider({
     id: "rt:acp-mcp-pause",
@@ -1962,7 +1937,7 @@ rl.on("line", async (line) => {
 });
 
 test("AcpLocalAdapter uses ACP-compliant selected reject_once, handles cancelled stopReason without bogus completion, and closes orphaned rejected tools", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
   const mockAcp = join(dir, "mock-acp-reject.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -2104,7 +2079,7 @@ rl.on("line", (line) => {
 
   const { AcpLocalAdapter } = await import("./runtime-adapter.ts");
   const adapter = new AcpLocalAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   const makeReq = (runId, prompt, onPermissionRequest) => ({
     runId,

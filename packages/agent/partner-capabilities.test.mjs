@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -21,12 +20,7 @@ import {
   FIRST_AGENT_DEFAULT_SKILL_IDS,
   WorkspaceStore,
 } from "./workspace-store.ts";
-
-function tempDir(t, prefix = "keyline-cap-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function mcpPost(url, token, body) {
   const res = await fetch(url, {
@@ -41,9 +35,9 @@ async function mcpPost(url, token, body) {
 }
 
 test("first agent in a new workspace gets default capability preset regardless of name; subsequent agents default to non-admin", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "影视工作室" });
   const first = store.workspace.upsertAgent({
@@ -80,9 +74,9 @@ test("first agent in a new workspace gets default capability preset regardless o
 });
 
 test("shared external MCP catalog supports CRUD, per-agent binding via serverIds, and cleanup on delete", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const pw = store.workspace.upsertMcpServer({
     id: "playwright",
@@ -131,10 +125,10 @@ test("shared external MCP catalog supports CRUD, per-agent binding via serverIds
 });
 
 test("legacy mcp_servers table without env_json / headers_json migrates cleanly", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const dbPath = join(dir, "legacy.sqlite");
   const db = new DatabaseSync(dbPath);
-  t.after(() => db.close());
+  onCleanup(() => db.close());
 
   db.exec(`
     CREATE TABLE mcp_servers (
@@ -174,7 +168,7 @@ test("legacy mcp_servers table without env_json / headers_json migrates cleanly"
 });
 
 test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed skills, and preserves user skills", (t) => {
-  const dir = tempDir(t);
+  const { dir } = createTemporaryDirectory(t, "keyline-cap-");
   const userSkillDir = join(dir, ".agents", "skills", "user-handwritten");
   mkdirSync(userSkillDir, { recursive: true });
   writeFileSync(join(userSkillDir, "SKILL.md"), "# User custom skill\n");
@@ -205,7 +199,7 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(existsSync(join(userSkillDir, "SKILL.md")), true);
 
   // Full directory skill package sync mirrors scripts (with +x), references, and prunes stale files
-  const pkgRoot = tempDir(t, "keyline-pkg-skill-");
+  const { dir: pkgRoot } = createTemporaryDirectory(t, "keyline-pkg-skill-");
   mkdirSync(join(pkgRoot, "scripts"), { recursive: true });
   mkdirSync(join(pkgRoot, "references"), { recursive: true });
   writeFileSync(join(pkgRoot, "SKILL.md"), buildSkillMarkdown({
@@ -236,7 +230,9 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.deepEqual(fullPkgThird.supportingFiles, ["references/old.md", "scripts/check.sh"]);
   const syncedScript = join(dir, ".agents", "skills", "full-pkg", "scripts", "check.sh");
   assert.ok(existsSync(syncedScript));
-  assert.ok((statSync(syncedScript).mode & 0o100) !== 0);
+  if (process.platform !== "win32") {
+    assert.ok((statSync(syncedScript).mode & 0o100) !== 0);
+  }
   assert.ok(existsSync(join(dir, ".agents", "skills", "full-pkg", "references", "old.md")));
 
   // Remove old.md from source package and re-sync -> stale file pruned in workspace
@@ -257,7 +253,7 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(foundFullPkg.resourceSummary.scripts, 1);
 
   // Release and Dev instances sharing one workspace never prune or overwrite each other's managed skills
-  const sharedRepo = tempDir(t, "keyline-shared-skills-");
+  const { dir: sharedRepo } = createTemporaryDirectory(t, "keyline-shared-skills-");
   const releaseSkill = {
     id: "release-only-skill",
     name: "正式版技能",
@@ -323,7 +319,9 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   const rtScript = join(runtimeDir, "full-pkg", "scripts", "check.sh");
   assert.ok(existsSync(rtSkillDoc));
   assert.equal(statSync(rtSkillDoc).mode & 0o222, 0, "runtime SKILL.md should be read-only");
-  assert.ok((statSync(rtScript).mode & 0o100) !== 0, "runtime script should remain executable");
+  if (process.platform !== "win32") {
+    assert.ok((statSync(rtScript).mode & 0o100) !== 0, "runtime script should remain executable");
+  }
   assert.equal(statSync(rtScript).mode & 0o222, 0, "runtime script should be read-only");
   // Re-syncing and pruning previously read-only directories succeeds without EACCES
   const rtSync2 = syncAgentRuntimeSkills(runtimeDir, [skillA], { readOnly: true });
@@ -331,7 +329,7 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(existsSync(join(runtimeDir, "full-pkg")), false);
 
   // cleanupLegacyManagedWorkspaceSkills removes only this instance's old .keyline-managed folders and preserves user skills
-  const legacyRepo = tempDir(t, "keyline-legacy-cleanup-");
+  const { dir: legacyRepo } = createTemporaryDirectory(t, "keyline-legacy-cleanup-");
   syncAgentSkillsToWorkspace(legacyRepo, [skillA], { ownerId: "dev.keyline.launcher" });
   const handWritten = join(legacyRepo, ".agents", "skills", "user-own");
   mkdirSync(handWritten, { recursive: true });
@@ -340,7 +338,7 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(existsSync(join(legacyRepo, ".agents", "skills", "motion-director")), false);
   assert.equal(existsSync(join(handWritten, "SKILL.md")), true);
 
-  const emptyAfterCleanup = tempDir(t, "keyline-legacy-empty-");
+  const { dir: emptyAfterCleanup } = createTemporaryDirectory(t, "keyline-legacy-empty-");
   syncAgentSkillsToWorkspace(emptyAfterCleanup, [skillA], { ownerId: "dev.keyline.launcher" });
   cleanupLegacyManagedWorkspaceSkills(emptyAfterCleanup, { ownerId: "dev.keyline.launcher" });
   assert.equal(existsSync(join(emptyAfterCleanup, ".agents")), false, "empty .agents folder should be removed cleanly");
@@ -362,9 +360,9 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
 });
 
 test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provisions skills, shared MCP, and seedFiles", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "测试团队" });
   const adminAgent = store.workspace.upsertAgent({
@@ -391,7 +389,7 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
     onMatterChanged: () => { matterChangedCount += 1; },
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
 
   const taskDir = join(dir, "task");
   const cwd = join(dir, "cwd");
@@ -703,9 +701,9 @@ test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provi
 });
 
 test("runtime_list_providers and team_upsert_agent support inspecting models, switching engines, and clearing stale model overrides", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const codexProvider = store.workspace.upsertProvider({
     id: "rt:codex",
@@ -779,7 +777,7 @@ test("runtime_list_providers and team_upsert_agent support inspecting models, sw
       status: provider.available ? "ok" : "unavailable",
     }),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
 
   const run = store.begin({
     requestId: "rt-mcp-switch-1",
@@ -889,9 +887,9 @@ test("runtime_list_providers and team_upsert_agent support inspecting models, sw
 });
 
 test("any specialist partner in foreground chat can launch a background Matter via matter_create", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "视频工作室" });
   const lead = store.workspace.upsertAgent({
@@ -922,7 +920,7 @@ test("any specialist partner in foreground chat can launch a background Matter v
     requestApproval: async () => "approved",
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
 
   const dmChannel = store.workspace.ensureAgentDirectChannel(motionDirector);
   const taskDir = join(dir, "task-dir");

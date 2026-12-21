@@ -48,8 +48,10 @@ jobs:
 
       - name: Run standalone Keyline regression suite
         run: npm run test:core
+        timeout-minutes: 20
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
+          KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
 
       - name: Rust check (zero warnings)
         run: cargo check --manifest-path src-tauri/Cargo.toml

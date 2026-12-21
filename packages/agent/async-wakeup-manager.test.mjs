@@ -42,10 +42,13 @@ function parseMcpToolResult(rpcRes) {
 
 test("command_poll regex_not_match detects approval & rejection, and treats non-zero exit as probe error instead of false match", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-aw-cmd-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const db = new DatabaseSync(join(dir, "test.sqlite"));
-  t.after(() => db.close());
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const store = new AsyncWakeupStore(db);
   store.initialize();
 
@@ -53,8 +56,7 @@ test("command_poll regex_not_match detects approval & rejection, and treats non-
   writeFileSync(statusFile, "BU1: 申请中\nBU5: 申请中\n", "utf8");
 
   const wakeups = [];
-  const manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
-  t.after(() => manager.stop());
+  manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
 
   const watch = manager.create({
     kind: "command_poll",
@@ -67,7 +69,7 @@ test("command_poll regex_not_match detects approval & rejection, and treats non-
     maxConsecutiveErrors: 3,
     defaultCwd: dir,
     config: {
-      command: `cat "${statusFile}"`,
+      command: process.platform === "win32" ? "type ops-status.txt" : "cat ops-status.txt",
       matchMode: "regex_not_match",
       matchPattern: "申请中|待审批",
     },
@@ -105,16 +107,19 @@ test("command_poll regex_not_match detects approval & rejection, and treats non-
 
 test("http_poll supports json_equals and output_change with baseline seeding", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-aw-http-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const db = new DatabaseSync(join(dir, "test.sqlite"));
-  t.after(() => db.close());
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const store = new AsyncWakeupStore(db);
   store.initialize();
 
   let statusVal = "pending";
   const wakeups = [];
-  const manager = new AsyncWakeupManager({
+  manager = new AsyncWakeupManager({
     store,
     onWakeup: (ev) => wakeups.push(ev),
     fetcher: async () => ({
@@ -123,7 +128,6 @@ test("http_poll supports json_equals and output_change with baseline seeding", a
       text: JSON.stringify({ data: { approval: { status: statusVal } } }),
     }),
   });
-  t.after(() => manager.stop());
 
   const watch = manager.create({
     kind: "http_poll",
@@ -154,16 +158,18 @@ test("http_poll supports json_equals and output_change with baseline seeding", a
 
 test("connector_event real-time subscription matches group message and cancels same-group command_poll sibling", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-aw-conn-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const db = new DatabaseSync(join(dir, "test.sqlite"));
-  t.after(() => db.close());
+  let manager;
+  t.after(() => {
+    manager?.stop();
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
   const store = new AsyncWakeupStore(db);
   store.initialize();
 
   const wakeups = [];
-  const manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
-  t.after(() => manager.stop());
+  manager = new AsyncWakeupManager({ store, onWakeup: (ev) => wakeups.push(ev) });
 
   const pollWatch = manager.create({
     kind: "command_poll",
@@ -245,18 +251,26 @@ test("connector_event real-time subscription matches group message and cancels s
 
 test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, timeout, and SQLite restart durability", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-aw-multi-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const dbPath = join(dir, "durable.sqlite");
-  const db1 = new DatabaseSync(dbPath);
-  const store1 = new AsyncWakeupStore(db1);
+  let db = new DatabaseSync(dbPath);
+  let manager;
+  let cliServer;
+  t.after(async () => {
+    manager?.stop();
+    try {
+      await cliServer?.stop();
+    } finally {
+      db?.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+  const store1 = new AsyncWakeupStore(db);
   store1.initialize();
 
   const wakeups = [];
   const silentExpired = [];
   const readyMatters = new Set();
 
-  let cliServer;
   const manager1 = new AsyncWakeupManager({
     store: store1,
     onWakeup: (ev) => wakeups.push(ev),
@@ -267,6 +281,7 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
       return info?.running ? `http://127.0.0.1:${info.port}` : undefined;
     },
   });
+  manager = manager1;
 
   cliServer = new LocalCliServer({
     dataDir: dir,
@@ -274,10 +289,6 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
     onWakeSignal: (token, payload, meta) => manager1.handleWebhookSignal(token, payload, meta),
   });
   await cliServer.start();
-  t.after(async () => {
-    manager1.stop();
-    await cliServer.stop();
-  });
 
   // 1. webhook_signal via live loopback HTTP POST /wake/<token>
   const sigWatch = manager1.create({
@@ -293,6 +304,7 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
   // Bad token -> 404
   const badRes = await fetch(`${sigWatch.signalUrl}bad`, { method: "POST", body: "{}" });
   assert.equal(badRes.status, 404);
+  await badRes.text();
 
   // Valid token -> 200 & wakes immediately
   const okRes = await fetch(sigWatch.signalUrl, {
@@ -301,6 +313,7 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
     body: JSON.stringify({ deploy: "green", buildId: 42 }),
   });
   assert.equal(okRes.status, 200);
+  await okRes.text();
   assert.equal(wakeups.length, 1);
   assert.ok(wakeups[0].evidence.includes('"buildId": 42'));
 
@@ -359,11 +372,12 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
   }, now);
 
   manager1.stop();
-  db1.close();
+  manager = undefined;
+  db.close();
+  db = undefined;
 
-  const db2 = new DatabaseSync(dbPath);
-  t.after(() => db2.close());
-  const store2 = new AsyncWakeupStore(db2);
+  db = new DatabaseSync(dbPath);
+  const store2 = new AsyncWakeupStore(db);
   store2.initialize();
   const wakeupsAfterRestart = [];
   const manager2 = new AsyncWakeupManager({
@@ -371,7 +385,7 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
     onWakeup: (ev) => wakeupsAfterRestart.push(ev),
     onSilentExpire: (w) => silentExpired.push(w),
   });
-  t.after(() => manager2.stop());
+  manager = manager2;
 
   assert.equal(manager2.listActiveSummaries().length, 2);
 
@@ -391,16 +405,18 @@ test("file_event, webhook_signal (HTTP /wake/<token>), timer, matter_event, time
 
 test("AgentEngine + MCP integration: wakeup_watch tools, Matter status retention, readonly guard, and wakeup followup", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-aw-engine-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
-
   const mcp = engine["mcp"];
+  t.after(async () => {
+    try {
+      await mcp.close();
+    } finally {
+      engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
   const secretary = store.workspace.getSecretaryAgent();
   const orgId = store.workspace.getActiveOrganizationId();
 

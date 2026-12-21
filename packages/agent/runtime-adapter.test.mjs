@@ -28,6 +28,7 @@ import { RUNTIME_ENGINE_CATALOG, findRuntimeCatalogEntry } from "./runtime-catal
 import { parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 const SAMPLE_VARS = {
   cwd: "/tmp/keyline-org-workspace",
@@ -1253,8 +1254,7 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
 });
 
 test("Codex App Server passes developerInstructions on thread/start & thread/resume without duplicating systemContext in turn/start", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-devinst-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-devinst-");
   const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1289,6 +1289,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
   const provider = {
     id: "rt:codex-devinst",
     name: "Codex",
@@ -1357,7 +1358,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter sends systemContext once on fresh session, skips on unchanged resume, and refreshes on change", async (t) => {
   clearDeliveredSystemContextCache();
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-sysdedup-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-sysdedup-");
   const mockAcp = join(dir, "mock-acp-dedup.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1378,10 +1379,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => {
-    adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => adapter.dispose());
 
   const provider = {
     id: "rt:acp-dedup",
@@ -1455,8 +1453,7 @@ rl.on("line", (line) => {
 });
 
 test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-claude-syssep-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-syssep-");
   const mockClaude = join(dir, process.platform === "win32" ? "claude.mjs" : "claude");
   writeFileSync(mockClaude, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1484,6 +1481,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
   const provider = {
     id: "rt:claude-sep",
     name: "Claude Code",
@@ -1542,7 +1540,7 @@ rl.on("line", (line) => {
 });
 
 test("AcpLocalAdapter suppresses historical session/load replay updates and prefers session/resume when advertised", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-replay-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-replay-");
   const mockLoadOnly = join(dir, "mock-acp-load.mjs");
   writeFileSync(mockLoadOnly, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1598,10 +1596,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => {
-    adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => adapter.dispose());
 
   const baseAgent = {
     id: "agent:acp-replay",
@@ -1689,7 +1684,7 @@ rl.on("line", (line) => {
 });
 
 test("AcpLocalAdapter promotes pre-tool progress narration to thinking instead of concatenating it into finalText", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-narration-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-narration-");
   const mockNarration = join(dir, "mock-acp-narration.mjs");
   writeFileSync(mockNarration, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1717,10 +1712,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => {
-    adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   await adapter.run({
@@ -1772,7 +1764,7 @@ rl.on("line", (line) => {
 });
 
 test("AcpLocalAdapter preserves streamed final answer when an earlier background tool completes late", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-late-tool-end-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-late-tool-end-");
   const mockLateTool = join(dir, "mock-acp-late-tool.mjs");
   writeFileSync(mockLateTool, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1807,10 +1799,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => {
-    adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   await adapter.run({
@@ -1866,8 +1855,7 @@ rl.on("line", (line) => {
 });
 
 test("CliProcessAdapter preserves streamed answer on late tool_end while still promoting pre-tool narration before one-shot tools", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-cli-late-tool-end-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-late-tool-end-");
 
   const mockCli = join(dir, "mock-cli-late-tool.mjs");
   writeFileSync(mockCli, `#!/usr/bin/env node
@@ -1916,7 +1904,7 @@ console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-ack", type
   };
 
   const adapter = new CliProcessAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   await adapter.run({
@@ -1945,8 +1933,7 @@ console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-ack", type
 });
 
 test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-stable-roots-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-stable-roots-");
   const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1988,6 +1975,7 @@ rl.on("line", (line) => {
   writeFileSync(imgPath, Buffer.from([137, 80, 78, 71]));
 
   const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
   const provider = {
     id: "rt:codex-stable",
     name: "Codex",
@@ -2066,7 +2054,7 @@ rl.on("line", (line) => {
 });
 
 test("AcpLocalAdapter prefers HTTP MCP when advertised, refreshes rotated per-run tokens on warm resume, and falls back to stdio otherwise", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-mcp-http-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-mcp-http-");
   const mockHttpAcp = join(dir, "mock-http-acp.mjs");
   writeFileSync(mockHttpAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -2124,10 +2112,7 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => {
-    adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => adapter.dispose());
 
   const makeAgent = (providerId) => ({
     id: `agent:${providerId}`,
@@ -2242,8 +2227,7 @@ rl.on("line", (line) => {
 });
 
 test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-activity-timeout-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-activity-timeout-");
 
   const mockAcp = join(dir, "mock-acp-timeout.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
@@ -2327,7 +2311,7 @@ rl.on("line", (line) => {
   };
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   // 1. Active streaming (~770ms across 8 ticks) exceeds idleTimeoutMs (500ms) but succeeds cleanly!
   const ev1 = [];
@@ -2431,8 +2415,7 @@ rl.on("line", (line) => {
 });
 
 test("CliProcessAdapter renews inactivity timeout on active stdout and fails quickly on silent hang", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-cli-activity-timeout-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-activity-timeout-");
 
   const mockCli = join(dir, "mock-cli-timeout.mjs");
   writeFileSync(mockCli, `#!/usr/bin/env node
@@ -2485,7 +2468,7 @@ if (mode.includes("cli-active-1")) {
   };
 
   const adapter = new CliProcessAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   // 1. Active CLI output (~770ms across 8 chunks) survives 500ms idleTimeoutMs
   const ev1 = [];
@@ -2529,8 +2512,7 @@ if (mode.includes("cli-active-1")) {
 });
 
 test("CliProcessAdapter forwards request.extraWritableDirs in non-readonly modes and omits them in readonly mode", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-extra-writable-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-extra-writable-");
 
   const larkConfigDir = join(dir, ".lark-cli");
   const larkTokenDir = join(dir, "lark-token-store");
@@ -2578,7 +2560,7 @@ console.log(JSON.stringify({ argv: process.argv.slice(2) }));
   };
 
   const adapter = new CliProcessAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   // 1. auto_approve mode forwards request.extraWritableDirs
   const evAuto = [];

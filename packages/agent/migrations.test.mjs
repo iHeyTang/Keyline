@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   DatabaseSchemaTooNewError,
   LATEST_LOCAL_SCHEMA_VERSION,
@@ -155,7 +156,7 @@ test("architecture guardrail: no sub-store initialize() runs ALTER TABLE or star
     "staged-action-store.ts",
     "fts-search.ts",
   ];
-  const baseDir = new URL("./", import.meta.url).pathname;
+  const baseDir = fileURLToPath(new URL("./", import.meta.url));
   for (const rel of storeFiles) {
     const src = readFileSync(join(baseDir, rel), "utf8");
     const initStart = src.indexOf("initialize(");

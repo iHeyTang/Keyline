@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function callMcpTool(url, token, name, args = {}) {
   const res = await fetch(url, {
@@ -23,14 +23,11 @@ async function callMcpTool(url, token, name, args = {}) {
 }
 
 test("legacy scope fields cannot bind tools and project quick actions still work", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-proj-scope-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-proj-scope-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "研发团队", mission: "交付" });
   const projA = engine.handle("project_upsert", { orgId: org.id, name: "superun", color: "#2563eb" });
@@ -108,18 +105,15 @@ test("legacy scope fields cannot bind tools and project quick actions still work
 });
 
 test("package imports cannot grant filesystem context or inject project variables", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-proj-ctx-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-proj-ctx-");
   const repoDir = join(dir, "superun-repo");
   mkdirSync(repoDir, { recursive: true });
   writeFileSync(join(repoDir, "README.md"), "# superun repo\n", "utf8");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "研发团队", mission: "交付" });
   const proj = engine.handle("project_upsert", {
@@ -196,9 +190,9 @@ test("package imports cannot grant filesystem context or inject project variable
 });
 
 test("MCP returns the same allowed tools inside and outside a project", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-mcp-proj-tools-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mcp-proj-tools-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const bridge = new LocalMcpBridge(store, {
     hostCall: async () => ({}),
     onTaskCreated: () => {},
@@ -209,10 +203,7 @@ test("MCP returns the same allowed tools inside and outside a project", async (t
     onToolChanged: () => {},
     listRunningAgentCounts: () => ({}),
   });
-  t.after(async () => {
-    await bridge.close();
-    store.close();
-  });
+  onCleanup(() => bridge.close());
 
   const org = store.workspace.upsertOrganization({ name: "研发团队", mission: "交付" });
   const agent = store.workspace.upsertAgent({
@@ -304,19 +295,16 @@ test("MCP returns the same allowed tools inside and outside a project", async (t
 });
 
 test("legacy run parameters cannot redirect storage or clear the entire data directory", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-proj-bound-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-proj-bound-");
   const repoA = join(dir, "repo-alpha");
   const repoB = join(dir, "repo-beta");
   mkdirSync(repoA, { recursive: true });
   mkdirSync(repoB, { recursive: true });
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "研发团队", mission: "交付" });
   const projA = engine.handle("project_upsert", {

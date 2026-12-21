@@ -33,11 +33,13 @@ function fixture(t, initial = {}, extra = {}) {
 
 test("expanding an existing folder event seeds the new range once, preserves ignored files and survives restart", async t => {
   const dir = mkdtempSync(join(tmpdir(), "kl-events-"));
+  const source = { kind: "folder", folderPath: dir, extensions: [".csv"], seedExisting: false };
+  let restartedEngine;
+  t.after(() => restartedEngine?.stop());
+  const { store, id, current, revise, receipts, created, db, deps, poll, engine } = fixture(t, { source });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "ignore.csv"), "original");
   writeFileSync(join(dir, "older.pdf"), "stored already");
-  const source = { kind: "folder", folderPath: dir, extensions: [".csv"], seedExisting: false };
-  const { store, id, current, revise, receipts, created, db, deps, poll, engine } = fixture(t, { source });
   assert.equal((await poll()).dispatched, 1);
   const entityKey = "fs:" + join(dir, "ignore.csv");
   store.setEntityStatus(id, entityKey, "ignored");
@@ -48,8 +50,7 @@ test("expanding an existing folder event seeds the new range once, preserves ign
   assert.equal(revise(next).seeded, false);
   assert.equal(store.listFlowRuns(id).length, 1);
   const restartedStore = new SignalFlowStore(db);
-  const restartedEngine = new SignalFlowEngine({ ...deps, store: restartedStore });
-  t.after(() => restartedEngine.stop());
+  restartedEngine = new SignalFlowEngine({ ...deps, store: restartedStore });
   assert.equal((await restartedEngine.pollFlowNow(id)).seeded, true);
   assert.equal(current().triggerCount, 1);
   assert.equal(store.getEntityState(id, entityKey).status, "ignored");
