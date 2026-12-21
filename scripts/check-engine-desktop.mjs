@@ -145,7 +145,7 @@ async function runChecks(worker) {
   let errors=0;
   if (process.env.ENGINE_BIN) {
     try {await discovery();} catch {console.log("ENGINE retry cold discovery");await discovery();}
-    await realLocalClients(trial,conversation);
+    await realLocalClients(trial,conversation,detected);
     assert.equal((await cli("status")).pid,worker.pid);
     assert.equal(errors,0);
     return;
@@ -364,7 +364,7 @@ async function serveLocalModel(req,res) {
   return true;
 }
 
-async function realLocalClients(trial,conversation) {
+async function realLocalClients(trial,conversation,detected) {
   for(const name of ["gemini","opencode","codex","claude"]){
     const label="local-"+name;
     await trial(label,async()=>{
