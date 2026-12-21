@@ -1554,6 +1554,7 @@ export const TasksView = memo(function TasksView({
     })();
 
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
+    const timestamp = <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>;
 
     return (
       <div
@@ -1641,35 +1642,31 @@ export const TasksView = memo(function TasksView({
                 }}
               >{matter.task.title}</span>
             )}
-            {!isRenamingRow && (
-              <span className="pp-task-rail-tail">
-                <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>
-                {hasMenu && (
-                  <button
-                    type="button"
-                    className="pp-task-rail-more"
-                    data-no-task-drag="true"
-                    aria-label={tr("更多任务操作：{title}", "More task actions: {title}", { title: matter.task.title })}
-                    aria-haspopup="menu"
-                    aria-expanded={isMenuOpen && railPopup.kind === "menu"}
-                    onPointerDown={(e) => e.stopPropagation()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const anchorEl = e.currentTarget;
-                      setRailPopup((current) => current?.anchorEl === anchorEl
-                        ? null
-                        : { kind: "menu", matterId: matter.task.id, anchorEl });
-                    }}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                      <circle cx="3.5" cy="8" r="1.2" />
-                      <circle cx="8" cy="8" r="1.2" />
-                      <circle cx="12.5" cy="8" r="1.2" />
-                    </svg>
-                  </button>
-                )}
-              </span>
-            )}
+            {!isRenamingRow && (hasMenu ? (
+              <button
+                type="button"
+                className="pp-task-rail-more"
+                data-no-task-drag="true"
+                aria-label={tr("更多任务操作：{title}", "More task actions: {title}", { title: matter.task.title })}
+                aria-haspopup="menu"
+                aria-expanded={isMenuOpen && railPopup.kind === "menu"}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const anchorEl = e.currentTarget;
+                  setRailPopup((current) => current?.anchorEl === anchorEl
+                    ? null
+                    : { kind: "menu", matterId: matter.task.id, anchorEl });
+                }}
+              >
+                {timestamp}
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3.5" cy="8" r="1.2" />
+                  <circle cx="8" cy="8" r="1.2" />
+                  <circle cx="12.5" cy="8" r="1.2" />
+                </svg>
+              </button>
+            ) : timestamp)}
           </div>
           <div className="pp-task-rail-sub">
             {statusTag && (
