@@ -372,7 +372,7 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.match(glyphSrc, /if \(kind === "unseen_reply"\)[\s\S]*?data-tone="ready"/);
   assert.match(glyphSrc, /if \(kind === "seen_pending"\)[\s\S]*?data-tone="purple"/);
   assert.match(glyphSrc, /if \(kind === "shelved".*\)\s*\{\s*return <PauseCircleGlyph/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id, "shelve"[^<]*<PauseCircleGlyph/);
+  assert.match(viewsSrc, /confirmAction\("shelve"\)[^<]*<PauseCircleGlyph/);
   assert.match(xraySrc, /composerStateTone === "waiting" \? \(\s*<PauseCircleGlyph/);
   assert.match(partnerTasksSrc, /resolveMatterSidebarStatus/);
   assert.match(partnerTasksSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
@@ -589,7 +589,7 @@ test("resolveMatterInteractionState strictly separates awaiting_approval from ne
   assert.match(xraySrc, /const interactionState = resolveMatterInteractionState\(matter, interactionCtx\);/);
   assert.match(xraySrc, /\{interactionState === "awaiting_approval" && \(\s*<ComposerApprovalDock/);
   assert.match(xraySrc, /const showMarkCompleteAction = canMarkMatterComplete\(interactionState\)/);
-  assert.match(viewsSrc, /const canCloseCtx = !isPartnerSetupPending\(ctxMatter\) && canMarkMatterComplete\(ctxState\);/);
+  assert.match(viewsSrc, /const setupPending = isPartnerSetupPending\(matter\);\s*const canComplete = !setupPending && canMarkMatterComplete\(state\);/);
   assert.match(storeSrc, /const interactionState: MatterInteractionState =/);
   assert.match(storeSrc, /=== "needs_review";/);
 });

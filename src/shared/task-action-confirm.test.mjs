@@ -41,19 +41,22 @@ test("formatProjectMoveConfirmPrompt formats target project and unassigned promp
   assert.equal(formatProjectMoveConfirmPrompt("   "), "移出至「未分类」？");
 });
 
-test("task rail hover actions, header status bar actions, and project move picker require second-step confirmation", () => {
+test("task rail menu actions, header status bar actions, and project move picker require second-step confirmation", () => {
   const viewsSrc = readFileSync(new URL("../panels/PaperclipViews.tsx", import.meta.url), "utf8");
   const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const pickerSrc = readFileSync(new URL("../panels/TaskProjectPickerPopover.tsx", import.meta.url), "utf8");
   const cssSrc = readFileSync(new URL("../panels/styles/desk-workbench-and-rail.css", import.meta.url), "utf8");
 
-  // Task rail hover actions route disposition changes through TaskActionConfirmPopover
+  // Both rail entry points use one menu. Only its confirmation can change disposition.
   assert.match(viewsSrc, /<TaskActionConfirmPopover\b/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"shelve"/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"resume"/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"complete"/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"reopen"/);
-  assert.doesNotMatch(viewsSrc, /void runQuickDisposition\(matter\.task\.id,/);
+  for (const kind of ["shelve", "resume", "complete", "reopen"]) {
+    assert.ok(viewsSrc.includes('onClick={() => confirmAction("' + kind + '")}'));
+  }
+  assert.match(viewsSrc, /setRailPopup\(\{ \.\.\.railPopup, kind: action \}\)/);
+  assert.equal(viewsSrc.match(/runQuickDisposition\(/g)?.length, 1);
+  assert.match(viewsSrc, /onConfirm=\{\(\) => runQuickDisposition\(/);
+
+  assert.match(viewsSrc, /onSecondaryAction=\{kind === "shelve" && onRequestWaitMatter/);
 
   // Task detail header bar and compact overflow menu route disposition changes through TaskActionConfirmPopover
   assert.match(xraySrc, /<TaskActionConfirmPopover\b/);

@@ -81,6 +81,36 @@ test("task rail descriptions stay plain text for files, documents, approvals and
     ["图册.html", "报告 · v3", "确认发送报告", "详见 https://example.org"].sort());
 });
 
+test("each task rail row exposes only one More menu when actions are available", async () => {
+  const { TasksView } = await views;
+  // Render one group at a time so even the shelved and completed groups start expanded.
+  for (const disposition of ["needs_action", "waiting", "closed"]) {
+    const title = `图册任务-${disposition}`;
+    const matter = {
+      task: { id: disposition, title, text: "", status: "completed", updatedAt: 10 },
+      matterPhase: "completed", disposition, lastDeliveredAt: 10, pendingDecisionCount: 0,
+      latestDeliverable: { kind: "artifact", id: "html", name: "图册.html" },
+    };
+    const rowActions = (callbacks) => {
+      const html = render(TasksView, { projects, agents: [], schedules: [], approvals: [], matters: [matter], ...callbacks });
+      const row = html.match(/class="pp-task-rail-item"([\s\S]*?)<\/aside>/)?.[1];
+      assert.ok(row, title);
+      assert.match(row, /class="pp-task-rail-time"/);
+      return row.match(/<(?:button|a)\b[^>]*>/g) ?? [];
+    };
+    assert.deepEqual(rowActions({}), []);
+    const actions = rowActions({
+      onMoveMatterToProject() {}, onRenameMatter() {}, onDeleteMatter() {},
+      onSetMatterDisposition() {}, onRequestWaitMatter() {},
+    });
+    assert.equal(actions.length, 1, title);
+    assert.match(actions[0], /class="pp-task-rail-more"/);
+    assert.match(actions[0], /aria-haspopup="menu"/);
+    assert.match(actions[0], /aria-expanded="false"/);
+    assert.ok(actions[0].match(/aria-label="([^"]+)"/)?.[1].includes(title));
+  }
+});
+
 test("legacy tools are available together without a project, including after archival", async () => {
   const { ToolsWorkspaceView, ToolSettingsModal } = await views;
   for (const availableProjects of [[], projects]) {

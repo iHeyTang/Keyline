@@ -160,13 +160,13 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(cssSrc, /\.pp-task-rail-tools-pane\[data-has-items="true"\]\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-proj-entry\b/);
 
-  // Task rail and tool row hover action fade masks reach full opacity strictly before the first icon button
-  const hoverMaskMatch = cssSrc.match(/^\.pp-task-rail-hover-actions\s*\{[\s\S]*?\}/m);
-  assert.ok(hoverMaskMatch, "Expected .pp-task-rail-hover-actions CSS block");
-  const hoverPad = Number(hoverMaskMatch[0].match(/padding-left:\s*(\d+)px/)?.[1] ?? 0);
-  const hoverOpaqueStop = Number(hoverMaskMatch[0].match(/var\(--pp-rail-mask-bg\)\s+(\d+)px/)?.[1] ?? 999);
-  assert.ok(hoverPad >= 30 && hoverOpaqueStop > 0 && hoverOpaqueStop < hoverPad,
-    `Expected opaque fade stop (${hoverOpaqueStop}px) strictly inside padding-left (${hoverPad}px)`);
+  // Task rows swap the timestamp for one menu trigger. Tool rows keep their action mask.
+  assert.doesNotMatch(viewsSrc + cssSrc, /pp-task-rail-hover-actions|pp-task-rail-icon-btn/);
+  assert.match(cssSrc, /\.pp-task-rail-more\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(cssSrc, /\.pp-task-rail-item:is\(:hover,[^{]*:focus-visible[^{]*\.pp-task-rail-more\s*\{[^}]*pointer-events:\s*auto/);
+  assert.match(viewsSrc, /onContextMenu=\{[^}]*setRailPopup\(\{ kind: "menu", matterId: matter\.task\.id, anchorPoint:/);
+  assert.match(viewsSrc, /className="pp-task-rail-more"[\s\S]*?e\.stopPropagation\(\)[\s\S]*?setRailPopup\([\s\S]*?kind: "menu", matterId: matter\.task\.id, anchorEl/);
+  assert.equal(viewsSrc.match(/<TaskProjectPickerPopover\b/g)?.length, 1);
 
   const toolMaskMatch = cssSrc.match(/^\.pp-task-rail-tool-actions\s*\{[\s\S]*?\}/m);
   assert.ok(toolMaskMatch, "Expected .pp-task-rail-tool-actions CSS block");
@@ -195,16 +195,15 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已搁置"|\{tr\("已搁置",)/);
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已完成"|\{tr\("已完成",)/);
   assert.match(viewsSrc, /waitingMatters\.map\(renderSidebarMatterItem\)/);
-  assert.match(viewsSrc, /aria-label=\{(?:`搁置任务 \$\{matter\.task\.title\}`|tr\("搁置任务 \{title\}",[^)]*\))\}/);
-  assert.match(viewsSrc, /aria-label=\{(?:`恢复处理 \$\{matter\.task\.title\}`|tr\("恢复处理 \{title\}",[^)]*\))\}/);
+  assert.match(viewsSrc, /canShelve && onSetMatterDisposition &&[\s\S]*?confirmAction\("shelve"\)/);
+  assert.match(viewsSrc, /canResume && onSetMatterDisposition &&[\s\S]*?confirmAction\("resume"\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">(?:修改搁置条件|\{tr\("修改搁置条件",[^}]*\})<\/span>/);
 
   // Task topbar, Info tab status label, two-step confirmation for task state mutations, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
   const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
   assert.match(xraySrc, /if \(showShelveAction && onSetDisposition\)/);
   assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
-  assert.match(viewsSrc, /runQuickDisposition\(confirmMatter\.task\.id,\s*"waiting"\)/);
-  assert.match(viewsSrc, /toggleRailActionConfirm\(matter\.task\.id,\s*"shelve"/);
+  assert.match(viewsSrc, /onConfirm=\{\(\) => runQuickDisposition\(ctxMatter\.task\.id,\s*kind === "shelve" \? "waiting"/);
   assert.match(xraySrc, /openActionConfirm\("shelve",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">(?:设置搁置条件…|\{tr\("设置搁置条件…",[^}]*\})<\/span>/);
   assert.match(waitModalSrc, /className="pp-wait-dep-trigger"/);
