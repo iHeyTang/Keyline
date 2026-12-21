@@ -868,13 +868,16 @@ export class SignalFlowStore {
       input.summary,
       createdAt,
     );
-    // Prune older run logs per flow to keep DB lean (retain latest 300)
+    // Keep all dispatches that still count towards today's limit. A burst
+    // of queued items must not evict them from the last 300 activity rows.
+    const midnight = new Date(createdAt).setHours(0, 0, 0, 0);
     this.db.prepare(`
       DELETE FROM signal_flow_runs
-      WHERE flow_id = ? AND id NOT IN (
-        SELECT id FROM signal_flow_runs WHERE flow_id = ? ORDER BY created_at DESC LIMIT 300
-      )
-    `).run(input.flowId, input.flowId);
+      WHERE flow_id = ? AND (created_at < ? OR outcome NOT IN ('dispatched', 'updated_linked'))
+        AND id NOT IN (
+          SELECT id FROM signal_flow_runs WHERE flow_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 300
+        )
+    `).run(input.flowId, midnight, input.flowId);
     return {
       id,
       flowId: input.flowId,
@@ -916,8 +919,9 @@ export class SignalFlowStore {
 
   enqueueBatchSignal(flowId: string, entityKey: string, signal: unknown, windowSec: number, now = Date.now()): void {
     const existingEarliest = this.db.prepare(
-      `SELECT MIN(flush_after) AS earliest FROM signal_flow_pending_batches WHERE flow_id = ?`,
-    ).get(flowId) as { earliest?: number | null } | undefined;
+      `SELECT MIN(flush_after) AS earliest FROM signal_flow_pending_batches
+       WHERE flow_id = ? AND flush_after > ? AND flush_after < ?`,
+    ).get(flowId, now, Number.MAX_SAFE_INTEGER) as { earliest?: number | null } | undefined;
     const flushAfter = typeof existingEarliest?.earliest === "number" && existingEarliest.earliest > now
       ? existingEarliest.earliest
       : now + Math.max(5, windowSec) * 1000;
@@ -934,31 +938,31 @@ export class SignalFlowStore {
     return rows.map((r) => r.flow_id);
   }
 
-  drainBatchForFlow(flowId: string): PendingBatchSignalRow[] {
-    const rows = this.db.prepare(`
-      SELECT id, flow_id, entity_key, signal_json, created_at, flush_after
+  // Read one window at a time. A delivery keeps its rows until the target
+  // acknowledges it, even after a process restart, pause or governor delay.
+  pendingBatchWindow(flowId: string, until: number, limit: number): PendingBatchSignalRow[] {
+    return this.db.prepare(`
+      SELECT id, flow_id AS flowId, entity_key AS entityKey, signal_json AS signalJson,
+        created_at AS createdAt, flush_after AS flushAfter
       FROM signal_flow_pending_batches
-      WHERE flow_id = ?
-      ORDER BY created_at ASC
-    `).all(flowId) as Array<{
-      id: string;
-      flow_id: string;
-      entity_key: string;
-      signal_json: string;
-      created_at: number;
-      flush_after: number;
-    }>;
-    if (rows.length > 0) {
-      this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(flowId);
-    }
-    return rows.map((r) => ({
-      id: r.id,
-      flowId: r.flow_id,
-      entityKey: r.entity_key,
-      signalJson: r.signal_json,
-      createdAt: Number(r.created_at),
-      flushAfter: Number(r.flush_after),
-    }));
+      WHERE flow_id = ? AND flush_after = (
+        SELECT MIN(flush_after) FROM signal_flow_pending_batches WHERE flow_id = ? AND flush_after <= ?
+      ) ORDER BY created_at, rowid LIMIT ?
+    `).all(flowId, flowId, until, limit) as unknown as PendingBatchSignalRow[];
+  }
+
+  finishBatchRows(flowId: string, ids: string[], hold = false): void {
+    // Never replay an ambiguous external write. Held rows remain visible in
+    // the ledger, where users may clear them explicitly by ignoring an item.
+    const action = hold ? `UPDATE signal_flow_pending_batches SET flush_after = ${Number.MAX_SAFE_INTEGER}`
+      : "DELETE FROM signal_flow_pending_batches";
+    this.db.prepare(`${action} WHERE flow_id = ? AND id IN (SELECT value FROM json_each(?))`)
+      .run(flowId, JSON.stringify(ids));
+  }
+
+  hasPendingItem(flowId: string, entityKey: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM signal_flow_pending_batches WHERE flow_id = ? AND entity_key = ? LIMIT 1`)
+      .get(flowId, entityKey);
   }
 
   getGlobalSettings(): SignalFlowGlobalSettings {
