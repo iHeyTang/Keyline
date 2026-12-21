@@ -81,6 +81,40 @@ test("task rail descriptions stay plain text for files, documents, approvals and
     ["图册.html", "报告 · v3", "确认发送报告", "详见 https://example.org"].sort());
 });
 
+test("all-project task rows lead with one noninteractive project label and keep their own summary", async () => {
+  const { TasksView } = await views;
+  const project = { ...projects[0], color: "#a34c87" };
+  const subtitle = (overrides, projectId = project.id, projectFilter = "all") => {
+    const html = render(TasksView, {
+      projects: [project], projectFilter, onProjectFilterChange() {}, agents: [], schedules: [],
+      approvals: overrides.pendingDecisionCount
+        ? [{ id: "approval", rootTaskId: "task", status: "pending", title: "确认发布" }] : [],
+      matters: [{
+        task: { id: "task", title: "制作图册", text: "", status: "completed", updatedAt: 10, projectId },
+        matterPhase: "completed", disposition: "needs_action", pendingDecisionCount: 0, ...overrides,
+      }],
+    });
+    const sub = html.match(/<div class="pp-task-rail-sub">(.*?)<\/div>/)?.[1];
+    assert.ok(sub);
+    return sub;
+  };
+  for (const [overrides, expected] of [
+    [{ bossSummary: "已校对" }, "已校对"],
+    [{ latestDeliverable: { kind: "artifact", id: "file", name: "图册.html" } }, "图册.html"],
+    [{ pendingDecisionCount: 1 }, "确认发布"],
+    [{}, "本轮交付已完成，待你确认"],
+  ]) {
+    const sub = subtitle(overrides);
+    assert.match(sub, /^<span class="task-project-label"/);
+    assert.ok(sub.includes(`background-color:${project.color}`));
+    assert.equal(sub.replace(/<[^>]+>/g, "").match(/三月活动/g)?.length, 1);
+    assert.doesNotMatch(sub, /<(?:button|a)\b|role="(?:button|link)"/);
+    assert.equal(sub.match(/class="pp-task-rail-meta-text"[^>]*>([^<]*)</)?.[1], expected);
+  }
+  assert.doesNotMatch(subtitle({}, project.id, project.id), /task-project-label|三月活动/);
+  assert.doesNotMatch(subtitle({}, null), /task-project-label|三月活动/);
+});
+
 test("each task rail row exposes only one More menu when actions are available", async () => {
   const { TasksView } = await views;
   // Render one group at a time so even the shelved and completed groups start expanded.

@@ -35,14 +35,6 @@ export function missingTargetLabel(kind: MatterAttentionTarget["kind"] | "outdat
   }
 }
 
-export function attentionActionLabel(kind: MatterAttentionTarget["kind"], title: string) {
-  switch (kind) {
-    case "approval": return tr("查看待确认事项「{title}」", "View decision {title}", { title });
-    case "document": return tr("阅读文档「{title}」", "Read document {title}", { title });
-    case "artifact": return tr("查看文件「{title}」", "View file {title}", { title });
-  }
-}
-
 /** A list preview or cached detail predating the listed result cannot acknowledge it. */
 export function loadedDeliveryKey(
   detail: MatterSummary | null | undefined,

@@ -1,14 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import { TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
-import { attentionActionLabel, matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
+import { matterAttention, pendingByMatter } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
   mobileCardSummary,
-  findProjectName,
   formatMobileTime,
   type MobileTaskFilter,
 } from "./mobile-helpers.ts";
@@ -32,7 +32,7 @@ export function MobileTasksTab({
 }: {
   store: MobileWorkspaceStore;
   attentionCounts: string;
-  onOpenMatter: (taskId: string, target?: MatterAttentionTarget) => void;
+  onOpenMatter: (taskId: string) => void;
   onOpenNewTask: (projectId?: string) => void;
   leading: ReactNode;
 }) {
@@ -47,6 +47,7 @@ export function MobileTasksTab({
     () => store.projects.filter((p) => !p.archived),
     [store.projects],
   );
+  const projectsById = useMemo(() => new Map(store.projects.map((p) => [p.id, p])), [store.projects]);
 
   const pendingApprovalsByMatter = useMemo(() => pendingByMatter(store.pendingApprovals), [store.pendingApprovals]);
   const { items, counts } = useMemo(
@@ -74,7 +75,7 @@ export function MobileTasksTab({
     ? tr("全部项目", "All Projects")
     : projectFilter === "unassigned"
       ? tr("未归属", "Unassigned")
-      : findProjectName(activeProjects, projectFilter) ?? tr("项目", "Project");
+      : projectsById.get(projectFilter)?.name ?? tr("项目", "Project");
 
   return (
     <>
@@ -196,14 +197,14 @@ export function MobileTasksTab({
             const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
             const owner = store.agentsById.get(ownerId);
             const approval = pendingApprovalsByMatter.get(matter.task.id);
-            const attention = matterAttention(matter, approval);
+            const summary = mobileCardSummary(matterAttention(matter, approval)?.text || matter.bossSummary || "") || matter.task.text;
             const pendingCount = Math.max(matter.pendingDecisionCount ?? 0, approval ? 1 : 0);
             const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
             const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
               pendingApprovalCount: pendingCount,
             });
             const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
-            const projectName = findProjectName(activeProjects, matter.task.projectId);
+            const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
             const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
             return (
@@ -222,25 +223,13 @@ export function MobileTasksTab({
                     <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
                   </div>
 
-                  {attention?.target && store.workstationOnline ? (
-                    <button
-                      type="button"
-                      className="m-task-summary m-task-jump"
-                      aria-label={attentionActionLabel(attention.target.kind, mobileCardSummary(attention.text))}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onOpenMatter(matter.task.id, attention.target);
-                      }}
-                    >{mobileCardSummary(attention.text)} ›</button>
-                  ) : (matter.bossSummary || matter.task.text || attention?.text) ? (
-                    <p className="m-task-summary">{mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text}</p>
-                  ) : null}
+                  {summary && <p className="m-task-summary">{summary}</p>}
 
                   <div className="m-task-foot">
                     <div className="m-task-owner">
+                      {projectFilter === "all" && project && <TaskProjectLabel project={project} />}
                       <PartnerAvatar agent={owner} size="xs" />
                       <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
-                      {projectName && <span className="m-pill is-muted">{projectName}</span>}
                     </div>
                     {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
                       <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>

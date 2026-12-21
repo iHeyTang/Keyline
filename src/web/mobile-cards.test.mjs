@@ -3,7 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { createElement as h } from "react";
-import { renderToReadableStream } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 
 // Exercise react-markdown, the lazy mobile host and the real shared card renderer together.
 const bundle = await build({
@@ -12,6 +12,7 @@ const bundle = await build({
     contents: `
       export { MobileCardInteraction } from "./mobile/mobile-card-context.ts";
       export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
+      export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { mobileCardSummary } from "./mobile/mobile-helpers.ts";
     `,
   },
@@ -30,8 +31,24 @@ const bundle = await build({
     },
   }],
 });
-const { MobileMarkdown, MobileCardInteraction, mobileCardSummary } =
+const { MobileMarkdown, MobileCardInteraction, mobileCardSummary, MobileTasksTab } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+
+test("mobile task rows show the project independently of plain file summaries", () => {
+  const project = { id: "campaign", name: "春季活动", color: "#0f766e" };
+  const store = {
+    workstationOnline: true, agentsById: new Map(), pendingApprovals: [], projects: [project],
+    matters: [project.id, undefined].map((projectId, i) => ({
+      task: { id: String(i), title: "准备素材", projectId, status: "completed", updatedAt: 10 },
+      disposition: "needs_action", matterPhase: "completed", pendingDecisionCount: 0,
+      latestDeliverable: { kind: "artifact", id: "file", name: "图册.html" },
+    })),
+  };
+  const html = renderToStaticMarkup(h(MobileTasksTab, { store }));
+  assert.equal(html.match(/class="task-project-label"/g)?.length, 1);
+  assert.match(html, /class="m-task-owner"><span class="task-project-label"[^>]*>.*background-color:#0f766e.*>春季活动</);
+  assert.equal(html.match(/<p class="m-task-summary">图册\.html<\/p>/g)?.length, 2);
+});
 
 async function render(text, props = {}) {
   const errors = [];

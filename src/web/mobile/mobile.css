@@ -1158,19 +1158,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   overflow-wrap: anywhere;
 }
 
-.m-flat-row.is-task :is(button.m-task-title, button.m-task-summary) {
+.m-flat-row.is-task button.m-task-title {
   appearance: none;
   border: 0;
   background: transparent;
   padding: 0;
   text-align: left;
   cursor: pointer;
-}
-
-.m-flat-row.is-task button.m-task-jump {
-  color: var(--m-accent);
-  min-height: 32px;
-  width: 100%;
 }
 
 .m-task-jump-notice {
@@ -1246,16 +1240,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   min-width: 0;
 }
 
-.m-task-owner span {
+.m-task-owner > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.m-task-owner > .m-pill {
-  display: block;
+.m-task-owner > .task-project-label {
   max-width: 50%;
-  line-height: 21px;
+  color: var(--m-text);
 }
 
 /* ---------- Chat & Thread Stream (Desktop agent.css Paper Flow) ---------- */

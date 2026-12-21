@@ -65,6 +65,7 @@ import {
 } from "./task-rail-split-model";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { TaskProjectLabel } from "./TaskProjectLabel";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -1540,7 +1541,6 @@ export const TasksView = memo(function TasksView({
       }
       const bits: string[] = [];
       if (owner?.name) bits.push(owner.name);
-      if (effectiveProjectFilter === "all" && matterProject) bits.push(matterProject.name);
       if (state === "closed" && matter.artifactCount > 0) {
         bits.push(
           tr(
@@ -1669,8 +1669,9 @@ export const TasksView = memo(function TasksView({
             ) : timestamp)}
           </div>
           <div className="pp-task-rail-sub">
+            {effectiveProjectFilter === "all" && matterProject && <TaskProjectLabel project={matterProject} />}
             {statusTag && (
-              <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
+              <span className="pp-task-rail-tag" data-tone={statusTag.tone} title={statusTag.label}>{statusTag.label}</span>
             )}
             <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
           </div>
