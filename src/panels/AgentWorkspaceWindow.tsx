@@ -217,6 +217,7 @@ import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } 
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
+import { MatterOwnerChangeModal } from "./MatterOwnerChangeModal";
 import {
   AbnormalExitRecoveryModal,
   type AbnormalExitRecoveryFailure,
@@ -861,6 +862,7 @@ export function AgentWorkspaceWindow({
   const [pendingToolMerge, setPendingToolMerge] = useState<WorkspaceOpenTarget | null>(null);
   const recentToolHandoffs = useRef<string[]>([]);
   const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
+  const [pendingOwnerChange, setPendingOwnerChange] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
@@ -1164,16 +1166,28 @@ export function AgentWorkspaceWindow({
               let updated: Record<string, MatterXray> | null = null;
               for (const fresh of next.matters!) {
                 const existing = prev[fresh.task.id];
-                if (existing && existing.matter.task.title !== fresh.task.title) {
+                if (!existing) continue;
+                const ownerChanged = existing.matter.ownerAgentId !== fresh.ownerAgentId
+                  && fresh.task.updatedAt >= existing.matter.task.updatedAt;
+                if (ownerChanged || existing.matter.task.title !== fresh.task.title) {
                   if (!updated) updated = { ...prev };
                   updated[fresh.task.id] = {
                     ...existing,
                     matter: {
                       ...existing.matter,
+                      ...(ownerChanged ? {
+                        ownerAgentId: fresh.ownerAgentId,
+                        collaboratorIds: fresh.collaboratorIds,
+                      } : {}),
                       task: {
                         ...existing.matter.task,
                         title: fresh.task.title,
                         ...(fresh.task.titleSource ? { titleSource: fresh.task.titleSource } : {}),
+                        ...(ownerChanged ? {
+                          ownerAgentId: fresh.task.ownerAgentId,
+                          assigneeAgentId: fresh.task.assigneeAgentId,
+                          updatedAt: fresh.task.updatedAt,
+                        } : {}),
                       },
                     },
                   };
@@ -4465,6 +4479,26 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
 
+  const handleChangeMatterOwner = useCallback(async (taskId: string, ownerAgentId: string) => {
+    const updated = await workspaceRpc<MatterSummary>("matter_set_owner", { taskId, ownerAgentId });
+    setBundle((prev) => prev?.matters ? {
+      ...prev,
+      matters: prev.matters.map((matter) => matter.task.id === updated.task.id ? updated : matter),
+    } : prev);
+    setXrayByMatter((prev) => {
+      const current = prev[updated.task.id];
+      return current ? { ...prev, [updated.task.id]: { ...current, matter: updated } } : prev;
+    });
+    void loadBundle(undefined, undefined, { silent: true });
+    if (xrayMatterId === taskId || sidebarTaskId === taskId || selectedTaskId === taskId) {
+      void loadMatterXray(taskId, { silent: true });
+    }
+    const owner = agentsById.get(updated.ownerAgentId);
+    showDotWhisper(owner
+      ? tr("已更换负责人为「{name}」", "Task owner changed to {name}", { name: owner.name })
+      : tr("已更换负责人", "Task owner changed"));
+  }, [agentsById, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
+
   const taskProjectDrag = useTaskProjectDrag({
     enabled: section === "tasks" && activeProjects.length > 0,
     onDropTaskOnProject: (matterId, targetProjectId) => {
@@ -5636,6 +5670,7 @@ export function AgentWorkspaceWindow({
     || Boolean(modal)
     || runtimeInstallModalOpen
     || Boolean(pendingDeleteMatter)
+    || Boolean(pendingOwnerChange)
     || Boolean(pendingExternalSend)
     || Boolean(playbookEditorDraft)
     || Boolean(activeMicroToolId)
@@ -6394,6 +6429,7 @@ export function AgentWorkspaceWindow({
         onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, null); }}
         onSetPartnerDefaultSafetyMode={(ag, mode) => handleSetPartnerDefaultSafetyMode(ag, mode, { taskId: matterId })}
         onChangeProject={handleMoveMatterToProject}
+        onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
         onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
         onRefresh={(rootTaskId) => {
@@ -7127,6 +7163,7 @@ export function AgentWorkspaceWindow({
             onSetMatterDisposition={handleSetMatterDisposition}
             onRequestWaitMatter={(m) => setWaitModalRequest({ matter: m })}
             onMoveMatterToProject={handleMoveMatterToProject}
+            onRequestOwnerChange={setPendingOwnerChange}
             onRenameMatter={handleRenameMatter}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             draggingMatterId={taskProjectDrag.draggingMatterId}
@@ -10132,6 +10169,16 @@ export function AgentWorkspaceWindow({
         </ConfirmModal>
       )}
 
+      {pendingOwnerChange && (
+        <MatterOwnerChangeModal
+          key={pendingOwnerChange.task.id}
+          matter={matters.find((matter) => matter.task.id === pendingOwnerChange.task.id)
+            ?? xrayByMatter[pendingOwnerChange.task.id]?.matter ?? pendingOwnerChange}
+          agents={bundle?.agents ?? []}
+          onChange={handleChangeMatterOwner}
+          onClose={() => setPendingOwnerChange(null)}
+        />
+      )}
       {pendingDeleteMatter && (
         <ConfirmModal
           open

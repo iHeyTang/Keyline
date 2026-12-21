@@ -853,7 +853,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "team_handoff",
-        description: "Hand off for requested collaboration or missing expertise, tools or access (`autoWake` defaults true). Pass the scope and source references. Use `intent=review` to request findings and `revision` only for authorized fixes. Leave `returnToAgentId` unset unless you need to resume. End your turn after dispatch.",
+        description: "Hand off for collaboration or to transfer an entire Matter to the partner who should own its delivery and future messages (`autoWake` defaults true). Pass scope and source references. Use `intent=review` to request findings and `revision` only for authorized fixes. End your turn after dispatch.",
         inputSchema: {
           type: "object",
           properties: {
@@ -863,6 +863,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
             projectId: {
               type: "string",
               description: "For the current unassigned Matter, provide the ID of an active project in its space only when the work clearly belongs to it. Use the task and project context as evidence. Omit if uncertain or already assigned.",
+            },
+            transferOwnership: {
+              type: "boolean",
+              description: "Set true when you are the current owner and the recipient should take over the entire Matter, its delivery, and subsequent unaddressed user messages. Use collaborate or revision and omit returnToAgentId. If the recipient is already doing the work, set autoWake=false to transfer ownership without starting a duplicate turn. Omit transferOwnership for temporary help or review.",
             },
             subject: { type: "string" },
             summary: { type: "string" },

@@ -6,6 +6,7 @@ import {
   buildMatterGroupRoster,
   resolveMatterComposerRouting,
 } from "./matter-group-members.ts";
+import { resolveMatterRootTurnAgentId } from "./matter-thread-order.ts";
 
 const agents = [
   { id: "agent:dev", orgId: "org:1", name: "superun 开发工程师", roleTitle: "客户端研发" },
@@ -80,6 +81,28 @@ test("buildMatterGroupRoster aggregates owner, active subtasks/reviews, collabor
   assert.equal(qaMember.activeTaskId, "sub-2");
   assert.equal(roster.activePeerMembers.length, 2);
   assert.deepEqual(roster.invitablePeers, []);
+});
+
+test("ownership transfer keeps an in-flight root turn under the original partner", () => {
+  const matter = {
+    ownerAgentId: "agent:dev",
+    task: { id: "matter-1", title: "处理智能体工厂任务", status: "running", assigneeAgentId: "agent:feishu" },
+  };
+  const rootRun = { agentId: "agent:feishu", status: "running" };
+  const roster = buildMatterGroupRoster({
+    matter,
+    agents,
+    runsByTask: { [matter.task.id]: rootRun },
+  });
+
+  assert.equal(roster.members[0].agent.id, "agent:dev");
+  assert.equal(roster.members[0].isOwner, true);
+  assert.equal(roster.members[0].liveState, "idle");
+  assert.equal(roster.activeMembers.length, 1);
+  assert.equal(roster.activeMembers[0].agent.id, "agent:feishu");
+  assert.equal(roster.activeMembers[0].isOwner, false);
+  assert.equal(resolveMatterRootTurnAgentId(matter), "agent:feishu");
+  assert.equal(resolveMatterRootTurnAgentId(matter, { agentId: "agent:qa" }), "agent:qa");
 });
 
 test("resolveMatterComposerRouting surfaces direct mention and multi-mention coordination without /review product banners", () => {

@@ -936,6 +936,17 @@ export class BackgroundStore {
     return this.findTask(rootId);
   }
 
+  setMatterOwner(root: BackgroundTask, ownerAgentId: string, at: number): BackgroundTask {
+    const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+    const collaborators = [...new Set([...(root.collaboratorIds ?? []), previousOwnerId])]
+      .filter((id): id is string => Boolean(id) && id !== ownerAgentId);
+    this.db.prepare(`UPDATE background_tasks
+      SET owner_agent_id = ?, collaborator_ids_json = ?, updated_at = ?,
+          assignee_agent_id = CASE WHEN status = 'queued' THEN ? ELSE assignee_agent_id END
+      WHERE id = ?`).run(ownerAgentId, JSON.stringify(collaborators), at, ownerAgentId, root.id);
+    return this.task(root.id);
+  }
+
   setMatterSafetyMode(rootTaskId: string, mode: ExecutionSafetyMode | null): BackgroundTask | undefined {
     const existing = this.findTask(rootTaskId);
     if (!existing) return undefined;
@@ -1644,6 +1655,7 @@ export class BackgroundStore {
     }
     const queued = this.db.prepare(`UPDATE background_tasks
       SET status = 'queued',
+          assignee_agent_id = CASE WHEN task_kind = 'matter' THEN COALESCE(owner_agent_id, assignee_agent_id) ELSE assignee_agent_id END,
           run_id = NULL,
           error = NULL,
           finished_at = NULL,

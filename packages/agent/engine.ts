@@ -1360,7 +1360,11 @@ export class AgentEngine {
         this.orchestrator.onMailSent(mailId, channelId, toAgentId, autoWake);
       },
       onStopActiveRecoveries: (rootTaskId, reason, opts) => this.stopActiveRecoveries(rootTaskId, reason, opts),
-      onMatterHandoff: (input) => this.orchestrator.dispatchMatterHandoff(input),
+      onMatterHandoff: (input) => {
+        const handoff = this.orchestrator.dispatchMatterHandoff(input);
+        if (handoff.ownerAgentId) this.markWorkspaceSyncDirty();
+        return handoff;
+      },
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
@@ -4955,6 +4959,15 @@ export class AgentEngine {
           : validation(args.projectId, "项目标识", 64);
         const updated = this.store.setMatterProject(taskId, rawProjectId);
         this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
+      }
+      case "matter_set_owner": {
+        const taskId = validation(args.taskId, "任务标识", 64).trim();
+        const ownerAgentId = validation(args.ownerAgentId, "负责人标识", 64).trim();
+        const updated = this.store.setMatterOwner(taskId, ownerAgentId);
+        this.markWorkspaceSyncDirty();
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        this.tickBackground();
         return updated;
       }
       case "matter_set_safety_mode": {
@@ -16693,6 +16706,7 @@ export class AgentEngine {
     const projectHandoffRule = canTeam && !taskProject && projectRosterLines.length > 0
       ? "主任务待归类时，准备调用 team_handoff 前，结合用户要求、涉及的产品、已确认的仓库或文件和下列项目资料判断归属。确定唯一项目时带上其 projectId，由系统在交接时归类主任务。接手伙伴只提供辅助线索。若证据不足、涉及多个项目或用户要求保持未分类，省略 projectId。"
       : undefined;
+    const ownerHandoffRule = "如果你是当前任务负责人，确认整件任务的主要工作和最终交付应由另一位伙伴负责，用 team_handoff 的 transferOwnership: true 移交负责人。例如，你完成初步排查，剩余工作都由负责实现和验证的伙伴推进，就请对方接管整件任务。新负责人直接交付并接收后续未点名的用户消息。临时协助、独立核查或用户要求你继续牵头时，沿用普通交接。移交时省略 returnToAgentId。接任伙伴已在处理这件任务时，设置 autoWake: false，避免重复开工。";
 
     if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       return [
@@ -16737,6 +16751,7 @@ export class AgentEngine {
           canTeam
             ? "2. 用户指定协作或确需其他专长、工具或通道时，用 `team_handoff` 或 `team_plan_subtasks`。勿重复分派已有人处理的工作。写清目标、授权范围、最新材料和待办，确需自己续办才设 `returnToAgentId`，交接后结束本轮。请同伴核查用 `intent: \"review\"`，默认沿用对方自己的任务会话。只有用户明确要求从头独立评估时才指定 `contextMode: \"clean\"` 或调用 `independent_verify`，点名的复核伙伴填入 `reviewerAgentId`。"
             : "2. 仅在用户明确要求从头独立评估时调用 `independent_verify`，异步发起后简短告知并结束本轮。",
+          ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
           `4. 用户要求保存的计划或核查报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "授权归档且属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write`（文本传 `content`，二进制/文件传 `sourcePath` 或 `artifactId`）沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
           `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 小工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
@@ -16800,6 +16815,7 @@ export class AgentEngine {
           `4. 用户要求保存的计划、核查报告或技术明细写入 \`matter_doc_write\` 供右侧文档栏查阅；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取。${taskProject ? "授权归档且属于本项目长期复用的文档知识或正式文件，主动调用 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿只留任务产物。" : ""}`,
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectHandoffRule ? ["当前空间活跃项目：\n" + projectRosterLines.join("\n"), projectHandoffRule] : []),
+          ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
         ];
       }
       if (task?.taskKind === "review") {

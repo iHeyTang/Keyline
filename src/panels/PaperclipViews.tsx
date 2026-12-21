@@ -85,6 +85,7 @@ import { StreamCard, StreamCardPill } from "../shared/StreamCard";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
 import { TaskRailFilterPopover } from "./TaskRailFilterPopover";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
+import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { buildTaskRailFilterChips } from "./task-rail-filter-model";
@@ -541,6 +542,7 @@ export const TasksView = memo(function TasksView({
   onSetMatterDisposition,
   onRequestWaitMatter,
   onMoveMatterToProject,
+  onRequestOwnerChange,
   onRenameMatter,
   onDeleteMatter,
   draggingMatterId = null,
@@ -629,6 +631,7 @@ export const TasksView = memo(function TasksView({
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onRequestWaitMatter?: (matter: MatterSummary) => void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
+  onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (matterId: string, title: string) => Promise<void> | void;
   onDeleteMatter?: (matter: MatterSummary) => void;
   draggingMatterId?: string | null;
@@ -1459,12 +1462,14 @@ export const TasksView = memo(function TasksView({
     const canShelve = !setupPending && canShelveMatter(state);
     const canResume = !setupPending && state === "waiting";
     const canReopen = !setupPending && state === "closed";
+    const canChangeOwner = Boolean(onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0);
     const hasLeading = Boolean(
       onRenameMatter
+      || canChangeOwner
       || (onRequestWaitMatter && (canShelve || canResume))
       || (onSetMatterDisposition && (canComplete || canShelve || canResume || canReopen)),
     );
-    return { canMove, canComplete, canShelve, canResume, canReopen, hasLeading };
+    return { canMove, canComplete, canShelve, canResume, canReopen, canChangeOwner, hasLeading };
   };
 
   const renderSidebarMatterItem = (matter: MatterSummary) => {
@@ -2626,7 +2631,7 @@ export const TasksView = memo(function TasksView({
             />
           );
         }
-        const { canMove, canComplete, canShelve, canResume, canReopen, hasLeading } = taskMenuOptions(ctxMatter);
+        const { canMove, canComplete, canShelve, canResume, canReopen, canChangeOwner, hasLeading } = taskMenuOptions(ctxMatter);
         const confirmAction = (action: Exclude<TaskRailPopup["kind"], "menu">) => {
           setRailPopup({ ...railPopup, kind: action });
         };
@@ -2735,6 +2740,24 @@ export const TasksView = memo(function TasksView({
                   <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
                 </svg>
                 <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
+              </button>
+            )}
+            {canChangeOwner && onRequestOwnerChange && (
+              <button
+                type="button"
+                className="pp-task-filter-item"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeRailPopup();
+                  onRequestOwnerChange(ctxMatter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="4.5" r="2.25" />
+                  <path d="M2 13.25v-.75a4 4 0 0 1 6.5-3.12M9.5 11.5h4.75m-1.8-1.8 1.8 1.8-1.8 1.8" />
+                </svg>
+                <span className="pp-task-filter-label">{tr("更换负责人", "Change task owner")}</span>
               </button>
             )}
           </>

@@ -11,6 +11,7 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
+import { resolveMatterRootTurnAgentId } from "./matter-thread-order.ts";
 
 export type MatterMemberLiveState = "working" | "queued" | "idle";
 
@@ -78,9 +79,10 @@ export function buildMatterGroupRoster(params: {
   };
 
   if (matter.task.status === "running") {
-    recordState(ownerId, "working", matter.task.id, matter.task.title);
+    const rootActorId = resolveMatterRootTurnAgentId(matter, runsByTask[matter.task.id]);
+    recordState(rootActorId, "working", matter.task.id, matter.task.title);
   } else if (matter.task.status === "queued") {
-    recordState(ownerId, "queued", matter.task.id, matter.task.title);
+    recordState(resolveMatterRootTurnAgentId(matter), "queued", matter.task.id, matter.task.title);
   }
 
   const participatedIds = new Set<string>();

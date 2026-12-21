@@ -1875,11 +1875,23 @@ export class AgentStore {
   commitMatterHandoff(input: {
     rootTaskId: string;
     projectId?: string;
+    transferOwnership?: boolean;
     wakeTask?: BackgroundTaskInput;
     mail: Parameters<WorkspaceStore["sendMail"]>[0];
   }) {
     return this.transaction(() => {
       const root = this.background.task(input.rootTaskId);
+      let nextOwnerId: string | undefined;
+      if (input.transferOwnership) {
+        const currentOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+        if (!input.mail.fromAgentId || input.mail.fromAgentId !== currentOwnerId) {
+          throw new Error("仅当前任务负责人可以交接整个任务。");
+        }
+        if (!input.mail.toAgentId || input.mail.toAgentId === currentOwnerId) {
+          throw new Error("请将整个任务交由另一位伙伴接手。");
+        }
+        nextOwnerId = this.changeMatterOwner(root, input.mail.toAgentId).ownerAgentId;
+      }
       let assignedProject: ReturnType<WorkspaceStore["findProject"]>;
       if (input.projectId && !root.projectId) {
         const project = this.workspace.findProject(input.projectId);
@@ -1897,12 +1909,13 @@ export class AgentStore {
         taskId: wokenTask?.id ?? input.mail.taskId,
         metadata: {
           ...input.mail.metadata,
+          ...(nextOwnerId ? { systemNotice: "matter_owner_changed" } : {}),
           ...(assignedProject ? { assignedProjectId: assignedProject.id } : {}),
           ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
           ...(wokenTask && input.mail.kind === "review_request" ? { systemReviewDispatch: true, reviewTaskId: wokenTask.id } : {}),
         },
       }, wokenTask?.createdAt);
-      return { mail, wokenTask, assignedProject };
+      return { mail, wokenTask, assignedProject, nextOwnerId };
     });
   }
 
@@ -2682,6 +2695,60 @@ export class AgentStore {
     const updated = this.background.setMatterProject(rootId, cleanProjectId);
     if (!updated) throw new Error("找不到这项任务。");
     return this.buildMatterSummary(updated, true);
+  }
+
+  private changeMatterOwner(root: BackgroundTask, ownerAgentId: string): BackgroundTask {
+    if (root.taskKind !== "matter") throw new Error("只能更换主任务的负责人。");
+    if (legacyPartnerCreation(root.partnerCreation) && !this.background.hasPartnerContinuation(root.id)) {
+      throw new Error("请先完成伙伴创建并开始对话。");
+    }
+    const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+    const owner = this.workspace.findAgent(ownerAgentId);
+    const orgId = root.orgId ?? this.workspace.getChannel(root.channelId ?? DEFAULT_CHANNEL_ID).orgId;
+    if (!owner || owner.archived || owner.orgId !== orgId) {
+      throw new Error("请选择当前工作空间可用的伙伴。");
+    }
+    if (previousOwnerId === owner.id) return root;
+
+    const at = Date.now();
+    const updated = this.background.setMatterOwner(root, owner.id, at);
+    // A user's explicit recipient and turns already started keep their original partner.
+    const moved = this.db.prepare(`UPDATE background_tasks SET assignee_agent_id = ?, updated_at = MAX(updated_at, ?)
+      WHERE root_task_id = ? AND status = 'queued' AND task_kind = 'followup' AND assignee_agent_id = ?
+        AND id IN (SELECT json_extract(metadata_json, '$.followupTaskId') FROM agent_mailbox
+          WHERE root_task_id = ? AND kind = 'boss_instruction' AND json_extract(metadata_json, '$.followMatterOwner') = 1)
+      RETURNING id`).all(owner.id, at, root.id, previousOwnerId ?? null, root.id) as { id: string }[];
+    if (moved.length) {
+      this.db.prepare(`UPDATE agent_mailbox SET to_agent_id = ? WHERE root_task_id = ? AND kind = 'boss_instruction'
+        AND json_extract(metadata_json, '$.followupTaskId') IN (SELECT value FROM json_each(?))`)
+        .run(owner.id, root.id, JSON.stringify(moved.map(({ id }) => id)));
+    }
+    return updated;
+  }
+
+  setMatterOwner(taskId: string, ownerAgentId: string): MatterSummary {
+    return this.transaction(() => {
+      const task = this.background.task(taskId);
+      const rootId = task.taskKind === "matter" ? task.id : (task.rootTaskId ?? task.id);
+      const root = rootId === task.id ? task : this.background.task(rootId);
+      const updated = this.changeMatterOwner(root, ownerAgentId);
+      const previousOwnerId = root.ownerAgentId ?? root.assigneeAgentId;
+      if (previousOwnerId !== ownerAgentId) {
+        const nextOwner = this.workspace.getAgent(ownerAgentId);
+        this.workspace.sendMail({
+          channelId: root.channelId ?? DEFAULT_CHANNEL_ID,
+          taskId: root.id,
+          rootTaskId: root.id,
+          ...(previousOwnerId && this.workspace.findAgent(previousOwnerId) ? { fromAgentId: previousOwnerId } : {}),
+          toAgentId: ownerAgentId,
+          kind: "handoff",
+          subject: `负责人已更换为「${nextOwner.name}」`,
+          body: "用户更换了任务负责人。",
+          metadata: { systemNotice: "matter_owner_changed", ownerChangeSource: "user" },
+        });
+      }
+      return this.buildMatterSummary(updated, true);
+    });
   }
 
   setMatterSafetyMode(taskOrRootId: string, mode: ExecutionSafetyMode | null): MatterSummary {
