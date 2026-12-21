@@ -11,117 +11,94 @@ export interface AutomationOptimizationInsight {
   kind: "add_zero_token_gate" | "enable_change_only_notify" | "switch_on_change_gate" | "high_frequency_review";
   title: string;
   description: string;
+  /** Retained for older clients. Never a predicted cost saving. */
   estimatedSavingsLabel: string;
+  /** Only a verified observation can offer a one-click change. */
+  patch?: { onlyNotifyOnChange?: true; toolGateMode?: "on_change" };
+  sampleCount?: number;
+  revision?: string;
 }
 
-/**
- * Pure 0-Token analyzer scanning schedules & watchers to detect high-frequency or repetitive LLM wakes
- * that would benefit from a 0-Token pre-filter micro-tool gate (`toolGateMode: "on_change"`).
- */
 export interface AutomationHistorySample {
   title: string;
   status: string;
   error?: string;
 }
 
+export interface ScheduleObservation {
+  sampleCount: number;
+  duplicateNotifications?: number;
+  duplicateAnalyses?: number;
+  possibleMisses?: number;
+}
+
+/**
+ * A task's title, status and error are not evidence about its result. Old clients
+ * still receive configuration hints, but only host-verified history gets a patch.
+ */
 export function analyzeAutomationOptimizationInsights(params: {
   schedules: readonly TaskSchedule[];
   watchers?: readonly FolderWatcher[];
   githubWatchers?: readonly GitHubWatcher[];
   historyByScheduleId?: Record<string, readonly AutomationHistorySample[]>;
+  observations?: ReadonlyMap<string, ScheduleObservation>;
+  locale?: unknown;
 }): AutomationOptimizationInsight[] {
   const insights: AutomationOptimizationInsight[] = [];
-  const historyMap = params.historyByScheduleId ?? {};
-
-  for (const sched of params.schedules) {
-    if (!sched.enabled) continue;
-    const isHighFreq = sched.cadence === "hourly" || sched.cadence === "daily" || sched.cadence === "weekdays";
-    const history = historyMap[sched.id] ?? [];
-    const hasTool = Boolean(sched.toolId && sched.toolId.trim());
-    const gateMode = sched.toolGateMode ?? "always";
-
-    // Case 1: High-frequency schedule without any 0-Token pre-filter tool
-    if (isHighFreq && !hasTool) {
-      const repeatCount = countSimilarRecentOutputs(history);
-      if (sched.cadence === "hourly" || repeatCount >= 2 || history.length >= 3) {
-        insights.push({
-          id: `ins:gate:${sched.id}`,
-          targetType: "schedule",
-          targetId: sched.id,
-          targetTitle: sched.title,
-          severity: sched.cadence === "hourly" ? "high" : "medium",
-          kind: "add_zero_token_gate",
-          title: `为「${sched.title}」挂载 0-Token 预筛小工具`,
-          description: repeatCount >= 2
-            ? `最近 ${history.length} 次运行中有 ${repeatCount} 次结论高度重复，挂载本地预筛小工具（仅变化时唤醒大模型）可大幅节省 Token。`
-            : `高频定时任务每次都会直接唤醒大模型，建议先用 0-Token 预筛脚本做本地数据拉取与变化检测。`,
-          estimatedSavingsLabel: sched.cadence === "hourly" ? "预计省流 70%~90%" : "预计省流 40%~70%",
-        });
-      }
-    }
-
-    // Case 2: Has a pre-filter tool attached, but gateMode is still "always"
-    if (hasTool && gateMode === "always") {
+  const en = params.locale === "en-US";
+  for (const schedule of params.schedules) {
+    if (!schedule.enabled || schedule.cadence === "once" || schedule.setupRequired?.length) continue;
+    const { id, title } = schedule;
+    const stats = params.observations?.get(id);
+    const repeated = stats && stats.sampleCount >= 3 ? stats.duplicateNotifications ?? 0 : 0;
+    const redundant = stats && stats.sampleCount >= 3 && stats.possibleMisses === 0 ? stats.duplicateAnalyses ?? 0 : 0;
+    const canFilter = !!schedule.toolId && (schedule.toolGateMode ?? "always") === "always";
+    const base = { targetType: "schedule" as const, targetId: id, targetTitle: title, estimatedSavingsLabel: "" };
+    // Offer at most one change. Notification filtering leaves the analysis intact.
+    if (!schedule.onlyNotifyOnChange && stats && repeated >= 2) {
       insights.push({
-        id: `ins:mode:${sched.id}`,
-        targetType: "schedule",
-        targetId: sched.id,
-        targetTitle: sched.title,
-        severity: "medium",
-        kind: "switch_on_change_gate",
-        title: `将「${sched.title}」的两段式门控切换为“仅变化时唤醒”`,
-        description: "该日程已绑定预筛小工具，但门控模式仍为“每次都唤醒大模型”，切换为 on_change 可在结果无变化时 0 Token 跳过。",
-        estimatedSavingsLabel: "预计省流 50%+",
+        ...base, id: "ins:notify:" + id, kind: "enable_change_only_notify", severity: "medium",
+        title: en ? `Notify only on changes to ${title}` : `「${title}」结果有变化时再提醒`,
+        description: en ? `${repeated} of ${stats.sampleCount} recent checks had the same result as the previous check. All checks and processing continue with fewer notifications.`
+          : `最近 ${stats.sampleCount} 次可核对的检查中，有 ${repeated} 次结果与上次相同。每次仍会检查和处理，只减少重复提醒。`,
+        patch: { onlyNotifyOnChange: true }, sampleCount: stats.sampleCount,
+      });
+      continue;
+    }
+    if (canFilter && stats && redundant >= 2) {
+      insights.push({
+        ...base, id: "ins:mode:" + id, kind: "switch_on_change_gate", severity: "medium",
+        title: en ? `Analyze ${title} when the tool result changes` : `「${title}」工具结果变化时再请伙伴分析`,
+        description: en ? `${redundant} of ${stats.sampleCount} recent checks repeated both the tool result and the analysis. Review which tasks would be skipped.`
+          : `最近 ${stats.sampleCount} 次可核对的检查中，有 ${redundant} 次工具结果与上次相同，分析结论也相同。请先核对可能跳过的任务。`,
+        patch: { toolGateMode: "on_change" }, sampleCount: stats.sampleCount,
+      });
+      continue;
+    }
+    // Static configuration hints for legacy consumers only. No guessed ratios,
+    // inferred duplicates or automatic edits, even for very frequent schedules.
+    if (stats || params.historyByScheduleId?.[id]?.length) continue;
+    if (!schedule.toolId && schedule.cadence === "hourly") {
+      insights.push({
+        ...base, id: "ins:gate:" + id, kind: "add_zero_token_gate", severity: "high",
+        title: `「${title}」每小时检查一次`,
+        description: "可以先用工具检查数据是否变化，再请伙伴分析。还没有可核对的工具结果。",
       });
     }
-
-    // Case 3: External push configured without onlyNotifyOnChange
-    if (sched.notifyConnectorBindingId && !sched.onlyNotifyOnChange && isHighFreq) {
+    if (canFilter) {
       insights.push({
-        id: `ins:notify:${sched.id}`,
-        targetType: "schedule",
-        targetId: sched.id,
-        targetTitle: sched.title,
-        severity: "low",
-        kind: "enable_change_only_notify",
-        title: `开启「${sched.title}」的“仅变化时推送”防打扰`,
-        description: "该高频日程已配置外部消息推送，开启“仅变化时推送”可避免在无新增进展时重复发消息。",
-        estimatedSavingsLabel: "减少重复推送打扰",
+        ...base, id: "ins:mode:" + id, kind: "switch_on_change_gate", severity: "low",
+        title: `「${title}」可设置工具结果变化时再处理`,
+        description: "请先核对哪些工具结果可以跳过。",
+      });
+    }
+    if (schedule.notifyConnectorBindingId && !schedule.onlyNotifyOnChange) {
+      insights.push({
+        ...base, id: "ins:notify:" + id, kind: "enable_change_only_notify", severity: "low",
+        title: `「${title}」可设置仅在结果变化时提醒`,
+        description: "检查频率保持不变。还没有可核对的重复提醒记录。",
       });
     }
   }
-
-  for (const w of params.watchers ?? []) {
-    if (!w.enabled) continue;
-    if (w.toolId && (w.toolGateMode ?? "always") === "always") {
-      insights.push({
-        id: `ins:watcher-gate:${w.id}`,
-        targetType: "folder_watcher",
-        targetId: w.id,
-        targetTitle: w.title,
-        severity: "medium",
-        kind: "switch_on_change_gate",
-        title: `将文件监听「${w.title}」切换为 on_non_empty / on_change 门控`,
-        description: "已绑定本地预处理工具，开启条件门控后可在非目标文件变更时 0 Token 跳过。",
-        estimatedSavingsLabel: "减少无效唤醒",
-      });
-    }
-  }
-
-  return insights.sort((a, b) => {
-    const rank = { high: 0, medium: 1, low: 2 };
-    return rank[a.severity] - rank[b.severity];
-  });
-}
-
-function countSimilarRecentOutputs(history: readonly AutomationHistorySample[]): number {
-  const summaries = history
-    .map((h) => `${h.status}:${(h.error ?? h.title ?? "").trim().toLowerCase().replace(/\d+/g, "#")}`)
-    .filter((s) => s.length >= 6);
-  if (summaries.length < 2) return 0;
-  let repeats = 0;
-  for (let i = 1; i < summaries.length; i += 1) {
-    if (summaries[i] === summaries[i - 1]) repeats += 1;
-  }
-  return repeats;
+  return insights.sort((a, b) => Number(!!b.patch) - Number(!!a.patch));
 }
