@@ -63,10 +63,10 @@ jobs:
           cargo test --locked --manifest-path installer/windows/Cargo.toml
       - name: Build the Windows x64 NSIS installer
         run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
-      - name: Install in a disposable directory, verify the packaged Agent and uninstall
+      - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall
         shell: pwsh
         timeout-minutes: 5
-        run: |
+        run: &verify-windows-installer |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub runner' }
           $setup = @(Get-ChildItem -LiteralPath $env:NSIS_DIR -File -Filter '*-setup.exe')
@@ -100,6 +100,8 @@ jobs:
               throw 'No valid Agent snapshot'
             }
             Write-Host "Verified Keyline $version and Agent snapshot with $runtime"
+            node scripts/check-windows-installed-agent.mjs $dir
+            if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Agent sign-in check failed' }
           } finally {
             if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
               $process = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
@@ -248,6 +250,16 @@ jobs:
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
           gh release upload "$TAG" "installer/macos/target/Keyline-Setup-${{ matrix.target }}.zip" --clobber
 
+      - name: Verify the installed Windows desktop before attaching the download
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          NSIS_DIR: src-tauri/target/${{ matrix.target }}/release/bundle/nsis
+          KEYLINE_DISABLE_CLI_BRIDGE: "1"
+        run: *verify-windows-installer
+
       - name: Attach the Windows installer under the permanent website filename
         if: runner.os == 'Windows'
         env:
@@ -256,7 +268,4 @@ jobs:
         run: |
           $draft = gh release view "$env:TAG" --json isDraft --jq .isDraft
           if ($LASTEXITCODE -ne 0 -or $draft -ne 'true') { throw 'Expected a release draft' }
-          $setup = @(Get-ChildItem 'src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe' -File)
-          if ($setup.Count -ne 1) { throw 'Expected a single NSIS installer' }
-          Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe
           gh release upload "$env:TAG" Keyline-Setup-x86_64-pc-windows-msvc.exe --clobber

@@ -118,6 +118,11 @@ test("Windows-only dispatch uploads the tested installer without release permiss
   assert.equal(job.steps[upload].with.path, filename);
   assert.ok(job.steps[smoke].run.includes("-Destination " + filename));
   const attach = workflow.jobs["build-release"].steps.find(step => step.run?.includes('gh release upload "$env:TAG"'));
+  assert.match(job.steps[smoke].run, /snapshot[\s\S]+node scripts\/check-windows-installed-agent\.mjs \$dir[\s\S]+finally/);
+  const releaseSteps = workflow.jobs["build-release"].steps;
+  const desktopSmoke = releaseSteps.find(step => step.run === job.steps[smoke].run);
+  assert.equal(desktopSmoke?.if, "runner.os == 'Windows'");
+  assert.ok(releaseSteps.indexOf(desktopSmoke) < releaseSteps.indexOf(attach));
   assert.equal(attach.if, "runner.os == 'Windows'");
   assert.match(attach.run, /isDraft/);
   assert.ok(attach.run.includes('gh release upload "$env:TAG" ' + filename));
