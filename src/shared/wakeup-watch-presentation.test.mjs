@@ -86,6 +86,18 @@ test("Matter with active wakeup watches stays in active rail with 「等待唤�
   assert.equal(partitioned.activeOrdered.length, 1);
 });
 
+test("A running followup takes precedence over an active wakeup watch in the task list", () => {
+  const matter = makeMatter({ activeWakeupWatches: [makeWatch()], hasActiveTaskWork: true });
+
+  const running = resolveMatterSidebarStatus(matter, "推进中");
+  assert.equal(running.railTag?.label, "推进中");
+  assert.equal(running.backgroundActivity, undefined);
+
+  const waiting = resolveMatterSidebarStatus({ ...matter, hasActiveTaskWork: false }, "推进中");
+  assert.equal(waiting.railTag?.label, "等待唤醒中");
+  assert.equal(waiting.backgroundActivity, "wakeup");
+});
+
 test("Wakeup dock summary and thread presentation format cleanly", () => {
   const now = Date.now();
   const w1 = makeWatch({ kind: "command_poll", nextCheckAt: now + 95_000 });

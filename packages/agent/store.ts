@@ -2595,6 +2595,7 @@ export class AgentStore {
       artifactCount: artifactIds.size,
       ...(latestDeliverable ? { latestDeliverable } : {}),
       ...(subtasksPreview.length ? { subtasksPreview } : {}),
+      hasActiveTaskWork: hasDbLiveWork,
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
       ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),

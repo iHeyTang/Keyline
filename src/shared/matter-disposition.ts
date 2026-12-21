@@ -536,6 +536,8 @@ export interface MatterSidebarStatusPresentation {
   statusLabel: string;
   /** Canonical semantic tone for pills/dots representing this matter's state. */
   statusTone: MatterSidebarStatusTone;
+  /** Background activity shown when the task has no work ready or in flight. */
+  backgroundActivity?: "command" | "wakeup";
 }
 
 /**
@@ -595,21 +597,17 @@ export function resolveMatterSidebarStatus(
     };
   }
   if (state === "in_progress") {
-    const hasRunningSubtask = Boolean(
-      matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"),
-    );
-    const waitingOnAsyncCommand = !ctx?.hasActiveLeadTurn
-      && matter.task.status !== "running"
-      && !hasRunningSubtask
-      && hasActiveWakeAsyncCommands(matter);
-    const waitingOnWakeupWatch = !ctx?.hasActiveLeadTurn
-      && matter.task.status !== "running"
-      && !hasRunningSubtask
-      && !waitingOnAsyncCommand
-      && hasActiveWakeupWatches(matter);
-    const activeLabel = waitingOnAsyncCommand
+    const hasActiveTaskWork = ctx?.hasActiveLeadTurn || (matter.hasActiveTaskWork ?? (
+      matter.task.status === "running"
+      || matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued")
+    ));
+    const backgroundActivity = hasActiveTaskWork
+      ? undefined
+      : hasActiveWakeAsyncCommands(matter) ? "command"
+        : hasActiveWakeupWatches(matter) ? "wakeup" : undefined;
+    const activeLabel = backgroundActivity === "command"
       ? tr("后台执行中", "In Background")
-      : waitingOnWakeupWatch
+      : backgroundActivity === "wakeup"
         ? tr("等待唤醒中", "Awaiting Wake")
         : (ACTIVE_MATTER_PHASES.has(matter.matterPhase) ? phaseLabel : tr("推进中", "In Progress"));
     return {
@@ -618,6 +616,7 @@ export function resolveMatterSidebarStatus(
       railTag: { label: activeLabel, tone: "busy" },
       statusLabel: activeLabel,
       statusTone: "busy",
+      ...(backgroundActivity ? { backgroundActivity } : {}),
     };
   }
   if (state === "awaiting_approval") {

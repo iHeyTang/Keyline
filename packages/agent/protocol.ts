@@ -2337,6 +2337,8 @@ export interface MatterSummary {
     | { kind: "artifact"; id: string; name: string }
     | { kind: "document"; id: string; title: string; revision: number };
   subtasksPreview?: MatterSubtaskPreview[];
+  /** True when a task in the Matter tree is running or ready to run. */
+  hasActiveTaskWork?: boolean;
   /** Live runtime hint: currently running host background commands associated with this Matter. */
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
   /** Live runtime hint: currently active durable async wakeup watches associated with this Matter. */

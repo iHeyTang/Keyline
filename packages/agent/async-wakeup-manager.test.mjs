@@ -463,6 +463,7 @@ test("AgentEngine + MCP integration: wakeup_watch tools, Matter status retention
   const xrayDuringWait = engine.handle("matter_xray", { taskId: matter.id });
   assert.equal(xrayDuringWait.matter.interactionState, "in_progress");
   assert.equal(xrayDuringWait.matter.activeWakeupWatches?.length, 1);
+  assert.equal(xrayDuringWait.matter.hasActiveTaskWork, false);
   assert.equal(xrayDuringWait.activeWakeupWatches?.length, 1);
   assert.match(xrayDuringWait.matter.bossSummary, /等待唤醒中/);
 
@@ -489,11 +490,20 @@ test("AgentEngine + MCP integration: wakeup_watch tools, Matter status retention
       delaySec: 3600,
     },
   }));
+  assert.equal(w2.ok, true);
+  store.background.updateMatterMeta(followups[0].id, { status: "running" }, Date.now());
+  const bundle = engine.handle("channel_workspace_bundle", { orgId });
+  const duringFollowup = bundle.matters.find((item) => item.task.id === matter.id);
+  assert.equal(duringFollowup?.task.status, "completed");
+  assert.equal(duringFollowup?.hasActiveTaskWork, true);
+  assert.ok(duringFollowup?.activeWakeupWatches?.some((watch) => watch.watchId === w2.watch.watchId));
+
   // Finish followup so only w2 holds Matter open
   store.background.updateMatterMeta(followups[0].id, { status: "completed", finishedAt: Date.now() }, Date.now());
   engine["orchestrator"].onTaskRunFinished(followups[0].id, "completed", "继续等待");
   const beforeCancel = store.getMatterXray(matter.id).matter;
   assert.equal(beforeCancel.interactionState, "in_progress");
+  assert.equal(beforeCancel.hasActiveTaskWork, false);
 
   const cancelRes = engine.handle("wakeup_watch_cancel", { watchId: w2.watch.watchId });
   assert.equal(cancelRes.cancelled, true);

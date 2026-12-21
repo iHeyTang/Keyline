@@ -1490,15 +1490,14 @@ export const TasksView = memo(function TasksView({
       if (state === "waiting") {
         return formatWaitingSummary(matter.waitingMeta, mattersById);
       }
-      const wakeAsync = (matter.activeAsyncCommands ?? []).filter((c) => c.wakeOnComplete);
-      const wakeWatches = (matter.activeWakeupWatches ?? []).filter((w) => w.status === "active");
-      const hasRunningSubtask = Boolean(matter.subtasksPreview?.some((s) => s.status === "running" || s.status === "queued"));
-      if (state === "in_progress" && wakeAsync.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+      if (sidebarStatus.backgroundActivity === "command") {
+        const wakeAsync = matter.activeAsyncCommands!.filter((c) => c.wakeOnComplete);
         return wakeAsync.length === 1
           ? tr("后台执行：{label}（完成后自动续跑）", "Running in background: {label} (auto-resumes when done)", { label: wakeAsync[0]!.label })
           : tr("后台执行 {count} 项命令（完成后自动续跑）", "Running {count} background commands (auto-resumes when done)", { count: wakeAsync.length });
       }
-      if (state === "in_progress" && wakeWatches.length > 0 && matter.task.status !== "running" && !hasRunningSubtask) {
+      if (sidebarStatus.backgroundActivity === "wakeup") {
+        const wakeWatches = matter.activeWakeupWatches!.filter((w) => w.status === "active");
         return wakeWatches.length === 1
           ? tr("等待唤醒：{label}（命中后自动续跑）", "Waiting to wake: {label} (auto-resumes on match)", { label: wakeWatches[0]!.label })
           : tr("等待唤醒 {count} 项监听（命中后自动续跑）", "Waiting on {count} watches (auto-resumes on match)", { count: wakeWatches.length });
@@ -1514,7 +1513,7 @@ export const TasksView = memo(function TasksView({
           ),
         );
       }
-      return bits.join(" · ") || getMatterCurrentStateLine(matter);
+      return bits.join(" · ") || (state === "in_progress" && matter.hasActiveTaskWork ? "" : getMatterCurrentStateLine(matter));
     })();
 
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
