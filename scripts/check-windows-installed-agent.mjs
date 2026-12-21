@@ -18,8 +18,18 @@ assert(!existsSync(data), "Requires a fresh Windows user profile");
 const email = "windows-smoke@example.invalid";
 const code = "246810";
 const calls = [];
+let session;
 const server = createServer(async (req, res) => {
   res.setHeader("Content-Type", "application/json");
+  if (req.method === "POST" && req.url === "/v1/auth/refresh") {
+    // The fixture declines WebSocket upgrades. Repeated connection attempts
+    // legitimately refresh the session and require a full authentication reply.
+    assert(session, "Unexpected session refresh before login");
+    req.resume();
+    res.end(JSON.stringify(session));
+    console.log("Served local test session refresh");
+    return;
+  }
   if (req.method === "POST" && ["/v1/auth/email/code", "/v1/auth/email/verify"].includes(req.url)) {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -31,12 +41,13 @@ const server = createServer(async (req, res) => {
       return;
     }
     assert.equal(body.code, code);
-    res.end(JSON.stringify({
+    session = {
       ok: true, user: { id: "fixture-user", email, displayName: "Smoke", plan: "free", region: "test" },
       device: { deviceId: body.device.deviceId, name: "Test PC" },
       tokens: { accessToken: "test-access", refreshToken: "test-refresh", expiresAt: Date.now() + 3_600_000 },
       regionRouting: { region: "test" },
-    }));
+    };
+    res.end(JSON.stringify(session));
     return;
   }
   res.end(JSON.stringify({ ok: true, devices: [], items: [] }));
@@ -68,9 +79,9 @@ try {
   assert.equal(signedIn.user.email, email);
   assert.deepEqual(calls, ["/v1/auth/email/code", "/v1/auth/email/verify"]);
   await delay(6000);
+  assert.equal((await cli("status")).pid, worker.pid, "Desktop replaced the Agent during sign-in");
   assert.equal((await rpc("cloud_status_get")).signedIn, true);
   assert(Array.isArray((await rpc("snapshot")).messages));
-  assert.equal((await cli("status")).pid, worker.pid, "Desktop replaced the Agent during sign-in");
   assert.equal(app.exitCode, null);
   console.log("Verified mock sign-in and post-login snapshot on one continuous desktop Agent");
 } finally {
