@@ -1106,6 +1106,7 @@ export function AgentWorkspaceWindow({
   const bundleInFlightRef = useRef<Promise<WorkspaceBundle | null> | null>(null);
   const bundleQueuedSyncRef = useRef<{ channel?: string; orgId?: string; silent: boolean } | null>(null);
   const silentBundleFailCountRef = useRef(0);
+  const bundleErrorRef = useRef("");
   const silentBundleRetryTimerRef = useRef<number | null>(null);
   const xrayInFlightRef = useRef<Map<string, Promise<MatterXray | null>>>(new Map());
   const xrayQueuedRefreshRef = useRef<Map<string, { silent: boolean }>>(new Map());
@@ -1182,9 +1183,12 @@ export function AgentWorkspaceWindow({
               return changed && updated ? updated : prev;
             });
           }
-          if (!silent) {
-            setError("");
-          }
+          // A passive reconnect may only dismiss its own error. Keep unrelated
+          // action failures (including a failed send) available for retry.
+          const recovered = bundleErrorRef.current;
+          bundleErrorRef.current = "";
+          if (!silent) setError("");
+          else if (recovered) setError(current => current === recovered ? "" : current);
         }
         return next;
       } catch (failure) {
@@ -1200,12 +1204,13 @@ export function AgentWorkspaceWindow({
                   void loadBundle(cid, targetOrgId, { silent: true });
                 }, 2_500);
               }
-            } else {
-              setError(errorText(failure));
+              return null;
             }
-          } else {
-            setError(errorText(failure));
           }
+          const message = errorText(failure);
+          const previous = bundleErrorRef.current;
+          bundleErrorRef.current = message;
+          setError(current => silent && current && current !== previous ? current : message);
         }
         return null;
       } finally {
@@ -1454,7 +1459,9 @@ export function AgentWorkspaceWindow({
       }),
       listen<string>("agent-runtime-error", (event) => {
         if (!mounted) return;
-        setError(event.payload);
+        // A worker can turn over during an update. Verify the connection
+        // through the normal read-only refresh before requesting a restart.
+        bundleErrorRef.current ||= event.payload;
         scheduleEventBundleSync(600);
       }),
       listen<UpdateStateSnapshot>("agent-update-state", (event) => {

@@ -18994,7 +18994,7 @@ export class AgentEngine {
     return {
       stagedUpdate: staged,
       workStatus,
-      canApplyNow: Boolean(staged && !this.updateApplyTriggered),
+      canApplyNow: Boolean(staged && !this.updateApplyTriggered && !(this.plannedRestartPrepared && this.drainMode)),
       readyForDrainSwap,
     };
   }
@@ -19110,13 +19110,15 @@ export class AgentEngine {
   }
 
   private maybeTriggerDrainSwap(): void {
-    if (this.closed || !this.drainMode || !this.stagedUpdate || this.updateApplyTriggered) return;
+    // A planned shutdown also drains work, but the installer already owns
+    // that restart. Only a user-requested drain may apply a staged bundle.
+    if (this.closed || this.plannedRestartPrepared || !this.drainMode || this.drainRequestedAt === undefined
+        || !this.stagedUpdate || this.updateApplyTriggered) return;
     const status = this.getRuntimeWorkStatus();
-    const ready = this.stagedUpdate.uiOnly ? !status.uiCoupledBusy : !status.busy;
+    if (!status.stagedUpdate) return; // Revalidation can drop a superseded bundle.
+    const ready = status.stagedUpdate.uiOnly ? !status.uiCoupledBusy : !status.busy;
     if (!ready) return;
-    this.updateApplyTriggered = true;
-    this.stopDrainTimer();
-    const mode = this.stagedUpdate.uiOnly ? "ui_only" : "full";
+    const mode = status.stagedUpdate.uiOnly ? "ui_only" : "full";
     void this.applyStagedUpdateNow(mode, "drain_swap").catch(() => {
       this.updateApplyTriggered = false;
       this.drainMode = false;
@@ -19129,12 +19131,16 @@ export class AgentEngine {
     requestedMode: "auto" | "ui_only" | "full" = "auto",
     reason: PlannedRestartReason = "update_restart",
   ): Promise<{ ok: true; mode: "ui_only" | "full"; preservedAsyncCommands: number; checkpointedItems: number }> {
+    if (this.updateApplyTriggered || (this.plannedRestartPrepared && this.drainMode)) {
+      throw new Error("正在更新，请勿重复操作。");
+    }
     const staged = this.stagedUpdate ?? this.loadStagedUpdateFromDisk();
     if (!staged) {
       throw new Error("当前没有已就绪的更新包。");
     }
     this.stagedUpdate = staged;
     const work = this.getRuntimeWorkStatus();
+    if (!work.stagedUpdate) throw new Error("当前没有已就绪的更新包。");
     const effectiveMode: "ui_only" | "full" = requestedMode === "full"
       ? "full"
       : (staged.uiOnly && !work.uiCoupledBusy ? "ui_only" : "full");
@@ -19164,7 +19170,11 @@ export class AgentEngine {
         stagedUpdate: staged,
       });
     } catch (err) {
+      // A competing installer may own the swap lock. Do not leave a live
+      // engine stuck draining work after the host rejected the update.
       this.updateApplyTriggered = false;
+      if (effectiveMode === "full") this.plannedRestartPrepared = false;
+      this.setDrainMode(false);
       throw err;
     }
     return {

@@ -572,3 +572,54 @@ test("Staged update registration, runtime_work_status, Drain mode pause, and aut
   assert.equal(hostCalls[0]?.args.preserveDaemon, true);
   assert.equal(engine.asyncCommands.getStatus(cmd2.jobId)?.status, "running", "UI-only swap must keep async commands running");
 });
+
+test("a direct host update must never also launch a previous staged update while exiting", async (t) => {
+  const dir = tempDir(t);
+  const stagedBundlePath = join(dir, ".Keyline Dev.staged.app");
+  const targetBundlePath = join(dir, "Keyline Dev.app");
+  mkdirSync(stagedBundlePath);
+  mkdirSync(targetBundlePath);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const calls = [];
+  const engine = new AgentEngine(store, async method => {
+    calls.push(method);
+    return { ok: true };
+  }, () => {}, () => {}, { runtimeHash: "current", daemonMode: true });
+  t.after(() => { engine.close(); store.close(); });
+  engine.handle("staged_update_register", {
+    stagedBundlePath, targetBundlePath, bundleId: "dev.keyline.launcher.dev",
+    version: "0.4.0", revision: "old-staged", agentRuntimeHash: "old",
+  });
+  await engine.handle("host_prepare_exit", { mode: "full_update_idle" });
+  // Both the background timer and a run finishing may publish during shutdown.
+  engine.tickBackground();
+  engine.tickBackground();
+  assert.deepEqual(calls.filter(method => method.startsWith("app.")), ["app.request_exit"]);
+});
+
+test("a rejected swap allows later work and a single retry", async (t) => {
+  const dir = tempDir(t);
+  const stagedBundlePath = join(dir, ".Keyline Dev.staged.app");
+  const targetBundlePath = join(dir, "Keyline Dev.app");
+  mkdirSync(stagedBundlePath);
+  mkdirSync(targetBundlePath);
+  const store = new AgentStore(dir);
+  seedTestTeam(store.workspace);
+  const calls = [];
+  const engine = new AgentEngine(store, async method => {
+    calls.push(method);
+    if (calls.length === 1) throw new Error("busy");
+    return { ok: true };
+  }, () => {}, () => {}, { runtimeHash: "current", daemonMode: true });
+  t.after(() => { engine.close(); store.close(); });
+  engine.handle("staged_update_register", {
+    stagedBundlePath, targetBundlePath, bundleId: "dev.keyline.launcher.dev",
+    version: "0.4.0", revision: "old-staged", agentRuntimeHash: "old",
+  });
+  await assert.rejects(engine.handle("update_apply_now", {}), /busy/);
+  assert.equal(engine.getRuntimeWorkStatus().drainMode, false);
+  engine.setDrainMode(true);
+  await assert.rejects(engine.handle("update_apply_now", {}), /正在更新/);
+  assert.deepEqual(calls, ["app.apply_staged_update", "app.apply_staged_update"]);
+});
