@@ -129,11 +129,13 @@ async function runChecks(worker) {
     orgId=org.id;
     console.log("ENGINE PASS prior workspace, file and device");
   }
+  const detected = new Map();
   const discovery = async()=>{
     const list=await rpc("runtime_discover");
     for(const p of ["keyline","codex","claude","opencode","gemini"]){
       const provider=list.find(r=>r.id==="rt:"+p||r.preset===p);
       if (process.env.ENGINE_BIN && p!=="keyline") {
+        detected.set(p,provider);
         assert(provider?.available && provider?.detectedVersion, p+" discovery failed");
         assert(provider.command.toLowerCase().startsWith(process.env.ENGINE_BIN.toLowerCase()),p+" unexpected install path");
       }
@@ -142,7 +144,7 @@ async function runChecks(worker) {
   };
   let errors=0;
   if (process.env.ENGINE_BIN) {
-    try {await discovery();} catch {console.log("ENGINE cold discovery timeout");}
+    try {await discovery();} catch {console.log("ENGINE retry cold discovery");await discovery();}
     await realLocalClients(trial,conversation);
     assert.equal((await cli("status")).pid,worker.pid);
     assert.equal(errors,0);
@@ -380,8 +382,10 @@ async function realLocalClients(trial,conversation) {
         'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
         'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
       ].join("\n"));
-      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
-        config:{env,model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
+      const preset=detected.get(name);
+      assert.equal(preset.kind,name==="opencode"?"acp_local":"cli_process");
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:preset.kind,preset:name,command:preset.command,
+        config:{...(preset.config||{}),...(name==="opencode"?{args:["acp"]}:{}),env,model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
       assert.equal(p.id,"rt:"+name);
       try{
         console.log("ENGINE configured",p.kind);
