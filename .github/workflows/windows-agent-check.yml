@@ -101,6 +101,7 @@ jobs:
         if: matrix.mode == 'wrappers'
         run: |
           & (Join-Path $env:ENGINE_BIN 'gemini.cmd') --version
+          Measure-Command { & (Join-Path $env:ENGINE_BIN 'gemini.cmd') --help | Select-String -Pattern 'acp' | Out-Host } | Select-Object TotalSeconds
       - name: Release workflow desktop sign-in and engine checks
         if: matrix.mode == 'release-check'
         run: node scripts/check-windows-installed-agent.mjs "$env:DESKTOP"

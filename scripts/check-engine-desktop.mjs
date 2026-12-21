@@ -288,6 +288,10 @@ async function serveLocalModel(req,res) {
     if(path.endsWith(":countTokens")){res.end(JSON.stringify({totalTokens:25}));return true;}
     const json=JSON.parse(body);
     const matches=body.includes("中文测试");
+    const names=(json.tools||[]).flatMap(t=>t.functionDeclarations||t.function_declarations||[]).map(t=>t.name);
+    const keyline=names.filter(name=>/keyline|workspace_snapshot|list_partners|search_memory|list_agents/i.test(name));
+    if(matches && keyline.length) globalThis.keylineToolsSeen=true;
+    console.log("ENGINE catalog",names.length,keyline.length,names.slice(0,16));
     if (path==="/v1/chat/completions"){
       console.log("ENGINE local endpoint OpenCode user text",matches);
       const text=matches?"OPENCODE_REAL_CLIENT_OK":"Fixture title";
@@ -376,11 +380,13 @@ async function realLocalClients(trial,conversation) {
         'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
         'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
       ].join("\n"));
-      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:name==="opencode"?"acp_local":"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
-        config:{env,...(name==="opencode"?{args:["acp"]}:{}),model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:"acp_local",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
+        config:{env,args:["--acp"],model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
       assert.equal(p.id,"rt:"+name);
       try{
+        console.log("ENGINE configured",p.kind);
         await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
+        assert(globalThis.keylineToolsSeen,"No Keyline tools in Gemini request");
       }finally{
         await trial("standalone",async()=>{
           const main=join(process.env.ENGINE_BIN,"..","@google","gemini-cli","bundle","gemini.js");
