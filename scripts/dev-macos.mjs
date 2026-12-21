@@ -393,6 +393,8 @@ async function installBundle(bundle, identity, previous, source, options) {
   const work = mkdtempSync(join(applications, ".keyline-dev-"));
   const incoming = join(work, bundleName);
   const backup = join(work, "Previous.app");
+  const superseded = join(work, "Superseded.app");
+  let previousManifest;
   let retainedBackup = false;
   try {
     run("/usr/bin/ditto", [bundle, incoming]);
@@ -447,6 +449,13 @@ async function installBundle(bundle, identity, previous, source, options) {
       };
     }
 
+    // Older running helpers predate the shared lock. Retire the superseded
+    // staging path before requesting exit so they cannot swap it on shutdown.
+    if (existsSync(stagedBundle)) {
+      if (existsSync(stagedUpdateManifestFile)) previousManifest = readFileSync(stagedUpdateManifestFile);
+      renameSync(stagedBundle, superseded);
+    }
+
     if (decision.action === "ui_only_swap") {
       await stopInstalledGracefully(running, "ui_only_swap");
     } else if (decision.action === "planned_restart_swap") {
@@ -475,6 +484,16 @@ async function installBundle(bundle, identity, previous, source, options) {
       uiOnly: decision.uiOnly,
       workStatus: running?.workStatus ?? null,
     };
+  } catch (failure) {
+    if (existsSync(superseded) && !existsSync(stagedBundle)) {
+      try {
+        renameSync(superseded, stagedBundle);
+        if (previousManifest && !existsSync(stagedUpdateManifestFile)) {
+          writeFileSync(stagedUpdateManifestFile, previousManifest, { mode: 0o600, flag: "wx" });
+        }
+      } catch { retainedBackup = true; }
+    }
+    throw failure;
   } finally {
     if (!retainedBackup) rmSync(work, { recursive: true, force: true });
   }
@@ -565,7 +584,7 @@ async function main() {
     console.log(`开发包已更新到 ${installed} 并核对 dev ${source.keyline.revision.slice(0, 12)}。`);
   }
   if (!args.includes("--no-open")) {
-    run("/usr/bin/open", ["-n", "-a", installed, "--stdout", log, "--stderr", log, "--args", "--show"]);
+    run("/usr/bin/open", ["-a", installed, "--stdout", log, "--stderr", log, "--args", "--show"]);
     console.log(`运行日志在 ${log}`);
   }
 }
