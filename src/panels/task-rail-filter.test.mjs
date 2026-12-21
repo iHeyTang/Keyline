@@ -162,8 +162,9 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
 
   // Task rows swap the timestamp for one menu trigger. Tool rows keep their action mask.
   assert.doesNotMatch(viewsSrc + cssSrc, /pp-task-rail-hover-actions|pp-task-rail-icon-btn/);
-  assert.match(cssSrc, /\.pp-task-rail-more\s*\{[^}]*pointer-events:\s*none/);
-  assert.match(cssSrc, /\.pp-task-rail-item:is\(:hover,[^{]*:focus-visible[^{]*\.pp-task-rail-more\s*\{[^}]*pointer-events:\s*auto/);
+  assert.doesNotMatch(cssSrc, /\.pp-task-rail-more\s*\{[^}]*pointer-events:\s*none/);
+  assert.match(cssSrc, /\.pp-task-rail-more svg\s*\{[^}]*opacity:\s*0/);
+  assert.match(cssSrc, /\.pp-task-rail-item:is\(:hover,[^{]*:focus-visible[^{]*\.pp-task-rail-more svg\s*\{[^}]*opacity:\s*1/);
   assert.match(viewsSrc, /onContextMenu=\{[^}]*setRailPopup\(\{ kind: "menu", matterId: matter\.task\.id, anchorPoint:/);
   assert.match(viewsSrc, /className="pp-task-rail-more"[\s\S]*?e\.stopPropagation\(\)[\s\S]*?setRailPopup\([\s\S]*?kind: "menu", matterId: matter\.task\.id, anchorEl/);
   assert.equal(viewsSrc.match(/<TaskProjectPickerPopover\b/g)?.length, 1);
