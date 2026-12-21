@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ChangeEvent } from "react";
+import { CapsuleSelect } from "../../packages/ui/index.js";
 import type {
   CapabilityAction, CapabilityGrant, CapabilityIdentity, CapabilityPlugin,
 } from "../../packages/agent/plugins/capability-types.ts";
@@ -46,6 +47,18 @@ export function CapabilityGrants({
   const duplicate = target && mine.some((grant) =>
     grant.actionId === target.actionId && grant.projectId === target.projectId && grant.resourceId === target.resourceId);
 
+  const actionLabel = (item: CapabilityAction) => item.title + " · " + capabilityRiskLabel(item.risk);
+  const options = actions.map(item => <option key={item.id} value={item.id}>{actionLabel(item)}</option>);
+  const selection = {
+    "aria-label": tr("授权操作", "Grant action"),
+    value: action?.id,
+    onChange: (event: ChangeEvent<HTMLSelectElement>) => {
+      setSelected(event.currentTarget.value);
+      setScopeResource(true);
+      setResource("");
+    },
+  };
+
   return (
     <div className={compact ? "kl-cap-grants kl-cap-grants-compact" : "kl-cap-stack kl-cap-grants"}>
       {!!review?.length && (
@@ -78,13 +91,12 @@ export function CapabilityGrants({
           <>
             <label className="kl-cap-field">
               {tr("操作", "Operation")}
-              <select aria-label={tr("授权操作", "Grant action")} value={action.id} onChange={(e) => {
-                setSelected(e.target.value);
-                setScopeResource(true);
-                setResource("");
-              }}>
-                {actions.map((item) => <option key={item.id} value={item.id}>{item.title} · {capabilityRiskLabel(item.risk)}</option>)}
-              </select>
+              {compact ? (
+                <CapsuleSelect {...selection} className="kl-cap-action-select" variant="compact"
+                  selectedLabel={actionLabel(action)} title={actionLabel(action)}>
+                  {options}
+                </CapsuleSelect>
+              ) : <select {...selection}>{options}</select>}
             </label>
             {missing.length > 0 && <p role="status">
               {tr("使用此操作还需单独授权以下操作，范围须覆盖同一账号、项目与资源。",
