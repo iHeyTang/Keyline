@@ -96,3 +96,41 @@ test("macOS keeps standalone setup artifacts separate from app update artifacts"
   assert.match(upload.run, /isDraft/);
   assert.match(upload.run, /Keyline-Setup-.*\.zip/);
 });
+
+test("Windows-only dispatch uploads the tested installer without release permissions", () => {
+  const workflow = parse(read(".github/workflows/release.yml"));
+  const input = workflow.on.workflow_dispatch.inputs.windows_only;
+  assert.equal(input.type, "boolean");
+  assert.equal(input.default, false);
+  const job = workflow.jobs["windows-only"];
+  assert.equal(job["runs-on"], "windows-latest");
+  assert.equal(job.if, "github.event_name == 'workflow_dispatch' && inputs.windows_only");
+  assert.deepEqual(job.permissions ?? workflow.permissions, { contents: "read" });
+  assert.doesNotMatch(JSON.stringify(job), /secrets\.|gh release|tauri-action/);
+  const smoke = job.steps.findIndex(step => step.run?.includes("Start-Process"));
+  const upload = job.steps.findIndex(step => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.ok(smoke > 0 && upload > smoke);
+  assert.match(job.steps[smoke].run, /RUNNER_TEMP[\s\S]+\/S \/NS \/D=\$dir[\s\S]+snapshot[\s\S]+finally[\s\S]+Start-Process \$uninstaller/);
+  assert.equal(job.steps[upload].with["if-no-files-found"], "error");
+  assert.match(job.steps[upload].with.path, /\*-setup\.exe$/);
+});
+
+test("normal packaging skips published releases and stops on unexpected lookup errors", async () => {
+  const jobs = parse(read(".github/workflows/release.yml")).jobs;
+  const check = jobs["check-release"];
+  const build = jobs["build-release"];
+  assert.match(check.if, /!inputs\.windows_only/);
+  assert.equal(build.needs, "check-release");
+  assert.equal(build.if, "needs.check-release.outputs.published == 'false'");
+  const lookup = check.steps.find(step => step.id === "lookup");
+  const script = new Script("(async () => {" + lookup.with.script + "})()");
+  const run = getReleaseByTag => script.runInNewContext({
+    context: { repo: {} }, process: { env: { TAG: "v0.4.0" } },
+    core: { notice() {} }, github: { rest: { repos: { getReleaseByTag } } },
+  });
+  assert.equal(await run(async () => ({ data: { draft: false } })), true);
+  assert.equal(await run(async () => ({ data: { draft: true } })), false);
+  const failure = status => async () => { throw Object.assign(new Error("lookup failed"), { status }); };
+  assert.equal(await run(failure(404)), false);
+  await assert.rejects(run(failure(403)), /lookup failed/);
+});

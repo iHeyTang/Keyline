@@ -18,9 +18,18 @@
 
 分发入口是 `Keyline-Setup-<目标架构>.zip`。解压打开 `Install Keyline.app`，将左侧图标拖入「应用程序」，也可点击或按回车。沉浸式标题栏和窗口按钮由 AppKit 提供。安装先校验内嵌应用和已有目标的 Developer ID、团队与应用标识，再复制到同卷的私有临时目录，复核副本并原子替换。现有应用须退出，覆盖前要确认。无权写入公共目录时可以改装到当前用户的 Applications 文件夹。不会改写 Application Support。
 
-正式构建沿用 release 工作流的 Apple Silicon、Intel 两个任务。本体先由 Tauri 签名，再嵌入助手的 `Contents/Helpers/Keyline.app`。助手单独签名、公证并附加票据，最终 ZIP 附加到原有草稿。独立本体与更新资源保留。首次下载应选 Setup ZIP。
+首次下载选 Setup ZIP。发布时对 Apple Silicon 和 Intel 分别构建。Tauri 先生成未签名的本体。发行脚本单独给内嵌 Node 加上 V8 需要的 JIT 权限，再签本体并用临时数据目录验证 Agent 能返回会话快照。本体通过公证后嵌入助手的 `Contents/Helpers/Keyline.app`，助手再单独签名、公证、装订票据并通过 Gatekeeper 校验。
 
-仅在正式分发时运行 `npm run installer:mac -- --target=aarch64-apple-darwin` 或替换成 Intel 目标。默认读取 `src-tauri/target/<target>/release/bundle/macos/Keyline.app`，也支持 `--app=<已有本体路径>`。使用 Never Forget 团队 HXTY9H2826 的 Developer ID Application，配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID` 和钥匙串中的 `APPLE_NOTARY_PROFILE`，或沿用 CI 的 `APPLE_ID` 与 `APPLE_PASSWORD`。该命令会将助手提交 Apple 公证。临时签名、开发签名或其他团队的本体无法作为输入。
+仅在正式分发时执行以下命令。使用 Never Forget 团队 HXTY9H2826 的 Developer ID Application，配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID` 和钥匙串中的 `APPLE_NOTARY_PROFILE`，或沿用 CI 的 `APPLE_ID` 与 `APPLE_PASSWORD`。可通过 `KEYLINE_SIGNING_KEYCHAIN` 指定签名钥匙串。对 Intel 将目标换为 `x86_64-apple-darwin`。
+
+```sh
+target=aarch64-apple-darwin
+npm run tauri -- build --ci --no-sign --target "$target" --bundles app
+npm run installer:mac -- --sign-app --target="$target"
+npm run installer:mac -- --target="$target"
+```
+
+默认读取 `src-tauri/target/<target>/release/bundle/macos/Keyline.app`，也支持 `CARGO_TARGET_DIR` 或 `--app=<已有本体路径>`。后两条命令分别提交本体和助手给 Apple 公证。助手拒绝临时签名、开发签名或其他团队的本体。
 
 ## Windows
 
