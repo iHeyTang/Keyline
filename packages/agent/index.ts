@@ -26,6 +26,51 @@ import { AgentEngine } from "./engine.ts";
 import { DatabaseMigrationError, DatabaseSchemaTooNewError } from "./migrations/index.ts";
 import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
 import { AgentStore, type AgentStoreOptions } from "./store.ts";
+import type { KeylineCloudService } from "./keyline-cloud.ts";
+import { providers } from "./connectors/provider-runtime.ts";
+
+// macOS development builds only. This operation has no prompt, URL, command,
+// model, profile path or callback supplied by the caller.
+declare const KEYLINE_DEV_REHEARSAL: boolean;
+const profileImport = typeof KEYLINE_DEV_REHEARSAL !== "undefined" && KEYLINE_DEV_REHEARSAL &&
+  new URL(import.meta.url).search === "?local-issue-workspace";
+
+export async function runLocalIssue(
+  aiCloud: KeylineCloudService,
+  pluginDir: string,
+  update: (progress: object) => void,
+) {
+  if (typeof KEYLINE_DEV_REHEARSAL !== "undefined" && KEYLINE_DEV_REHEARSAL && profileImport) {
+    const { runNativeIssue } = await import("./dev-issue-rehearsal.ts");
+    return runNativeIssue(aiCloud, pluginDir, update);
+  }
+  throw new Error("仅限开发版的临时工作区。");
+}
+
+let rehearsal: { state: string; progress?: object; result?: unknown; error?: string } = {state:"idle"};
+function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
+  if (Object.keys(args).length !== 1 || (args.action !== "start" && args.action !== "status")) throw new Error("参数无效。");
+  if (args.action === "status" || rehearsal.state === "running") return rehearsal;
+  const plugin = engine.plugins.listPlugins().find(p => p.slug === "keyline-provider-github" && p.enabled);
+  if (!plugin) throw new Error("请先启用已核验的 GitHub 插件。");
+  if (!engine.cloudService.getAiAccountId()) throw new Error("请先登录 Keyline。");
+  // The shipped runner is a single, unsplit ESM bundle. A separate module
+  // instance keeps its provider table, session cache and cancellation registry
+  // distinct. Only the normal authenticated cloud service is shared.
+  const entry = new URL("?local-issue-workspace", import.meta.url);
+  rehearsal = {state:"running"};
+  void import(entry.href).then(async (workspace: typeof import("./index.ts")) => {
+    if (workspace.moduleProviders === providers) throw new Error("无法隔离插件运行环境。");
+    rehearsal.result = await workspace.runLocalIssue(engine.cloudService,plugin.packageDir,
+      progress => { rehearsal.progress = progress; });
+    rehearsal.state = "completed";
+  }).catch(error => {
+    rehearsal.state = "failed";
+    rehearsal.error = errorMessage(error).slice(0,400);
+  });
+  return rehearsal;
+}
+export const moduleProviders = providers;
 
 const STARTUP_ERROR_FILENAME = "daemon-startup-error.json";
 
@@ -96,13 +141,15 @@ const storeOptions: AgentStoreOptions = {
   ...(Number.isFinite(parsedPrevStartedAt) && parsedPrevStartedAt > 0 ? { previousSessionStartedAt: parsedPrevStartedAt } : {}),
 };
 
-process.on("unhandledRejection", (reason) => {
+if (!profileImport) process.on("unhandledRejection", (reason) => {
   try {
     process.stderr.write(`[keyline-agent] unhandledRejection: ${errorMessage(reason)}\n`);
   } catch { /* ignore */ }
 });
 
-if (daemonMode) {
+if (profileImport) {
+  // No second daemon, stdio loop, credentials or external connection.
+} else if (daemonMode) {
   let agent: AgentEngine | null = null;
   let daemon: AgentDaemonServer | null = null;
   let store: AgentStore;
@@ -148,6 +195,8 @@ if (daemonMode) {
     {
       runtimeHash: runtimeHash ?? undefined,
       daemonMode: true,
+      ...(typeof KEYLINE_DEV_REHEARSAL !== "undefined" && KEYLINE_DEV_REHEARSAL &&
+        process.env.KEYLINE_INSTANCE_ID === "dev.keyline.launcher.dev" ? { localRehearsal } : {}),
     },
   );
 

@@ -620,6 +620,7 @@ import {
 } from "./engine-helpers.ts";
 
 export class AgentEngine {
+  private readonly builtinOnly: boolean;
   private readonly store: AgentStore;
   private readonly host: HostCall;
   private readonly publish: (snapshot: Snapshot) => void;
@@ -804,6 +805,14 @@ export class AgentEngine {
       enableRuntimeBroker?: boolean;
       brokerIdleOrphanExitMs?: number;
       brokerMcpReconnectGraceMs?: number;
+      // Internal construction only. No workspace or remote RPC can supply these.
+      localRehearsal?: (engine: AgentEngine, args: Record<string, unknown>) => unknown;
+      isolatedWorkspace?: {
+        aiCloud: KeylineCloudService;
+        connectorFetch: typeof fetch;
+        providerSearchPath: string;
+        allowsNativeTool: NonNullable<import("./mcp/types.ts").McpBridgeCallbacks["allowsNativeTool"]>;
+      };
     },
   ) {
     this.store = store;
@@ -823,6 +832,8 @@ export class AgentEngine {
         this.cloudService?.publishTunnelEvent(event, payload);
       }
     };
+    const isolated = options?.isolatedWorkspace;
+    this.builtinOnly = !!isolated;
     this.runtimeHash = options?.runtimeHash?.trim() || undefined;
     this.daemonMode = options?.daemonMode === true;
     this.plannedResumeDelayMs = Math.max(0, options?.plannedResumeDelayMs ?? 600);
@@ -1044,6 +1055,7 @@ export class AgentEngine {
       },
     });
     this.connectors = new ConnectorManager({
+      ...(isolated ? { fetchImpl: isolated.connectorFetch } : {}),
       store: store.connectors,
       getCapabilityCloud: () => this.cloudService,
       onCapabilityResourceUnavailable: endpointId => this.capabilities?.runtime.clearPreviews(endpointId),
@@ -1556,6 +1568,7 @@ export class AgentEngine {
         return installed;
       },
       asyncCommands: this.asyncCommands,
+      allowsNativeTool: isolated?.allowsNativeTool,
       canEditPiProject: (taskId, cwd) => this.repositoryDelivery.canEdit(taskId, cwd),
       resolvePiMcpServer: async (agent, id) =>
         (await this.resolveAgentMcpServersWithSecrets(agent, id)).find(server => server.id === id),
@@ -1879,7 +1892,7 @@ export class AgentEngine {
     });
     this.repositoryDelivery = new RepositoryDeliveryFlow(store, () => {
       if (!this.closed) { this.tickBackground(); this.publish(this.snapshot()); }
-    }, () => { if (!this.closed) this.publish(this.snapshot()); });
+    }, () => { if (!this.closed) this.publish(this.snapshot()); }, isolated?.providerSearchPath);
     this.signalFlows = new SignalFlowEngine({
       onDecision:d=>captureSignalDecision(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",d),
       store: store.signalFlows,
@@ -2204,7 +2217,7 @@ export class AgentEngine {
         },
       },
     });
-    this.keylineAI = new KeylineAiAdapter(this.cloudService, {
+    this.keylineAI = new KeylineAiAdapter(isolated?.aiCloud ?? this.cloudService, {
       read: account => this.store.workspace.getWorkspaceSettingJson<string>(`keyline_ai_model:${account}`),
       write: (account, model) => this.store.workspace.setWorkspaceSettingJson(`keyline_ai_model:${account}`, model),
     });
@@ -2245,6 +2258,7 @@ export class AgentEngine {
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
       handleRpc: (method, args) => {
+        if (method === "dev_issue_rehearsal" && options?.localRehearsal) return options.localRehearsal(this, args);
         if (method === "plugin_capability_invoke") return this.capabilities.invokeCli(args);
         if (method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_")) throw new Error("请在本机工作台管理应用授权。");
         return this.handle(method, args);
@@ -2284,6 +2298,8 @@ export class AgentEngine {
         this.signalFlows.start();
         this.repositoryDelivery.start();
         this.asyncWakeups.start();
+        // An ephemeral workspace has no independent login, sync, CLI, or broker.
+        if (isolated) return;
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
         }
@@ -8864,6 +8880,7 @@ export class AgentEngine {
   }
 
   private adapterFor(provider: RuntimeProviderRecord): AgentRuntimeAdapter {
+    if (this.builtinOnly && provider.id !== KEYLINE_RUNTIME_ID) throw new Error("隔离工作区仅允许内置 AI。");
     if (provider.id === KEYLINE_RUNTIME_ID) return this.keylineAI;
     return provider.kind === "acp_local" ? this.acpAdapter : this.cliAdapter;
   }
@@ -8891,7 +8908,8 @@ export class AgentEngine {
   }
 
   private listExternalProviders(): RuntimeProviderRecord[] {
-    return this.store.workspace.listProviders();
+    const providers = this.store.workspace.listProviders();
+    return this.builtinOnly ? providers.filter(p => p.id === KEYLINE_RUNTIME_ID) : providers;
   }
 
   private readRuntimePoolSettings() {
