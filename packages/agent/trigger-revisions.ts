@@ -1,3 +1,4 @@
+import { recordTriggerIgnore } from "./trigger-ignores.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentStore } from "./store.ts";
 import type { ConnectorManager } from "./connectors/connector-manager.ts";
@@ -68,6 +69,16 @@ function versions(store:AgentStore,account:string,r:TriggerRule) {
     && e.fields && !privateFields(e.fields)).slice(0,10):[];
   return {key,entries};
 }
+// Operational timestamps also change on polls. Track actual edits separately
+// so reverting to a previous configuration never brings back its old evidence.
+export function markTriggerBoundary(store:AgentStore,account:string,rule:TriggerRule,restored=false) {
+  try {
+    if (!rule.orgId) return;
+    const key="local_trigger_boundary."+triggerKey(account,rule), since=Date.now();
+    const previous=store.workspace.getWorkspaceSettingJson<{restoredAt?:number}>(key);
+    store.workspace.setWorkspaceSettingJson(key,{since,restoredAt:restored?since:previous?.restoredAt});
+  } catch { /* Feedback is optional. */ }
+}
 function remember(store:AgentStore,account:string,before:TriggerRule,after:TriggerRule) {
   if (!before.orgId || before.orgId!==store.workspace.getActiveOrganizationId() ||
     triggerKey(account,before)!==triggerKey(account,after) || isPlugin(before) || isPending(before) || isPending(after)) return;
@@ -88,7 +99,10 @@ export function editTrigger<T extends TriggerRule>(store:AgentStore,account:stri
       || triggerConfigKey(old)!==triggerConfigKey(base as TriggerRule))) throw stale();
     const saved=save();
     if (old && (old.orgId!==saved.orgId || old.orgId && old.orgId!==store.workspace.getActiveOrganizationId())) throw bad();
-    if (old) remember(store,account,old,saved);
+    if (old) {
+      remember(store,account,old,saved);
+      if (triggerConfigKey(old)!==triggerConfigKey(saved)) markTriggerBoundary(store,account,saved);
+    }
     return saved;
   });
 }
@@ -306,6 +320,7 @@ function changeObject(store:AgentStore,account:string,ctx:Context,ignored:boolea
     if (!ignored) store.workspace.deleteWorkspaceSetting(key);
   } else if (fileKey && !isFlow(rule)) setIgnoredFile(store,account,rule,fileKey,task.id,ignored);
   else throw stale();
+  recordTriggerIgnore(store,account,rule,task.id,entity ? opaque(entity.entityKey) : fileKey!,ignored);
 }
 
 export function handleTriggerRevision(store:AgentStore,args:Args,account:string,manager?:ConnectorManager) {
@@ -334,11 +349,12 @@ export function handleTriggerRevision(store:AgentStore,args:Args,account:string,
     const ctx=load();
     if (isFlow(ctx.rule) || ctx.detail.revision!==args.revision) throw stale();
     const f=args.patch?review(store,ctx,args).fields:ctx.detail.fields;
-    return previewWatcherFiles({...ctx.rule,extensions:f.extensions!,recursive:f.recursive,globPattern:f.globPattern});
+    return previewWatcherFiles({...ctx.rule,extensions:f.extensions!,recursive:f.recursive,globPattern:f.globPattern},6,args.patch ? ctx.rule : undefined);
   }
   if ((args.action!=="apply" && args.action!=="restore") || args.confirmed!==true ||
     (args.action==="restore")!==(args.versionId!==undefined)) throw new Error("请先核对并确认调整。");
-  return store.runAtomic(()=>{
+  let feedback:{target:string;before:string;after:string}|undefined;
+  const detail=store.runAtomic(()=>{
     const ctx=load();
     const plan=review(store,ctx,args), rule=ctx.rule;
     if (plan.scope==="object") changeObject(store,account,ctx,!!plan.ignored);
@@ -353,7 +369,18 @@ export function handleTriggerRevision(store:AgentStore,args:Args,account:string,
         if (isFlow(rule)) store.signalFlows.setFlowEnabled(rule.id,next.enabled);
         else store.background.setWatcherEnabled(rule.id,next.enabled,Date.now());
       }
+      markTriggerBoundary(store,account,rule,args.action==="restore");
     }
-    return load().detail;
+    const saved=load();
+    if (args.insightTicket || args.action==="restore") {
+      feedback={target:triggerKey(account,rule),before:triggerConfigKey(rule),after:triggerConfigKey(saved.rule)};
+    }
+    return saved.detail;
   });
+  if (feedback) {
+    try {
+      store.proactive.revisionOutcome({...args,ticket:args.insightTicket},account,detail.revision,feedback);
+    } catch { /* A feedback write cannot invalidate a successful edit. */ }
+  }
+  return detail;
 }

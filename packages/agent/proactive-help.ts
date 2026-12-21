@@ -1,3 +1,4 @@
+import { triggerInsight, type InsightRef, type TriggerInsight } from "./trigger-insights.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentStore } from "./store.ts";
@@ -14,7 +15,8 @@ import { detectProactive } from "./proactive-detect.ts";
 
 type Source = ProactiveSample & { finished:number; result:string; namesJson?:string; requestId?:string };
 type Ticket = {
-  scope:string; id:string; topic:string; kind:ProactiveKind; expires:number;
+  scope:string; id:string; topic:string; kind:ProactiveKind | "trigger"; expires:number;
+  trigger?:InsightRef;
   intent?: "reuse" | "revise"; target?:string;
 };
 const automation = /^(?:watcher|web-watcher|github-watcher|ghwatch|sflow|schedule(?:-manual)?|signal(?:-flow)?|connector|webhook|external|flow|wakeup|automation|cloud-remote|topic|partner-creation):/;
@@ -115,12 +117,15 @@ export class ProactiveHelp {
     const prefs = readPreferences(this.store.workspace.getWorkspaceSettingJson<HelpPreferences>(scope),now);
     if (args.mode !== undefined || args.reset === true) {
       if (args.orgId !== orgId || args.scope !== scope) throw Error("工作区已切换，请重新打开设置。");
-      if (args.mode === "off" || args.mode === "smart" || args.mode === "prepare") prefs.mode = args.mode;
+      if (args.mode === "off" || args.mode === "smart" || args.mode === "prepare") {
+        if (prefs.mode === "off" && args.mode !== "off") prefs.triggerAfter = now;
+        prefs.mode = args.mode;
+      }
       if (args.reset === true) { prefs.muted = []; prefs.recent = []; }
       this.store.workspace.setWorkspaceSettingJson(scope, prefs);
       this.offered.clear();
     }
-    const dismissed = prefs.recent.filter(item => item.action==="later" && now-item.at<14*day).length;
+    const dismissed = prefs.recent.filter(item => item.action==="later" && now-(item.dismissedAt ?? item.at)<14*day).length;
     return {orgId,scope,mode:prefs.mode,muted:prefs.muted.length+dismissed};
   }
 
@@ -210,27 +215,29 @@ export class ProactiveHelp {
 
   // These receipts share the existing per-account retention and reset policy.
   // Opening an editor or attempting a trial never counts as applying a change.
-  revisionOutcome(args: Record<string,unknown>, account:string, revision?:string) {
+  revisionOutcome(args: Record<string,unknown>, account:string, revision?:string,
+    trigger?:{target:string;before:string;after:string}) {
     const orgId = this.store.workspace.getActiveOrganizationId();
     if (!orgId || args.orgId !== orgId) return;
     const now = Date.now();
     const scope = "local_help."+opaque(account,orgId);
     const prefs = readPreferences(this.store.workspace.getWorkspaceSettingJson<HelpPreferences>(scope),now);
     if (prefs.mode === "off") return;
-    const target = opaque(args.kind,args.id);
+    const ticket = typeof args.ticket==="string" ? this.offered.get(args.ticket) : undefined;
+    const target = trigger?.target ?? opaque(args.kind,args.id);
     if (args.action === "restore") {
-      const applied = prefs.recent.find(r=>r.target === target && r.appliedRevision === args.revision);
+      const applied = [...prefs.recent].reverse().find(r=>r.target===target && !r.restoredAt &&
+        (trigger ? r.appliedConfig===trigger.before : r.appliedRevision===args.revision));
       if (!applied) return;
       applied.restoredAt = now;
     } else {
-      const ticket = typeof args.ticket==="string" ? this.offered.get(args.ticket) : undefined;
       if (!ticket || ticket.scope !== scope || ticket.intent !== "revise" || ticket.target !== target
           || ticket.expires < now || (args.action!=="trial" && args.action!=="apply")) return;
       const {id,topic,kind,intent} = ticket;
       if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action:args.action==="trial"?"tried":"saved"})) return;
       const item = prefs.recent.find(r=>r.id===id)!;
       if (args.action==="trial") item.comparedAt=now;
-      else { item.appliedAt=now; item.appliedRevision=revision; }
+      else { item.appliedAt=now; item.appliedRevision=revision; if (trigger) item.appliedConfig=trigger.after; }
     }
     this.store.workspace.setWorkspaceSettingJson(scope,prefs);
   }
@@ -263,6 +270,39 @@ export class ProactiveHelp {
         reason:description,brief:"",evidence:evidence.map(item => opaque(item)) } satisfies ProactiveSuggestion };
   }
 
+  private triggerOffer(ref:InsightRef, account:string, prefs:HelpPreferences, scope:string, now:number,
+    en:boolean, manager?:ConnectorManager):TriggerInsight|null {
+    if (ref.taskId!==undefined && (!ref.taskId || typeof ref.taskId!=="string")) return null;
+    try {
+      const item=triggerInsight(this.store,this.db,account,ref,now,en,prefs.triggerAfter ?? 0,manager);
+      if (!item || prefs.mode==="off") return null;
+      const {eventId:id,topic,target,...suggestion}=item;
+      const kind="trigger";
+      if (!mayOffer(prefs,{id,topic,kind},now)) return null;
+      // Returning to a task is not a new opportunity. The same suggestion remains
+      // reachable from its rule until the user dismisses it, at no extra cost.
+      if (ref.taskId && prefs.recent.some(r=>r.id===id)) return null;
+      const ticket=randomUUID();
+      this.offered.set(ticket,{scope,id,topic,kind,expires:now+day,intent:"revise",target,trigger:ref});
+      if (this.offered.size>96) this.offered.delete(this.offered.keys().next().value!);
+      return {ticket,mode:prefs.mode,...suggestion};
+    } catch { return null; }
+  }
+
+  // Recheck attribution as well as the editable revision. A new correction,
+  // re-follow or a dismissal in another window can invalidate a suggested edit.
+  validateTriggerOffer(args:Record<string,unknown>,account:string,manager?:ConnectorManager) {
+    const ticket=typeof args.insightTicket==="string" && this.offered.get(args.insightTicket);
+    const now=Date.now(), scope="local_help."+opaque(account,args.orgId);
+    const prefs=readPreferences(this.store.workspace.getWorkspaceSettingJson(scope),now);
+    const stale=()=>new Error("规则或建议依据已变化，请查看最新设置。");
+    if (!ticket || !ticket.trigger || ticket.expires<now || ticket.scope!==scope ||
+        ticket.trigger.id!==args.id || ticket.trigger.kind!==args.kind ||
+        !mayOffer(prefs,ticket,now)) throw stale();
+    const item=triggerInsight(this.store,this.db,account,ticket.trigger,now,false,prefs.triggerAfter ?? 0,manager);
+    if (!item || item.eventId!==ticket.id || item.plan.revision!==args.revision) throw stale();
+  }
+
   request(args:Record<string,unknown>, account:string, now = Date.now(), manager?:ConnectorManager) {
     const orgId = this.store.workspace.getActiveOrganizationId();
     if (!orgId || orgId !== args.orgId) return null;
@@ -275,9 +315,15 @@ export class ProactiveHelp {
       if (!ticket || ticket.scope !== scope || ticket.expires < now ||
         (action !== "shown" && action !== "later" && action !== "never" && action !== "tried" && action !== "collapsed" && action !== "saved")) return null;
       const {topic,id,kind,intent,target}=ticket;
+      if (ticket.trigger && action==="saved") return null; // Only a successful host apply counts.
       if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action})) return null;
       this.store.workspace.setWorkspaceSettingJson(scope,prefs);
       return {ok:true};
+    }
+    if (args.action==="trigger_insight") {
+      if ((args.kind!=="watcher" && args.kind!=="signal_flow") || typeof args.id!=="string") return null;
+      return this.triggerOffer({orgId,id:args.id,kind:args.kind,taskId:args.taskId as string|undefined},
+        account,prefs,scope,now,args.locale==="en-US",manager);
     }
     const runId = typeof args.runId === "string" ? args.runId : undefined;
     const taskId = typeof args.taskId === "string" ? args.taskId : undefined;

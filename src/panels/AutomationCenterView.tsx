@@ -1,3 +1,4 @@
+import { TriggerInsight } from "./TriggerInsight";
 import { canShareFlow } from "../../packages/agent/portable-flows.ts";
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryProvider } from "../plugins/provider-ui";
@@ -220,6 +221,8 @@ export function AutomationCenterView({
   const { tr, locale, isEn } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
   useEffect(() => setAttentionOnly(false), [selectedRuleKey, effectiveProjectFilter, viewMode]);
+  const [updatingRecord,setUpdatingRecord]=useState<string>();
+  const [recordError,setRecordError]=useState<string>();
   const [reviewRule,setReviewRule]=useState<string>();
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
@@ -247,6 +250,30 @@ export function AutomationCenterView({
     [unifiedRules],
   );
   const focusedRule = selectedRuleKey ? rulesByKey.get(selectedRuleKey) ?? null : null;
+
+  useEffect(() => {
+    setShowFlowEntities(false);
+    setFlowEntities([]);
+    setRecordError(undefined);
+  }, [selectedRuleKey,orgId]);
+
+  async function toggleRecord(ent:SignalEntityState) {
+    if (updatingRecord || focusedRule?.kind!=="signal_flow" || ent.flowId!==focusedRule.flow.id) return;
+    setUpdatingRecord(ent.entityKey);
+    setRecordError(undefined);
+    try {
+      const {entity}=await invoke<{entity:SignalEntityState|null}>("agent_workspace_rpc", {
+        method:"trigger_revision",args:{action:"entity",sourceId:ent.sourceId,entityKey:ent.entityKey,
+          status:ent.status==="ignored"?"completed":"ignored"},
+      });
+      if (!entity) throw new Error();
+      setFlowEntities(prev=>prev.map(x=>x.sourceId===ent.sourceId && x.entityKey===ent.entityKey ? entity : x));
+    } catch {
+      setRecordError(ent.sourceId);
+    } finally {
+      setUpdatingRecord(undefined);
+    }
+  }
 
   useEffect(() => {
     if (!focusedRule || focusedRule.kind !== "signal_flow") {
@@ -771,6 +798,9 @@ export function AutomationCenterView({
                   {showFlowEntities ? tr("收起记录", "Hide Records") : tr("查看记录", "View Records")}
                 </Button>
               </div>
+              {recordError===focusedRule.flow.id && <div role="alert">
+                {tr("未能更新这条记录，请重新打开后核对。","Could not update the record. Reopen the rule and check again.")}
+              </div>}
               {showFlowEntities && (
                 <div className="pp-auto-ledger-list">
                   {flowEntities.length === 0 ? (
@@ -787,7 +817,7 @@ export function AutomationCenterView({
                             ent.triggerCount === 1
                               ? "Status: {status} · Triggered 1 time"
                               : "Status: {status} · Triggered {count} times",
-                            { status: ent.status, count: ent.triggerCount },
+                            { status: isEn ? ent.status : ({active:"跟进中",queued:"排队中",completed:"已完成",ignored:"已忽略",suppressed:"已跳过"})[ent.status], count: ent.triggerCount },
                           )}
                           {ent.linkedTargetKind === "matter" && ent.linkedTargetId
                             ? tr(" · 关联任务 {id}", " · Linked task {id}", { id: ent.linkedTargetId.slice(0, 8) })
@@ -800,37 +830,9 @@ export function AutomationCenterView({
                             {tr("打开任务", "Open Task")}
                           </Button>
                         )}
-                        {ent.status !== "ignored" ? (
-                          <Button
-                            variant="glass"
-                            size="small"
-                            onClick={() => {
-                              void invoke("agent_workspace_rpc", {
-                                method: "signal_flow_entity_set_status",
-                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey, status: "ignored" },
-                              }).then(() => {
-                                setFlowEntities((prev) => prev.map((x) => (x.entityKey === ent.entityKey ? { ...x, status: "ignored" } : x)));
-                              });
-                            }}
-                          >
-                            {tr("忽略", "Ignore")}
-                          </Button>
-                        ) : (
-                          <Button
-                            variant="glass"
-                            size="small"
-                            onClick={() => {
-                              void invoke("agent_workspace_rpc", {
-                                method: "signal_flow_entity_set_status",
-                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey, status: "completed" },
-                              }).then(() => {
-                                setFlowEntities((prev) => prev.map(x=>x.entityKey===ent.entityKey?{...x,status:"completed"}:x));
-                              });
-                            }}
-                          >
-                            {tr("恢复关注", "Follow again")}
-                          </Button>
-                        )}
+                        <Button variant="glass" size="small" disabled={!!updatingRecord} onClick={()=>void toggleRecord(ent)}>
+                          {ent.status==="ignored" ? tr("恢复关注","Follow again") : tr("忽略","Ignore")}
+                        </Button>
                       </div>
                     </div>
                   ))}
@@ -929,6 +931,11 @@ export function AutomationCenterView({
               </div>
             </div>
 
+            {orgId && !hasFilter && !showPending && !needsSetup && !reviewRule && !showFlowEntities && !updatingRecord && focusedRule?.enabled &&
+              (focusedRule.kind==="watcher" || focusedRule.kind==="signal_flow") &&
+              <TriggerInsight key={focusedRule.id} kind={focusedRule.kind} orgId={orgId}
+                id={focusedRule.kind==="watcher"?focusedRule.watcher.id:focusedRule.flow.id}
+                onTask={onOpenAutomationMatter}/>}
             {focusedRule?.kind === "schedule" && !hasFilter && !showPending &&
               <ScheduleInsight orgId={orgId} ids={[focusedRule.schedule.id]} onTask={onOpenAutomationMatter}/>}
             {triggeredMatters.length > 0 ? (

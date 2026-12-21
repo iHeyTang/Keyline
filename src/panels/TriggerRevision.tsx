@@ -1,6 +1,7 @@
 import {useContext,useEffect,useRef,useState} from "react";
 import {invoke} from "@tauri-apps/api/core";
 import {Modal} from "../../packages/ui/index.js";
+import type {TriggerInsight} from "../../packages/agent/trigger-insights.ts";
 import type {TriggerRef,TriggerDetail as Detail,TriggerPlan,TriggerPreview as Preview,TriggerFields} from "../../packages/agent/trigger-revisions.ts";
 import type {TriggerPatch as Patch,TriggerIntent} from "../../packages/agent/trigger-intent.ts";
 import {useI18n} from "../shared/i18n";
@@ -14,8 +15,9 @@ export function triggerRequest<T>(args:object) {
 }
 
 type Props={target:TriggerRef;plan?:TriggerPlan;onClose:()=>void;onChanged:()=>void;
+  insight?:TriggerInsight;onNever?:()=>void;onTask?:(id:string)=>void;
   sendMessage?:()=>Promise<void>;onManage?:()=>void;history?:boolean};
-type Files={matched:number;scanned:number;examples:string[];limited:boolean};
+type Files={matched:number;scanned:number;examples:string[];excluded?:string[];limited:boolean};
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 const modes=["on_change_update_linked","on_change_new","once_per_entity","always"] as const;
 const names={on_change_update_linked:["变化时续接未完成的任务","Update open task"],
@@ -40,7 +42,7 @@ function rows(d:Detail,f:TriggerFields,en:boolean) {
   return entries.map(([cn,english,val])=>({label:(en?english:cn)!,value:val||none,visible:!!val && val!==none}));
 }
 
-export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onManage,history}:Props) {
+export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onManage,history,insight,onNever,onTask}:Props) {
   const {tr,isEn,locale}=useI18n();
   const actions=useContext(ProactiveActions);
   const [d,setDetail]=useState<Detail>();
@@ -75,9 +77,10 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
   },[ref,reload]);
 
   const past=step==="history", editing=step==="edit";
+  const suggested=(!receipt && !reload && !past) ? insight : undefined;
   const patch=intent.scope==="rule"?intent.patch:{};
   const key=d && !stale && (past?!!version:step==="review" || editing && Object.keys(patch).length)
-    ? JSON.stringify({...ref,revision:d.revision,...(past?{scope:"rule",versionId:version}:intent)}) : "";
+    ? JSON.stringify({...ref,insightTicket:suggested?.ticket,revision:d.revision,...(past?{scope:"rule",versionId:version}:intent)}) : "";
   useEffect(()=>{
     if (!key) return;
     let live=true;
@@ -135,6 +138,9 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
     const f=d.fields, next={...f,...patch};
     const orig=rows(d,f,isEn);
     const diffs=data?rows(d,data.fields,isEn).flatMap((r,i)=>r.value!==orig[i].value?[{...r,before:orig[i].value}]:[]):[];
+    const added=suggested?.type==="correction" && f.promptTemplate &&
+      data?.fields.promptTemplate?.startsWith(f.promptTemplate+"\n")
+        ? data.fields.promptTemplate.slice(f.promptTemplate.length).trim() : "";
     const file=d.kind==="watcher";
     const item=file?tr("这个文件","this file"):tr("这条记录","this record");
     const object=d.object;
@@ -146,13 +152,17 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
     const sample=files?.key===sampleKey?files.data:undefined;
     const sampleButton=file && <button type="button" disabled={editing && !!key && !data}
       onClick={()=>void run(async()=>{
-        const results=await triggerRequest<Files>({...ref,action:"files",scope:"rule",revision:d.revision,...(editing && key?{patch}:{})});
+        const results=await triggerRequest<Files>({...ref,action:"files",scope:"rule",revision:d.revision,insightTicket:suggested?.ticket,...((editing || suggested) && key?{patch}:{})});
         if (alive.current)setFiles({key:sampleKey,data:results});
       })}>{tr("预览匹配文件","Preview matching files")}</button>;
-    const samples=sample && <div className="pd-preview">
+    const samples=sample && <div className="pd-preview tr-preview-files">
       {tr("当前可见的 {n} 个文件中，{m} 个符合条件。只核对文件名与路径，不会处理。","{m} matches in {n} visible files. Names and paths only. Nothing was dispatched.",{n:sample.scanned,m:sample.matched})}
       {sample.limited && tr("仅统计可读取的部分范围。","Partial results only.")}
+      {!!sample.excluded?.length && <strong>{tr("仍会匹配的文件示例","Examples still matching")}</strong>}
       {sample.examples.map(v=><div key={v}>{v}</div>)}
+      {!sample.examples.length && <div>{tr("无","None")}</div>}
+      {!!sample.excluded?.length && <><strong>{tr("将不再匹配的文件示例","Examples excluded by this change")}</strong>
+        {sample.excluded.map(v=><div key={v}>{v}</div>)}</>}
     </div>;
     if (step==="done") return <>
       <div role="status">{receipt}</div>
@@ -195,6 +205,14 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
     </>;
     return <>
       <div className="sr-context">{origin}</div>
+      {suggested && !editing && !confirm && <div className="tr-basis">
+        <div>{suggested.reason}</div>
+        <details><summary>{tr("查看依据 · {n} 条任务","View evidence · {n} tasks",{n:suggested.evidence.length})}</summary>
+          <small>{tr("核对原任务后，可在「自动化」的这条规则中继续查看建议。","After checking a task, reopen this rule in Automations to review the suggestion.")}</small>
+          <div className="sr-rows">{suggested.evidence.map(row=>
+            <div key={row.taskId}><button type="button" onClick={()=>onTask?.(row.taskId)}>
+              {row.title} · {new Date(row.at).toLocaleString(locale)} ↗</button></div>)}</div></details>
+      </div>}
       {d.changedSinceRun && <div className="pd-note">{tr("这次运行后规则已变更，请按最新设置核对。","Rule changed since this run. Review the current settings.")}</div>}
       {past && <label className="pd-field">{tr("本机版本记录","Local versions")}
         <select value={version} disabled={confirm} onChange={e=>{setError("");setVersion(e.target.value);}}>
@@ -255,7 +273,8 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
           {data.ignored?(file?tr("仅跳过同一目录中这个路径的文件，其他文件不受影响。","Skip only this file path."):tr("只忽略这条记录的后续变化，其他记录不受影响。","Only changes to this record are ignored.")):
             tr("从后续变化继续，不清除已处理记录。","Resume future changes without resetting processed items.")}</div>
           : <><div className="sr-change">{diffs.map(row=><div key={row.label}><span>{row.label}</span>
-            <div>{row.before} → <b>{row.value}</b></div></div>)}</div>
+            <div>{added && row.label===tr("处理要求","Instructions")
+              ? <>{row.before}{"\n"}<b>＋ {added}</b></> : <>{row.before} → <b>{row.value}</b></>}</div></div>)}</div>
             <div className="pd-note">{!data.fields.enabled ? tr("保存后保持暂停，已有任务不变。","Remains paused. Existing tasks are unchanged.")
               : data.newBaseline?tr("仅处理生效后的变化。已有内容先记录，不补跑。","Existing items become the baseline without replay.")
               : tr("对后续触发生效，不修改已生成的任务。","Only affects future triggers. Existing tasks stay unchanged.")}</div></>}
@@ -263,9 +282,14 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
         {data.fields.dedupMode==="always" && data.scope==="rule" && <div className="pd-note">{tr("每次命中都会处理，即使内容没有变化。","Every match is processed even when unchanged.")}</div>}
         {confirm && <div role="status">{past?tr("仅恢复上述配置。保留当前启停状态、处理记录和忽略项。","Restore only the changes shown. Keep enabled state, history and ignores."):tr("请再次确认上面的调整范围。","Confirm the scope above.")}</div>}
       </>}
+      {suggested?.type==="ignore" && file && !editing && !confirm && data &&
+        <><div className="pd-line">{sampleButton}</div>{samples}</>}
+      {suggested && !editing && !confirm && !issue && <button type="button" className="pd-quiet tr-never" onClick={onNever}>
+        {tr("这条规则不再建议此类调整","Don’t suggest this change for this rule again")}</button>}
       {key && !data && !issue && <div role="status">{tr("正在核对…","Checking…")}</div>}
       <div className="pd-line pd-actions">
         {confirm?<button type="button" className="pd-quiet" onClick={()=>setConfirm(false)}>{tr("返回","Back")}</button>
+          : suggested && editing ? <button type="button" className="pd-quiet" onClick={()=>setStep("review")}>{tr("返回","Back")}</button>
           : plan && !receipt || history ? cancel : <button type="button" className="pd-quiet" onClick={home}>{tr("返回","Back")}</button>}
         {message}
         {!past && !confirm && !editing && intent.scope==="rule" && intent.patch.enabled===undefined && !d.plugin && <button type="button" onClick={()=>setStep("edit")}>{tr("修改方案","Edit changes")}</button>}

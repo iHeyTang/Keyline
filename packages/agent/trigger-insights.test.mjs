@@ -116,6 +116,7 @@ test("task and automation center share evidence and one impression; a confirmed 
   assert.equal(offer(),null);
   const restored=revision("restore",{scope:"rule",revision:changed.revision,confirmed:true,versionId:changed.history[0].id});
   assert.deepEqual(restored.fields,before.fields);
+  assert.ok(ledger()[0].restoredAt >= ledger()[0].appliedAt);
   assert.equal(scan(),0);
   assert.equal(tasks().length,2);
   // Resetting preferences must not erase the rule's own restoration boundary.
@@ -181,9 +182,12 @@ test("later waits fourteen days, never mutes new evidence too, reset restores on
   const {run,offer,react,settings,preferences,advance}=scenario(t);
   await run();
   await run();
+  assert.ok(react(offer(),"shown"));
+  advance(3*day);
   assert.ok(react(offer(),"later"));
   assert.equal(settings().muted,1);
   advance(13*day);
+  assert.equal(settings().muted,1);
   await run();
   assert.equal(offer(),null);
   advance(2*day);

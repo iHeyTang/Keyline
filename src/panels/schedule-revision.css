@@ -29,6 +29,7 @@
 .tr-modal .sr-panel .sr-change > div { grid-template-columns: 78px minmax(0,1fr); }
 .tr-modal .sr-change > div > div { overflow-wrap:anywhere; }
 .tr-modal .pd-preview { max-height:150px;overflow:auto; }
+.tr-modal .pd-preview.tr-preview-files { max-height:min(275px,36dvh); }
 .tr-modal .pd-field textarea { flex:auto; }
 .tr-modal .tr-object { display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:12px; }
 .tr-modal .pd-note { color:color-mix(in srgb,currentColor 76%,transparent);line-height:1.55; }
@@ -44,3 +45,9 @@
   color:inherit; opacity:.88; font:inherit; font-size:12px; cursor:pointer;
 }
 .pp-chat-user-bubble .pp-trigger-input-toggle:is(:hover,:focus-visible) { opacity:1; text-decoration:underline; }
+
+.tr-modal .tr-basis { display:grid; gap:5px; font-size:13px; line-height:1.55; }
+.tr-modal .tr-basis summary { color:var(--pd-blue); font-size:12px; }
+.tr-modal .tr-basis button { margin:0; text-align:start; overflow-wrap:anywhere; }
+.tr-modal .pd-draft .tr-never { justify-self:start; padding:0; font-size:12px; opacity:.75; }
+.tr-modal .pd-preview strong { display:block; margin-top:5px; }

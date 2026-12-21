@@ -162,15 +162,22 @@ function visitCandidates(rule: WatchFilter, root: string, visit: (file: Candidat
 }
 
 /** Reads names and metadata only. No processed markers, tools, or tasks. */
-export function previewWatcherFiles(rule: WatchSource, limit = 6) {
+export function previewWatcherFiles(rule: WatchSource, limit = 6, previous?: WatchFilter) {
   const examples: string[] = [];
   let matched = 0;
   try {
-    const scan = visitCandidates(rule, expandWatchFolderPath(rule.folderPath), file => {
+    const excluded: string[] = [];
+    const scanRule = previous ? {extensions:[],recursive:!!(rule.recursive || previous.recursive)} : rule;
+    const scan = visitCandidates(scanRule, expandWatchFolderPath(rule.folderPath), file => {
+      if (previous && !matchesWatcherFile(rule,file.relativePath)) {
+        if (excluded.length < Math.min(limit,20) && matchesWatcherFile(previous,file.relativePath))
+          excluded.push(file.relativePath);
+        return;
+      }
       matched++;
       if (examples.length < Math.min(limit, 20)) examples.push(file.relativePath);
     });
-    return { ...scan, matched, examples };
+    return { ...scan, matched, examples, ...(excluded.length ? {excluded} : {}) };
   } catch {
     throw new Error("无法读取监听目录，请确认文件夹存在且有访问权限。");
   }

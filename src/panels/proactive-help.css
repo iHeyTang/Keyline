@@ -43,3 +43,9 @@
 .ph-body { padding-top: 12px; }
 .ph-body > .ph-never { margin-top: 6px; }
 .ph-reason > .ph-never { margin-inline-start: 8px; }
+
+.ph-trigger .ph-trigger-reason { flex:1; min-width:0; }
+.ph-trigger .ph-trigger-review { color:var(--ph-action); white-space:nowrap; }
+.ph-trigger .ph-trigger-review:hover { text-decoration:underline; }
+.ph-trigger .ph-reason { margin-top:6px; }
+.ph-trigger .ph-summary { align-items:baseline; }

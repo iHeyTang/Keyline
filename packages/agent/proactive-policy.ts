@@ -6,19 +6,22 @@ import type { ProactiveKind } from "./proactive-types.ts";
 export type HelpMode = "off" | "smart" | "prepare";
 type Reaction = "shown" | "tried" | "collapsed" | "later" | "never" | "saved";
 type Impression = {
-  id:string; topic:string; kind:ProactiveKind; at:number; action:Reaction;
+  id:string; topic:string; kind:ProactiveKind | "trigger"; at:number; action:Reaction;
   intent?: "reuse" | "revise";
   target?: string;
   comparedAt?: number;
   appliedAt?: number;
   appliedRevision?: string;
+  appliedConfig?: string;
   restoredAt?: number;
+  dismissedAt?: number;
   usedAt?: number;
 };
 export interface HelpPreferences {
   mode: HelpMode;
   recent: Impression[];
   muted: string[];
+  triggerAfter?: number;
 }
 export const day = 86_400_000;
 export const opaque = (...parts: unknown[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0,32);
@@ -27,6 +30,7 @@ export function readPreferences(input: HelpPreferences | null, now: number): Hel
   return {
     mode: input?.mode === "off" || input?.mode === "prepare" ? input.mode : "smart",
     recent: Array.isArray(input?.recent) ? input.recent.filter(r => r && r.at > now - 60*day).slice(-96) : [],
+    ...(input?.triggerAfter ? {triggerAfter:input.triggerAfter} : {}),
     muted: Array.isArray(input?.muted) ? input.muted.slice(-128) : [],
   };
 }
@@ -37,7 +41,7 @@ export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"t
   const matching = prefs.recent.filter(r => r.topic === topic);
   const previous = matching.at(-1);
   if (previous?.action === "never") return false;
-  if (previous?.action === "later" && now - previous.at < 14*day) return false;
+  if (previous?.action === "later" && now - (previous.dismissedAt ?? previous.at) < 14*day) return false;
   if (previous?.action === "saved" && now - previous.at < 30*day) return false;
   // Re-rendering the same result must not create a new impression.
   if (previous?.id === id && previous.intent === "reuse" && previous.action === "tried") return false;
@@ -60,6 +64,9 @@ export function recordReaction(prefs: HelpPreferences, event: Impression): boole
     if (existing.action === event.action) return true;
     if (existing.action === "never" || existing.action === "saved" || existing.action === "later") return false;
     if (event.action === "shown") return true;
+    // A suggestion can be dismissed days later from its rule. Keep the original
+    // impression time for the shared daily limit and start snoozing on the click.
+    if (event.action === "later") existing.dismissedAt = event.at;
     existing.action = event.action;
   } else {
     if (!mayOffer(prefs, event, event.at)) return false;
