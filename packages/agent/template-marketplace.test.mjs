@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { AgentEngine } from "./engine.ts";
 import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { importMicroToolPackage } from "./micro-tool-runner.ts";
@@ -649,6 +648,7 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
         slug: "demo-wechat",
         name: "微信测试插件",
         shortName: "微信",
+        icon: "icon.svg",
         version: "0.2.0",
         author: "Keyline Community",
         category: "即时通讯",
@@ -706,6 +706,8 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
     ),
   );
   writeFileSync(join(pluginDir, "bridge.mjs"), "export default {};\n");
+  const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1H0z"/></svg>';
+  writeFileSync(join(pluginDir, "icon.svg"), icon);
   const packed = packKeylinePluginDir(pluginDir);
   const rawPluginB64 = packed.archive.toString("base64");
 
@@ -727,6 +729,7 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   assert.equal(preflight.suggestedSlug, "demo-wechat");
   assert.equal(preflight.suggestedVersion, "0.2.0");
   assert.equal(preflight.suggestedCategory, "product");
+  assert.equal(preflight.suggestedIcon, "data:image/svg+xml;base64," + Buffer.from(icon).toString("base64"));
   assert.equal(preflight.counts.plugins, 1);
   assert.equal(preflight.securitySummary.hasPluginDaemon, true);
   assert.equal(preflight.securitySummary.hasPluginSidecar, true);
@@ -835,38 +838,6 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   assert.equal(bundleInstall.created.plugins.length, 1);
   assert.equal(bundleInstall.created.plugins[0].slug, "demo-wechat");
 
-  // 4. Verify real agent-wechat.kplugin binary (if present in sibling dev worktree) passes full preflight + inspect + install
-  const testDir = dirname(fileURLToPath(import.meta.url));
-  const realWechatKplugin = resolve(testDir, "../../../dev/Keyline-Agent-WeChat/dist/agent-wechat.kplugin");
-  const siblingWechatKplugin = resolve(testDir, "../../../Keyline-Agent-WeChat/dist/agent-wechat.kplugin");
-  const resolvedWechatPath = existsSync(realWechatKplugin)
-    ? realWechatKplugin
-    : existsSync(siblingWechatKplugin)
-      ? siblingWechatKplugin
-      : null;
-  if (resolvedWechatPath) {
-    const wechatB64 = readFileSync(resolvedWechatPath).toString("base64");
-    const wechatPreflight = await engineA.handle("marketplace_preflight_pack", {
-      pluginArchiveBase64: wechatB64,
-    });
-    assert.equal(wechatPreflight.suggestedKind, "plugin");
-    assert.equal(wechatPreflight.suggestedSlug, "agent-wechat");
-    assert.equal(wechatPreflight.isStandalonePlugin, true);
-    const entries = extractZipArchive(Buffer.from(wechatB64, "base64"));
-    const { icon } = JSON.parse(entries.find(entry => entry.name === "manifest.json").data);
-    const image = entries.find(entry => entry.name === icon).data;
-    assert.match(wechatPreflight.suggestedIcon ?? "", /^data:image\/(?:svg\+xml|png|jpeg|webp);base64,/);
-    assert.equal(wechatPreflight.suggestedIcon.split(",")[1], image.toString("base64"));
-    assert.equal(wechatPreflight.pluginPreviews["agent-wechat"]?.checksumVerified, true);
-
-    const wechatInstall = await engineC.handle("marketplace_install_remix", {
-      source: "file",
-      archiveBase64: wechatB64,
-    });
-    assert.equal(wechatInstall.created.plugins.length, 1);
-    assert.equal(wechatInstall.created.plugins[0].slug, "agent-wechat");
-    assert.equal(wechatInstall.created.plugins[0].hasConnectors, true);
-  }
 });
 
 test("Marketplace negotiates the same compatible artifact on every public route and guards legacy servers", async () => {

@@ -1,23 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { unzipSync } from "fflate";
-import { optionalKits } from "../../scripts/optional-kits.mjs";
-
-// Production bundles inline this catalog. Exercise real kits only when the
-// test runner explicitly provides the separately built official repository.
-const official=optionalKits(process.env.KEYLINE_OFFICIAL_KITS_DIR);
-globalThis.KEYLINE_OPTIONAL_KITS=official;
-const { AgentEngine }=await import("./engine.ts");
-const { AgentStore }=await import("./store.ts");
-const { assertWatcherTool,watcherToolText,checkWatcherToolRange,markWatcherToolInput }=await import("./trigger-tools.ts");
-const { importMicroToolArchive }=await import("./micro-tool-runner.ts");
-const { kitKind }=await import("./trigger-watcher-kits.ts");
-delete globalThis.KEYLINE_OPTIONAL_KITS;
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import { assertWatcherTool, watcherToolText, checkWatcherToolRange, markWatcherToolInput } from "./trigger-tools.ts";
+import { kitKind, readWatcherKitFiles } from "./trigger-watcher-kits.ts";
 import { fileToolKind, fileToolTemplate } from "./trigger-tool-templates.ts";
 
 function fixture(t,ext="txt",promptTemplate="逐行去重，分析重复原因。") {
@@ -219,50 +210,34 @@ test("learn only a consistent completed human follow-up on three different files
   assert.equal(offer(),null);
 });
 
-test("a disabled or similarly named tool with no matching code cannot acquire file content",async t=>{
+test("an absent or similarly named kit cannot acquire file content",async t=>{
   const {store,watcher,install,run,offer}=fixture(t,"csv","比较供应商报价，按到货成本给出采购建议。");
+  await run();await run();await run();
+  assert.equal(offer(),null);
   const fake=install({slug:"purchase-comparison",title:"采购比价"});
   const event={watcher:{...watcher(),toolId:fake.id}};
   assert.equal(watcherToolText(fake,event,store,"local"),undefined);
-  await run();await run();await run();
   assert.equal(offer(),null);
   assert.throws(()=>assertWatcherTool(store,watcher(),fake.id));
 });
 
-for (const kit of official) test("a verified, installed "+kit.toolSlug+" processes only the selected table with no existing source or storage",async t=>{
-  const purchase=kit.toolSlug==="purchase-comparison";
-  const {store,ws,watcher,run,offer,request}=fixture(t,purchase?"csv":"tsv",
-    purchase?"比较供应商报价，按到货成本给出采购建议。":"检查库存，计算补货缺口。");
-  const contents=unzipSync(Buffer.from(kit.archiveBase64,"base64"));
-  const installed=ws.upsertTool(importMicroToolArchive(Buffer.from(contents["tools/"+kit.toolSlug+".ktool"]),
-    join(store.dataDir,"micro-tools")));
-  const text=purchase?"供应商,商品,数量,单位,含税单价,运费\n甲,办公椅,100,把,100,包邮\n乙,办公椅,100,把,98,500"
-    :"门店\tSKU\t当前库存\t安全库存\n西湖店\t办公椅\t6\t20";
-  // A user's saved column mappings must neither participate in nor be
-  // modified by the isolated file-input path.
-  const dir=join(store.dataDir,"micro-tools-data",kit.toolSlug);
-  mkdirSync(dir,{recursive:true});
-  const persisted=join(dir,"_kv.json");
-  const columns=text.split("\n")[0].split(/,|\t/);
-  const original=JSON.stringify({["columns:"+JSON.stringify(columns)]:{vendor:"不存在",shop:"不存在"}});
-  writeFileSync(persisted,original);
-  await run("no table");await run(text);const third=await run(text);
-  const advice=offer();
-  assert.equal(advice?.tool.existingId,installed.id);
-  assert.equal(watcherToolText(installed,{watcher:{...watcher(),toolId:installed.id}},store,"local"),undefined);
-  await assert.rejects(request(advice,"try_tool",{sampleTaskId:advice.evidence[2].taskId}));
-  const {receipt,output}=await request(advice,"try_tool",{sampleTaskId:third.id});
-  const expected=purchase?/低 ¥300.00/:/库存低于安全线/;
-  assert.match(output,expected);
-  assert.equal(readFileSync(persisted,"utf8"),original);
-  request(advice,"apply",{scope:"rule",patch:{toolId:installed.id},receipt,confirmed:true});
-  const after=await run(text);
-  assert.match(after.text,expected);
-  assert.equal(readFileSync(persisted,"utf8"),original);
-  assert.throws(()=>watcherToolText(installed,{watcher:{...watcher(),recursive:true}},store,"local"));
-  assert.equal(watcherToolText(installed,{watcher:watcher()},store,"other"),undefined);
-  const script=join(installed.packageDir,"panel.mjs");
-  writeFileSync(script,readFileSync(script,"utf8")+"\n// local replacement");
-  assert.throws(()=>assertWatcherTool(store,watcher(),installed.id));
-  assert.throws(()=>watcherToolText(installed,{watcher:watcher()},store,"local"));
+test("a verified watcher kit snapshot excludes extra files and rejects modified code", t => {
+  const directory = mkdtempSync(join(tmpdir(), "kl-watcher-kit-files-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const contents = new Map([
+    ["manifest.json", "{}"],
+    ...["tool.mjs", "panel.mjs", "history.mjs", "tabular.mjs", "imports.mjs", "source-reader.mjs",
+      "source-panel.mjs", "source-monitor.mjs"].map(name => [name, "// " + name]),
+  ]);
+  const digest = data => createHash("sha256").update(data).digest("hex");
+  const approved = digest(JSON.stringify([...contents].map(([name, value]) => [name, digest(value)])));
+  for (const [name, value] of contents) writeFileSync(join(directory, name), value);
+  writeFileSync(join(directory, "extra.mjs"), "throw Error('unexpected extra module')");
+  const snapshot = readWatcherKitFiles(directory, approved);
+  assert.deepEqual(Object.keys(snapshot), [...contents.keys()]);
+  assert.equal(snapshot["tool.mjs"].toString(), contents.get("tool.mjs"));
+
+  writeFileSync(join(directory, "tool.mjs"), "// fake.mjs");
+  assert.equal(readWatcherKitFiles(directory, approved), undefined);
+  assert.equal(snapshot["tool.mjs"].toString(), contents.get("tool.mjs"));
 });

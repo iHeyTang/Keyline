@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
 import {
   resolveSidecarExecutable,
@@ -21,30 +20,6 @@ import {
 } from "./plugins/index.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const PARENT_WORKSPACE = resolve(REPO_ROOT, "..", "..", "..");
-
-function resolveAgentWeChatPluginDir() {
-  const candidates = [
-    join(resolve(REPO_ROOT, ".."), "Keyline-Agent-WeChat"),
-    join(PARENT_WORKSPACE, ".worktrees/dev/Keyline-Agent-WeChat"),
-    join(PARENT_WORKSPACE, "Keyline-Agent-WeChat"),
-  ];
-  for (const dir of candidates) {
-    const manifestPath = join(dir, "manifest.json");
-    if (!existsSync(manifestPath)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
-      if (parsed?.kind === "plugin") return dir;
-    } catch {
-      // Ignore unreadable sibling manifest
-    }
-  }
-  return null;
-}
-
-const AGENT_WECHAT_PLUGIN_DIR = resolveAgentWeChatPluginDir();
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -97,261 +72,188 @@ function createHarness(t, opts = {}) {
   return { dir, store, agent, manager, registry, triggers, logs };
 }
 
-function startMockAgentWeChatApi(token) {
-  const sent = [];
-  let unread = 1;
-  let qrPolls = 0;
-
-  const server = createServer(async (req, res) => {
-    if (token && req.headers.authorization !== `Bearer ${token}`) {
-      res.writeHead(401, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: "unauthorized" }));
-      return;
-    }
-    const url = new URL(req.url || "/", "http://127.0.0.1");
-    if (req.method === "GET" && url.pathname === "/api/status") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ loggedIn: true, userId: "wxid_bot_self", nickname: "WeChatBot" }));
-      return;
-    }
-    if (req.method === "POST" && url.pathname === "/api/login/qr") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        sessionId: "awx_qr_1",
-        url: "https://weixin.qq.com/x/demo-qr",
-        expiresInSeconds: 120,
-        intervalSeconds: 1,
-      }));
-      return;
-    }
-    if (req.method === "GET" && url.pathname === "/api/login/status") {
-      qrPolls += 1;
-      res.writeHead(200, { "content-type": "application/json" });
-      if (qrPolls === 1) {
-        res.end(JSON.stringify({ status: "scanned" }));
-      } else {
-        res.end(JSON.stringify({
-          status: "confirmed",
-          // The device confirmed by QR must be the same one returned by /api/status.
-          // Its conversation peer is separately authorized in the binding below.
-          userId: "wxid_bot_self",
-          nickname: "WeChatBot",
-          token,
-        }));
-      }
-      return;
-    }
-    if (req.method === "GET" && url.pathname === "/api/chats") {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        chats: [
-          { id: "wxid_owner_1", name: "Boss", isGroup: false, unreadCount: unread },
-          { id: "9988@chatroom", name: "核心项目群", isGroup: true, unreadCount: 0 },
-        ],
-      }));
-      return;
-    }
-    if (req.method === "POST" && url.pathname.endsWith("/open")) {
-      unread = 0;
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
-      return;
-    }
-    if (req.method === "GET" && url.pathname.startsWith("/api/messages/")) {
-      if (url.pathname.includes("/media/")) {
-        res.writeHead(200, { "content-type": "image/png" });
-        res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({
-        messages: [
-          {
-            id: "wx-msg-100",
-            senderId: "wxid_owner_1",
-            senderName: "Boss",
-            text: "帮我查下今天的构建状态",
-            timestamp: Date.now(),
-            mediaUrl: "/api/messages/wx-msg-100/media/shot.png",
-            mediaType: "image",
-            fileName: "shot.png",
-          },
-        ],
-      }));
-      return;
-    }
-    if (req.method === "POST" && url.pathname === "/api/messages/send") {
-      const chunks = [];
-      for await (const c of req) chunks.push(c);
-      sent.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ messageId: `wx-reply-${sent.length}` }));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-
-  return new Promise((resolveStart) => {
-    server.listen(0, "127.0.0.1", () => {
-      const addr = server.address();
-      resolveStart({
-        baseUrl: `http://127.0.0.1:${addr.port}`,
-        sent,
-        close: () => new Promise((r) => server.close(() => r())),
+function packPersonalConnectorFixture(t) {
+  const srcDir = makeTempDir("keyline-personal-connector-");
+  t.after(() => rmSync(srcDir, { recursive: true, force: true }));
+  const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0h1v1H0z"/></svg>';
+  writeFileSync(join(srcDir, "icon.svg"), icon);
+  writeFileSync(join(srcDir, "manifest.json"), JSON.stringify({
+    schemaVersion: 1,
+    kind: "plugin",
+    slug: "test-personal-connector",
+    name: "Fixture Personal Chat",
+    version: "1.0.0",
+    category: "Test",
+    tagline: "Host connector lifecycle fixture",
+    icon: "icon.svg",
+    runtime: { mode: "daemon", transport: "stdio", entry: "bridge.mjs", permissions: [] },
+    contributes: {
+      connectors: [{
+        role: "im_chat",
+        capabilities: {
+          ingestion: ["push_ws"], identities: ["user_oauth"],
+          outbound: { canReply: true, canSendProactive: true, supportsThreads: false, supportsInteractiveCard: false, maxTextChars: 2000 },
+          supportsRemoteApproval: true,
+          supportsQrOnboarding: true,
+        },
+        configFields: [{ key: "emitFixtureMessage", label: "Emit fixture message", type: "boolean" }],
+      }],
+    },
+  }));
+  writeFileSync(join(srcDir, "bridge.mjs"), `
+import { createInterface } from "node:readline";
+const lines = createInterface({ input: process.stdin });
+const emit = frame => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
+let polls = 0;
+lines.on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  const reply = result => emit({ id, result });
+  switch (method) {
+    case "initialize":
+      return reply({ protocolVersion: 1 });
+    case "verify":
+      return reply({ ok: true, externalAppId: "fixture-account", externalActorId: "fixture-self" });
+    case "qr.begin":
+      return reply({ sessionId: "fixture-session", verificationUri: "https://example.test/qr", expiresInSeconds: 120, intervalSeconds: 1 });
+    case "qr.poll":
+      return reply(++polls === 1 ? { status: "pending", scanned: true } : {
+        status: "success", credentials: { externalAppId: "fixture-account", ownerOpenId: "fixture-owner" },
       });
-    });
-  });
+    case "stream.start":
+      reply({ ok: true });
+      if (params.endpoint.config.emitFixtureMessage) {
+        emit({ method: "inbound.event", params: { event: {
+          externalEventId: "fixture-event", sourceKind: "owner_dm", externalChatId: "fixture-owner",
+          senderOpenId: "fixture-owner", text: "Fixture message",
+          attachments: [{ kind: "image", name: "fixture.png", mime: "image/png", fileKey: "fixture-media" }],
+        } } });
+      }
+      return;
+    case "downloadAttachment":
+      return reply({ name: "fixture.png", mime: "image/png", base64: "iVBORw0KGgo=", sizeBytes: 8 });
+    case "send":
+      if (params.message.text === "Missing receipt") return reply({});
+      emit({ method: "cursor.set", params: { key: "fixture-reply", value: JSON.stringify({
+        chatId: params.target.externalChatId, text: params.message.text,
+      }) } });
+      return reply({ externalMessageId: "fixture-reply-id", chunksSent: 1 });
+    case "stream.stop":
+      return reply({ ok: true });
+    default:
+      return emit({ id, error: { code: -32601, message: "Unsupported fixture method: " + method } });
+  }
+});
+`);
+  const packed = packKeylinePluginDir(srcDir);
+  return { ...packed, iconDataUrl: "data:image/svg+xml;base64," + Buffer.from(icon).toString("base64") };
 }
 
-test("a real personal connector cannot send from a different logged-in account", async t => {
-  if (!AGENT_WECHAT_PLUGIN_DIR) return t.skip("Standalone checkout without the personal connector");
-  const api = await startMockAgentWeChatApi("");
-  t.after(() => api.close());
+test("a personal connector cannot send from a different logged-in account", async (t) => {
   const { store, manager, registry } = createHarness(t);
-  const packageData = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
-  await registry.importPlugin({archiveBuffer:packageData.archive});
+  const packed = packPersonalConnectorFixture(t);
+  await registry.importPlugin({ archiveBuffer: packed.archive });
   const endpoint = store.connectors.upsertEndpoint({
-    platform:"ext:agent-wechat", label:"Other", enabled:true, identityKind:"user_oauth",
-    externalAppId:"wxid_other", config:{baseUrl:api.baseUrl,manageSidecar:false},
+    platform: "ext:test-personal-connector", label: "Other", enabled: true, identityKind: "user_oauth",
+    externalAppId: "other-account",
   });
-  await assert.rejects(manager.sendViaEndpoint(endpoint.id,{externalChatId:"wxid_owner_1"},{text:"must not send"}),
-    /账号身份|个人账号|账号不匹配/);
-  assert.equal(api.sent.length,0);
+  await assert.rejects(
+    manager.sendViaEndpoint(endpoint.id, { externalChatId: "fixture-owner" }, { text: "Must not send" }),
+    /账号身份|个人账号|账号不匹配/,
+  );
+  assert.equal(store.connectors.getCursor(endpoint.id, "fixture-reply"), null);
 });
 
 test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
-  if (!AGENT_WECHAT_PLUGIN_DIR) {
-    t.skip("Keyline-Agent-WeChat (.kplugin) sibling repo not available in standalone checkout");
-    return;
-  }
-
-  const token = "awx_live_token_987654321";
-  const mockApi = await startMockAgentWeChatApi(token);
-  t.after(() => mockApi.close());
-
-  const { agent, manager, registry, triggers } = createHarness(t);
-
-  // 1. Pack Keyline-Agent-WeChat into a unified `.kplugin` ZIP archive with SHA-256 checksums
-  const packed = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
-  assert.equal(packed.filename, "agent-wechat.kplugin");
+  const { agent, manager, registry, store, triggers } = createHarness(t);
+  const packed = packPersonalConnectorFixture(t);
+  const slug = packed.manifest.slug;
+  const platform = "ext:" + slug;
+  assert.equal(packed.filename, slug + ".kplugin");
   assert.equal(packed.manifest.kind, "plugin");
-  assert.equal(packed.manifest.slug, "agent-wechat");
 
-  // 2. Inspect before import
   const preview = registry.inspectImport({ archiveBuffer: packed.archive });
   assert.equal(preview.format, "kplugin-zip-v1");
-  assert.equal(preview.slug, "agent-wechat");
+  assert.equal(preview.slug, slug);
   assert.equal(preview.contributionSummary.connectors, 1);
   assert.equal(preview.checksumVerified, true);
-  assert.equal(preview.riskLevel, "elevated");
-  assert.equal(preview.supportsSidecar, true);
-  assert.equal(preview.sidecarCommand, "wx");
-  assert.equal(preview.sidecarInstallManager, "npm");
-  assert.equal(preview.sidecarInstallPackage, "@agent-wechat/cli");
-  const imageType = { ".png": "png", ".svg": "svg+xml", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp" }[extname(packed.manifest.icon).toLowerCase()];
-  assert.ok(imageType);
-  const image = readFileSync(join(AGENT_WECHAT_PLUGIN_DIR, packed.manifest.icon));
-  assert.equal(preview.iconDataUrl, `data:image/${imageType};base64,${image.toString("base64")}`);
+  assert.equal(preview.iconDataUrl, packed.iconDataUrl);
   assert.equal(preview.isUpgrade, false);
 
-  // 3. Hot import into Keyline without restarting
   const installed = await registry.importPlugin({ archiveBuffer: packed.archive });
-  assert.deepEqual(installed.connectorPlatforms, ["ext:agent-wechat"]);
+  assert.deepEqual(installed.connectorPlatforms, [platform]);
   assert.equal(installed.enabled, true);
-  assert.equal(manager.hasPlatform("ext:agent-wechat"), true);
-  assert.equal(isImChatPlatform("ext:agent-wechat"), true);
-  assert.equal(manager.supportsRemoteApproval("ext:agent-wechat"), true);
-  assert.equal(platformDisplayName("ext:agent-wechat"), "微信插件");
+  assert.equal(manager.hasPlatform(platform), true);
+  assert.equal(isImChatPlatform(platform), true);
+  assert.equal(manager.supportsRemoteApproval(platform), true);
+  assert.equal(platformDisplayName(platform), "Fixture Personal Chat");
+  const meta = manager.getPlatformMeta(platform);
+  assert.equal(meta.isBuiltin, false);
+  assert.equal(meta.pluginSlug, slug);
+  assert.deepEqual(meta.identities, ["user_oauth"]);
+  assert.equal(meta.configFields[0].key, "emitFixtureMessage");
 
-  // Platform catalog dynamically lists the plugin-contributed connector
-  const catalog = manager.listPlatformCatalog();
-  const extMeta = catalog.find((m) => m.platform === "ext:agent-wechat");
-  assert.ok(extMeta);
-  assert.equal(extMeta.isBuiltin, false);
-  assert.equal(extMeta.pluginSlug, "agent-wechat");
-  assert.deepEqual(extMeta.identities, ["user_oauth"]);
-  assert.ok((extMeta.configFields?.length ?? 0) >= 3);
-
-  // 4. Generic QR onboarding delegated to the connector plugin
-  const qrService = new QrOnboardingService(fetch, (platform) => {
-    const plugin = manager.tryGetPlugin(platform);
-    return plugin ? { plugin, meta: manager.getPlatformMeta(platform) } : undefined;
+  const qrService = new QrOnboardingService(fetch, (id) => {
+    const plugin = manager.tryGetPlugin(id);
+    return plugin ? { plugin, meta: manager.getPlatformMeta(id) } : undefined;
   });
-  const qrBegun = await qrService.begin({
-    platform: "ext:agent-wechat",
-    config: { baseUrl: mockApi.baseUrl, manageSidecar: false, pollIntervalMs: 1000 },
-    secrets: { apiToken: token },
-  });
-  assert.equal(qrBegun.verificationUri, "https://weixin.qq.com/x/demo-qr");
-
-  const qrPoll1 = await qrService.poll(
-    { sessionId: qrBegun.sessionId, agentId: agent.id, agentName: agent.name },
-    (p) => manager.upsertPartnerConnector(p),
-    (e) => manager.upsertEndpoint(e),
+  const qr = await qrService.begin({ platform });
+  assert.equal(qr.verificationUri, "https://example.test/qr");
+  const poll = () => qrService.poll(
+    { sessionId: qr.sessionId, agentId: agent.id, agentName: agent.name },
+    (payload) => manager.upsertPartnerConnector(payload),
+    (payload) => manager.upsertEndpoint(payload),
   );
-  assert.equal(qrPoll1.status, "pending");
-  assert.equal(qrPoll1.scanned, true);
+  const scanned = await poll();
+  assert.equal(scanned.status, "pending");
+  assert.equal(scanned.scanned, true);
 
-  const qrPoll2 = await qrService.poll(
-    { sessionId: qrBegun.sessionId, agentId: agent.id, agentName: agent.name },
-    (p) => manager.upsertPartnerConnector(p),
-    (e) => manager.upsertEndpoint(e),
-  );
-  assert.equal(qrPoll2.status, "success");
-  assert.equal(qrPoll2.endpoint.platform, "ext:agent-wechat");
-  assert.equal(qrPoll2.endpoint.identityKind, "user_oauth");
-  assert.ok(qrPoll2.record);
-  assert.equal(qrPoll2.endpoint.externalAppId, "wxid_bot_self");
-  // Personal-account IM defaults: open friend DMs + disabled groups + approval required before outbound replies
-  assert.equal(qrPoll2.record.binding.scope.dmPolicy, "open");
-  assert.equal(qrPoll2.record.binding.scope.groupPolicy, "disabled");
-  assert.equal(qrPoll2.record.binding.outboundPolicy, "require_approval");
+  const connected = await poll();
+  assert.equal(connected.status, "success");
+  assert.equal(connected.endpoint.platform, platform);
+  assert.equal(connected.endpoint.identityKind, "user_oauth");
+  assert.equal(connected.endpoint.externalAppId, "fixture-account");
+  assert.equal(connected.record.binding.scope.dmPolicy, "open");
+  assert.equal(connected.record.binding.scope.groupPolicy, "disabled");
+  assert.equal(connected.record.binding.outboundPolicy, "require_approval");
 
-  // Switch outbound policy to auto_in_allowlist so we verify full inbound -> reply round-trip
+  const endpointId = connected.endpoint.id;
   await manager.upsertPartnerConnector({
-    bindingId: qrPoll2.record.binding.id,
-    endpointId: qrPoll2.endpoint.id,
+    bindingId: connected.record.binding.id,
+    endpointId,
     agentId: agent.id,
-    platform: "ext:agent-wechat",
-    label: qrPoll2.endpoint.label,
+    platform,
+    label: connected.endpoint.label,
     enabled: true,
+    config: { emitFixtureMessage: true },
     outboundPolicy: "auto_in_allowlist",
-    scope: {
-      allowDm: true,
-      dmPolicy: "owner_only",
-      ownerCanonicalIds: ["wxid_owner_1"],
-      groupPolicy: "disabled",
-    },
+    scope: { allowDm: true, dmPolicy: "owner_only", ownerCanonicalIds: ["fixture-owner"], groupPolicy: "disabled" },
   });
 
-  // 5. Wait for live stream to deliver inbound message, download attachment, trigger partner & send reply
   const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline && mockApi.sent.length === 0) {
-    await new Promise((r) => setTimeout(r, 80));
+  while (Date.now() < deadline && !store.connectors.getCursor(endpointId, "fixture-reply")) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.ok(triggers.length >= 1, "expected connector plugin inbound event to trigger partner turn");
-  assert.equal(triggers[0].event.platform, "ext:agent-wechat");
-  assert.equal(triggers[0].event.text, "帮我查下今天的构建状态");
+  assert.equal(triggers[0]?.event.platform, platform);
+  assert.equal(triggers[0].event.text, "Fixture message");
   assert.equal(triggers[0].attachments?.length, 1);
   assert.equal(triggers[0].attachments[0].mime, "image/png");
-  assert.ok(mockApi.sent.length >= 1, "expected partner reply to be sent back via connector plugin");
-  assert.equal(mockApi.sent[0].chatId, "wxid_owner_1");
-  assert.ok(mockApi.sent[0].text.includes("收到：帮我查下今天的构建状态"));
+  assert.deepEqual(JSON.parse(store.connectors.getCursor(endpointId, "fixture-reply")), {
+    chatId: "fixture-owner", text: "收到：Fixture message",
+  });
 
-  // 6. Toggle off & back on
-  const disabled = await registry.togglePlugin("agent-wechat", false);
-  assert.equal(disabled.enabled, false);
-  assert.equal(manager.hasPlatform("ext:agent-wechat"), false);
+  const target = { externalChatId: "fixture-owner" };
+  assert.deepEqual(await manager.sendViaEndpoint(endpointId, target, { text: "Has receipt" }), {
+    externalMessageId: "fixture-reply-id", chunksSent: 1,
+  });
+  await assert.rejects(manager.sendViaEndpoint(endpointId, target, { text: "Missing receipt" }), /缺少发送回执/);
 
-  const reenabled = await registry.togglePlugin("agent-wechat", true);
-  assert.equal(reenabled.enabled, true);
-  assert.equal(manager.hasPlatform("ext:agent-wechat"), true);
-
-  // 7. Uninstall cleans up plugin registration, files, and optional dataDir
-  await registry.uninstallPlugin("agent-wechat", { purgeData: true });
-  assert.equal(manager.hasPlatform("ext:agent-wechat"), false);
-  assert.equal(registry.listPlugins().length, 0);
+  assert.equal((await registry.togglePlugin(slug, false)).enabled, false);
+  assert.equal(manager.hasPlatform(platform), false);
+  assert.equal((await registry.togglePlugin(slug, true)).enabled, true);
+  assert.equal(manager.hasPlatform(platform), true);
+  await registry.uninstallPlugin(slug, { purgeData: true });
+  assert.equal(manager.hasPlatform(platform), false);
+  assert.deepEqual(registry.listPlugins(), []);
   assert.equal(existsSync(installed.packageDir), false);
 });
 
@@ -691,10 +593,6 @@ rl.on("line", (line) => {
 });
 
 test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot import/toggle/uninstall for .kplugin connectors", async (t) => {
-  if (!AGENT_WECHAT_PLUGIN_DIR) {
-    t.skip("Keyline-Agent-WeChat (.kplugin) sibling repo not available in standalone checkout");
-    return;
-  }
   const dir = makeTempDir("keyline-engine-plugin-conn-");
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => null, () => {});
@@ -704,34 +602,36 @@ test("AgentEngine unified plugin RPCs expose connector_platforms_list and hot im
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const packed = packKeylinePluginDir(AGENT_WECHAT_PLUGIN_DIR);
+  const packed = packPersonalConnectorFixture(t);
+  const slug = packed.manifest.slug;
+  const platform = "ext:" + slug;
   const archiveBase64 = packed.archive.toString("base64");
 
   const preview = await engine.handle("plugin_inspect", { archiveBase64 });
-  assert.equal(preview.slug, "agent-wechat");
+  assert.equal(preview.slug, slug);
   assert.equal(preview.contributionSummary.connectors, 1);
   assert.equal(preview.checksumVerified, true);
 
   const imported = await engine.handle("plugin_import", { archiveBase64, enable: true });
-  assert.deepEqual(imported.connectorPlatforms, ["ext:agent-wechat"]);
+  assert.deepEqual(imported.connectorPlatforms, [platform]);
   assert.equal(imported.enabled, true);
 
   const platforms = await engine.handle("connector_platforms_list", {});
-  assert.ok(platforms.some((p) => p.platform === "ext:agent-wechat" && !p.isBuiltin));
+  assert.ok(platforms.some((p) => p.platform === platform && !p.isBuiltin));
 
   const plugins = await engine.handle("plugins_list", {});
   assert.equal(plugins.length, 1);
-  assert.equal(plugins[0].slug, "agent-wechat");
+  assert.equal(plugins[0].slug, slug);
 
   // Cancelling a non-existent or active QR session via connector_qr_cancel settles cleanly
   const cancelRes = await engine.handle("connector_qr_cancel", { sessionId: "non-existent-session" });
   assert.deepEqual(cancelRes, { ok: true });
 
-  await engine.handle("plugin_toggle", { slug: "agent-wechat", enabled: false });
+  await engine.handle("plugin_toggle", { slug, enabled: false });
   const platformsAfterDisable = await engine.handle("connector_platforms_list", {});
-  assert.equal(platformsAfterDisable.some((p) => p.platform === "ext:agent-wechat"), false);
+  assert.equal(platformsAfterDisable.some((p) => p.platform === platform), false);
 
-  await engine.handle("plugin_uninstall", { slug: "agent-wechat", purgeData: true });
+  await engine.handle("plugin_uninstall", { slug, purgeData: true });
   const pluginsAfterUninstall = await engine.handle("plugins_list", {});
   assert.equal(pluginsAfterUninstall.length, 0);
 });

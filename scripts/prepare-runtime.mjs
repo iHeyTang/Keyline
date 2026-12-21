@@ -1,4 +1,3 @@
-import { optionalKits } from "./optional-kits.mjs";
 import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -98,7 +97,6 @@ const compiled = await Promise.all([
     define: {
       ...runtimeBuildOptions.define,
       KEYLINE_DEV_REHEARSAL: JSON.stringify(process.env.KEYLINE_HOSTS_DEV === "1" && process.platform === "darwin"),
-      KEYLINE_OPTIONAL_KITS: JSON.stringify(optionalKits(process.env.KEYLINE_OFFICIAL_KITS_DIR)),
       KEYLINE_BUILTIN_SKILLS: JSON.stringify(builtinSkillIds.map((id) =>
         readFileSync(path.join("packages", "agent", "skills", id, "SKILL.md"), "utf8"))),
     },

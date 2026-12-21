@@ -88,7 +88,7 @@ npm run test:ui
 # 运行本体 CI 使用的独立测试
 npm run test:core
 
-# 运行全部 JS/TS 测试，包括官方连接器集成测试
+# 运行本体全部 JS/TS 测试
 npm run test:all
 
 # 运行 Rust 原生宿主测试
@@ -98,11 +98,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 npm run dev:tauri
 ```
 
-本体的构建、CI 和发布前检查可从单独检出的 Keyline 仓库运行。官方连接器的集成测试独立运行。先在 `Keyline-Official-Plugins` 中执行 `npm run pack:providers`，需要时用 `KEYLINE_REPO_ROOT` 指向已安装依赖的 Keyline 检出，再回到本体执行：
-
-```sh
-KEYLINE_PROVIDER_PACKS=/path/to/Keyline-Official-Plugins/dist/providers npm run test:provider-integration
-```
+本体的构建、CI 和发布前检查可从单独检出的 Keyline 仓库运行。宿主插件接口使用仓内的通用测试夹具，各插件仓负责各自的测试。
 
 ### macOS 原生签名开发版（推荐日常调试）
 
@@ -112,7 +108,7 @@ KEYLINE_PROVIDER_PACKS=/path/to/Keyline-Official-Plugins/dist/providers npm run 
 npm run dev:mac
 ```
 
-开发包默认只打包本体资源。本地联调需要内嵌可选套装时，可显式设置 `KEYLINE_OFFICIAL_KITS_DIR`。
+开发包也只打包本体资源。插件联调使用应用里的标准安装入口。
 
 该命令会增量编译、使用本机钥匙串中的 Apple Development 证书签名、校验签名要求与内嵌 Agent 运行时自检，并更新 `~/Applications/Keyline Dev.app`（开发版与正式版数据、钥匙串完全隔离）。单独校验已安装开发包可执行：
 

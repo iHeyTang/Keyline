@@ -1,21 +1,3 @@
-import { migrateConnectorProviders } from "./connectors/provider-migration.ts";
-import { DEFAULT_KEYLINE_CLOUD_SERVER_URL } from "./keyline-cloud.ts";
-async function upgradeConnectors(store:AgentStore) {
-  try {
-    const timeout=AbortSignal.timeout(5000);
-    const result=await migrateConnectorProviders(store,{
-      directory:process.env.KEYLINE_PROVIDER_PACKS,
-      download:async slug=>{
-        const url=new URL("/v1/marketplace/templates/"+encodeURIComponent(slug)+"/download",DEFAULT_KEYLINE_CLOUD_SERVER_URL);
-        url.search="?pluginSchema=3&connectorProvider=1&track=0";
-        const response=await fetch(url,{signal:timeout,redirect:"error"});
-        if(!response.ok || Number(response.headers.get("content-length"))>8*1024*1024) throw new Error("下载失败");
-        return Buffer.from(await response.arrayBuffer());
-      },
-    });
-    if (result.missing.length) console.warn("未能恢复以下连接器，已保留原数据。请导入兼容插件或稍后重试。",result.missing);
-  } catch(error) {console.warn("连接器迁移暂缓，未删除原数据。",String(error));}
-}
 import { randomUUID } from "node:crypto";
 import { rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -162,7 +144,6 @@ if (profileImport) {
     } catch { /* ignore */ }
     process.exit(1);
   }
-  await upgradeConnectors(store);
   clearStartupErrorFile(directory);
 
   daemon = new AgentDaemonServer({
@@ -227,7 +208,6 @@ if (profileImport) {
   }
 
   const store = new AgentStore(directory, storeOptions);
-  await upgradeConnectors(store);
   const agent = new AgentEngine(
     store,
     (method, args) => new Promise((resolve, reject) => {

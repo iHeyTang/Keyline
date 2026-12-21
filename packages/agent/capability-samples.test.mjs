@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { AgentStore } from "./store.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
@@ -13,15 +11,7 @@ import { ConnectorManager } from "./connectors/connector-manager.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
 import { KeylinePluginRegistry, packKeylinePluginDir } from "./plugins/plugin-registry.ts";
 
-// Standalone host checkouts do not require the separately published plugins.
-// Both a feature checkout and the shared dev checkout resolve the sibling repo.
-const sibling = fileURLToPath(new URL("../../../", import.meta.url));
-const official = process.env.KEYLINE_OFFICIAL_PLUGINS_DIR ?? [
-  join(sibling, "Keyline-Official-Plugins"),
-  resolve(sibling, "../../Keyline-Official-Plugins"),
-].find(dir => existsSync(join(dir, "capabilities")));
-const options = { skip: !official && "Set KEYLINE_OFFICIAL_PLUGINS_DIR to a v2 checkout" };
-const notion = "keyline-connector-notion", legacy = "example-renderer";
+const legacy = "example-renderer";
 
 // Legacy mcpPlan contracts remain installable without any official plugin checkout.
 // Only the read / paid submission / lookup trio is needed to exercise this protocol.
@@ -60,7 +50,7 @@ function legacyPlanArchive(dataDir) {
   return packKeylinePluginDir(source).archive;
 }
 
-async function launch(t, slug, mcp, dataDir) {
+async function launch(t, mcp, dataDir) {
   const fresh = !dataDir;
   if (fresh) dataDir = mkdtempSync(join(tmpdir(), "keyline-sample-"));
   const store = new AgentStore(dataDir);
@@ -89,16 +79,11 @@ async function launch(t, slug, mcp, dataDir) {
   t.after(close);
   let archive;
   if (fresh) {
-    archive = slug === notion ? packKeylinePluginDir(join(official,"capabilities","notion")).archive : legacyPlanArchive(dataDir);
+    archive = legacyPlanArchive(dataDir);
     await registry.importPlugin({archiveBuffer:archive});
   } else registry.loadInstalledPlugins();
   host = new CapabilityHost({store,connectors,registry,browser,mcp});
-  let agent = store.workspace.listAgents()[0];
-  if (fresh && slug === notion) {
-    const org = store.workspace.upsertOrganization({name:"Sample workspace"});
-    store.workspace.setActiveOrganizationId(org.id);
-    agent = store.workspace.upsertAgent({orgId:org.id,name:"Sample partner",description:"Review test pages"});
-  }
+  const agent = store.workspace.listAgents()[0];
   const agentId = agent.id;
   const channelId = store.workspace.ensureAgentDirectChannel(agent).id;
   const scope = {agentId, channelId};
@@ -107,84 +92,6 @@ async function launch(t, slug, mcp, dataDir) {
   const run = (target,input,requestId=randomUUID()) => rpc("invoke",{...scope,...target,input,requestId});
   return {host,scope,connectors,list,rpc,run,dataDir,browser,close,store,registry,archive};
 }
-
-test("Notion official bridge: account selection, owner grant and task reference survive only the verified identity", options, async t => {
-  const id = "a".repeat(32), other = "b".repeat(32);
-  let reads = 0, workspace = "workspace-a";
-  const server = createServer((req,res) => {
-    assert.equal(req.headers.authorization,"Bearer fake-notion");
-    res.setHeader("Content-Type","application/json");
-    if (req.url === "/users/me") return res.end(JSON.stringify({id:"bot-a",bot:{workspace_id:workspace}}));
-    if (req.url === "/pages/"+id) {
-      reads++;
-      return res.end(JSON.stringify({id,object:"page",url:"https://www.notion.so/"+id,last_edited_time:"2026-10-20T00:00:00Z"}));
-    }
-    if (req.url.startsWith("/blocks/"+id+"/children?")) return res.end(JSON.stringify({
-      results:[{id:"block",type:"paragraph",paragraph:{rich_text:[{plain_text:"Authorized body"}]}}],
-    }));
-    res.writeHead(404).end("{}");
-  });
-  await new Promise((ok,fail) => server.once("error",fail).listen(0,"127.0.0.1",ok));
-  t.after(() => { server.close(); server.closeAllConnections(); });
-  const {store,host,connectors,list,rpc,run,scope,dataDir} = await launch(t,notion,{
-    status: async () => ({connected:false}), close() {},
-  });
-  t.after(() => rmSync(dataDir,{recursive:true,force:true}));
-  const platform = "ext:"+notion;
-  // Use the real connector credential path. Keep scheduling off while configuring
-  // the local endpoint, and exercise verification through the normal worker.
-  const ep = await connectors.upsertEndpoint({
-    platform,label:"Notion",enabled:false,identityKind:"user_oauth",
-    config:{notionApiBase:"http://127.0.0.1:"+server.address().port},
-    secrets:{notionToken:"fake-notion"},
-  });
-  const verified = await connectors.testConnector({endpointId:ep.id});
-  assert.equal(verified.externalAppId,workspace);
-  assert.equal(store.connectors.getEndpoint(ep.id).externalActorId,"bot-a");
-  store.connectors.setEndpointEnabled(ep.id,true);
-  const plugin = await list(notion);
-  assert.equal(plugin.identities[0].endpointId,ep.id);
-  const target = {slug:notion,endpointId:ep.id,actionId:"page.read"};
-  const receipt = await run(target,{pageId:id});
-  assert.equal(receipt.status,"success",receipt.error);
-  assert.equal(receipt.result.data.text,"Authorized body");
-  const reference = () => rpc("reference",{...scope,id:receipt.id});
-  await assert.rejects(reference(),/获准/);
-  const grant = {...target,agentId:scope.agentId,resourceId:id};
-  await rpc("grant",{...grant,enabled:true});
-  assert.equal((await reference()).text,"Authorized body");
-  const tool = host.listTools(scope).find(x => x.target.actionId === "page.read");
-  assert.ok(tool);
-  await assert.rejects(host.callTool(notion,tool.tool.name,{pageId:other},scope),/获准/);
-  assert.equal(reads,2,"reference rechecks current resource access");
-  const viaTool = await host.callTool(notion,tool.tool.name,{pageId:id},scope);
-  assert.equal(viaTool.status,"success",viaTool.error);
-  assert.equal(reads,3);
-  const local = store.workspace.createChannel({kind:"direct",primaryAgentId:scope.agentId,title:"Local"});
-  const binding = {...target,agentId:scope.agentId,channelId:local.id};
-  const rule = {...binding,enabled:true,paramsTemplate:{pageId:"{{payload.externalMessageId}}"}};
-  assert.equal((await rpc("flow_upsert",rule)).enabled,true);
-  assert.equal((await rpc("flow_status",binding)).enabled,true);
-  const automate = pageId => host.automate(binding,{pageId},randomUUID(),ep.id,ep.platform);
-  await assert.rejects(automate(other),/获准/);
-  assert.equal((await automate(id)).source,"automation");
-  assert.equal((await rpc("flow_upsert",{...rule,enabled:false})).enabled,false);
-  const cli = {...binding,input:{pageId:id},requestId:randomUUID()};
-  assert.equal((await host.invokeCli(cli)).status,"success");
-  assert.equal(reads,5);
-  assert.doesNotMatch(JSON.stringify(await rpc("list",scope)),/fake-notion/);
-  workspace = "workspace-b";
-  const refused = await run(target,{pageId:id});
-  assert.equal(refused.status,"failed");
-  assert.match(refused.error,/身份/);
-  assert.equal(reads,5);
-  await assert.rejects(reference(),/身份/);
-  await connectors.testConnector({endpointId:ep.id});
-  assert.equal(host.listTools(scope).filter(x=>x.pluginSlug===notion).length,0);
-  await assert.rejects(reference());
-  store.connectors.setEndpointEnabled(ep.id,false);
-  await assert.rejects(run(target,{pageId:id}),/停用/);
-});
 
 test("Legacy mcpPlan: task-bound browser handoff, identity switch and single-order restart", async t => {
   let identity;
@@ -216,7 +123,7 @@ test("Legacy mcpPlan: task-bound browser handoff, identity switch and single-ord
       throw new Error("Unexpected handler "+op.handler);
     },
   };
-  const first = await launch(t,legacy,mcp);
+  const first = await launch(t,mcp);
   const {rpc,list,browser,scope,store,host} = first;
   const task = store.background.createTask({
     requestId:randomUUID(),title:"Canvas",text:"Prepare canvas",channelId:scope.channelId,assigneeAgentId:scope.agentId,
@@ -280,7 +187,7 @@ test("Legacy mcpPlan: task-bound browser handoff, identity switch and single-ord
   assert.equal(calls.filter(op=>op.risk==="paid").length,1);
   await first.close();
 
-  const next = await launch(t,legacy,mcp,first.dataDir);
+  const next = await launch(t,mcp,first.dataDir);
   t.after(() => rmSync(first.dataDir,{recursive:true,force:true}));
   Object.assign(next.scope,scope);
   const saved = await next.rpc("list",scope);
@@ -325,7 +232,7 @@ test("Legacy mcpPlan order is resumable only by the original owner after disable
       return {status:"success",remoteId:"order-1",data:{done:true}};
     },
   };
-  const {host,rpc,list,scope,dataDir,registry,close,archive} = await launch(t,legacy,mcp);
+  const {host,rpc,list,scope,dataDir,registry,close,archive} = await launch(t,mcp);
   t.after(async()=>{await close();rmSync(dataDir,{recursive:true,force:true});});
   const endpointId = (await list(legacy)).identities[0].endpointId;
   const target = {slug:legacy,endpointId,agentId:scope.agentId};

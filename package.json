@@ -17,8 +17,7 @@
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
     "test:agent": "npm run prepare:runtime -- --runner-only && node scripts/run-tests.mjs agent",
     "test:ui": "node scripts/run-tests.mjs ui",
-    "test:core": "npm run prepare:runtime -- --runner-only && node scripts/run-tests.mjs core",
-    "test:provider-integration": "node scripts/run-tests.mjs providers",
+    "test:core": "npm run test:all",
     "test:all": "npm run prepare:runtime -- --runner-only && node scripts/run-tests.mjs all"
   },
   "dependencies": {

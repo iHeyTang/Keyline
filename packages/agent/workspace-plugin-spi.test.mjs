@@ -1,23 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
-
-function initGitRepo(dir, initialFile, content) {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, initialFile), content, "utf8");
-  execFileSync("git", ["init", "-q", "-b", "dev"], { cwd: dir });
-  execFileSync("git", ["config", "user.email", "test@keyline.dev"], { cwd: dir });
-  execFileSync("git", ["config", "user.name", "Keyline Test"], { cwd: dir });
-  execFileSync("git", ["add", initialFile], { cwd: dir });
-  execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
-}
 
 test("Pure domain-agnostic Workspace SPI works for non-Git folder workflows (onResolve, onContext, workspaceDiff, persistentWorkspace)", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "kl-generic-spi-"));
@@ -30,7 +18,12 @@ test("Pure domain-agnostic Workspace SPI works for non-Git folder workflows (onR
   writeFileSync(join(designRoot, "copy.md"), "Old tagline\n");
   writeFileSync(join(draftVersion, "copy.md"), "New launch tagline\n");
   mkdirSync(join(pluginDir, "ui"), { recursive: true });
-  writeFileSync(join(pluginDir, "ui", "index.html"), "<html><body>Design Versions</body></html>");
+  writeFileSync(join(pluginDir, "ui", "index.html"), `<html>
+<head><link rel="stylesheet" href="panel.css"></head>
+<body>Design Versions<script src="panel.js"></script></body>
+</html>`);
+  writeFileSync(join(pluginDir, "ui", "panel.css"), ".demo-panel { color: navy; }");
+  writeFileSync(join(pluginDir, "ui", "panel.js"), 'console.log("demo-panel-ready");');
   writeFileSync(join(pluginDir, "manifest.json"), JSON.stringify({
     schemaVersion: 1,
     kind: "plugin",
@@ -92,9 +85,14 @@ rl.on("line", (line) => {
     const base = req.params.baseCwd || "";
     const hasVersions = Boolean(base && existsSync(join(base, "versions")));
     const activeVersion = cwd && base && cwd !== base ? basename(cwd) : "main";
+    const reviewedCopy = req.params.activity?.commands.includes("git status --short");
     return reply({
       usedWorktree: Boolean(cwd && base && cwd !== base),
       contextVars: { "design.hasVersions": hasVersions, "design.activeVersion": activeVersion },
+      statusBadges: reviewedCopy ? [{
+        id: "copy-reviewed", label: "Copy reviewed",
+        action: { kind: "open_panel", pluginSlug: "design-versions-demo", panelId: "versions" },
+      }] : [],
     });
   }
   if (req.method === "workspace.onResolve") {
@@ -147,6 +145,14 @@ rl.on("line", (line) => {
   const engine = new AgentEngine(store, async () => ({}), () => {});
   try {
     await engine.plugins.importPlugin({ directoryPath: pluginDir });
+    const panel = engine.plugins.buildPluginPanelHtml("design-versions-demo", "versions").html;
+    assert.match(panel, /window\.keylinePlugin/);
+    assert.match(panel, /onShown/);
+    assert.match(panel, /\.demo-panel \{ color: navy; \}/);
+    assert.match(panel, /demo-panel-ready/);
+    assert.doesNotMatch(panel, /<script[^>]*src=/i);
+    assert.doesNotMatch(panel, /<link[^>]*rel=["']stylesheet["']/i);
+
     const org = engine.handle("organization_upsert", { name: "Brand Team", mission: "Design" });
     const project = engine.handle("project_upsert", { orgId: org.id, name: "Brand Launch", defaultCwd: designRoot });
     const channelId = store.workspace.listChannels()[0].id;
@@ -220,209 +226,27 @@ rl.on("line", (line) => {
     const applied = await engine.handle("matter_workspace_apply", { taskId: matter.id });
     assert.deepEqual(applied.appliedFiles, ["copy.md"]);
     assert.equal(readFileSync(join(designRoot, "copy.md"), "utf8"), "New launch tagline\n");
-  } finally {
-    engine.close();
-    store.close();
-    rmSync(tmp, { recursive: true, force: true });
-  }
-});
 
-test("Full SPI closed-loop with Keyline-Worktree-Env v0.4.0: multi-repo detection, custom sibling_dir layout, bindMatterWorkspace, live ports, and plugin Diff SPI", async (t) => {
-  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-  const candidatePluginDirs = [
-    resolve(repoRoot, "..", "Keyline-Worktree-Env"),
-    resolve(repoRoot, "..", "..", "dev", "Keyline-Worktree-Env"),
-    resolve(repoRoot, "..", "..", "..", "Keyline-Worktree-Env"),
-  ];
-  const pluginDir = candidatePluginDirs.find((d) => {
-    if (!existsSync(join(d, "manifest.json"))) return false;
-    try {
-      const m = JSON.parse(readFileSync(join(d, "manifest.json"), "utf8"));
-      return Array.isArray(m.contributes?.workspaceDiff) && m.contributes.workspaceDiff.length > 0;
-    } catch {
-      return false;
-    }
-  });
-  if (!pluginDir) {
-    t.skip("Keyline-Worktree-Env v0.4.0 sibling checkout not found");
-    return;
-  }
-
-  const tmp = mkdtempSync(join(tmpdir(), "kl-e2e-spi-wt-"));
-  const dataDir = join(tmp, "data");
-  const umbrellaDir = join(tmp, "superun");
-  const repoA = join(umbrellaDir, "web-client");
-  const repoB = join(umbrellaDir, "push-service");
-  initGitRepo(repoA, "main.ts", "export const web = 1;\n");
-  initGitRepo(repoB, "srv.ts", "export const srv = 1;\n");
-  writeFileSync(join(repoA, ".env"), "WEB_KEY=abc\n");
-  writeFileSync(join(repoB, ".env"), "SRV_KEY=xyz\n");
-
-  const store = new AgentStore(dataDir);
-  const engine = new AgentEngine(store, async () => ({}), () => {});
-  try {
-    await engine.plugins.importPlugin({ directoryPath: pluginDir });
-    const org = engine.handle("organization_upsert", { name: "Superun Org", mission: "Build" });
-    const project = engine.handle("project_upsert", {
-      orgId: org.id,
-      name: "Superun",
-      defaultCwd: umbrellaDir,
-    });
-    // Configure custom `sibling_dir` layout via Project Settings (proving plugin-owned layout customization!)
-    engine.handle("plugin_project_settings_set", {
-      projectId: project.id,
-      pluginSlug: "keyline-worktree-env",
-      sectionId: "worktree-env",
-      values: { worktreeLayout: "sibling_dir", basePort: 19910 },
-    });
-
-    const defaultChannelId = store.workspace.listChannels()[0].id;
-    const matterTask = store.background.createTask({
-      orgId: org.id,
-      requestId: "req-e2e-spi-1",
-      channelId: defaultChannelId,
-      title: "多仓个推需求",
-      text: "跨仓库开发个推",
-      taskKind: "matter",
-      projectId: project.id,
-      workspaceMode: "isolated_dir",
-    }, Date.now());
-
-    // 1. Before creating any worktree: onContext SPI populates pluginContext -> sidebar panel & clickable multi-repo badge appear!
-    const preContribs = await engine.handle("plugin_workspace_contributions", {
-      taskId: matterTask.id,
-      rootTaskId: matterTask.id,
-      projectId: project.id,
-    });
-    assert.equal(preContribs.context.pluginContext?.["worktree.isMultiRepo"], true);
-    assert.equal(preContribs.context.pluginContext?.["worktree.repoCount"], 2);
-    assert.ok(
-      preContribs.panels.some((p) => p.pluginSlug === "keyline-worktree-env" && p.panelId === "worktrees" && p.slot === "conversation.sidebar"),
-    );
-    assert.ok(
-      preContribs.badges.some((b) => b.pluginSlug === "keyline-worktree-env" && b.action?.kind === "open_panel" && b.action?.panelId === "worktrees"),
-    );
-
-    // 2. Create coordinated multi-repo worktree group via plugin_rpc (inherits Project Settings `sibling_dir`!)
-    const created = await engine.handle("plugin_rpc", {
-      pluginSlug: "keyline-worktree-env",
-      rpcMethod: "worktree.createGroup",
-      params: {
-        rootDir: umbrellaDir,
-        activeCwd: umbrellaDir,
-        projectId: project.id,
-        branchName: "feat/getui-spi",
-        repoNames: ["web-client", "push-service"],
-        baseBranch: "dev",
-      },
-    });
-    assert.equal(created.ok, true);
-    assert.equal(created.worktreeLayout, "sibling_dir");
-    assert.ok(created.groupDir.includes("superun-worktrees"));
-    assert.equal(existsSync(join(created.groupDir, "web-client", ".env")), true);
-    assert.equal(existsSync(join(created.groupDir, "push-service", ".env")), true);
-
-    // 3. Bind Matter workspace to the external sibling multi-repo worktree group
-    await engine.handle("matter_set_workspace_path", {
-      taskId: matterTask.id,
-      workspacePath: created.groupDir,
-    });
-
-    const postContribs = await engine.handle("plugin_workspace_contributions", {
-      taskId: matterTask.id,
-      rootTaskId: matterTask.id,
-      projectId: project.id,
-    });
-    assert.equal(postContribs.context.usedWorktree, true);
-    assert.equal(postContribs.context.pluginContext?.["worktree.group"], "getui-spi");
-    assert.ok(postContribs.badges.some((b) => b.action?.kind === "open_panel" && b.label.includes("getui-spi")));
-    assert.ok(postContribs.badges.some((b) => b.action?.kind === "open_browser"));
-
-    // 4. Edit files across both sub-repos -> Diff / Apply / Discard all served cleanly through Diff SPI!
-    writeFileSync(join(created.groupDir, "web-client", "main.ts"), "export const web = 2;\n");
-    writeFileSync(join(created.groupDir, "push-service", "srv.ts"), "export const srv = 2;\n");
-    const diff = await engine.handle("matter_workspace_diff", { taskId: matterTask.id });
-    assert.equal(diff.isGitWorktree, true);
-    assert.ok(diff.groupSummary?.includes("2"));
-    assert.deepEqual(diff.files.map((f) => f.path).sort(), ["push-service/srv.ts", "web-client/main.ts"]);
-    assert.equal(diff.files.find((f) => f.path === "web-client/main.ts")?.groupLabel, "web-client");
-
-    const applied = await engine.handle("matter_workspace_apply", {
-      taskId: matterTask.id,
-      paths: ["web-client/main.ts"],
-    });
-    assert.deepEqual(applied.appliedFiles, ["web-client/main.ts"]);
-    assert.equal(readFileSync(join(repoA, "main.ts"), "utf8"), "export const web = 2;\n");
-
-    const discarded = await engine.handle("matter_workspace_discard", { taskId: matterTask.id });
-    assert.equal(discarded.discarded, true);
-    assert.equal(discarded.removedWorktree, false);
-    assert.equal(existsSync(join(created.groupDir, "push-service")), true);
-
-    // 5. Generic WorkspaceTaskActivity SPI collects run commands, touched paths, and referenced tokens
-    //    and forwards them into `plugin_workspace_contributions` -> `workspace.onContext`!
-    const activityMatter = store.background.createTask({
-      orgId: org.id,
-      requestId: "req-e2e-activity-1",
-      channelId: defaultChannelId,
-      title: "验证活动追踪",
-      text: "请检查 `feat/auto-trace` 分支改动",
-      taskKind: "matter",
-      projectId: project.id,
-      workspaceMode: "shared",
-    }, Date.now());
-    const autoWtDir = join(umbrellaDir, ".worktrees", "auto-trace", "web-client");
-    mkdirSync(dirname(autoWtDir), { recursive: true });
-    execFileSync("git", ["-C", repoA, "worktree", "add", "-b", "feat/auto-trace", autoWtDir, "dev"], { stdio: "ignore" });
     const run = store.begin(
-      { requestId: "req-run-activity-1", channelId: defaultChannelId, text: "执行 worktree 创建" },
-      "执行 worktree 创建",
-      activityMatter.id,
+      { requestId: "req-design-review", channelId, text: "Review the launch copy" },
+      "Review the \u0060v2-launch\u0060 copy",
+      matter.id,
     );
-    store.toolStart(
-      run.id,
-      "tool-cmd-1",
-      "Bash",
-      "create worktree",
-      JSON.stringify({ command: `git -C ${repoA} worktree add -b feat/auto-trace ${autoWtDir} dev` }),
-    );
-    store.toolStart(
-      run.id,
-      "tool-edit-1",
-      "Edit",
-      "edit file",
-      JSON.stringify({ file_path: join(autoWtDir, "main.ts") }),
-    );
-    store.toolEnd(
-      run.id,
-      "tool-cmd-1",
-      "Bash",
-      undefined,
-      "remote: View merge request: https://gitlab.example.com/team/web-client/-/merge_requests/42",
-    );
-
-    const activityContribs = await engine.handle("plugin_workspace_contributions", {
-      taskId: activityMatter.id,
-      rootTaskId: activityMatter.id,
+    store.toolStart(run.id, "review-status", "Bash", "Check workspace status", JSON.stringify({ command: "git status --short" }));
+    store.toolStart(run.id, "review-copy", "Edit", "Review a file", JSON.stringify({ file_path: join(draftVersion, "copy.md") }));
+    const reviewUrl = "https://example.test/reviews/launch";
+    store.toolEnd(run.id, "review-status", "Bash", undefined, `Open review: ${reviewUrl}`);
+    const reviewed = await engine.handle("plugin_workspace_contributions", {
+      taskId: matter.id,
+      rootTaskId: matter.id,
       projectId: project.id,
     });
-    assert.ok(activityContribs.context.activity, "WorkspaceContextSnapshot should expose generic activity");
-    assert.ok(activityContribs.context.activity.commands.some((c) => c.includes("worktree add")));
-    assert.ok(activityContribs.context.activity.touchedPaths.some((p) => p.includes("auto-trace")));
-    assert.ok(activityContribs.context.activity.referencedTokens.includes("feat/auto-trace"));
-    assert.ok(activityContribs.context.activity.urls?.includes("https://gitlab.example.com/team/web-client/-/merge_requests/42"));
-    assert.equal(activityContribs.context.pluginContext?.["worktree.taskGroup"], "auto-trace");
-    assert.ok(activityContribs.badges.some((b) => b.id === "worktree-task-detected" && b.label.includes("auto-trace")));
-    assert.equal(
-      activityContribs.badges.filter((b) => b.action?.kind === "open_panel" && b.action.panelId === "worktrees").length,
-      1,
-      "static fallback badge targeting the same worktrees panel must not duplicate dynamic worktree-task-detected badge",
-    );
-    assert.equal(
-      activityContribs.badges.some((b) => b.id === "worktree-multirepo"),
-      false,
-      "worktree-multirepo fallback must be deduplicated when worktree-task-detected is active",
-    );
+    assert.ok(reviewed.context.activity.commands.includes("git status --short"));
+    assert.ok(reviewed.context.activity.touchedPaths.includes(join(draftVersion, "copy.md")));
+    assert.ok(reviewed.context.activity.referencedTokens.includes("v2-launch"));
+    assert.ok(reviewed.context.activity.urls.includes(reviewUrl));
+    const panelBadges = reviewed.badges.filter(b => b.action?.kind === "open_panel" && b.action.panelId === "versions");
+    assert.deepEqual(panelBadges.map(b => b.id), ["copy-reviewed"]);
   } finally {
     engine.close();
     store.close();
