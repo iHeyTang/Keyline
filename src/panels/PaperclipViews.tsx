@@ -1507,7 +1507,9 @@ export const TasksView = memo(function TasksView({
 
   const renderSidebarMatterItem = (matter: MatterSummary) => {
     const owner = agentsById.get(matter.ownerAgentId);
-    const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
+    const rowProject = effectiveProjectFilter === "all" && matter.task.projectId
+      ? projectsById.get(matter.task.projectId)
+      : undefined;
     const state = resolveMatterInteractionState(matter);
     const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
@@ -1668,13 +1670,24 @@ export const TasksView = memo(function TasksView({
               </button>
             ) : timestamp)}
           </div>
-          <div className="pp-task-rail-sub">
-            {effectiveProjectFilter === "all" && matterProject && <TaskProjectLabel project={matterProject} />}
-            {statusTag && (
-              <span className="pp-task-rail-tag" data-tone={statusTag.tone} title={statusTag.label}>{statusTag.label}</span>
+          <Tooltip
+            className="pp-task-rail-preview"
+            content={isMenuOpen || isDraggingRow || isRenamingRow ? null : (
+              <>
+                {rowProject && <strong>{rowProject.name}</strong>}
+                {subtitleText}
+              </>
             )}
-            <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
-          </div>
+            renderAnchor={(props) => (
+              <span className="pp-task-rail-sub" {...props}>
+                {rowProject && <TaskProjectLabel project={rowProject} />}
+                {statusTag && (
+                  <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
+                )}
+                <span className="pp-task-rail-meta-text">{subtitleText}</span>
+              </span>
+            )}
+          />
         </div>
       </div>
     );

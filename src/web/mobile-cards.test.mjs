@@ -46,7 +46,7 @@ test("mobile task rows show the project independently of plain file summaries", 
   };
   const html = renderToStaticMarkup(h(MobileTasksTab, { store }));
   assert.equal(html.match(/class="task-project-label"/g)?.length, 1);
-  assert.match(html, /class="m-task-owner"><span class="task-project-label"[^>]*>.*background-color:#0f766e.*>春季活动</);
+  assert.match(html, /class="m-task-owner"><span class="task-project-label"[^>]*--task-project-color:#0f766e[^>]*>春季活动<\/span>/);
   assert.equal(html.match(/<p class="m-task-summary">图册\.html<\/p>/g)?.length, 2);
 });
 

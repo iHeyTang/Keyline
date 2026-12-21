@@ -5870,23 +5870,48 @@
   border-top: 1px solid var(--pp-hairline);
 }
 
+.pp-task-rail-preview {
+  --keyline-tooltip-max-width: 360px;
+  min-width: 0;
+}
+
+.pp-task-rail-preview > .keyline-tooltip {
+  font-size: var(--keyline-font-size-label);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.pp-task-rail-preview > .keyline-tooltip strong {
+  display: block;
+  margin-bottom: 2px;
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
 .pp-task-rail-sub {
   display: flex;
   align-items: center;
   gap: 5px;
+  width: 100%;
   min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: var(--keyline-font-size-caption);
+  line-height: 17px;
   color: var(--keyline-text-secondary);
 }
 
+.pp-task-rail-sub > :is(.task-project-label, .pp-task-rail-tag) {
+  display: block;
+  padding: 0 6px;
+  border-radius: var(--keyline-radius-pill);
+  font-size: inherit;
+  line-height: inherit;
+}
+
 .pp-task-rail-sub > .task-project-label {
-  max-width: 38%;
+  max-width: 36%;
 }
 
 /* Long localized statuses must still leave room for the task preview. */
 .task-project-label + .pp-task-rail-tag {
-  display: block;
   flex-shrink: 1;
   overflow: hidden;
   white-space: nowrap;
