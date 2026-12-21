@@ -472,6 +472,7 @@ export function MobileBottomSheet({
   open,
   title,
   tall,
+  panelClassName,
   onClose,
   footer,
   children,
@@ -479,6 +480,7 @@ export function MobileBottomSheet({
   open: boolean;
   title?: string;
   tall?: boolean;
+  panelClassName?: string;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -525,7 +527,7 @@ export function MobileBottomSheet({
     <div className="m-sheet-portal" role="dialog" aria-modal="true" aria-label={title || tr("面板", "Sheet")}>
       <div className="m-sheet-backdrop" onClick={onClose} aria-hidden="true" />
       <div
-        className={`m-sheet${tall ? " is-tall" : ""}`}
+        className={`m-sheet${tall ? " is-tall" : ""}${panelClassName ? ` ${panelClassName}` : ""}`}
         style={dragY > 0 ? { transform: `translate3d(0, ${dragY}px, 0)`, transition: "none" } : undefined}
       >
         <div

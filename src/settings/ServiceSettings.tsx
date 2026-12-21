@@ -16,7 +16,7 @@ import "./service-settings.css";
 
 const MiB = 1024 * 1024;
 
-type ServiceNavigation = { resourceRequest?: object };
+type ServiceNavigation = { resourceRequest?: object; view?: "usage" | "shared-resources" };
 
 function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
   const { tr } = useI18n();
@@ -176,23 +176,34 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
   );
 }
 
-export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLogin }: ServiceNavigation & {
+export function ServiceOverview({ result, busy, resourceRequest, view, onRefresh, onLogin }: ServiceNavigation & {
   result?: ServiceResult;
   busy: boolean;
   onRefresh: () => void;
   onLogin: () => void;
 }) {
   const { tr } = useI18n();
+  const personalFilesOnly = view === "shared-resources";
   const refresh = <Button variant="capsule" size="small" disabled={busy} onClick={onRefresh}>
     {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
   </Button>;
-  if (!result) return <p role="status" className="settings-note">{tr("正在读取权益与用量…", "Loading benefits and usage…")}</p>;
+  if (!result) return (
+    <p role="status" className="settings-note">
+      {personalFilesOnly
+        ? tr("正在读取共享资源…", "Loading shared resources…")
+        : tr("正在读取权益与用量…", "Loading benefits and usage…")}
+    </p>
+  );
   if (result.state !== "ready") {
     const messages = {
-      signedOut: tr("登录 Keyline 账号，查看 AI 额度和个人云服务。", "Sign in to Keyline to view your AI allowance and personal cloud services."),
+      signedOut: personalFilesOnly
+        ? tr("登录 Keyline 账号，查看共享资源。", "Sign in to Keyline to view shared resources.")
+        : tr("登录 Keyline 账号，查看 AI 额度和个人云服务。", "Sign in to Keyline to view your AI allowance and personal cloud services."),
       unsupported: tr("当前版本暂不支持查看权益与用量，请在云端升级后刷新。", "This server does not support benefits and usage yet. Refresh after the server is upgraded."),
       upgrade: tr("请更新 Keyline 客户端后重试。", "Update Keyline and try again."),
-      error: tr("暂时无法读取权益与用量，请检查网络后刷新。", "Could not load benefits and usage. Check your connection and refresh."),
+      error: personalFilesOnly
+        ? tr("暂时无法读取共享资源，请检查网络后刷新。", "Could not load shared resources. Check your connection and refresh.")
+        : tr("暂时无法读取权益与用量，请检查网络后刷新。", "Could not load benefits and usage. Check your connection and refresh."),
     };
     return (
       <div className="settings-page service-settings">
@@ -206,6 +217,23 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
     );
   }
   const { summary } = result;
+  const files = summary.cloud.usedHubItems !== undefined && (
+    <PersonalFiles
+      key={result.serverUrl + "/" + summary.account.id}
+      resourceRequest={resourceRequest}
+      canShare={summary.cloud.enabled !== false}
+      standalone={personalFilesOnly}
+    />
+  );
+
+  if (personalFilesOnly) {
+    return (
+      <div className="settings-page service-settings" aria-busy={busy}>
+        {files || <p className="settings-note">{tr("当前无法查看共享资源。", "Shared resources are unavailable.")}</p>}
+      </div>
+    );
+  }
+
   return (
     <div className="settings-page service-settings" aria-busy={busy}>
       <div className="service-account">
@@ -214,9 +242,7 @@ export function ServiceOverview({ result, busy, resourceRequest, onRefresh, onLo
         {refresh}
       </div>
       <PersonalUsage result={result} />
-      {summary.cloud.usedHubItems !== undefined && (
-        <PersonalFiles key={result.serverUrl + "/" + summary.account.id} resourceRequest={resourceRequest} canShare={summary.cloud.enabled !== false} />
-      )}
+      {view !== "usage" && files}
       <ActiveBenefits summary={summary} />
     </div>
   );

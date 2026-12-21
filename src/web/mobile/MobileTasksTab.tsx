@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
-import { TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
+import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
@@ -22,6 +22,20 @@ import {
   TasksTabIcon,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+import "./mobile-project-filter.css";
+
+function ProjectFilterOption({ selected, onSelect, children }: {
+  selected: boolean;
+  onSelect: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button type="button" className="m-project-filter-option" aria-pressed={selected} onClick={onSelect}>
+      {children}
+      {selected && <span className="m-project-filter-check" aria-hidden="true"><CheckIcon /></span>}
+    </button>
+  );
+}
 
 export function MobileTasksTab({
   store,
@@ -79,6 +93,10 @@ export function MobileTasksTab({
     : projectFilter === "unassigned"
       ? tr("未归属", "Unassigned")
       : projectsById.get(projectFilter)?.name ?? tr("项目", "Project");
+  const selectProject = (id: string) => {
+    setProjectFilter(id);
+    setProjectSheetOpen(false);
+  };
 
   return (
     <>
@@ -261,44 +279,44 @@ export function MobileTasksTab({
       <MobileBottomSheet
         open={projectSheetOpen}
         title={tr("按项目筛选", "Filter by Project")}
+        panelClassName="m-project-filter-sheet"
         onClose={() => setProjectSheetOpen(false)}
       >
-        <button
-          type="button"
-          className={`m-action-item${projectFilter === "all" ? " is-selected" : ""}`}
-          onClick={() => {
-            setProjectFilter("all");
-            setProjectSheetOpen(false);
-          }}
-        >
-          <span>{tr("全部项目", "All Projects")}</span>
-          {projectFilter === "all" && <CheckIcon />}
-        </button>
-        <button
-          type="button"
-          className={`m-action-item${projectFilter === "unassigned" ? " is-selected" : ""}`}
-          onClick={() => {
-            setProjectFilter("unassigned");
-            setProjectSheetOpen(false);
-          }}
-        >
-          <span>{tr("未归属项目", "Unassigned")}</span>
-          {projectFilter === "unassigned" && <CheckIcon />}
-        </button>
-        {activeProjects.map((proj) => (
-          <button
-            key={proj.id}
-            type="button"
-            className={`m-action-item${projectFilter === proj.id ? " is-selected" : ""}`}
-            onClick={() => {
-              setProjectFilter(proj.id);
-              setProjectSheetOpen(false);
-            }}
-          >
-            <span>{proj.name}</span>
-            {projectFilter === proj.id && <CheckIcon />}
-          </button>
-        ))}
+        <div className="m-project-filter-scopes">
+          <ProjectFilterOption selected={projectFilter === "all"} onSelect={() => selectProject("all")}>
+            <span className="m-project-filter-name">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                <rect x="3" y="3" width="5.5" height="5.5" rx="1" />
+                <rect x="11.5" y="3" width="5.5" height="5.5" rx="1" />
+                <rect x="3" y="11.5" width="5.5" height="5.5" rx="1" />
+                <rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" />
+              </svg>
+              {tr("全部项目", "All Projects")}
+            </span>
+          </ProjectFilterOption>
+          <ProjectFilterOption selected={projectFilter === "unassigned"} onSelect={() => selectProject("unassigned")}>
+            <span className="m-project-filter-name">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2.5 10.5 5 4.5h10l2.5 6v4.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z" />
+                <path d="M2.5 10.5H7l1 2h4l1-2h4.5" />
+              </svg>
+              {tr("未归属项目", "Unassigned")}
+            </span>
+          </ProjectFilterOption>
+        </div>
+        {activeProjects.length > 0 && (
+          <div className="m-project-filter-projects">
+            {activeProjects.map((project) => (
+              <ProjectFilterOption
+                key={project.id}
+                selected={projectFilter === project.id}
+                onSelect={() => selectProject(project.id)}
+              >
+                <TaskProjectHeading project={project} />
+              </ProjectFilterOption>
+            ))}
+          </div>
+        )}
       </MobileBottomSheet>
     </>
   );

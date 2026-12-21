@@ -1649,7 +1649,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   position: relative;
   z-index: 22;
   background: var(--m-canvas);
-  border-top: 0.5px solid var(--m-hairline);
   padding: 8px 12px calc(10px + var(--m-safe-bottom));
   display: flex;
   flex-direction: column;
@@ -2409,91 +2408,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   to { transform: rotate(360deg); }
 }
 
-/* ---------- Me Tab & Theme Swatches ---------- */
-.m-profile-card {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 14px 15px;
-}
-
-.m-profile-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.m-profile-name {
-  font-size: var(--m-font-title);
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.m-profile-email {
-  font-size: var(--m-font-summary);
-  color: var(--m-text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.m-profile-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 5px;
-  flex-wrap: wrap;
-}
-
-.m-theme-strip {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 4px 14px 12px;
-  scrollbar-width: none;
-}
-
-.m-theme-strip::-webkit-scrollbar { display: none; }
-
-.m-theme-swatch {
-  appearance: none;
-  border: 0.5px solid var(--m-hairline-strong);
-  background: var(--m-canvas);
-  padding: 7px 9px;
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  min-width: 68px;
-  flex: none;
-  cursor: pointer;
-}
-
-.m-theme-swatch.is-active {
-  border-color: var(--m-primary-bg);
-  box-shadow: 0 0 0 1px var(--m-primary-bg);
-}
-
-.m-theme-dot {
-  width: 22px;
-  height: 22px;
-  border-radius: 999px;
-  border: 1.5px solid var(--m-canvas);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
-}
-
-.m-theme-name {
-  font-size: 11px;
-  font-weight: 540;
-  color: var(--m-text);
-  white-space: nowrap;
-}
-
 .m-engine-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2850,37 +2764,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   font-weight: 620;
 }
 
-/* The mobile navigation bar provides the team's only back button. */
-.m-teams .kl-team-back { display: none; }
-.m-teams .kl-team-body { gap: 16px; font-size: 15px; }
-.m-teams .kl-team-body :where(p, small) { font-size: 13px; }
-.m-teams .kl-team-row { gap: 10px; }
-.m-teams[data-view="list"] .kl-team-row:first-child .kl-team-copy { flex-basis: 100%; }
-.m-teams[data-view="list"] .kl-team-row:first-child .keyline-button { flex: 1; }
-.m-teams .kl-team-choice { padding-inline: 0; }
-.m-teams .kl-team-mark { width: 40px; height: 40px; }
-.m-teams .kl-team-tabs { justify-content: space-between; gap: 12px; font-size: 14px; }
-.m-teams .kl-team-tabs button,
-.m-teams .kl-team-body .keyline-button,
-.m-teams .keyline-modal .keyline-modal-actions .keyline-button {
-  min-height: 44px;
-  font-size: 14px;
-}
-.m-teams .keyline-button[data-variant="glass"] {
-  background: var(--m-surface-control);
-  box-shadow: none;
-}
-.m-teams .keyline-button[data-variant="filled"]:not([data-destructive]) {
-  background: var(--m-primary-bg);
-  color: var(--m-primary-fg);
-}
-.m-teams .kl-team-tabs button { flex-shrink: 0; }
-.m-teams .kl-space-member-list { max-height: none; }
-.m-teams .kl-space-member-actions { max-width: 100%; }
-.m-teams .kl-space-invite-link-row { flex-wrap: wrap; }
-.m-teams .kl-space-invite-code { white-space: normal; overflow-wrap: anywhere; }
-.m-teams .kl-space-invite-banner .kl-space-invite-code { flex-basis: 100%; }
-.m-teams .kl-space-role-select, .m-teams .kl-team-body input { font-size: 16px; min-height: 42px; }
 /* Native dialogs are in the top layer, outside the fixed page's geometry. */
 :is(.m-teams, .m-services) .keyline-modal {
   top: var(--m-vv-top, 0px);
@@ -2913,36 +2796,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
     font-size: 16px;
   }
 }
-
-/* Shared entitlement content in a mobile page, independent of the desktop settings layout. */
-.m-services .service-settings { font-size: 15px; line-height: 1.5; }
-.m-services .service-account { font-size: 14px; margin-inline: 0; }
-.m-services .service-account > span { min-width: 0; }
-.m-services .service-account .service-guide { padding-block: 10px; margin-right: auto; }
-.m-services .settings-group { padding: 0; background: var(--m-surface-subtle); border-radius: 14px; }
-.m-services .settings-section + .settings-section { margin-top: 20px; }
-.m-services .settings-section-heading h2 {
-  margin: 0 4px 6px;
-  color: var(--m-text-2);
-  font-size: 13px;
-  font-weight: 600;
-}
-.m-services .settings-row {
-  display: grid;
-  gap: 6px;
-  grid-template-columns: minmax(0, 1fr);
-  padding: 12px 0;
-  margin: 0 14px;
-}
-.m-services .settings-row + .settings-row { border-top: 1px solid var(--m-hairline); }
-.m-services .settings-row-control { display: flex; flex-wrap: wrap; text-align: left; justify-content: flex-start; font-size: 14px; }
-.m-services .settings-row-description, .m-services .settings-note { color: var(--m-text-2); font-size: 13px; line-height: 1.5; }
-.m-services .settings-note { margin: 0; }
-.m-services .service-expiry { display: flex; gap: 4px 10px; flex-wrap: wrap; align-items: center; white-space: normal; }
-.m-services .service-meter { width: 100%; }
-.m-services .service-meter meter { flex: 1; }
-.m-services .service-meter strong { text-align: right; }
-.m-services .keyline-button { min-height: 44px; padding-inline: 14px; background: var(--m-surface-control); border: 0; border-radius: 22px; color: var(--m-text); font: inherit; font-size: 14px; }
 
 .m-history-control {
   display: flex;

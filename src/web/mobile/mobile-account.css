@@ -1,0 +1,312 @@
+.m-account-page {
+  --m-account-card: var(--m-canvas);
+  --m-account-radius: var(--m-radius-card);
+  background: var(--m-surface-subtle);
+}
+
+.m-account-page .m-scroll > .m-account-content {
+  box-sizing: border-box;
+  width: min(100%, 560px);
+  margin-inline: auto;
+  padding-block: 16px calc(24px + var(--m-safe-bottom));
+  gap: 16px;
+}
+
+.m-account-loading {
+  margin: 0;
+  padding: 14px 0;
+  color: var(--m-text-2);
+  font-size: var(--m-font-summary);
+  overflow-wrap: anywhere;
+}
+
+/* A readable team list and detail layout on the same settings surface. */
+.m-teams .kl-team-body {
+  gap: 12px;
+  color: var(--m-text);
+  font-size: var(--m-font-body);
+}
+
+.m-teams .kl-team-body :where(p, small) {
+  color: var(--m-text-2);
+  font-size: var(--m-font-meta);
+}
+
+.m-teams[data-view="list"] .kl-team-body > .kl-team-row:first-child {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 0 4px;
+}
+
+.m-teams[data-view="list"] .kl-team-body > .kl-team-row:first-child .kl-team-copy {
+  grid-column: 1 / -1;
+  margin-block-end: 3px;
+}
+
+.m-teams .kl-team-body .keyline-button,
+.m-teams .kl-team-welcome :is(input, button),
+.m-teams .keyline-modal-actions .keyline-button {
+  min-height: 44px;
+}
+
+.m-teams .kl-team-body .keyline-button {
+  height: auto;
+  padding-block: 7px;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.m-teams .kl-team-body .keyline-button[data-variant="glass"] {
+  background: var(--m-surface-control);
+  box-shadow: none;
+}
+
+.m-teams .kl-team-body .keyline-button[data-variant="filled"]:not([data-destructive]) {
+  background: var(--m-primary-bg);
+  color: var(--m-primary-fg);
+}
+
+.m-teams .kl-team-body .kl-team-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  min-height: 62px;
+  border: 1px solid var(--m-hairline);
+  border-radius: var(--m-account-radius);
+  padding: 10px 12px;
+  background: var(--m-account-card);
+  text-align: left;
+}
+
+.m-teams .kl-team-body .kl-team-choice:hover,
+.m-teams .kl-team-body .kl-team-choice:active {
+  background: var(--m-nav-active-bg);
+}
+
+.m-teams .kl-team-choice .kl-team-mark {
+  width: 36px;
+  height: 36px;
+  background: var(--m-surface-control);
+  color: var(--m-text);
+}
+
+.m-teams .kl-team-choice .kl-team-copy strong {
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.m-teams .kl-team-choice > [aria-hidden]:last-child {
+  color: var(--m-text-3);
+  font-size: 21px;
+  line-height: 1;
+}
+
+.m-teams .kl-team-welcome {
+  margin: 0;
+  max-width: none;
+  padding: 18px 16px;
+  border: 1px solid var(--m-hairline);
+  border-radius: var(--m-account-radius);
+  background: var(--m-account-card);
+}
+
+.m-teams .kl-team-welcome > p {
+  margin-bottom: 16px;
+  font-size: var(--m-font-summary);
+}
+
+.m-teams .kl-team-back {
+  display: none;
+}
+
+.m-teams[data-view="detail"] .kl-team-body > .kl-team-row:first-child {
+  padding: 2px 2px 4px;
+}
+
+.m-teams[data-view="detail"] .kl-team-body > .kl-team-row:first-child strong {
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.m-teams .kl-team-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--m-surface-control);
+  overflow: visible;
+}
+
+.m-teams .kl-team-tabs button {
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--m-text-2);
+  font-size: var(--m-font-meta);
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.m-teams .kl-team-tabs button[aria-pressed="true"] {
+  color: var(--m-text);
+  background: var(--m-account-card);
+  box-shadow: inset 0 0 0 1px var(--m-hairline);
+}
+
+.m-teams .kl-space-section {
+  background: var(--m-account-card);
+  border-color: var(--m-hairline);
+  border-radius: var(--m-account-radius);
+}
+
+.m-teams .kl-space-member-list { max-height: none; }
+.m-teams .kl-space-member-actions { max-width: 100%; }
+.m-teams .kl-space-invite-link-row { flex-wrap: wrap; }
+.m-teams .kl-space-invite-code { white-space: normal; overflow-wrap: anywhere; }
+.m-teams .kl-space-invite-banner .kl-space-invite-code { flex-basis: 100%; }
+.m-teams .kl-space-role-select, .m-teams .kl-team-body input { font-size: 16px; min-height: 44px; }
+
+/* Keep account and allowance values readable alongside their explanations. */
+.m-services .service-settings {
+  min-width: 0;
+  font-size: var(--m-font-body);
+  line-height: 1.5;
+}
+
+.m-services .service-account {
+  margin: 0 0 16px;
+  padding: 11px 12px;
+  gap: 2px 8px;
+  border: 1px solid var(--m-hairline);
+  border-radius: var(--m-account-radius);
+  background: var(--m-account-card);
+}
+
+.m-services .service-account > span {
+  flex: 1 0 100%;
+  min-width: 0;
+  color: var(--m-text);
+  font-size: var(--m-font-summary);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.m-services .service-account .service-guide {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-inline-end: auto;
+  font-size: var(--m-font-summary);
+}
+
+.m-services .settings-group {
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--m-hairline);
+  border-radius: var(--m-account-radius);
+  background: var(--m-account-card);
+}
+
+.m-services .settings-section + .settings-section { margin-top: 16px; }
+
+.m-services .settings-section-heading h2 {
+  margin: 0 2px 7px;
+  color: var(--m-text-2);
+  font-size: var(--m-font-summary);
+  font-weight: 620;
+}
+
+.m-services .settings-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+  margin: 0 12px;
+  padding: 12px 0;
+}
+
+.m-services .settings-row + .settings-row { border-top: 1px solid var(--m-hairline); }
+
+.m-services .settings-row-label {
+  color: var(--m-text);
+  font-size: var(--m-font-body);
+}
+
+.m-services .settings-row-control {
+  display: flex;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--m-font-summary);
+}
+
+.m-services .settings-row-description,
+.m-services .settings-note {
+  color: var(--m-text-2);
+  font-size: var(--m-font-meta);
+  line-height: 1.55;
+}
+
+.m-services .settings-note { margin: 0; }
+
+.m-services .service-fallback.settings-group {
+  flex-wrap: wrap;
+  padding: 14px;
+}
+
+.m-services .service-meter {
+  width: 100%;
+  display: grid;
+  gap: 7px;
+}
+
+.m-services .service-meter strong {
+  order: -1;
+  color: var(--m-text);
+  font-size: 24px;
+  font-weight: 640;
+  line-height: 1;
+  text-align: left;
+}
+
+.m-services .service-meter meter { width: 100%; height: 6px; }
+.m-services .service-meter meter::-webkit-meter-bar { height: 6px; }
+.m-services .service-expiry { display: flex; flex-wrap: wrap; gap: 4px 8px; white-space: normal; }
+
+.m-services .keyline-button {
+  min-height: 44px;
+  max-width: 100%;
+  height: auto;
+  padding: 7px 12px;
+  border-radius: 9px;
+  font: inherit;
+  font-size: var(--m-font-summary);
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.m-services .kl-personal-library.is-page {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.m-services .kl-personal-library.is-page > .kl-team-body {
+  padding: 12px;
+  border: 1px solid var(--m-hairline);
+  border-radius: var(--m-account-radius);
+  background: var(--m-account-card);
+}
+
+.m-services .kl-personal-library.is-page .kl-team-copy {
+  flex: 1 1 160px;
+}

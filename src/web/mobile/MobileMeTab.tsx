@@ -1,10 +1,46 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { formatCloudRegionLabel, formatCloudWsStatusLabel } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import type { MobilePwaInstallGuideState } from "./MobileInstallGuide.tsx";
 import { ChevronRightIcon, MobileBottomSheet, MobileNavBar, MobileUserAvatar } from "./MobilePrimitives.tsx";
 import { personalFilesPage, type MobileMePage } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+import "./mobile-preferences.css";
+
+const accountGlyphs = {
+  usage: "M3.5 16.2h13m-10.5-3.4V9.5m4 3.3V5m4 7.8v-5",
+  shared: "M2.8 7.1a1.5 1.5 0 0 1 1.5-1.5h3.6l1.6 1.7h6.2a1.5 1.5 0 0 1 1.5 1.5v5.6a1.5 1.5 0 0 1-1.5 1.5H4.3a1.5 1.5 0 0 1-1.5-1.5Z",
+  teams: "M7.8 9.1a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Zm-4.5 6.2v-.9a2.9 2.9 0 0 1 2.9-2.9h3.2a2.9 2.9 0 0 1 2.9 2.9v.9m.5-10.4a2.2 2.2 0 0 1 0 4.1m1.5 2.6a2.9 2.9 0 0 1 2.4 2.9v.8",
+  devices: "M4.5 4.2h11a1.4 1.4 0 0 1 1.4 1.4v6.7a1.4 1.4 0 0 1-1.4 1.4h-11a1.4 1.4 0 0 1-1.4-1.4V5.6a1.4 1.4 0 0 1 1.4-1.4Zm-2.3 12h15.6",
+  appearance: "M10 3.5A6.5 6.5 0 1 1 10 16.5 6.5 6.5 0 0 1 10 3.5Zm0 0v13m0-8 3-3m-3 6 4.7-4.7M10 15l5.7-5.7",
+  install: "M10 2.8v9M6.7 8.6 10 12l3.3-3.4M3.6 11.8v3.9a1.6 1.6 0 0 0 1.6 1.5h9.6a1.6 1.6 0 0 0 1.6-1.5v-3.9",
+  logout: "M9.1 3.8H5.4a1.6 1.6 0 0 0-1.6 1.6v9.2a1.6 1.6 0 0 0 1.6 1.6h3.7M8.5 10h8m-3.3-3.3 3.3 3.3-3.3 3.3",
+} as const;
+
+function AccountGlyph({ name }: { name: keyof typeof accountGlyphs }) {
+  return (
+    <svg className="m-account-glyph" width="20" height="20" viewBox="0 0 20 20" fill="none"
+      stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={accountGlyphs[name]} />
+    </svg>
+  );
+}
+
+function AccountEntry({ icon, children, value, onClick }: {
+  icon: keyof typeof accountGlyphs;
+  children: ReactNode;
+  value?: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" className="m-list-cell m-account-row" onClick={onClick}>
+      <AccountGlyph name={icon} />
+      <span className="m-cell-body"><span className="m-cell-title">{children}</span></span>
+      {value !== undefined && <span className="m-cell-value">{value}</span>}
+      <ChevronRightIcon />
+    </button>
+  );
+}
 
 export function MobileMeTab({
   store,
@@ -38,93 +74,78 @@ export function MobileMeTab({
   return (
     <>
       <MobileNavBar title={tr("我的", "Me")} />
-      <div className="m-tab-pad">
+      <div className="m-tab-pad m-account-home">
         {session && displayName && (
-          <div className="m-card m-profile-card">
+          <div className="m-account-summary">
             <MobileUserAvatar name={displayName} />
-            <div className="m-profile-info">
-              <div className="m-profile-name">{displayName}</div>
-              {displayName !== session.user.email && <div className="m-profile-email">{session.user.email}</div>}
-              <div className="m-profile-badges">
-                <span className={`m-pill ${wsStatus === "connected" ? "is-ok" : "is-warn"}`}>
-                  <span className={`m-live-dot${wsStatus === "connected" ? "" : " is-warn"}`} />
+            <div className="m-account-identity">
+              <p className="m-account-name">{displayName}</p>
+              {displayName !== session.user.email && <p className="m-account-email">{session.user.email}</p>}
+              <div className="m-account-connection">
+                <span>
+                  <span className={`m-live-dot${wsStatus === "connected" ? "" : " is-warn"}`} aria-hidden="true" />
                   {formatCloudWsStatusLabel(wsStatus)}
                 </span>
-                <span className="m-pill is-muted">
-                  {formatCloudRegionLabel(session.user.region || store.bridge.meta?.region)}
-                </span>
+                <span>{formatCloudRegionLabel(session.user.region || store.bridge.meta?.region)}</span>
               </div>
             </div>
           </div>
         )}
 
-        <div className="m-list-group">
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "services" })}>
-            <span className="m-cell-body">
-              <span className="m-cell-title">{tr("权益与用量", "Benefits & Usage")}</span>
-            </span>
-            <ChevronRightIcon />
-          </button>
-          {files && (
-            <button type="button" className="m-list-cell" onClick={() => onOpenPage(files)}>
-              <span className="m-cell-body">
-                <span className="m-cell-title">{tr("我的共享资源", "My Shared Resources")}</span>
-              </span>
-              <ChevronRightIcon />
-            </button>
-          )}
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "teams" })}>
-            <span className="m-cell-body">
-              <span className="m-cell-title">{tr("团队管理", "Manage teams")}</span>
-            </span>
-            {teamCount > 0 && <span className="m-cell-value">{teamCount}</span>}
-            <ChevronRightIcon />
-          </button>
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "devices" })}>
-            <span className="m-cell-body">
-              <span className="m-cell-title">{tr("设备管理", "Devices")}</span>
-            </span>
-            <span className="m-cell-value">
-              {store.workstations.length > 0
+        <section className="m-preference-section" aria-labelledby="m-account-workspace">
+          <h2 id="m-account-workspace" className="m-preference-heading">{tr("工作区与服务", "Workspace & Services")}</h2>
+          <div className="m-list-group">
+            <AccountEntry icon="usage" onClick={() => onOpenPage({ kind: "services" })}>
+              {tr("权益与用量", "Benefits & Usage")}
+            </AccountEntry>
+            {files && (
+              <AccountEntry icon="shared" onClick={() => onOpenPage(files)}>
+                {tr("我的共享资源", "My Shared Resources")}
+              </AccountEntry>
+            )}
+            <AccountEntry icon="teams" value={teamCount > 0 ? teamCount : undefined} onClick={() => onOpenPage({ kind: "teams" })}>
+              {tr("团队管理", "Manage teams")}
+            </AccountEntry>
+          </div>
+        </section>
+
+        <section className="m-preference-section" aria-labelledby="m-account-preferences">
+          <h2 id="m-account-preferences" className="m-preference-heading">{tr("设备与偏好", "Devices & Preferences")}</h2>
+          <div className="m-list-group">
+            <AccountEntry
+              icon="devices"
+              value={store.workstations.length > 0
                 ? tr("{online}/{total} 台电脑在线", "{online}/{total} workstations online", {
                     online: store.onlineWorkstations.length,
                     total: store.workstations.length,
                   })
                 : tr("未连接电脑", "No workstation")}
-            </span>
-            <ChevronRightIcon />
-          </button>
-          <button type="button" className="m-list-cell" onClick={() => onOpenPage({ kind: "appearance" })}>
-            <span className="m-cell-body">
-              <span className="m-cell-title">{tr("外观与语言", "Appearance & Language")}</span>
-            </span>
-            <ChevronRightIcon />
-          </button>
-          {!installGuide.isStandalone && (
-            <button
-              type="button"
-              className="m-list-cell"
-              onClick={() => {
-                if (installGuide.canNativeInstall) {
-                  void installGuide.triggerNativeInstall();
-                } else {
-                  installGuide.openGuide();
-                }
-              }}
+              onClick={() => onOpenPage({ kind: "devices" })}
             >
-              <span className="m-cell-body">
-                <span className="m-cell-title">{tr("添加到主屏幕", "Add to Home Screen")}</span>
-              </span>
-              <ChevronRightIcon />
-            </button>
-          )}
-        </div>
+              {tr("设备管理", "Devices")}
+            </AccountEntry>
+            <AccountEntry icon="appearance" onClick={() => onOpenPage({ kind: "appearance" })}>
+              {tr("外观与语言", "Appearance & Language")}
+            </AccountEntry>
+            {!installGuide.isStandalone && (
+              <AccountEntry
+                icon="install"
+                onClick={() => {
+                  if (installGuide.canNativeInstall) {
+                    void installGuide.triggerNativeInstall();
+                  } else {
+                    installGuide.openGuide();
+                  }
+                }}
+              >
+                {tr("添加到主屏幕", "Add to Home Screen")}
+              </AccountEntry>
+            )}
+          </div>
+        </section>
 
-        <button
-          type="button"
-          className="m-btn m-btn-danger-soft m-btn-block"
-          onClick={() => setLogoutSheetOpen(true)}
-        >
+        <button type="button" className="m-account-signout" onClick={() => setLogoutSheetOpen(true)}>
+          <AccountGlyph name="logout" />
           {tr("退出当前账号", "Sign Out")}
         </button>
       </div>

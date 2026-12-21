@@ -36,7 +36,7 @@ export default function MobileTeamsPage({
   };
 
   return (
-    <section className="m-pushed-page m-teams" data-view={teamId ? "detail" : "list"} aria-label={tr("团队管理", "Manage teams")}>
+    <section className="m-pushed-page m-account-page m-teams" data-view={teamId ? "detail" : "list"} aria-label={tr("团队管理", "Manage teams")}>
       <MobileNavBar
         title={teamId ? tr("团队详情", "Team details") : tr("团队管理", "Manage teams")}
         left={
@@ -47,10 +47,10 @@ export default function MobileTeamsPage({
         }
       />
       <div className="m-scroll" key={teamId}>
-        <div className="m-scroll-pad">
+        <div className="m-scroll-pad m-account-content">
           {teamId && !directory.teams.some((team) => team.id === teamId) ? (
             <>
-              <p role="status">
+              <p role="status" className="m-account-loading">
                 {directory.loading
                   ? tr("正在读取团队…", "Loading team…")
                   : directory.error || tr("已无法访问这个团队。", "This team is no longer available.")}

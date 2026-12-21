@@ -136,6 +136,16 @@ test("legacy storage, publication and seat grants do not count as personal usage
   assert.doesNotMatch(previous, /4 \/ 12/);
 });
 
+test("mobile shared resources open on their own page with the transfer list visible", () => {
+  const view = page({}, { view: "shared-resources" });
+  assert.match(view, /kl-personal-library is-page/);
+  assert.match(view, /我的中转文件|My transfer files/);
+  assert.doesNotMatch(view, /<details|Keyline AI 剩余额度|Keyline AI remaining/);
+  assert.doesNotMatch(page({}, { view: "usage" }), /kl-personal-library/);
+  const legacy = page({ cloud: { storageMB: null, usedBytes: 0, retentionDays: 6 } }, { view: "shared-resources" });
+  assert.match(legacy, /当前无法查看共享资源|Shared resources are unavailable/);
+});
+
 test("personal cloud must be active and the seven-day AI period starts at first use", () => {
   const ai = { ...summary.ai, resetPeriodDays: 7, resetsAt: null };
   const inactive = page({ ai, cloud: { ...summary.cloud, enabled: false }, grants: [] });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { deviceDisplayName, summarizeAvailableDeviceEngines } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import type { CloudDevice } from "../cloud-bridge.ts";
@@ -6,12 +6,77 @@ import { MobileHandoffSheet } from "./MobileInstallGuide.tsx";
 import { formatMobileTime, formatPlatformLabel } from "./mobile-helpers.ts";
 import {
   BackChevronIcon,
+  CheckIcon,
+  ChevronRightIcon,
   ComputerIcon,
   MobileBottomSheet,
   MobileNavBar,
   RefreshIcon,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
+import "./mobile-device-settings.css";
+
+function SessionIcon({ platform = "" }: { platform?: string }) {
+  const handheld = /^(?:ios|ipados|android)(?:-web)?$/i.test(platform);
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {handheld ? (
+        <>
+          <rect x="5.2" y="2.2" width="9.6" height="15.6" rx="2" />
+          <path d="M9 15h2" />
+        </>
+      ) : (
+        <>
+          <rect x="2.7" y="3.9" width="14.6" height="12.2" rx="2" />
+          <path d="M2.7 7.6h14.6M6 5.8h.1" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function DeviceRow({ device, workstation, current, actions }: {
+  device: CloudDevice;
+  workstation?: boolean;
+  current?: boolean;
+  actions?: ReactNode;
+}) {
+  const { tr } = useI18n();
+  const engines = workstation ? summarizeAvailableDeviceEngines(device as never) : [];
+  const agentCount = workstation ? device.capabilities?.agents?.length ?? 0 : 0;
+  return (
+    <li className="m-device-row" data-selected={workstation && current ? "true" : undefined} aria-current={current || undefined}>
+      <span className="m-device-glyph">
+        {workstation ? <ComputerIcon /> : <SessionIcon platform={device.platform} />}
+      </span>
+      <div className="m-device-info">
+        <div className="m-device-name">{deviceDisplayName(device)}</div>
+        {device.remark && <div className="m-device-detail">{device.name}</div>}
+        <div className="m-device-meta">
+          {current && (
+            <span className="m-device-current">
+              <CheckIcon />
+              {workstation ? tr("当前电脑", "Selected computer") : tr("当前设备", "This Device")}
+            </span>
+          )}
+          <span className="m-device-presence">
+            <span className={`m-live-dot${device.online ? "" : " is-off"}`} aria-hidden="true" />
+            {device.online ? (workstation ? tr("在线", "Online") : tr("在线", "Active")) : tr("离线", "Offline")}
+          </span>
+          <span>{formatPlatformLabel(device.platform)}</span>
+          {agentCount > 0 && <span>{tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}</span>}
+          {!device.online && device.lastSeenAt > 0 && <span>{formatMobileTime(device.lastSeenAt)}</span>}
+        </div>
+        {engines.length > 0 && (
+          <div className="m-engine-chips m-device-engines">
+            {engines.map((engine) => <span key={engine} className="m-engine-chip">{engine}</span>)}
+          </div>
+        )}
+        {actions && <div className="m-device-row-actions">{actions}</div>}
+      </div>
+    </li>
+  );
+}
 
 function DeviceRemarkSheet({ device, store, onClose }: {
   device: CloudDevice;
@@ -101,8 +166,17 @@ export function MobileDevicesPage({
     }
   };
   const title = tr("设备管理", "Devices");
+  const currentWorkstation = store.bridge.workstation?.deviceId;
+  const canSelectWorkstation = ["selected", "choose", "unavailable"].includes(store.bridge.workstationState);
+  const workstations = [...store.workstations].sort((a, b) =>
+    Number(b.deviceId === currentWorkstation) - Number(a.deviceId === currentWorkstation)
+    || Number(b.online) - Number(a.online),
+  );
+  const sessions = [...store.otherDevices].sort((a, b) =>
+    Number(Boolean(b.isCurrentDevice)) - Number(Boolean(a.isCurrentDevice)),
+  );
   const remarkButton = (dev: CloudDevice) => store.supportsDeviceRemarks && (
-    <button type="button" className="m-text-link-btn m-remark-btn"
+    <button type="button" className="m-device-action"
       aria-label={tr("设置备注 · {name}", "Edit label · {name}", { name: deviceDisplayName(dev) })}
       onClick={() => setRemarkTarget(dev.deviceId)}>
       {dev.remark ? tr("修改备注", "Edit label") : tr("设置备注", "Add label")}
@@ -110,7 +184,7 @@ export function MobileDevicesPage({
   );
 
   return (
-    <section className="m-pushed-page" aria-label={title}>
+    <section className="m-pushed-page m-account-page" aria-label={title}>
       <MobileNavBar
         title={title}
         left={
@@ -132,118 +206,83 @@ export function MobileDevicesPage({
         }
       />
       <div className="m-scroll">
-        <div className="m-scroll-pad">
-          {/* Desktop Workstations */}
-          <div className="m-section-head">
-            <span>
+        <div className="m-scroll-pad m-account-content">
+          <section className="m-device-section" aria-labelledby="m-device-workstations">
+            <h2 id="m-device-workstations" className="m-device-heading">
               {tr("我的电脑 ({online}/{total})", "Workstations ({online}/{total})", {
                 online: store.onlineWorkstations.length,
-                total: store.workstations.length,
+                total: workstations.length,
               })}
-            </span>
-          </div>
-          <div className="m-list-group">
-            {store.workstations.length === 0 ? (
-              <div className="m-list-cell is-static">
-                <ComputerIcon />
-                <div className="m-cell-body">
-                  <span className="m-cell-title">{tr("尚未连接电脑", "No Desktop Connected")}</span>
-                  <span className="m-cell-sub" style={{ whiteSpace: "normal" }}>
-                    {tr(
-                      "在 Mac 或 Windows 打开 Keyline 并登录同一邮箱后，电脑将自动出现在这里。",
-                      "Open Keyline Desktop on Mac or Windows and sign in with the same email.",
-                    )}
-                  </span>
-                </div>
-              </div>
-            ) : (
-              store.workstations.map((dev) => {
-                const engines = summarizeAvailableDeviceEngines(dev as never);
-                const agentCount = dev.capabilities?.agents?.length ?? 0;
-                return (
-                  <div key={dev.deviceId} className="m-list-cell is-static" style={{ alignItems: "flex-start" }}>
-                    <span
-                      className={`m-live-dot${dev.online ? "" : " is-off"}`}
-                      style={{ marginTop: 7 }}
-                    />
-                    <div className="m-cell-body">
-                      <div className="m-cell-top">
-                        <span className="m-cell-title">{deviceDisplayName(dev)}</span>
-                        <span className={`m-pill ${dev.online ? "is-ok" : "is-muted"}`}>
-                          {dev.online ? tr("在线", "Online") : tr("离线", "Offline")}
-                        </span>
-                      </div>
-                      {dev.remark && <span className="m-cell-sub m-device-original">{dev.name}</span>}
-                      <span className="m-cell-sub">
-                        {formatPlatformLabel(dev.platform)}
-                        {agentCount > 0 ? ` · ${tr("{n} 位伙伴", "{n} Partners", { n: agentCount })}` : ""}
-                        {!dev.online && dev.lastSeenAt ? ` · ${formatMobileTime(dev.lastSeenAt)}` : ""}
-                      </span>
-                      {engines.length > 0 && (
-                        <div className="m-engine-chips">
-                          {engines.map((eng) => (
-                            <span key={eng} className="m-engine-chip">{eng}</span>
-                          ))}
-                        </div>
+            </h2>
+            <ul className="m-device-list">
+              {workstations.length === 0 ? (
+                <li className="m-device-row">
+                  <span className="m-device-glyph"><ComputerIcon /></span>
+                  <div className="m-device-info">
+                    <div className="m-device-name">{tr("尚未连接电脑", "No Desktop Connected")}</div>
+                    <div className="m-device-detail">
+                      {tr(
+                        "在 Mac 或 Windows 打开 Keyline 并登录同一邮箱后，电脑将自动出现在这里。",
+                        "Open Keyline Desktop on Mac or Windows and sign in with the same email.",
                       )}
-                      <div className="m-device-actions">
-                        {store.bridge.workstation?.deviceId === dev.deviceId
-                          ? <span className="m-cell-sub">{tr("当前电脑", "Selected computer")}</span>
-                          : ["selected", "choose", "unavailable"].includes(store.bridge.workstationState) && (
-                            <button type="button" className="m-text-link-btn" onClick={() => onSelectComputer(dev.deviceId)}>
-                              {tr("切换至这台电脑", "Use this computer")}
-                            </button>
-                          )}
-                        {remarkButton(dev)}
-                      </div>
                     </div>
                   </div>
+                </li>
+              ) : workstations.map((dev) => {
+                const current = dev.deviceId === currentWorkstation;
+                const canSelect = !current && canSelectWorkstation;
+                return (
+                  <DeviceRow key={dev.deviceId} device={dev} workstation current={current}
+                    actions={(canSelect || store.supportsDeviceRemarks) && (
+                      <>
+                        {canSelect && (
+                          <button type="button" className="m-device-action is-select" onClick={() => onSelectComputer(dev.deviceId)}>
+                            {tr("切换至这台电脑", "Use this computer")}
+                          </button>
+                        )}
+                        {remarkButton(dev)}
+                      </>
+                    )}
+                  />
                 );
-              })
-            )}
-          </div>
+              })}
+            </ul>
+          </section>
 
-          <div className="m-section-head">
-            <span>{tr("登录会话 ({n})", "Active Sessions ({n})", { n: store.otherDevices.length })}</span>
-            <button
-              type="button"
-              className="m-text-link-btn"
-              onClick={() => setHandoffSheetOpen(true)}
-            >
-              {tr("60 秒同步到新端", "60s Sync Code")}
-            </button>
-          </div>
-          {store.otherDevices.length > 0 && (
-            <div className="m-list-group">
-              {store.otherDevices.map((dev) => (
-                <div key={dev.deviceId} className="m-list-cell is-static">
-                  <div className="m-cell-body">
-                    <div className="m-cell-top">
-                      <span className="m-cell-title">{deviceDisplayName(dev)}</span>
-                      {dev.isCurrentDevice ? (
-                        <span className="m-pill is-muted">{tr("当前设备", "This Device")}</span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="m-btn m-btn-danger-soft m-btn-sm"
-                          onClick={() => setKickTarget(dev)}
-                        >
+          <section className="m-device-section" aria-labelledby="m-device-sessions">
+            <div className="m-device-toolbar">
+              <h2 id="m-device-sessions" className="m-device-heading">
+                {tr("登录会话 ({n})", "Active Sessions ({n})", { n: sessions.length })}
+              </h2>
+              <button type="button" className="m-device-action m-device-handoff" onClick={() => setHandoffSheetOpen(true)}>
+                {tr("60 秒同步到新端", "60s Sync Code")}
+                <ChevronRightIcon />
+              </button>
+            </div>
+            <ul className="m-device-list">
+              {sessions.length === 0 ? (
+                <li className="m-device-row">
+                  <span className="m-device-glyph"><SessionIcon /></span>
+                  <div className="m-device-info">
+                    <div className="m-device-name">{tr("暂无登录会话", "No Login Sessions")}</div>
+                  </div>
+                </li>
+              ) : sessions.map((dev) => (
+                <DeviceRow key={dev.deviceId} device={dev} current={dev.isCurrentDevice}
+                  actions={(!dev.isCurrentDevice || store.supportsDeviceRemarks) && (
+                    <>
+                      {remarkButton(dev)}
+                      {!dev.isCurrentDevice && (
+                        <button type="button" className="m-device-action is-sign-out" onClick={() => setKickTarget(dev)}>
                           {tr("下线", "Sign Out")}
                         </button>
                       )}
-                    </div>
-                    {dev.remark && <span className="m-cell-sub m-device-original">{dev.name}</span>}
-                    <div className="m-device-actions">
-                      <span className="m-cell-sub">
-                        {formatPlatformLabel(dev.platform)} · {dev.online ? tr("在线", "Active") : formatMobileTime(dev.lastSeenAt)}
-                      </span>
-                      {remarkButton(dev)}
-                    </div>
-                  </div>
-                </div>
+                    </>
+                  )}
+                />
               ))}
-            </div>
-          )}
+            </ul>
+          </section>
         </div>
       </div>
 
@@ -262,7 +301,7 @@ export function MobileDevicesPage({
         title={tr("下线该设备？", "Sign Out Device?")}
         onClose={() => setKickTarget(null)}
       >
-        <p style={{ margin: 0, fontSize: 14, color: "var(--m-text-2)", lineHeight: 1.5 }}>
+        <p className="m-device-confirm-copy">
           {tr("将强制下线「{name}」，该设备需重新验证登录。", "“{name}” will be signed out and must sign in again.", {
             name: kickTarget ? deviceDisplayName(kickTarget) : "",
           })}

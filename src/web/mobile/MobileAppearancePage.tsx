@@ -1,7 +1,32 @@
+import type { CSSProperties } from "react";
 import { useI18n, type LocalePreference } from "../../shared/i18n.ts";
 import { setActiveThemeId, setAppearanceMode, useThemeSettings } from "../../shared/theme-runtime.ts";
-import type { AppearanceMode } from "../../shared/theme-system.ts";
-import { BackChevronIcon, MobileNavBar } from "./MobilePrimitives.tsx";
+import type { AppearanceMode, ResolvedAppearance, ThemePalette } from "../../shared/theme-system.ts";
+import { BackChevronIcon, CheckIcon, MobileNavBar } from "./MobilePrimitives.tsx";
+import "./mobile-preferences.css";
+
+const systemPreviewAccent: Record<ResolvedAppearance, string> = {
+  light: "#007aff",
+  dark: "#64a9ff",
+};
+
+function AppearancePreviewPane({ palette, appearance }: { palette: ThemePalette; appearance: ResolvedAppearance }) {
+  const colors = {
+    "--preview-canvas": palette.canvas,
+    "--preview-chrome": palette.sidebar,
+    "--preview-card": palette.surface,
+    "--preview-ink": palette.textPrimary,
+    "--preview-muted": palette.textSecondary,
+    "--preview-accent": palette.accent === "system" ? systemPreviewAccent[appearance] : palette.accent,
+  } as CSSProperties;
+  return (
+    <span className="m-appearance-preview-pane" style={colors}>
+      <span className="m-appearance-preview-nav" />
+      <span className="m-appearance-preview-card" />
+      <span className="m-appearance-preview-composer" />
+    </span>
+  );
+}
 
 export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
   const { tr, preference, setPreference } = useI18n();
@@ -16,7 +41,6 @@ export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
     { id: "light", label: tr("浅色", "Light") },
     { id: "dark", label: tr("深色", "Dark") },
   ];
-
   const localeOptions: Array<{ id: LocalePreference; label: string }> = [
     { id: "system", label: tr("跟随系统", "Auto") },
     { id: "zh-CN", label: "中文" },
@@ -24,7 +48,7 @@ export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
   ];
 
   return (
-    <section className="m-pushed-page" aria-label={title}>
+    <section className="m-pushed-page m-account-page" aria-label={title}>
       <MobileNavBar
         title={title}
         left={
@@ -35,71 +59,79 @@ export function MobileAppearancePage({ onBack }: { onBack: () => void }) {
         }
       />
       <div className="m-scroll">
-        <div className="m-scroll-pad">
-          <div className="m-field" role="group" aria-label={appearanceLabel}>
-            <span className="m-field-label">{appearanceLabel}</span>
-            <div className="m-segmented">
+        <div className="m-scroll-pad m-account-content m-appearance-content">
+          <section className="m-preference-section" aria-labelledby="m-appearance-mode">
+            <h2 id="m-appearance-mode" className="m-preference-heading">{appearanceLabel}</h2>
+            <div className="m-appearance-options">
               {appearanceOptions.map((option) => {
                 const active = themeSnap.settings.appearanceMode === option.id;
                 return (
                   <button
                     key={option.id}
                     type="button"
-                    className={`m-seg-btn${active ? " is-active" : ""}`}
+                    className="m-appearance-option"
                     aria-pressed={active}
                     onClick={() => { void setAppearanceMode(option.id); }}
                   >
-                    {option.label}
+                    <span className="m-appearance-preview" aria-hidden="true">
+                      {option.id !== "dark" && <AppearancePreviewPane palette={themeSnap.activeTheme.light} appearance="light" />}
+                      {option.id !== "light" && <AppearancePreviewPane palette={themeSnap.activeTheme.dark} appearance="dark" />}
+                    </span>
+                    <span className="m-appearance-option-label">{option.label}</span>
+                    <span className="m-appearance-option-check">{active && <CheckIcon />}</span>
                   </button>
                 );
               })}
             </div>
-          </div>
+          </section>
 
           {themeSnap.allThemes.length > 1 && (
-            <div className="m-field" role="group" aria-label={themeLabel}>
-              <span className="m-field-label">{themeLabel}</span>
-              <div className="m-theme-strip">
+            <section className="m-preference-section" aria-labelledby="m-appearance-theme">
+              <h2 id="m-appearance-theme" className="m-preference-heading">{themeLabel}</h2>
+              <div className="m-appearance-themes">
                 {themeSnap.allThemes.map((theme) => {
-                  const palette = themeSnap.resolvedAppearance === "dark" ? theme.dark : theme.light;
-                  const dotColor = palette.accent === "system" ? "#007aff" : palette.accent;
+                  const appearance = themeSnap.resolvedAppearance;
+                  const palette = theme[appearance];
+                  const dotColor = palette.accent === "system" ? systemPreviewAccent[appearance] : palette.accent;
                   const active = themeSnap.activeTheme.id === theme.id;
                   return (
                     <button
                       key={theme.id}
                       type="button"
-                      className={`m-theme-swatch${active ? " is-active" : ""}`}
+                      className="m-preference-choice m-theme-option"
                       aria-pressed={active}
                       onClick={() => { void setActiveThemeId(theme.id); }}
                     >
-                      <span className="m-theme-dot" aria-hidden="true" style={{ background: dotColor }} />
-                      <span className="m-theme-name">{theme.name}</span>
+                      <span className="m-theme-option-color" aria-hidden="true" style={{ backgroundColor: dotColor }} />
+                      <span className="m-preference-choice-label">{theme.name}</span>
+                      <span className="m-preference-check">{active && <CheckIcon />}</span>
                     </button>
                   );
                 })}
               </div>
-            </div>
+            </section>
           )}
 
-          <div className="m-field" role="group" aria-label={languageLabel}>
-            <span className="m-field-label">{languageLabel}</span>
-            <div className="m-segmented">
+          <section className="m-preference-section" aria-labelledby="m-appearance-language">
+            <h2 id="m-appearance-language" className="m-preference-heading">{languageLabel}</h2>
+            <div className="m-list-group">
               {localeOptions.map((option) => {
                 const active = preference === option.id;
                 return (
                   <button
                     key={option.id}
                     type="button"
-                    className={`m-seg-btn${active ? " is-active" : ""}`}
+                    className="m-list-cell m-preference-choice"
                     aria-pressed={active}
                     onClick={() => { void setPreference(option.id); }}
                   >
-                    {option.label}
+                    <span className="m-preference-choice-label">{option.label}</span>
+                    <span className="m-preference-check">{active && <CheckIcon />}</span>
                   </button>
                 );
               })}
             </div>
-          </div>
+          </section>
         </div>
       </div>
     </section>

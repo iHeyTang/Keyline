@@ -23,12 +23,16 @@ async function uploadBody(file: File) {
   return { data };
 }
 
-export function PersonalFiles({ resourceRequest, canShare = true }: { resourceRequest?: object; canShare?: boolean }) {
+export function PersonalFiles({ resourceRequest, canShare = true, standalone = false }: {
+  resourceRequest?: object;
+  canShare?: boolean;
+  standalone?: boolean;
+}) {
   const { tr } = useI18n();
   const library = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(Boolean(resourceRequest));
   useEffect(() => {
-    if (!resourceRequest) return;
+    if (standalone || !resourceRequest) return;
     setOpen(true);
     // On desktop useSettingsJump handles scroll and focus for all settings links.
     const element = library.current;
@@ -36,16 +40,18 @@ export function PersonalFiles({ resourceRequest, canShare = true }: { resourceRe
       const frame = requestAnimationFrame(() => element.scrollIntoView({ block: "start" }));
       return () => cancelAnimationFrame(frame);
     }
-  }, [resourceRequest]);
+  }, [resourceRequest, standalone]);
+  const contents = <>
+    <TeamFiles onChange={sharingChanged} canShare={canShare} />
+    <PersonalResources canShare={canShare} />
+  </>;
+  if (standalone) return <div className="kl-personal-library is-page">{contents}</div>;
   return (
     <SettingsGroup>
       <details ref={library} open={open} data-settings-target="personal-files"
         className="kl-personal-library" onToggle={e => setOpen(e.currentTarget.open)}>
         <summary>{tr("我的共享资源", "My Shared Resources")}</summary>
-        {open && <>
-          <TeamFiles onChange={sharingChanged} canShare={canShare} />
-          <PersonalResources canShare={canShare} />
-        </>}
+        {open && contents}
       </details>
     </SettingsGroup>
   );

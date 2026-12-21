@@ -36,6 +36,7 @@ import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
 import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
 import { MobileCardWorkspace } from "./mobile-card-context.ts";
 import "./mobile.css";
+import "./mobile-account.css";
 
 const ServiceSettings = lazy(() => import("../../settings/ServiceSettings"));
 const MobileTeamsPage = lazy(() => import("./MobileTeamsPage.tsx"));
@@ -157,6 +158,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   // A restored history entry may predate a change in server capabilities.
   const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
   const serviceTitle = tr("权益与用量", "Benefits & Usage");
+  const sharedResourcesTitle = tr("我的共享资源", "My Shared Resources");
   const tabLabel = {
     tasks: tr("任务", "Tasks"),
     partners: tr("伙伴", "Partners"),
@@ -247,8 +249,10 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
         {pages.map((page, index) => {
           const current = index === pages.length - 1;
           const previous = pages[index - 1];
+          const personalFilesOnly = page.kind === "services" && page.target === "personal-files" && canShare;
+          const pageTitle = personalFilesOnly ? sharedResourcesTitle : serviceTitle;
           const backLabel = previous?.kind === "chat" ? tr("对话", "Chat")
-            : previous?.kind === "services" ? serviceTitle
+            : previous?.kind === "services" ? (previous.target === "personal-files" && canShare ? sharedResourcesTitle : serviceTitle)
             : previous?.kind === "teams" ? tr("团队详情", "Team details")
             : tabLabel;
 
@@ -270,19 +274,21 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
                 </Suspense>
               )}
               {page.kind === "services" && (
-                <section className="m-pushed-page m-services" aria-label={serviceTitle}>
-                  <MobileNavBar title={serviceTitle} left={
+                <section className="m-pushed-page m-account-page m-services" aria-label={pageTitle}>
+                  <MobileNavBar title={pageTitle} left={
                     <button type="button" className="m-nav-back-btn" onClick={navigation.goBack}>
                       <BackChevronIcon />
                       <span>{backLabel}</span>
                     </button>
                   } />
                   <div className="m-scroll">
-                    <div className="m-scroll-pad">
-                      <Suspense fallback={<p role="status">{tr("正在读取权益与用量…", "Loading benefits and usage…")}</p>}>
-                        {current && <ServiceSettings
-                          resourceRequest={page.target === "personal-files" && canShare ? page : undefined}
-                        />}
+                    <div className="m-scroll-pad m-account-content">
+                      <Suspense fallback={<p className="m-account-loading" role="status">
+                        {personalFilesOnly
+                          ? tr("正在读取共享资源…", "Loading shared resources…")
+                          : tr("正在读取权益与用量…", "Loading benefits and usage…")}
+                      </p>}>
+                        {current && <ServiceSettings view={personalFilesOnly ? "shared-resources" : "usage"} />}
                       </Suspense>
                     </div>
                   </div>

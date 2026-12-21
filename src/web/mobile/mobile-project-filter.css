@@ -1,0 +1,112 @@
+.m-sheet.m-project-filter-sheet {
+  max-height: min(80dvh, var(--m-sheet-limit));
+}
+
+.m-project-filter-sheet .m-sheet-head {
+  padding: 0 16px 8px 20px;
+}
+
+.m-project-filter-sheet .m-sheet-close {
+  position: relative;
+  isolation: isolate;
+  width: 44px;
+  height: 44px;
+  background: transparent;
+}
+
+.m-project-filter-sheet .m-sheet-close::before {
+  position: absolute;
+  inset: 6px;
+  z-index: -1;
+  border-radius: 50%;
+  background: var(--m-surface-subtle);
+  content: "";
+}
+
+.m-project-filter-sheet .m-sheet-body {
+  padding: 12px 12px calc(12px + var(--m-safe-bottom));
+  gap: 8px;
+}
+
+.m-project-filter-scopes {
+  background: var(--m-surface-subtle);
+  border-radius: var(--m-radius-card);
+}
+
+.m-project-filter-projects {
+  display: grid;
+  gap: 2px;
+}
+
+.m-project-filter-option {
+  appearance: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 50px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--m-radius-md);
+  background: transparent;
+  color: var(--m-text);
+  font: inherit;
+  font-size: var(--m-font-body);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+}
+
+.m-project-filter-option:active {
+  background: var(--m-row-press);
+}
+
+.m-project-filter-option[aria-pressed="true"] {
+  background: var(--m-accent-soft);
+  font-weight: 600;
+}
+
+.m-project-filter-option:focus-visible,
+.m-project-filter-sheet .m-sheet-close:focus-visible {
+  outline: 2px solid var(--m-accent);
+  outline-offset: -2px;
+}
+
+.m-project-filter-option :is(.m-project-filter-name, .task-project-heading) {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  color: inherit;
+  font-weight: inherit;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.m-project-filter-option :is(.m-project-filter-name, .task-project-heading) > svg {
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 8px;
+}
+
+.m-project-filter-name > svg {
+  background: var(--m-surface-control);
+  color: var(--m-text-2);
+}
+
+.m-project-filter-option .task-project-heading > svg {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.m-project-filter-check {
+  display: grid;
+  place-items: center;
+  color: var(--m-accent);
+}
