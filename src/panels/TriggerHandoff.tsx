@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { AgentProfile, BackgroundTask } from "../../packages/agent/protocol.ts";
 import { Modal } from "../../packages/ui/index.js";
+import { RevisionSelect } from "./RevisionSelect";
 import { useI18n } from "../shared/i18n";
 import { triggerRequest } from "./TriggerRevision";
 
@@ -50,20 +51,19 @@ export function TriggerHandoff({task,agents,owner,previousRecipient,onRefresh}:P
       {tr("交给其他伙伴","Hand off")}
     </button>
     {open && <Modal open className="pp-org-modal sr-modal tr-modal tr-handoff"
-      title={tr("交给其他伙伴","Hand off to a partner")} onCancel={close}>
-      <div className="pd-draft sr-panel" onKeyDown={e=>{if(e.key!=="Tab")e.stopPropagation();}}>
+      title={tr("交给其他伙伴","Hand off to a partner")} description={task.title} onCancel={close}>
+      <div className="pd-draft sr-panel" onKeyDown={e=>{if(e.key!=="Tab" && e.key!=="Escape")e.stopPropagation();}}>
         <fieldset disabled={busy} aria-busy={busy}>
-          <div className="sr-context">{task.title}</div>
           <label className="pd-field">{tr("接手伙伴","Partner")}
-            <select value={target?.id ?? ""} onChange={e=>{setSelected(e.target.value);setIssue("");}}>
+            <RevisionSelect value={target?.id ?? ""} onChange={e=>{setSelected(e.target.value);setIssue("");}}>
               <option value="" disabled>{tr("选择伙伴","Choose a partner")}</option>
               {peers.map(a=><option key={a.id} value={a.id}>{a.name}
                 {peers.some(b=>b.id!==a.id && b.name===a.name) ? " · @"+a.slug : ""}</option>)}
-            </select>
+            </RevisionSelect>
           </label>
-          <div>{tr("接手伙伴会只读查看本任务的原始材料、附件和近期进展，按原要求交付本次结果。后续任务仍按原规则处理。",
+          <div>{tr("接手伙伴可只读查看原始材料、附件和近期进展，按原要求交付本次结果。后续任务仍按原规则处理。",
             "The partner will use this task’s original materials, attachments and recent context in read-only mode to deliver the result. The automation stays unchanged.")}</div>
-          <div className="pd-note">{tr("只需要帮忙检查或补充意见时，在对话中 @ 伙伴即可。","For a check or a second opinion, just @mention a partner in the conversation.")}</div>
+          <div className="pd-note">{tr("只需协助检查时，在对话中 @ 伙伴即可。","For a check or a second opinion, just @mention a partner in the conversation.")}</div>
           <label className="pd-check"><input type="checkbox" checked={temporary} onChange={e=>setTemporary(e.target.checked)}/>
             {tr("这次是例外，不用于推荐默认伙伴","One-off exception. Exclude from partner suggestions.")}</label>
           {issue && <div role="alert" className="pd-error">{issue}</div>}
