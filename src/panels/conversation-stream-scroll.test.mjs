@@ -38,6 +38,29 @@ test("keeps stream pinned when async history loads or content grows without upwa
   assert.equal(state.pinned, true, "viewport shrink without upward scroll keeps pin");
 });
 
+test("keeps the bottom pin when an automatic scroll reports the same off-bottom position", () => {
+  // Measuring newly visible history after the scroll write can increase the
+  // measured extent before the browser delivers the queued scroll event.
+  const afterSnap = { scrollTop: 12000, scrollHeight: 12880, clientHeight: 600 };
+  const state = applyProgrammaticPin(createConversationScrollState(), afterSnap);
+  assert.equal(applyScrollEvent(state, afterSnap).pinned, true);
+});
+
+test("keeps following the latest message when viewport growth clamps to the old content bottom", () => {
+  const state = applyProgrammaticPin(
+    createConversationScrollState(),
+    { scrollTop: 20526, scrollHeight: 20796, clientHeight: 270 },
+  );
+
+  // The approval panel collapses and the browser clamps to 20796 - 530.
+  // By the time the event arrives, the last reply has also grown by 537px.
+  const afterResize = { scrollTop: 20266, scrollHeight: 21333, clientHeight: 530 };
+  assert.equal(applyScrollEvent(state, afterResize).pinned, true);
+
+  const afterUserScroll = { ...afterResize, scrollTop: 20146 };
+  assert.equal(applyScrollEvent(state, afterUserScroll).pinned, false);
+});
+
 test("immediately unpins when user scrolls upward, even if content grew in the same frame", () => {
   let state = createConversationScrollState();
   state = applyProgrammaticPin(state, { scrollTop: 2400, scrollHeight: 3000, clientHeight: 600 });

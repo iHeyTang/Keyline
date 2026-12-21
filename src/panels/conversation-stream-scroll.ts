@@ -78,10 +78,9 @@ export function applyUnpin(
  *
  * Key invariants:
  * - Reaching within `threshold` of the bottom always pins back to bottom.
- * - A genuine upward user scroll (`scrollTop` decreased by > 2px) always unpins,
- *   even if content grew or a smooth scroll was in flight.
- * - Layout growth (`scrollHeight` grew or `clientHeight` shrank) without an upward
- *   user scroll never falsely unpins an already-pinned conversation stream.
+ * - Upward scrolling releases the pin unless the browser clamped to the old
+ *   content's bottom while growing the viewport.
+ * - Delayed events from an automatic scroll and layout growth preserve the pin.
  */
 export function applyScrollEvent(
   state: ConversationScrollState,
@@ -114,7 +113,14 @@ export function applyScrollEvent(
   }
 
   if (state.pinned) {
-    const keepPinned = !movedUp && layoutExpanded;
+    const samePosition = Math.abs(metrics.scrollTop - state.lastScrollTop) <= 2;
+    // The viewport can grow (for example when an approval panel collapses)
+    // before historical or streaming content finishes reflowing. The queued
+    // scroll event then reports the clamp against the previous content height.
+    const oldContentBottom = Math.max(0, state.lastScrollHeight - metrics.clientHeight);
+    const clampedToOldBottom = movedUp && metrics.clientHeight > state.lastClientHeight
+      && Math.abs(metrics.scrollTop - oldContentBottom) <= 2;
+    const keepPinned = samePosition || clampedToOldBottom || (!movedUp && layoutExpanded);
     return {
       pinned: keepPinned,
       scrollingToBottom: false,
@@ -251,11 +257,16 @@ export function useConversationStreamScroll({
 
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
-    const next = applyScrollEvent(stateRef.current, readScrollMetrics(el), threshold);
+    const metrics = readScrollMetrics(el);
+    const next = applyScrollEvent(stateRef.current, metrics, threshold);
+    if (next.pinned && !next.scrollingToBottom && !isNearBottom(metrics, threshold)) {
+      snapToBottomNow(el);
+      return;
+    }
     if (!next.scrollingToBottom) clearSmoothTimer();
     stateRef.current = next;
     setShowLatest(!next.pinned);
-  }, [clearSmoothTimer, threshold]);
+  }, [clearSmoothTimer, snapToBottomNow, threshold]);
 
   useEffect(() => clearSmoothTimer, [clearSmoothTimer]);
 
