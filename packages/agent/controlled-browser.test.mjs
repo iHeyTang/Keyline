@@ -534,6 +534,22 @@ test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrato
   assert.equal(manager.getSnapshot().awaitingTakeoverCount, 0);
 });
 
+test("remote runtime approvals put the concrete review reason before the command summary", () => {
+  const reason = "将在远端共享分支增加提交，请核对目标分支。";
+  const summary = "检查本地差异并运行测试。";
+  const prompt = formatRemoteApprovalPrompt({
+    shortCode: "A1",
+    approval: {
+      title: "许可终端操作",
+      actionKind: "destructive_command",
+      summary,
+      detail: { source: "runtime_permission", aiAutoReview: { decision: "ask", reason } },
+    },
+  });
+  assert.ok(prompt.indexOf(reason) >= 0);
+  assert.ok(prompt.indexOf(summary) > prompt.indexOf(reason));
+});
+
 test("rapid conversation clicks reuse one native preview in order without reloading identical URLs", async () => {
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({ driver, hostCall: async () => ({}) });

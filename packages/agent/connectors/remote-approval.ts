@@ -56,6 +56,16 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
   const detail = approval.detail && typeof approval.detail === "object"
     ? approval.detail
     : {};
+  if (detail.source === "runtime_permission") {
+    const review = detail.aiAutoReview && typeof detail.aiAutoReview === "object"
+      ? detail.aiAutoReview as { decision?: unknown; reason?: unknown }
+      : undefined;
+    const reason = review?.decision === "ask" ? review.reason
+      : detail.upstreamAutoReviewed === true ? detail.reason : undefined;
+    if (typeof reason === "string" && reason.trim()) {
+      lines.push(`需要你确认。${truncateLine(reason, 260)}`);
+    }
+  }
   const summary = approval.summary?.trim() ?? "";
   if (summary) {
     lines.push(detail.requestType === "browser_form_submit" ? summary : truncateLine(summary, 360));

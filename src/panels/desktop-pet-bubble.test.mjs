@@ -515,6 +515,26 @@ test("compact approvals open the workspace to review the full browser form summa
   assert.deepEqual(resolveApprovalDisplayOptions({ ...form, detail: {} }).map((option) => option.id), ["accept", "decline"]);
 });
 
+test("compact approvals require details for marked runtime review escalations only", () => {
+  const regular = makeApproval("ap-regular", {
+    actionKind: "destructive_command",
+    detail: { source: "runtime_permission" },
+    options: [
+      { id: "accept", label: "批准本次", tone: "primary" },
+      { id: "decline", label: "拒绝", tone: "destructive" },
+    ],
+  });
+  assert.deepEqual(resolveApprovalDisplayOptions(regular).map((option) => option.id), ["accept", "decline"]);
+  assert.deepEqual(resolveApprovalDisplayOptions({
+    ...regular,
+    detail: { ...regular.detail, aiAutoReview: { decision: "ask", riskLevel: "medium" } },
+  }), []);
+  assert.deepEqual(resolveApprovalDisplayOptions({
+    ...regular,
+    detail: { ...regular.detail, upstreamAutoReviewed: true },
+  }), []);
+});
+
 test("resolveApprovalDisplayOptions preserves reject button on 4-option approvals and promotes recommended choice", () => {
   const fourOpts = resolveApprovalDisplayOptions(makeApproval("ap-4", {
     options: [

@@ -16000,6 +16000,10 @@ export class AgentEngine {
             ...autonomyGuidance,
             ...v2Guidance,
             ...(workspaceInspection ? ["检查当前工作区文件或本地 Git 状态时优先调用 `workspace_read_command`。可传入只读命令和相对执行目录。工具仅在只读、断网的工作区沙箱运行。其他操作沿用运行时的正常执行与审批流程。"] : []),
+            ...(effectiveSafetyMode === "auto_approve" ? [
+              "在「帮我批准」档位，先独立完成只读核对、构建、测试与其他可独立完成的本地准备。把推送远端、对外发送、发布和不可逆变更放进独立工具调用，写清实际目标，并保留前置失败即停止的依赖。",
+              "同一次交付的本地准备完成后再发起远端变更。已经给出的确认只覆盖当时的目标和已审阅的变更范围。",
+            ] : []),
             ...(executionWorkspace.promptNotes?.length
               ? [`## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`]
               : []),

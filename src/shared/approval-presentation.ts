@@ -281,6 +281,7 @@ export interface ApprovalDetailSummary {
   toolInput?: string;
   reason?: string;
   interceptionReason?: string;
+  reviewEscalationReason?: string;
   instantSummary?: string;
   riskSignals: ApprovalRiskSignalView[];
   aiExplanation?: ApprovalAiExplanationView;
@@ -312,11 +313,35 @@ export function isBrowserFormSubmitApproval(approval: Pick<ApprovalRequest, "act
   return approval.actionKind === "external_send" && approval.detail?.requestType === "browser_form_submit";
 }
 
+function getReviewEscalationReason(approval: Pick<ApprovalRequest, "detail">): string | undefined {
+  const detail = approval.detail;
+  if (detail?.source !== "runtime_permission") return undefined;
+  const review = detail.aiAutoReview;
+  if (review && typeof review === "object" && !Array.isArray(review)) {
+    const { decision, outcome, riskLevel, reason } = review as Record<string, unknown>;
+    if (decision === "ask" && (riskLevel === "medium" || riskLevel === "high" || outcome === "nuclear_veto")) {
+      return (typeof reason === "string" ? reason.trim() : "")
+        || (typeof detail.interceptionReason === "string" ? detail.interceptionReason.trim() : "")
+        || tr("自动审查已转交，请核对这次操作的范围和影响。", "Automatic review escalated this request. Check the scope and impact.");
+    }
+  }
+  if (detail.upstreamAutoReviewed === true) {
+    return (typeof detail.reason === "string" ? detail.reason.trim() : "")
+      || tr("执行器的自动审查需要你确认这次操作。", "The runtime's automatic review asked you to confirm this action.");
+  }
+  return undefined;
+}
+
+export function requiresFullApprovalDetails(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
+  return isBrowserFormSubmitApproval(approval) || Boolean(getReviewEscalationReason(approval));
+}
+
 export function shouldHideApprovalSummaryInExplainBlock(
   approval: Pick<ApprovalRequest, "actionKind" | "detail">,
   meta: ApprovalDetailSummary,
   summaryText: string | undefined,
 ): boolean {
+  if (meta.reviewEscalationReason && summaryText?.trim() === meta.reviewEscalationReason) return true;
   return Boolean(
     !isBrowserFormSubmitApproval(approval)
     && !meta.isConnectorExternalSend
@@ -351,6 +376,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
   const toolInput = str("toolInput");
   const reason = str("reason");
   const interceptionReason = str("interceptionReason");
+  const reviewEscalationReason = getReviewEscalationReason(approval);
   const instantSummary = str("instantSummary");
   const grantRuleLabel = str("grantRuleLabel");
   const riskSignals: ApprovalRiskSignalView[] = [];
@@ -560,6 +586,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(toolInput ? { toolInput } : {}),
     ...(reason ? { reason } : {}),
     ...(interceptionReason ? { interceptionReason } : {}),
+    ...(reviewEscalationReason ? { reviewEscalationReason } : {}),
     ...(instantSummary ? { instantSummary } : {}),
     riskSignals,
     ...(aiExplanation ? { aiExplanation } : {}),

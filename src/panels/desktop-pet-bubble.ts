@@ -1,8 +1,8 @@
 import type { ApprovalRequest, DecisionOption, MatterSummary } from "../../packages/agent/protocol.ts";
 import {
   formatApprovalDisplayTitle,
-  isBrowserFormSubmitApproval,
   isRejectApprovalOption,
+  requiresFullApprovalDetails,
 } from "../shared/approval-presentation.ts";
 import {
   getMatterDeliveredTimestamp,
@@ -664,8 +664,8 @@ export function resolvePetBubbleWindowSize(params: {
 }
 
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {
-  // The workspace displays the secure input or full form summary for these requests.
-  if (approval.actionKind === "secret_input" || isBrowserFormSubmitApproval(approval)) {
+  // These requests need the workspace card rather than a clipped notification preview.
+  if (approval.actionKind === "secret_input" || requiresFullApprovalDetails(approval)) {
     return [];
   }
   const rawOpts: DecisionOption[] = Array.isArray(approval.options) && approval.options.length > 0
