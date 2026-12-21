@@ -87,6 +87,10 @@ function expandCanonicalPaths(rawPath: string): string[] {
 export interface MacOsSeatbeltProfileOptions {
   safetyMode?: ExecutionSafetyMode;
   allowedWriteDirs?: string[];
+  /** When supplied, file data reads outside these paths are denied. */
+  allowedReadDataPaths?: readonly string[];
+  /** When supplied, only these executable files may be launched. */
+  allowedExecutables?: readonly string[];
   deniedPaths?: string[];
   protectSensitivePaths?: boolean;
   networkPolicy?: OsSandboxNetworkPolicy;
@@ -122,6 +126,24 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
     "(version 1)",
     "(allow default)",
   ];
+
+  if (options.allowedReadDataPaths) {
+    lines.push("(deny file-read-data)");
+    // dyld needs to open the root directory when starting an executable.
+    lines.push('(allow file-read-data (literal "/"))');
+    const readPaths = new Set(options.allowedReadDataPaths.flatMap(expandCanonicalPaths));
+    for (const path of readPaths) {
+      const escaped = escapeSbplString(path);
+      lines.push(`(allow file-read-data (literal "${escaped}") (subpath "${escaped}"))`);
+    }
+  }
+  if (options.allowedExecutables) {
+    lines.push("(deny process-exec)");
+    const executables = new Set(options.allowedExecutables.flatMap(expandCanonicalPaths));
+    for (const path of executables) {
+      lines.push(`(allow process-exec (literal "${escapeSbplString(path)}"))`);
+    }
+  }
 
   // Network restrictions (when requested)
   // Note: macOS Seatbelt SBPL only allows `*` or `localhost` as host in `(remote ip "...")`;

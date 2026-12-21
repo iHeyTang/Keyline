@@ -44,6 +44,16 @@ export interface BrowserClickTarget {
   selector?: string;
 }
 
+export interface BrowserReadNavigationTarget extends BrowserClickTarget {
+  query?: { text: string; append: boolean };
+}
+
+export interface BrowserReadNavigation {
+  sourceUrl: string;
+  url: string;
+  label: string;
+}
+
 export interface BrowserClickResult {
   ok: boolean;
   url: string;
@@ -184,6 +194,7 @@ export interface EmbeddedBrowserDriver {
     opts?: { waitForSettle?: boolean },
   ): Promise<BrowserPageLocation>;
   snapshot(tabId: string, opts?: BrowserSnapshotOptions): Promise<BrowserPageSnapshot>;
+  readNavigation?(tabId: string, target: BrowserReadNavigationTarget): Promise<BrowserReadNavigation | null>;
   click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult>;
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;

@@ -15780,6 +15780,10 @@ export class AgentEngine {
         const builtin = currentProvider.id === KEYLINE_RUNTIME_ID;
         const owner = effectiveTrustScope === "owner";
         const readOnly = effectiveSafetyMode === "readonly";
+        const workspaceInspection = !builtin && supportsMcp && owner && !externalLink && !extMeta
+          && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID)
+          && !task?.automationSource && !rootTaskEarly?.automationSource && !task?.scheduleId && !rootTaskEarly?.scheduleId
+          && isMacOsSandboxAvailable();
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
@@ -15899,6 +15903,7 @@ export class AgentEngine {
           outputsDir: executionWorkspace.outputsDir,
           cwd: executionWorkspace.cwd,
           sharedDir: executionWorkspace.sharedDir,
+          ...(workspaceInspection ? { workspaceInspection: true } : {}),
           externalTrustScope: extMeta?.trustScope ?? "owner",
           externalLink,
           externalInboundMessageId: extMeta?.inboundMessageId,
@@ -15985,6 +15990,7 @@ export class AgentEngine {
             ...unifiedMemoryGuidance,
             ...autonomyGuidance,
             ...v2Guidance,
+            ...(workspaceInspection ? ["检查当前工作区文件或本地 Git 状态时优先调用 `workspace_read_command`。可传入只读命令和相对执行目录。工具仅在只读、断网的工作区沙箱运行。其他操作沿用运行时的正常执行与审批流程。"] : []),
             ...(executionWorkspace.promptNotes?.length
               ? [`## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`]
               : []),
@@ -16037,6 +16043,7 @@ export class AgentEngine {
                         outputsDir: executionWorkspace.outputsDir,
                         cwd: executionWorkspace.cwd,
                         ...(executionWorkspace.sharedDir ? { sharedDir: executionWorkspace.sharedDir } : {}),
+                        ...(workspaceInspection ? { workspaceInspection: true } : {}),
                         externalTrustScope: effectiveTrustScope,
                         ...(unlockedToolsets.length > 0 ? { unlockedToolsets } : {}),
                       }

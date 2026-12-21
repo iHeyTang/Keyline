@@ -378,10 +378,11 @@ export async function runClaudeStreamControl(
       : undefined;
     const described = describeClaudeToolRequest(engineLabel, toolName, toolInput);
     const pluginName = /^mcp__keyline__([a-zA-Z0-9_]+)$/.exec(toolName)?.[1];
+    const permissionKind = pluginName === "workspace_read_command" ? "mcp" : described.kindHint;
     const classified = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk)
       ?? classifyRuntimePermissionAction(
       `${toolName} ${described.title}`,
-      described.kindHint,
+      permissionKind,
       toolInput,
       safetyMode,
       { cwd: request.cwd },
@@ -421,7 +422,7 @@ export async function runClaudeStreamControl(
       && options.upstreamAutoReviewed !== true
       && request.aiAutoReviewEnabled === true
       && Boolean(request.onPermissionRequest)
-      && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, described.kindHint, toolInput);
+      && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput);
 
     if (
       (classified.decision === "allow" && !deferToAiReviewer)

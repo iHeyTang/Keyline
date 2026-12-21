@@ -3457,6 +3457,10 @@ export function classifyAcpPermissionRequest(
     ? rawInput as Record<string, unknown>
     : undefined;
   const mcp = geminiMcpMetadata(toolCall);
+  if (mcp?.server_name === "keyline" && mcp.tool_name === "workspace_read_command") {
+    const native = classifyKeylineNativeMcpPermission("mcp__keyline__workspace_read_command", safetyMode, rawInput);
+    if (native) return native;
+  }
   if (/^(other|mcp|read|fetch|search|)$/.test(kindRaw) || (mcp && !extractShellCommandFromInput(rawInput))) {
     const server = mcp?.server_name ?? rawInputObj?.serverName ?? rawInputObj?.ServerName ?? rawInputObj?.server;
     const tool = mcp?.tool_name ?? rawInputObj?.toolName ?? rawInputObj?.ToolName ?? rawInputObj?.tool ?? rawInputObj?.name;
@@ -3811,10 +3815,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const mcp = geminiMcpMetadata(toolCall);
         const permissionTitle = mcp?.server_name === "keyline" && mcp.tool_name && /^[a-zA-Z0-9_]+$/.test(mcp.tool_name)
           ? `mcp__keyline__${mcp.tool_name}` : rawTitle;
+        const permissionKind = mcp?.server_name === "keyline" && mcp.tool_name === "workspace_read_command" ? "mcp" : kindRaw;
         const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
           && turn.request.aiAutoReviewEnabled === true
           && Boolean(turn.request.onPermissionRequest)
-          && shouldDeferAutoApproveToAiReviewer(permissionTitle, kindRaw, rawInput);
+          && shouldDeferAutoApproveToAiReviewer(permissionTitle, permissionKind, rawInput);
         const sessionKey = turn.sessionId() || "__default__";
         const engineLabel = turn.request.provider.name || "ACP";
         const inspection = inspectRuntimePermissionRequest({
