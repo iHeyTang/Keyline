@@ -5,7 +5,7 @@ import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-c
 import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, boundText, MAX_TEXT_BYTES,
-  type AutomationRuleKind, type AutomationTaskSource, type AutomationToolGateMode,
+  type AutomationRuleKind, type AutomationTaskCursor, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
@@ -43,8 +43,9 @@ type TaskRow = Omit<BackgroundTask,
   "disposition" | "lastDeliveredAt" | "lastViewedAt" | "closedAt" | "waitingMeta" | "workingLedger" |
   "progressDone" | "progressTotal" | "recoveryAttempts" | "maxRecoveryAttempts" | "bossSummary" |
   "workspaceMode" | "workspacePath" | "executionSafetyMode" | "runtimeProviderId" | "reviewRound" | "maxReviewRounds" | "priority" | "dependsOn" |
-  "scheduleId" | "scheduledAt" | "automationSource" | "finishedAt" | "error" | "attachmentIds"
+  "scheduleId" | "scheduledAt" | "automationSource" | "scheduleListMode" | "finishedAt" | "error" | "attachmentIds"
 > & {
+  scheduleListMode?: BackgroundTask["scheduleListMode"] | null;
   requestId: string;
   orgId: string | null;
   projectId: string | null;
@@ -170,6 +171,66 @@ const HAS_VISIBLE_WORK = `NOT (
     WHERE r.topic_id = background_tasks.id AND (trim(m.text) != '' OR m.attachments != '[]')
   )
 )`;
+
+export interface MatterListFilter {
+  orgId?: string;
+  projectId?: string;
+  phase?: MatterPhase;
+  channelId?: string;
+  limit?: number;
+  scheduleList?: "visible" | "include-history";
+  activeCommandMatterIds?: string[];
+}
+
+// Keep the original disposition and delivery receipts. Task navigation only
+// ranks ordinary completed timer occurrences, before applying the list limit.
+const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
+  SELECT occurrence.id, occurrence.org_id, occurrence.schedule_id, occurrence.scheduled_at,
+    COALESCE(result.history_only, 0) AS quiet
+  FROM background_tasks occurrence
+  LEFT JOIN schedule_run_results result ON result.task_id = occurrence.id
+    AND result.run_key = COALESCE(occurrence.run_id, '')
+  WHERE occurrence.task_kind = 'matter' AND occurrence.status = 'completed'
+    AND occurrence.matter_phase = 'completed' AND occurrence.finished_at IS NOT NULL
+    AND occurrence.disposition IN ('needs_action', 'in_progress', 'closed')
+    AND occurrence.schedule_id IS NOT NULL
+    AND occurrence.request_id = 'schedule:' || occurrence.schedule_id || ':' || occurrence.scheduled_at
+    AND (? IS NULL OR occurrence.org_id = ?)
+    AND occurrence.id NOT IN (SELECT value FROM json_each(?))
+    AND NOT EXISTS (
+      SELECT 1 FROM approval_requests approval WHERE approval.status = 'pending'
+        AND (approval.root_task_id = occurrence.id OR approval.task_id = occurrence.id)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM background_tasks child WHERE child.root_task_id = occurrence.id
+        AND child.id != occurrence.id AND child.status IN ('queued', 'running')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM async_wakeup_watches watch WHERE watch.status = 'active'
+        AND (watch.root_task_id = occurrence.id OR watch.task_id = occurrence.id)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM staged_actions action WHERE action.matter_id = occurrence.id
+        AND action.status IN ('staged', 'failed')
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM matter_documents plan WHERE plan.root_task_id = occurrence.id
+        AND plan.kind = 'plan' AND plan.status = 'proposed'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM agent_mailbox mail WHERE mail.root_task_id = occurrence.id
+        AND mail.kind = 'boss_instruction' AND mail.from_agent_id IS NULL
+        AND COALESCE(json_extract(mail.metadata_json, '$.triggerKind'), '')
+          NOT IN ('async_command_completed', 'async_wakeup_triggered')
+    )
+    AND COALESCE((SELECT status FROM automation_deliveries receipt
+      WHERE receipt.task_id = occurrence.id ORDER BY receipt.id DESC LIMIT 1), '')
+      NOT IN ('failed', 'unknown', 'sending')
+), ranked_schedule_runs AS (
+  SELECT id, quiet, ROW_NUMBER() OVER (
+    PARTITION BY org_id, schedule_id, quiet ORDER BY scheduled_at DESC, id DESC
+  ) AS position FROM routine_schedule_runs
+)`;
 const scheduleColumns = `id, org_id AS orgId, project_id AS projectId, title, text, starts_at AS startsAt, time_zone AS timeZone, cadence, enabled,
   schedule_config_json AS scheduleConfigJson,
   channel_id AS channelId, target_agent_id AS targetAgentId, workflow_mode AS workflowMode,
@@ -233,6 +294,7 @@ export function deriveAutomationTaskSource(
 }
 
 function taskFromRow({
+  scheduleListMode,
   requestId, orgId, projectId, titleSource, mode, discussionOnly, topicId, runId, sourceRunId, sourceMessageId,
   channelId, assigneeAgentId, creatorAgentId, reviewerAgentId, parentTaskId,
   taskKind, rootTaskId, ownerAgentId, collaboratorIdsJson, matterPhase,
@@ -294,6 +356,7 @@ function taskFromRow({
     ...(maxReviewRounds !== null ? { maxReviewRounds } : {}),
     ...(priority ? { priority } : {}),
     ...(scheduleId ? { scheduleId } : {}),
+    ...(scheduleListMode ? { scheduleListMode } : {}),
     ...(scheduledAt !== null ? { scheduledAt } : {}),
     ...(automationSource ? { automationSource } : {}),
     ...(finishedAt !== null ? { finishedAt } : {}),
@@ -508,7 +571,8 @@ export class BackgroundStore {
         last_skipped_unchanged_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
-        schedule_config_json TEXT
+        schedule_config_json TEXT,
+        result_config_revision INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE TABLE IF NOT EXISTS background_tasks (
         id TEXT PRIMARY KEY,
@@ -814,9 +878,15 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
-  listMatters(filter: { orgId?: string; projectId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): BackgroundTask[] {
+  listMatters(filter: MatterListFilter = {}): BackgroundTask[] {
     const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
     const params: (string | number)[] = [];
+    const scheduleParams = filter.scheduleList
+      ? [filter.orgId ?? null, filter.orgId ?? null, JSON.stringify(filter.activeCommandMatterIds ?? [])]
+      : [];
+    if (filter.scheduleList === "visible") {
+      conditions.push("id NOT IN (SELECT id FROM ranked_schedule_runs WHERE quiet = 1 OR position > 1)");
+    }
     if (filter.orgId) {
       conditions.push("org_id = ?");
       params.push(filter.orgId);
@@ -836,7 +906,10 @@ export class BackgroundStore {
       params.push(filter.channelId);
     }
     params.push(Math.max(1, Math.min(200, filter.limit ?? 80)));
-    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+    const rows = this.db.prepare(`${filter.scheduleList ? SCHEDULE_TASK_LIST : ""}
+      SELECT ${taskColumns}${filter.scheduleList ? `, (SELECT CASE WHEN quiet = 1 THEN 'quiet' ELSE 'routine' END
+        FROM ranked_schedule_runs WHERE ranked_schedule_runs.id = background_tasks.id) AS scheduleListMode` : ""}
+      FROM background_tasks
       WHERE ${conditions.join(" AND ")}
       ORDER BY CASE matter_phase
         WHEN 'needs_boss' THEN 0
@@ -850,7 +923,7 @@ export class BackgroundStore {
         WHEN 'completed' THEN 8
         ELSE 9
       END, updated_at DESC
-      LIMIT ?`).all(...params) as unknown as TaskRow[];
+      LIMIT ?`).all(...scheduleParams, ...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
   }
 
@@ -1469,6 +1542,7 @@ export class BackgroundStore {
     this.db.prepare(`UPDATE background_tasks
       SET status = 'queued', run_id = NULL, error = NULL, finished_at = NULL, text = ?, updated_at = ?
       WHERE id = ?`).run(updatedText, at, id);
+    this.db.prepare("DELETE FROM schedule_run_results WHERE task_id = ?").run(id);
     return this.task(id);
   }
 
@@ -1578,6 +1652,7 @@ export class BackgroundStore {
           updated_at = ?
       WHERE id = ? AND mode IS NULL AND status IN ('stopped', 'failed', 'interrupted')`).run(at, targetId);
     if (queued.changes !== 1) throw new Error("只能重试已停止、失败或中断的后台任务。");
+    this.db.prepare("DELETE FROM schedule_run_results WHERE task_id = ?").run(targetId);
     const retried = this.findTask(targetId);
     if (retried && retried.rootTaskId && retried.rootTaskId !== retried.id && retried.taskKind === "followup") {
       this.db.prepare(`UPDATE background_tasks
@@ -1721,7 +1796,8 @@ export class BackgroundStore {
         nextAt = occurrences(schedule, at).nextAt ?? null;
       }
     }
-    this.db.prepare("UPDATE task_schedules SET enabled = ?, next_at = ?, updated_at = ? WHERE id = ?")
+    this.db.prepare(`UPDATE task_schedules SET enabled = ?, next_at = ?, updated_at = ?,
+      result_config_revision = result_config_revision + 1 WHERE id = ?`)
       .run(Number(enabled), nextAt, at, id);
   }
 
@@ -1794,7 +1870,7 @@ export class BackgroundStore {
       last_tool_output_hash = CASE WHEN ? THEN NULL ELSE last_tool_output_hash END,
       last_result_hash = CASE WHEN ? THEN NULL ELSE last_result_hash END,
       last_skipped_unchanged_at = CASE WHEN ? THEN NULL ELSE last_skipped_unchanged_at END,
-      next_at = ?, updated_at = ? WHERE id = ?`)
+      next_at = ?, updated_at = ?, result_config_revision = result_config_revision + 1 WHERE id = ?`)
       .run(input.title, input.text, input.startsAt, input.timeZone, input.cadence,
         projectId, channelId, targetAgentId ?? null, workflowMode, Number(requireApprovalOnWrite),
         playbookId, toolId, toolInputJson, toolGateMode, notifyConnectorBindingId, notifyExternalChatId, onlyNotifyOnChange,
@@ -2208,12 +2284,18 @@ export class BackgroundStore {
     return rows.map(taskFromRow);
   }
 
+  isQuietScheduleRun(taskId: string) {
+    return Boolean(this.db.prepare(`${SCHEDULE_TASK_LIST}
+      SELECT 1 FROM routine_schedule_runs WHERE id = ? AND quiet = 1`).get(null, null, "[]", taskId));
+  }
+
   listAutomationMatters(filter: {
     orgId?: string;
     projectId?: string;
     ruleKind?: AutomationRuleKind;
     ruleId?: string;
     limit?: number;
+    page?: { after?: AutomationTaskCursor };
   } = {}): BackgroundTask[] {
     const conditions = ["task_kind = 'matter'", HAS_VISIBLE_WORK];
     const params: (string | number)[] = [];
@@ -2249,11 +2331,17 @@ export class BackgroundStore {
     } else {
       conditions.push("(schedule_id IS NOT NULL OR substr(request_id, 1, 8) = 'watcher:' OR substr(request_id, 1, 8) = 'ghwatch:' OR substr(request_id, 1, 6) = 'sflow:')");
     }
+    const runTime = "COALESCE(scheduled_at, created_at)";
+    const after = filter.page?.after;
+    if (after) {
+      conditions.push(`(${runTime}, id) < (?, ?)`);
+      params.push(after.runAt, after.taskId);
+    }
     const cap = Math.max(1, Math.min(120, Math.round(filter.limit ?? 60)));
-    params.push(cap);
+    params.push(filter.page ? cap + 1 : cap);
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
       WHERE ${conditions.join(" AND ")}
-      ORDER BY COALESCE(scheduled_at, created_at) DESC, rowid DESC
+      ORDER BY ${runTime} DESC, ${filter.page ? "id" : "rowid"} DESC
       LIMIT ?`).all(...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
   }
@@ -2292,7 +2380,7 @@ export class BackgroundStore {
       const schedule = scheduleFromRow(row);
       const { dueAt, nextAt } = occurrences(schedule, now);
       if (dueAt !== undefined && dueAt >= row.nextAt!) {
-        this.createTask({
+        const task = this.createTask({
           orgId: schedule.orgId,
           ...(schedule.projectId ? { projectId: schedule.projectId } : {}),
           requestId: this.occurrenceKey(schedule.id, dueAt), title: schedule.title,
@@ -2300,6 +2388,9 @@ export class BackgroundStore {
           channelId: schedule.channelId ?? DEFAULT_CHANNEL_ID,
           assigneeAgentId: schedule.targetAgentId,
         }, now, { id: schedule.id, at: dueAt });
+        this.db.prepare(`INSERT INTO schedule_run_results(task_id, schedule_id, rule_revision)
+          SELECT ?, id, result_config_revision FROM task_schedules WHERE id = ?
+          ON CONFLICT(task_id) DO NOTHING`).run(task.id, schedule.id);
       }
       this.db.prepare("UPDATE task_schedules SET enabled = ?, next_at = ?, updated_at = ? WHERE id = ?")
         .run(Number(nextAt !== undefined), nextAt ?? null, now, schedule.id);

@@ -20,6 +20,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
+  selectTaskRailMatters,
   selectExternalPendingInboxItems,
 } from "./matter-disposition.ts";
 
@@ -50,6 +51,26 @@ function makeMatter(id, overrides = {}) {
     ...rest,
   };
 }
+
+test("cached task lists preserve a newer routine report and keep approval or manual rows visible", () => {
+  const schedule = (id, scheduledAt, overrides = {}) => makeMatter(id, {
+    ...overrides,
+    task: { orgId: "org-1", scheduleId: "schedule", scheduledAt, scheduleListMode: "routine", ...overrides.task },
+  });
+  const matters = [
+    schedule("late", 10, { lastDeliveredAt: 90 }),
+    schedule("latest", 20),
+    schedule("quiet", 30, { task: { scheduleListMode: "quiet" } }),
+    schedule("manual", 40, { task: { scheduleListMode: undefined } }),
+    schedule("other-rule", 15, { task: { scheduleId: "another" } }),
+    schedule("other-org", 15, { task: { orgId: "org-2" } }),
+    schedule("approval", 5, { pendingDecisionCount: 1, task: { scheduleListMode: "quiet" } }),
+  ];
+  const visible = selectTaskRailMatters(matters);
+  assert.deepEqual(visible.map(matter => matter.task.id), ["latest", "manual", "other-rule", "other-org", "approval"]);
+  assert.equal(computeTasksNavBadgeSummary(visible, []).newReplyCount, 4);
+  assert.equal(computeTasksNavBadgeSummary(visible, []).awaitingApprovalCount, 1);
+});
 
 test("partitions unseen vs viewedPending cleanly and includes both in tasks nav badge", () => {
   const unseen = makeMatter("m1", { lastDeliveredAt: 5000 });

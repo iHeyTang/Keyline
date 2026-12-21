@@ -128,6 +128,30 @@ export function isMatterViewedPending(matter: MatterSummary): boolean {
   return !isMatterUnseen(matter);
 }
 
+/** Apply the host's schedule projection to cached workspace entities. */
+export function selectTaskRailMatters(matters: readonly MatterSummary[]): MatterSummary[] {
+  const latestByRule = new Map<string, { id: string; at: number }>();
+  const candidates = new Map<string, string>();
+  for (const matter of matters) {
+    const { task } = matter;
+    if (!task.scheduleListMode || !task.scheduleId || task.scheduledAt === undefined) continue;
+    if (matter.matterPhase !== "completed" || task.status !== "completed" || matter.pendingStagedActionCount) continue;
+    const state = resolveMatterInteractionState(matter);
+    if (state !== "needs_review" && state !== "closed") continue;
+    const key = JSON.stringify([task.orgId, task.scheduleId]);
+    candidates.set(task.id, key);
+    if (task.scheduleListMode === "quiet") continue;
+    const latest = latestByRule.get(key);
+    if (!latest || task.scheduledAt > latest.at || (task.scheduledAt === latest.at && task.id > latest.id)) {
+      latestByRule.set(key, { id: task.id, at: task.scheduledAt });
+    }
+  }
+  return matters.filter(({ task }) => {
+    const key = candidates.get(task.id);
+    return key === undefined || latestByRule.get(key)?.id === task.id;
+  });
+}
+
 export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
   awaitingApproval: MatterSummary[];
   unseen: MatterSummary[];

@@ -2205,6 +2205,7 @@ export class TeamOrchestrator {
       finishedAt?: number;
       runStartedAt?: number;
       sourceTaskId?: string;
+      beforeDelivery?: () => void;
     },
   ) {
     const now = Date.now();
@@ -2256,6 +2257,7 @@ export class TeamOrchestrator {
       ...(opts.finishedAt !== undefined ? { finishedAt: opts.finishedAt } : {}),
     });
 
+    opts.beforeDelivery?.();
     if (opts.matterPhase === "completed") {
       this.wakeDependentMatters(rootTaskId);
     }
@@ -2469,7 +2471,9 @@ export class TeamOrchestrator {
    * - On completion with reviewer -> spawn review task (tagged taskKind='review', same rootTaskId)
    * - On completion -> rollup parent Matter progress and wake downstream DAG dependents!
    */
-  onTaskRunFinished(taskId: string, status: "completed" | "failed" | "stopped" | "interrupted", resultText: string) {
+  onTaskRunFinished(
+    taskId: string, status: "completed" | "failed" | "stopped" | "interrupted", resultText: string, beforeDelivery?: () => void,
+  ) {
     if (!this.store.background.findTask(taskId)) return;
     const task = this.store.backgroundDetail(taskId, false).task;
     const channelId = task.channelId ?? "channel:general";
@@ -2873,6 +2877,7 @@ export class TeamOrchestrator {
           error: null,
           runStartedAt: task.createdAt,
           sourceTaskId: task.id,
+          beforeDelivery,
         });
       }
     } else if (isReview) {

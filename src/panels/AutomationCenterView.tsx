@@ -17,6 +17,7 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
+import type { AutomationTaskHistoryControls } from "./useAutomationTaskHistory";
 import { TriggerRevision } from "./TriggerRevision";
 import { ScheduleInsight } from "./ProactiveHelp";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
@@ -128,7 +129,7 @@ export interface AutomationCenterViewProps {
   onSelectRuleKey: (ruleKey: string | null) => void;
   triggeredMatters: readonly MatterSummary[];
   allScopedAutomationMatters: readonly MatterSummary[];
-  loadingTriggeredMatters?: boolean;
+  taskHistory?: AutomationTaskHistoryControls;
   schedules: readonly TaskSchedule[];
   watchers: readonly FolderWatcher[];
   repositoryWatchers?: readonly RepositoryWatcher[];
@@ -178,7 +179,7 @@ export function AutomationCenterView({
   onSelectRuleKey,
   triggeredMatters,
   allScopedAutomationMatters,
-  loadingTriggeredMatters = false,
+  taskHistory,
   schedules,
   watchers,
   repositoryWatchers = [],
@@ -919,11 +920,18 @@ export function AutomationCenterView({
                       ? tr("{name} 自动拉起的任务", "{name} Triggered Tasks", { name: selectedProject.name })
                       : tr("自动拉起的任务", "Triggered Tasks")}
                 </span>
-                {loadingTriggeredMatters && triggeredMatters.length === 0 ? (
+                {taskHistory?.loading && triggeredMatters.length === 0 ? (
                   <span className="pp-auto-section-meta">{tr("读取中…", "Loading…")}</span>
                 ) : (
                   <span className="pp-auto-section-count">
-                    {triggeredMatters.length === 0
+                    {taskHistory?.hasOlder
+                      ? activeTriggeredCount > 0
+                        ? tr("进行中 {active} · 已加载 {count} 条", "{active} active · {count} loaded", {
+                            active: activeTriggeredCount,
+                            count: triggeredMatters.length,
+                          })
+                        : tr("已加载 {count} 条", "{count} loaded", { count: triggeredMatters.length })
+                      : triggeredMatters.length === 0
                       ? tr("0 条", "0 tasks")
                       : activeTriggeredCount > 0
                         ? tr("进行中 {active} · 共 {total} 条", "{active} active · {total} total", {
@@ -975,17 +983,19 @@ export function AutomationCenterView({
               <div className="pp-auto-task-list">
                 {(showPending ? pending : triggeredMatters).map(renderTriggeredTaskRow)}
               </div>
-            ) : loadingTriggeredMatters ? (
+            ) : taskHistory?.loading ? (
               <div className="pp-auto-empty-card" data-compact="true">
                 <div className="pp-auto-empty-desc">{tr("正在加载自动化拉起的任务…", "Loading automation-triggered tasks…")}</div>
               </div>
-            ) : hasFilter ? (
+            ) : taskHistory?.error === "initial" ? null : hasFilter ? (
               <div className="pp-auto-empty-card" data-compact="true">
                 <span className="pp-auto-empty-glyph" aria-hidden="true">
                   <EmptyTasksGlyph />
                 </span>
                 <div className="pp-auto-empty-title">
-                  {normalizedQuery
+                  {taskHistory?.hasOlder
+                    ? tr("已加载的运行记录中没有匹配项。", "No matches in the loaded runs.")
+                    : normalizedQuery
                     ? tr("没有找到包含「{query}」的自动化任务", 'No automation tasks matching "{query}"', { query: normalizedQuery })
                     : activeFilterAgent
                       ? tr("「{name}」暂无自动化拉起的任务", 'No automation tasks for "{name}" yet', { name: activeFilterAgent.name })
@@ -1081,6 +1091,24 @@ export function AutomationCenterView({
                     {tr("前往规则配置", "Go to Rule Configuration")}
                   </Button>
                 </div>
+              </div>
+            )}
+            {taskHistory && (taskHistory.hasOlder || taskHistory.error) && (
+              <div className="pp-auto-history-footer">
+                {taskHistory.error && <span className="pp-auto-section-meta" role="status">
+                  {taskHistory.error === "older"
+                    ? tr("加载更早的运行记录失败。", "Could not load earlier runs.")
+                    : tr("加载运行记录失败。", "Could not load runs.")}
+                </span>}
+                <Button variant="glass" size="small"
+                  disabled={taskHistory.loading || taskHistory.loadingOlder}
+                  onClick={taskHistory.error ? taskHistory.retry : taskHistory.loadOlder}>
+                  {taskHistory.loadingOlder
+                    ? tr("正在加载…", "Loading…")
+                    : taskHistory.error
+                      ? tr("重试", "Retry")
+                      : tr("加载更早的运行记录", "Load earlier runs")}
+                </Button>
               </div>
             )}
           </section>

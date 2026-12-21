@@ -6033,6 +6033,14 @@
   background: var(--pp-surface-strong, var(--pp-paper-bg));
 }
 
+.pp-auto-history-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .pp-auto-task-row {
   appearance: none;
   border: 0;

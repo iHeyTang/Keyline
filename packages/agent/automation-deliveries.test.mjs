@@ -42,6 +42,13 @@ function fixture(t) {
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  function queueAutomatic(rule) {
+    const { nextAt } = store.background.schedule(rule.id);
+    assert.ok(store.materializeSchedules(nextAt));
+    const task = store.background.scheduleHistory(rule.id).find(run => run.scheduledAt === nextAt);
+    assert.equal(task.status, "queued");
+    return task;
+  }
   return { dir, store, engine, plugin, sent, endpoint, binding, base, agent,
     async restart() {
       await engine.close();
@@ -53,6 +60,17 @@ function fixture(t) {
     get: taskId => engine.handle("automation_delivery_get", { taskId }),
     retry: ({ taskId, updatedAt }) => engine.handle("automation_delivery_retry", { taskId, updatedAt }),
     confirm: ({ taskId, updatedAt }, received) => engine.handle("automation_delivery_confirm", { taskId, updatedAt, received }),
+    queueAutomatic,
+    beginAutomatic(task) { engine.deliveries.begin(task); },
+    async finishAutomatic(task, text) {
+      store.background.updateMatterMeta(task.id, {
+        status: "completed", matterPhase: "completed", bossSummary: text, finishedAt: Date.now(),
+      }, Date.now());
+      engine.handleAutomationTaskFinished(task.id, "completed", text);
+      await settle();
+      return store.db.prepare(`SELECT config_key, result_hash, history_only FROM schedule_run_results
+        WHERE task_id = ?`).get(task.id);
+    },
     async run(rule, text = "需补货 20 箱") {
       const task = store.runScheduleNow(rule.id);
       store.background.updateMatterMeta(task.id, {
@@ -64,6 +82,101 @@ function fixture(t) {
     },
   };
 }
+
+test("local result equality survives restart and excludes manual runs from classification", async t => {
+  const { schedule, get, run, queueAutomatic, beginAutomatic, finishAutomatic, restart } = fixture(t);
+  const rule = schedule({ notifyConnectorBindingId: undefined });
+  const first = queueAutomatic(rule);
+  beginAutomatic(first);
+  const original = await finishAutomatic(first, "库存正常");
+  assert.ok(original.result_hash);
+  assert.equal(original.history_only, 0);
+  assert.equal(get(first.id), null);
+
+  const { store } = await restart();
+  const manual = await run(rule, "另一个结果");
+  assert.equal(store.db.prepare("SELECT history_only FROM schedule_run_results WHERE task_id = ?").get(manual), undefined);
+  const second = queueAutomatic(rule);
+  beginAutomatic(second);
+  const unchanged = await finishAutomatic(second, " 库存正常 ");
+  assert.equal(unchanged.result_hash, original.result_hash);
+  assert.equal(unchanged.history_only, 1);
+  assert.ok(store.background.scheduleHistory(rule.id).some(task => task.id === second.id));
+  assert.equal(get(second.id), null);
+});
+
+test("editing and restoring the same rule while a run is active invalidates its comparison", async t => {
+  const { store, base, schedule, run, queueAutomatic, beginAutomatic, finishAutomatic } = fixture(t);
+  const rule = schedule({ notifyConnectorBindingId: undefined });
+  const first = queueAutomatic(rule);
+  beginAutomatic(first);
+  assert.equal((await finishAutomatic(first, "库存正常")).history_only, 0);
+  const inflight = queueAutomatic(rule);
+  beginAutomatic(inflight);
+  const restored = { ...base, notifyConnectorBindingId: undefined };
+  store.background.updateSchedule(rule.id, { ...restored, text: "调整检查范围" }, Date.now());
+  store.background.updateSchedule(rule.id, restored, Date.now());
+  const unverified = await finishAutomatic(inflight, "库存正常");
+  assert.equal(unverified.result_hash, null);
+  assert.equal(unverified.history_only, 0);
+
+  await run(rule, "库存正常");
+  const next = queueAutomatic(rule);
+  beginAutomatic(next);
+  assert.equal((await finishAutomatic(next, "库存正常")).history_only, 0);
+  const afterBaseline = queueAutomatic(rule);
+  beginAutomatic(afterBaseline);
+  assert.equal((await finishAutomatic(afterBaseline, "库存正常")).history_only, 1);
+});
+
+test("a duplicate local result cannot erase a separate notification failure", async t => {
+  const { store, schedule, get, queueAutomatic, beginAutomatic, finishAutomatic, endpoint } = fixture(t);
+  store.connectors.setEndpointEnabled(endpoint.id, false);
+  const rule = schedule();
+  const first = queueAutomatic(rule);
+  beginAutomatic(first);
+  assert.equal((await finishAutomatic(first, "库存正常")).history_only, 0);
+  assert.equal(get(first.id).status, "failed");
+  const second = queueAutomatic(rule);
+  beginAutomatic(second);
+  assert.equal((await finishAutomatic(second, "库存正常")).history_only, 1);
+  assert.equal(get(second.id).status, "failed");
+  assert.equal(get(first.id).status, "failed");
+});
+
+test("only unchanged automatic completions suppress the separate owner DM handoff", async t => {
+  const { store, engine, schedule, queueAutomatic, beginAutomatic, endpoint, plugin, sent } = fixture(t);
+  engine.connectors.registerPlugin(plugin, { platform: endpoint.platform, name: "Fixture", shortName: "Test", role: "im_chat",
+    isBuiltin: false, supportsGroups: true, supportsRemoteApproval: true });
+  store.connectors.rememberChatOrigin(endpoint);
+  store.connectors.patchEndpointConfig(endpoint.id, { ownerDmChatId: "remote-owner" });
+  store.workspace.setWorkspaceSettingJson("remote_approval_delivery", {
+    mode: "connector", endpointId: endpoint.id, syncMatterHandoffs: true, handoffDelaySeconds: 0,
+  });
+  const rule = schedule({ notifyConnectorBindingId: undefined });
+  async function finish(text, automatic = true) {
+    const task = automatic ? queueAutomatic(rule) : store.runScheduleNow(rule.id);
+    beginAutomatic(task);
+    const now = Date.now();
+    store.background.updateMatterMeta(task.id, { status: "completed", finishedAt: now }, now);
+    engine.finishBackgroundTaskRun(task.id, "completed", text, true);
+    await settle();
+    return task;
+  }
+
+  const first = await finish("库存\n  OK");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].target.externalChatId, "remote-owner");
+  assert.notEqual(first.channelId, "remote-owner");
+  const unchanged = await finish("库存\r\n  OK");
+  assert.equal(sent.length, 1);
+  assert.equal(store.background.isQuietScheduleRun(unchanged.id), true);
+  // Leading spaces inside the report can carry meaning.
+  await finish("库存\n OK");
+  assert.equal(sent.length, 2);
+  await finish("库存\n OK", false);
+  assert.equal(sent.length, 3);
+});
 
 test("acknowledgements alone advance the baseline and unchanged summaries never send twice", async t => {
   const { store, engine, schedule, get, run, sent } = fixture(t);
@@ -235,15 +348,31 @@ function pipeline(t, options) {
   const { store, engine, schedule, agent } = f;
   const rule = schedule({ text: "", toolId: "sales", onlyNotifyOnChange: false, ...options });
   store.workspace.getTool = () => ({ title: "销量" });
-  const execute = async output => {
+  const execute = async (output, automatic = false) => {
     engine.executeRegisteredTool = async () => ({ output });
-    const task = store.runScheduleNow(rule.id);
+    const task = automatic ? f.queueAutomatic(rule) : store.runScheduleNow(rule.id);
     await engine.executeScheduledPipelineTask(task, store.background.schedule(rule.id), [], task.channelId, agent);
     await settle();
     return store.background.task(task.id);
   };
   return { ...f, rule, execute };
 }
+
+test("a skipped automatic tool run stays in history without seeding the result baseline", async t => {
+  const { store, execute, rule, sent } = pipeline(t, { onlyNotifyOnChange: true, toolGateMode: "always" });
+  const first = await execute({ changeKey: "steady", summary: "库存正常" }, true);
+  const skipped = await execute({ changeKey: "steady", skip: true, skipReason: "库存充足" }, true);
+  const read = task => store.db.prepare(`SELECT history_only, result_hash FROM schedule_run_results
+    WHERE task_id = ?`).get(task.id);
+  assert.equal(read(first).history_only, 0);
+  assert.equal(read(skipped).history_only, 1);
+  assert.equal(read(skipped).result_hash, null);
+  assert.equal(skipped.disposition, "closed");
+  assert.ok(store.background.scheduleHistory(rule.id).some(task => task.id === skipped.id));
+  const same = await execute({ changeKey: "steady", summary: "库存正常" }, true);
+  assert.equal(read(same).history_only, 1);
+  assert.equal(sent.length, 1);
+});
 
 test("a pure keyed tool suppresses changing timestamps and replays only the previous unsent body", async t => {
   const { store, rule, endpoint, sent, get, execute } = pipeline(t);

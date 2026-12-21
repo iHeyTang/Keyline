@@ -18,6 +18,7 @@ import { getIntlLocale, tr } from "../../shared/i18n.ts";
 import {
   isMatterUnseen,
   partitionTaskRailMatters,
+  selectTaskRailMatters,
   resolveMatterInteractionState,
 } from "../../shared/matter-disposition.ts";
 import {
@@ -155,7 +156,8 @@ export function filterMobileMatters(params: {
   items: MatterSummary[];
   counts: Record<MobileTaskFilter, number>;
 } {
-  const { matters, filter, projectId, query, agentsById } = params;
+  const { filter, projectId, query, agentsById } = params;
+  const matters = selectTaskRailMatters(params.matters);
   const scopedByProject = projectId === "all"
     ? [...matters]
     : projectId === "unassigned"

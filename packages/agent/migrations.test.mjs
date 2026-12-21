@@ -169,6 +169,38 @@ test("architecture guardrail: no sub-store initialize() runs ALTER TABLE or star
   }
 });
 
+test("v22 upgrades rules and older runs without inventing comparison evidence", t => {
+  const dir = makeTempDir(t);
+  const before = new AgentStore(dir);
+  const at = Date.now();
+  const rule = before.background.createSchedule({
+    requestId: "legacy-rule", title: "旧巡检", text: "核对", startsAt: at + 1,
+    cadence: "daily", timeZone: "Asia/Shanghai", onlyNotifyOnChange: true,
+  }, at);
+  before.background.recordScheduleResultFingerprint(rule.id, "legacy-result", false, at);
+  const task = before.background.runScheduleNow(rule.id, at);
+  before.db.exec(`
+    DROP TABLE schedule_run_results;
+    ALTER TABLE task_schedules DROP COLUMN result_config_revision;
+    DELETE FROM schema_migrations WHERE version > 21;
+    UPDATE schema_meta SET value = '21' WHERE key = 'schema_version';
+    PRAGMA user_version = 21;
+  `);
+  before.close();
+
+  const upgraded = new AgentStore(dir);
+  try {
+    assert.deepEqual(upgraded.migrationReport.appliedVersions, [22]);
+    assert.equal(upgraded.background.schedule(rule.id).lastResultHash, "legacy-result");
+    assert.equal(upgraded.background.task(task.id).scheduleId, rule.id);
+    assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 0);
+    assert.equal(upgraded.materializeSchedules(at + 1), true);
+    assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 1);
+  } finally {
+    upgraded.close();
+  }
+});
+
 test("v11 upgrade retires the builtin clipboard tool and preserves unrelated pins", (t) => {
   const dir = makeTempDir(t);
   const store = new AgentStore(dir);

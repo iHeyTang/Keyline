@@ -1,6 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useMemo, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
-import { computeTasksNavBadgeSummary, formatTasksAttentionCounts } from "../../shared/matter-disposition.ts";
+import { computeTasksNavBadgeSummary, formatTasksAttentionCounts, selectTaskRailMatters } from "../../shared/matter-disposition.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { summarizePartnersNavActivity } from "../../panels/partner-sidebar-status.ts";
 import { useTeamDirectory } from "../../panels/use-team-directory.ts";
@@ -70,7 +70,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   }, []);
 
   const tasksBadge = useMemo(
-    () => computeTasksNavBadgeSummary(store.matters, []),
+    () => computeTasksNavBadgeSummary(selectTaskRailMatters(store.matters), []),
     [store.matters],
   );
 

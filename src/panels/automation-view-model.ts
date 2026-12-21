@@ -4,6 +4,7 @@ import { automationSource, automationSources } from "../plugins/automation.ts";
 import type {
   AutomationRuleKind,
   AutomationTaskSource,
+  BackgroundTask,
   FolderWatcher,
   MatterSummary,
   QuickAction,
@@ -161,6 +162,27 @@ export function getMatterAutomationRuleKey(
   return source ? formatAutomationRuleKey(source.kind, source.ruleId) : null;
 }
 
+export function automationTaskHistoryRefreshKey(
+  recentTasks: readonly BackgroundTask[],
+  schedules: readonly TaskSchedule[],
+  projectId?: string,
+  ruleKey?: string | null,
+): string {
+  const inProject = (target?: string) => !projectId
+    || (projectId === "__unassigned__" ? !target : projectId === target);
+  const runStates = recentTasks.flatMap(task => {
+    if ((task.taskKind && task.taskKind !== "matter") || !inProject(task.projectId)) return [];
+    const key = getMatterAutomationRuleKey({ task });
+    if (!key || (ruleKey && key !== ruleKey)) return [];
+    return [[task.id, task.runId, task.status, task.matterPhase, task.disposition, task.finishedAt] as const];
+  }).sort(([a], [b]) => a.localeCompare(b));
+  const scheduleStates = schedules.flatMap(schedule => {
+    if (!inProject(schedule.projectId) || (ruleKey && ruleKey !== formatAutomationRuleKey("schedule", schedule.id))) return [];
+    return [[schedule.id, schedule.nextAt, schedule.updatedAt] as const];
+  }).sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([runStates, scheduleStates]);
+}
+
 export function mergeAutomationTriggeredMatters(
   liveMatters: readonly MatterSummary[],
   fetchedMatters: readonly MatterSummary[],
@@ -183,7 +205,8 @@ export function mergeAutomationTriggeredMatters(
     const aTime = a.task.scheduledAt ?? a.task.createdAt;
     const bTime = b.task.scheduledAt ?? b.task.createdAt;
     if (aTime !== bTime) return bTime - aTime;
-    return b.task.updatedAt - a.task.updatedAt;
+    if (a.task.id === b.task.id) return 0;
+    return a.task.id < b.task.id ? 1 : -1;
   });
 }
 

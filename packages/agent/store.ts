@@ -1,13 +1,13 @@
 import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
-import { AutomationDeliveries, AUTOMATION_DELIVERIES_V20, type AutomationDeliveryDeps } from "./automation-deliveries.ts";
+import { AutomationDeliveries, AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22, type AutomationDeliveryDeps } from "./automation-deliveries.ts";
 import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { BackgroundStore, type BackgroundTaskInput, type ScheduleInput } from "./background-store.ts";
+import { BackgroundStore, type BackgroundTaskInput, type MatterListFilter, type ScheduleInput } from "./background-store.ts";
 import { SecurityAuditStore } from "./audit-store.ts";
 import { AsyncWakeupStore } from "./async-wakeup-manager.ts";
 import { SignalFlowStore } from "./signal-flow-store.ts";
@@ -29,7 +29,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
@@ -560,6 +560,7 @@ export class AgentStore {
     this.skills.initialize();
     this.background.initialize();
     this.db.exec(AUTOMATION_DELIVERIES_V20);
+    this.db.exec(SCHEDULE_RUN_RESULTS_V22);
     this.workspace.initialize();
     this.connectors.initialize();
     this.fts.initialize();
@@ -2612,7 +2613,7 @@ export class AgentStore {
     };
   }
 
-  listMatters(filter: { orgId?: string; projectId?: string; phase?: MatterPhase; channelId?: string; limit?: number } = {}): MatterSummary[] {
+  listMatters(filter: MatterListFilter = {}): MatterSummary[] {
     return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
   }
 
@@ -2622,6 +2623,7 @@ export class AgentStore {
     ruleKind?: AutomationRuleKind;
     ruleId?: string;
     limit?: number;
+    page?: { after?: AutomationTaskCursor };
   } = {}): MatterSummary[] {
     return this.background.listAutomationMatters(filter).map((t) => this.buildMatterSummary(t, true));
   }
@@ -3932,11 +3934,10 @@ export class AgentStore {
     const precomputedById = precomputedMatters?.length
       ? new Map(precomputedMatters.map((m) => [m.task.id, m]))
       : undefined;
-    const completedMatters = precomputedById
-      ? this.background
-          .listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 })
-          .map((t) => precomputedById.get(t.id) ?? this.buildMatterSummary(t, true))
-      : this.listMatters({ ...(orgId ? { orgId } : {}), phase: "completed", limit: 40 });
+    const completedMatters = this.background.listMatters({
+      orgId, phase: "completed", limit: 40,
+      ...(!includeResolved ? { scheduleList: "visible" } as const : {}),
+    }).map((task) => precomputedById?.get(task.id) ?? this.buildMatterSummary(task, true));
     for (const matter of completedMatters) {
       const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
