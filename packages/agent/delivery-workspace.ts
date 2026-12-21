@@ -12,8 +12,11 @@ export function requireDelivery(value: unknown, message: string): asserts value 
   if (!value) throw new Error(message);
 }
 
-async function git(cwd: string, ...args: string[]) {
-  const env = buildEnhancedShellEnv({ GIT_TERMINAL_PROMPT: "0" });
+async function runGit(w: DeliveryWorkspace, cwd: string, ...args: string[]) {
+  const env: NodeJS.ProcessEnv = w.localOnly ? {
+    HOME: w.cwd, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "file", GIT_TERMINAL_PROMPT: "0",
+  } : buildEnhancedShellEnv({ GIT_TERMINAL_PROMPT: "0" });
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
   const result = await execute(
     "git",
@@ -36,9 +39,12 @@ export interface DeliveryWorkspace {
   branch: string;
   baseBranch: string;
   startSha?: string;
+  localOnly?: boolean;
 }
 
-export async function verifyDirectory(cwd: string, directory: string, branch: string) {
+async function verifyDirectory(w: DeliveryWorkspace) {
+  const {cwd, directory, branch} = w;
+  const git = runGit.bind(null, w);
   requireDelivery(
     existsSync(directory) && realpathSync(directory) === resolve(directory),
     "独立工作区已移动或不可用。",
@@ -56,6 +62,7 @@ export async function verifyDirectory(cwd: string, directory: string, branch: st
 // currently checked out branch or a branch mentioned in an external message.
 export async function prepareDeliveryWorkspace(w: DeliveryWorkspace, guard: Guard) {
   const { cwd, directory, branch, baseBranch } = w;
+  const git = runGit.bind(null, w);
   guard();
   let expected = w.startSha;
   if (!expected) {
@@ -74,7 +81,7 @@ export async function prepareDeliveryWorkspace(w: DeliveryWorkspace, guard: Guar
     requireDelivery(realpathSync(dirname(directory)) === dirname(directory), "工作区目录已重定向。");
     await git(cwd, "worktree", "add", "-b", branch, directory, expected);
   }
-  await verifyDirectory(cwd, directory, branch);
+  await verifyDirectory(w);
   guard();
   const head = await git(directory, "rev-parse", "HEAD");
   requireDelivery(head === expected, "修复分支已被其他操作修改，请核对。");
@@ -83,8 +90,8 @@ export async function prepareDeliveryWorkspace(w: DeliveryWorkspace, guard: Guar
 }
 
 export async function deliveryCandidate(w: DeliveryWorkspace) {
-  await verifyDirectory(w.cwd, w.directory, w.branch);
-  return git(w.directory, "rev-parse", "HEAD");
+  await verifyDirectory(w);
+  return runGit(w, w.directory, "rev-parse", "HEAD");
 }
 
 export async function verifyDeliveryCommit(
@@ -95,8 +102,9 @@ export async function verifyDeliveryCommit(
   guard: Guard,
   signal: AbortSignal,
 ) {
-  const { cwd, directory, branch } = w;
-  await verifyDirectory(cwd, directory, branch);
+  const { directory } = w;
+  const git = runGit.bind(null, w);
+  await verifyDirectory(w);
   const clean = async () =>
     requireDelivery(!(await git(directory, "status", "--porcelain")), "存在未提交的改动，请提交到本次任务分支后重试。");
   await clean();
@@ -126,7 +134,7 @@ export async function verifyDeliveryCommit(
   guard();
   // Only the literal test command from the local confirmation is executed. Do not
   // render templates, inherit the model's environment, or put test output in notices.
-  const env = localProcessEnv(buildEnhancedShellEnv());
+  const env = w.localOnly ? { PATH: "/usr/bin:/bin", HOME: directory } : localProcessEnv(buildEnhancedShellEnv());
   const windows = process.platform === "win32";
   const options = windows ? ["/d", "/s", "/c", testCommand] : ["-c", testCommand];
   await execute(windows ? "cmd.exe" : "/bin/sh", options, {
@@ -141,7 +149,7 @@ export async function verifyDeliveryCommit(
     );
   });
   guard();
-  await verifyDirectory(cwd, directory, branch);
+  await verifyDirectory(w);
   requireDelivery((await git(directory, "rev-parse", "HEAD")) === head, "测试后提交已变更，请重新验证。");
   await clean();
   return head;
@@ -152,7 +160,8 @@ export async function verifyDeliveryCommit(
 export async function commitDeliveryFiles(w: DeliveryWorkspace, files: unknown, number: number, guard: Guard) {
   checkPaths(files);
   const dir = w.directory;
-  await verifyDirectory(w.cwd, dir, w.branch);
+  const git = runGit.bind(null, w);
+  await verifyDirectory(w);
   requireDelivery((await git(dir, "rev-parse", "HEAD")) === w.startSha, "文件提交前分支已变化。");
   requireDelivery(!(await git(dir, "diff", "--cached", "--name-only")), "工作区已有暂存内容，请人工核对。");
   for (const path of files) {

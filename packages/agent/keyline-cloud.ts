@@ -2,6 +2,7 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:c
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-verification.ts";
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
@@ -45,7 +46,16 @@ export interface KeylineCloudRegistrationPolicy {
   emailAllowlistActive: boolean;
 }
 
+class ChallengeRequired extends Error {
+  challenge: HumanChallenge;
+  constructor(message: string, challenge: HumanChallenge) {
+    super(message);
+    this.challenge = challenge;
+  }
+}
+
 export interface KeylineCloudSendCodeResult {
+  challenge?: HumanChallenge;
   sent: boolean;
   expiresInSeconds?: number;
   devCode?: string;
@@ -860,6 +870,8 @@ export class KeylineCloudService {
         this.disconnectRealtime();
         this.emitState();
       }
+      const challenge = readChallenge(res.status, json);
+      if (challenge) throw new ChallengeRequired(msg, challenge);
       const err = new Error(msg) as Error & { statusCode?: number; code?: string };
       err.statusCode = res.status;
       err.code = code;
@@ -915,6 +927,7 @@ export class KeylineCloudService {
   }
 
   async sendEmailCode(params: {
+    human?: HumanAnswer;
     email: string;
     inviteCode?: string;
     serverUrl?: string;
@@ -938,6 +951,7 @@ export class KeylineCloudService {
         body: {
           email: params.email.trim(),
           ...(cleanInvite ? { inviteCode: cleanInvite } : {}),
+          ...(params.human ? { human: params.human } : {}),
         },
       });
       return {
@@ -951,6 +965,9 @@ export class KeylineCloudService {
       };
     } catch (failure) {
       const err = failure as Error & { statusCode?: number; code?: string };
+      if (failure instanceof ChallengeRequired) {
+        return { sent: false, challenge: failure.challenge, message: failure.message };
+      }
       if (err?.code === "INVITE_CODE_REQUIRED" || err?.code === "INVITE_CODE_INVALID") {
         const inviteCodeInvalid = err.code === "INVITE_CODE_INVALID" || Boolean(cleanInvite);
         return {
@@ -1026,6 +1043,9 @@ export class KeylineCloudService {
         },
       },
     );
+    for (const [state, pending] of this.pendingOAuth) {
+      if (Date.now() - pending.createdAt > 15 * 60_000) this.pendingOAuth.delete(state);
+    }
     this.pendingOAuth.set(res.state, {
       provider: params.provider,
       codeVerifier,
@@ -1036,11 +1056,12 @@ export class KeylineCloudService {
   }
 
   async completeOAuth(params: {
+    human?: HumanAnswer;
     provider: "github" | "google";
     grantCode: string;
     state?: string;
     serverUrl?: string;
-  }): Promise<KeylineCloudStatusSnapshot> {
+  }): Promise<KeylineCloudStatusSnapshot | { challenge: HumanChallenge; message: string }> {
     const pending = params.state ? this.pendingOAuth.get(params.state) : undefined;
     if (params.state) this.pendingOAuth.delete(params.state);
     const serverUrl = pending?.serverUrl || (params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl);
@@ -1055,10 +1076,18 @@ export class KeylineCloudService {
       method: "POST",
       body: {
         grantCode: params.grantCode,
+        ...(params.human ? { human: params.human } : {}),
         ...(pending?.codeVerifier ? { codeVerifier: pending.codeVerifier } : {}),
         device,
       },
+    }).catch((failure: unknown) => {
+      if (!(failure instanceof ChallengeRequired)) throw failure;
+      // A human check does not consume the grant. Keep its original PKCE
+      // verifier in the agent, never in the renderer or persisted state.
+      if (params.state && pending) this.pendingOAuth.set(params.state, pending);
+      return { challenge: failure.challenge, message: failure.message };
     });
+    if ("challenge" in res) return res;
     return this.applyAuthSessionResponse(serverUrl, res);
   }
 

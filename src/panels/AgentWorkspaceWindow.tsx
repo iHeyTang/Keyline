@@ -30,8 +30,10 @@ import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } f
 import {
   AccountAuthModal,
   subscribeKeylineAccountAuthModal,
-  type OpenAccountAuthOptions,
+  type AccountAuthModalProps,
+  type OAuthResult,
 } from "../shared/AccountAuthModal";
+import type { HumanAnswer } from "../../packages/agent/human-verification.ts";
 import { SidebarAccountDock } from "./SidebarAccountDock";
 import { shouldShowSidebarAccountDock } from "./sidebar-account-presentation";
 import {
@@ -529,7 +531,7 @@ export function AgentWorkspaceWindow({
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
   const showSidebarAccountDock = shouldShowSidebarAccountDock(cloudStatus);
-  const [accountAuthModal, setAccountAuthModal] = useState<OpenAccountAuthOptions & { open: boolean }>({ open: false });
+  const [accountAuthModal, setAccountAuthModal] = useState<Omit<AccountAuthModalProps, "onClose">>({ open: false });
   const accountAuthRef = useRef(accountAuthModal);
   accountAuthRef.current = accountAuthModal;
   const [marketplaceInspectTarget, setMarketplaceInspectTarget] = useState<TemplateInspectTarget | null>(null);
@@ -2013,24 +2015,34 @@ export function AgentWorkspaceWindow({
         const grantCode = (p.code || "").trim();
         if (grantCode) {
           try {
-            const nextStatus = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_oauth_complete", {
+            const exchange = (human?: HumanAnswer) => workspaceRpc<OAuthResult>("cloud_auth_oauth_complete", {
               provider,
               grantCode,
               ...(p.state ? { state: p.state } : {}),
+              ...(human ? { human } : {}),
             });
-            if (mounted) {
-              setCloudStatus(nextStatus);
-              const signIn = accountAuthRef.current;
-              if (signIn.open && signIn.onSuccess) {
-                // Preserve the pending onboarding form or partner selection across OAuth.
-                setAccountAuthModal({ open: false });
-                signIn.onSuccess(nextStatus);
-              } else {
+            const result = await exchange();
+            if (!mounted) return;
+            const signIn = accountAuthRef.current;
+            const finish = (status: CloudStatusSnapshotView) => {
+              setCloudStatus(status);
+              // Preserve the pending onboarding form or partner selection across OAuth.
+              if (signIn.open && signIn.onSuccess) signIn.onSuccess(status);
+              else {
                 setSettingsPage("account");
                 setSection("settings");
               }
               showDotWhisper(trNow("Keyline 官方云 OAuth 登录成功", "Signed in to Keyline Cloud via OAuth"));
+            };
+            if ("challenge" in result) {
+              setAccountAuthModal({
+                ...signIn, open: true,
+                oauthVerification: { challenge: result.challenge, exchange, onComplete: finish },
+              });
+              return;
             }
+            setAccountAuthModal({ open: false });
+            finish(result);
           } catch (failure) {
             if (mounted) setError(errorText(failure));
           }
@@ -10029,9 +10041,10 @@ export function AgentWorkspaceWindow({
 
       <AccountAuthModal
         open={accountAuthModal.open}
+        oauthVerification={accountAuthModal.oauthVerification}
         contextHint={accountAuthModal.contextHint}
         nativeDialog={accountAuthModal.nativeDialog}
-        onClose={() => setAccountAuthModal((prev) => ({ ...prev, open: false }))}
+        onClose={() => setAccountAuthModal({ open: false })}
         onSuccess={(nextStatus) => {
           setCloudStatus(nextStatus);
           accountAuthModal.onSuccess?.(nextStatus);

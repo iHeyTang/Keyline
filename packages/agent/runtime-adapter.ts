@@ -17,7 +17,7 @@ import {
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
-import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
+import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
   classifyKeylineNativeMcpPermission,
@@ -2216,6 +2216,37 @@ function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliP
   return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
 }
 
+// agy can end a successful ACP turn (or exit with code 0) with only this
+// warning. Keep a possible prefix out of the answer and the failover prompt.
+function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
+  const warning = "your ai credits balance is too low to continue.";
+  const normalize = (text: string) => stripAnsi(text).trim().replace(/^⚠\uFE0F?\s*/, "").replace(/\s+/g, " ").toLowerCase();
+  let pending = "";
+  let atStart = true;
+  return (event: RuntimeEvent) => {
+    if (event.type === "text_delta" && atStart) {
+      pending += event.text;
+      if (pending.length <= 128 && warning.startsWith(normalize(pending))) return;
+      atStart = false;
+      emit({ type: "text_delta", text: pending });
+      pending = "";
+      return;
+    }
+    if (event.type === "tool_start") {
+      pending = "";
+      atStart = true;
+    }
+    if (event.type === "completed" && event.finalText.length <= 128) {
+      const reply = normalize(event.finalText);
+      if (reply === warning || reply + "." === warning) {
+        emit({ type: "failed", error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。", recoverable: true });
+        return;
+      }
+    }
+    emit(event);
+  };
+}
+
 export class CliProcessAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "cli_process";
   private readonly externalAcpBridge?: AcpLocalAdapter;
@@ -2580,6 +2611,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
+    if (isAgy) emit = withAgyCreditCheck(emit);
     const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes
       ? wrapCommandWithOsSandbox(executable, args, {
           enabled: true,
@@ -3060,6 +3092,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return;
     }
     // Generic streaming CLI process reattach
+    if (request.provider.preset === "agy") emit = withAgyCreditCheck(emit);
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 CLI 进程。", recoverable: true });
       return;
@@ -4132,7 +4165,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, emit, reattachState);
+      await this.runUnlocked(request, request.provider.preset === "agy" ? withAgyCreditCheck(emit) : emit, reattachState);
     } finally {
       releaseSessionLock?.();
     }

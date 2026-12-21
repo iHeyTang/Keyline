@@ -156,6 +156,8 @@ test("detectRateLimitFromErrorText identifies 429 / quota errors and extracts re
   const hit = detectRateLimitFromErrorText("HTTP 429 Too Many Requests: You hit your 5 hour usage limit. Please try again in 2h 15m.", now);
   assert.ok(hit);
   assert.equal(hit.resetsAt, now + (2 * 3600 + 15 * 60) * 1000);
+  assert.ok(detectRateLimitFromErrorText("⚠ Your AI credits balance is too low to continue.", now));
+  assert.equal(detectRateLimitFromErrorText("Your AI credits balance is 20%.", now), undefined);
 
   const nonRateLimit = detectRateLimitFromErrorText("ENOENT: no such file or directory, open '/tmp/foo.txt'", now);
   assert.equal(nonRateLimit, undefined);
@@ -477,6 +479,35 @@ test("parseAgyUsagePayload handles warning/exhausted buckets, TSV fallback, auth
   assert.equal(offline.coverage, "official_plan");
   assert.equal(offline.planLabel, "Antigravity 账号");
   assert.equal(offline.windows.length, 0);
+});
+
+test("Antigravity disabled buckets never count as usable or exhausted quota", () => {
+  const disabled = { id: "gemini-5h", window: "5h", remaining_fraction: 0.96358, disabled: true };
+  const parse = (buckets) => parseAgyUsagePayload(JSON.stringify({
+    response: "Gemini Models\tFive Hour Limit Remaining\t96%",
+    command: { data: { groups: [{ name: "Gemini Models", buckets }] } },
+  }));
+  const exhausted = parse([disabled, { id: "gemini-weekly", window: "weekly", remaining_fraction: 0 }]);
+  assert.deepEqual(exhausted.windows.map((w) => w.id), ["gemini-weekly"]);
+  assert.equal(exhausted.limitReached, true);
+  assert.deepEqual(parse([disabled]).windows, []);
+  const active = parse([{ ...disabled, remaining_fraction: 0 }, { id: "gemini-weekly", remaining_fraction: 0.2 }]);
+  assert.equal(active.windows[0].status, "warning");
+  assert.ok(!active.limitReached);
+});
+
+test("low but positive remaining quota stays usable unless the provider rejects requests", () => {
+  const service = new RuntimeQuotaService({ getLocalUsageByProvider: () => ({}) });
+  const provider = { id: "rt:codex", name: "Codex", preset: "codex", available: true };
+  const record = (remainingPercent, status) => {
+    service.recordStreamQuota(provider.id, {
+      windows: [{ id: "weekly", label: "7 天", remainingPercent, usedPercent: 100 - remainingPercent, status }],
+    });
+    return service.getQuickHealth(provider).status;
+  };
+  assert.equal(record(1, "warning"), "warning");
+  assert.equal(record(0), "rate_limited");
+  assert.equal(record(20, "limit_reached"), "rate_limited");
 });
 
 test("RuntimeQuotaService probes Antigravity live quota via agy usage --json and supports force refresh", async () => {

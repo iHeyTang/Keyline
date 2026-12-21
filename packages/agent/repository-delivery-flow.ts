@@ -125,7 +125,9 @@ export class RepositoryDeliveryFlow {
   private store: AgentStore;
   private life: DeliveryLifecycle<Job>;
   private kick: () => void;
-  constructor(store: AgentStore, kick: () => void, changed: () => void) {
+  private readonly providerSearchPath?: string;
+  constructor(store: AgentStore, kick: () => void, changed: () => void, providerSearchPath?: string) {
+    this.providerSearchPath = providerSearchPath;
     this.store = store;
     this.life = new DeliveryLifecycle(store, changed);
     this.kick = kick;
@@ -429,6 +431,7 @@ export class RepositoryDeliveryFlow {
       branch: job.branch,
       baseBranch: grant.policy.baseBranch,
       startSha: job.startSha,
+      localOnly: !!this.providerSearchPath,
     };
     return { ...state, ...binding, workspace, policy: grant.policy };
   }
@@ -466,7 +469,7 @@ export class RepositoryDeliveryFlow {
       branch: job.branch,
       baseBranch: policy.baseBranch,
       guard,
-      searchPath: buildEnhancedShellEnv().PATH,
+      searchPath: this.providerSearchPath ?? buildEnhancedShellEnv().PATH,
       cwd: op === "deliver" || op === "feedback" ? job.directory : cwd,
       headSha: sha,
       prNumber: job.prNumber,

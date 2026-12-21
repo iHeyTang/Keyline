@@ -548,6 +548,8 @@ export interface McpBridgeCallbacks {
   browser?: ControlledBrowserManager;
   openCapabilityPage?: (grant:McpRunGrant,receiptId:string,linkId:string|undefined,url:string,previewOnly?:boolean) => Promise<{tabId:string;url:string}>;
   asyncCommands?: AsyncCommandManager;
+  // Optional host ceiling. It can narrow, never extend, the actual run grant.
+  allowsNativeTool?: (grant: McpRunGrant, name: string, args?: Record<string, unknown>) => boolean;
   canEditPiProject?: (taskId: string, cwd: string) => boolean;
   resolvePiMcpServer?: (agent: AgentProfile, serverId: string) => Promise<import("../protocol.ts").AgentMcpServerConfig | undefined>;
   resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
