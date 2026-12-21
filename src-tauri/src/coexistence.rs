@@ -69,6 +69,58 @@ pub(crate) fn ensure_safe_runtime_identity(
     Ok(())
 }
 
+/// Claim this user's bundle before Tauri creates windows or writes session state.
+/// The open file owns the lock. Never unlink it: another launch could otherwise
+/// lock a different inode while the original process is still shutting down.
+#[cfg(target_os = "macos")]
+pub(crate) fn claim_launcher(identifier: &str) -> std::io::Result<Option<std::fs::File>> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| std::io::Error::other("Cannot locate the user's home directory"))?;
+    claim_launcher_in(&home.join("Library/Application Support"), identifier)
+}
+
+#[cfg(target_os = "macos")]
+fn claim_launcher_in(
+    support: &std::path::Path,
+    identifier: &str,
+) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::unix::{
+        fs::{DirBuilderExt, OpenOptionsExt},
+        io::AsRawFd,
+    };
+
+    let dir = support.join(identifier);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(dir.join("launcher.lock"))?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("Invalid launcher lock file"));
+    }
+    loop {
+        // SAFETY: file owns this live descriptor throughout the system call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(file));
+        }
+        let error = std::io::Error::last_os_error();
+        match error.kind() {
+            std::io::ErrorKind::WouldBlock => return Ok(None),
+            std::io::ErrorKind::Interrupted => continue,
+            _ => return Err(error),
+        }
+    }
+}
+
 pub(crate) fn is_yielding() -> bool {
     YIELDING.load(Ordering::Acquire)
 }
@@ -157,6 +209,48 @@ mod tests {
         assert!(ensure_safe_runtime_identity(RELEASE_IDENTIFIER, false, false).is_ok());
         assert!(ensure_safe_runtime_identity(DEV_IDENTIFIER, true, false).is_ok());
         assert!(ensure_safe_runtime_identity(DEV_IDENTIFIER, false, false).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launcher_lock_has_one_winner_and_releases_with_its_owner() {
+        let support = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(2);
+        let claim = || {
+            start.wait();
+            claim_launcher_in(support.path(), DEV_IDENTIFIER).unwrap()
+        };
+        let (first, second) = std::thread::scope(|threads| {
+            let other = threads.spawn(&claim);
+            (claim(), other.join().unwrap())
+        });
+        assert_ne!(first.is_some(), second.is_some());
+        let owner = first.or(second).unwrap();
+        assert!(claim_launcher_in(support.path(), DEV_IDENTIFIER)
+            .unwrap()
+            .is_none());
+        assert!(claim_launcher_in(support.path(), RELEASE_IDENTIFIER)
+            .unwrap()
+            .is_some());
+        let other_user = tempfile::tempdir().unwrap();
+        assert!(claim_launcher_in(other_user.path(), DEV_IDENTIFIER)
+            .unwrap()
+            .is_some());
+        drop(owner);
+        assert!(claim_launcher_in(support.path(), DEV_IDENTIFIER)
+            .unwrap()
+            .is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launcher_lock_does_not_treat_io_errors_as_another_instance() {
+        let support = tempfile::tempdir().unwrap();
+        let dir = support.path().join(DEV_IDENTIFIER);
+        std::fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink("missing", dir.join("launcher.lock")).unwrap();
+        assert!(claim_launcher_in(support.path(), DEV_IDENTIFIER).is_err());
+        assert!(!dir.join("missing").exists());
     }
 
     #[test]
