@@ -65,7 +65,7 @@ import {
 } from "./task-rail-split-model";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { TaskProjectLabel } from "./TaskProjectLabel";
+import { TaskProjectHeading, TaskProjectLabel } from "./TaskProjectLabel";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -1562,6 +1562,7 @@ export const TasksView = memo(function TasksView({
       <div
         key={matter.task.id}
         className="pp-task-rail-item"
+        data-tooltip-reference=""
         role="group"
         aria-label={matter.task.title}
         data-selected={isSelected || undefined}
@@ -1672,9 +1673,10 @@ export const TasksView = memo(function TasksView({
           </div>
           <Tooltip
             className="pp-task-rail-preview"
+            placement="right"
             content={isMenuOpen || isDraggingRow || isRenamingRow ? null : (
               <>
-                {rowProject && <strong>{rowProject.name}</strong>}
+                {rowProject && <TaskProjectHeading project={rowProject} />}
                 {subtitleText}
               </>
             )}

@@ -5870,21 +5870,23 @@
   border-top: 1px solid var(--pp-hairline);
 }
 
-.pp-task-rail-preview {
-  --keyline-tooltip-max-width: 360px;
+.keyline-tooltip-anchor.pp-task-rail-preview {
+  --keyline-tooltip-gap: 14px;
+  --keyline-tooltip-max-width: 344px;
   min-width: 0;
 }
 
 .pp-task-rail-preview > .keyline-tooltip {
-  font-size: var(--keyline-font-size-label);
-  line-height: 1.5;
+  min-inline-size: min(220px, var(--keyline-tooltip-available-width, calc(100vw - 16px)));
+  padding: 13px 16px;
+  border-color: var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-overlay);
+  background: var(--keyline-surface-dialog);
+  box-shadow: var(--keyline-shadow-popover);
+  color: color-mix(in srgb, var(--keyline-text-primary) 72%, var(--keyline-text-secondary));
+  font-size: var(--keyline-font-size-body);
+  line-height: 1.6;
   white-space: pre-wrap;
-}
-
-.pp-task-rail-preview > .keyline-tooltip strong {
-  display: block;
-  margin-bottom: 2px;
-  font-weight: var(--keyline-font-weight-semibold);
 }
 
 .pp-task-rail-sub {

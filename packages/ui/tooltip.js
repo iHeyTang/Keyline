@@ -124,6 +124,10 @@ export function attachTooltip(anchor) {
     hideNow({ recordWarmup: false });
   }
 
+  function placementReference() {
+    return anchor.dataset.placement === "right" ? anchor.closest("[data-tooltip-reference]") : null;
+  }
+
   function position() {
     if (anchor.hidden || !isVisible()) return;
     const rect = anchor.getBoundingClientRect();
@@ -160,16 +164,27 @@ export function attachTooltip(anchor) {
       const maxX = Math.max(minX, bounds.clientWidth - viewportInset);
       tooltip.style.setProperty("--keyline-tooltip-available-width", `${Math.max(0, maxX - minX)}px`);
       const hint = tooltip.getBoundingClientRect();
-      const fitsAbove = rect.top >= hint.height + gap + viewportInset;
-      const fitsBelow = bounds.clientHeight - rect.bottom >= hint.height + gap + viewportInset;
-      const above = anchor.dataset.placement === "up" ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
-      const center = rect.left + (rect.width - hint.width) / 2;
-      const clampedX = Math.max(minX, Math.min(center, maxX - hint.width));
-      const rawY = above ? rect.top - hint.height - gap : rect.bottom + gap;
+      // A wider reference can keep the hint clear of the whole row. Only the trigger controls visibility.
+      const target = placementReference()?.getBoundingClientRect() ?? rect;
+      const fitsRight = target.right + gap + hint.width <= maxX;
+      const fitsLeft = target.left - gap - hint.width >= minX;
+      let x, y;
+      if (anchor.dataset.placement === "right" && (fitsRight || fitsLeft)) {
+        anchor.dataset.tooltipSide = fitsRight ? "right" : "left";
+        x = fitsRight ? target.right + gap : target.left - gap - hint.width;
+        y = target.top + (target.height - hint.height) / 2;
+      } else {
+        const fitsAbove = target.top >= hint.height + gap + viewportInset;
+        const fitsBelow = bounds.clientHeight - target.bottom >= hint.height + gap + viewportInset;
+        const above = anchor.dataset.placement === "up" ? fitsAbove || !fitsBelow : !fitsBelow && fitsAbove;
+        anchor.dataset.tooltipSide = above ? "up" : "down";
+        x = target.left + (target.width - hint.width) / 2;
+        y = above ? target.top - hint.height - gap : target.bottom + gap;
+      }
+      const clampedX = Math.max(minX, Math.min(x, maxX - hint.width));
       const maxY = Math.max(viewportInset, bounds.clientHeight - hint.height - viewportInset);
-      const clampedY = Math.max(viewportInset, Math.min(rawY, maxY));
+      const clampedY = Math.max(viewportInset, Math.min(y, maxY));
 
-      anchor.dataset.tooltipSide = above ? "up" : "down";
       tooltip.style.setProperty("--keyline-tooltip-x", `${clampedX}px`);
       tooltip.style.setProperty("--keyline-tooltip-y", `${clampedY}px`);
       return;
@@ -234,6 +249,8 @@ export function attachTooltip(anchor) {
     }
     resize?.observe(anchor);
     resize?.observe(tooltip);
+    const reference = supportsPopover && placementReference();
+    if (reference) resize?.observe(reference);
 
     activeListeners?.abort();
     activeListeners = new AbortController();

@@ -118,7 +118,7 @@ export type TooltipDelay = "instant" | "default" | "slow" | number;
 export interface TooltipProps {
   content: ReactNode;
   renderAnchor: (props: { "aria-describedby"?: string }) => ReactNode;
-  placement?: "up" | "down";
+  placement?: "up" | "down" | "right";
   delay?: TooltipDelay;
   className?: string;
 }
