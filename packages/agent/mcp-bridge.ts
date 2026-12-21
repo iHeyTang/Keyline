@@ -467,6 +467,8 @@ export class LocalMcpBridge {
 
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {
     const catalog = this.catalogForGrant(grant);
+    const ceiling = this.callbacks.allowsNativeTool;
+    if (ceiling) return catalog.exposedTools.filter(t => catalog.authorizedTools.has(t.name) && ceiling(grant, t.name));
     const builtInNames = new Set<string>(catalog.authorizedTools.keys());
     const pluginTools = this.pluginToolsForGrant(grant, builtInNames);
     if (pluginTools.length === 0) return catalog.exposedTools;
@@ -606,6 +608,10 @@ export class LocalMcpBridge {
         const catalog = this.catalogForGrant(grant);
 
         try {
+          const ceiling = this.callbacks.allowsNativeTool;
+          if (ceiling && (!catalog.authorizedTools.has(name) || !ceiling(grant, name, args))) {
+            throw new Error("此工作区未授权该工具或参数。");
+          }
           if (name === "keyline_toolset_help") {
             if (!catalog.authorizedTools.has("keyline_toolset_help")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
