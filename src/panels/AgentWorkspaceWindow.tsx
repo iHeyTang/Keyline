@@ -1150,6 +1150,11 @@ export function AgentWorkspaceWindow({
       bundleQueuedSyncRef.current = { channel: cid, orgId: targetOrgId, silent: true };
       return bundleInFlightRef.current;
     }
+    if (!silent && bundleErrorRef.current) {
+      const priorError = bundleErrorRef.current;
+      bundleErrorRef.current = "";
+      setError((current) => current === priorError ? "" : current);
+    }
     const epoch = ++bundleSyncEpochRef.current;
     let requestPromise: Promise<WorkspaceBundle | null> | null = null;
     requestPromise = (async (): Promise<WorkspaceBundle | null> => {
@@ -8252,7 +8257,14 @@ export function AgentWorkspaceWindow({
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
                         {awaitingChatHistory ? (
-                          <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
+                          error && error === bundleErrorRef.current ? (
+                            <div className="agent-empty">
+                              <p>{tr("无法读取对话记录。", "Could not load conversation history.")}</p>
+                              <Button variant="glass" onClick={() => { void loadBundle(channelId); }}>
+                                {tr("重试", "Retry")}
+                              </Button>
+                            </div>
+                          ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
                         ) : !bundle && !error ? (
                           <AgentLoading label={tr("正在连接工作区…", "Connecting to workspace…")} />
                         ) : !hasRuns ? (
