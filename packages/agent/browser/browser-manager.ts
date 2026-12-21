@@ -500,6 +500,7 @@ export class ControlledBrowserManager {
     entry: Omit<BrowserActionLogEntry, "id" | "tabId" | "at">,
   ) {
     const record: BrowserActionLogEntry = {
+      id: randomUUID(),
       tabId: tab.tabId,
       at: Date.now(),
       ...entry,
@@ -1450,7 +1451,6 @@ export class ControlledBrowserManager {
       label: reviewFormLabel(target.label, fields, `字段 ${index + 1}`), length: text.length, clear: clear !== false,
     }));
     const review: BrowserFormSubmissionReview = {
-      id: randomUUID(),
       tabId: tab.tabId,
       pageTitle: reviewFormLabel(submit.sourceTitle || tab.title, fields, "当前网页"),
       sourceUrl: reviewFormUrl(submit.sourceUrl, fields),
