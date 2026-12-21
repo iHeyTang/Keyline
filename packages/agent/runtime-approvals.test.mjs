@@ -741,6 +741,7 @@ test("Windows Gemini sends tools via ACP and does not retry without them after s
   }, (event) => events.push(event));
   assert.equal(calls.length, 1);
   assert.equal(calls[0].mcpEndpoint, mcpEndpoint);
+  assert.equal(await calls[0].onPermissionRequest({}), "rejected");
   assert.deepEqual(calls[0].provider.config, {
     model: "gemini-2.5-flash", env: { TEST_VALUE: "1" }, args: ["--acp"],
   });
