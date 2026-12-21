@@ -413,8 +413,20 @@ export class SignalFlowStore {
 
   // Only the local workspace can create a delivery grant. These settings are never
   // part of a portable flow, a template, an MCP tool argument or a sync payload.
-  saveDeliveryFlow(input: SignalFlowRuleInput) {
+  saveDeliveryFlow(input: SignalFlowRuleInput, revoking = false) {
     if (isPluginTarget(input.target) || input.id?.startsWith("flow:plugin:")) throw new Error("无效的交付目标。");
+    if (revoking && input.id) {
+      // Revoking a grant alone cannot reroute a queued event. Any accompanying
+      // edit still passes through saveFlow, including its dispatch/queue guard.
+      const current = this.getFlow(input.id);
+      if (current) {
+        const config = (r:SignalFlowRuleInput) => canonicalJsonStringify([
+          r.orgId, r.projectId, r.title, r.description, r.enabled, r.source, r.filter, r.target,
+          normalizeGovernor(r.governor), normalizeEffectPolicy(r.effectPolicy),
+        ]);
+        if (config({...current,...input}) === config(current)) return current;
+      }
+    }
     return this.saveFlow(input, Date.now());
   }
 

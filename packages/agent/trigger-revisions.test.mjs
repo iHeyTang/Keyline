@@ -357,3 +357,31 @@ test("an in-flight file tool cannot create a new task or failure task after chan
     assert.equal(tasks().length,0);
   }
 });
+
+test("locally authorized delivery rules can pause but cannot bypass their dedicated editor or resume via history", t => {
+  const {engine,store,createFlow,read,apply,review,restore,rpc} = fixture(t);
+  const flow = createFlow();
+  const ref = {kind:"signal_flow",id:flow.id};
+  const old = apply(ref,read(ref),{textPattern:"待跟进"});
+  const version = old.history[0].id;
+  store.signalFlows.saveDeliveryEntry("rule",flow.id,{id:"local-grant"});
+  const current = read(ref);
+  assert.equal(current.delivery,true);
+  assert.deepEqual(current.history,[]);
+  assert.throws(()=>review(ref,current,{textPattern:"新条件"}),/交付授权/);
+  assert.throws(()=>restore(ref,current,version),/交付授权/);
+  assert.throws(()=>rpc("signal_flow_delivery_save",{flow,editingBase:flow}),/规则已变化/);
+  const stopped = [];
+  engine.repositoryDelivery.stopFlow = id => stopped.push(id);
+  const paused = apply(ref,current,{enabled:false});
+  assert.deepEqual(stopped,[flow.id]);
+  assert.equal(paused.fields.enabled,false);
+  assert.throws(()=>apply(ref,paused,{enabled:true}),/交付授权/);
+  store.signalFlows.upsertEntityState({sourceId:flow.id,entityKey:"queued",flowId:flow.id,
+    sourceKind:"webhook",status:"queued",fingerprint:"one",at:Date.now()});
+  const latest = store.signalFlows.getFlow(flow.id);
+  assert.throws(()=>rpc("signal_flow_delivery_save",{flow:{...latest,title:"改名"},policy:null}),/排队/);
+  rpc("signal_flow_delivery_save",{flow:latest,editingBase:latest,policy:null});
+  assert.equal(store.signalFlows.deliveryEntry("rule",flow.id),undefined);
+  assert.equal(store.signalFlows.getEntityState(flow.id,"queued").status,"queued");
+});

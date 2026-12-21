@@ -170,6 +170,7 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
         {file && d.fileType ? tr("这个 {ext} 文件符合当时的目录与文件筛选条件。","This {ext} file matched the folder and file filters.",{ext:d.fileType.slice(1).toUpperCase()})
           :tr("该记录符合触发条件，已创建任务。","This record matched and created a task.")}
       </div>}
+      {d.delivery && <div className="pd-note">{tr("此规则带有本机交付授权。调整或重新开启时，请在完整设置中核对授权。","This rule has a local delivery grant. Review it in full settings before editing or re-enabling.")}</div>}
       {d.changedSinceRun && <div className="pd-note">{tr("触发后规则已修改，以下是最新设置。","These settings have changed since this run.")}</div>}
       <div className="sr-change">{orig.map((row,i)=>i && row.visible?<div key={row.label}><span>{row.label}</span><div>{row.value}</div></div>:null)}</div>
       {object && <div className="tr-object"><span>{object.label}</span>
@@ -178,14 +179,14 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
         {d.ignored.map(v=><button key={v.taskId} type="button" onClick={()=>{home();setRef({orgId:ref.orgId,taskId:v.taskId});}}>{v.label}</button>)}</details>}
       <div className="pd-line pd-actions">
         {sampleButton}
-        {!d.plugin && !d.pending && historyBtn}
+        {!d.plugin && !d.delivery && !d.pending && historyBtn}
         <button type="button" onClick={()=>{close();full();}}>{d.plugin?tr("管理插件订阅","Manage subscription"):tr("完整设置","Full settings")}</button>
       </div>
       {samples}
       <div className="pd-line pd-actions">{cancel}
-        {!d.pending && (!d.plugin || f.enabled) && <button type="button" onClick={()=>change({scope:"rule",patch:{enabled:!f.enabled}},"review")}>
+        {!d.pending && (!(d.plugin || d.delivery) || f.enabled) && <button type="button" onClick={()=>change({scope:"rule",patch:{enabled:!f.enabled}},"review")}>
           {f.enabled?tr("暂停整条规则","Pause rule"):tr("重新开启","Enable rule")}</button>}
-        {!d.plugin && !d.pending && <button type="button" className="pd-primary" onClick={()=>change({scope:"rule",patch:{}},"edit")}>{tr("调整同类触发","Adjust future matches")}</button>}
+        {!d.plugin && !d.delivery && !d.pending && <button type="button" className="pd-primary" onClick={()=>change({scope:"rule",patch:{}},"edit")}>{tr("调整同类触发","Adjust future matches")}</button>}
       </div>
     </>;
     if (past && !version) return <>

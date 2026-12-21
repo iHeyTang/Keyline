@@ -19,7 +19,7 @@ export type TriggerRef={orgId:string;taskId?:string;kind?:"watcher"|"signal_flow
 export type TriggerDetail={
   id:string; kind:"watcher"|"signal_flow"; revision:string; fields:TriggerFields;
   project?:string; destination?:string; tool?:string; source:string; agents:{id:string;name:string}[];
-  plugin:boolean; pending:boolean; canDelegate:boolean; canBatch:boolean; changedSinceRun:boolean;
+  plugin:boolean; delivery:boolean; pending:boolean; canDelegate:boolean; canBatch:boolean; changedSinceRun:boolean;
   object?:{label:string;ignored:boolean}; fileType?:string; count?:number; outcome?:string; at?:number;
   history:{id:string;at:number}[]; ignored:{taskId:string;label:string}[];
 };
@@ -119,6 +119,7 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
   }
   const agents=ws.listAgents(false,orgId).filter(a=>a.orgId===orgId && !a.archived).map(({id,name})=>({id,name}));
   const config=fields(rule),plugin=isPlugin(rule),pending=isPending(rule);
+  const grant=isFlow(rule) ? store.signalFlows.deliveryEntry<{id:string}>("rule",id) : undefined;
   const related=task?triggerDecisions(store,account,rule).filter(d=>d.taskId===task.id):[];
   const record=related[0],sameSource=record && record.source===sourceKey(rule);
   let entity:SignalEntityState|undefined;
@@ -137,7 +138,7 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
       if (linked && linked.orgId===orgId && linked.projectId===rule.projectId && linked.automationSource?.ruleId===rule.id)
         ignored.push({taskId,label:fileLabel(linked,key)});
     }
-  } else if (task && !plugin && !pending && !record?.count && (!record || sameSource)) {
+  } else if (task && !grant && !plugin && !pending && !record?.count && (!record || sameSource)) {
     const ent=store.signalFlows.findEntityByLinkedTarget("matter",task.id);
     if (ent?.flowId===rule.id && ent.sourceId===rule.id && ent.status!=="queued" && ent.status!=="suppressed" &&
       (!record || (record.object===opaque(ent.entityKey) && related.every(d=>d.object===record.object && !d.count)))) {
@@ -157,14 +158,14 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
     } catch { /* Allow pausing an invalid route. */ }
   }
   const detail:TriggerDetail={id:rule.id,kind:isFlow(rule)?"signal_flow":"watcher",fields:config,
-    plugin,pending,project:project?.name,destination,tool:tool?.title,agents,object,ignored,
+    plugin,delivery:!!grant,pending,project:project?.name,destination,tool:tool?.title,agents,object,ignored,
     canBatch:isFlow(rule) && isMatter(rule.target) && !rule.effectPolicy.stagedActionTemplates?.length,
     source:isFlow(rule)?rule.source.kind:"folder",canDelegate:!isFlow(rule) || isMatter(rule.target),
     revision:opaque(triggerKey(account,rule),triggerConfigKey(rule),entries[0]?.id,routeHash,tool?.version,tool?.enabled,
-      agents,task?.id,object,entity?.lastFingerprint,record?.at,record?.object),
+      agents,grant?.id,task?.id,object,entity?.lastFingerprint,record?.at,record?.object),
     changedSinceRun:!!record && record.config!==triggerConfigKey(rule),
     at:record?.at,count:record?.count,outcome:record?.outcome,fileType:record?.fileType,
-    history:entries.filter(e=>identity(e.fields)!==identity(config)).map(({id,at})=>({id,at}))};
+    history:grant?[]:entries.filter(e=>identity(e.fields)!==identity(config)).map(({id,at})=>({id,at}))};
   return {detail,rule,entries,task,entity,fileKey,routeHash,fieldKeys:sameSource?record.fieldKeys:undefined};
 }
 
@@ -242,6 +243,11 @@ function review(store:AgentStore,ctx:Context,args:Args):TriggerPreview {
   const {detail,rule,entries}=ctx;
   if (args.revision!==detail.revision) throw stale();
   if (detail.pending) throw new Error("请先在自动化中完成本机来源配置。");
+  if (detail.delivery) {
+    const patch=args.patch as TriggerPatch | undefined;
+    if (args.scope!=="rule" || args.versionId!==undefined || patch?.enabled!==false || Object.keys(patch).length!==1)
+      throw new Error("此规则带有本机交付授权，请在完整设置中核对。");
+  }
   if (args.scope==="object") {
     if (!detail.object || args.versionId || args.patch || typeof args.ignored!=="boolean") throw new Error("这次触发无法唯一定位一个对象。");
     if (detail.object.ignored===args.ignored) throw new Error(args.ignored?"已经忽略这个对象。":"已在关注这个对象。");
@@ -319,7 +325,7 @@ export function handleTriggerRevision(store:AgentStore,args:Args,account:string,
     }
     const intent=parseTriggerIntent(rule,args.text,detail.agents);
     if (!intent || (intent.scope==="object" && !detail.object) ||
-        (detail.plugin && !(intent.scope==="rule" && intent.patch.enabled===false))) return null;
+        ((detail.plugin || detail.delivery) && !(intent.scope==="rule" && intent.patch.enabled===false))) return null;
     return {intent,revision:detail.revision} satisfies TriggerPlan;
   }
   if (args.action==="get") return load().detail;

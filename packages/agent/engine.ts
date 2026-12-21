@@ -4541,6 +4541,8 @@ export class AgentEngine {
         const result=handleTriggerRevision(this.store,args,this.cloudService.getStatusSnapshot().user?.id ?? "local",this.connectors);
         if (args.action==="apply" || args.action==="restore") {
           if (args.scope!=="object") {
+            if (result && "kind" in result && result.delivery && !result.fields.enabled)
+              this.repositoryDelivery.stopFlow(result.id);
             this.folderWatchers.sync();
             this.signalFlows.sync();
             this.markWorkspaceSyncDirty();
@@ -6154,6 +6156,13 @@ export class AgentEngine {
         });
       }
       case "signal_flow_delivery_save": {
+        if (args.editingBase !== undefined) {
+          const id = validation((args.flow as SignalFlowRuleInput)?.id, "规则", 120);
+          const current = this.store.signalFlows.getFlow(id);
+          if (!current || !args.editingBase || typeof args.editingBase !== "object" ||
+              triggerConfigKey(current) !== triggerConfigKey(args.editingBase as typeof current))
+            throw new Error("规则已变化，请重新打开并核对交付授权。");
+        }
         const saved = this.repositoryDelivery.save(args);
         this.signalFlows.sync();
         this.publish(this.snapshot());
