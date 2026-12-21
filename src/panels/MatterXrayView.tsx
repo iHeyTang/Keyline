@@ -28,6 +28,7 @@ import {
 } from "../shared/matter-disposition";
 import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../shared/matter-attention";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
+import { reconcileValue } from "../shared/structural-share";
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
   BUILTIN_SLASH_COMMANDS,
@@ -130,6 +131,7 @@ import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationNavigator } from "./ConversationNavigator";
 import { prepareMatterTurns } from "./matter-turn-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
+import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { TurnDetailsButton } from "./TurnDetailsButton";
@@ -464,6 +466,7 @@ function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) 
 export const MatterXrayView = memo(function MatterXrayView({
   xray,
   fallbackMatter,
+  waitingForHistory = false,
   allMatters = [],
   agents,
   projects = [],
@@ -541,6 +544,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 }: {
   xray?: MatterXray;
   fallbackMatter?: MatterSummary;
+  waitingForHistory?: boolean;
   allMatters?: MatterSummary[];
   agents: AgentProfile[];
   projects?: TaskProject[];
@@ -789,9 +793,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [workspaceRefreshSeq, setWorkspaceRefreshSeq] = useState(0);
   const [threadReceiptsData, setThreadReceiptsData] = useState<{
     matterId: string;
+    projectId: string | null;
     revisions: WikiRevisionRecord[];
     executedActions: StagedActionRecord[];
-  }>({ matterId: "", revisions: [], executedActions: [] });
+  }>({ matterId: "", projectId: null, revisions: [], executedActions: [] });
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
@@ -1466,10 +1471,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   useEffect(() => {
-    if (!matterId) {
-      setThreadReceiptsData({ matterId: "", revisions: [], executedActions: [] });
-      return;
-    }
+    if (!matterId) return;
     let cancelled = false;
     const wikiPromise = matterProjectId
       ? invoke<WikiHistoryRpcResponse>("agent_workspace_rpc", {
@@ -1484,23 +1486,30 @@ export const MatterXrayView = memo(function MatterXrayView({
 
     void Promise.all([wikiPromise, actionsPromise]).then(([revisions, executedActions]) => {
       if (cancelled) return;
-      setThreadReceiptsData({ matterId, revisions, executedActions });
+      setThreadReceiptsData((prev) => reconcileValue(prev, {
+        matterId, projectId: matterProjectId, revisions, executedActions,
+      }));
     });
     return () => {
       cancelled = true;
     };
   }, [matterId, matterProjectId, matter?.task.updatedAt, workspaceRefreshSeq]);
 
+  const receiptsLoaded = Boolean(matterId && threadReceiptsData.matterId === matterId
+    && threadReceiptsData.projectId === matterProjectId);
+  const threadHistoryReady = !waitingForHistory && receiptsLoaded;
   const threadReceipts = useMemo(() => {
-    if (!matterId || threadReceiptsData.matterId !== matterId) return [];
-    const turnTimes = (threadModel?.entries ?? []).map((e) => e.at);
+    if (!receiptsLoaded) return [];
+    // The turn navigator already identifies the actual user prompts. Internal
+    // trace segments and approval events should not split up a batch of edits.
+    const turnTimes = matterTurns?.turns.map((turn) => turn.at);
     return buildMatterThreadReceipts({
       projectId: matterProjectId ?? undefined,
       revisions: threadReceiptsData.revisions,
       executedActions: threadReceiptsData.executedActions,
       threadEntryTimes: turnTimes,
     });
-  }, [matterId, matterProjectId, threadReceiptsData, threadModel]);
+  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns]);
 
   const interleavedThreadItems = useMemo(
     () => interleaveThreadEntriesAndReceipts(threadModel?.entries ?? [], threadReceipts),
@@ -1529,15 +1538,16 @@ export const MatterXrayView = memo(function MatterXrayView({
   const threadScroll = useConversationStreamScroll({
     resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen || embeddedPreviewArtifact ? "doc" : "thread") : "page"}`,
     contentVersion: threadContentVersion,
+    initialContentReady: threadHistoryReady,
   });
 
   useEffect(() => {
-    if (!onMarkViewed || !currentMatterIdForViewHook || !markKey || !windowFocused || threadScroll.showLatest
+    if (!onMarkViewed || !currentMatterIdForViewHook || !markKey || !windowFocused || !threadHistoryReady || threadScroll.showLatest
       || jumpState !== "none" || focusedApprovalId || pendingDecisions.length) return;
     if (lastMarkedViewedKeyRef.current === markKey) return;
     lastMarkedViewedKeyRef.current = markKey;
     onMarkViewed(currentMatterIdForViewHook);
-  }, [onMarkViewed, currentMatterIdForViewHook, markKey, windowFocused, threadScroll.showLatest, jumpState, focusedApprovalId, pendingDecisions.length]);
+  }, [onMarkViewed, currentMatterIdForViewHook, markKey, windowFocused, threadHistoryReady, threadScroll.showLatest, jumpState, focusedApprovalId, pendingDecisions.length]);
 
   const matterSlashCommands = useMemo(
     () => SUGGESTED_SLASH_COMMANDS.filter((cmd) => cmd.kind === "mode"),
@@ -1709,6 +1719,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       : targetTaskId.replace(/["\\]/g, "\\$&");
     const targetEl = container.querySelector<HTMLElement>(`[data-turn-task-id="${escaped}"]`);
     if (!targetEl) return;
+    threadScroll.unpin();
     targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightedTurnTaskId(targetTaskId);
     if (highlightTimerRef.current !== null) {
@@ -1718,7 +1729,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       setHighlightedTurnTaskId((curr) => (curr === targetTaskId ? null : curr));
       highlightTimerRef.current = null;
     }, 1_650);
-  }, []);
+  }, [threadScroll.unpin]);
 
   const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
@@ -2694,8 +2705,10 @@ export const MatterXrayView = memo(function MatterXrayView({
         <div
           ref={setThreadStreamRef}
           className="pp-task-thread-stream"
+          data-loading={!threadHistoryReady || undefined}
           role="region"
           aria-label={tr("任务对话与进展记录", "Task conversation and progress")}
+          tabIndex={0}
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
@@ -3695,8 +3708,14 @@ export const MatterXrayView = memo(function MatterXrayView({
           )}
           </div>
         </div>
-        <ConversationNavigator key={matter.task.id} turns={matterTurns.turns} scroll={threadScroll} />
-        {threadScroll.showLatest && (
+        {threadHistoryReady ? (
+          <ConversationNavigator key={matter.task.id} turns={matterTurns.turns} scroll={threadScroll} />
+        ) : (
+          <div className="pp-task-thread-loading">
+            <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
+          </div>
+        )}
+        {threadHistoryReady && threadScroll.showLatest && (
           <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
         )}
       </div>

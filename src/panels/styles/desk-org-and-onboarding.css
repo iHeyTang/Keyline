@@ -419,6 +419,17 @@
   padding: 26px 32px 28px;
 }
 
+.pp-task-thread-stream[data-loading="true"] {
+  visibility: hidden;
+}
+
+.pp-task-thread-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
 .pp-task-thread-inner {
   width: 100%;
   max-width: 820px;

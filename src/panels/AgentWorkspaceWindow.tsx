@@ -614,6 +614,7 @@ export function AgentWorkspaceWindow({
   const autoDiscoveredRef = useRef(false);
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
+  const [failedXrayIds, setFailedXrayIds] = useState<ReadonlySet<string>>(() => new Set());
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [chatPreviewToolImage, setChatPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const [chatComposerPreviewOpen, setChatComposerPreviewOpen] = useState(false);
@@ -770,6 +771,9 @@ export function AgentWorkspaceWindow({
   const snapshotMessages = chatPage?.messages;
   const lastSnapshotRun = snapshotRuns && snapshotRuns.length > 0 ? snapshotRuns[snapshotRuns.length - 1] : undefined;
   const lastSnapshotMsg = snapshotMessages && snapshotMessages.length > 0 ? snapshotMessages[snapshotMessages.length - 1] : undefined;
+  const awaitingChatHistory = Boolean(
+    channelId && bundle && bundle.snapshot.channelId !== channelId && bundle.channels.some((channel) => channel.id === channelId),
+  );
   const chatContentVersion = [
     bundle?.snapshot.channelId ?? "",
     snapshotRuns?.length ?? 0,
@@ -785,6 +789,7 @@ export function AgentWorkspaceWindow({
   const chatScroll = useConversationStreamScroll({
     resetKey: `${section}:${channelId}:${bundle?.snapshot.channelId ?? ""}:${Boolean(partnerConfigMode)}`,
     contentVersion: chatContentVersion,
+    initialContentReady: Boolean(bundle) && !awaitingChatHistory,
   });
 
   // Task form state (uses unified AgentDraft + local draft cache so task modal shares the exact same composer experience)
@@ -2819,6 +2824,7 @@ export function AgentWorkspaceWindow({
         return xray;
       } catch (failure) {
         if (workspaceMountedRef.current) {
+          setFailedXrayIds((prev) => prev.has(rootTaskId) ? prev : new Set(prev).add(rootTaskId));
           if (silent) {
             const failCount = (xraySilentFailCountRef.current.get(rootTaskId) ?? 0) + 1;
             xraySilentFailCountRef.current.set(rootTaskId, failCount);
@@ -6412,6 +6418,7 @@ export function AgentWorkspaceWindow({
         xray={detail && activeMatterSummary && activeMatterSummary !== detail.matter
           ? { ...detail, matter: activeMatterSummary } : detail}
         fallbackMatter={resolvedFallback}
+        waitingForHistory={!detail && !failedXrayIds.has(matterId)}
         allMatters={matters}
         agents={bundle?.agents ?? []}
         projects={projects}
@@ -8244,7 +8251,9 @@ export function AgentWorkspaceWindow({
                         key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
-                        {!bundle && !error ? (
+                        {awaitingChatHistory ? (
+                          <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
+                        ) : !bundle && !error ? (
                           <AgentLoading label={tr("正在连接工作区…", "Connecting to workspace…")} />
                         ) : !hasRuns ? (
                           <div className="agent-empty">
@@ -8452,13 +8461,13 @@ export function AgentWorkspaceWindow({
                   </div>
                 </div>
 
-                    <ConversationNavigator
+                    {!awaitingChatHistory && <ConversationNavigator
                       key={stageChannelId}
                       turns={chatTurns}
                       scroll={chatScroll}
                       onLoadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
-                    />
-                    {chatScroll.showLatest && hasRuns && (
+                    />}
+                    {!awaitingChatHistory && chatScroll.showLatest && hasRuns && (
                       <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
                     )}
                   </>

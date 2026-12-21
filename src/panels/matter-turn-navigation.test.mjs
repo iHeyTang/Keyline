@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { extractMatterQueueDockState } from "../shared/matter-queue-dock.ts";
 import { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
+import { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
 import { prepareMatterTurns } from "./matter-turn-navigation.ts";
 
 const prompt = (id, at, body, metadata) => ({
@@ -57,4 +58,27 @@ test("attachment-only turns use filenames and legacy questions cannot take a lat
   assert.equal(turns[0].prompt, initial.text);
   assert.deepEqual(turns[1], { id: "file", prompt: "项目资料.pdf", reply: "周报.docx", at: 3 });
   assert.equal(turns[2].reply, undefined);
+});
+
+test("library receipts group edits across internal events and split at a new user turn", () => {
+  const revisions = Array.from({ length: 40 }, (_, index) => ({
+    seq: index + 1,
+    createdAt: (index + 1) * 1_000,
+    projectId: "project",
+    actorType: "agent",
+    changes: [{ relativePath: "wiki/runbook.md", linesAdded: 1, linesRemoved: 0 }],
+  }));
+  const { turns } = prepare([
+    ...revisions.map((revision) =>
+      prompt(`retry:${revision.seq}`, revision.createdAt + 100, "切换执行器", { triggerKind: "retry_with_runtime" }),
+    ),
+    prompt("follow-up", 20_500, "继续补充项目约定"),
+  ]);
+  const receipts = buildMatterThreadReceipts({
+    revisions,
+    executedActions: [],
+    threadEntryTimes: turns.map((turn) => turn.at),
+  });
+  assert.deepEqual(receipts.map(({ firstSeq, lastSeq, revisionCount }) =>
+    [firstSeq, lastSeq, revisionCount]), [[1, 20, 20], [21, 40, 20]]);
 });

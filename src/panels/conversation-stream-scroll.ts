@@ -8,6 +8,9 @@ import {
 } from "react";
 
 export const DEFAULT_PIN_BOTTOM_THRESHOLD = 56;
+const LAYOUT_SETTLE_MS = 250;
+const SCROLL_INPUT_GRACE_MS = 500;
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]);
 
 export interface ScrollMetrics {
   scrollTop: number;
@@ -152,6 +155,8 @@ export interface UseConversationStreamScrollOptions {
   resetKey: string;
   /** Lightweight content version that updates when messages/entries stream or load. */
   contentVersion: string | number;
+  /** False while the initial history is still being assembled. */
+  initialContentReady?: boolean;
   threshold?: number;
 }
 
@@ -175,6 +180,7 @@ export interface ConversationStreamScrollController {
 export function useConversationStreamScroll({
   resetKey,
   contentVersion,
+  initialContentReady = true,
   threshold = DEFAULT_PIN_BOTTOM_THRESHOLD,
 }: UseConversationStreamScrollOptions): ConversationStreamScrollController {
   const [streamEl, setStreamEl] = useState<HTMLDivElement | null>(null);
@@ -183,6 +189,8 @@ export function useConversationStreamScroll({
 
   const streamElRef = useRef<HTMLDivElement | null>(null);
   const smoothTimerRef = useRef<number | null>(null);
+  const layoutSettlingUntilRef = useRef(0);
+  const scrollInputUntilRef = useRef(0);
   const stateRef = useRef<ConversationScrollState>(createConversationScrollState(true));
 
   const clearSmoothTimer = useCallback(() => {
@@ -245,6 +253,7 @@ export function useConversationStreamScroll({
 
   const unpin = useCallback(() => {
     clearSmoothTimer();
+    scrollInputUntilRef.current = performance.now() + SCROLL_INPUT_GRACE_MS;
     const el = streamElRef.current;
     const metrics = el ? readScrollMetrics(el) : undefined;
     stateRef.current = applyUnpin(stateRef.current, metrics);
@@ -255,40 +264,88 @@ export function useConversationStreamScroll({
 
   const isPinned = useCallback(() => stateRef.current.pinned, []);
 
+  const followLayout = useCallback((el: HTMLDivElement) => {
+    const state = stateRef.current;
+    if (!state.pinned || state.scrollingToBottom) return;
+    if (performance.now() < scrollInputUntilRef.current) {
+      // Layout callbacks can run after the gesture moves the viewport but
+      // before its scroll event arrives. Leave the user's position in place.
+      const next = applyScrollEvent(state, readScrollMetrics(el), threshold);
+      if (!next.pinned) {
+        unpin();
+        return;
+      }
+    }
+    snapToBottomNow(el);
+  }, [snapToBottomNow, threshold, unpin]);
+
   const handleScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget;
     const metrics = readScrollMetrics(el);
     const next = applyScrollEvent(stateRef.current, metrics, threshold);
-    if (next.pinned && !next.scrollingToBottom && !isNearBottom(metrics, threshold)) {
+    const now = performance.now();
+    // WebKit can clamp to a temporary viewport size and deliver the event
+    // after the viewport has already returned to its previous dimensions.
+    const settling = !initialContentReady || now < layoutSettlingUntilRef.current;
+    const automaticLayoutScroll = settling && now >= scrollInputUntilRef.current
+      && stateRef.current.pinned && !stateRef.current.scrollingToBottom;
+    if ((automaticLayoutScroll || (next.pinned && !next.scrollingToBottom)) && !isNearBottom(metrics, threshold)) {
       snapToBottomNow(el);
       return;
     }
     if (!next.scrollingToBottom) clearSmoothTimer();
     stateRef.current = next;
     setShowLatest(!next.pinned);
-  }, [clearSmoothTimer, snapToBottomNow, threshold]);
+  }, [clearSmoothTimer, initialContentReady, snapToBottomNow, threshold]);
+
+  useLayoutEffect(() => {
+    if (!streamEl) return;
+    const noteScrollInput = () => { scrollInputUntilRef.current = performance.now() + SCROLL_INPUT_GRACE_MS; };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY !== 0 && !event.ctrlKey) noteScrollInput();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target === streamEl && event.button === 0) noteScrollInput();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !SCROLL_KEYS.has(event.key)) return;
+      if (event.key !== "Tab" && (event.target as HTMLElement | null)?.closest("input, textarea, select, [contenteditable]")) return;
+      noteScrollInput();
+    };
+    streamEl.addEventListener("wheel", onWheel, { passive: true });
+    streamEl.addEventListener("touchmove", noteScrollInput, { passive: true });
+    streamEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+    streamEl.addEventListener("keydown", onKeyDown);
+    return () => {
+      streamEl.removeEventListener("wheel", onWheel);
+      streamEl.removeEventListener("touchmove", noteScrollInput);
+      streamEl.removeEventListener("pointerdown", onPointerDown);
+      streamEl.removeEventListener("keydown", onKeyDown);
+    };
+  }, [streamEl]);
 
   useEffect(() => clearSmoothTimer, [clearSmoothTimer]);
 
   // Opening a conversation, switching target, or remounting the stream always starts at the latest message.
   useLayoutEffect(() => {
     stateRef.current = createConversationScrollState(true);
+    scrollInputUntilRef.current = 0;
+    layoutSettlingUntilRef.current = performance.now() + LAYOUT_SETTLE_MS;
     setShowLatest(false);
     if (!streamEl) return;
     snapToBottomNow(streamEl);
     const rafId = window.requestAnimationFrame(() => {
-      if (stateRef.current.pinned && streamElRef.current === streamEl) {
-        snapToBottomNow(streamEl);
-      }
+      if (streamElRef.current === streamEl) followLayout(streamEl);
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [resetKey, streamEl, snapToBottomNow]);
+  }, [resetKey, streamEl, followLayout, snapToBottomNow]);
 
   // Follow newly committed messages/entries synchronously before paint when pinned.
   useLayoutEffect(() => {
     if (!streamEl || !stateRef.current.pinned || stateRef.current.scrollingToBottom) return;
-    snapToBottomNow(streamEl);
-  }, [contentVersion, streamEl, snapToBottomNow]);
+    layoutSettlingUntilRef.current = performance.now() + LAYOUT_SETTLE_MS;
+    followLayout(streamEl);
+  }, [contentVersion, initialContentReady, streamEl, followLayout]);
 
   // Follow async layout growth (streaming markdown, images, charts, sidebar reflows) when pinned.
   useEffect(() => {
@@ -296,7 +353,7 @@ export function useConversationStreamScroll({
     const observer = new ResizeObserver(() => {
       if (streamElRef.current !== streamEl) return;
       if (stateRef.current.pinned && !stateRef.current.scrollingToBottom) {
-        snapToBottomNow(streamEl);
+        followLayout(streamEl);
       } else if (!stateRef.current.pinned) {
         const metrics = readScrollMetrics(streamEl);
         if (isNearBottom(metrics, threshold)) {
@@ -310,7 +367,7 @@ export function useConversationStreamScroll({
       observer.observe(contentEl);
     }
     return () => observer.disconnect();
-  }, [streamEl, contentEl, snapToBottomNow, threshold]);
+  }, [streamEl, contentEl, followLayout, threshold]);
 
   return {
     streamEl,
