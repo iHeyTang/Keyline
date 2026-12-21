@@ -21,6 +21,10 @@ type Decision = {
   inputs?:string[];
   fileType?:string;
   fieldKeys?:string[];
+  statusDigests?:string[];
+  stableEntity?:boolean;
+  priorTaskId?:string;
+  priorOpen?:boolean;
   result?:string;
 };
 
@@ -66,11 +70,27 @@ function write(store:AgentStore,account:string,rule:TriggerRule,d:Decision) {
     next.filter(r=>r.taskId || ++other<=48).slice(0,128));
 }
 
+// Only recognize a small vocabulary of terminal states. Omit arbitrary field values.
+export const triggerStatusFields = ["状态","客户状态","订单状态","处理状态","跟进阶段","问题状态","status"];
+export const triggerStatusValues = ["已成交","已完成","已取消","已关闭","已处理","已退款","已解决","closed","completed","cancelled","canceled","resolved","refunded"];
+function terminalStates(payload:Record<string,unknown>) {
+  const digests:string[]=[];
+  for (const field of triggerStatusFields) {
+    const raw=payload[field];
+    if (typeof raw!=="string" || raw.length>48) continue;
+    const value=raw.trim().toLowerCase();
+    if (triggerStatusValues.includes(value)) digests.push(opaque(field,value));
+  }
+  return digests.length ? digests : undefined;
+}
+
 export function captureSignalDecision(store:AgentStore,account:string,d:SignalDecision) {
   try {
     const {flow,signal,batch,taskId,outcome,at}=d;
     const object=signal.payload.fields;
-    const fieldKeys=Object.keys(object && typeof object==="object" && !Array.isArray(object)?object:signal.payload)
+    const payload=object && typeof object==="object" && !Array.isArray(object)?object as Record<string,unknown>:signal.payload;
+    const single=taskId && !batch?.length && outcome==="dispatched" && store.proactive.canHint(account,flow.orgId,undefined);
+    const fieldKeys=Object.keys(payload)
       .slice(0,64).map(field=>opaque(field));
     const fields=flow.filter.fieldPredicates?.map(p=>opaque(p.field,p.op,p.value)) ?? [];
     // Store only structured decision codes, never free-form connector errors or payload values.
@@ -78,6 +98,8 @@ export function captureSignalDecision(store:AgentStore,account:string,d:SignalDe
       (/忽略|ignore/i.test(d.reason)?"ignored":/重复|去重|未变|unchanged|duplicate/i.test(d.reason)?"duplicate":
         /工具|tool/i.test(d.reason)?"tool":/冷却|cooldown/i.test(d.reason)?"cooldown":"filter") : outcome;
     write(store,account,flow,{at,taskId,fieldKeys:taskId && !batch?.length ? fieldKeys : undefined,config:triggerConfigKey(flow),source:sourceKey(flow),outcome,reason,
+      ...(single ? {statusDigests:terminalStates(payload),stableEntity:d.stableEntity,
+        priorTaskId:d.priorTaskId,priorOpen:d.priorOpen} : {}),
       object:batch?.length ? undefined : opaque(signal.entityKey),count:batch?.length,
       inputs:batch?.length ? batch.slice(0,64).map(s=>opaque(s.entityKey,s.fingerprint)) : [opaque(signal.fingerprint),...fields.slice(0,24)]});
   } catch { /* Receipts must not block dispatch. */ }

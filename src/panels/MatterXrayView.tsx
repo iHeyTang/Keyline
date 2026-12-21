@@ -1,3 +1,4 @@
+import { TriggerInsight } from "./TriggerInsight";
 import { triggerBrief } from "../shared/trigger-brief";
 import { TriggerRevision, triggerRequest } from "./TriggerRevision";
 import type { TriggerPlan } from "../../packages/agent/trigger-revisions.ts";
@@ -3669,9 +3670,13 @@ export const MatterXrayView = memo(function MatterXrayView({
           {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
             && (interactionState === "closed" || interactionState === "needs_review")
             && !pendingDecisions.length && !matter.pendingDecisionCount
-            && !matter.signalOrigin && !triggerReview && !scheduleReview
-            && (!matter.task.automationSource || !!matter.task.scheduleId) && (
-            <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
+            && !triggerReview && !scheduleReview && (
+            matter.task.orgId && (matter.task.automationSource?.kind==="watcher" || matter.task.automationSource?.kind==="signal_flow")
+            ? !focusedApprovalId && jumpState==="none" && !hasRunningSubtask && !hasRunningTurn &&
+              <TriggerInsight key={matter.task.id} orgId={matter.task.orgId} taskId={matter.task.id}
+                kind={matter.task.automationSource.kind} id={matter.task.automationSource.ruleId}
+                stamp={matter.lastDeliveredAt ?? matter.task.runId} onChanged={()=>onRefresh(matter.task.id)}/>
+            : !matter.signalOrigin && (!matter.task.automationSource || !!matter.task.scheduleId) && <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
                 matterDocsForSidebar.filter(doc => doc.docKey.startsWith("history-")).length].join(":")}
               orgId={matter.task.orgId} taskId={matter.task.id} />
           )}

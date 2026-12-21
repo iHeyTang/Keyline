@@ -288,7 +288,9 @@ import {
   normalizeBudgetRoutingPolicy,
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
-import { editTrigger, handleTriggerRevision } from "./trigger-revisions.ts";
+import { opaque } from "./proactive-policy.ts";
+import { recordTriggerIgnore } from "./trigger-ignores.ts";
+import { editTrigger, handleTriggerRevision, markTriggerBoundary } from "./trigger-revisions.ts";
 import { captureFileDecision, captureSignalDecision, previousFileResult, skipIgnoredFile, triggerConfigKey } from "./trigger-evidence.ts";
 import { handleScheduleRevision, recordManualScheduleRevision, scheduleConfigKey } from "./schedule-revisions.ts";
 import { beginScheduleEvidence, finishScheduleEvidence, noteScheduleTool, scheduleInsights,
@@ -4555,7 +4557,27 @@ export class AgentEngine {
         throw new Error("找不到该小工具对应的本地源码或包目录。");
       }
       case "trigger_revision": {
-        const result=handleTriggerRevision(this.store,args,this.cloudService.getStatusSnapshot().user?.id ?? "local",this.connectors);
+        const account=this.cloudService.getStatusSnapshot().user?.id ?? "local";
+        // Only explicit local workspace clicks count as preferences. An MCP tool
+        // setting an entity status uses the ordinary signal_flow_entity_* path.
+        if (args.action==="entity") {
+          const id=validation(args.sourceId,"数据源标识",120);
+          const key=validation(args.entityKey,"实体键",512);
+          const rule=this.store.signalFlows.getFlow(id);
+          const entity=this.store.signalFlows.getEntityState(id,key);
+          if (!rule?.orgId || rule.orgId!==this.store.workspace.getActiveOrganizationId() ||
+              !entity || entity.flowId!==id || (args.status!=="ignored" && args.status!=="completed"))
+            throw new Error("来源记录已变化，请重新打开并核对。");
+          this.store.signalFlows.assertPluginEntityScope(id,key,rule.orgId);
+          const updated=this.store.signalFlows.setEntityStatus(id,key,args.status);
+          if (updated && entity.status!==args.status && entity.linkedTargetKind==="matter")
+            recordTriggerIgnore(this.store,account,rule,entity.linkedTargetId,opaque(key),args.status==="ignored");
+          this.publish(this.snapshot());
+          return {ok:Boolean(updated),entity:updated ?? null};
+        }
+        if (args.insightTicket!==undefined && (args.action==="apply" || args.action==="preview" || args.action==="files"))
+          this.store.proactive.validateTriggerOffer(args,account,this.connectors);
+        const result=handleTriggerRevision(this.store,args,account,this.connectors);
         if (args.action==="apply" || args.action==="restore") {
           if (args.scope!=="object") {
             if (result && "kind" in result && result.delivery && !result.fields.enabled)
@@ -6137,7 +6159,9 @@ export class AgentEngine {
       case "watcher_set_enabled": {
         const id = validation(args.watcherId, "监听规则标识", 80);
         if (typeof args.enabled !== "boolean") throw new Error("监听启停状态无效。");
+        const before = this.store.background.watcher(id);
         const updated = this.store.background.setWatcherEnabled(id, args.enabled, Date.now());
+        if (before.enabled!==updated.enabled) markTriggerBoundary(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",updated);
         this.folderWatchers.sync();
         this.publish(this.snapshot());
         return updated;
@@ -6225,7 +6249,9 @@ export class AgentEngine {
         const id = validation(args.flowId ?? args.id, "连线流标识", 120);
         this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
         if (typeof args.enabled !== "boolean") throw new Error("启停状态无效。");
+        const before = this.store.signalFlows.getFlow(id);
         const updated = this.store.signalFlows.setFlowEnabled(id, args.enabled);
+        if (before?.enabled!==updated.enabled) markTriggerBoundary(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",updated);
         if (!args.enabled) this.repositoryDelivery.stopFlow(id);
         this.signalFlows.sync();
         this.publish(this.snapshot());
