@@ -42,7 +42,7 @@ import {
 import { formatCompactTokens, formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import { computeMatterDagLayout, formatDurationMs } from "../shared/matter-dag-layout";
 import {
-  buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem,
+  buildMatterThreadModel, isActiveMatterPhase, isBossInstructionItem, resolveMatterRootTurnAgentId,
   type MatterRunTraceSegment,
 } from "../shared/matter-thread-order";
 import {
@@ -146,6 +146,7 @@ import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
+import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
@@ -474,6 +475,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
+  onRequestOwnerChange,
   onRenameMatter,
   onCreateProject,
   headerLeading,
@@ -550,6 +552,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
+  onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
@@ -987,8 +990,10 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
     return map;
   }, [artifactsById, inputArtifactsById, matter?.task.attachmentIds, matter?.task.id, subtasks, timeline]);
+  const runsByTask = xray?.runsByTask ?? {};
+  const rootTurnAgentId = matter ? resolveMatterRootTurnAgentId(matter, runsByTask[matter.task.id]) : undefined;
+  const rootTurnAgent = rootTurnAgentId ? agentsById.get(rootTurnAgentId) : undefined;
   const matterSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
-    const ownerAgent = matter?.ownerAgentId ? agentsById.get(matter.ownerAgentId) : undefined;
     const metaById = new Map<string, { origin: "user" | "agent"; senderName?: string; timestamp?: number }>();
     for (const artId of matter?.task.attachmentIds ?? []) {
       if (!metaById.has(artId)) {
@@ -1007,19 +1012,19 @@ export const MatterXrayView = memo(function MatterXrayView({
         if (!metaById.has(artId)) {
           metaById.set(artId, {
             origin: isBoss ? "user" : "agent",
-            senderName: isBoss ? tr("我", "Me") : (fromAgent?.name ?? ownerAgent?.name),
+            senderName: isBoss ? tr("我", "Me") : (fromAgent?.name ?? rootTurnAgent?.name),
             timestamp: ev.at,
           });
         }
       }
     }
     for (const sub of subtasks) {
-      const subAgent = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : ownerAgent;
+      const subAgent = sub.assigneeAgentId ? agentsById.get(sub.assigneeAgentId) : rootTurnAgent;
       for (const art of sub.result?.artifacts ?? []) {
         if (!metaById.has(art.id)) {
           metaById.set(art.id, {
             origin: "agent",
-            senderName: subAgent?.name ?? ownerAgent?.name,
+            senderName: subAgent?.name ?? rootTurnAgent?.name,
             timestamp: art.createdAt || sub.finishedAt || sub.updatedAt,
           });
         }
@@ -1039,13 +1044,12 @@ export const MatterXrayView = memo(function MatterXrayView({
         return {
           artifact: art,
           origin: meta?.origin ?? "agent",
-          senderName: meta?.senderName ?? ownerAgent?.name,
+          senderName: meta?.senderName ?? rootTurnAgent?.name,
           timestamp: meta?.timestamp ?? art.createdAt ?? matter?.task.updatedAt,
         };
       })
       .sort((a, b) => (b.timestamp ?? b.artifact.createdAt) - (a.timestamp ?? a.artifact.createdAt));
-  }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, matter?.ownerAgentId, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt, tr]);
-  const runsByTask = xray?.runsByTask ?? {};
+  }, [artifacts, inputArtifacts, timeline, subtasks, agentsById, rootTurnAgent, matter?.task.attachmentIds, matter?.task.createdAt, matter?.task.updatedAt, tr]);
   const providersById = useMemo(
     () => new Map(runtimeProviders.map((p) => [p.id, p])),
     [runtimeProviders],
@@ -1885,6 +1889,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   }
 
   const owner = agentsById.get(matter.ownerAgentId);
+  const rootTurnLabel = rootTurnAgent?.name ?? rootTurnAgentId ?? tr("负责人", "Lead");
+  const rootTurnProvider = resolveTurnProvider(
+    rootRunSummary?.runtimeProviderId,
+    providersById,
+    rootTurnAgent,
+    rootTurnAgentId === matter.ownerAgentId ? ownerProvider : undefined,
+  );
   const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
   const rootRun = rootRunSummary ? matterRunSummaryToRun(rootRunSummary) : undefined;
   const rootLogs = rootRunSummary ? logsByRun[rootRunSummary.runId] : undefined;
@@ -2127,16 +2138,16 @@ export const MatterXrayView = memo(function MatterXrayView({
       ? "interrupted"
       : "idle";
 
-  const interimOwnerHeaderLeading = (
+  const rootInterimHeaderLeading = (
     <>
       <PartnerAvatar
-        agent={owner}
+        agent={rootTurnAgent}
         size="md"
         animated={isActiveMatter}
         scene={activeOwnerScene}
         fallbackLabel="PM"
       />
-      <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
+      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
     </>
   );
 
@@ -2144,13 +2155,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   const rootReportHeaderLeading = (rootRunSummary || matter.task.assigneeAgentId) && (
     <>
       <PartnerAvatar
-        agent={owner}
+        agent={rootTurnAgent}
         size="md"
         animated={isRootActive}
         scene={isRootActive ? activeOwnerScene : rootReportScene}
         fallbackLabel="PM"
       />
-      <strong className="pp-assistant-name">{owner?.name ?? matter.ownerAgentId}</strong>
+      <strong className="pp-assistant-name">{rootTurnLabel}</strong>
     </>
   );
 
@@ -2818,7 +2829,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={entry.id}
                   data-turn-kind="owner"
                   className="pp-assistant-msg"
-                  aria-label={owner?.name ?? tr("负责人", "Lead")}
+                  aria-label={rootTurnLabel}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
@@ -2831,11 +2842,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                       onOpenLink={onOpenLink}
                       onPreviewArtifact={openArtifactPreview}
                       onPreviewToolImage={setPreviewToolImage}
-                      headerLeading={interimOwnerHeaderLeading}
+                      headerLeading={rootInterimHeaderLeading}
                     />
                   ) : (
                     <div className="pp-assistant-header">
-                      {interimOwnerHeaderLeading}
+                      {rootInterimHeaderLeading}
                       <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
                         <span>{phaseMeta.label}</span>
                       </span>
@@ -2863,8 +2874,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                           {!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running" && (
                             <TurnDetailsButton
                               matterRun={rootRunSummary}
-                              provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
-                              agent={owner}
+                              provider={rootTurnProvider}
+                              agent={rootTurnAgent}
                             />
                           )}
                           {isRootActive && hasParallelActiveTurns && (
@@ -2907,7 +2918,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={entry.id}
                   data-turn-kind="owner"
                   className="pp-assistant-msg"
-                  aria-label={owner?.name ?? tr("负责人", "Lead")}
+                  aria-label={rootTurnLabel}
                 >
                   {segmentedRootRun ? (
                     <RunExecutionTrace
@@ -2953,8 +2964,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                       {rootRunSummary && rootRunSummary.status !== "running" && (
                         <TurnDetailsButton
                           matterRun={rootRunSummary}
-                          provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
-                          agent={owner}
+                          provider={rootTurnProvider}
+                          agent={rootTurnAgent}
                         />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
@@ -2995,7 +3006,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   data-ledger-highlighted={highlightedTurnTaskId === matter.task.id || undefined}
                   className={threadModel.prevBeforeRootIsCollab ? "pp-assistant-msg pp-thread-final-report" : "pp-assistant-msg"}
                   aria-label={rootReportHeaderLeading
-                    ? tr("{name}回复", "{name} reply", { name: owner?.name ?? tr("负责人", "Lead") })
+                    ? tr("{name}回复", "{name} reply", { name: rootTurnLabel })
                     : tr("任务回复", "Task reply")}
                 >
                   {segmentedRootRun ? (
@@ -3091,8 +3102,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                       {rootRunSummary && rootRunSummary.status !== "running" && (
                         <TurnDetailsButton
                           matterRun={rootRunSummary}
-                          provider={resolveTurnProvider(rootRunSummary.runtimeProviderId, providersById, owner, ownerProvider)}
-                          agent={owner}
+                          provider={rootTurnProvider}
+                          agent={rootTurnAgent}
                         />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
@@ -4953,6 +4964,18 @@ export const MatterXrayView = memo(function MatterXrayView({
                 setHeaderProjectPickerAnchor({ el: anchorEl ?? headerMoreBtnRef.current, align: "end" });
                 setHeaderProjectPickerOpen(true);
               },
+            });
+          }
+
+          if (onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0) {
+            headerActionItems.push({
+              id: "matter.owner",
+              group: "primary",
+              priority: 25,
+              collapsible: true,
+              visibility: "menu_only",
+              label: tr("更换负责人", "Change task owner"),
+              onSelect: () => onRequestOwnerChange(matter),
             });
           }
 

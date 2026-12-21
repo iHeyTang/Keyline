@@ -866,6 +866,17 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "handoff") {
+    if (ev.metadata?.systemNotice === "matter_owner_changed") {
+      const to = agentName(ev.toAgentId);
+      return {
+        kind: "system_notice",
+        icon: "switch",
+        tone: "accent",
+        label: to ? tr("{to} 已接任任务负责人", "{to} is now the task owner", { to }) : ev.title,
+        ...(ev.metadata?.ownerChangeSource !== "user" && ev.body?.trim() ? { detail: ev.body.trim() } : {}),
+        displayAt: asNumber(ev.metadata?.displayAt) ?? ev.at,
+      };
+    }
     if (ev.metadata?.systemNotice === "subtask_reassigned" || (!ev.fromAgentId && ev.title.startsWith("步骤已改派给"))) {
       return {
         kind: "system_notice",

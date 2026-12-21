@@ -19,7 +19,9 @@ import {
 } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
-import { buildMatterThreadModel, isActiveFollowupItem, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
+import {
+  buildMatterThreadModel, isActiveFollowupItem, isBossInstructionItem, resolveMatterRootTurnAgentId,
+} from "../../shared/matter-thread-order.ts";
 import { hasSubsequentConversationAfter } from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
@@ -238,6 +240,10 @@ export function MobileMatterDetail({
   const summary = useMemo(() => mobileCardSummary(matter?.bossSummary ?? ""), [matter?.bossSummary]);
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
   const owner = store.agentsById.get(ownerId);
+  const rootRun = matter ? xray?.runsByTask?.[matter.task.id] : undefined;
+  const rootActorId = matter ? resolveMatterRootTurnAgentId(matter, rootRun) : ownerId;
+  const rootActor = store.agentsById.get(rootActorId);
+  const hasRootReportAuthor = Boolean(rootRun?.agentId || matter?.task.assigneeAgentId);
   const projectName = findProjectName(store.projects, matter?.task.projectId);
 
   const artifactsById = useMemo(() => {
@@ -524,8 +530,12 @@ export function MobileMatterDetail({
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
                       <div className="m-msg-meta">
-                        <PartnerAvatar agent={owner} size="xs" />
-                        <strong>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                        {hasRootReportAuthor && (
+                          <>
+                            <PartnerAvatar agent={rootActor} size="xs" />
+                            <strong>{rootActor?.name ?? rootActorId}</strong>
+                          </>
+                        )}
                         <time>{formatMobileTime(entry.at)}</time>
                       </div>
                       <div className="m-bubble-assistant">
@@ -567,8 +577,8 @@ export function MobileMatterDetail({
                   return (
                     <div key={entry.id} className="m-msg-row is-assistant">
                       <div className="m-msg-meta">
-                        <PartnerAvatar agent={owner} size="xs" />
-                        <strong>{owner?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                        <PartnerAvatar agent={rootActor} size="xs" />
+                        <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
                         <time>{sidebarStatus?.statusLabel}</time>
                       </div>
                       <div className="m-bubble-assistant">

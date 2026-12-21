@@ -5,6 +5,10 @@ import { isQuietInTurnSystemTimelineItem } from "./matter-thread-presentation.ts
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
 
+export function resolveMatterRootTurnAgentId(matter: MatterSummary, run?: MatterRunSummary): string {
+  return run?.agentId ?? matter.task.assigneeAgentId ?? matter.ownerAgentId;
+}
+
 export function isActiveMatterPhase(phase: MatterPhase): boolean {
   return phase === "triaged" || phase === "planning" || phase === "running"
     || phase === "recovering" || phase === "finalizing";
@@ -280,9 +284,11 @@ export function buildMatterThreadModel(params: {
     lastLeadTurnIndex = idx;
 
     const taskId = isRootTurn ? matter.task.id : entry.item.taskId!;
-    const agentId = isRootTurn ? matter.ownerAgentId : (entry.item.fromAgentId ?? matter.ownerAgentId);
     const runSummary = resolvedRunsByTask[taskId];
     if (!runSummary) continue;
+    const agentId = isRootTurn
+      ? resolveMatterRootTurnAgentId(matter, runSummary)
+      : (runSummary.agentId ?? entry.item.fromAgentId ?? matter.ownerAgentId);
 
     const runTools = runSummary.tools ?? [];
     const runThinking = runSummary.thinking ?? [];

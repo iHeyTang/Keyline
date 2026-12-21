@@ -578,11 +578,13 @@ export async function handleTeamMcpTool(
         const artifactIds = Array.isArray(args.artifactIds) ? args.artifactIds.map(String) : [];
         const autoWake = args.autoWake === undefined ? Boolean(rootTaskId) : args.autoWake === true;
         const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
-        if (projectId) {
+        const transferOwnership = args.transferOwnership === true;
+        if (projectId || transferOwnership) {
           const grantedTask = grant.taskId ? ctx.store.background.findTask(grant.taskId) : undefined;
           const grantedRootId = grant.rootTaskId ?? grantedTask?.rootTaskId ?? grantedTask?.id;
           if (!rootTaskId || rootTaskId !== grantedRootId || !ctx.callbacks.onMatterHandoff
             || (taskId && (!currentTask || (currentTask.rootTaskId ?? currentTask.id) !== grantedRootId))) {
+            if (transferOwnership) throw new Error("仅可交接当前任务的负责人身份。");
             throw new Error("仅可在交接当前任务时补充其项目归属。");
           }
         }
@@ -594,6 +596,7 @@ export async function handleTeamMcpTool(
             rootTaskId,
             ...(taskId ? { sourceTaskId: taskId } : {}),
             ...(projectId ? { projectId } : {}),
+            ...(transferOwnership ? { transferOwnership } : {}),
             fromAgentId: grant.agentId,
             toAgentId,
             subject,

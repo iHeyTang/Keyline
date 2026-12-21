@@ -943,6 +943,7 @@ export class TeamOrchestrator {
       metadata: {
         ...(options?.triggerMeta ?? {}),
         followupTaskId: followup.id,
+        ...(!options?.assigneeAgentId?.trim() ? { followMatterOwner: true } : {}),
         ...(priorDisposition === "closed" || priorDisposition === "waiting" ? { priorDisposition } : {}),
         ...(isInterveningPartner ? { interveningAgentId: ownerAgentId } : {}),
         ...(options?.deliveryMode ? { deliveryMode: options.deliveryMode } : {}),
@@ -1193,6 +1194,7 @@ export class TeamOrchestrator {
     rootTaskId: string;
     sourceTaskId?: string;
     projectId?: string;
+    transferOwnership?: boolean;
     fromAgentId: string;
     toAgentId: string;
     subject: string;
@@ -1216,8 +1218,9 @@ export class TeamOrchestrator {
     if (toAgent.archived) {
       throw new Error(`目标伙伴「${toAgent.name}」已归档，无法接收交接。`);
     }
-    if (params.projectId && (matter.taskKind !== "matter" || !matter.orgId || channelId !== matter.channelId
+    if ((params.projectId || params.transferOwnership) && (matter.taskKind !== "matter" || !matter.orgId || channelId !== matter.channelId
       || fromAgent.orgId !== matter.orgId || toAgent.orgId !== matter.orgId)) {
+      if (params.transferOwnership) throw new Error("只能将当前任务交接给同一工作空间的伙伴。");
       throw new Error("仅可在当前任务及其所在空间内补充项目归属。");
     }
 
@@ -1253,6 +1256,11 @@ export class TeamOrchestrator {
       : undefined;
 
     const autoWake = params.autoWake !== false;
+    if (params.transferOwnership && (fromAgent.archived || matter.matterPhase === "cancelled"
+      || fromAgent.id === toAgent.id || params.returnToAgentId
+      || (params.intent !== "collaborate" && params.intent !== "revision"))) {
+      throw new Error("移交负责人适用于活跃任务的协作或修改交接，请选择另一位伙伴并省略自动回传。");
+    }
     const waveState = this.getMatterRelayWaveState(rootId);
 
     if (autoWake && waveState.nextHop > waveState.maxHops) {
@@ -1312,6 +1320,9 @@ export class TeamOrchestrator {
         const recentDigest = isolateSession ? undefined : this.buildRecentGroupTurnsDigest(rootId, matter);
         const sections = [
           relayHeader,
+          ...(params.transferOwnership
+            ? ["你已接任这件主任务的负责人。接手整个任务，直接向用户交付，并继续响应用户在此任务里的后续消息。"]
+            : []),
           ...latestRequest,
           `## 交接主题与内容\n主题：${subject}\n\n${summary}`,
           ...(nextAction ? [`## 期望你完成的动作\n${nextAction}`] : []),
@@ -1353,9 +1364,10 @@ export class TeamOrchestrator {
     }
 
     const mailBody = nextAction ? `${summary}\n\n下一步期望动作：${nextAction}` : summary;
-    const { mail, wokenTask, assignedProject } = this.store.commitMatterHandoff({
+    const { mail, wokenTask, assignedProject, nextOwnerId } = this.store.commitMatterHandoff({
       rootTaskId: rootId,
       projectId: params.projectId,
+      transferOwnership: params.transferOwnership,
       wakeTask,
       mail: {
         channelId,
@@ -1388,7 +1400,8 @@ export class TeamOrchestrator {
     this.addMatterCollaborators(rootId, fromAgent.id, toAgent.id, effectiveReturnToId);
 
     if (autoWake && wokenTask && matter.matterPhase !== "cancelled") {
-      const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
+      const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped"
+        || Boolean(nextOwnerId && matter.status === "queued");
       this.store.updateMatterMeta(rootId, {
         ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? wokenTask.createdAt } : {}),
         matterPhase: "running",
@@ -1414,13 +1427,16 @@ export class TeamOrchestrator {
       mail,
       ...(wokenTask ? { wokenTaskId: wokenTask.id } : {}),
       ...(assignedProject ? { assignedProjectId: assignedProject.id } : {}),
+      ...(nextOwnerId ? { ownerAgentId: nextOwnerId } : {}),
       relayIntent: params.intent,
       contextMode,
       hopCount: hop,
       maxHops: waveState.maxHops,
       remainingHops,
       ...(effectiveReturnToId ? { returnToAgentId: effectiveReturnToId } : {}),
-      message: autoWake
+      message: nextOwnerId
+        ? `「${toAgent.name}」已接任任务负责人。${autoWake ? "对方将直接推进，" : ""}后续未点名的消息将由对方接收。请简短告知用户并结束本轮。`
+        : autoWake
         ? `已将球权传给「${toAgent.name}」（${intentLabel} · 第 ${hop}/${waveState.maxHops} 跳，剩余 ${remainingHops} 跳）。${returnHint}无需等待，请简短告知用户并立即结束本轮，由对方直接在群聊中推进并发言。`
         : `已记录向「${toAgent.name}」的交接信息（未唤醒）。`,
     };
