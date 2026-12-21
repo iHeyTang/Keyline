@@ -14,7 +14,9 @@ export interface WorkspaceComputerMenu {
   options: Pick<CloudDeviceView, "deviceId" | "name" | "remark" | "online" | "lastSeenAt">[];
   approvalDeviceIds: ReadonlySet<string>;
   select: (id: string) => void;
+  openInBrowser?: () => Promise<void>;
   // Only the native app has a local workspace independent of the cloud connection.
+  localId?: string;
   localStatus?: CloudWsStatusView | "signed-out" | "local";
 }
 
@@ -41,6 +43,7 @@ export function shortComputerName(device: ComputerName, peers: readonly Computer
 export function nativeComputerMenu(
   status: CloudStatusSnapshotView | null,
   openRemote: (device: CloudDeviceView) => void,
+  remote?: { deviceId: string; returnLocal: () => void },
 ): WorkspaceComputerMenu {
   const account = status?.signedIn ? status : null;
   const current = account?.devices?.find(device => device.deviceId === account.deviceId);
@@ -53,14 +56,18 @@ export function nativeComputerMenu(
   };
   const peers = account && account.personalCloudEnabled !== false ? otherComputers(account) : [];
   const options = [local, ...peers];
+  const active = remote ? peers.find(peer => peer.deviceId === remote.deviceId) : local;
   return {
-    activeId: local.deviceId,
-    shortName: shortComputerName(local, options),
+    localId: local.deviceId,
+    activeId: active?.deviceId,
+    shortName: active && shortComputerName(active, options),
     openInitially: false,
     options,
     approvalDeviceIds: new Set(account?.personalCloudEnabled === false ? [] : account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
     localStatus: account?.wsStatus ?? (status ? "signed-out" : "local"),
     select: id => {
+      if (id === active?.deviceId) return;
+      if (id === local.deviceId) return remote?.returnLocal();
       const target = peers.find(device => device.deviceId === id);
       if (target) openRemote(target);
     },

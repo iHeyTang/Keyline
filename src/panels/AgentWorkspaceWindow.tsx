@@ -92,6 +92,7 @@ import {
 } from "./agent-draft";
 import {
   composerDraftCache,
+  workspaceStorageKey,
   matterDraftKey,
   newTaskDraftKey,
   partnerDraftKey,
@@ -401,6 +402,7 @@ async function readReturnTask(taskId: string) {
 export function AgentWorkspaceWindow({
   computerMenu,
   workstationOffline,
+  workstationNotice,
   initialChannelId,
   initialAgentId,
   initialSettingsPage,
@@ -513,12 +515,12 @@ export function AgentWorkspaceWindow({
     setSectionState(next);
     if (next !== "chat") setPartnerConfigMode(null);
     if (next !== "settings") setSettingsResource(null);
-    try { localStorage.setItem(LAST_SECTION_KEY, next); } catch { /* ignore */ }
+    try { localStorage.setItem(workspaceStorageKey(LAST_SECTION_KEY), next); } catch { /* ignore */ }
   }, []);
 
   const setChannelId = useCallback((id: string) => {
     setChannelIdState(id);
-    try { localStorage.setItem(LAST_CHANNEL_KEY, id); } catch { /* ignore */ }
+    try { localStorage.setItem(workspaceStorageKey(LAST_CHANNEL_KEY), id); } catch { /* ignore */ }
   }, []);
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -699,7 +701,7 @@ export function AgentWorkspaceWindow({
   const [newTaskSafetyOverride, setNewTaskSafetyOverride] = useState<ExecutionSafetyMode | null>(null);
   const [channelSafetyOverrides, setChannelSafetyOverrides] = useState<Record<string, ExecutionSafetyMode>>(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem("keyline.agent.channelSafetyOverrides") || "{}") as Record<string, unknown>;
+      const raw = JSON.parse(localStorage.getItem(workspaceStorageKey("keyline.agent.channelSafetyOverrides")) || "{}") as Record<string, unknown>;
       const valid: Record<string, ExecutionSafetyMode> = {};
       for (const [k, v] of Object.entries(raw)) {
         if (isExecutionSafetyMode(v)) valid[k] = v;
@@ -718,7 +720,7 @@ export function AgentWorkspaceWindow({
       const next = { ...prev };
       if (mode) next[targetChannelId] = mode;
       else delete next[targetChannelId];
-      try { localStorage.setItem("keyline.agent.channelSafetyOverrides", JSON.stringify(next)); } catch { /* ignore */ }
+      try { localStorage.setItem(workspaceStorageKey("keyline.agent.channelSafetyOverrides"), JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
   }, []);
@@ -925,18 +927,26 @@ export function AgentWorkspaceWindow({
   const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
     setDispatchTarget(teamAccount && deviceId ? { deviceId, account: teamAccount } : null);
   };
-  const [remoteAccess, setRemoteAccess] = useState<{ device: CloudDeviceView; account: string } | null>(null);
+  const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
+  const remoteDevice = remoteAccess && !cloudInactive && remoteAccess.account === teamAccount && cloudStatus
+    ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
+    : undefined;
   const openRemoteDevice = useCallback((device: CloudDeviceView) => {
     if (cloudInactive) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
-    if (teamAccount && isTauri()) setRemoteAccess({ device, account: teamAccount });
+    if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
   }, [teamAccount, cloudInactive, setSettingsPage, setSection]);
   useEffect(() => {
-    if (remoteAccess && (cloudInactive || remoteAccess.account !== teamAccount)) setRemoteAccess(null);
-  }, [remoteAccess, teamAccount, cloudInactive]);
+    if (remoteAccess && !remoteDevice) {
+      setRemoteAccess(null);
+      if (remoteAccess.account === teamAccount && !cloudInactive) {
+        setError(trNow("所选电脑已不可用，已返回本机。", "The selected computer is unavailable. Returned to this computer."));
+      }
+    }
+  }, [remoteAccess, remoteDevice, teamAccount, cloudInactive]);
   useEffect(() => {
     if (!isTauri() || !cloudStatus?.signedIn) return;
     const handleOpen = (event: Event) => {
@@ -7197,6 +7207,7 @@ export function AgentWorkspaceWindow({
             <div className="pp-shell-header-slot" ref={setHeaderSlotEl} data-tauri-drag-region />
           </header>
 
+          {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>
         {(showOrgOnboarding || showFirstAgentOnboarding) && (
@@ -10148,12 +10159,12 @@ export function AgentWorkspaceWindow({
         />
       )}
 
-      {!cloudInactive && remoteAccess && remoteAccess.account === teamAccount && cloudStatus?.user && (
+      {remoteDevice && cloudStatus?.user && (
         <RemoteWorkbench
-          key={remoteAccess.account + "/" + remoteAccess.device.deviceId}
-          userId={cloudStatus.user.id}
-          serverUrl={cloudStatus.serverUrl}
-          device={cloudStatus.devices?.find(d => d.deviceId === remoteAccess.device.deviceId) ?? remoteAccess.device}
+          key={JSON.stringify([cloudStatus.serverUrl, cloudStatus.user.id, remoteDevice.deviceId])}
+          status={cloudStatus}
+          device={remoteDevice}
+          onSelect={openRemoteDevice}
           onClose={() => setRemoteAccess(null)}
         />
       )}

@@ -6,6 +6,7 @@ import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-ve
 import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
+import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate } from "./remote-workspace.ts";
 import { readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
@@ -302,7 +303,12 @@ export interface CloudInboundExecutionJob {
   createdAt: number;
 }
 
+type RemoteTarget = { userId: string; serverUrl: string; targetDeviceId: string };
+type RemoteWatch = RemoteTarget & { watchId: string; expiresAt: number; timer: ReturnType<typeof setTimeout> };
+const REMOTE_WATCH_TTL_MS = 100_000;
+
 export interface KeylineCloudCallbacks {
+  onRemoteWorkspaceEvent?: (event: { watchId: string; targetDeviceId: string; event: string; payload: unknown }) => void;
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
   onSyncPoke?: (poke: { latestSeq: number; sourceDeviceId: string; paths: string[] }) => void;
   onWorkstationDispatch?: (dispatch: CloudInboundWorkstationDispatch) => Promise<void> | void;
@@ -469,6 +475,7 @@ export class KeylineCloudService {
 
   private devices: KeylineCloudDevice[] = [];
   private rpcWatcherCount = 0;
+  private remoteWatch?: RemoteWatch;
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
@@ -487,6 +494,7 @@ export class KeylineCloudService {
   private setPersonalCloudAccess(enabled: unknown, reconnect = true): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
     const restored = this.personalCloudEnabled === false && enabled;
+    if (!enabled) this.clearRemoteWatch();
     this.personalCloudEnabled = enabled;
     if (!enabled) {
       this.remotePendingApprovals.clear();
@@ -556,6 +564,7 @@ export class KeylineCloudService {
 
   private emitState(): void {
     if (this.closed) return;
+    this.currentRemoteWatch(); // Device removal and account changes end the subscription.
     this.callbacks.onStateChanged?.(this.getStatusSnapshot());
   }
 
@@ -801,6 +810,7 @@ export class KeylineCloudService {
       regionRouting: KeylineCloudRegionRouting;
     },
   ): Promise<KeylineCloudStatusSnapshot> {
+    if (this.state.user && this.state.user.id !== resp.user.id) this.disconnectRealtime();
     this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
@@ -1219,43 +1229,99 @@ export class KeylineCloudService {
     return res;
   }
 
+  private remoteTarget(input: Record<string, unknown>, requireCapability = true): RemoteTarget {
+    const { targetDeviceId, userId, serverUrl } = input;
+    if (typeof targetDeviceId !== "string" || !targetDeviceId || targetDeviceId.trim() !== targetDeviceId) {
+      throw new Error("请选择要访问的电脑。");
+    }
+    if (this.closed || !this.isSignedIn() || !this.state.user || this.state.user.id !== userId || this.state.serverUrl !== serverUrl) {
+      throw new Error("账号已切换，请重新选择电脑。");
+    }
+    if (this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
+    const device = this.devices.find(d => d.deviceId === targetDeviceId);
+    if (!device || device.isCurrentDevice || device.deviceId === getOrCreateSyncDeviceIdentity(this.store).deviceId ||
+      device.capabilities?.supportsWorkstation === false || device.capabilities?.isWebClient ||
+      /web$|^(?:android|ios|ipados)$/i.test(device.platform)) {
+      throw new Error("找不到这台电脑，请刷新设备列表。");
+    }
+    if (requireCapability && !this.serverCapabilities?.has("workspace_device.v1")) {
+      throw new Error("当前云端尚不支持按电脑访问，请升级云端后重试。");
+    }
+    return { userId, serverUrl, targetDeviceId };
+  }
+
+  // One watcher per desktop socket. The viewer renews after loading the first
+  // bundle and every 45s. An abandoned webview cannot keep streaming forever.
+  async watchRemoteWorkspace(input: Record<string, unknown>) {
+    const { enabled, watchId } = input;
+    if (typeof enabled !== "boolean" || typeof watchId !== "string" || !watchId.trim() || watchId.length > 128) {
+      throw new Error("远程工作台订阅参数无效。");
+    }
+    const target = this.remoteTarget(input);
+    const previous = this.remoteWatch;
+    const matches = previous?.watchId === watchId && previous.targetDeviceId === target.targetDeviceId;
+    if (!enabled) {
+      // A late close from the previous frame cannot unsubscribe its successor.
+      if (matches) this.clearRemoteWatch();
+      return { watching: false };
+    }
+    if (matches) clearTimeout(previous.timer);
+    else this.clearRemoteWatch();
+    const timer = setTimeout(() => this.clearRemoteWatch(), REMOTE_WATCH_TTL_MS);
+    timer.unref?.();
+    this.remoteWatch = { ...target, watchId, expiresAt: Date.now() + REMOTE_WATCH_TTL_MS, timer };
+    this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: target.targetDeviceId });
+    return { watching: true };
+  }
+
+  private clearRemoteWatch() {
+    const watch = this.remoteWatch;
+    if (!watch) return;
+    this.remoteWatch = undefined;
+    clearTimeout(watch.timer);
+    this.sendWsFrame({ type: "rpc:unsubscribe", targetDeviceId: watch.targetDeviceId });
+  }
+
+  private currentRemoteWatch() {
+    const watch = this.remoteWatch;
+    if (!watch) return;
+    try {
+      this.remoteTarget(watch);
+      if (watch.expiresAt > Date.now()) return watch;
+    } catch { /* The original account, entitlement or computer became unavailable. */ }
+    this.clearRemoteWatch();
+  }
+
   /** Opening a second computer must not import its data or dispatch to a fallback computer. */
   async remoteWorkspaceRpc(input: Record<string, unknown>): Promise<unknown> {
     await this.init();
-    const { method, targetDeviceId, userId, serverUrl } = input;
-    const ensureTarget = () => {
-      if (!this.isSignedIn() || !this.state.user || this.state.user.id !== userId || this.state.serverUrl !== serverUrl) {
-        throw new Error("账号已切换，请重新选择电脑。");
-      }
-      const device = this.devices.find(d => d.deviceId === targetDeviceId);
-      if (!device || device.isCurrentDevice || device.deviceId === this.getStatusSnapshot().deviceId ||
-        device.capabilities?.supportsWorkstation === false || device.capabilities?.isWebClient ||
-        /web$|^(?:android|ios|ipados)$/i.test(device.platform)) {
-        throw new Error("找不到这台电脑，请刷新设备列表。");
-      }
-    };
-    ensureTarget();
-    if (typeof method !== "string" || !["channel_workspace_bundle", "snapshot", "matter_xray", "send",
-      "matter_create", "matter_instruct"].includes(method)) throw new Error("无法远程执行此操作。");
+    const { method } = input;
+    const target = this.remoteTarget(input, false);
+    const { targetDeviceId } = target;
+    const ensureTarget = () => this.remoteTarget(target);
+    if (typeof method !== "string") throw new Error("无法远程执行此操作。");
+    const payload = remoteWorkspaceArgs(method, input.args);
     // Older servers interpret a target as a hint and can execute on another device.
     // Require an explicit capability even if no metadata has been fetched yet.
     if (!this.serverCapabilities?.has("workspace_device.v1")) {
       await this.fetchServerMeta();
       ensureTarget();
-      if (!this.serverCapabilities?.has("workspace_device.v1")) {
-        throw new Error("当前云端尚不支持按电脑访问，请升级云端后重试。");
-      }
     }
-    const args = input.args && typeof input.args === "object" ? input.args as Record<string, unknown> : {};
-    const payload: Record<string, unknown> = { targetDeviceId };
-    for (const key of ["orgId", "channelId", "taskId", "text", "instruction", "requestId", "ownerAgentId", "projectId"]) {
-      if (typeof args[key] === "string" && args[key]) payload[key] = args[key];
+    if (payload.attachments !== undefined) {
+      payload.attachments = await remoteWorkspaceAttachments(payload.attachments, async file => {
+        ensureTarget();
+        return this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
+      });
+      ensureTarget();
     }
     const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
-      method: "POST", body: { method, args: payload },
-    });
+      method: "POST", body: { method, args: { ...payload, targetDeviceId } },
+    }, ensureTarget);
     ensureTarget();
     if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
+    if (["send", "matter_create", "matter_instruct"].includes(method) && !response.result) {
+      throw new Error("未收到发送确认，请刷新后检查。");
+    }
     return response.result;
   }
 
@@ -1278,6 +1344,7 @@ export class KeylineCloudService {
   async authenticatedJson<T>(
     path: string,
     init: { method?: string; headers?: Record<string, string>; body?: unknown } = {},
+    ensureCurrent?: () => void,
   ): Promise<T> {
     const nudgePendingReconnect = () => {
       if (!this.closed && this.state.user && this.wsReconnectTimer && !this.ws) {
@@ -1285,6 +1352,7 @@ export class KeylineCloudService {
       }
     };
     let accessToken = await this.getValidAccessToken();
+    ensureCurrent?.();
     try {
       const result = await this.rawJson<T>(this.state.serverUrl, path, {
         ...init,
@@ -1296,10 +1364,12 @@ export class KeylineCloudService {
       nudgePendingReconnect();
       return result;
     } catch (err) {
+      ensureCurrent?.();
       const status = (err as { statusCode?: number })?.statusCode;
       const code = (err as { code?: string })?.code;
       if (status === 401 && code !== "DEVICE_REVOKED") {
         const refreshed = await this.refreshTokens();
+        ensureCurrent?.();
         accessToken = refreshed.accessToken;
         const result = await this.rawJson<T>(this.state.serverUrl, path, {
           ...init,
@@ -1457,7 +1527,7 @@ export class KeylineCloudService {
     filename: string;
     mimeType: string;
     data: Buffer;
-  }): Promise<CloudAttachmentRef> {
+  }, ensureCurrent?: () => void): Promise<CloudAttachmentRef> {
     const sha256 = sha256Hex(params.data);
     const presigned = await this.authenticatedJson<{
       ok: boolean;
@@ -1473,7 +1543,8 @@ export class KeylineCloudService {
         sizeBytes: params.data.byteLength,
         sha256,
       },
-    });
+    }, ensureCurrent);
+    ensureCurrent?.();
 
     const putRes = await this.fetchImpl(presigned.uploadUrl, {
       method: "PUT",
@@ -1515,11 +1586,14 @@ export class KeylineCloudService {
       throw new Error(`下载跨机飞传附件失败（HTTP ${res.status}）。`);
     }
     const bytes = Buffer.from(await res.arrayBuffer());
-    const inboxDir = join(this.store.dataDir, "remote-inbox", dispatchId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64));
+    // The store only accepts files inside staged-uploads. Keep the display name
+    // separate so two identically named attachments never share a staged file.
+    const inboxDir = join(this.store.dataDir, "staged-uploads");
     mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
     const safeName = meta.filename.replace(/[/\\:\0]/g, "_").slice(0, 160) || "attachment.bin";
-    const localPath = join(inboxDir, safeName);
-    writeFileSync(localPath, bytes, { mode: 0o600 });
+    const batch = dispatchId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+    const localPath = join(inboxDir, `relay-${batch}-${randomUUID()}`);
+    writeFileSync(localPath, bytes, { mode: 0o600, flag: "wx" });
     return {
       localPath,
       filename: safeName,
@@ -1704,6 +1778,7 @@ export class KeylineCloudService {
   }
 
   disconnectRealtime(): void {
+    this.clearRemoteWatch();
     this.wsSessionSeq += 1;
     this.stopWsConnectTimer();
     if (this.wsReconnectTimer) {
@@ -1826,6 +1901,16 @@ export class KeylineCloudService {
     if (type === "pong") {
       return;
     }
+    if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
+      if (!this.remoteWatch || msg.sourceDeviceId !== this.remoteWatch.targetDeviceId) return;
+      const watch = this.currentRemoteWatch();
+      if (!watch) return;
+      const update = remoteWorkspaceUpdate(msg);
+      if (update) this.callbacks.onRemoteWorkspaceEvent?.({
+        watchId: watch.watchId, targetDeviceId: watch.targetDeviceId, ...update,
+      });
+      return;
+    }
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {
@@ -1849,6 +1934,7 @@ export class KeylineCloudService {
         }
       }
       this.emitState();
+      if (this.remoteWatch) this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: this.remoteWatch.targetDeviceId });
       if (this.personalCloudEnabled !== false) void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
       return;
     }

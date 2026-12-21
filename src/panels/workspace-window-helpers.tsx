@@ -1,3 +1,4 @@
+import { workspaceStorageKey } from "./draft-cache.ts";
 import type { WorkspaceComputerMenu } from "../shared/workstation-presentation";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
@@ -47,6 +48,7 @@ export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketpl
 export interface AgentWorkspaceProps {
   computerMenu?: WorkspaceComputerMenu;
   workstationOffline?: boolean;
+  workstationNotice?: string;
   embedded?: boolean;
   initialChannelId?: string;
   initialAgentId?: string;
@@ -207,7 +209,7 @@ export async function encodeDraftAttachments(attachments: AgentDraftAttachment[]
 }
 
 export function readStoredChannel() {
-  try { return localStorage.getItem(LAST_CHANNEL_KEY) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
+  try { return localStorage.getItem(workspaceStorageKey(LAST_CHANNEL_KEY)) || DEFAULT_CHANNEL; } catch { return DEFAULT_CHANNEL; }
 }
 
 export function deriveTaskTitleFromText(raw: string): string {
@@ -236,7 +238,7 @@ export function normalizeSection(raw?: string | null): DeskSection {
 
 export function readStoredSection(): DeskSection {
   try {
-    return normalizeSection(localStorage.getItem(LAST_SECTION_KEY));
+    return normalizeSection(localStorage.getItem(workspaceStorageKey(LAST_SECTION_KEY)));
   } catch { /* ignore */ }
   return "tasks";
 }

@@ -1642,6 +1642,16 @@ impl Client {
             }
             return true;
         }
+        // Remote progress belongs to the selected computer, never to the
+        // local launcher, task list, or the normal agent-delta stream.
+        if frame.get("event").and_then(Value::as_str) == Some("cloud-remote-event") {
+            let _ = self.app.emit_to(
+                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                "cloud-remote-event",
+                frame["payload"].take(),
+            );
+            return true;
+        }
         let update_event_name: Option<&'static str> = match frame.get("event").and_then(Value::as_str)
         {
             Some("agent-update-state") => Some("agent-update-state"),
@@ -2473,6 +2483,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "workspace_sync_conflict_resolve",
     "cloud_status_get",
     "cloud_remote_workspace",
+    "cloud_remote_watch",
     "cloud_projection_set",
     "cloud_entitlements_get",
     "cloud_server_url_set",
@@ -2784,7 +2795,9 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 }
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
-    if method.starts_with("signal_flow_delivery_") {
+    if method.starts_with("signal_flow_delivery_")
+        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch")
+    {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
     }
     if method.starts_with("proactive_") || matches!(method, "schedule_revision" | "trigger_revision") {
@@ -7034,6 +7047,8 @@ mod tests {
             "proactive_settings"
         ));
         for method in [
+            "cloud_remote_workspace",
+            "cloud_remote_watch",
             "signal_flow_delivery_save",
             "signal_flow_delivery_inspect",
             "signal_flow_delivery_retry",

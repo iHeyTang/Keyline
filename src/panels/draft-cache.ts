@@ -614,14 +614,18 @@ let webDraftScope: string | undefined;
 
 // Desktop web shares the native editor but can switch computers (including restored
 // copies with identical task IDs). Never read another host's draft or assignment.
+export function workspaceStorageKey(key: string): string {
+  return webDraftScope ? key + ":" + webDraftScope : key;
+}
+
 export function selectWebDraftScope(userId: string, deviceId?: string): void {
   const scope = JSON.stringify([userId, deviceId]);
   if (scope === webDraftScope) return;
   composerDraftCache.flush();
   webDraftScope = scope;
   composerDraftCache = createComposerDraftCache({
-    storageKey: DEFAULT_STORAGE_KEY + ":" + scope,
-    metaStorageKey: DEFAULT_META_STORAGE_KEY + ":" + scope,
+    storageKey: workspaceStorageKey(DEFAULT_STORAGE_KEY),
+    metaStorageKey: workspaceStorageKey(DEFAULT_META_STORAGE_KEY),
   });
 }
 

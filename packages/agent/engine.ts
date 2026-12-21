@@ -465,7 +465,7 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
   "trigger_revision", "schedule_revision", "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
-  "cloud_remote_workspace",
+  "cloud_remote_workspace", "cloud_remote_watch",
   "first_use_account",
   "first_use_begin",
   "secret_approval_submit",
@@ -2219,6 +2219,7 @@ export class AgentEngine {
           }
         },
         onRpcRequest: (req) => this.handleInboundCloudRpc(req),
+        onRemoteWorkspaceEvent: event => this.emitCustomEvent?.("cloud-remote-event", event),
         onWorkspaceConnected: () => {
           this.cloudProjectionEntityHashes.clear();
           this.cloudProjectionMsgHashes.clear();
@@ -6995,6 +6996,8 @@ export class AgentEngine {
       }
       case "cloud_remote_workspace":
         return this.cloudService.remoteWorkspaceRpc(args);
+      case "cloud_remote_watch":
+        return this.cloudService.watchRemoteWorkspace(args);
       case "cloud_auth_logout": {
         // A future login on this computer might belong to another account.
         if (getBackupSyncConfig(this.store).provider === "keyline_cloud") {

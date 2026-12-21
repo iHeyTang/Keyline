@@ -1442,7 +1442,7 @@ function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onC
           const selected = device.deviceId === menu.activeId;
           const displayName = deviceDisplayName(device);
           const duplicate = menu.options.some(other => other.deviceId !== device.deviceId && deviceDisplayName(other) === displayName);
-          const local = selected && menu.localStatus;
+          const local = device.deviceId === menu.localId && menu.localStatus;
           const status = [
             local && tr("本机", "This computer"),
             local === "signed-out" ? tr("未登录", "Signed out")
@@ -1500,8 +1500,10 @@ export function OrgSwitcher({
   onWorkspaceSettings: () => void;
 }) {
   const { tr } = useI18n();
+  const [openError, setOpenError] = useState("");
   const current = computerMenu.options.find(d => d.deviceId === computerMenu.activeId);
-  const showWorkspaces = organizations.length > 1 && Boolean(computerMenu.localStatus || current?.online);
+  const local = Boolean(current && current.deviceId === computerMenu.localId);
+  const showWorkspaces = organizations.length > 1 && (local || Boolean(current?.online));
   const hasOtherRequests = computerMenu.options.some(device =>
     device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
   const computerLabel = current
@@ -1573,7 +1575,7 @@ export function OrgSwitcher({
           <ComputerMenuItems menu={computerMenu} onClose={() => onOpenChange(false)} />
           {showWorkspaces && <>
             <div className="pp-org-popover-sep" />
-            <div className="pp-org-popover-head">{current && !computerMenu.localStatus
+            <div className="pp-org-popover-head">{current && !local
               ? tr("「{name}」的工作区", "Workspaces on {name}", { name: deviceDisplayName(current) })
               : tr("本机工作区", "Local workspaces")}</div>
             <div className="pp-org-popover-list">
@@ -1629,6 +1631,16 @@ export function OrgSwitcher({
                 {tr("工作区设置", "Workspace settings")}
               </button>
             )}
+          </>}
+          {computerMenu.openInBrowser && <>
+            <button type="button" role="menuitem" className="pp-org-popover-action" onClick={() => {
+              setOpenError("");
+              void computerMenu.openInBrowser?.().then(() => onOpenChange(false)).catch(() =>
+                setOpenError(tr("无法打开网页工作台。", "Could not open the web workspace.")));
+            }}>
+              {tr("在网页打开", "Open in browser")}
+            </button>
+            {openError && <div role="alert" className="pp-org-popover-meta">{openError}</div>}
           </>}
           {onManageComputers && <>
             <div className="pp-org-popover-sep" />
