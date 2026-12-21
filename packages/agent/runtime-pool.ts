@@ -673,29 +673,30 @@ export class RuntimePoolScheduler {
     const primary = this.resolvePooledProviderChain({ ...params, advanceCursor: false });
     const healthy = (provider: RuntimeProviderRecord) => isProviderHealthy(provider, params.getHealth?.(provider));
     const healthyBackup = backup.filter(healthy);
+    if (!preferred && healthyBackup.length === 0) {
+      const resolved = this.resolvePooledProviderChain(params);
+      return { ...resolved, chain: [...resolved.chain, ...backup] };
+    }
     const reservesQuota = (provider: RuntimeProviderRecord) => {
       if (!policy.reservePercent) return false;
       const remaining = remainingQuotaPercent(params.getHealth?.(provider));
       return remaining !== undefined && remaining <= policy.reservePercent;
     };
-    const primaryHealthy = primary.chain.filter((provider) => healthy(provider) && !reservesQuota(provider));
-    const reserveActive = healthyBackup.length > 0 && primary.chain.some(reservesQuota);
+    const primaryHealthy = primary.chain.filter(healthy);
+    const reservedPrimary = primaryHealthy.filter(reservesQuota);
 
-    // The manual choice protects the primary engine even if the backup loses quota.
-    // Automatic quota reservation only takes effect when a healthy backup can take over.
+    // Manual selection excludes the main engine. Automatic reservation only
+    // changes priority: a backup can still fail after a healthy preflight.
     const chain = preferred
       ? [...healthyBackup, ...backup.filter((provider) => !healthy(provider))]
       : [
-          ...primaryHealthy,
+          ...primaryHealthy.filter((provider) => !reservedPrimary.includes(provider)),
           ...healthyBackup,
-          ...primary.chain.filter((provider) => !primaryHealthy.includes(provider) && (!reserveActive || !reservesQuota(provider))),
+          ...reservedPrimary,
+          ...primary.chain.filter((provider) => !healthy(provider) && !reservesQuota(provider)),
           ...backup.filter((provider) => !healthy(provider)),
         ];
-    if (!preferred && healthyBackup.length === 0) {
-      const resolved = this.resolvePooledProviderChain(params);
-      return { ...resolved, chain: [...resolved.chain, ...backup] };
-    }
-    if (!preferred && !reserveActive && primaryHealthy[0] === chain[0] && primary.chain[0] === chain[0]) {
+    if (!preferred && primaryHealthy[0] === chain[0] && primary.chain[0] === chain[0]) {
       const resolved = this.resolvePooledProviderChain(params);
       return { ...resolved, chain };
     }
@@ -705,8 +706,8 @@ export class RuntimePoolScheduler {
     const fromProvider = primary.preflightSwitch?.fromProvider ?? bound;
     const reason = preferred
       ? "手动切换至备用引擎"
-      : reserveActive && primary.chain.some((provider) => healthy(provider) && reservesQuota(provider))
-        ? `主引擎剩余额度已达到 ${policy.reservePercent}% 保留阈值`
+      : reservedPrimary.length > 0
+        ? `主引擎剩余额度已达到 ${policy.reservePercent}% 自动切换阈值`
         : describeFailoverReason(undefined, params.getHealth?.(fromProvider));
     return {
       chain,

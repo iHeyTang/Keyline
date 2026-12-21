@@ -1071,7 +1071,7 @@ export interface RuntimePresetPoolPolicy {
 
 export interface RuntimeEngineFailoverPolicy {
   backupEngineKeys: string[];
-  /** Reserve this percentage of the main engine's reported quota. Zero disables early switching. */
+  /** Prefer backups at or below this remaining percentage. Zero disables early switching. */
   reservePercent: number;
   /** Manually route new runs to this backup until automatic routing is restored. */
   preferredEngineKey?: string;
