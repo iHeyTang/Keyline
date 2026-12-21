@@ -96,6 +96,9 @@ test("each task rail row exposes only one More menu when actions are available",
       const row = html.match(/class="pp-task-rail-item"([\s\S]*?)<\/aside>/)?.[1];
       assert.ok(row, title);
       assert.match(row, /class="pp-task-rail-time"/);
+      if (Object.keys(callbacks).length) {
+        assert.match(row, /<button[^>]*class="pp-task-rail-more"[^>]*><span class="pp-task-rail-time">[^<]*<\/span><svg/);
+      }
       return row.match(/<(?:button|a)\b[^>]*>/g) ?? [];
     };
     assert.deepEqual(rowActions({}), []);
