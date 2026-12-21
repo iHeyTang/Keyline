@@ -308,6 +308,24 @@ export interface ApprovalDetailSummary {
   capabilityGrant?: ApprovalCapabilityGrantMeta;
 }
 
+export function isBrowserFormSubmitApproval(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
+  return approval.actionKind === "external_send" && approval.detail?.requestType === "browser_form_submit";
+}
+
+export function shouldHideApprovalSummaryInExplainBlock(
+  approval: Pick<ApprovalRequest, "actionKind" | "detail">,
+  meta: ApprovalDetailSummary,
+  summaryText: string | undefined,
+): boolean {
+  return Boolean(
+    !isBrowserFormSubmitApproval(approval)
+    && !meta.isConnectorExternalSend
+    && summaryText
+    && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
+    && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
+  );
+}
+
 export function extractApprovalDetailSummary(approval: ApprovalRequest): ApprovalDetailSummary {
   const d = (approval.detail && typeof approval.detail === "object" ? approval.detail : {}) as Record<string, unknown>;
   const str = (key: string): string | undefined => {

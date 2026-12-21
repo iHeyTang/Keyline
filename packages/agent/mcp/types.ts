@@ -227,6 +227,7 @@ export interface McpBridgeCallbacks {
     actionKind: ApprovalActionKind;
     title: string;
     summary?: string;
+    options?: DecisionOption[];
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
   requestDecisionCard?: (

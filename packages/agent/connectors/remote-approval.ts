@@ -58,7 +58,7 @@ function formatDetailHighlights(approval: ApprovalRequest): string[] {
     : {};
   const summary = approval.summary?.trim() ?? "";
   if (summary) {
-    lines.push(truncateLine(summary, 360));
+    lines.push(detail.requestType === "browser_form_submit" ? summary : truncateLine(summary, 360));
   }
 
   const recommendation = typeof detail.recommendation === "string" && detail.recommendation.trim()

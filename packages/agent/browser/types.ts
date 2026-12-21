@@ -49,9 +49,35 @@ export interface BrowserReadNavigationTarget extends BrowserClickTarget {
 }
 
 export interface BrowserReadNavigation {
+  kind?: "link" | "query";
   sourceUrl: string;
   url: string;
   label: string;
+}
+
+export interface BrowserFormTargetProbe extends BrowserClickTarget {
+  kind: "field" | "submit" | "implicit_submit";
+}
+
+export interface BrowserFormTarget {
+  kind: "field" | "submit";
+  documentId: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  formId: string;
+  formVersion: string;
+  formEditVersion: number;
+  controlId: string;
+  controlVersion: string;
+  editVersion: number;
+  actionUrl: string;
+  method: "get" | "post";
+  label: string;
+}
+
+export interface BrowserFormDraftInput {
+  submit: BrowserFormTarget;
+  fields: Array<{ target: BrowserFormTarget; text: string; clear?: boolean }>;
 }
 
 export interface BrowserClickResult {
@@ -195,6 +221,8 @@ export interface EmbeddedBrowserDriver {
   ): Promise<BrowserPageLocation>;
   snapshot(tabId: string, opts?: BrowserSnapshotOptions): Promise<BrowserPageSnapshot>;
   readNavigation?(tabId: string, target: BrowserReadNavigationTarget): Promise<BrowserReadNavigation | null>;
+  probeFormTarget?(tabId: string, target: BrowserFormTargetProbe): Promise<BrowserFormTarget | null>;
+  applyFormDraft?(tabId: string, draft: BrowserFormDraftInput): Promise<BrowserClickResult>;
   click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult>;
   type(tabId: string, target: BrowserTypeTarget): Promise<BrowserTypeResult>;
   scroll(tabId: string, direction: BrowserScrollDirection, amountPx?: number): Promise<BrowserScrollResult>;

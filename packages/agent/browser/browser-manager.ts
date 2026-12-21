@@ -20,6 +20,8 @@ import {
   type BrowserClickTarget,
   type BrowserDiagnosticsResult,
   type BrowserElementPickerPollResult,
+  type BrowserFormDraftInput,
+  type BrowserFormTarget,
   type BrowserNativeEvent,
   type BrowserNavigateAction,
   type BrowserPageContextResult,
@@ -39,6 +41,10 @@ import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts
 const MAX_ACTIONS_PER_TAB = 50;
 const GROUP_COLOR_PALETTE_SIZE = 8;
 const COMPLETED_TAB_GRACE_MS = 5 * 60_000;
+const MAX_FORM_DRAFT_FIELDS = 24;
+const MAX_FORM_DRAFT_TEXT = 32_000;
+const FORM_DRAFT_CHANGED = "网页或表单草稿已变化，请重新读取页面并核对输入内容。";
+const FORM_DRAFT_SUBMIT_UNVERIFIED = "当前页签有未提交的表单草稿。请核对并使用该表单的提交按钮，或重新打开页面清除草稿。";
 
 export const TAKEOVER_REASON_LABELS: Record<BrowserTakeoverReason, string> = {
   login: "扫码 / 账号登录",
@@ -55,6 +61,29 @@ export interface BrowserActionContext {
   rootTaskId?: string;
   channelId?: string;
   actor?: "agent" | "human";
+}
+
+interface BrowserFormOperation extends BrowserClickTarget {
+  tabId?: string;
+  context: BrowserActionContext;
+  owner: object;
+  checkAccess: () => void;
+}
+
+export interface BrowserFormSubmissionReview {
+  tabId: string;
+  pageTitle: string;
+  sourceUrl: string;
+  actionUrl: string;
+  actionLabel: string;
+  fields: Array<{ label: string; length: number; clear: boolean }>;
+}
+
+interface StagedBrowserForm {
+  runId: string;
+  owner: object;
+  fields: BrowserFormDraftInput["fields"];
+  pending: boolean;
 }
 
 export interface ResolvedBrowserOwnerLabels {
@@ -122,6 +151,8 @@ interface BrowserOpenParams {
 interface InternalBrowserTab {
   tabId: string;
   pageRevision?: number;
+  formRevision?: number;
+  formDraft?: StagedBrowserForm;
   needsSnapshot?: boolean;
   detached?: boolean;
   returned?: boolean;
@@ -151,6 +182,34 @@ interface InternalBrowserTab {
   createdAt: number;
   updatedAt: number;
   lastAgentActivityAt?: number;
+}
+
+function isSameBrowserForm(a: BrowserFormTarget, b: BrowserFormTarget): boolean {
+  return a.documentId === b.documentId && a.sourceUrl === b.sourceUrl && a.formId === b.formId
+    && a.formVersion === b.formVersion && a.formEditVersion === b.formEditVersion
+    && a.actionUrl === b.actionUrl && a.method === b.method;
+}
+
+function isSameBrowserControl(a: BrowserFormTarget, b: BrowserFormTarget): boolean {
+  return isSameBrowserForm(a, b) && a.kind === b.kind && a.controlId === b.controlId
+    && a.controlVersion === b.controlVersion && a.editVersion === b.editVersion;
+}
+
+function reviewFormLabel(value: string, fields: StagedBrowserForm["fields"], fallback: string): string {
+  let label = value;
+  for (const { text } of fields) {
+    if (text) label = label.replaceAll(text, "[已隐藏]");
+  }
+  return label.replace(/[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160) || fallback;
+}
+
+function reviewFormUrl(value: string, fields: StagedBrowserForm["fields"]): string {
+  // URL queries can carry credentials or previously submitted field values.
+  const url = new URL(value);
+  const path = url.pathname;
+  let decodedPath = path;
+  try { decodedPath = decodeURIComponent(path); } catch { /* retain original path */ }
+  return url.origin + (fields.some(({ text }) => text && (path.includes(text) || decodedPath.includes(text))) ? "/" : path.slice(0, 512));
 }
 
 function normalizeTakeoverReason(value: unknown): BrowserTakeoverReason {
@@ -256,8 +315,14 @@ export class ControlledBrowserManager {
     if (!url || url === tab.url) return;
     // Going back to the same URL must not revive a previous document's references.
     this.references.forget(tab.tabId);
+    this.invalidateFormDraft(tab);
     tab.pageRevision = (tab.pageRevision ?? 0) + 1;
     tab.url = url;
+  }
+
+  private invalidateFormDraft(tab: InternalBrowserTab) {
+    tab.formDraft = undefined;
+    tab.formRevision = (tab.formRevision ?? 0) + 1;
   }
 
   setVisibleTab(tabId: string | null) {
@@ -435,7 +500,6 @@ export class ControlledBrowserManager {
     entry: Omit<BrowserActionLogEntry, "id" | "tabId" | "at">,
   ) {
     const record: BrowserActionLogEntry = {
-      id: randomUUID(),
       tabId: tab.tabId,
       at: Date.now(),
       ...entry,
@@ -845,6 +909,7 @@ export class ControlledBrowserManager {
       const action = this.prepareAction(targetTab, params.context, true);
       if (action.wait) await action.wait;
       action.begin();
+      this.invalidateFormDraft(targetTab);
       this.updateTabUrl(targetTab, safeUrl);
       targetTab.isLoading = safeUrl !== "about:blank";
       targetTab.progress = safeUrl === "about:blank" ? 1 : 0.1;
@@ -1077,6 +1142,8 @@ export class ControlledBrowserManager {
       ? (actor === "human" ? normalizeUserAddressInput(params.url ?? "") : assertSafeHttpUrl(params.url ?? "", true))
       : undefined;
 
+    if (params.action !== "stop") this.invalidateFormDraft(tab);
+
     if (params.action === "url" && normalizedUrl) {
       this.updateTabUrl(tab, normalizedUrl);
       tab.isLoading = normalizedUrl !== "about:blank";
@@ -1270,6 +1337,158 @@ export class ControlledBrowserManager {
     }
   }
 
+  private async prepareFormOperation(params: BrowserFormOperation) {
+    const runId = params.context.runId;
+    if (!runId || params.context.actor === "human") throw new Error("表单草稿需要当前运行的浏览器授权。");
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    params.checkAccess();
+    action.begin();
+    if (tab.isLoading) throw new Error("网页仍在加载，请重新读取页面后操作表单。");
+    const draft = tab.formDraft;
+    if (draft?.pending) throw new Error("该页签的表单正在等待确认或提交。");
+    if (draft && (draft.runId !== runId || draft.owner !== params.owner)) {
+      throw new Error("此页签已有其他运行或授权的表单草稿。");
+    }
+    const expectedUrl = tab.url;
+    const expectedRevision = this.actionRevision(tab.tabId);
+    const formRevision = tab.formRevision;
+    const signal = this.runSignal(runId)!;
+    const verify = (expectedDraft = draft) => {
+      signal.throwIfAborted();
+      params.checkAccess();
+      tab.checkAccess?.();
+      if (this.tabs.get(tab.tabId) !== tab || tab.closing || tab.manualGate
+        || tab.formRevision !== formRevision || tab.formDraft !== expectedDraft) throw new Error(FORM_DRAFT_CHANGED);
+      this.verifyApprovedTarget(tab, { expectedUrl, expectedRevision });
+    };
+    return { tab, runId, draft, signal, verify };
+  }
+
+  private async probeFormTarget(tab: InternalBrowserTab, target: BrowserClickTarget, kind: "field" | "submit" | "implicit_submit") {
+    const result = await this.driver.probeFormTarget?.(tab.tabId, { ref: target.ref, selector: target.selector, kind }).catch(() => null);
+    if (!result || result.sourceUrl !== tab.url || result.kind !== (kind === "field" ? "field" : "submit")) return null;
+    if (!result.documentId || !result.formId || !result.controlId || !URL.canParse(result.sourceUrl) || !URL.canParse(result.actionUrl)) return null;
+    const source = new URL(result.sourceUrl);
+    const destination = new URL(result.actionUrl);
+    if (!/^https?:$/.test(source.protocol) || !/^https?:$/.test(destination.protocol)
+      || source.username || source.password || destination.username || destination.password) return null;
+    return result;
+  }
+
+  private updateFormFields(tab: InternalBrowserTab, draft: StagedBrowserForm | undefined,
+    target: BrowserFormTarget, input: { text: string; clear?: boolean }): StagedBrowserForm["fields"] {
+    const fields = [...(draft?.fields ?? [])];
+    const first = fields[0]?.target;
+    if (first && !isSameBrowserForm(first, target)) {
+      if (first.documentId !== target.documentId || first.formId === target.formId) {
+        this.invalidateFormDraft(tab);
+        throw new Error(FORM_DRAFT_CHANGED);
+      }
+      throw new Error(FORM_DRAFT_SUBMIT_UNVERIFIED);
+    }
+    const index = fields.findIndex((field) => field.target.controlId === target.controlId);
+    const previous = fields[index];
+    if (previous && !isSameBrowserControl(previous.target, target)) {
+      this.invalidateFormDraft(tab);
+      throw new Error(FORM_DRAFT_CHANGED);
+    }
+    const clear = input.clear !== false;
+    const field = {
+      target,
+      text: clear ? input.text : (previous?.text ?? "") + input.text,
+      clear: clear || previous?.clear === true,
+    };
+    if (index < 0) fields.push(field);
+    else fields[index] = field;
+    if (fields.length > MAX_FORM_DRAFT_FIELDS || fields.reduce((sum, value) => sum + value.text.length, 0) > MAX_FORM_DRAFT_TEXT) {
+      throw new Error("表单草稿内容过长，请缩小本次输入范围。");
+    }
+    return fields;
+  }
+
+  async tryStageFormInput(params: BrowserFormOperation & { text: string; clear?: boolean }) {
+    if (!this.driver.probeFormTarget || !this.driver.applyFormDraft) return null;
+    const { tab, runId, draft, verify } = await this.prepareFormOperation(params);
+    const target = await this.probeFormTarget(tab, params, "field");
+    verify();
+    if (!target) return null;
+    const fields = this.updateFormFields(tab, draft, target, params);
+    tab.formDraft = { runId, owner: params.owner, fields, pending: false };
+    return {
+      tabId: tab.tabId, url: tab.url, title: tab.title, ok: true as const,
+      staged: true as const, fieldCount: fields.length,
+      note: "输入已暂存为表单草稿，网页尚未修改。提交时将统一核对。",
+    };
+  }
+
+  async trySubmitFormDraft(params: BrowserFormOperation & { finalInput?: { text: string; clear?: boolean } },
+    approve: (review: BrowserFormSubmissionReview) => Promise<"approved" | "rejected">,
+  ): Promise<(BrowserClickResult & { tabId: string }) | null> {
+    if (!this.driver.probeFormTarget || !this.driver.applyFormDraft) return null;
+    const { tab, runId, draft, signal, verify } = await this.prepareFormOperation(params);
+    if (!draft && !params.finalInput) return null;
+    let fields = draft?.fields ?? [];
+    if (params.finalInput) {
+      const field = await this.probeFormTarget(tab, params, "field");
+      verify();
+      if (!field) {
+        if (draft) throw new Error(FORM_DRAFT_SUBMIT_UNVERIFIED);
+        return null;
+      }
+      fields = this.updateFormFields(tab, draft, field, params.finalInput);
+    }
+    const submit = await this.probeFormTarget(tab, params, params.finalInput ? "implicit_submit" : "submit");
+    verify();
+    if (!submit || !fields.every(({ target }) => isSameBrowserForm(target, submit))) {
+      if (draft) throw new Error(FORM_DRAFT_SUBMIT_UNVERIFIED);
+      return null;
+    }
+
+    const summarized = fields.map(({ target, text, clear }, index) => ({
+      label: reviewFormLabel(target.label, fields, `字段 ${index + 1}`), length: text.length, clear: clear !== false,
+    }));
+    const review: BrowserFormSubmissionReview = {
+      id: randomUUID(),
+      tabId: tab.tabId,
+      pageTitle: reviewFormLabel(submit.sourceTitle || tab.title, fields, "当前网页"),
+      sourceUrl: reviewFormUrl(submit.sourceUrl, fields),
+      actionUrl: reviewFormUrl(submit.actionUrl, fields),
+      actionLabel: reviewFormLabel(submit.label, fields, "提交表单"),
+      fields: summarized,
+    };
+    const pending = { runId, owner: params.owner, fields, pending: true };
+    tab.formDraft = pending;
+    let onAbort: (() => void) | undefined;
+    try {
+      const cancelled = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      if (await Promise.race([approve(review), cancelled]) !== "approved") throw new Error("用户拒绝了此次浏览器表单提交。");
+      verify(pending);
+      const result = await this.driver.applyFormDraft(tab.tabId, { submit, fields });
+      signal.throwIfAborted();
+      params.checkAccess();
+      this.updateTabUrl(tab, result.url);
+      if (result.title) tab.title = result.title;
+      this.logAction(tab, {
+        kind: "click", summary: result.ok ? `点击提交（${fields.length} 个字段）` : "表单提交失败",
+        url: tab.url, ok: result.ok, actor: "agent",
+        ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+        ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+      });
+      return {
+        ...result, tabId: tab.tabId,
+        ...(result.ok && params.verifyText ? { verification: await this.verifyText(tab, params.verifyText, params.context) } : {}),
+      };
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+      if (tab.formDraft === pending) this.invalidateFormDraft(tab);
+    }
+  }
+
   // Observe only. A missing receipt must never trigger a second click or submit.
   private async verifyText(tab: InternalBrowserTab, text: string, ctx?: BrowserActionContext) {
     if (!this.driver.verifyText) return { textFound: null };
@@ -1304,10 +1523,15 @@ export class ControlledBrowserManager {
     action.begin();
     const expectedUrl = tab.url;
     const expectedRevision = this.actionRevision(tab.tabId);
+    const draft = tab.formDraft;
+    if (params.query && draft) return null;
     const navigation = await this.driver.readNavigation(tab.tabId, params).catch(() => null);
     params.checkAccess();
     this.verifyApprovedTarget(tab, { expectedUrl, expectedRevision });
     if (!navigation || navigation.sourceUrl !== expectedUrl || !URL.canParse(expectedUrl) || !URL.canParse(navigation.url)) return null;
+    // A verified anchor can leave the page, but a native search submit button
+    // must not send the live control values instead of staged fields.
+    if ((draft || tab.formDraft) && (params.query || navigation.kind !== "link")) return null;
     const url = new URL(navigation.url);
     if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin !== new URL(expectedUrl).origin
       || url.username || url.password) return null;
@@ -1343,6 +1567,7 @@ export class ControlledBrowserManager {
     this.verifyApprovedTarget(tab, params);
     action.begin();
 
+    if (actor === "agent" && tab.formDraft) throw new Error(FORM_DRAFT_SUBMIT_UNVERIFIED);
     const res = await this.driver.click(tab.tabId, { ref: params.ref, selector: params.selector });
     this.updateTabUrl(tab, res.url);
     if (res.title) tab.title = res.title;
@@ -1380,6 +1605,7 @@ export class ControlledBrowserManager {
     this.verifyApprovedTarget(tab, params);
     action.begin();
 
+    if (actor === "agent" && params.submit && tab.formDraft) throw new Error(FORM_DRAFT_SUBMIT_UNVERIFIED);
     const res = await this.driver.type(tab.tabId, {
       ref: params.ref,
       selector: params.selector,
@@ -1470,6 +1696,7 @@ export class ControlledBrowserManager {
     if (tab.manualGate) return;
     let release!: (resume: boolean) => void;
     const promise = new Promise<boolean>((resolve) => { release = resolve; });
+    this.invalidateFormDraft(tab);
     tab.pageRevision = (tab.pageRevision ?? 0) + 1;
     tab.needsSnapshot = true;
     tab.returned = false;
@@ -1761,6 +1988,9 @@ export class ControlledBrowserManager {
   cancelRun(runId: string) {
     this.activeRuns.get(runId)?.abort(new Error("当前运行已结束或授权已撤销，网页操作已取消。"));
     this.activeRuns.delete(runId);
+    for (const tab of this.tabs.values()) {
+      if (tab.formDraft?.runId === runId) this.invalidateFormDraft(tab);
+    }
   }
 
   markRunCompleted(runId: string) {
@@ -1800,6 +2030,7 @@ export class ControlledBrowserManager {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     clearTimeout(tab.idleCloseTimer);
+    this.invalidateFormDraft(tab);
     if (this.visibleTabId === tabId) this.visibleTabId = null;
     this.releaseHumanControl(tab, false);
 
@@ -1923,7 +2154,10 @@ export class ControlledBrowserManager {
         changed = true;
       }
       if (typeof event.isLoading === "boolean" && event.isLoading !== tab.isLoading) {
-        if (event.isLoading) tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+        if (event.isLoading) {
+          this.invalidateFormDraft(tab);
+          tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+        }
         tab.isLoading = event.isLoading;
         changed = true;
       }

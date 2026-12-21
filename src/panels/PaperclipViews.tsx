@@ -74,10 +74,12 @@ import {
   approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
+  isBrowserFormSubmitApproval,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
   resolveApprovalOptions,
   resolveInboxItemSource,
+  shouldHideApprovalSummaryInExplainBlock,
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
 } from "../shared/approval-presentation";
@@ -255,12 +257,7 @@ export function DecisionCard({
     ? meta.initialDraftText
     : undefined;
   const summaryText = externalDraftText ?? approval.summary;
-  const hideSummaryInExplainBlock = Boolean(
-    !meta.isConnectorExternalSend
-    && summaryText
-    && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
-    && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
-  );
+  const hideSummaryInExplainBlock = shouldHideApprovalSummaryInExplainBlock(approval, meta, summaryText);
 
   const draft = approvalDraftState(meta, draftText, note);
   const triggerOption = async (opt: DecisionOption) => {
@@ -347,7 +344,7 @@ export function DecisionCard({
       ) : (
         summaryText && !hideSummaryInExplainBlock && (
           <p className="pp-decision-summary" data-keyline-selectable="">
-            <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
+            {isBrowserFormSubmitApproval(approval) ? summaryText : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
           </p>
         )
       )}

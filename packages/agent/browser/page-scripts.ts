@@ -1,6 +1,8 @@
 import { MAX_BROWSER_SELECTION } from "./references.ts";
 import type {
   BrowserClickTarget,
+  BrowserFormDraftInput,
+  BrowserFormTargetProbe,
   BrowserReadNavigationTarget,
   BrowserScrollDirection,
   BrowserSnapshotOptions,
@@ -44,7 +46,23 @@ const TARGET_IDENTITY = String.raw`
     ]);
 `;
 
-const RESOLVE_TARGET = String.raw`
+const ASSERT_ACTIONABLE = String.raw`
+    const assertActionable = (el, allowDisabled = false) => {
+      if (!el || el.isConnected === false) throw new Error("目标不存在，请先调用 browser_snapshot。");
+      if (el.closest?.("[inert],[hidden],[aria-hidden='true']") || (!allowDisabled &&
+          (el.disabled || el.matches?.(":disabled") || el.closest?.("[aria-disabled='true']") ||
+          el.getAttribute("aria-disabled") === "true"))) {
+        throw new Error("目标目前不可操作，请先核对页面。");
+      }
+      const style = window.getComputedStyle?.(el);
+      const bounds = el.getBoundingClientRect();
+      if ((!bounds.width && !bounds.height) || style?.visibility === "hidden" || style?.opacity === "0") {
+        throw new Error("目标不可见，请先核对页面。");
+      }
+    };
+`;
+
+const RESOLVE_ELEMENT = String.raw`
     ${TARGET_IDENTITY}
     let el;
     if (ref) {
@@ -59,16 +77,12 @@ const RESOLVE_TARGET = String.raw`
       if (matches.length > 1) throw new Error("匹配多个元素，请使用唯一 selector 或最新的 ref。");
       el = matches[0];
     }
-    if (!el) throw new Error("目标不存在，请先调用 browser_snapshot。");
-    if (el.disabled || el.matches?.(":disabled") || el.closest?.("[inert],[hidden],[aria-disabled='true'],[aria-hidden='true']") ||
-        el.getAttribute("aria-disabled") === "true") {
-      throw new Error("目标目前不可操作，请先核对页面。");
-    }
-    const style = window.getComputedStyle?.(el);
-    const bounds = el.getBoundingClientRect();
-    if ((!bounds.width && !bounds.height) || style?.visibility === "hidden" || style?.opacity === "0") {
-      throw new Error("目标不可见，请先核对页面。");
-    }
+`;
+
+const RESOLVE_TARGET = String.raw`
+    ${RESOLVE_ELEMENT}
+    ${ASSERT_ACTIONABLE}
+    assertActionable(el);
 `;
 
 const TARGET_LABEL = String.raw`
@@ -80,6 +94,133 @@ const TARGET_LABEL = String.raw`
       || element.textContent
       || element.tagName
     ).replace(/\s+/g, " ").trim().slice(0, 100);
+`;
+
+const WRITE_TEXT_CONTROL = String.raw`
+    const writeTextControl = (el, nextValue) => {
+      const proto = el.tagName === "TEXTAREA"
+        ? window.HTMLTextAreaElement?.prototype : window.HTMLInputElement?.prototype;
+      const descriptor = proto && Object.getOwnPropertyDescriptor(proto, "value");
+      if (typeof descriptor?.set === "function") descriptor.set.call(el, nextValue);
+      else el.value = nextValue;
+    };
+    const dispatchTextInput = (el, text) => {
+      if (typeof InputEvent !== "undefined") {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }));
+      } else {
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    };
+`;
+
+// Keep only node identities, structure and user-edit counters in the page.
+// Draft text remains with the host until the approved operation is applied.
+const FORM_TARGET_IDENTITY = String.raw`
+    const html = (node, tag) => node?.namespaceURI === "http://www.w3.org/1999/xhtml" && node.localName === tag;
+    const nativeSubmit = el => (html(el, "button") || html(el, "input")) && el.type === "submit";
+    const override = el => el.matches("[formaction],[formmethod],[formtarget],[formenctype],[formnovalidate]");
+    const secretControl = el => {
+      if (!html(el, "input") && !html(el, "textarea")) return false;
+      if (el.type === "hidden") return false;
+      const hints = [el.type, el.name, el.id, el.autocomplete, el.getAttribute("aria-label"), el.placeholder,
+        ...Array.from(el.labels ?? [], item => item.innerText || item.textContent)]
+        .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2");
+      return /password|passwd|passcode|one[-_ ]?time|webauthn|(?:^|[ _-])(?:otp|pin|cvv|cvc|token|secret)(?:$|[ _-])|api[-_ ]?key|private[-_ ]?key|(?:^|[ _-])cc[-_]|密码|口令|验证码|密钥|令牌|安全码/i.test(hints)
+        || el.type === "file";
+    };
+    const nativeField = el => !el.readOnly && !secretControl(el)
+      && (html(el, "textarea") || (html(el, "input") && /^(?:text|search|email|tel|url|number)$/.test(el.type)));
+    const safeLabel = (el, kind) => {
+      const raw = el.getAttribute("aria-label") || (kind === "field"
+        ? Array.from(el.labels ?? [], item => item.innerText || item.textContent).join(" ") || el.placeholder || el.name
+        : (html(el, "button") ? (el.innerText || el.textContent) : el.getAttribute("value")));
+      const text = String(raw || "").replace(/[\s\p{Cf}]+/gu, " ").trim();
+      return text && !/[?#]|:\/\//.test(text) ? text.slice(0, 80) : (kind === "submit" ? "提交表单" : "表单字段");
+    };
+    const formTarget = form => {
+      if (!html(form, "form") || !form.isConnected) return null;
+      const target = form.getAttribute("target") || document.querySelector("base[target]")?.getAttribute("target") || "";
+      if (target && target.toLowerCase() !== "_self") return null;
+      const method = form.method.toLowerCase();
+      if (method !== "get" && method !== "post") return null;
+      const action = new URL(form.action, location.href);
+      if (!/^https?:$/.test(action.protocol) || action.username || action.password) return null;
+      const controls = Array.from(form.elements);
+      if (controls.some(secretControl)) return null;
+      return { controls, actionUrl: action.href, method };
+    };
+    const nextToken = state => String(++state.nextToken);
+    const identity = (state, node) => {
+      let id = state.ids.get(node);
+      if (!id) {
+        id = nextToken(state);
+        state.ids.set(node, id);
+      }
+      return id;
+    };
+    const version = (state, node, signature) => {
+      let record = state.versions.get(node);
+      if (!record || record.signature !== signature) {
+        record = { signature, token: nextToken(state) };
+        state.versions.set(node, record);
+      }
+      return record.token;
+    };
+    const formState = create => {
+      const stored = window.__keylineFormDraftTargets;
+      if (stored?.document === document) return stored;
+      if (!create) return null;
+      const state = {
+        document,
+        documentId: Array.from(crypto.getRandomValues(new Uint32Array(4)), value => value.toString(16).padStart(8, "0")).join(""),
+        ids: new WeakMap(),
+        versions: new WeakMap(),
+        userEdits: new WeakMap(),
+        nextToken: 0,
+      };
+      const markEdit = event => {
+        if (!event.isTrusted || !event.target) return;
+        const control = event.target;
+        state.userEdits.set(control, (state.userEdits.get(control) || 0) + 1);
+        const form = control.form || control.closest?.("form");
+        if (form) state.userEdits.set(form, (state.userEdits.get(form) || 0) + 1);
+      };
+      document.addEventListener("input", markEdit, true);
+      document.addEventListener("change", markEdit, true);
+      window.__keylineFormDraftTargets = state;
+      return state;
+    };
+    const describeTarget = (state, form, control, kind) => {
+      const target = formTarget(form);
+      if (!target || control?.form !== form || !target.controls.includes(control)
+        || (kind === "field" ? !nativeField(control) : !nativeSubmit(control) || override(control))) return null;
+      assertActionable(control, kind === "submit");
+      const label = safeLabel(control, kind);
+      const { controls, actionUrl, method } = target;
+      return {
+        kind,
+        documentId: state.documentId,
+        sourceUrl: location.href,
+        sourceTitle: document.title,
+        formId: identity(state, form),
+        formVersion: version(state, form, JSON.stringify([
+          actionUrl, method, form.enctype, form.acceptCharset, form.noValidate, form.getAttribute("onsubmit"),
+          controls.map(el => [identity(state, el), el.name, el.type, nativeSubmit(el) ? null : el.disabled, el.readOnly]),
+        ])),
+        formEditVersion: state.userEdits.get(form) || 0,
+        controlId: identity(state, control),
+        controlVersion: version(state, control, JSON.stringify([
+          label, control.id, control.name, control.type, control.autocomplete, control.required,
+          control.getAttribute("onclick"), control.getAttribute("data-action"), control.getAttribute("data-method"),
+          control.getAttribute("min"), control.getAttribute("max"), control.getAttribute("pattern"),
+          control.getAttribute("maxlength"), control.getAttribute("minlength"),
+        ])),
+        editVersion: state.userEdits.get(control) || 0,
+        actionUrl,
+        method,
+        label,
+      };
+    };
 `;
 
 // Keep serialized replies small enough that a continuation cursor survives
@@ -335,11 +476,13 @@ export function buildReadNavigationScript(target: BrowserReadNavigationTarget): 
         || node.onclick || node.onsubmit;
       const methodIntent = /^(?:submit|save|merge|delete|destroy|remove|publish|approve|reject|send|deploy|pay|logout|sign.out|update|confirm|revert)(?:$|\b)|^(?:提交|保存|合并|删除|移除|发布|批准|拒绝|发送|部署|支付|退出登录|确认|撤销)/i;
       let destination;
+      let kind;
       if (!query && html(el, "a") && el.hasAttribute("href")) {
         const role = el.getAttribute("role");
         if ((role && role !== "link") || !targetsSelf(el) || customAction(el) || el.matches("[download],[ping]")
           || methodIntent.test(label(el))) return "null";
         destination = new URL(el.href);
+        kind = "link";
       } else {
         const form = el.form;
         if (!html(form, "form") || form.getAttribute("method")?.toLowerCase() !== "get"
@@ -364,6 +507,7 @@ export function buildReadNavigationScript(target: BrowserReadNavigationTarget): 
         if (input.required && !value) return "null";
         destination = new URL(form.action);
         destination.search = new URLSearchParams([[input.name, value]]).toString();
+        kind = "query";
       }
       if ((destination.protocol !== "https:" && destination.protocol !== "http:") || destination.origin !== source.origin
         || destination.username || destination.password || destination.href === source.href || destination.hash
@@ -372,9 +516,110 @@ export function buildReadNavigationScript(target: BrowserReadNavigationTarget): 
       for (const key of ["action", "method"]) {
         if (destination.searchParams.getAll(key).some(value => methodIntent.test(value))) return "null";
       }
-      return JSON.stringify({ sourceUrl: source.href, url: destination.href, label: label(el) });
+      return JSON.stringify({ kind, sourceUrl: source.href, url: destination.href, label: label(el) });
     } catch {
       return "null";
+    }
+  })()`;
+}
+
+export function buildProbeFormTargetScript(target: BrowserFormTargetProbe): string {
+  const getSearch = target.kind === "field"
+    ? buildReadNavigationScript({ ref: target.ref, selector: target.selector, query: { text: "search", append: false } })
+    : '"null"';
+  return String.raw`(() => {
+    try {
+      const ref = ${JSON.stringify(target.ref ?? "")};
+      const selector = ${JSON.stringify(target.selector ?? "")};
+      const requested = ${JSON.stringify(target.kind)};
+      ${RESOLVE_ELEMENT}
+      ${ASSERT_ACTIONABLE}
+      ${FORM_TARGET_IDENTITY}
+      const form = el?.form;
+      const target = formTarget(form);
+      if (!target) return "null";
+      let control = el;
+      if (requested === "implicit_submit") {
+        if (!nativeField(el)) return "null";
+        assertActionable(el);
+        const submitters = target.controls.filter(nativeSubmit);
+        if (submitters.length !== 1) return "null";
+        [control] = submitters;
+      }
+      if (requested === "field" && el.type === "search" && target.method === "get"
+        && JSON.parse(${getSearch})) return "null";
+      const kind = requested === "field" ? "field" : "submit";
+      return JSON.stringify(describeTarget(formState(true), form, control, kind));
+    } catch {
+      return "null";
+    }
+  })()`;
+}
+
+export function buildApplyFormDraftScript(draft: BrowserFormDraftInput): string {
+  return String.raw`(() => {
+    const reply = (ok, detail) => JSON.stringify({
+      ok, url: String(location.href || ""), title: String(document.title || ""), ...detail,
+    });
+    const changed = () => reply(false, { error: "表单、字段或提交目标已变化。已停止提交，请重新读取网页。" });
+    try {
+      const draft = ${JSON.stringify(draft)};
+      ${ASSERT_ACTIONABLE}
+      ${FORM_TARGET_IDENTITY}
+      ${WRITE_TEXT_CONTROL}
+      const state = formState(false);
+      if (!state || !draft.fields.length || state.documentId !== draft.submit.documentId) return changed();
+      const form = Array.from(document.forms).find(node => state.ids.get(node) === draft.submit.formId);
+      const target = formTarget(form);
+      if (!target) return changed();
+      const sameTarget = (current, expected) => current && [
+        "kind", "documentId", "sourceUrl", "formId", "formVersion", "formEditVersion", "controlId", "controlVersion",
+        "editVersion", "actionUrl", "method",
+      ].every(key => current[key] === expected[key]);
+      const find = expected => target.controls.find(node => state.ids.get(node) === expected.controlId);
+      const submit = find(draft.submit);
+      const canSubmit = () => sameTarget(describeTarget(state, form, submit, "submit"), draft.submit);
+      if (!canSubmit()) return changed();
+      const fields = draft.fields.map(({ target, text, clear }) => {
+        const node = find(target);
+        return { node, target, text, value: (clear === false ? node?.value ?? "" : "") + text };
+      });
+      const fieldMatches = field => sameTarget(describeTarget(state, form, field.node, "field"), field.target);
+      if (new Set(fields.map(field => field.node)).size !== fields.length || !fields.every(fieldMatches)) return changed();
+
+      // A page may request submission while handling input. Suppress its
+      // default action and stop here rather than clicking a second time.
+      let prematureSubmit = false;
+      const onSubmit = event => {
+        if (event.target !== form) return;
+        prematureSubmit = true;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener("submit", onSubmit, true);
+      try {
+        for (const field of fields) {
+          if (!canSubmit() || !fieldMatches(field)) return changed();
+          writeTextControl(field.node, field.value);
+          if (field.node.value !== field.value) return changed();
+          dispatchTextInput(field.node, field.text);
+          if (prematureSubmit || !canSubmit() || !fieldMatches(field) || field.node.value !== field.value) return changed();
+          field.node.dispatchEvent(new Event("change", { bubbles: true }));
+          if (prematureSubmit) return changed();
+        }
+      } finally {
+        document.removeEventListener("submit", onSubmit, true);
+      }
+      if (!canSubmit() || !fields.every(field => fieldMatches(field) && field.node.value === field.value)) return changed();
+      assertActionable(submit);
+      // Once the approved click is attempted, require a fresh submitter probe.
+      state.versions.delete(submit);
+      const click = window.HTMLElement?.prototype.click;
+      if (typeof click === "function") click.call(submit);
+      else submit.click();
+      return reply(true, { clickedLabel: draft.submit.label });
+    } catch {
+      return changed();
     }
   })()`;
 }
@@ -445,6 +690,7 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
     const shouldSubmit = ${submitFlag ? "true" : "false"};
 
     ${RESOLVE_TARGET}
+    ${WRITE_TEXT_CONTROL}
     if (el.readOnly) throw new Error("目标为只读输入框。");
     if (el.scrollIntoView) {
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
@@ -467,20 +713,8 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
       if (tag === "input" && /^(checkbox|radio|file|button|submit|reset|image|hidden)$/.test(el.type)) {
         throw new Error("该类控件不支持文本输入。");
       }
-      const proto = tag === "textarea"
-        ? window.HTMLTextAreaElement && window.HTMLTextAreaElement.prototype
-        : window.HTMLInputElement && window.HTMLInputElement.prototype;
-      const descriptor = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
-      if (descriptor && typeof descriptor.set === "function") {
-        descriptor.set.call(el, nextValue);
-      } else {
-        el.value = nextValue;
-      }
-      if (typeof InputEvent !== "undefined") {
-        el.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, data: text, inputType: "insertText" }));
-      } else {
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-      }
+      writeTextControl(el, nextValue);
+      dispatchTextInput(el, text);
       el.dispatchEvent(new Event("change", { bubbles: true }));
     } else if (el.isContentEditable) {
       el.textContent = nextValue;
