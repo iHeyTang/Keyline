@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -12,6 +11,7 @@ import { runLegacyTableRebuildsFkOff } from "./migrations/index.ts";
 import { SkillSyncService, extractZipSafely, parseGitSkillLocation, parseSkillHubLocation } from "./skill-sync.ts";
 import { SkillStore } from "./skills.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 /** Minimal valid ZIP builder (Deflate) for deterministic cross-platform offline tests. */
 function makeZip(entries) {
@@ -58,12 +58,6 @@ function makeZip(entries) {
   eocd.writeUInt32LE(offset, 16);
 
   return Buffer.concat([...localParts, cdBuf, eocd]);
-}
-
-function tempDir(t, prefix = "keyline-skill-sync-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
 }
 
 function git(cwd, args) {
@@ -134,7 +128,7 @@ test("parseGitSkillLocation parses GitHub URLs, shorthands, and rejects unsafe s
 });
 
 test("SkillSyncService tracks per-subpath Tree SHAs without monorepo false positives and guards local edits", async (t) => {
-  const root = tempDir(t);
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-skill-sync-");
   const remoteBare = join(root, "remote.git");
   const workRepo = join(root, "work");
   const managedSkillsDir = join(root, "managed-skills");
@@ -163,11 +157,12 @@ test("SkillSyncService tracks per-subpath Tree SHAs without monorepo false posit
   writeFileSync(join(workRepo, "skills", "beta-skill", "references", "spec.md"), "# Spec v1\n");
 
   git(workRepo, ["add", "-A"]);
+  git(workRepo, ["update-index", "--chmod=+x", "skills/alpha-skill/scripts/run.sh"]);
   git(workRepo, ["commit", "-m", "feat: add alpha and beta skills"]);
   git(workRepo, ["push", "-u", "origin", "main"]);
 
   const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
+  onCleanup(() => db.close());
   const store = new SkillStore(db, managedSkillsDir);
   store.initialize();
   const sync = new SkillSyncService(store, cacheDir, { allowFileScheme: true });
@@ -195,7 +190,9 @@ test("SkillSyncService tracks per-subpath Tree SHAs without monorepo false posit
   });
   assert.equal(alphaInstalled.id, "alpha-skill");
   assert.equal(alphaInstalled.fileCount, 2); // SKILL.md + scripts/run.sh (.keyline-source.json excluded)
-  assert.ok((statSync(join(managedSkillsDir, "alpha-skill", "scripts", "run.sh")).mode & 0o100) !== 0);
+  const installedScript = join(managedSkillsDir, "alpha-skill", "scripts", "run.sh");
+  assert.equal(readFileSync(installedScript, "utf8").replaceAll("\r\n", "\n"), readFileSync(alphaScript, "utf8"));
+  assert.equal(Boolean(statSync(installedScript).mode & 0o100), process.platform !== "win32");
   assert.equal(alphaInstalled.upstream?.updateAvailable, false);
   assert.equal(alphaInstalled.upstream?.localModified, false);
   assert.equal(betaInstalled.id, "beta-skill");
@@ -252,11 +249,11 @@ test("SkillSyncService tracks per-subpath Tree SHAs without monorepo false posit
 });
 
 test("SkillStore ships only Keyline built-in skills by default and preserves pre-existing personal skills", (t) => {
-  const root = tempDir(t);
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-skill-sync-");
   const managedDir = join(root, "skills");
 
   const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
+  onCleanup(() => db.close());
 
   runLegacyTableRebuildsFkOff(db);
   const store = new SkillStore(db, managedDir);
@@ -318,7 +315,7 @@ test("SkillStore ships only Keyline built-in skills by default and preserves pre
 });
 
 test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin from locally imported folders", async (t) => {
-  const root = tempDir(t, "keyline-local-git-skill-");
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-local-git-skill-");
   const remoteBare = join(root, "remote.git");
   const localClone = join(root, "local-clone");
   const managedDir = join(root, "managed");
@@ -341,7 +338,7 @@ test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin f
   git(localClone, ["remote", "set-url", "origin", remoteUrl]);
 
   const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
+  onCleanup(() => db.close());
   runLegacyTableRebuildsFkOff(db);
   const store = new SkillStore(db, managedDir);
   store.initialize();
@@ -353,6 +350,7 @@ test("attachDetectedLocalProvenance automatically recognizes GitHub/Git origin f
   assert.ok(attached?.upstream, "should auto-detect git provenance from local folder");
   assert.equal(attached.upstream.repoUrl, remoteUrl);
   assert.equal(attached.upstream.subpath, "skills/local-tracked");
+  assert.equal(store.getUpstreamSource(imported.id).installedCommitSha, git(localClone, ["rev-parse", "HEAD"]).trim());
   assert.equal(attached.upstream.updateAvailable, false);
   assert.equal(attached.upstream.localModified, false);
 
@@ -378,7 +376,7 @@ test("parseSkillHubLocation parses SkillHub URLs, @namespace/slug, and rejects n
 });
 
 test("extractZipSafely blocks Zip Slip and symlinks while preserving executable bits", (t) => {
-  const dir = tempDir(t, "keyline-zip-");
+  const { dir } = createTemporaryDirectory(t, "keyline-zip-");
   const badSlip = makeZip([{ name: "../../escape.txt", content: "evil" }]);
   assert.throws(() => extractZipSafely(badSlip, join(dir, "slip")), /非法相对路径/);
 
@@ -393,7 +391,9 @@ test("extractZipSafely blocks Zip Slip and symlinks while preserving executable 
     { name: "scripts/run.sh", content: "#!/bin/sh\necho hi\n", mode: 0o100755 },
   ]);
   const extracted = extractZipSafely(goodZip, join(dir, "ok"));
-  assert.ok((statSync(join(extracted, "scripts", "run.sh")).mode & 0o100) !== 0);
+  const script = join(extracted, "scripts", "run.sh");
+  assert.equal(readFileSync(script, "utf8"), "#!/bin/sh\necho hi\n");
+  assert.equal(Boolean(statSync(script).mode & 0o100), process.platform !== "win32");
 });
 
 test("SkillSyncService integrates SkillHub search, ZIP install, _meta.json auto-detection, batch update checks, and DB migration", async (t) => {
@@ -461,11 +461,11 @@ test("SkillSyncService integrates SkillHub search, ZIP install, _meta.json auto-
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
 
-  const root = tempDir(t, "keyline-sh-");
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-sh-");
   const managedDir = join(root, "skills");
   const cacheDir = join(root, "cache");
   const db = new DatabaseSync(":memory:");
-  t.after(() => db.close());
+  onCleanup(() => db.close());
 
   // Seed legacy agent_skill_sources schema WITHOUT 'skillhub' to test migration!
   db.exec(`CREATE TABLE agent_skill_sources (
@@ -529,11 +529,12 @@ test("SkillSyncService integrates SkillHub search, ZIP install, _meta.json auto-
 });
 
 test("AgentStore migrates legacy agent_skill_sources schema inside its startup transaction without nesting error", (t) => {
-  const dataDir = tempDir(t, "keyline-agent-store-mig-");
+  const { dir: dataDir, onCleanup } = createTemporaryDirectory(t, "keyline-agent-store-mig-");
   const dbPath = join(dataDir, "agent.sqlite");
 
   // Simulate an existing pre-skillhub agent.sqlite containing a legacy agent_skill_sources table + row.
   const seedDb = new DatabaseSync(dbPath);
+  const unregisterSeedDb = onCleanup(() => seedDb.close());
   seedDb.exec(`CREATE TABLE agent_skill_sources (
     skill_id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK(kind IN ('github', 'git')),
@@ -551,10 +552,11 @@ test("AgentStore migrates legacy agent_skill_sources schema inside its startup t
   ) VALUES (?, 'github', ?, ?, 'main', 'skills/legacy', 'tree1', 'commit1', 'hash1', 1700000000000, 1)`)
     .run("legacy-github-skill", "https://github.com/example/repo.git", "example/repo");
   seedDb.close();
+  unregisterSeedDb();
 
   // Opening AgentStore runs SkillStore.initialize() inside AgentStore's BEGIN IMMEDIATE transaction.
   const agentStore = new AgentStore(dataDir);
-  t.after(() => agentStore.close());
+  onCleanup(() => agentStore.close());
 
   const migratedRow = agentStore.skills.getUpstreamSource("legacy-github-skill");
   assert.equal(migratedRow?.kind, "github");

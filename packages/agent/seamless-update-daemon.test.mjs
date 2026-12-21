@@ -1,21 +1,15 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { AsyncCommandManager } from "./async-command-manager.ts";
 import { AgentDaemonServer } from "./daemon-server.ts";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t, prefix = "keyline-seamless-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 25) {
   return new Promise((resolve, reject) => {
@@ -41,7 +35,11 @@ function waitUntil(predicate, timeoutMs = 6_000, intervalMs = 25) {
   });
 }
 
-function connectUdsClient(socketPath) {
+function daemonSocketPath(dir) {
+  return process.platform === "win32" ? `\\\\.\\pipe\\${basename(dir)}` : join(dir, "d.sock");
+}
+
+function connectDaemonClient(socketPath) {
   return new Promise((resolve, reject) => {
     const socket = net.createConnection(socketPath);
     const messages = [];
@@ -92,8 +90,8 @@ function connectUdsClient(socketPath) {
 }
 
 test("AgentDaemonServer authenticates via Bearer token, hot-swaps UI hosts, queues retryable hostCalls across reconnect, and shuts down cleanly", async (t) => {
-  const dir = tempDir(t, "keyline-daemon-uds-");
-  const socketPath = join(dir, "d.sock");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-daemon-uds-");
+  const socketPath = daemonSocketPath(dir);
   let reattachCount = 0;
 
   const daemon = new AgentDaemonServer({
@@ -107,23 +105,23 @@ test("AgentDaemonServer authenticates via Bearer token, hot-swaps UI hosts, queu
       if (reattached) reattachCount += 1;
     },
   });
-  t.after(async () => {
-    await daemon.shutdown();
-  });
+  onCleanup(() => daemon.shutdown());
 
   const manifest = await daemon.start();
   assert.equal(manifest.runtimeHash, "hash-abc-123");
   assert.ok(existsSync(join(dir, "agent-daemon.json")));
 
   // 1. Unauthorized client is rejected immediately.
-  const badClient = await connectUdsClient(socketPath);
+  const badClient = await connectDaemonClient(socketPath);
+  onCleanup(() => badClient.close());
   badClient.send({ type: "hello", token: "wrong-token", clientRole: "host" });
   const badReply = await badClient.nextMessage();
   assert.equal(badReply.type, "error");
   badClient.close();
 
   // 2. First authorized host connects and runs RPC.
-  const host1 = await connectUdsClient(socketPath);
+  const host1 = await connectDaemonClient(socketPath);
+  onCleanup(() => host1.close());
   host1.send({ type: "hello", token: manifest.token, clientRole: "host" });
   const welcome1 = await host1.nextMessage();
   assert.equal(welcome1.type, "welcome");
@@ -148,8 +146,8 @@ test("AgentDaemonServer authenticates via Bearer token, hot-swaps UI hosts, queu
   );
 
   // 4. New UI host2 connects and immediately receives the queued hostCall and replies!
-  const host2 = await connectUdsClient(socketPath);
-  t.after(() => host2.close());
+  const host2 = await connectDaemonClient(socketPath);
+  onCleanup(() => host2.close());
   host2.send({ type: "hello", token: manifest.token, clientRole: "host" });
   const welcome2 = await host2.nextMessage();
   assert.equal(welcome2.type, "welcome");
@@ -167,26 +165,27 @@ test("AgentDaemonServer authenticates via Bearer token, hot-swaps UI hosts, queu
   // 5. Daemon shutdown cleans up socket & manifest files.
   await daemon.shutdown();
   assert.equal(existsSync(join(dir, "agent-daemon.json")), false);
-  assert.equal(existsSync(socketPath), false);
+  if (process.platform !== "win32") assert.equal(existsSync(socketPath), false);
+  await assert.rejects(connectDaemonClient(socketPath));
 });
 
 test("a replacement host receives a fresh browser inventory call even when the old host never replied", async (t) => {
-  const dir = tempDir(t, "keyline-daemon-uds-");
-  const socketPath = join(dir, "d.sock");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-daemon-uds-");
+  const socketPath = daemonSocketPath(dir);
   const daemon = new AgentDaemonServer({
     dataDir: dir, socketPath, runtimeHash: "test", version: "test", handleRpc: () => null,
   });
-  t.after(() => daemon.shutdown());
+  onCleanup(() => daemon.shutdown());
   const { token } = await daemon.start();
-  const oldHost = await connectUdsClient(socketPath);
-  t.after(() => oldHost.close());
+  const oldHost = await connectDaemonClient(socketPath);
+  onCleanup(() => oldHost.close());
   oldHost.send({ type: "hello", token, clientRole: "host" });
   await oldHost.nextMessage();
 
   const cancelled = assert.rejects(daemon.callHost("browser_tab_list", {}), /已断开连接/);
   assert.equal((await oldHost.nextMessage()).method, "browser_tab_list");
-  const newHost = await connectUdsClient(socketPath);
-  t.after(() => newHost.close());
+  const newHost = await connectDaemonClient(socketPath);
+  onCleanup(() => newHost.close());
   newHost.send({ type: "hello", token, clientRole: "host" });
   assert.equal((await newHost.nextMessage()).reattached, true);
   await Promise.race([
@@ -202,10 +201,11 @@ test("a replacement host receives a fresh browser inventory call even when the o
 
 test("AsyncCommandManager preserves detached POSIX commands across restart and reattaches both running and already-finished jobs", async (t) => {
   if (process.platform === "win32") return;
-  const dir = tempDir(t, "keyline-acmd-reattach-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acmd-reattach-");
   const logDir = join(dir, "logs");
 
   const mgr1 = new AsyncCommandManager({ logDir });
+  const unregisterMgr1Cleanup = onCleanup(() => mgr1.close());
   const runningJob = mgr1.start({
     command: "sleep 0.6; echo SURVIVED_RESTART_OK",
     label: "跨重启长命令",
@@ -228,6 +228,7 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
   const preserved = mgr1.prepareForRestart();
   assert.equal(preserved.length, 2);
   mgr1.close({ preserveRunning: true });
+  unregisterMgr1Cleanup();
 
   // Wait long enough for quickDuringRestart to finish while NO manager is running,
   // while runningJob is still alive!
@@ -241,7 +242,7 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
     logDir,
     onJobFinished: (snap) => finished.push(snap),
   });
-  t.after(() => mgr2.close());
+  onCleanup(() => mgr2.close());
 
   const reattach = mgr2.reattachPersistedJobs();
   assert.equal(reattach.jobIds.length, 2);
@@ -262,8 +263,9 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
 });
 
 test("Planned restart checkpoint suppresses abnormal-exit crash modal and silently auto-resumes paused matters and direct chats on boot", async (t) => {
-  const dir = tempDir(t, "keyline-planned-resume-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-planned-resume-");
   const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   seedTestTeam(store1.workspace);
 
   const cliScript = join(dir, "mock-resume-cli.mjs");
@@ -316,6 +318,7 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
   }, "总结接口变更");
 
   const engine1 = new AgentEngine(store1, async () => ({ ok: true }), () => {});
+  const unregisterEngine1Cleanup = onCleanup(() => engine1.close());
   const prepared = engine1.handle("prepare_planned_restart", {
     reason: "update_restart",
     autoResume: true,
@@ -325,7 +328,9 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
   assert.equal(prepared.ok, true);
   assert.equal(prepared.interruptedCount, 2);
   engine1.close({ preserveAsyncCommands: true });
+  unregisterEngine1Cleanup();
   store1.close();
+  unregisterStore1Cleanup();
 
   // Even if next boot sees an `app_crash` session flag, the planned restart checkpoint takes precedence:
   // NO crash modal, and both items silently auto-resume!
@@ -334,6 +339,7 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
     launchSessionId: "sess-2",
     previousSessionId: "sess-1",
   });
+  onCleanup(() => store2.close());
   assert.equal(store2.getPendingAbnormalExitRecovery(), null, "planned restart must NOT trigger abnormal-exit crash modal");
 
   const customEvents = [];
@@ -344,10 +350,7 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
     (event, payload) => customEvents.push({ event, payload }),
     { plannedResumeDelayMs: 20 },
   );
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  onCleanup(() => engine2.close());
 
   const resumedEvent = await waitUntil(
     () => customEvents.find((e) => e.event === "agent-update-resumed"),
@@ -369,8 +372,9 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
 });
 
 test("Planned restart interrupting a running subtask never triggers failure_report recovery and emits a unified resume notice before the resumed subtask", async (t) => {
-  const dir = tempDir(t, "keyline-planned-subtask-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-planned-subtask-");
   const store1 = new AgentStore(dir, { abnormalExitReason: "none", launchSessionId: "sess-1" });
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   seedTestTeam(store1.workspace);
 
   const cliScript = join(dir, "mock-subtask-resume-cli.mjs");
@@ -433,6 +437,7 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
   }, "修复诊断测试", sub.id);
 
   const engine1 = new AgentEngine(store1, async () => ({ ok: true }), () => {});
+  const unregisterEngine1Cleanup = onCleanup(() => engine1.close());
   const prepared = engine1.handle("prepare_planned_restart", {
     reason: "update_restart",
     autoResume: true,
@@ -455,7 +460,9 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
   assert.equal(store1.background.task(matter.id).recoveryAttempts ?? 0, 0);
 
   engine1.close({ preserveAsyncCommands: true });
+  unregisterEngine1Cleanup();
   store1.close();
+  unregisterStore1Cleanup();
 
   // Boot next session: auto-resume retries the interrupted subtask and emits the unified system notice before it.
   const store2 = new AgentStore(dir, {
@@ -463,6 +470,7 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
     launchSessionId: "sess-2",
     previousSessionId: "sess-1",
   });
+  onCleanup(() => store2.close());
   const customEvents = [];
   const engine2 = new AgentEngine(
     store2,
@@ -471,10 +479,7 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
     (event, payload) => customEvents.push({ event, payload }),
     { plannedResumeDelayMs: 20 },
   );
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  onCleanup(() => engine2.close());
 
   await waitUntil(() => customEvents.find((e) => e.event === "agent-update-resumed"), 5_000);
   await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 5_000);
@@ -499,13 +504,14 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
 
 test("Staged update registration, runtime_work_status, Drain mode pause, and automatic swap trigger work end-to-end", async (t) => {
   if (process.platform === "win32") return;
-  const dir = tempDir(t, "keyline-drain-update-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-drain-update-");
   const stagedBundleDir = join(dir, ".Keyline Dev.staged.app");
   const targetBundleDir = join(dir, "Keyline Dev.app");
   mkdirSync(stagedBundleDir, { recursive: true });
   mkdirSync(targetBundleDir, { recursive: true });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
 
   const hostCalls = [];
@@ -520,10 +526,7 @@ test("Staged update registration, runtime_work_status, Drain mode pause, and aut
     (event, payload) => customEvents.push({ event, payload }),
     { runtimeHash: "hash-current-v1", daemonMode: true },
   );
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Start a running async command so the engine is BUSY.
   const cmd = engine.asyncCommands.start({
@@ -582,7 +585,7 @@ test("Staged update registration, runtime_work_status, Drain mode pause, and aut
     agentId: "agent:coder",
     wakeOnComplete: false,
   });
-  t.after(() => engine.asyncCommands.cancel(cmd2.jobId, { suppressWakeup: true }));
+  onCleanup(() => engine.asyncCommands.cancel(cmd2.jobId, { suppressWakeup: true }));
 
   const uiOnlyState = engine.handle("staged_update_register", {
     stagedBundlePath: stagedBundleDir,
@@ -604,19 +607,20 @@ test("Staged update registration, runtime_work_status, Drain mode pause, and aut
 });
 
 test("a direct host update must never also launch a previous staged update while exiting", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-seamless-");
   const stagedBundlePath = join(dir, ".Keyline Dev.staged.app");
   const targetBundlePath = join(dir, "Keyline Dev.app");
   mkdirSync(stagedBundlePath);
   mkdirSync(targetBundlePath);
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const calls = [];
   const engine = new AgentEngine(store, async method => {
     calls.push(method);
     return { ok: true };
   }, () => {}, () => {}, { runtimeHash: "current", daemonMode: true });
-  t.after(() => { engine.close(); store.close(); });
+  onCleanup(() => engine.close());
   engine.handle("staged_update_register", {
     stagedBundlePath, targetBundlePath, bundleId: "dev.keyline.launcher.dev",
     version: "0.4.0", revision: "old-staged", agentRuntimeHash: "old",
@@ -629,12 +633,13 @@ test("a direct host update must never also launch a previous staged update while
 });
 
 test("a rejected swap allows later work and a single retry", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-seamless-");
   const stagedBundlePath = join(dir, ".Keyline Dev.staged.app");
   const targetBundlePath = join(dir, "Keyline Dev.app");
   mkdirSync(stagedBundlePath);
   mkdirSync(targetBundlePath);
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const calls = [];
   const engine = new AgentEngine(store, async method => {
@@ -642,7 +647,7 @@ test("a rejected swap allows later work and a single retry", async (t) => {
     if (calls.length === 1) throw new Error("busy");
     return { ok: true };
   }, () => {}, () => {}, { runtimeHash: "current", daemonMode: true });
-  t.after(() => { engine.close(); store.close(); });
+  onCleanup(() => engine.close());
   engine.handle("staged_update_register", {
     stagedBundlePath, targetBundlePath, bundleId: "dev.keyline.launcher.dev",
     version: "0.4.0", revision: "old-staged", agentRuntimeHash: "old",

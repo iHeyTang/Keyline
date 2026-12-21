@@ -20,14 +20,18 @@ import {
 } from "./plugins/index.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { trackChildProcesses } from "./test-child-processes.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
 function createHarness(t, opts = {}) {
-  const dir = makeTempDir("keyline-plugin-conn-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-plugin-conn-");
+  const liveChildren = trackChildProcesses(t, dir, onCleanup);
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const agent = store.workspace.listAgents()[0];
   const triggers = [];
   const logs = [];
@@ -57,19 +61,15 @@ function createHarness(t, opts = {}) {
     },
     onRequestExternalSendApproval: () => {},
   });
+  onCleanup(() => manager.close());
   const registry = new KeylinePluginRegistry({
     dataDir: dir,
     connectorManager: manager,
     disableSandbox: opts.disableSandbox ?? true,
     onLog: (slug, level, message) => logs.push({ slug, level, message }),
   });
-  t.after(async () => {
-    await registry.stopAll({ preserveDetachedSidecars: false });
-    manager.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  return { dir, store, agent, manager, registry, triggers, logs };
+  onCleanup(() => registry.stopAll({ preserveDetachedSidecars: false }));
+  return { dir, store, agent, manager, registry, triggers, logs, liveChildren };
 }
 
 function packPersonalConnectorFixture(t) {
@@ -101,6 +101,8 @@ function packPersonalConnectorFixture(t) {
     },
   }));
   writeFileSync(join(srcDir, "bridge.mjs"), `
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 const lines = createInterface({ input: process.stdin });
 const emit = frame => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\\n");
@@ -110,6 +112,10 @@ lines.on("line", (line) => {
   const reply = result => emit({ id, result });
   switch (method) {
     case "initialize":
+      if (existsSync(join(process.env.KEYLINE_PLUGIN_DATA_DIR, "pause-initialize"))) {
+        writeFileSync(join(process.env.KEYLINE_PLUGIN_DATA_DIR, "initialize-started"), "");
+        return;
+      }
       return reply({ protocolVersion: 1 });
     case "verify":
       return reply({ ok: true, externalAppId: "fixture-account", externalActorId: "fixture-self" });
@@ -164,7 +170,7 @@ test("a personal connector cannot send from a different logged-in account", asyn
 });
 
 test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboarding, live stream, outbound reply, toggle, uninstall", async (t) => {
-  const { agent, manager, registry, store, triggers } = createHarness(t);
+  const { agent, manager, registry, store, triggers, liveChildren } = createHarness(t);
   const packed = packPersonalConnectorFixture(t);
   const slug = packed.manifest.slug;
   const platform = "ext:" + slug;
@@ -249,9 +255,18 @@ test("full .kplugin connector lifecycle: pack, inspect, SHA-256 import, QR onboa
 
   assert.equal((await registry.togglePlugin(slug, false)).enabled, false);
   assert.equal(manager.hasPlatform(platform), false);
+  writeFileSync(join(installed.dataDir, "pause-initialize"), "");
   assert.equal((await registry.togglePlugin(slug, true)).enabled, true);
   assert.equal(manager.hasPlatform(platform), true);
+  const restartDeadline = Date.now() + 5_000;
+  const initializeMarker = join(installed.dataDir, "initialize-started");
+  while (Date.now() < restartDeadline && !existsSync(initializeMarker)) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  assert.ok(existsSync(initializeMarker), "re-enable should launch an initializing worker");
+  assert.ok(liveChildren().length > 0);
   await registry.uninstallPlugin(slug, { purgeData: true });
+  assert.equal(liveChildren().length, 0);
   assert.equal(manager.hasPlatform(platform), false);
   assert.deepEqual(registry.listPlugins(), []);
   assert.equal(existsSync(installed.packageDir), false);
@@ -919,8 +934,10 @@ rl.on("line", async (line) => {
 });
 
 test("personal-account IM DM policies: allowlist matches allowChatIds and open + require_approval gates friend replies", async (t) => {
-  const dir = makeTempDir("keyline-personal-dm-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-personal-dm-");
+  trackChildProcesses(t, dir, onCleanup);
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const agent = store.workspace.listAgents()[0];
   const triggers = [];
   const approvals = [];
@@ -951,17 +968,13 @@ test("personal-account IM DM policies: allowlist matches allowChatIds and open +
       approvals.push(req);
     },
   });
+  onCleanup(() => manager.close());
   const registry = new KeylinePluginRegistry({
     dataDir: dir,
     connectorManager: manager,
     disableSandbox: true,
   });
-  t.after(async () => {
-    await registry.stopAll({ preserveDetachedSidecars: false });
-    manager.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => registry.stopAll({ preserveDetachedSidecars: false }));
 
   const srcDir = makeTempDir("keyline-personal-im-plugin-");
   t.after(() => rmSync(srcDir, { recursive: true, force: true }));

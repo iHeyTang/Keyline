@@ -1,18 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { prepareExecutionWorkspace } from "./workspace-isolation.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-m2-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 async function waitUntil(fn, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -25,7 +20,8 @@ async function waitUntil(fn, timeoutMs = 10_000) {
 }
 
 test("runs local CLI agent with zero API key, binds/resumes session, collects output artifacts and streams logs", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m2-");
+  trackChildProcesses(t, dir, onCleanup);
   const cliScript = join(dir, "mock-codex.mjs");
   writeFileSync(cliScript, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
@@ -44,11 +40,9 @@ if (process.env.KEYLINE_OUTPUT_DIR) {
   chmodSync(cliScript, 0o755);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:mock-codex",
@@ -114,7 +108,8 @@ if (process.env.KEYLINE_OUTPUT_DIR) {
 });
 
 test("runs AcpLocalAdapter over stdio JSON-RPC and routes permission requests through ApprovalGate", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m2-");
+  trackChildProcesses(t, dir, onCleanup);
   const acpScript = join(dir, "mock-acp.mjs");
   writeFileSync(acpScript, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -148,11 +143,9 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:mock-acp",
@@ -202,7 +195,8 @@ rl.on("line", (line) => {
 });
 
 test("auto-selects git worktree or isolated dir under isolated_dir policy and runs concurrent background local CLI tasks", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m2-");
+  trackChildProcesses(t, dir, onCleanup);
   const repo = join(dir, "repo");
   execFileSync("git", ["init", repo], { stdio: "ignore" });
   execFileSync("git", ["-C", repo, "config", "user.email", "test@keyline.dev"], { stdio: "ignore" });
@@ -274,11 +268,9 @@ setTimeout(() => { console.log("DONE:" + process.env.KEYLINE_TASK_ID); }, 180);
 `, { mode: 0o755 });
 
   const store = new AgentStore(join(dir, "agent-data"));
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:slow-cli",

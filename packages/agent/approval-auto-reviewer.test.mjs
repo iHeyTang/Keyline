@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -25,14 +24,8 @@ import {
   shouldDeferAutoApproveToAiReviewer,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-ai-review-"));
-  t.after(() => {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-  return dir;
-}
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -298,14 +291,13 @@ test("parseAutoApprovalReviewOutput and buildAutoApprovalReviewMessages preserve
 
 test("AgentEngine auto_approve mirrors Codex auto_review / Claude auto: AI reviews all commands with userIntent, catches sneaky threats, skips read/edit, caches repeats, and reuses explanation", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ai-review-");
   const logFile = join(dir, "quick-log.json");
   writeFileSync(logFile, JSON.stringify({ reviewPrompts: [], explainCalls: 0 }));
   const probeScriptB64 = Buffer.from(HARMONY_PROBE_SCRIPT, "utf8").toString("base64");
   const pillowScriptB64 = Buffer.from(PILLOW_FONT_SCRIPT, "utf8").toString("base64");
 
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -454,15 +446,13 @@ if (!isAcp) {
     }
   });
 }
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
@@ -694,25 +684,21 @@ test("Keyline native MCP single-underscore names, partner channel lookups, scrat
 
 test("completeQuickExternalTextDetailed ignores partial streamed output from timed-out attempt and falls back cleanly instead of causing parse_error", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ai-review-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   // Primary provider streams truncated JSON and hangs past attempt timeout;
   // fallback provider completes quickly with valid review JSON.
-  const slowTruncatingCli = join(dir, "slow-codex");
-  writeFileSync(slowTruncatingCli, `#!/usr/bin/env node
+  const slowTruncatingCli = writeMockRuntime(dir, "slow-codex", `#!/usr/bin/env node
 process.stdout.write(JSON.stringify({ type: "item.delta", delta: '{"decision":"allow","riskLevel":"lo' }) + "\\n");
 setTimeout(() => process.exit(0), 30_000);
-`, { mode: 0o755 });
+`);
 
-  const fastFallbackCli = join(dir, "fast-claude");
-  writeFileSync(fastFallbackCli, `#!/usr/bin/env node
+  const fastFallbackCli = writeMockRuntime(dir, "fast-claude", `#!/usr/bin/env node
 process.stdout.write(JSON.stringify({
   type: "result",
   result: JSON.stringify({
@@ -725,7 +711,7 @@ process.stdout.write(JSON.stringify({
   }),
 }) + "\\n");
 process.exit(0);
-`, { mode: 0o755 });
+`);
 
   engine.handle("runtime_provider_upsert", {
     id: "rt:codex",

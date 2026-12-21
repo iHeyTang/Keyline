@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -15,14 +13,8 @@ import {
   isHighRiskDestructiveCommand,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-rm-risk-"));
-  t.after(() => {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-  return dir;
-}
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
@@ -227,9 +219,8 @@ test("classifyDestructiveCommandRisk fails closed to high_risk for dangerous pat
 
 test("AgentEngine auto-approves safe_temp scripts in auto_approve, scopes workspace_cleanup session grants, and still blocks high_risk", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-rm-risk-");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -340,15 +331,13 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
@@ -406,9 +395,8 @@ rl.on("line", (line) => {
 
 test("AgentEngine persists safe_temp_rm grant across channels in workspace_write while blocking workspace_cleanup and high_risk", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-rm-risk-");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -459,15 +447,13 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   }
 });
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",

@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-m4-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 12_000) {
   const deadline = Date.now() + timeoutMs;
@@ -24,7 +18,7 @@ async function waitUntil(fn, timeoutMs = 12_000) {
 }
 
 test("executes DAG dependencies in order, runs autonomous review -> requeue -> approve loop, and escalates past maxReviewRounds", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m4-");
 
   // Mock worker CLI: succeeds on round 1 with draft, fixes on round 2 when review feedback is present.
   const workerCli = join(dir, "worker-cli.mjs");
@@ -72,12 +66,10 @@ console.log("REVIEW_DONE:" + JSON.stringify(data.result));
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const workerProvider = engine.handle("runtime_provider_upsert", {
     id: "rt:m4-worker",

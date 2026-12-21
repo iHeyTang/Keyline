@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
@@ -15,12 +14,7 @@ import {
 import { evaluateMemoryWriteInProjectContext } from "./memory-write-guard.ts";
 import { applyCliMemoryUpdatesFile } from "./unified-memory.ts";
 import { auditMemoryHealth } from "./memory-governance.ts";
-
-function makeTempDir(t, prefix = "keyline-p3-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function setupFixture(store, dir) {
   const org = store.workspace.upsertOrganization({ name: "Pulse Org" });
@@ -48,9 +42,9 @@ function setupFixture(store, dir) {
 }
 
 test("project live pulse surfaces active sibling tasks and recent library revisions while omitting self", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-p3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project, orgWsDir, channel } = setupFixture(store, dir);
   const matterA = store.createBackgroundTask({
@@ -99,9 +93,9 @@ test("project live pulse surfaces active sibling tasks and recent library revisi
 });
 
 test("stale wiki drift detection warns task B when task A updates a previously read file and clears after diff", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-p3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project, orgWsDir, channel } = setupFixture(store, dir);
   const matterA = store.createBackgroundTask({
@@ -205,9 +199,9 @@ test("stale wiki drift detection warns task B when task A updates a previously r
 });
 
 test("memory write guard blocks project-specific facts in MCP and CLI file sync while allowing genuine cross-project preferences", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-p3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project, orgWsDir, channel } = setupFixture(store, dir);
   const matter = store.createBackgroundTask({

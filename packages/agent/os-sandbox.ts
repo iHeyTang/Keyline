@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExecutionSafetyMode } from "./protocol.ts";
 
@@ -30,18 +30,20 @@ export const OS_SANDBOX_SETTING_KEY = "os_sandbox_settings";
 
 const MACOS_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
+const { dirname, join: joinMacPath, relative, resolve } = posix;
+
 export function defaultSensitivePaths(home = homedir()): string[] {
   return [
-    join(home, ".ssh"),
-    join(home, ".aws"),
-    join(home, ".gnupg"),
-    join(home, ".kube"),
-    join(home, ".netrc"),
-    join(home, "Library", "Keychains"),
-    join(home, "Library", "Cookies"),
-    join(home, "Library", "Safari", "Cookies"),
-    join(home, "Library", "Application Support", "Google", "Chrome", "Default", "Login Data"),
-    join(home, "Library", "Application Support", "Google", "Chrome", "Default", "Cookies"),
+    joinMacPath(home, ".ssh"),
+    joinMacPath(home, ".aws"),
+    joinMacPath(home, ".gnupg"),
+    joinMacPath(home, ".kube"),
+    joinMacPath(home, ".netrc"),
+    joinMacPath(home, "Library", "Keychains"),
+    joinMacPath(home, "Library", "Cookies"),
+    joinMacPath(home, "Library", "Safari", "Cookies"),
+    joinMacPath(home, "Library", "Application Support", "Google", "Chrome", "Default", "Login Data"),
+    joinMacPath(home, "Library", "Application Support", "Google", "Chrome", "Default", "Cookies"),
   ];
 }
 
@@ -56,6 +58,8 @@ function escapeSbplString(value: string): string {
  */
 function expandCanonicalPaths(rawPath: string): string[] {
   const resolved = resolve(rawPath);
+  // Seatbelt paths are POSIX. Resolve symlinks only on the operating system that uses this profile.
+  if (process.platform !== "darwin") return [resolved];
   const results = new Set<string>([resolved]);
   try {
     results.add(realpathSync(resolved));
@@ -71,7 +75,7 @@ function expandCanonicalPaths(rawPath: string): string[] {
         try {
           const realAncestor = realpathSync(cursor);
           const rel = relative(cursor, resolved);
-          results.add(rel ? join(realAncestor, rel) : realAncestor);
+          results.add(rel ? joinMacPath(realAncestor, rel) : realAncestor);
         } catch { /* ignore */ }
         break;
       }

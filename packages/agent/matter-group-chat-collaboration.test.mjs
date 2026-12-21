@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -10,12 +8,7 @@ import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
 import { composeComposerPrompt, BUILTIN_SLASH_COMMANDS, parseMatterReviewInstruction } from "./composer-commands.ts";
 import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 import { classifyMatterTimelineItem } from "../../src/shared/matter-thread-presentation.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-group-collab-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function startRunForTask(store, task, agentId, channelId) {
   return store.begin({
@@ -28,13 +21,11 @@ function startRunForTask(store, task, agentId, channelId) {
 }
 
 test("subtasks and reviews appear live in Matter timeline while queued/running and keep full untruncated body on completion", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-group-collab-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "测试群聊子任务实时可见" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "研发" });
@@ -125,13 +116,11 @@ test("subtasks and reviews appear live in Matter timeline while queued/running a
 });
 
 test("/review inside a Matter directly invites a reviewer partner into the group chat without forced readonly", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-group-collab-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "测试任务内独立复核群聊" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "开发实现" });

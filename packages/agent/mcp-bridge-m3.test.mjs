@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -11,12 +10,7 @@ import { resolveBridgeScript } from "./mcp/types.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { collectOutputArtifacts } from "./workspace-isolation.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-m3-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function mcpPost(url, token, body) {
   const res = await fetch(url, {
@@ -27,13 +21,15 @@ async function mcpPost(url, token, body) {
     },
     body: JSON.stringify(body),
   });
-  return { status: res.status, json: res.status === 200 ? await res.json() : null };
+  if (res.status === 200) return { status: res.status, json: await res.json() };
+  await res.text();
+  return { status: res.status, json: null };
 }
 
 test("enforces Bearer auth, role/policy tool filtering, path containment, memory and extension approval via LocalMcpBridge", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const taskDir = join(dir, "task-dir");
   const cwd = join(dir, "cwd");
@@ -70,7 +66,7 @@ test("enforces Bearer auth, role/policy tool filtering, path containment, memory
     },
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
 
   const allowedToolDir = join(dir, "allowed-json-tool");
   mkdirSync(allowedToolDir, { recursive: true });
@@ -192,9 +188,16 @@ export default async function run(input) {
     env: { ...process.env, KEYLINE_MCP_URL: issued.url, KEYLINE_MCP_TOKEN: issued.token },
     stdio: ["pipe", "pipe", "pipe"],
   });
+  const childClosed = new Promise(resolve => child.once("close", resolve));
   const rl = createInterface({ input: child.stdout });
+  onCleanup(async () => {
+    rl.close();
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await childClosed;
+  });
   const responsePromise = new Promise((res, rej) => {
     rl.once("line", (line) => res(JSON.parse(line)));
+    child.once("error", rej);
     child.once("exit", (code) => rej(new Error(`stdio bridge exited early with code ${code}`)));
   });
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 99, method: "initialize", params: {} }) + "\n");
@@ -210,9 +213,9 @@ export default async function run(input) {
 });
 
 test("artifact_publish, artifact_materialize, and collectOutputArtifacts stream files beyond 64 MiB without cap and dedupe outputs", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const taskDir = join(dir, "task-dir");
   const outputsDir = join(taskDir, "outputs");
@@ -242,7 +245,7 @@ test("artifact_publish, artifact_materialize, and collectOutputArtifacts stream 
     requestApproval: async () => "approved",
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
   const issued = await bridge.issueToken({
     runId: run.id,
     channelId: DEFAULT_CHANNEL_ID,
@@ -329,9 +332,9 @@ test("artifact_publish, artifact_materialize, and collectOutputArtifacts stream 
 });
 
 test("stagedPath user attachments ingest > 64 MiB files via O(1) move without base64 and block path traversal", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const stagedDir = join(dir, "staged-uploads");
   mkdirSync(stagedDir, { recursive: true });
@@ -368,7 +371,7 @@ test("stagedPath user attachments ingest > 64 MiB files via O(1) move without ba
 });
 
 test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpBridge returns -32601 for unknown methods", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-");
   const bundledDir = join(dir, "Contents", "Resources", "raycast-runtime");
   mkdirSync(bundledDir, { recursive: true });
   const runnerPath = join(bundledDir, "agent-runner.mjs");
@@ -380,7 +383,7 @@ test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpB
   assert.equal(resolved, bridgePath);
 
   const store = new AgentStore(join(dir, "db"));
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const agent = store.workspace.upsertAgent({
     id: "agent:mcp-discover-test",
     slug: "mcp-discover-test",
@@ -402,7 +405,7 @@ test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpB
     requestApproval: async () => "approved",
     listRunningAgentCounts: () => ({}),
   });
-  t.after(() => bridge.close());
+  onCleanup(() => bridge.close());
 
   const issued = await bridge.issueToken({
     runId: run.id,

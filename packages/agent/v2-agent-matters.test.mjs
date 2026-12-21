@@ -1,17 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
 import { resolveAgentMatterRole, selectAgentMatters, summarizeMatterSubtasks } from "../../src/shared/agent-matters.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-agent-matters-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function seedTeam(workspace) {
   workspace.upsertAgent({
@@ -114,14 +106,12 @@ test("selectAgentMatters includes owned and participated matters with accurate o
 });
 
 test("buildMatterSummary automatically folds review assignees and mailbox handoff recipients into collaboratorIds", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agent-matters-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "MR !591 安全复核",
@@ -222,14 +212,12 @@ test("summarizeMatterSubtasks excludes stopped subtasks from active progress cou
 });
 
 test("recomputeMatterProgress and buildMatterSummary exclude stopped subtasks from denominator without losing collaborator or subtask records", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agent-matters-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "排查移动端下载问题",

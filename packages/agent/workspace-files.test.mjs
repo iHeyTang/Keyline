@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -8,20 +7,16 @@ import { AgentStore } from "./store.ts";
 import {
   listWorkspaceDirectory, readWorkspaceFileSlice, resolveSafeWorkspacePath,
 } from "./workspace-files.ts";
-
-function makeTempDir(prefix = "keyline-ws-files-") {
-  return mkdtempSync(join(tmpdir(), prefix));
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("workspace-files blocks path traversal, absolute paths, and escaping symlinks", (t) => {
-  const outer = makeTempDir("keyline-ws-outer-");
+  const { dir: outer } = createTemporaryDirectory(t, "keyline-ws-outer-");
   const root = join(outer, "workspace");
   const secretFile = join(outer, "secret.txt");
   mkdirSync(join(root, "renders"), { recursive: true });
   writeFileSync(secretFile, "top-secret");
   writeFileSync(join(root, "renders", "intro.mp4"), Buffer.from([0x00, 0x00, 0x00, 0x18]));
   symlinkSync(secretFile, join(root, "escape-link.txt"));
-  t.after(() => rmSync(outer, { recursive: true, force: true }));
 
   assert.throws(() => resolveSafeWorkspacePath(root, "../secret.txt"), /目录跳转/);
   assert.throws(() => resolveSafeWorkspacePath(root, "renders/../../secret.txt"), /目录跳转/);
@@ -41,8 +36,7 @@ test("workspace-files blocks path traversal, absolute paths, and escaping symlin
 });
 
 test("workspace-files filters hidden entries, sorts dirs then newest files, and reads slices", (t) => {
-  const root = makeTempDir("keyline-ws-sort-");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { dir: root } = createTemporaryDirectory(t, "keyline-ws-sort-");
 
   mkdirSync(join(root, "beta-dir"));
   mkdirSync(join(root, "alpha-dir"));
@@ -84,13 +78,11 @@ test("workspace-files filters hidden entries, sorts dirs then newest files, and 
 });
 
 test("AgentEngine RPC lists partner and matter workspaces including isolated run fallback", async (t) => {
-  const dataDir = makeTempDir("keyline-ws-engine-");
+  const { dir: dataDir, onCleanup } = createTemporaryDirectory(t, "keyline-ws-engine-");
   const store = new AgentStore(dataDir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.dispose?.();
-    rmSync(dataDir, { recursive: true, force: true });
-  });
+  onCleanup(() => engine.close());
 
   const org = await engine.handle("organization_upsert", { name: "动效工作室" });
   const partner = await engine.handle("agent_upsert", {

@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { KeylineCloudService, KEYLINE_CLOUD_PROTOCOL_VERSION } from "./keyline-cloud.ts";
@@ -28,12 +26,7 @@ import {
   restoreWorkspaceBackupV2FromFileMap,
 } from "./workspace-backup-v2.ts";
 import { runWorkspaceByoSync, updateBackupSyncConfig } from "./workspace-sync.ts";
-
-function makeTempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-compat-p23-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function makeMemorySecrets() {
   const map = new Map();
@@ -45,9 +38,9 @@ function makeMemorySecrets() {
 }
 
 test("KeylineCloudService sends X-Keyline-* headers, gates unsupported cloud capabilities, and halts reconnect on 426", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-compat-p23-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const seenHeaders = [];
   let mode = "old_cloud_no_spaces";
@@ -108,7 +101,7 @@ test("KeylineCloudService sends X-Keyline-* headers, gates unsupported cloud cap
     secrets: makeMemorySecrets(),
     fetchImpl: mockFetch,
   });
-  t.after(() => cloud.close());
+  onCleanup(() => cloud.close());
 
   await cloud.fetchServerMeta("https://cloud.test");
 
@@ -134,9 +127,9 @@ test("KeylineCloudService sends X-Keyline-* headers, gates unsupported cloud cap
 });
 
 test("multi-device sync preserves unknown future entity & root fields across pull -> edit -> push roundtrip", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-compat-p23-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const now = Date.now();
   const org = store.workspace.upsertOrganization({ name: "研发空间", slug: "rd-space", activate: true }, now);
@@ -221,10 +214,10 @@ test("multi-device sync blocks with SyncSchemaTooNewError when peer minReaderVer
   assert.match(blocked.error.message, /0\.9\.0/);
 
   // Integration check with folder sync driver: older client must pause & NOT push
-  const dataDir = makeTempDir(t);
-  const syncDir = makeTempDir(t);
+  const { dir: dataDir, onCleanup } = createTemporaryDirectory(t, "keyline-compat-p23-");
+  const { dir: syncDir } = createTemporaryDirectory(t, "keyline-compat-sync-");
   const store = new AgentStore(dataDir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   updateBackupSyncConfig(store, {
     syncMode: "folder",
@@ -334,9 +327,9 @@ test("version-compat enforces minAppVersion and schemaVersion across .kpack, .kt
   );
 
   // 3. .kpack archive rejects schemaVersion > 1 and minAppVersion > current
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-compat-p23-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const makeKpack = (override) => createZipArchive([
     {

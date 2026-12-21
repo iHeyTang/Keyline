@@ -13,6 +13,8 @@ import {
 } from "./runtime-adapter.ts";
 import { detectRateLimitFromErrorText } from "./runtime-quota.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 function tempDir(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-runtime-eff-"));
@@ -339,7 +341,8 @@ rl.on("line", (line) => {
 
 test("quick runtime enters quota cooldown on RESOURCE_EXHAUSTED (429) and circuit-breaks auto_approve to 0ms baseline fallback", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-runtime-eff-");
+  trackChildProcesses(t, dir, onCleanup);
   const countFile = join(dir, "counts.json");
   writeFileSync(countFile, JSON.stringify({ quickCalls: 0 }));
 
@@ -375,7 +378,7 @@ test("quick runtime enters quota cooldown on RESOURCE_EXHAUSTED (429) and circui
   assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "low");
   assert.equal(agyQuickArgs.includes("--disable-slash-commands"), true);
 
-  const mockAgy = join(dir, "agy");
+  const mockAgy = join(dir, process.platform === "win32" ? "agy.mjs" : "agy");
   writeFileSync(mockAgy, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -445,12 +448,10 @@ rl.on("line", (line) => {
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
@@ -477,7 +478,8 @@ rl.on("line", (line) => {
       const r = s.runs.find((x) => x.id === sent.runId);
       return r && r.status !== "running" ? s : null;
     });
-    assert.equal(snap.runs.find((x) => x.id === sent.runId).status, "completed");
+    const run = snap.runs.find((x) => x.id === sent.runId);
+    assert.equal(run.status, "completed", run.error);
     return JSON.parse(snap.messages.at(-1).text);
   };
 

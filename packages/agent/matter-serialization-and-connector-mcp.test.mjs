@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-flow-fix-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function startRunForTask(store, task, agentId, channelId) {
   return store.begin({
@@ -23,13 +15,11 @@ function startRunForTask(store, task, agentId, channelId) {
 }
 
 test("enforces strict single-flight serialization between root matter and followup turns", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-flow-fix-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "测试组织", mission: "验证单飞串行" });
   const lead = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", description: "负责人" });
@@ -65,13 +55,11 @@ test("enforces strict single-flight serialization between root matter and follow
 });
 
 test("selectRunnableTasks allows unlimited parallel Matters for the same partner while still serializing within each Matter", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-flow-fix-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "并发测试团队", mission: "验证跨任务并发无硬上限" });
   const dev = engine.handle("agent_upsert", {
@@ -116,13 +104,11 @@ test("selectRunnableTasks allows unlimited parallel Matters for the same partner
 });
 
 test("preserves needs_boss when escalating run finishes and auto-enqueues continuation followup on Boss decision", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-flow-fix-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "飞书团队", mission: "测试决策卡闭环" });
   const lead = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", description: "负责人" });
@@ -173,13 +159,11 @@ test("preserves needs_boss when escalating run finishes and auto-enqueues contin
 });
 
 test("supersedes stale interrupted root status when Boss sends a follow-up instruction", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-flow-fix-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "恢复团队", mission: "测试中断接管" });
   const lead = engine.handle("agent_upsert", { orgId: org.id, name: "幕僚长", description: "负责人" });
@@ -207,13 +191,11 @@ test("supersedes stale interrupted root status when Boss sends a follow-up instr
 });
 
 test("exposes native connector MCP tools only to partnerAdmin agents and executes connector_list", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-flow-fix-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "MCP团队", mission: "测试连接器MCP权限" });
   const adminAgent = engine.handle("agent_upsert", {

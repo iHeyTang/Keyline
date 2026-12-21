@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -21,14 +19,8 @@ import {
   upsertPersistedRuntimeCommandGrant,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-approval-inspect-"));
-  t.after(() => {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-  return dir;
-}
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 8_000) {
   const deadline = Date.now() + timeoutMs;
@@ -270,9 +262,8 @@ test("approval-explainer scrubs secrets, keeps both head and tail of long script
 
 test("AgentEngine persists scoped external_send command grants, keeps child runtime allow_once, enforces isolation & revocation, and fills async AI explanation", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approval-inspect-");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
 const args = process.argv.slice(2);
 if (args.includes("--help")) {
@@ -416,15 +407,13 @@ rl.on("line", (line) => {
   }
 });
 }
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",

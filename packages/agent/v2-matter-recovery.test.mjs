@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -8,20 +7,17 @@ import { AgentEngine } from "./engine.ts";
 import { DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/index.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { collectDagLineage, computeMatterDagLayout, formatDurationMs } from "../../src/shared/matter-dag-layout.ts";
 import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-v2-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 test("migrates a v4 database to v5 idempotently, creates secretary desk, classifies legacy tasks, and creates v5 tables", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   // First create a fresh store, then downgrade its schema metadata to simulate a populated v4 database.
   const initial = new AgentStore(dir);
+  const unregisterInitialCleanup = onCleanup(() => initial.close());
   seedTestTeam(initial.workspace);
   const parentTask = initial.createBackgroundTask({
     requestId: "legacy-parent-1",
@@ -37,9 +33,11 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
     parentTaskId: parentTask.id,
   });
   initial.close();
+  unregisterInitialCleanup();
 
   const dbPath = join(dir, "agent.sqlite");
   const raw = new DatabaseSync(dbPath);
+  const unregisterRawCleanup = onCleanup(() => raw.close());
   raw.exec(`
     UPDATE agents SET is_secretary = 0;
     DELETE FROM channels WHERE id = '${DEFAULT_SECRETARY_CHANNEL_ID}';
@@ -47,8 +45,10 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
     PRAGMA user_version = 4;
   `);
   raw.close();
+  unregisterRawCleanup();
 
   const migrated = new AgentStore(dir);
+  const unregisterMigratedCleanup = onCleanup(() => migrated.close());
   try {
     const secretary = migrated.workspace.getSecretaryAgent();
     assert.equal(secretary.id, DEFAULT_SECRETARY_AGENT_ID);
@@ -72,9 +72,11 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
     assert.equal(xray.subtasks[0].rootTaskId, parentTask.id);
   } finally {
     migrated.close();
+    unregisterMigratedCleanup();
   }
 
   const check = new DatabaseSync(dbPath);
+  const unregisterCheckCleanup = onCleanup(() => check.close());
   assert.equal(check.prepare("PRAGMA user_version").get().user_version, LATEST_LOCAL_SCHEMA_VERSION);
   const tables = new Set(check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
   assert.ok(tables.has("tool_registry"));
@@ -82,17 +84,16 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   assert.ok(tables.has("mcp_servers"));
   assert.ok(tables.has("usage_ledger"));
   check.close();
+  unregisterCheckCleanup();
 });
 
 test("enforces Owner Recovery Loop before bothering Boss, emits structured Decision Card on exhaustion, and resumes on Boss choice", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // 1. Secretary creates 1 top-level Matter led by coder, with ppt collaborating
   const matter = engine.handle("matter_create", {
@@ -205,14 +206,12 @@ test("enforces Owner Recovery Loop before bothering Boss, emits structured Decis
 });
 
 test("supports switching Secretary, creating Secretary topics, and sending Boss instructions to Lead Owner", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Switch secretary to agent:general
   const nextSec = engine.handle("agent_set_secretary", { agentId: "agent:general" });
@@ -250,14 +249,12 @@ test("supports switching Secretary, creating Secretary topics, and sending Boss 
 });
 
 test("enriches matter_xray with per-task run metrics, tool executions, CLI log counts, reviews, and handoff artifacts", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "上线性能优化专项",
@@ -378,7 +375,7 @@ test("computes layered DAG coordinates, QA review dashed links, and transitive l
 });
 
 test("marks active Matter runs as interrupted on engine.close() instead of user-stopped, recovers hard crashes, and resets phase on retry", { timeout: 15_000 }, async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const cliScript = join(dir, "mock-codex-slow.mjs");
   writeFileSync(cliScript, `
 process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "codex-mr591" }) + "\\n");
@@ -390,6 +387,7 @@ setTimeout(() => {}, 30000);
 `, "utf8");
 
   const store = new AgentStore(dir);
+  const unregisterStoreCleanup = onCleanup(() => store.close());
   seedTestTeam(store.workspace);
 
   store.workspace.upsertProvider({
@@ -414,11 +412,7 @@ setTimeout(() => {}, 30000);
   });
 
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  let closedStore = false;
-  t.after(() => {
-    engine.close();
-    if (!closedStore) store.close();
-  });
+  const unregisterEngineCleanup = onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "审查 MR !591",
@@ -444,6 +438,7 @@ setTimeout(() => {}, 30000);
 
   // Simulate app exit / restart closing the agent runner cleanly.
   engine.close();
+  unregisterEngineCleanup();
 
   // Wait for runExternalRuntime's finally block to settle the DB state.
   const settleDeadline = Date.now() + 5_000;
@@ -478,10 +473,10 @@ setTimeout(() => {}, 30000);
   }, "crash test", matter.task.id);
   assert.equal(store.backgroundDetail(matter.task.id, false).task.status, "running");
   store.close();
-  closedStore = true;
+  unregisterStoreCleanup();
 
   const recoveredStore = new AgentStore(dir);
-  t.after(() => recoveredStore.close());
+  onCleanup(() => recoveredStore.close());
   const recoveredXray = recoveredStore.getMatterXray(matter.task.id);
   assert.equal(recoveredXray.matter.task.runId, crashRun.id);
   assert.equal(recoveredXray.matter.task.status, "interrupted");
@@ -490,7 +485,7 @@ setTimeout(() => {}, 30000);
 });
 
 test("preserves cancelled phase on explicit user stop and resets matterPhase when retried", { timeout: 15_000 }, async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const cliScript = join(dir, "mock-codex-stop.mjs");
   writeFileSync(cliScript, `
 process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "正在执行中..." } }) + "\\n");
@@ -498,6 +493,7 @@ setTimeout(() => {}, 30000);
 `, "utf8");
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
 
   store.workspace.upsertProvider({
@@ -522,10 +518,7 @@ setTimeout(() => {}, 30000);
   });
 
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "可手动停止的事项",
@@ -563,14 +556,12 @@ setTimeout(() => {}, 30000);
 });
 
 test("follow-up instructions on a completed matter run sequentially, populate xray timeline/runs/artifacts, and transition phase back to completed", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
@@ -690,14 +681,12 @@ test("follow-up instructions on a completed matter run sequentially, populate xr
 });
 
 test("stopping and retrying a follow-up on an already-completed matter stops queued follow-ups and retries the follow-up child", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
   const matter = engine.handle("matter_create", {
@@ -736,10 +725,12 @@ test("stopping and retrying a follow-up on an already-completed matter stops que
 });
 
 test("v10 migration reclassifies legacy boss-instruct recovery tasks to followup and heals completed matters stuck in running", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store1 = new AgentStore(dir);
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   seedTestTeam(store1.workspace);
   const engine1 = new AgentEngine(store1, async () => ({}), () => {});
+  const unregisterEngine1Cleanup = onCleanup(() => engine1.close());
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
   const matter = engine1.handle("matter_create", {
@@ -781,11 +772,13 @@ test("v10 migration reclassifies legacy boss-instruct recovery tasks to followup
   store1.updateMatterMeta(matter.task.id, { matterPhase: "running" });
   store1.db.exec("PRAGMA user_version = 9;");
   engine1.close();
+  unregisterEngine1Cleanup();
   store1.close();
+  unregisterStore1Cleanup();
 
   // Reopen store -> v10 migration runs automatically.
   const store2 = new AgentStore(dir);
-  t.after(() => store2.close());
+  onCleanup(() => store2.close());
   const healedXray = store2.getMatterXray(matter.task.id);
   assert.equal(healedXray.matter.matterPhase, "completed");
   const healedFollowups = store2.listFollowupsForMatter(matter.task.id, false);
@@ -795,16 +788,13 @@ test("v10 migration reclassifies legacy boss-instruct recovery tasks to followup
 });
 
 test("background_stop immediately cancels running/orphan matters, expires pending approvals, and publishes snapshot", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-stop-matter-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-stop-matter-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const published = [];
   const engine = new AgentEngine(store, async () => ({}), (snap) => { published.push(snap); });
-  t.after(() => {
-    engine.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = {
     provider: "openai",
@@ -852,16 +842,13 @@ test("background_stop immediately cancels running/orphan matters, expires pendin
 });
 
 test("matter_delete cascades cleanly across subtasks, followups, mail, approvals, docs, and internal matter dir", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-delete-matter-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-delete-matter-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const published = [];
   const engine = new AgentEngine(store, async () => ({}), (snap) => { published.push(snap); });
-  t.after(() => {
-    engine.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = {
     provider: "openai",
@@ -941,14 +928,12 @@ test("matter_delete cascades cleanly across subtasks, followups, mail, approvals
 });
 
 test("getMatterXray exposes live tool timings and places mid-turn review cards between pre-review and post-review work", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -1072,15 +1057,13 @@ test("getMatterXray exposes live tool timings and places mid-turn review cards b
 
 
 test("transitions matterPhase to completed when follow-up or final subtask finishes despite historical failed/interrupted subtasks", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
 
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
   const matter = engine.handle("matter_create", {
@@ -1203,8 +1186,9 @@ test("transitions matterPhase to completed when follow-up or final subtask finis
 });
 
 test("startup recovery heals stale active matters without perturbing updated_at and distinguishes DAG-blocked subtasks", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store1 = new AgentStore(dir);
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   seedTestTeam(store1.workspace);
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
@@ -1332,10 +1316,11 @@ test("startup recovery heals stale active matters without perturbing updated_at 
   store1.db.prepare("UPDATE background_tasks SET matter_phase = 'running' WHERE id = ?").run(matterC.id);
 
   store1.close();
+  unregisterStore1Cleanup();
 
   // Reopen store -> startup self-healing runs automatically!
   const store2 = new AgentStore(dir);
-  t.after(() => store2.close());
+  onCleanup(() => store2.close());
 
   const healedA = store2.background.findTask(matterA.id);
   assert.equal(healedA?.matterPhase, "completed");
@@ -1353,14 +1338,12 @@ test("startup recovery heals stale active matters without perturbing updated_at 
 });
 
 test("supports team_skip_subtask MCP tool, reconciles recovery completion without active work, and heals matter_cancel_followup", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
   const matter = engine.handle("matter_create", {
@@ -1487,14 +1470,12 @@ test("supports team_skip_subtask MCP tool, reconciles recovery completion withou
 });
 
 test("interrupted matters resume cleanly when user sends a follow-up instruction", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "遗留中断任务续跑验证",
@@ -1521,14 +1502,12 @@ test("interrupted matters resume cleanly when user sends a follow-up instruction
 });
 
 test("auto-generated escalation approval titles omit the enclosing matter title on matter and followup failures", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "苹果审核被拒绝了，看下是什么情况",
@@ -1566,14 +1545,12 @@ test("auto-generated escalation approval titles omit the enclosing matter title 
 });
 
 test("matter_stop_turn aborts only the active conversation turn without cancelling or closing the Matter", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
@@ -1654,14 +1631,12 @@ test("matter_stop_turn aborts only the active conversation turn without cancelli
 });
 
 test("matter_stop_turn preserves queued followups and running subtasks while stopping only the live conversation turn", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
   const matter = engine.handle("matter_create", {
@@ -1721,14 +1696,12 @@ test("matter_stop_turn preserves queued followups and running subtasks while sto
 });
 
 test("background_retry stops queued and running owner recoveries, revokes MCP token, and guards running subtasks from duplicate requeue", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
   const matter = engine.handle("matter_create", {
@@ -1845,14 +1818,12 @@ test("background_retry stops queued and running owner recoveries, revokes MCP to
 });
 
 test("subtask that already dispatched a live downstream review before failing does not trigger erroneous owner recovery", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
   const matter = engine.handle("matter_create", {
@@ -1912,8 +1883,9 @@ test("subtask that already dispatched a live downstream review before failing do
 });
 
 test("abnormal_exit_recovery_resume skips superseded recovery tasks when resuming an interrupted subtask", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store1 = new AgentStore(dir);
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   seedTestTeam(store1.workspace);
   const mockConn = { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" };
 
@@ -1972,6 +1944,7 @@ test("abnormal_exit_recovery_resume skips superseded recovery tasks when resumin
     connection: mockConn,
   }, sub.text, sub.id);
   store1.close();
+  unregisterStore1Cleanup();
 
   const store2 = new AgentStore(dir, {
     abnormalExitReason: "app_crash",
@@ -1979,11 +1952,9 @@ test("abnormal_exit_recovery_resume skips superseded recovery tasks when resumin
     previousSessionId: "sess-rec-1",
     previousSessionStartedAt: Date.now() - 60_000,
   });
+  onCleanup(() => store2.close());
   const engine2 = new AgentEngine(store2, async () => ({}), () => {});
-  t.after(() => {
-    engine2.close();
-    store2.close();
-  });
+  onCleanup(() => engine2.close());
 
   const bundle = engine2.handle("channel_workspace_bundle", { channelId: matter.channelId });
   assert.ok(bundle.abnormalExitRecovery, "expected abnormalExitRecovery record after crash");

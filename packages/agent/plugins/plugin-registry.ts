@@ -2160,14 +2160,15 @@ export class KeylinePluginRegistry {
   private async unregisterPluginConnectors(slug: string, preserveSubscriptions = false): Promise<void> {
     const adapters = this.connectorAdapters.get(slug);
     if (!adapters || adapters.length === 0) return;
-    this.connectorAdapters.delete(slug);
     if (this.connectorManager) {
       for (const adapter of adapters) {
         await this.connectorManager.unregisterPlugin(adapter.platform, {preserveSubscriptions});
       }
-    } else {
-      await Promise.allSettled(adapters.map((a) => a.dispose()));
     }
+    // Registry operations can replace or remove the package directory. Wait for
+    // its workers to release it, including any still initializing at disable.
+    await Promise.all(adapters.map((adapter) => adapter.dispose()));
+    if (this.connectorAdapters.get(slug) === adapters) this.connectorAdapters.delete(slug);
   }
 
   private createHostForPlugin(slug: string, manifest: KeylinePluginManifest): PluginProcessHost {

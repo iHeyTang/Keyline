@@ -676,13 +676,14 @@ type NotificationHandler = (method: string, params: Record<string, unknown>) => 
  */
 class StdioJsonRpcWorker {
   private readonly child: ChildProcessWithoutNullStreams;
-  private readonly sandbox: WrappedSandboxSpawn;
+  readonly whenClosed: Promise<void>;
   private readonly pending = new Map<number, PendingRpcCall>();
   private readonly secretSet = new Set<string>();
   private readonly onNotification?: NotificationHandler;
   private readonly onLog?: (level: string, message: string) => void;
   private nextId = 1;
   private closed = false;
+  private termination?: Promise<void>;
   private exitError: Error | null = null;
   private readonly exitListeners = new Set<(err: Error) => void>();
 
@@ -718,12 +719,17 @@ class StdioJsonRpcWorker {
       networkPolicy: resolveNetworkPolicy(options.manifest.runtime.permissions),
     });
 
-    this.sandbox = sandbox;
     this.child = spawnRuntime(sandbox.command, sandbox.args, {
       cwd: options.packageDir,
       env,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
+    });
+    this.whenClosed = new Promise((resolve) => {
+      this.child.once("close", () => {
+        sandbox.cleanup();
+        resolve();
+      });
     });
 
     const rl = createInterface({ input: this.child.stdout, crlfDelay: Infinity });
@@ -783,7 +789,6 @@ class StdioJsonRpcWorker {
       if (this.closed) return;
       this.closed = true;
       this.exitError = err;
-      this.sandbox.cleanup();
       for (const [id, pending] of this.pending.entries()) {
         clearTimeout(pending.timer);
         this.pending.delete(id);
@@ -880,11 +885,15 @@ class StdioJsonRpcWorker {
     }, INITIALIZE_TIMEOUT_MS);
   }
 
-  async terminate(): Promise<void> {
-    if (this.closed) {
-      this.sandbox.cleanup();
-      return;
-    }
+  terminate(): Promise<void> {
+    this.termination ??= this.stop().catch((error) => {
+      this.termination = undefined;
+      throw error;
+    });
+    return this.termination;
+  }
+
+  private async stop(): Promise<void> {
     this.closed = true;
     for (const [id, pending] of this.pending.entries()) {
       clearTimeout(pending.timer);
@@ -899,37 +908,22 @@ class StdioJsonRpcWorker {
       // ignore
     }
 
-    if (this.child.exitCode !== null) {
-      this.sandbox.cleanup();
-      return;
-    }
-
-    await new Promise<void>((resolveStop) => {
-      let finished = false;
-      const done = () => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(killTimer);
-        this.sandbox.cleanup();
-        resolveStop();
-      };
-      this.child.once("exit", done);
-      try {
-        this.child.kill("SIGTERM");
-      } catch {
-        done();
-        return;
-      }
-      const killTimer = setTimeout(() => {
-        try {
-          this.child.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-        done();
-      }, STOP_GRACE_MS);
-      killTimer.unref?.();
+    const signal = (name: NodeJS.Signals) => {
+      if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+      try { this.child.kill(name); } catch { /* Wait for the close event or timeout. */ }
+    };
+    signal("SIGTERM");
+    const killTimer = setTimeout(() => signal("SIGKILL"), STOP_GRACE_MS);
+    let closeTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      closeTimer = setTimeout(() => reject(new Error("连接器扩展进程未能退出。")), STOP_GRACE_MS * 2);
     });
+    try {
+      await Promise.race([this.whenClosed, timeout]);
+    } finally {
+      clearTimeout(killTimer);
+      clearTimeout(closeTimer);
+    }
   }
 }
 
@@ -978,6 +972,8 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   private readonly liveSessions = new Map<string, EndpointRuntimeSession>();
   private readonly qrSessions = new Map<string, QrSessionWorker>();
   private readonly sidecarsByEndpoint = new Map<string, ManagedSidecarSupervisor>();
+  private readonly workers = new Set<StdioJsonRpcWorker>();
+  private disposed = false;
 
   constructor(options: ExternalConnectorAdapterOptions) {
     this.manifest = options.manifest;
@@ -1080,6 +1076,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   }
 
   private getOrCreateSidecar(endpointKey: string): ManagedSidecarSupervisor | undefined {
+    if (this.disposed) throw new Error("连接器扩展已停止。");
     const spec = this.manifest.runtime.sidecar;
     if (!spec || !this.manifest.runtime.permissions.includes("process:sidecar")) {
       return undefined;
@@ -1107,6 +1104,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     secrets?: ConnectorSecretPayload,
     onNotification?: NotificationHandler,
   ): Promise<StdioJsonRpcWorker> {
+    if (this.disposed) throw new Error("连接器扩展已停止。");
     const worker = new StdioJsonRpcWorker({
       manifest: this.manifest,
       platform: this.platform,
@@ -1118,6 +1116,8 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       onNotification,
       onLog: (level, msg) => this.onLog?.(this.manifest.slug, level, msg),
     });
+    this.workers.add(worker);
+    void worker.whenClosed.then(() => { this.workers.delete(worker); });
     worker.registerSecrets(secrets);
     try {
       await worker.initialize({
@@ -1127,6 +1127,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
         dataDir: this.dataDir,
         locale: this.locale,
       });
+      if (this.disposed) throw new Error("连接器扩展已停止。");
       return worker;
     } catch (err) {
       await worker.terminate();
@@ -1607,7 +1608,9 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     for (const [id, entry] of this.qrSessions.entries()) {
       if (entry.expiresAt <= now) {
         this.qrSessions.delete(id);
-        void entry.worker.terminate();
+        void entry.worker.terminate().catch((error) => {
+          this.onLog?.(this.manifest.slug, "warn", String(error));
+        });
       }
     }
   }
@@ -1741,21 +1744,17 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   }
 
   async dispose(): Promise<void> {
-    const workerStops: Promise<void>[] = [];
-    for (const [id, session] of this.liveSessions.entries()) {
-      this.liveSessions.delete(id);
-      workerStops.push(session.worker.terminate());
-    }
-    for (const [id, qr] of this.qrSessions.entries()) {
-      this.qrSessions.delete(id);
-      workerStops.push(qr.worker.terminate());
-    }
-    const sidecarStops: Promise<void>[] = [];
-    for (const [id, sidecar] of this.sidecarsByEndpoint.entries()) {
-      this.sidecarsByEndpoint.delete(id);
-      sidecarStops.push(sidecar.stop());
-    }
-    await Promise.allSettled([...workerStops, ...sidecarStops]);
+    this.disposed = true;
+    this.liveSessions.clear();
+    this.qrSessions.clear();
+    const workerStops = Array.from(this.workers, (worker) => worker.terminate());
+    const sidecarStops = Array.from(this.sidecarsByEndpoint, async ([id, sidecar]) => {
+      await sidecar.stop();
+      if (this.sidecarsByEndpoint.get(id) === sidecar) this.sidecarsByEndpoint.delete(id);
+    });
+    const outcomes = await Promise.allSettled([...workerStops, ...sidecarStops]);
+    const errors = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : []);
+    if (errors.length) throw new AggregateError(errors, "连接器扩展未能停止。");
   }
 }
 

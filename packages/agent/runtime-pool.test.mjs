@@ -613,7 +613,13 @@ console.log("ok");
         providerId: codexWorkSlot.id,
       });
       assert.equal(termCmd.env?.CODEX_HOME, isoDir);
-      assert.ok(termCmd.display.includes("CODEX_HOME="));
+      if (process.platform === "win32") {
+        assert.match(termCmd.display, /^& /);
+        assert.doesNotMatch(termCmd.display, /CODEX_HOME/);
+        assert.ok(!termCmd.display.includes(isoDir));
+      } else {
+        assert.ok(termCmd.display.includes("CODEX_HOME="));
+      }
 
       // 5. Updates slot label, role (rejects fallback_only on oauth_isolated), envPatch (protected CODEX_HOME cannot be deleted by envPatch)
       await assert.rejects(

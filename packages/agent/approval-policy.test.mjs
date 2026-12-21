@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { buildAutoApprovalReviewMessages } from "./approval-auto-reviewer.ts";
@@ -18,14 +17,8 @@ import {
 import { AgentEngine } from "./engine.ts";
 import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-adaptive-policy-"));
-  t.after(() => {
-    try { rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
-  });
-  return dir;
-}
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -240,12 +233,11 @@ test("adaptive approval policy enforces L0 hard redlines, tiered activation, ada
 
 test("AgentEngine end-to-end: audit 'Ask Next Time' tightens immediately & invalidates cache, rejection pauses conflicting allow, and curate_now learns from history", async (t) => {
   clearCliInteractiveProtocolCache();
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-adaptive-policy-");
   const logFile = join(dir, "policy-prompts.json");
   writeFileSync(logFile, JSON.stringify({ reviewPrompts: [], curateCalls: 0 }));
 
-  const mockAgy = join(dir, "agy");
-  writeFileSync(mockAgy, `#!/usr/bin/env node
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -373,15 +365,13 @@ if (!args.includes("acp")) {
     }
   });
 }
-`, { mode: 0o755 });
+`);
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    clearCliInteractiveProtocolCache();
-  });
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:agy",
