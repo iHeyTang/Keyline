@@ -66,7 +66,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TaskProjectHeading, TaskProjectLabel } from "./TaskProjectLabel";
 import { readAgentModelOverride } from "./runtime-provider-picker";
-import { ApprovalDetailBlock, ApprovalMessageDraft } from "./ComposerApprovalDock";
+import { ApprovalDetailBlock, ApprovalMessageDraft, ApprovalReviewReason } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
@@ -321,6 +321,8 @@ export function DecisionCard({
         </div>
       </div>
 
+      <ApprovalReviewReason reason={meta.reviewEscalationReason} />
+
       {meta.recommendation && (
         <div className="pp-decision-recommendation" data-keyline-selectable="">
           <span className="pp-decision-rec-kicker">{tr("推荐建议", "Recommendation")}</span>
@@ -358,7 +360,7 @@ export function DecisionCard({
         />
       ) : (
         <>
-          <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} onOpenLink={onOpenLink} />
+          <ApprovalDetailBlock approval={approval} meta={meta} compact={compact} showReviewReason={false} onOpenLink={onOpenLink} />
 
           {!compact && approval.attempted && approval.attempted.length > 0 && (
             <details className="pp-decision-attempted" data-keyline-selectable="">
