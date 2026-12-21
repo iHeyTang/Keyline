@@ -34,12 +34,14 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   disabled = false,
   onMentionPartner,
   onStopTask,
+  onChangeOwner,
 }: {
   roster: MatterGroupRoster;
   compact?: boolean;
   disabled?: boolean;
   onMentionPartner: (agent: AgentProfile) => void;
   onStopTask?: (taskId: string) => void;
+  onChangeOwner?: () => void;
 }) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -264,10 +266,28 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
           <div className="pp-matter-members-section">
             <div className="pp-matter-members-section-head">
               <span>{tr("当前任务成员 ({count})", "Task members ({count})", { count: roster.members.length })}</span>
-              {roster.activeMembers.length > 0 && (
-                <span className="pp-matter-members-active-count">
-                  {tr("{count} 位工作中", "{count} working", { count: roster.activeMembers.length })}
-                </span>
+              {(hasAnyActive || onChangeOwner) && (
+                <div className="pp-matter-member-actions">
+                  {hasAnyActive && (
+                    <span className="pp-matter-members-active-count">
+                      {tr("{count} 位工作中", "{count} working", { count: roster.activeMembers.length })}
+                    </span>
+                  )}
+                  {onChangeOwner && (
+                    <button
+                      type="button"
+                      className="pp-matter-member-act-btn"
+                      aria-haspopup="dialog"
+                      onClick={() => {
+                        triggerRef.current?.focus({ preventScroll: true });
+                        setOpen(false);
+                        onChangeOwner();
+                      }}
+                    >
+                      {tr("更换负责人", "Change task owner")}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             <div className="pp-matter-members-list">
