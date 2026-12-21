@@ -15106,8 +15106,16 @@ export class AgentEngine {
       const orgSharedDir = org ? join(orgWorkspaceDir, "shared") : undefined;
       const baseCwd = explicitBaseCwd
         ?? (rootTaskId && policy === "shared" ? sharedDir : (agentDirs?.workspaceDir ?? orgWorkspaceDir));
-      const effectiveSafetyMode = replyRoot && task?.taskKind === "matter"
-        ? "readonly" : parseOptionalSafetyMode(request.executionSafetyMode) ?? agent.executionSafetyMode;
+      const extMeta = this.externalRunMeta.get(runId);
+      const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
+      const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
+      const requestedSafetyMode = parseOptionalSafetyMode(request.executionSafetyMode);
+      const privateChatTaskRouting: BrokerMcpGrantSnapshot["privateChatTaskRouting"] =
+        channel.kind === "direct" && !backgroundTaskId && !externalLink && !extMeta
+          ? { executionSafetyMode: requestedSafetyMode, runtimeProviderId: request.runtimeProviderId }
+          : undefined;
+      const effectiveSafetyMode = privateChatTaskRouting || (replyRoot && task?.taskKind === "matter")
+        ? "readonly" : requestedSafetyMode ?? agent.executionSafetyMode;
 
       let currentAgent: AgentProfile = { ...agent, executionSafetyMode: effectiveSafetyMode };
 
@@ -15234,9 +15242,6 @@ export class AgentEngine {
       this.store.setRunWorkspacePath(runId, executionWorkspace.cwd);
       active.inputsDir = executionWorkspace.inputsDir;
 
-      const extMeta = this.externalRunMeta.get(runId);
-      const externalLink = extMeta?.externalLink ?? this.store.connectors.findChannelLinkByChannelId(channel.id);
-      const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
       const pluginScope = {agentId:currentAgent.id,channelId:channel.id,taskId:backgroundTaskId};
       cleanupLegacyManagedWorkspaceSkills(executionWorkspace.cwd);
       const connectorGuidance = this.connectorPromptLines(extMeta ?? (externalLink ? { trustScope: effectiveTrustScope, externalLink } : undefined));
@@ -15818,7 +15823,8 @@ export class AgentEngine {
           canWriteMemory: Boolean(currentAgent.mcpPolicy?.memoryWrite) && effectiveTrustScope === "owner",
           isExternalChannel: Boolean(externalLink),
         }) : [];
-        const v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId, channel.id, supportsMcp);
+        const v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId,
+          channel.id, supportsMcp, Boolean(privateChatTaskRouting));
         const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
         // Do not persist a run's mutable plugin authorization, skill index, MCP
         // instructions or explicit skill bodies in the durable troubleshooting brief.
@@ -15843,7 +15849,8 @@ export class AgentEngine {
           writeFileSync(join(executionWorkspace.taskDir, "brief.md"), briefLines.join("\n"), { encoding: "utf8", mode: 0o600 });
         } catch { /* non-fatal brief refresh */ }
 
-        const extraMcpServers = !builtin && supportsMcp ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
+        const extraMcpServers = !privateChatTaskRouting && !builtin && supportsMcp
+          ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
         const pluginGuidance = owner && supportsMcp
           ? await this.capabilities.prepareAgent(pluginScope, readOnly) : [];
         const skills = owner ? this.capabilities.listSkills(pluginScope, readOnly) : [];
@@ -15905,6 +15912,7 @@ export class AgentEngine {
           sharedDir: executionWorkspace.sharedDir,
           ...(workspaceInspection ? { workspaceInspection: true } : {}),
           externalTrustScope: extMeta?.trustScope ?? "owner",
+          ...(privateChatTaskRouting ? { privateChatTaskRouting } : {}),
           externalLink,
           externalInboundMessageId: extMeta?.inboundMessageId,
           externalInboundInThread: extMeta?.inboundInThread,
@@ -15972,8 +15980,9 @@ export class AgentEngine {
         await attemptAdapter.run({
           externalTrustScope: effectiveTrustScope,
           sessionTaskScope,
-          piForegroundDesk: builtin && supportsMcp && this.shouldEnableForegroundDeskOrchestration(
-            channel.id, currentAgent, Boolean(backgroundTaskId)),
+          piForegroundDesk: builtin && supportsMcp && (Boolean(privateChatTaskRouting)
+            || this.shouldEnableForegroundDeskOrchestration(channel.id, currentAgent, Boolean(backgroundTaskId))),
+          ...(privateChatTaskRouting ? { privateChatTaskRouting: true } : {}),
           runId,
           channelId: channel.id,
           taskId: backgroundTaskId,
@@ -16045,11 +16054,13 @@ export class AgentEngine {
                         ...(executionWorkspace.sharedDir ? { sharedDir: executionWorkspace.sharedDir } : {}),
                         ...(workspaceInspection ? { workspaceInspection: true } : {}),
                         externalTrustScope: effectiveTrustScope,
+                        ...(privateChatTaskRouting ? { privateChatTaskRouting } : {}),
                         ...(unlockedToolsets.length > 0 ? { unlockedToolsets } : {}),
                       }
                     : undefined;
                   return {
                     runId,
+                    ...(privateChatTaskRouting ? { privateChatTaskRouting: true } : {}),
                     assistantId: submission.assistantId,
                     channelId: channel.id,
                     agentId: currentAgent.id,
@@ -16416,30 +16427,31 @@ export class AgentEngine {
       if (active.detachedForRestart) {
         return;
       }
-      // Auto-collect any deliverable files placed in taskDir/outputs/
-      collectOutputArtifacts(
-        executionWorkspace.outputsDir,
-        (file) => {
-          if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
-            return null;
-          }
-          return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
-        },
-        16,
-        {
-          onSkip: (skip) => {
-            if (skip.reason === "duplicate") return;
-            this.store.event(runId, "artifact_skipped", {
-              name: skip.name,
-              size: skip.size,
-              reason: skip.reason,
-            });
+      if (!privateChatTaskRouting) {
+        collectOutputArtifacts(
+          executionWorkspace.outputsDir,
+          (file) => {
+            if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
+              return null;
+            }
+            return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
           },
-        },
-      );
+          16,
+          {
+            onSkip: (skip) => {
+              if (skip.reason === "duplicate") return;
+              this.store.event(runId, "artifact_skipped", {
+                name: skip.name,
+                size: skip.size,
+                reason: skip.reason,
+              });
+            },
+          },
+        );
+      }
 
       // Sync optional file-based memory updates written by non-MCP CLI engines
-      if (status === "completed" && !active.stopRequested) {
+      if (!privateChatTaskRouting && status === "completed" && !active.stopRequested) {
         const memSync = applyCliMemoryUpdatesFile({
           filePath: memoryUpdatesPath,
           agent,
@@ -16660,6 +16672,7 @@ export class AgentEngine {
     backgroundTaskId?: string,
     channelId?: string,
     supportsMcp = true,
+    privateChatTaskRouting = false,
   ): string[] {
     const org = agentProfile.orgId ? this.store.workspace.findOrganization(agentProfile.orgId) : undefined;
     const orgPrefix = org
@@ -16689,7 +16702,9 @@ export class AgentEngine {
         }),
       ]
       : [];
-    if (!supportsMcp) return [...orgPrefix, ...projectPrefix];
+    if (!supportsMcp) return [...orgPrefix, ...projectPrefix, ...(privateChatTaskRouting ? [
+      "当前为伙伴私聊。直接回答问题和澄清需求。用户明确要求实际执行或产出正式交付物时，通过任务推进。当前引擎无法调用立项工具，请提示用户从工作台的任务入口发起，不能声称已经开始执行。",
+    ] : [])];
     const activeOrgProjects = agentProfile.orgId
       ? this.store.workspace.listProjects(false, agentProfile.orgId)
       : [];
@@ -16715,13 +16730,19 @@ export class AgentEngine {
       : undefined;
     const ownerHandoffRule = "如果你是当前任务负责人，确认整件任务的主要工作和最终交付应由另一位伙伴负责，用 team_handoff 的 transferOwnership: true 移交负责人。例如，你完成初步排查，剩余工作都由负责实现和验证的伙伴推进，就请对方接管整件任务。新负责人直接交付并接收后续未点名的用户消息。临时协助、独立核查或用户要求你继续牵头时，沿用普通交接。移交时省略 returnToAgentId。接任伙伴已在处理这件任务时，设置 autoWake: false，避免重复开工。";
 
-    if (this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
+    if (privateChatTaskRouting || this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       return [
         ...orgPrefix,
+        ...(privateChatTaskRouting ? [
+          "【伙伴私聊】沟通、讨论方案、澄清需求和短时只读查询可在此处完成。用户明确要求执行、修改、持续推进或产出可验收成果时，先用 matter_create 建立一项正式任务，把执行交给任务。未明确授权执行时继续讨论。已有任务的同一目标请引导到原任务继续，避免重复立项。",
+          "当前会话只提供短时只读查询和立项。需要文档、工具、脚本、对外操作等实际成果时先立项。立项成功后在本轮回复放入返回的 taskLink，明确已开始进入任务流程，不提前宣称已交付。",
+        ] : []),
         "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
         "判断规则：",
         "1. 轻量问答、即时讨论、澄清需求或几秒内可完成的简短整理或检查：直接在当前对话回答，无需立项。只要求检查时不改成果、不转派返工。",
-        "2. 用户要求保存评审意见、提交正式计划或沉淀长文档：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，供用户在右侧文档栏阅读或批复。",
+        privateChatTaskRouting
+          ? "2. 用户要求保存评审意见、提交正式计划或沉淀长文档：先立项，由任务产出版本化文档供用户阅读或批复。"
+          : "2. 用户要求保存评审意见、提交正式计划或沉淀长文档：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，供用户在右侧文档栏阅读或批复。",
         "3. 需要正式产出或耗时执行的工作（例如：生成或剪辑视频/音频、编写或改造代码工程、批量处理文件、深度调研报告、创建并装配新伙伴，或需要多伙伴协作推进的事项）：",
         `   - 立即调用 matter_create 创建 1 个顶层任务（填写简洁 title、完整自包含 brief 与 1 句 bossSummary）；`,
         canTeam
@@ -19858,16 +19879,18 @@ export class AgentEngine {
 
       if (active.detachedForRestart) return;
       closeOpenThinking();
-      collectOutputArtifacts(
-        record.outputsDir,
-        (file) => {
-          if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
-            return null;
-          }
-          return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
-        },
-        16,
-      );
+      if (!record.privateChatTaskRouting) {
+        collectOutputArtifacts(
+          record.outputsDir,
+          (file) => {
+            if (this.store.findMatchingRunOutputArtifactByFile(runId, file.name, file.filePath, file.size)) {
+              return null;
+            }
+            return this.store.putArtifactFromFile(runId, file.name, file.mimeType, file.filePath);
+          },
+          16,
+        );
+      }
     } catch (error) {
       if (active.detachedForRestart) return;
       if (active.interruptedByShutdown || (this.closed && !active.stopRequested)) {

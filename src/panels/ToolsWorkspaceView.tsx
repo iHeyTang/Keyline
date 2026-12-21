@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type {
   AgentProfile,
@@ -15,6 +15,7 @@ import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
+import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskListSidebar,
@@ -38,6 +39,7 @@ import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import { useNotice } from "../shared/FloatingNotice";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
+import { useImeCompositionGuard } from "../shared/useImeGuard";
 import "./tools-workspace.css";
 
 const SELECTED_TOOL_STORAGE_KEY = "keyline.tools.selectedId.v1";
@@ -192,6 +194,15 @@ export interface ToolsWorkspaceLaunchRequest {
   intent?: "manage";
 }
 
+export interface ToolQuestionSubmission {
+  toolId: string;
+  toolTitle: string;
+  viewKey: string;
+  requestId: string;
+  question: string;
+  context?: ToolViewContext;
+}
+
 export function ToolsWorkspaceView({
   tools: externalTools,
   projects = [],
@@ -217,6 +228,8 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts,
   onShareTool,
   onSharePlaybook,
+  onSubmitToolQuestion,
+  toolTask,
 }: {
   tools?: ToolRegistryRecord[];
   projects?: readonly TaskProject[];
@@ -242,6 +255,15 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
+  onSubmitToolQuestion?: (submission: ToolQuestionSubmission) => Promise<void>;
+  toolTask?: {
+    matterId: string;
+    viewKey: string;
+    content: ReactNode;
+    onOpen: () => void;
+    onClose: () => void;
+    onReference: (context: ToolViewContext) => void;
+  };
 }) {
   const { tr } = useI18n();
   const rail = useDeskListSidebar({
@@ -759,6 +781,74 @@ export function ToolsWorkspaceView({
     ? `${selectedTool.id}:${handoffState?.toolId === selectedTool.id ? handoffState.nonce : 0}:${sessionResetNonce}`
     : "none";
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
+  const viewKey = `${activeHostKey}:${activeOrgId ?? ""}`;
+  const currentViewKey = useRef(viewKey);
+  currentViewKey.current = viewKey;
+  const canAsk = Boolean(selectedTool?.enabled && !shortcutsActive && !manageRequest && onSubmitToolQuestion);
+  const captureContext = useRef<ToolContextCapture>(null);
+  const questionInput = useRef<HTMLTextAreaElement>(null);
+  const questionIme = useImeCompositionGuard();
+  const [questionDraft, setQuestionDraft] = useState<ToolQuestionSubmission | null>(null);
+  const [questionError, setQuestionError] = useState("");
+  const [questionCapturing, setQuestionCapturing] = useState(false);
+  const [questionSending, setQuestionSending] = useState(false);
+  const openTask = canAsk && toolTask?.viewKey === viewKey ? toolTask : null;
+  const activeQuestion = canAsk && questionDraft?.viewKey === viewKey ? questionDraft : null;
+  const questionRequestId = activeQuestion?.requestId;
+
+  useEffect(() => {
+    if (questionRequestId) questionInput.current?.focus();
+  }, [questionRequestId]);
+
+  const startToolQuestion = async () => {
+    if (!canAsk || !selectedTool || questionCapturing || questionSending) return;
+    if (activeQuestion) {
+      questionInput.current?.focus();
+      return;
+    }
+    setQuestionCapturing(true);
+    setQuestionError("");
+    const context = await captureContext.current?.().catch(() => undefined);
+    setQuestionCapturing(false);
+    if (currentViewKey.current !== viewKey) return;
+    setQuestionDraft({
+      toolId: selectedTool.id,
+      toolTitle: selectedTool.title,
+      viewKey,
+      requestId: crypto.randomUUID(),
+      question: "",
+      context,
+    });
+    rail.setOpen(false);
+  };
+
+  const submitToolQuestion = async () => {
+    const question = activeQuestion?.question.trim();
+    if (!activeQuestion || !question || !onSubmitToolQuestion || questionSending) return;
+    setQuestionSending(true);
+    setQuestionError("");
+    try {
+      await onSubmitToolQuestion({ ...activeQuestion, question });
+      setQuestionDraft(null);
+    } catch (failure) {
+      setQuestionError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setQuestionSending(false);
+    }
+  };
+
+  const referenceToolView = async () => {
+    if (!openTask || questionCapturing) return;
+    setQuestionCapturing(true);
+    const context = await captureContext.current?.().catch(() => undefined);
+    setQuestionCapturing(false);
+    if (currentViewKey.current !== viewKey) return;
+    if (context?.selection || context?.visibleText) {
+      openTask.onReference(context);
+    } else {
+      showNotice(tr("当前视图没有可引用的内容。", "There is no content to reference in this view."));
+    }
+  };
 
   return (
     <div className="pp-view-shell">
@@ -796,6 +886,17 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group">
             <CapabilityBoundaryButton current="micro_tool" />
+            {canAsk && !openTask && (
+              <Button
+                variant="glass"
+                size="small"
+                disabled={questionCapturing || questionSending}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => { void startToolQuestion(); }}
+              >
+                {tr("提问", "Ask")}
+              </Button>
+            )}
             {onDiscover && (
               <Button variant="text" size="small" onClick={() => onDiscover("tool")}>
                 {tr("去广场发现", "Browse Marketplace")}
@@ -1119,7 +1220,68 @@ export function ToolsWorkspaceView({
           )}
         </DeskListSidebar>
 
-        <section className="tools-ws-stage" aria-label={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool?.title || tr("工具舞台", "Tool Stage"))}>
+        <div className="tools-ws-content" data-split={Boolean(openTask || activeQuestion) || undefined}>
+          {(openTask || activeQuestion) && (
+            <aside className="tools-ws-conversation" aria-label={tr("任务对话", "Task conversation")}>
+              {openTask ? (
+                <>
+                  <div className="tools-ws-conversation-actions">
+                    <Button variant="text" size="small" disabled={questionCapturing} onMouseDown={(event) => event.preventDefault()} onClick={() => { void referenceToolView(); }}>
+                      {tr("引用当前视图", "Reference This View")}
+                    </Button>
+                    <Button variant="text" size="small" onClick={openTask.onOpen}>{tr("在任务中打开", "Open in Tasks")}</Button>
+                    <Button variant="text" size="small" onClick={openTask.onClose}>{tr("关闭", "Close")}</Button>
+                  </div>
+                  <div className="tools-ws-conversation-body">{openTask.content}</div>
+                </>
+              ) : activeQuestion && (
+                <form className="tools-ws-question" onSubmit={(event) => { event.preventDefault(); void submitToolQuestion(); }}>
+                  <label htmlFor="tools-ws-question-text">{tr("就当前工具提问", "Ask about this tool")}</label>
+                  <textarea
+                    ref={questionInput}
+                    id="tools-ws-question-text"
+                    value={activeQuestion.question}
+                    maxLength={4000}
+                    disabled={questionSending}
+                    placeholder={tr("这里怎么回事？", "What’s happening here?")}
+                    onChange={(event) => {
+                      const question = event.currentTarget.value;
+                      setQuestionDraft((draft) => draft ? { ...draft, question } : draft);
+                    }}
+                    onCompositionStart={questionIme.onCompositionStart}
+                    onCompositionEnd={questionIme.onCompositionEnd}
+                    onBlur={questionIme.onBlur}
+                    onKeyDown={(event) => {
+                      if (questionIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        void submitToolQuestion();
+                      }
+                    }}
+                  />
+                  {(activeQuestion.context?.selection || activeQuestion.context?.visibleText) && (
+                    <div className="tools-ws-question-context">
+                      <details>
+                        <summary>{activeQuestion.context.selection ? tr("已引用选中内容", "Selection included") : tr("已引用当前视图", "Current view included")}</summary>
+                        <pre>{[activeQuestion.context.selection, activeQuestion.context.visibleText].filter(Boolean).join("\n\n")}</pre>
+                      </details>
+                      <Button variant="text" size="small" disabled={questionSending} onClick={() => setQuestionDraft({ ...activeQuestion, context: undefined })}>
+                        {tr("移除", "Remove")}
+                      </Button>
+                    </div>
+                  )}
+                  {questionError && <div role="alert" className="tools-ws-question-error">{questionError}</div>}
+                  <div className="tools-ws-conversation-actions">
+                    <Button variant="text" size="small" disabled={questionSending} onClick={() => setQuestionDraft(null)}>{tr("取消", "Cancel")}</Button>
+                    <Button type="submit" variant="filled" size="small" disabled={questionSending || !activeQuestion.question.trim()}>
+                      {questionSending ? tr("正在创建…", "Creating…") : tr("创建任务", "Create Task")}
+                    </Button>
+                  </div>
+                </form>
+              )}
+            </aside>
+          )}
+        <section key="tool-stage" className="tools-ws-stage" aria-label={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool?.title || tr("工具舞台", "Tool Stage"))}>
           {shortcutsActive ? (
             <ShortcutsPanelView
               playbooks={playbooks}
@@ -1161,6 +1323,7 @@ export function ToolsWorkspaceView({
                   <div className="tools-ws-a2ui-frame">
                     <ToolPanelHost
                       key={activeHostKey + ":" + (activeOrgId ?? "")}
+                      returnScope={openTask ? `task:${openTask.matterId}` : undefined}
                       returnOrgId={activeOrgId}
                       toolId={selectedTool.id}
                       title={selectedTool.title}
@@ -1168,6 +1331,7 @@ export function ToolsWorkspaceView({
                       pluginSlug={selectedTool.pluginSlug}
                       pluginToolSlug={selectedTool.pluginToolSlug}
                       initialInput={activeInitialInput}
+                      captureContextRef={captureContext}
                       onOpenTool={handleOpenToolFromA2UI}
                       onOpenLink={onOpenLink}
                       onUsageChanged={() => {
@@ -1187,6 +1351,7 @@ export function ToolsWorkspaceView({
                         disabled={!selectedTool.enabled}
                         result={schemaResult}
                         error={schemaError}
+                        captureContextRef={captureContext}
                         onRun={handleSchemaRun}
                         onScheduleResult={onToolToSchedule && selectedTool.enabled && selectedTool.sourceKind !== "builtin" && lastRunInput?.toolId === selectedTool.id
                           ? () => onToolToSchedule(selectedTool, lastRunInput.input)
@@ -1211,6 +1376,7 @@ export function ToolsWorkspaceView({
             </div>
           )}
         </section>
+        </div>
       </div>
 
       <KtoolInstallReviewModal

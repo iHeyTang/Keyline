@@ -93,6 +93,7 @@ export interface RuntimeLaunchRequest {
   sessionTaskScope?: string;
   /** On the foreground desk a confirmed matter handoff ends Pi's current turn. */
   piForegroundDesk?: boolean;
+  privateChatTaskRouting?: boolean;
   runId: string;
   channelId: string;
   taskId?: string;
@@ -2027,7 +2028,7 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   const parts: string[] = [];
   const trimmedSystem = request.systemContext.trim();
   if (trimmedSystem) parts.push(trimmedSystem);
-  if (!trimmedSystem.includes("【执行与上下文效率规范】")) {
+  if (!request.privateChatTaskRouting && !trimmedSystem.includes("【执行与上下文效率规范】")) {
     parts.push(SHARED_EXECUTION_EFFICIENCY_GUIDANCE);
   }
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
@@ -2071,9 +2072,11 @@ export function composeTurnPrompt(
   if (systemInstructions) {
     parts.push(options?.systemContextUpdateNotice ? `[系统上下文已更新]\n${systemInstructions}` : systemInstructions);
   }
-  parts.push(
-    `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
-  );
+  if (!request.privateChatTaskRouting) {
+    parts.push(
+      `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
+    );
+  }
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
@@ -2619,10 +2622,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           safetyMode: request.executionSafetyMode ?? "workspace_write",
           protectSensitivePaths: request.osSandbox.protectSensitivePaths,
           allowedWriteDirs: [
-            request.cwd,
-            request.taskDir,
-            ...(request.orgSharedDir ? [request.orgSharedDir] : []),
-            ...request.osSandbox.extraAllowedWritePaths,
+            ...(request.privateChatTaskRouting ? [] : [
+              request.cwd,
+              request.taskDir,
+              ...(request.orgSharedDir ? [request.orgSharedDir] : []),
+              ...request.osSandbox.extraAllowedWritePaths,
+            ]),
             join(homedir(), ".codex"),
             join(homedir(), ".claude"),
             join(homedir(), ".gemini"),

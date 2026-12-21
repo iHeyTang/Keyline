@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { ToolRegistryRecord, ToolRunResult } from "../../packages/agent/protocol.ts";
-import { Tooltip } from "../../packages/ui/index.js";
+import { Button, Tooltip } from "../../packages/ui/index.js";
 import { ToolPanelHost } from "../a2ui/ToolPanelHost";
 import { useI18n } from "../shared/i18n";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
+import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import { resolveConversationSidebarTools } from "./conversation-tool-routing";
 import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
@@ -64,6 +65,7 @@ export interface UseConversationToolsExtensionOptions {
   onOpenGlobalTools?: (toolId: string) => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
+  onReferenceToolView?: (tool: ToolRegistryRecord, context: ToolViewContext) => void;
 }
 
 export function useConversationToolsExtension({
@@ -75,6 +77,7 @@ export function useConversationToolsExtension({
   onOpenGlobalTools,
   onToolsChanged,
   onOpenLink,
+  onReferenceToolView,
 }: UseConversationToolsExtensionOptions): {
   extension: ConversationSidebarExtension | null;
   enabledTools: ToolRegistryRecord[];
@@ -93,20 +96,26 @@ export function useConversationToolsExtension({
     return null;
   }, [activeTool, toolHandoff]);
 
-  const [schemaRunning, setSchemaRunning] = useState(false);
-  const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
-  const [schemaError, setSchemaError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setSchemaRunning(false);
-    setSchemaResult(null);
-    setSchemaError(null);
-  }, [activeTool?.id, reloadNonce]);
+  const hostKey = JSON.stringify([
+    activeTool?.id, activeTool?.version, activeToolHandoff?.returnOrgId, activeToolHandoff?.returnScope,
+    activeToolHandoff?.nonce, reloadNonce,
+  ]);
+  const hostSession = useMemo(() => ({ key: hostKey }), [hostKey]);
+  const activeHostSession = useRef(hostSession);
+  activeHostSession.current = hostSession;
+  const [schemaRun, setSchemaRun] = useState<{
+    session: typeof hostSession;
+    running?: boolean;
+    result?: ToolExecutionDisplayResult;
+    error?: string;
+  }>();
+  const activeSchemaRun = schemaRun?.session === hostSession ? schemaRun : undefined;
+  const [capturing, setCapturing] = useState(false);
+  const captureContextRef = useRef<ToolContextCapture>(null);
 
   const handleSchemaRun = useCallback(async (args: Record<string, unknown>) => {
-    if (!activeTool || schemaRunning) return;
-    setSchemaRunning(true);
-    setSchemaError(null);
+    if (!activeTool || activeSchemaRun?.running) return;
+    setSchemaRun({ session: hostSession, result: activeSchemaRun?.result, running: true });
     try {
       const res = await invoke<ToolRunResult>("agent_workspace_rpc", {
         method: "tool_run",
@@ -116,26 +125,31 @@ export function useConversationToolsExtension({
           actor: "human",
         },
       });
-      setSchemaResult({
-        output: res.output,
-        artifacts: res.artifacts,
-        ...(res.a2ui ? { a2ui: res.a2ui } : {}),
-        ...(res.viewHtml ? { viewHtml: res.viewHtml } : {}),
-        durationMs: res.durationMs,
+      if (activeHostSession.current !== hostSession) return;
+      setSchemaRun({
+        session: hostSession,
+        result: {
+          output: res.output,
+          artifacts: res.artifacts,
+          ...(res.a2ui ? { a2ui: res.a2ui } : {}),
+          ...(res.viewHtml ? { viewHtml: res.viewHtml } : {}),
+          durationMs: res.durationMs,
+        },
       });
       onToolsChanged?.();
     } catch (failure) {
-      setSchemaError(
-        typeof failure === "string"
+      if (activeHostSession.current !== hostSession) return;
+      setSchemaRun({
+        session: hostSession,
+        result: activeSchemaRun?.result,
+        error: typeof failure === "string"
           ? failure
           : failure instanceof Error
             ? failure.message
             : tr("运行工具失败。", "Failed to run tool."),
-      );
-    } finally {
-      setSchemaRunning(false);
+      });
     }
-  }, [activeTool, onToolsChanged, schemaRunning, tr]);
+  }, [activeTool, activeSchemaRun, hostSession, onToolsChanged, tr]);
 
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
     const target = tools.find((t) => t.id === nextToolId || t.slug === nextToolId);
@@ -148,15 +162,30 @@ export function useConversationToolsExtension({
       toolId: target?.id ?? nextToolId,
       title: target?.title,
       initialInput,
+      returnScope: activeToolHandoff?.returnScope,
+      returnOrgId: activeToolHandoff?.returnOrgId,
     }).catch(() => {});
-  }, [onSelectToolId, tools]);
+  }, [onSelectToolId, tools, activeToolHandoff?.returnScope, activeToolHandoff?.returnOrgId]);
+
+  const handleReferenceToolView = useCallback(async () => {
+    if (!activeTool || !onReferenceToolView || capturing) return;
+    setCapturing(true);
+    try {
+      const capture = captureContextRef.current;
+      const context = await capture?.().catch(() => ({})) ?? {};
+      if (activeHostSession.current === hostSession && captureContextRef.current === capture) {
+        onReferenceToolView(activeTool, context);
+      }
+    } finally {
+      setCapturing(false);
+    }
+  }, [activeTool, capturing, hostSession, onReferenceToolView]);
 
   const extension = useMemo<ConversationSidebarExtension | null>(() => {
     if (enabledTools.length === 0 || !activeTool) return null;
     const supportsA2UI = toolSupportsA2UIPanel(activeTool);
     const openFullPage = onOpenGlobalTools ? () => onOpenGlobalTools(activeTool.id) : null;
 
-    const hostKey = `${activeTool.id}:${activeTool.version ?? ""}:${activeToolHandoff?.nonce ?? 0}:${reloadNonce}`;
     return {
       id: "tools",
       label: tr("工具", "Tools"),
@@ -185,6 +214,19 @@ export function useConversationToolsExtension({
                 <ToolSparkMiniGlyph />
                 <span>{activeTool.title}</span>
               </div>
+              {onReferenceToolView && (
+                <Button
+                  type="button"
+                  variant="capsule"
+                  size="small"
+                  className="pp-ws-tools-reference"
+                  disabled={capturing}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => { void handleReferenceToolView(); }}
+                >
+                  {tr("引用当前视图", "Reference current view")}
+                </Button>
+              )}
             </div>
 
             {supportsA2UI ? (
@@ -193,9 +235,13 @@ export function useConversationToolsExtension({
                   key={hostKey}
                   toolId={activeTool.id}
                   title={activeTool.title}
+                  uiKind={activeTool.uiKind}
+                  pluginSlug={activeTool.pluginSlug}
+                  pluginToolSlug={activeTool.pluginToolSlug}
                   returnScope={activeToolHandoff?.returnScope}
                   returnOrgId={activeToolHandoff?.returnOrgId}
                   initialInput={activeToolHandoff?.initialInput}
+                  captureContextRef={onReferenceToolView ? captureContextRef : undefined}
                   onOpenTool={handleOpenToolFromA2UI}
                   onOpenLink={onOpenLink}
                   onUsageChanged={onToolsChanged}
@@ -204,14 +250,16 @@ export function useConversationToolsExtension({
             ) : (
               <div className="pp-ws-tools-schema">
                 <ToolSchemaForm
+                  key={hostKey}
                   schema={activeTool.inputSchema}
                   submitLabel={tr("运行", "Run")}
-                  running={schemaRunning}
+                  running={activeSchemaRun?.running}
                   disabled={!activeTool.enabled}
-                  result={schemaResult}
-                  error={schemaError}
+                  result={activeSchemaRun?.result}
+                  error={activeSchemaRun?.error}
                   onRun={handleSchemaRun}
                   onOpenLink={onOpenLink}
+                  captureContextRef={onReferenceToolView ? captureContextRef : undefined}
                 />
               </div>
             )}
@@ -223,15 +271,16 @@ export function useConversationToolsExtension({
     activeTool,
     activeToolHandoff,
     enabledTools,
+    capturing,
     handleOpenToolFromA2UI,
+    handleReferenceToolView,
     handleSchemaRun,
     onOpenGlobalTools,
     onOpenLink,
+    onReferenceToolView,
     onToolsChanged,
-    reloadNonce,
-    schemaError,
-    schemaResult,
-    schemaRunning,
+    hostKey,
+    activeSchemaRun,
     tr,
   ]);
 

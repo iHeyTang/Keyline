@@ -145,8 +145,8 @@ export class PiTools {
     const canDeferGateway = focused && !/网页|浏览器|https?:|工具包/.test(query);
     // The foreground desk can require a tracked handoff for formal work.
     // Make its schema visible before the first call, not after a failed guess.
-    const handoff = this.request.piForegroundDesk && !tabular
-      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query);
+    const handoff = this.request.privateChatTaskRouting || (this.request.piForegroundDesk && !tabular
+      && /纪要|简报|汇报|报告|幻灯片|演示稿|ppt|docx|word|pdf|后台任务/.test(query));
     // With only inline source material the writer verifies its own output.
     // Leave the reader discoverable for further inspection or recovery.
     const inlineDraft = !hasRecentFiles && !this.request.attachments.length
@@ -235,11 +235,14 @@ export class PiTools {
               const receipt = JSON.parse(text);
               if (typeof receipt?.matterId === "string" && receipt.matterId.trim()
                   && typeof receipt.ownerAgentId === "string" && receipt.ownerAgentId.trim()
-                  && receipt.matterPhase === "planning" && receipt.ok !== false) {
+                  && (receipt.matterPhase === "planning" || receipt.reused === true) && receipt.ok !== false) {
                 const owner = typeof receipt.ownerName === "string"
                   ? boundText(redact(receipt.ownerName, endpoint.token).replace(/\s+/g, " ").trim(), 90) : "";
                 this.handoff = owner ? `已启动后台任务，由${owner}负责。完成后可在任务中查看结果。`
                   : "已启动后台任务，完成后可在任务中查看结果。";
+                if (/^[\w:-]{1,128}$/.test(receipt.matterId) && receipt.taskLink === `keyline://task/${receipt.matterId}`) {
+                  this.handoff += ` [打开任务](${receipt.taskLink})`;
+                }
               }
             }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {

@@ -1026,4 +1026,57 @@ test("any specialist partner in foreground chat can launch a background Matter v
     jsonrpc: "2.0", id: 5, method: "tools/list",
   })).json.result.tools.map((x) => x.name);
   assert.equal(bgTools.includes("matter_create"), false);
+
+  const partnerChat = store.begin({
+    requestId: "private-chat-handoff",
+    text: "对照附件里的分镜顺序制作竖版片头",
+    channelId: dmChannel.id,
+    agentId: motionDirector.id,
+    attachments: [{ name: "shot-list.txt", mimeType: "text/plain", base64: Buffer.from("原始分镜").toString("base64") }],
+    connection: { provider: "compatible", model: "x", apiKey: null },
+  }, "对照附件里的分镜顺序制作竖版片头");
+  const scopedGrant = await bridge.issueToken({
+    runId: partnerChat.id,
+    channelId: dmChannel.id,
+    agentId: motionDirector.id,
+    role: "worker",
+    agent: { ...motionDirector, executionSafetyMode: "readonly" },
+    privateChatTaskRouting: { executionSafetyMode: "workspace_write", runtimeProviderId: "rt:test" },
+    taskDir,
+    cwd,
+  });
+  const scopedTools = (await mcpPost(scopedGrant.url, scopedGrant.token, {
+    jsonrpc: "2.0", id: 6, method: "tools/list",
+  })).json.result.tools.map(tool => tool.name);
+  for (const name of ["matter_create", "boss_ask_decision", "artifact_read"]) assert.ok(scopedTools.includes(name), name);
+  for (const name of ["keyline_run_tool", "matter_doc_write", "async_command_start", "artifact_publish"]) {
+    assert.ok(!scopedTools.includes(name), name);
+  }
+  const call = (id, name, args) => mcpPost(scopedGrant.url, scopedGrant.token, {
+    jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args },
+  });
+  const rejection = await call(7, "keyline_run_tool", { toolId: "any" });
+  assert.match(rejection.json.error.message, /无权调用/);
+  const otherOrg = store.workspace.upsertOrganization({ name: "另一空间" });
+  const otherPartner = store.workspace.upsertAgent({ orgId: otherOrg.id, name: "其他伙伴" });
+  const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件" };
+  const forbidden = await call(8, "matter_create", { ...args, ownerAgentId: otherPartner.id });
+  assert.match(forbidden.json.error.message, /工作区/);
+  const received = await call(9, "matter_create", args);
+  const handoff = JSON.parse(received.json.result.content[0].text);
+  assert.equal(handoff.ownerAgentId, motionDirector.id);
+  assert.equal(handoff.taskLink, `keyline://task/${handoff.matterId}`);
+  const task = store.background.task(handoff.matterId);
+  assert.equal(task.sourceRunId, partnerChat.id);
+  assert.equal(task.sourceMessageId, partnerChat.userId);
+  assert.deepEqual(task.attachmentIds, partnerChat.artifacts.map(({ id }) => id));
+  assert.match(task.text, /对照附件里的分镜顺序制作竖版片头/);
+  assert.match(task.text, /交付 MP4 和可编辑文件/);
+  assert.equal(task.executionSafetyMode, "workspace_write");
+  assert.equal(task.runtimeProviderId, "rt:test");
+  const repeated = await call(10, "matter_create", args);
+  const reused = JSON.parse(repeated.json.result.content[0].text);
+  assert.equal(reused.matterId, handoff.matterId);
+  assert.equal(reused.reused, true);
+  assert.equal(createdTasks.filter(item => item.taskId === task.id).length, 1);
 });

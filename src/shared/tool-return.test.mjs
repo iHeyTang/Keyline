@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rememberToolHandoff, toolReturnRoute, validToolReturn, incomingDraftAttachments } from "./tool-return.ts";
+import { rememberToolHandoff, toolPartnerDraftRoute, toolReturnRoute, validToolReturn, incomingDraftAttachments } from "./tool-return.ts";
 import { addAgentDraftInput, emptyAgentDraft } from "../panels/agent-draft.ts";
 import { composerDraftCache, matterDraftKey, partnerDraftKey } from "../panels/draft-cache.ts";
 import { priorScheduleBindings } from "./schedule-editor.ts";
@@ -55,4 +55,11 @@ test("the startup slot and live event cannot insert the same result twice after 
   assert.equal(rememberToolHandoff(recent,"abc"),false);
   for (let i = 0; i < 80; i++) rememberToolHandoff(recent,String(i));
   assert.equal(recent.length,32);
+});
+
+test("tool-authored handoffs continue the exact task or open a reviewed task draft", () => {
+  const target = toolPartnerDraftRoute("task:existing", "shop");
+  assert.deepEqual(target, { section: "tasks", taskId: "existing", toolReturn: true, returnOrgId: "shop" });
+  assert.deepEqual(toolPartnerDraftRoute("channel:private", "shop"), { toolNewTask: {}, returnOrgId: "shop" });
+  assert.deepEqual(toolPartnerDraftRoute(), { toolNewTask: {} });
 });

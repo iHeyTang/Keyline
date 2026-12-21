@@ -2680,6 +2680,11 @@
   white-space: nowrap;
 }
 
+.pp-ws-tools-reference {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+}
+
 .pp-ws-tools-scope-tag {
   padding: 0 5px;
   border-radius: 999px;

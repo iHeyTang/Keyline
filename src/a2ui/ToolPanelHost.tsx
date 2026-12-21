@@ -1,13 +1,14 @@
+import { captureToolViewContext, type ToolContextCapture } from "../shared/tool-view-context";
 import { extractTableMaterials } from "../shared/tool-table-import.ts";
 import { WorkFilePicker, type PickRequest } from "./WorkFilePicker";
 import { SaveWorkDialog, type WorkSaveRequest } from "./SaveWorkDialog";
 import { checkedSaveFiles, type WorkBinding } from "../shared/work-save.ts";
 import { materialDisplayNames } from "../shared/tool-materials.ts";
 import { bytesToBase64 } from "../shared/tool-launcher.ts";
-import { toolReturnRoute } from "../shared/tool-return.ts";
+import { toolPartnerDraftRoute, toolReturnRoute } from "../shared/tool-return.ts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import {
   applyA2UIMessages,
   type A2UIEffect,
@@ -41,6 +42,8 @@ export interface ToolPanelHostProps {
   presentation?: "panel" | "inline";
   /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
   onSurfaceChange?: (surface: A2UISurfaceState | null) => void;
+  /** Captures the rendered view when the user starts or follows up on a task. */
+  captureContextRef?: Ref<ToolContextCapture>;
   /** Called when an A2UI tool requests opening another tool (cross-tool handoff). */
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
   /** Called when an A2UI tool opens an internal `keyline://` link or external URL. */
@@ -84,6 +87,7 @@ export function ToolPanelHost({
   returnOrgId,
   presentation = "panel",
   onSurfaceChange,
+  captureContextRef,
   onOpenTool,
   onOpenLink,
   onUsageChanged,
@@ -131,6 +135,8 @@ export function ToolPanelHost({
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
   surfaceRef.current = surface;
+  const returnScopeRef = useRef(returnScope);
+  returnScopeRef.current = returnScope;
   const onOpenToolRef = useRef(onOpenTool);
   onOpenToolRef.current = onOpenTool;
   const onOpenLinkRef = useRef(onOpenLink);
@@ -142,6 +148,11 @@ export function ToolPanelHost({
   const dispatchActionRef = useRef<((action: A2UIUserAction) => Promise<void>) | null>(null);
   const controller = getBuiltinA2UIController(toolId);
   const isPluginWebview = uiKind === "webview" || webviewFallback;
+  const contextRoot = useRef<HTMLDivElement>(null);
+  const pluginContext = useRef<ToolContextCapture>(null);
+  useImperativeHandle(captureContextRef, () => async () => isPluginWebview
+    ? await pluginContext.current?.() ?? {}
+    : captureToolViewContext(contextRoot.current), [isPluginWebview]);
 
   useEffect(() => {
     onSurfaceChangeRef.current?.(surface);
@@ -275,12 +286,11 @@ export function ToolPanelHost({
           await invoke("agent_workspace_open", {
             target: {
               toolHandoffId: crypto.randomUUID(),
-              ...(toolReturnRoute(returnScope, returnOrgId) ?? { section: "chat" }),
+              ...toolPartnerDraftRoute(returnScopeRef.current, returnOrgId),
               draftText: eff.text ?? "",
               ...(attachments ? { attachments } : {}),
             },
           });
-          if (!returnScope) showToast(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok");
         } else if (eff.type === "prompt_secret") {
           setSecretValue("");
           setSecretRevealed(false);
@@ -436,7 +446,7 @@ export function ToolPanelHost({
         showToast(typeof err === "string" ? err : err instanceof Error ? err.message : trCurrent("操作失败", "Action failed"), "error");
       }
     }
-  }, [handleOpenUrl, showToast, returnScope, returnOrgId, toolId]);
+  }, [handleOpenUrl, showToast, returnOrgId, toolId]);
 
   const applyResponse = useCallback((res: A2UIResponse) => {
     if (res.sessionId) sessionIdRef.current = res.sessionId;
@@ -451,10 +461,7 @@ export function ToolPanelHost({
   // Serialize initialInput so memoized callers don't unnecessarily re-init
   const question = typeof initialInput?.keylineQuestion === "string" ? initialInput.keylineQuestion.trim() : "";
   const origin = toolReturnRoute(returnScope);
-  const inputSignature = JSON.stringify({
-    ...initialInput, keylineReturnAvailable: origin ? true : undefined,
-    keylineReturnKind: origin?.taskId ? "task" : origin?.channelId ? "channel" : undefined,
-  });
+  const inputSignature = JSON.stringify(initialInput ?? {});
 
   useEffect(() => {
     setWebviewFallback(false);
@@ -475,6 +482,11 @@ export function ToolPanelHost({
     setSurface(null);
 
     const parsedInput = JSON.parse(inputSignature) as Record<string, unknown>;
+    // A mounted tool can acquire a task when Ask succeeds. Update host routing
+    // without throwing away the tool's current session and filters.
+    const bootOrigin = toolReturnRoute(returnScopeRef.current);
+    parsedInput.keylineReturnAvailable = bootOrigin ? true : undefined;
+    parsedInput.keylineReturnKind = bootOrigin?.taskId ? "task" : bootOrigin?.channelId ? "channel" : undefined;
     delete parsedInput.keylineHistoryAvailable;
     drops.current.clear();
     historyOrg.current = undefined;
@@ -738,6 +750,9 @@ export function ToolPanelHost({
           toolSlug={pluginToolSlug}
           title={title}
           initialInput={initialInput}
+          captureContextRef={captureContextRef ? pluginContext : undefined}
+          returnScope={returnScope}
+          returnOrgId={returnOrgId}
           onToast={(text, tone) => showToast(`${title || pluginSlug || tr("小工具", "Tool")} · ${text}`, tone)}
           onOpenTool={(nextToolId, nextInput, pinned) => {
             onOpenToolRef.current?.(nextToolId, nextInput, pinned);
@@ -780,7 +795,7 @@ export function ToolPanelHost({
     (c.type === "Text" && typeof c.text === "string" && c.text.includes(question))
     || (c.type === "CodeBlock" && typeof c.code === "string" && c.code.includes(question)));
   return (
-    <div className="a2ui-root" data-presentation={presentation}>
+    <div ref={contextRoot} className="a2ui-root" data-presentation={presentation}>
       {showQuestion && <details className="a2ui-original-question">
         <summary>{tr("本次问题", "Your question")} · {question.slice(0, 90)}</summary>
         <div>{question}</div>
@@ -803,6 +818,7 @@ export function ToolPanelHost({
               if (historyOrg.current) setPickRequest({accept,orgId:historyOrg.current,limit,extensions,bytes});
             } : undefined}
             surface={surface}
+            selectChartPoints={!!captureContextRef}
             busy={busy}
             onDataChange={handleDataChange}
             onOpenLink={(href) => {
@@ -822,7 +838,7 @@ export function ToolPanelHost({
           onSaved={task=>setSavedBinding({taskId:task.id,projectId:task.projectId,updatedAt:task.updatedAt})} />
       )}
       {forward && (
-        <div className="a2ui-secret-backdrop" role="dialog" aria-modal="true"
+        <div className="a2ui-secret-backdrop" data-tool-context-ignore role="dialog" aria-modal="true"
           aria-label={tr("转交伙伴", "Hand off to a partner")}
           onKeyDown={event => { if (event.key === "Escape" && !forwarding) setForward(null); }}>
           <form className="a2ui-secret-sheet" onSubmit={async event => {
@@ -884,6 +900,7 @@ export function ToolPanelHost({
       {secretPrompt && (
         <div
           className="a2ui-secret-backdrop"
+          data-tool-context-ignore
           role="dialog"
           aria-modal="true"
           aria-label={secretPrompt.title || tr("配置工具密钥", "Configure Tool Secret")}

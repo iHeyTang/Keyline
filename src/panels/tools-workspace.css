@@ -4,6 +4,104 @@
    ============================================================================ */
 
 /* Right Stage */
+.tools-ws-content {
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.tools-ws-content[data-split] {
+  grid-template-columns: minmax(270px, 2fr) minmax(0, 3fr);
+}
+
+.tools-ws-conversation {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-inline-end: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
+}
+
+.tools-ws-conversation-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.tools-ws-conversation-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 10px;
+  gap: 4px;
+}
+
+.tools-ws-question {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tools-ws-question textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 10px 12px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 10px;
+  background: var(--keyline-surface-dialog);
+  color: inherit;
+  font: inherit;
+}
+
+.tools-ws-question-context {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--keyline-font-size-label);
+}
+
+.tools-ws-question-context details {
+  flex: 1;
+  min-width: 0;
+}
+
+.tools-ws-question-context pre {
+  max-height: 140px;
+  margin: 8px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tools-ws-question-error {
+  color: var(--keyline-status-destructive);
+}
+
+.tools-ws-question .tools-ws-conversation-actions {
+  padding: 0;
+}
+
+@media (max-width: 760px) {
+  .tools-ws-content[data-split] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .tools-ws-conversation {
+    border-inline-end: 0;
+    border-block-end: 1px solid var(--pp-hairline);
+  }
+}
+
 .tools-ws-stage {
   display: flex;
   flex-direction: column;
