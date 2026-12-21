@@ -813,6 +813,7 @@ export function AgentWorkspaceWindow({
 
   // Schedule form state (supports both create & edit with exact time/weekday/cadence + playbook + connector push)
   const [scheduleBase, setScheduleBase] = useState<TaskSchedule>();
+  const [initialScheduleFields, setInitialScheduleFields] = useState({ text:"", agentId:"", tool:"" });
   const [viewScheduleHistory, setViewScheduleHistory] = useState(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
@@ -4636,14 +4637,18 @@ export function AgentWorkspaceWindow({
     setViewScheduleHistory(false);
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
-    setSchedText(scheduleEditText(schedule, workspace?.quickActions?.find(p => p.id === schedule.playbookId)?.promptTemplate));
+    const text = scheduleEditText(schedule, workspace?.quickActions?.find(p => p.id === schedule.playbookId)?.promptTemplate);
+    const agentId = schedule.targetAgentId ?? (schedule.setupRequired?.includes("agent") ? "" : secretaryAgent?.id ?? activeAgents[0]?.id ?? "");
+    const toolDraft = initialToolDraft(workspace?.tools?.find(t => t.id === schedule.toolId), schedule.toolInputJson);
+    setInitialScheduleFields({ text, agentId, tool: JSON.stringify(toolDraft) });
+    setSchedText(text);
     setSchedTiming(scheduleToDraftTiming(schedule));
     setSchedProjectId(schedule.projectId ?? "");
     // A removed partner needs an explicit replacement. Never silently redirect a saved rule.
-    setSchedAgentId(schedule.targetAgentId ?? (schedule.setupRequired?.includes("agent") ? "" : secretaryAgent?.id ?? activeAgents[0]?.id ?? ""));
+    setSchedAgentId(agentId);
     setSchedPlaybookId(schedule.playbookId ?? "");
     setSchedToolId(schedule.toolId ?? "");
-    setSchedToolDraft(initialToolDraft(workspace?.tools?.find(t => t.id === schedule.toolId), schedule.toolInputJson));
+    setSchedToolDraft(toolDraft);
     setSchedVariables(schedule.variableValues ?? {});
     setSchedToolGateMode(schedule.toolGateMode ?? "always");
     setSchedNotifyBindingId(schedule.notifyConnectorBindingId ?? "");
@@ -5078,6 +5083,19 @@ export function AgentWorkspaceWindow({
     imported: toolScheduleDraft ? [...(editingSchedule?.setupRequired ?? []), "input"] : editingSchedule?.setupRequired,
   }) : null;
   const staysPaused = Boolean(toolScheduleDraft || (editingSchedule && !editingSchedule.enabled));
+  // The editor can display defaults which the original rule deliberately did not
+  // persist. A rename must not pin a partner, freeze a live shortcut or reset comparisons.
+  const originalRule = modal === "schedule" && scheduleBase && scheduleBase.id === editingScheduleId
+    && !scheduleBase.setupRequired?.length && !toolScheduleDraft ? scheduleBase : undefined;
+  const sameTiming = originalRule && JSON.stringify(schedTiming) === JSON.stringify(scheduleToDraftTiming(originalRule));
+  const sameTool = originalRule && schedToolId === (originalRule.toolId ?? "");
+  const sameInput = sameTool && JSON.stringify(schedToolDraft) === initialScheduleFields.tool;
+  const samePrompt = originalRule && schedText === initialScheduleFields.text && schedPlaybookId === (originalRule.playbookId ?? "")
+    && JSON.stringify(schedVariables) === JSON.stringify(originalRule.variableValues ?? {});
+  const unsavedSchedule = originalRule && (!sameTiming || !sameInput || !samePrompt || schedTitle !== originalRule.title
+    || schedProjectId !== (originalRule.projectId ?? "") || schedAgentId !== initialScheduleFields.agentId
+    || schedToolGateMode !== (originalRule.toolGateMode ?? "always") || schedOnlyOnChange !== !!originalRule.onlyNotifyOnChange
+    || schedNotifyBindingId !== (originalRule.notifyConnectorBindingId ?? "") || schedNotifyChatId !== (originalRule.notifyExternalChatId ?? ""));
   const submitScheduleForm = async (event?: FormEvent) => {
     event?.preventDefault();
     if (!schedModel || schedIssues.length || (editingScheduleId && !editingSchedule)) return;
@@ -5098,20 +5116,21 @@ export function AgentWorkspaceWindow({
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         projectId: schedProjectId || null,
         title: effectiveTitle,
-        text: schedText.trim(),
-        startsAt,
-        timeZone,
+        text: samePrompt ? originalRule.text : schedText.trim(),
+        startsAt: sameTiming ? originalRule.startsAt : startsAt,
+        timeZone: sameTiming ? originalRule.timeZone : timeZone,
         cadence: schedTiming.cadence,
-        targetAgentId: selectedSchedAgent?.id ?? "",
+        targetAgentId: originalRule && schedAgentId === initialScheduleFields.agentId ? originalRule.targetAgentId : selectedSchedAgent?.id ?? "",
         channelId: editingSchedule?.channelId ?? currentChannel?.id ?? DEFAULT_CHANNEL,
         playbookId: schedPlaybookId,
-        useSavedPrompt: true,
-        variableValues: schedModel.variableValues,
-        setupRequired: [],
+        useSavedPrompt: samePrompt ? originalRule.useSavedPrompt : true,
+        variableValues: samePrompt ? originalRule.variableValues : schedModel.variableValues,
+        setupRequired: originalRule ? originalRule.setupRequired : [],
         ...(toolScheduleDraft && (editingScheduleId ? { pausedRevision: toolScheduleDraft.revision } : { startPaused: true })),
         toolId: schedToolId,
-        toolInputJson: schedModel.input,
-        toolGateMode: schedToolId ? schedToolGateMode : "always",
+        toolInputJson: sameInput ? originalRule.toolInputJson : schedModel.input,
+        toolGateMode: sameTool && schedToolGateMode === (originalRule.toolGateMode ?? "always")
+          ? originalRule.toolGateMode : schedToolId ? schedToolGateMode : "always",
         notifyConnectorBindingId: selectedSchedDestination?.id ?? "",
         notifyExternalChatId: schedNotifyBindingId ? schedNotifyChatId.trim() : "",
         onlyNotifyOnChange: schedOnlyOnChange,
@@ -6429,6 +6448,13 @@ export function AgentWorkspaceWindow({
   return (
     <ProactiveActions.Provider value={{
       openTask: focusMatterById,
+      editSchedule: async (id) => {
+        const latest = await loadBundle();
+        if (!latest || latest.activeOrgId !== activeOrgId) return;
+        const rule = latest.schedules?.find(r => r.id === id && r.orgId === activeOrgId);
+        if (rule) openEditScheduleModal(rule, latest);
+        else showWorkspaceNotice(tr("原定时任务已删除或不可用", "Original schedule is unavailable"));
+      },
       saved: () => { void loadBundle(); },
       open: (kind, id, reuse) => {
         void (async () => {
@@ -8998,8 +9024,11 @@ export function AgentWorkspaceWindow({
           >
             <form className="pp-org-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
               {editingSchedule && !editingSchedule.setupRequired?.length && activeOrgId && !toolScheduleDraft && (
-                <button type="button" className="pp-text-link sr-history-link" disabled={submittingSchedule}
-                  onClick={()=>setViewScheduleHistory(true)}>{tr("版本记录","Version history")}</button>
+                <div className="sr-history-link">
+                  <button type="button" className="pp-text-link" disabled={submittingSchedule || !!unsavedSchedule}
+                    onClick={()=>setViewScheduleHistory(true)}>{tr("版本记录","Version history")}</button>
+                  {unsavedSchedule && <span>{tr("保存更改后可查看和恢复旧版", "Save changes to view or restore earlier versions")}</span>}
+                </div>
               )}
               {editingSchedule && priorScheduleBindings(editingSchedule, bundle?.schedules ?? []).map(({ prior, projectId, input, variables }) => {
                 const toolInput = schedToolId === editingSchedule.toolId && input;

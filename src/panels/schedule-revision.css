@@ -17,3 +17,9 @@
 }
 .sr-modal .sr-panel { padding: 5px 0 2px; }
 .sr-history-link { width: fit-content; font-size: 12px; align-self:flex-start; }
+
+.sr-history-link { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+.sr-history-link span,.sr-history-link button:disabled { opacity:.68; }
+.sr-origin { text-align:center; padding:0 0 8px; }
+.sr-origin .pp-text-link { font-size:12px; color:color-mix(in srgb, currentColor 68%, transparent); }
+.sr-origin .pp-text-link:hover { text-decoration:underline; }

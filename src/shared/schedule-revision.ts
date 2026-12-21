@@ -12,6 +12,7 @@ export function ruleClock(s:TaskSchedule) {
 export function nextRun(s:TaskSchedule,en:boolean) {
   if (!s.enabled) return en ? "Paused" : "已暂停";
   if (s.nextAt == null) return en ? "No further runs" : "暂无下次执行";
+  if (s.nextAt <= Date.now()) return en ? "Due now" : "已到执行时间";
   return new Intl.DateTimeFormat(en ? "en-US" : "zh-CN",{timeZone:s.timeZone,month:"short",day:"numeric",
     weekday:"short",hour:"2-digit",minute:"2-digit",hourCycle:"h23",year:"numeric"}).format(s.nextAt);
 }
@@ -48,7 +49,9 @@ export function scheduleChanges(data:ScheduleRevisionDetail, preview:ScheduleRev
   pair("执行时间","Schedule",timing(a,en),timing(b,en));
   pair("时区","Time zone",a.timeZone,b.timeZone);
   pair("执行伙伴","Partner",agent(a),agent(b),a.targetAgentId!==b.targetAgentId);
-  pair("执行要求","Instructions",a.text||none,b.text||none);
+  if (a.text && b.text.startsWith(a.text+"\n")) {
+    pair("新增要求","Added instruction",none,b.text.slice(a.text.length).trim());
+  } else pair("执行要求","Instructions",a.text||none,b.text||none);
   pair("通知方式","Notify",notify(a),notify(b));
   pair("通知对象","Destination",route(a,data.destination),route(b,preview.destination),
     a.notifyExternalChatId!==b.notifyExternalChatId || a.notifyConnectorBindingId!==b.notifyConnectorBindingId);
@@ -57,7 +60,7 @@ export function scheduleChanges(data:ScheduleRevisionDetail, preview:ScheduleRev
   pair("工具输入","Tool input",a.toolInputJson || none,b.toolInputJson || none);
   pair("快捷指令","Shortcut",a.playbookId || none,b.playbookId || none);
   pair("指令变量","Inputs",JSON.stringify(a.variableValues ?? {}),JSON.stringify(b.variableValues ?? {}));
-  pair("指令来源","Prompt",a.useSavedPrompt ? en?"Saved":"保存的内容" : en?"Linked":"跟随指令",
+  if (a.playbookId || b.playbookId) pair("指令来源","Prompt",a.useSavedPrompt ? en?"Saved":"保存的内容" : en?"Linked":"跟随指令",
     b.useSavedPrompt ? en?"Saved":"保存的内容" : en?"Linked":"跟随指令");
   pair("协作方式","Workflow",a.workflowMode ?? "single",b.workflowMode ?? "single");
   return entries;

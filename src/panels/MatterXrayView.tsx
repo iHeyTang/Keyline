@@ -2669,6 +2669,11 @@ export const MatterXrayView = memo(function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
+          {matter.task.scheduleId && scheduleActions?.editSchedule && <div className="sr-origin">
+            <button type="button" className="pp-text-link" onClick={()=>scheduleActions.editSchedule?.(matter.task.scheduleId!)}>
+              {tr("来自定时任务 · 查看规则","Scheduled run · View schedule")}
+            </button>
+          </div>}
           {/* Initial User Prompt */}
           {(() => {
             const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
@@ -3652,7 +3657,8 @@ export const MatterXrayView = memo(function MatterXrayView({
         onCancel={()=>{if(!reviewBusy)setScheduleReview(undefined);}}>
         <ScheduleRevision key={scheduleReview.draft.requestId}
           id={scheduleReview.plan.id} orgId={scheduleReview.orgId} proposal={scheduleReview.plan}
-          onClose={()=>setScheduleReview(undefined)} onBusy={setReviewBusy}
+          onClose={()=>setScheduleReview(undefined)} onBusy={setReviewBusy} busy={reviewBusy}
+          onTitle={title=>setScheduleReview(r=>r && r.plan.title!==title ? {...r,plan:{...r.plan,title}} : r)}
           onChanged={()=>{
             composerDraftCache.clearIfRequestMatches(matterDraftKey(scheduleReview.taskId),scheduleReview.draft.requestId);
             scheduleActions?.saved();

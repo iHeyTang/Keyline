@@ -70,8 +70,7 @@ function configOf(s: TaskSchedule) {
 }
 
 export function scheduleConfigKey(s: TaskSchedule): string {
-  const { createdAt, ...config } = configOf(s);
-  return opaque(canonicalJsonStringify(config));
+  return opaque(canonicalJsonStringify(configOf(s)));
 }
 
 function identity(s: TaskSchedule) {

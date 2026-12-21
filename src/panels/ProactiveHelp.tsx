@@ -26,6 +26,7 @@ export const ProactiveActions = createContext<{
   open: (kind: ProactiveKind, id: string, reuse?: ReuseSource) => void;
   saved: () => void;
   openTask?: (id:string)=>void;
+  editSchedule?: (id:string)=>void;
 } | null>(null);
 
 function request<T>(args: Record<string, unknown>) {

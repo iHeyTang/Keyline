@@ -7,7 +7,7 @@ import { useI18n } from "../shared/i18n";
 import "./proactive-draft.css";
 import "./schedule-revision.css";
 
-export type ScheduleProposal = { revision:string; patch:Patch; explicit?:boolean };
+export type ScheduleProposal = { revision:string; patch:Patch; explicit?:boolean; changedSinceRun?:boolean };
 type Preview = ScheduleRevisionPreview & { simulation:ScheduleSimulation };
 type Props = {
   id:string;
@@ -17,8 +17,10 @@ type Props = {
   onChanged:(data:Detail)=>void;
   onClose:()=>void;
   onBusy?:(value:boolean)=>void;
+  onTitle?:(title:string)=>void;
   onTask?:(id:string)=>void;
   alternative?:ReactNode;
+  busy?:boolean;
 };
 
 export function scheduleRequest<T>(args:object) {
@@ -72,6 +74,7 @@ export function ScheduleRevision(props:Props) {
     void scheduleRequest<Detail>({id,orgId,action:"get"}).then(d=>{
       if (!active) return;
       setDetail(d);
+      props.onTitle?.(d.current.title);
       setVersion(d.history[0]?.id);
       if (!reload && proposal && proposal.revision!==d.revision) {
         setLoadError(tr("规则已变化，请先核对最新版。","This schedule changed. Check the latest settings."));
@@ -91,8 +94,13 @@ export function ScheduleRevision(props:Props) {
     },120);
     return ()=>{active=false;clearTimeout(timer);};
   },[key,loadError]);
-  const close=<button type="button" className="pd-quiet" disabled={saving} onClick={onClose}>{tr("取消","Cancel")}</button>;
-  const refresh=<button type="button" onClick={()=>{
+  const busy=saving || !!props.busy;
+  const close=<button type="button" className="pd-quiet" disabled={busy} onClick={onClose}>{tr("取消","Cancel")}</button>;
+  // A complete prompt or an automatic proposal must be generated from the new
+  // settings. Reapplying the old body here would undo a concurrent edit.
+  const refresh=!history && (ticket || patch.text!==undefined)
+    ? <span>{tr("请关闭后根据最新规则重新提出调整。","Close and request changes against the latest settings.")}</span>
+    : <button type="button" onClick={()=>{
     setChecked(undefined);setConfirm(false);setDetail(undefined);setError("");setEdit(false);retry(v=>v+1);
   }}>{tr("载入最新版","Reload latest")}</button>;
   if (loadError || !detail) return <div className="pd-draft sr-panel">{loadError
@@ -126,15 +134,17 @@ export function ScheduleRevision(props:Props) {
   const who=agents.find(a=>a.id===current.targetAgentId)?.name;
   const destination=detail.destination || (current.notifyConnectorBindingId ? tr("外部通知","External notifications") : tr("仅 Keyline","Keyline only"));
   const secondary=[detail.projectName,detail.toolName,who,destination].filter(Boolean).join(" · ");
-  const mustConfirm=history || !!preview?.simulation.possibleMisses || !!patch.disableExternal;
+  const changedSinceRun=!history && (proposal?.changedSinceRun || reload>0);
+  const mustConfirm=history || changedSinceRun || !!preview?.simulation.possibleMisses || !!patch.disableExternal;
   const save=async()=>{
-    if (!preview || lock.current || !key) return;
+    if (!preview || busy || lock.current || !key) return;
     if (mustConfirm && !confirm) {setConfirm(true);return;}
     const action=history?"restore":"apply";
     lock.current=true;setSaving(true);onBusy?.(true);setError("");
     try {
       const data=await scheduleRequest<Detail>({...JSON.parse(key),ticket,action,confirmed:true});
       if (!live.current) return;
+      props.onTitle?.(data.current.title);
       setReceipt(action);setDetail(data);setHistory(false);setVersion(data.history[0]?.id);
       setChecked(undefined);setConfirm(false);setEdit(false);
       onChanged(data);
@@ -146,12 +156,13 @@ export function ScheduleRevision(props:Props) {
   };
   return <div className="pd-draft sr-panel" onKeyDown={e=>{
     if(e.key!=="Tab")e.stopPropagation();
-    if(e.key==="Escape" && !e.nativeEvent.isComposing && !saving){
+    if(e.key==="Escape" && !e.nativeEvent.isComposing && !busy){
       e.preventDefault();if(confirm)setConfirm(false);else if(edit)setEdit(false);else onClose();
     }
   }}>
-    <fieldset disabled={saving} aria-busy={saving}>
+    <fieldset disabled={busy} aria-busy={busy}>
       <div className="sr-context">{secondary}</div>
+      {changedSinceRun && <div role="status" className="pd-note">{tr("规则已修改，以下调整以最新版为准。请核对后再确认。","The schedule has changed. Review the latest settings before confirming.")}</div>}
       {history && <label className="pd-field">{tr("本机版本记录","Local history")}
         <select value={version} disabled={confirm} onChange={e=>{setVersion(e.target.value);setError("");}}>
           {detail.history.map((v,i)=><option key={v.id} value={v.id}>
@@ -204,25 +215,27 @@ export function ScheduleRevision(props:Props) {
           {diffs.map(d=><div key={d.label}>
             <span>{d.label}</span><div><span>{d.before}</span><span aria-hidden="true"> → </span><b>{d.after}</b></div>
           </div>)}
-          {(!diffs.length || current.startsAt===next.startsAt && current.cadence===next.cadence) &&
+          {!diffs.some(d=>d.label===tr("执行时间","Schedule")) &&
             <div><span>{tr("执行时间","Schedule")}</span><div>{timing(next,isEn)}</div></div>}
           <div><span>{tr("下次执行","Next run")}</span><div>{nextRun(next,isEn)} {next.enabled && next.timeZone}</div></div>
         </div>
-        {patch.onlyNotifyOnChange && !patch.toolGateMode && !history && <div className="pd-note">
+        {patch.onlyNotifyOnChange && !patch.toolGateMode && !history && (!ticket || !proposal?.patch.onlyNotifyOnChange) && <div className="pd-note">
           {tr("仍按原频率检查和处理，只减少相同结果的提醒。","Checks and processing continue. Repeated notifications are suppressed.")}
         </div>}
-        {preview.resetsBaseline && <div className="pd-note">{tr("下次执行会重新建立比较基准，可能收到一次新提醒。","The next run establishes a new baseline and may notify you once.")}</div>}
-        <Simulation simulation={preview.simulation} zone={current.timeZone} onTask={onTask}/>
+        {next.enabled && (next.onlyNotifyOnChange || next.toolGateMode==="on_change") && preview.resetsBaseline && <div className="pd-note">{tr("下次执行会重新建立比较基准，可能收到一次新提醒。","The next run establishes a new baseline and may notify you once.")}</div>}
+        {(!history || !!preview.simulation.rows.length) && <Simulation simulation={preview.simulation} zone={current.timeZone} onTask={onTask}/>}
         {confirm && <div role="status">{history
           ? tr("仅恢复配置，保留执行记录和当前启停状态。不补跑或重发。","Restore settings only. Keep run history and enabled state. No replay.")
+          : patch.disableExternal ? tr("后续结果只保留在 Keyline，不再推送到原会话。","Future results will stay in Keyline.")
+          : changedSinceRun && !preview.simulation.possibleMisses ? tr("确认后将更新当前规则。","Confirmation updates the current schedule.")
           : tr("请核对会减少的处理或通知。确认后对后续运行生效。","Review the missed analyses or notifications. Changes affect future runs.")}</div>}
       </>}
       {!issue && !preview && <div role="status">{tr("正在核对调整…","Checking changes…")}</div>}
-      {issue && <div className="pd-error" role="alert">{issue} {/(?:变更|改变|刷新)/.test(issue) && refresh}</div>}
+      {issue && <div className="pd-error" role="alert">{issue} {/刷新/.test(issue) && refresh}</div>}
       <div className="pd-line pd-actions">
         {confirm ? <button type="button" className="pd-quiet" onClick={()=>setConfirm(false)}>{tr("返回","Back")}</button>
           : receipt ? <button type="button" className="pd-quiet" onClick={()=>setHistory(false)}>{tr("返回","Back")}</button>:close}
-        {!confirm && props.alternative}
+        {!confirm && !receipt && props.alternative}
         {!history && !confirm && <button type="button" onClick={()=>setEdit(!edit)}>
           {edit ? tr("收起编辑","Hide editor") : tr("修改方案","Edit changes")}</button>}
         <button type="button" className="pd-primary" disabled={!preview || !!error} onClick={()=>void save()}>

@@ -240,3 +240,32 @@ test("background scheduler captures automatic tool-only runs and the actual sugg
   assert.equal(preview.simulation.fewerNotifications,2);
   assert.equal(calls,3);
 });
+
+test("schedule suggestions respect dismissal and disablement even after reopening the control center", t => {
+  const {engine,orgId,capture,rule,current} = fixture(t);
+  for (let i=0;i<3;i++) capture("暂无新反馈");
+  const ask = () => engine.handle("schedule_revision",{action:"insights",orgId,ids:[rule.id]});
+  assert.equal(engine.handle("schedule_revision",{action:"insights",orgId,ids:[]}),null);
+  const offer = ask();
+  assert.deepEqual(offer.schedule.patch,notify);
+  assert.ok(engine.handle("proactive_help",{orgId,action:"later",ticket:offer.ticket}));
+  assert.equal(ask(),null);
+  engine.handle("proactive_settings",{...engine.handle("proactive_settings",{}),mode:"off",reset:true});
+  assert.equal(ask(),null);
+  assert.equal(current().onlyNotifyOnChange,undefined);
+});
+
+test("an old schedule run uses current settings and the manual editor cannot overwrite a concurrent update", t => {
+  const {engine,orgId,capture,current,rule} = fixture(t);
+  const taskId=capture("已核对");
+  const editingBase=current();
+  const request=()=>engine.handle("schedule_revision",{orgId,action:"direct",taskId,text:"以后只列出异常数据"});
+  assert.equal(request().changedSinceRun,false);
+  const update=text=>engine.handle("schedule_update",{...editingBase,scheduleId:rule.id,editingBase,text});
+  update("核对各站点的反馈");
+  assert.throws(()=>update("过期内容"),/其他窗口/);
+  assert.equal(request().changedSinceRun,true);
+  assert.equal(request().patch.text,"核对各站点的反馈\n只列出异常数据。");
+  assert.equal(current().text,"核对各站点的反馈");
+  assert.equal(engine.handle("schedule_revision",{orgId,id:rule.id,action:"get"}).history.length,1);
+});

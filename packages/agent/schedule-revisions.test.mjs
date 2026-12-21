@@ -87,6 +87,7 @@ test("ordinary runs are not edits; old results never enter version records or ov
   const refreshed = call();
   assert.equal(first.revision, refreshed.revision);
   assert.equal(scheduleConfigKey(first.current),scheduleConfigKey(refreshed.current));
+  assert.notEqual(scheduleConfigKey(first.current),scheduleConfigKey({...first.current,createdAt:first.current.createdAt+1}));
   const after = apply(first, {time:"10:45"});
   assert.doesNotMatch(JSON.stringify(after.history),/nextAt|lastResult|lastTool|lastSkipped|sensitive/);
   assert.equal(after.current.lastResultHash,"sensitive-report");

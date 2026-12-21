@@ -4535,10 +4535,8 @@ export class AgentEngine {
           const request = scheduleDirect(this.store, orgId, args.taskId, args.text);
           if (!request) return null;
           const { current, patch } = request;
-          if (!scheduleEvidenceMatches(this.store, account, current, args.taskId)) {
-            throw new Error("这次运行后规则已经改过，请打开最新规则核对。");
-          }
-          return { id:current.id, title:current.title, revision:get(current.id).revision, patch };
+          const changedSinceRun = !scheduleEvidenceMatches(this.store, account, current, args.taskId);
+          return { id:current.id, title:current.title, revision:get(current.id).revision, patch, changedSinceRun };
         }
         if (args.action === "insights") {
           if (!this.store.proactive.canHint(account, orgId, undefined)) return null;
@@ -4548,7 +4546,7 @@ export class AgentEngine {
             if (!item.patch || !visible.has(item.targetId)) continue;
             const {current, revision} = get(item.targetId);
             const offer = this.store.proactive.scheduleOffer(account, current, revision, item.patch,
-              item.description, item.id, false, [], Date.now(), args.locale);
+              item.description, item.id + ":" + Math.floor(Date.now() / 86400000), false, [], Date.now(), args.locale);
             if (offer) return offer;
           }
           return null;
