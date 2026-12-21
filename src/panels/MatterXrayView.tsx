@@ -1,3 +1,4 @@
+import { triggerBrief } from "../shared/trigger-brief";
 import { TriggerRevision, triggerRequest } from "./TriggerRevision";
 import type { TriggerPlan } from "../../packages/agent/trigger-revisions.ts";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
@@ -746,12 +747,13 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskId:string; orgId:string; text:string; draft:AgentDraft;
     plan:ScheduleProposal & {id:string;title:string};
   }>();
+  const [fullTriggerInput,setFullTriggerInput]=useState(false);
   const [triggerReview,setTriggerReview]=useState<{
     taskId:string; request?:{plan:TriggerPlan;draft:AgentDraft;text:string};
   }>();
   const [reviewBusy,setReviewBusy]=useState(false);
   const [reviewError,setReviewError]=useState("");
-  useEffect(()=>{setScheduleReview(undefined);setTriggerReview(undefined);setReviewError("");},[matterId]);
+  useEffect(()=>{setScheduleReview(undefined);setTriggerReview(undefined);setFullTriggerInput(false);setReviewError("");},[matterId]);
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
@@ -2699,6 +2701,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           {/* Initial User Prompt */}
           {(() => {
             const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
+            const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
+            const showBrief = !!brief && !fullTriggerInput;
             return (
               <article className="pp-user-msg-wrap" data-nav-turn={matter.task.id} aria-label={tr("任务要求", "Task brief")}>
                 {initialAttachments.length > 0 && (
@@ -2709,7 +2713,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
                 {(initialText.trim() || initialAttachments.length === 0) && (
                   <div className="pp-chat-user-bubble">
-                    <UserMessageText
+                    {showBrief ? <p className="pp-user-bubble-text">{brief}</p> : <UserMessageText
                       text={initialText || matter.task.text}
                       agents={agents}
                       commands={BUILTIN_SLASH_COMMANDS}
@@ -2717,7 +2721,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                       skills={availableSkills}
                       onOpenAgent={onOpenAgent}
                       onOpenLink={onOpenLink}
-                    />
+                    />}
+                    {brief && <button type="button" className="pp-trigger-input-toggle"
+                      aria-expanded={fullTriggerInput} onClick={()=>setFullTriggerInput(value=>!value)}>
+                      {fullTriggerInput ? tr("收起完整输入","Show summary") : tr("查看完整输入","View full input")}
+                    </button>}
                   </div>
                 )}
                 <div className="pp-user-foot">
@@ -2730,7 +2738,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           className="pp-msg-action-btn pp-msg-icon-btn"
                           data-copied={copiedId === "task-brief" || undefined}
                           aria-label={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                          onClick={() => { void handleCopyText("task-brief", copyableBrowserText(initialText)); }}
+                          onClick={() => { void handleCopyText("task-brief", showBrief ? brief : copyableBrowserText(initialText)); }}
                         >
                           <CopyActionIcon copied={copiedId === "task-brief"} />
                         </button>
