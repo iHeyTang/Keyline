@@ -83,6 +83,98 @@ test("parseCodexQuotaPayload handles API Key billing mode and exhausted limit fl
   assert.equal(reachedParsed.windows[0]?.remainingPercent, 0);
 });
 
+test("Codex only uses valid credits for ordinary quota and preserves account restrictions", () => {
+  const parse = (credits, accountLimit = {}) => parseCodexQuotaPayload(null, {
+    ordinaryUsageAllowed: false,
+    rateLimits: {
+      primary: { usedPercent: 100, windowDurationMins: 10080 },
+      rateLimitReachedType: "rate_limit_reached",
+      credits,
+      ...accountLimit,
+    },
+  });
+  const paid = { hasCredits: true, balance: "1234.50" };
+  for (const credits of [paid, { unlimited: true }, { hasCredits: true, balance: 0.001 }]) {
+    const parsed = parse(credits);
+    assert.ok(!parsed.limitReached);
+    assert.equal(parsed.windows[0].remainingPercent, 0);
+  }
+  for (const credits of [null, { hasCredits: false, balance: "1234.50" },
+    ...["0", "-1", "unknown", "Infinity"].map((balance) => ({ hasCredits: true, balance }))]) {
+    assert.equal(parse(credits).limitReached, true);
+  }
+  assert.equal(parse(paid, { spendControlReached: true }).limitReached, true);
+  assert.equal(parse(paid, { individualLimit: { remainingPercent: 0 } }).limitReached, true);
+  assert.equal(parse(paid, { rateLimitReachedType: "workspace_member_credits_depleted" }).limitReached, true);
+});
+
+test("Codex credit eligibility survives stream state reload without clearing a real 429", async () => {
+  const now = 1_800_000_000_000;
+  const provider = { id: "rt:codex", name: "Codex", preset: "codex", available: true, config: {} };
+  const weekly = { id: "primary", label: "7 天窗口", usedPercent: 100, remainingPercent: 0, resetsAt: now + 3600_000 };
+  let persisted = {
+    version: 1,
+    providers: { [provider.id]: {
+      windows: [weekly],
+      updatedAt: now,
+      limitReached: true,
+      rateLimitAlert: { message: "当前已触发官方周期限额，请等待额度重置或切换引擎", detectedAt: now },
+    } },
+  };
+  const service = () => new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    loadPersistedState: () => persisted,
+    savePersistedState: (state) => { persisted = state; },
+    nowFn: () => now,
+    codexProbeOverride: async () => ({
+      rateLimits: { rateLimits: {
+        primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: weekly.resetsAt },
+        credits: { hasCredits: true, balance: "25" },
+      } },
+    }),
+  });
+  const live = service();
+  const snapshot = await live.getQuotaStatus(provider);
+  assert.equal(snapshot.rateLimitAlert, undefined);
+  assert.equal(live.getQuickHealth(provider).status, "warning");
+
+  live.recordStreamQuota(provider.id, { windows: [weekly] });
+  const reloaded = service();
+  assert.equal(reloaded.getQuickHealth(provider).status, "warning");
+  reloaded.recordRateLimitAlert(provider.id, { message: "HTTP 429 Too Many Requests", detectedAt: now });
+  reloaded.recordStreamQuota(provider.id, { codexQuotaAccess: "included_only", limitReached: true, windows: [weekly] });
+  reloaded.recordStreamQuota(provider.id, { codexQuotaAccess: "credits", windows: [weekly] });
+  await reloaded.getQuotaStatus(provider, { force: true });
+  assert.equal(reloaded.getQuickHealth(provider).status, "rate_limited");
+  assert.equal(reloaded.getQuickHealth(provider, now + 6 * 3600_000).status, "ok");
+});
+
+test("new Codex probes supersede older windows and streamed spending caps respect their reset", async () => {
+  let now = 1_800_000_000_000;
+  const provider = { id: "rt:codex", name: "Codex", preset: "codex", available: true, config: {} };
+  const resetsAt = now + 3600_000;
+  const service = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    nowFn: () => now,
+    codexProbeOverride: async () => ({
+      rateLimits: { rateLimits: {
+        primary: { usedPercent: 100, resetsAt },
+        credits: { hasCredits: false },
+      } },
+    }),
+  });
+  const low = { id: "primary", label: "7 天窗口", usedPercent: 30, remainingPercent: 70, resetsAt };
+  service.recordStreamQuota(provider.id, { codexQuotaAccess: "credits", windows: [low] });
+  now += 1;
+  await service.getQuotaStatus(provider, { force: true });
+  assert.equal(service.getQuickHealth(provider).status, "rate_limited");
+
+  service.recordStreamQuota(provider.id, { codexQuotaAccess: "blocked", windows: [low], resetsAt });
+  assert.equal(service.getQuickHealth(provider, now + 120_000).status, "rate_limited");
+  assert.equal(service.getQuickHealth(provider, now + 120_000).resetsAt, resetsAt);
+  assert.equal(service.getQuickHealth(provider, resetsAt).status, "ok");
+});
+
 test("parseClaudeAuthStatusPayload distinguishes Max/Pro OAuth, ANTHROPIC_API_KEY, and logged-out JSON", () => {
   const maxSub = parseClaudeAuthStatusPayload(
     JSON.stringify({

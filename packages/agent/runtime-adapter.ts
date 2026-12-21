@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import {
   boundText, errorMessage,
   type AgentMcpServerConfig, type AgentProfile, type ApprovalActionKind, type ApprovalDecisionResult, type Artifact,
-  type BrokerAdapterAttachState, type BrokerPendingPermissionBinding,
+  type BrokerAdapterAttachState, type BrokerPendingPermissionBinding, type CodexQuotaAccess,
   type DecisionOption, type ExecutionSafetyMode, type RuntimeKind,
   type RuntimeModelCatalog, type RuntimeModelOption,
   type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
@@ -171,6 +171,7 @@ export type RuntimeEvent =
   | {
     type: "rate_limit";
     windows: RuntimeQuotaWindow[];
+    codexQuotaAccess?: CodexQuotaAccess;
     limitReached?: boolean;
     resetsAt?: number;
     message?: string;
