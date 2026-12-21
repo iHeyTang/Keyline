@@ -16,7 +16,7 @@ import { detectProactive } from "./proactive-detect.ts";
 type Source = ProactiveSample & { finished:number; result:string; namesJson?:string; requestId?:string };
 type Ticket = {
   scope:string; id:string; topic:string; kind:ProactiveKind | "trigger"; expires:number;
-  trigger?:InsightRef;
+  trigger?:InsightRef; manual?:boolean;
   intent?: "reuse" | "revise"; target?:string;
 };
 const automation = /^(?:watcher|web-watcher|github-watcher|ghwatch|sflow|schedule(?:-manual)?|signal(?:-flow)?|connector|webhook|external|flow|wakeup|automation|cloud-remote|topic|partner-creation):/;
@@ -234,7 +234,7 @@ export class ProactiveHelp {
       if (!ticket || ticket.scope !== scope || ticket.intent !== "revise" || ticket.target !== target
           || ticket.expires < now || (args.action!=="trial" && args.action!=="apply")) return;
       const {id,topic,kind,intent} = ticket;
-      if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action:args.action==="trial"?"tried":"saved"})) return;
+      if (!recordReaction(prefs,{id,topic,kind,intent,target,manual:ticket.manual,at:now,action:args.action==="trial"?"tried":"saved"})) return;
       const item = prefs.recent.find(r=>r.id===id)!;
       if (args.action==="trial") item.comparedAt=now;
       else { item.appliedAt=now; item.appliedRevision=revision; if (trigger) item.appliedConfig=trigger.after; }
@@ -271,19 +271,19 @@ export class ProactiveHelp {
   }
 
   private triggerOffer(ref:InsightRef, account:string, prefs:HelpPreferences, scope:string, now:number,
-    en:boolean, manager?:ConnectorManager):TriggerInsight|null {
+    en:boolean, manager?:ConnectorManager,manual=false):TriggerInsight|null {
     if (ref.taskId!==undefined && (!ref.taskId || typeof ref.taskId!=="string")) return null;
     try {
       const item=triggerInsight(this.store,this.db,account,ref,now,en,prefs.triggerAfter ?? 0,manager);
       if (!item || prefs.mode==="off") return null;
       const {eventId:id,topic,target,...suggestion}=item;
       const kind="trigger";
-      if (!mayOffer(prefs,{id,topic,kind},now)) return null;
+      if (!mayOffer(prefs,{id,topic,kind,manual},now)) return null;
       // Returning to a task is not a new opportunity. The same suggestion remains
       // reachable from its rule until the user dismisses it, at no extra cost.
-      if (ref.taskId && prefs.recent.some(r=>r.id===id)) return null;
+      if (!manual && prefs.recent.some(r=>r.id===id && (ref.taskId || r.manual))) return null;
       const ticket=randomUUID();
-      this.offered.set(ticket,{scope,id,topic,kind,expires:now+day,intent:"revise",target,trigger:ref});
+      this.offered.set(ticket,{scope,id,topic,kind,expires:now+day,intent:"revise",target,trigger:ref,manual});
       if (this.offered.size>96) this.offered.delete(this.offered.keys().next().value!);
       return {ticket,mode:prefs.mode,...suggestion};
     } catch { return null; }
@@ -301,6 +301,19 @@ export class ProactiveHelp {
         !mayOffer(prefs,ticket,now)) throw stale();
     const item=triggerInsight(this.store,this.db,account,ticket.trigger,now,false,prefs.triggerAfter ?? 0,manager);
     if (!item || item.eventId!==ticket.id || item.plan.revision!==args.revision) throw stale();
+    const field=item.type==="handoff" ? "targetAgentId" : item.type==="batch" ? "batchWindowSec"
+      : item.type==="gate" ? "toolGateMode" : undefined;
+    if (field && (args.scope!=="rule" || !args.patch || Object.keys(args.patch).length!==1 ||
+        !Object.hasOwn(args.patch,field))) throw stale();
+    if (item.type==="handoff" && item.plan.intent.scope==="rule" &&
+        (args.patch as {targetAgentId?:string}|undefined)?.targetAgentId!==item.plan.intent.patch.targetAgentId)
+      throw new Error("请从原规则的完整设置中选择其他伙伴。");
+    if (item.type==="tool" && args.action!=="try_tool" && args.action!=="save_tool") {
+      const patch=args.patch as Record<string,unknown>|undefined;
+      if (!item.tool || !patch?.toolId || Object.keys(patch).length!==1 ||
+          (patch.toolId!==item.tool.existingId && !item.tool.options?.some(o=>o.id===patch.toolId))) throw stale();
+    }
+    return item;
   }
 
   request(args:Record<string,unknown>, account:string, now = Date.now(), manager?:ConnectorManager) {
@@ -316,14 +329,14 @@ export class ProactiveHelp {
         (action !== "shown" && action !== "later" && action !== "never" && action !== "tried" && action !== "collapsed" && action !== "saved")) return null;
       const {topic,id,kind,intent,target}=ticket;
       if (ticket.trigger && action==="saved") return null; // Only a successful host apply counts.
-      if (!recordReaction(prefs,{id,topic,kind,intent,target,at:now,action})) return null;
+      if (!recordReaction(prefs,{id,topic,kind,intent,target,manual:ticket.manual,at:now,action})) return null;
       this.store.workspace.setWorkspaceSettingJson(scope,prefs);
       return {ok:true};
     }
     if (args.action==="trigger_insight") {
       if ((args.kind!=="watcher" && args.kind!=="signal_flow") || typeof args.id!=="string") return null;
       return this.triggerOffer({orgId,id:args.id,kind:args.kind,taskId:args.taskId as string|undefined},
-        account,prefs,scope,now,args.locale==="en-US",manager);
+        account,prefs,scope,now,args.locale==="en-US",manager,args.manual===true && !args.taskId);
     }
     const runId = typeof args.runId === "string" ? args.runId : undefined;
     const taskId = typeof args.taskId === "string" ? args.taskId : undefined;

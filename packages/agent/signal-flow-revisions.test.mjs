@@ -237,3 +237,135 @@ test("a receipt completing after a user ignores the object keeps its link withou
   assert.equal((await engine.ingestWebhook(id,{id:"a",value:3})).skipped,1);
   assert.equal((await engine.ingestWebhook(id,{id:"a",value:4})).dispatched,1);
 });
+
+const batchTarget = {...target,autonomyLevel:"L1_readonly",promptTemplate:"按问题类型汇总反馈"};
+const batching = {source:hook,target:batchTarget,governor:{batchWindowSec:60,dedupMode:"on_change_new"}};
+
+test("a delayed dispatch cannot pull the next window in early or join it to the previous task",async t=>{
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const {engine,id,created}=fixture(t,batching);
+  const emit=key=>engine.ingestWebhook(id,{id:key,title:key});
+  await emit("a");
+  clock+=61_000;
+  await emit("b");
+  clock+=5_000;
+  await emit("c");
+  await engine.tickDue();
+  assert.deepEqual(created.map(c=>c.signal.payload.items.map(i=>i.entityKey)),[["a"]]);
+  clock+=55_000;
+  await engine.tickDue();
+  assert.deepEqual(created.map(c=>c.signal.payload.items.map(i=>i.entityKey)),[["a"],["b","c"]]);
+});
+
+test("batch limits preserve unprocessed rows; failed readonly dispatch is recoverable after restart",async t=>{
+  let blocked=true, attempts=0;
+  const {engine,id,store,db,deps}=fixture(t,batching,{
+    countActiveFlowMatters:flowId=>blocked && !flowId ? 4:0,
+    createMatter:async ({title})=>{
+      if (++attempts===1) throw Error("temporary failure");
+      return {title,taskId:"retried"};
+    },
+  });
+  await engine.ingestWebhook(id,{id:"a"});
+  await engine.flushBatchForFlow(id);
+  assert.equal(attempts,0);
+  blocked=false;
+  await engine.flushBatchForFlow(id);
+  assert.equal(attempts,1);
+  assert.equal(store.getEntityState(id,"a").status,"queued");
+  assert.ok(store.listFlowRuns(id).some(r=>r.outcome==="error" && /重试/.test(r.summary)));
+  const resumed = new SignalFlowEngine({...deps,store:new SignalFlowStore(db)});
+  await resumed.flushBatchForFlow(id);
+  await resumed.flushBatchForFlow(id);
+  resumed.stop();
+  assert.equal(attempts,2);
+  assert.equal(store.getEntityState(id,"a").linkedTargetId,"retried");
+});
+
+test("oversized groups split at whole UTF-8 records, preserve links and honor per-run and daily limits",async t=>{
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const {engine,id,created,store}=fixture(t,{...batching,
+    governor:{...batching.governor,dailyDispatchLimit:2,maxDispatchPerRun:1}});
+  const items=[1,2,3].map(num=>({id:"id"+num,title:"反馈",text:"测".repeat(num===3 ? 2300:1200)+"编号"+num,url:"https://example.test/"+num}));
+  await engine.ingestWebhook(id,{items});
+  await engine.flushBatchForFlow(id);
+  assert.equal(created.length,1);
+  assert.equal(store.getEntityState(id,"id2").status,"queued");
+  await engine.flushBatchForFlow(id);
+  assert.equal(created.length,2);
+  // Queued activity cannot roll the two successful dispatches out of the quota.
+  for (let i=0;i<320;i++) store.recordFlowRun({flowId:id,outcome:"batched",summary:"waiting"});
+  await engine.flushBatchForFlow(id);
+  assert.equal(created.length,2);
+  clock+=86_400_000;
+  await engine.flushBatchForFlow(id);
+  assert.equal(created.length,3);
+  for (const [idx,entry] of created.entries()) {
+    assert.ok(entry.text.includes(items[idx].text));
+    assert.ok(entry.text.includes(items[idx].url));
+    assert.equal(entry.signal.payload.batchCount,1);
+    assert.equal(store.getEntityState(id,items[idx].id).linkedTargetId,"task-"+(idx+1));
+  }
+});
+
+test("an outstanding dispatch neither runs twice nor overwrites a newer revision of the same record",async t=>{
+  const pause=Promise.withResolvers(), deliveries=[];
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const {engine,id,store}=fixture(t,batching,{createMatter:async ({title,signal})=>{
+    deliveries.push(signal);
+    await pause.promise;
+    return {taskId:"m"+deliveries.length,title};
+  }});
+  await engine.ingestWebhook(id,{id:"a",rev:1});
+  clock+=61_000;
+  const first=engine.tickDue();
+  await engine.tickDue();
+  assert.equal(deliveries.length,1);
+  await engine.ingestWebhook(id,{id:"a",rev:2});
+  const latest=store.getEntityState(id,"a");
+  pause.resolve();
+  await first;
+  assert.deepEqual(store.getEntityState(id,"a"),latest);
+  clock+=61_000;
+  await engine.tickDue();
+  assert.equal(deliveries.length,2);
+  assert.equal(store.getEntityState(id,"a").linkedTargetId,"m2");
+  assert.equal(store.getEntityState(id,"a").lastFingerprint,latest.lastFingerprint);
+});
+
+test("batching does not bypass triage or aggregate different project assignments",async t=>{
+  const {engine,id,created}=fixture(t,{...batching,filter:{aiTriageEnabled:true}},{
+    aiTriageSignal:async ({signal})=>({pass:signal.entityKey!=="skip",
+      suggestedAgentId:signal.entityKey==="special" ? "other":undefined}),
+  });
+  const result=await engine.ingestWebhook(id,{items:[{id:"skip"},{id:"same"},{id:"special"}]});
+  assert.equal(result.skipped,1);
+  assert.equal(result.queued,1);
+  assert.equal(result.dispatched,1);
+  assert.equal(created[0].ownerAgentId,"other");
+  await engine.flushBatchForFlow(id);
+  assert.equal(created.length,2);
+  assert.deepEqual(created[1].signal.payload.items.map(i=>i.entityKey),["same"]);
+});
+
+test("over-capacity single items are held for review, without blocking a later window",async t=>{
+  let clock=Date.now();
+  t.mock.method(Date,"now",()=>clock);
+  const {engine,id,store,created}=fixture(t,batching);
+  await engine.ingestWebhook(id,{id:"large",text:"测".repeat(14000)});
+  clock+=61_000;
+  await engine.tickDue();
+  assert.equal(created.length,0);
+  assert.match(store.getFlow(id).lastError,/超过任务容量/);
+  assert.equal(store.getEntityState(id,"large").status,"queued");
+  await engine.ingestWebhook(id,{id:"ordinary",text:"下一份反馈"});
+  clock+=61_000;
+  await engine.tickDue();
+  assert.equal(created.length,1);
+  assert.equal(created[0].signal.payload.items[0].entityKey,"ordinary");
+  store.setEntityStatus(id,"large","ignored");
+  assert.doesNotThrow(()=>store.assertCanRevise(id));
+});

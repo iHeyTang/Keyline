@@ -15,6 +15,7 @@ type Impression = {
   appliedConfig?: string;
   restoredAt?: number;
   dismissedAt?: number;
+  manual?: boolean;
   usedAt?: number;
 };
 export interface HelpPreferences {
@@ -35,7 +36,7 @@ export function readPreferences(input: HelpPreferences | null, now: number): Hel
   };
 }
 
-export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"topic"|"id"|"kind">, now: number) {
+export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"topic"|"id"|"kind"|"manual">, now: number) {
   const {topic, id, kind} = opportunity;
   if (prefs.mode === "off" || prefs.muted.includes(topic)) return false;
   const matching = prefs.recent.filter(r => r.topic === topic);
@@ -43,6 +44,8 @@ export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"t
   if (previous?.action === "never") return false;
   if (previous?.action === "later" && now - (previous.dismissedAt ?? previous.at) < 14*day) return false;
   if (previous?.action === "saved" && now - previous.at < 30*day) return false;
+  // An intentional visit to rule settings is not an unsolicited impression.
+  if (kind==="trigger" && opportunity.manual) return true;
   // Re-rendering the same result must not create a new impression.
   if (previous?.id === id && previous.intent === "reuse" && previous.action === "tried") return false;
   if (previous?.id === id) return previous.action === "shown" || previous.action === "tried" || previous.action === "collapsed";
@@ -53,7 +56,7 @@ export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"t
   const unanswered = matching.slice(-2);
   if (unanswered.length === 2 && unanswered.every(r => r.action === "shown" || r.action === "later")
       && now - unanswered[1].at < 30*day) return false;
-  const prompts = prefs.recent.filter(r => r.kind !== "calculator" && now - r.at < day);
+  const prompts = prefs.recent.filter(r => !r.manual && r.kind !== "calculator" && now - r.at < day);
   const relaxed = prefs.mode === "prepare";
   return prompts.length < (relaxed ? 4 : 2) && !prompts.some(r => now - r.at < (relaxed ? 10 : 30)*60_000);
 }

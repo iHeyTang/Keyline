@@ -1,3 +1,4 @@
+import { assertTriggerToolTrial, assertWatcherTool, checkWatcherToolRange, markWatcherToolInput } from "./trigger-tools.ts";
 import { recordTriggerIgnore } from "./trigger-ignores.ts";
 import { randomUUID } from "node:crypto";
 import type { AgentStore } from "./store.ts";
@@ -14,18 +15,19 @@ import { needsSignalBaseline } from "./signal-flow-store.ts";
 import { previewWatcherFiles } from "./folder-watcher.ts";
 
 type Args=Record<string,unknown>;
-type Version={id:string;at:number;fields:TriggerFields;authority:string};
+type Version={id:string;at:number;fields:TriggerFields;authority:string;toolStamp?:string};
 export type TriggerFields=TriggerPatch & {title:string;folderPath?:string};
 export type TriggerRef={orgId:string;taskId?:string;kind?:"watcher"|"signal_flow";id?:string};
 export type TriggerDetail={
   id:string; kind:"watcher"|"signal_flow"; revision:string; fields:TriggerFields;
+  checks?:{at:number;label?:string;status:"empty"|"unchanged"|"dispatched"|"error"}[];
   project?:string; destination?:string; tool?:string; source:string; agents:{id:string;name:string}[];
   plugin:boolean; delivery:boolean; pending:boolean; canDelegate:boolean; canBatch:boolean; changedSinceRun:boolean;
   object?:{label:string;ignored:boolean}; fileType?:string; count?:number; outcome?:string; at?:number;
   history:{id:string;at:number}[]; ignored:{taskId:string;label:string}[];
 };
 export type TriggerPlan={intent:TriggerIntent;revision:string};
-export type TriggerPreview={fields:TriggerFields; scope:"object"|"rule"; ignored?:boolean; newBaseline:boolean; warning?:string};
+export type TriggerPreview={tool?:string;fields:TriggerFields; scope:"object"|"rule"; ignored?:boolean; newBaseline:boolean; warning?:string};
 const bad=()=>new Error("找不到原规则，或任务已移到其他项目。请在原工作区查看。");
 const stale=()=>new Error("规则或关联记录已变化，请重新打开并核对。");
 const isFlow=(r:TriggerRule):r is SignalFlowRule=>"source" in r;
@@ -37,7 +39,7 @@ const isPending=(r:TriggerRule)=>isFlow(r) && !!r.filter.packBinding?.pending;
 // Persist editable fields only. Keep tokens, URLs, permissions and operational state out of versions.
 function fields(r:TriggerRule):TriggerFields {
   const base={title:r.title,enabled:r.enabled};
-  if (!isFlow(r)) return {...base,folderPath:r.folderPath,extensions:r.extensions,recursive:!!r.recursive,
+  if (!isFlow(r)) return {...base,folderPath:r.folderPath,toolId:r.toolId??"",toolGateMode:r.toolGateMode??"always",extensions:r.extensions,recursive:!!r.recursive,
     globPattern:r.globPattern ?? "",promptTemplate:r.promptTemplate,targetAgentId:r.targetAgentId};
   const src=r.source,t=r.target;
   return {...base,
@@ -62,6 +64,10 @@ function authority(r:TriggerRule) {
   return digest({source,target:isMatter(t)?{...t,promptTemplate:undefined,ownerAgentId:undefined}:t,
     effect:r.effectPolicy,tool:r.filter.filterToolId,binding:r.filter.packBinding});
 }
+function toolStamp(store:AgentStore,id:string|undefined) {
+  const tool=id && store.workspace.findTool(id);
+  return tool ? opaque(tool.id,tool.createdAt,tool.version,tool.inputSchema,tool.permissions,tool.sourceRef) : undefined;
+}
 function versions(store:AgentStore,account:string,r:TriggerRule) {
   const key="local_trigger_revisions."+triggerKey(account,r);
   const saved=store.workspace.getWorkspaceSettingJson<Version[]>(key);
@@ -85,7 +91,7 @@ function remember(store:AgentStore,account:string,before:TriggerRule,after:Trigg
   const old=fields(before),next=fields(after);
   if (identity(old)===identity(next) || privateFields(old)) return;
   const {key,entries}=versions(store,account,before);
-  const entry={id:randomUUID(),at:Date.now(),fields:old,authority:authority(before)};
+  const entry={id:randomUUID(),at:Date.now(),fields:old,authority:authority(before),toolStamp:toolStamp(store,old.toolId)};
   const other=entries.filter(v=>identity(v.fields)!==identity(old) && identity(v.fields)!==identity(next));
   store.workspace.setWorkspaceSettingJson(key,[entry,...other].slice(0,10));
 }
@@ -100,6 +106,10 @@ export function editTrigger<T extends TriggerRule>(store:AgentStore,account:stri
     const saved=save();
     if (old && (old.orgId!==saved.orgId || old.orgId && old.orgId!==store.workspace.getActiveOrganizationId())) throw bad();
     if (old) {
+      if (!isFlow(old) && !isFlow(saved)) {
+        checkWatcherToolRange(store,account,old,saved);
+        if (old.toolId && old.toolId!==saved.toolId) markWatcherToolInput(store,account,{...old,toolId:undefined});
+      }
       remember(store,account,old,saved);
       if (triggerConfigKey(old)!==triggerConfigKey(saved)) markTriggerBoundary(store,account,saved);
     }
@@ -171,7 +181,21 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
       if (!route.reason) { destination=route.destination;routeHash=route.targetHash; }
     } catch { /* Allow pausing an invalid route. */ }
   }
-  const detail:TriggerDetail={id:rule.id,kind:isFlow(rule)?"signal_flow":"watcher",fields:config,
+  const checks:TriggerDetail["checks"]=[];
+  if (!isFlow(rule) && rule.toolId && !task) {
+    const signature=triggerConfigKey(rule);
+    const runs=triggerDecisions(store,account,rule).filter(d=>d.config===signature);
+    for(const d of runs) {
+      if (!d.gate?.skip && d.outcome!=="dispatched" && d.outcome!=="error") continue;
+      const match=d.taskId ?? runs.find(r=>r.object===d.object && !!r.taskId)?.taskId;
+      const root=match && store.background.findTask(match);
+      const label=root && root.orgId===orgId && root.projectId===rule.projectId &&
+        root.automationSource?.ruleId===rule.id && d.object ? fileLabel(root,d.object) : undefined;
+      checks.push({at:d.at,label,status:d.gate?.skip ?? (d.outcome==="error"?"error":"dispatched")});
+      if (checks.length===6) break;
+    }
+  }
+  const detail:TriggerDetail={checks,id:rule.id,kind:isFlow(rule)?"signal_flow":"watcher",fields:config,
     plugin,delivery:!!grant,pending,project:project?.name,destination,tool:tool?.title,agents,object,ignored,
     canBatch:isFlow(rule) && isMatter(rule.target) && !rule.effectPolicy.stagedActionTemplates?.length,
     source:isFlow(rule)?rule.source.kind:"folder",canDelegate:!isFlow(rule) || isMatter(rule.target),
@@ -180,11 +204,11 @@ function context(store:AgentStore,account:string,args:Args,manager?:ConnectorMan
     changedSinceRun:!!record && record.config!==triggerConfigKey(rule),
     at:record?.at,count:record?.count,outcome:record?.outcome,fileType:record?.fileType,
     history:grant?[]:entries.filter(e=>identity(e.fields)!==identity(config)).map(({id,at})=>({id,at}))};
-  return {detail,rule,entries,task,entity,fileKey,routeHash,fieldKeys:sameSource?record.fieldKeys:undefined};
+  return {account,detail,rule,entries,task,entity,fileKey,routeHash,fieldKeys:sameSource?record.fieldKeys:undefined};
 }
 
 
-const adjustable=new Set(["enabled","extensions","recursive","globPattern","promptTemplate","targetAgentId",
+const adjustable=new Set(["toolGateMode","toolId","enabled","extensions","recursive","globPattern","promptTemplate","targetAgentId",
   "fieldPredicates","textPattern","excludePattern","dedupMode","batchWindowSec"]);
 function validatePatch(patch:unknown,ctx:ReturnType<typeof context>):TriggerFields {
   const {detail,rule}=ctx;
@@ -200,6 +224,9 @@ function validatePatch(patch:unknown,ctx:ReturnType<typeof context>):TriggerFiel
       throw new Error("请输入有效的文件类型，用逗号隔开。");
     p.extensions=[...new Set(p.extensions.map(e=>"."+e.replace(/^\./,"").toLowerCase()))];
   }
+  if (p.toolId!==undefined && (typeof p.toolId!=="string" || p.toolId.length>180)) throw new Error("请选择有效的工具。");
+  if (p.toolGateMode!==undefined && !["always","on_non_empty","on_change"].includes(p.toolGateMode))
+    throw new Error("请选择伙伴参与条件。");
   if (p.targetAgentId!==undefined) assertId(p.targetAgentId,"伙伴");
   if (p.globPattern!==undefined && (typeof p.globPattern!=="string" || p.globPattern.length>240))
     throw new Error("文件名匹配条件最多 240 个字符。");
@@ -228,13 +255,14 @@ function validatePatch(patch:unknown,ctx:ReturnType<typeof context>):TriggerFiel
     throw new Error("请选择有效的重复处理方式。");
   if (p.batchWindowSec!==undefined && (!Number.isInteger(p.batchWindowSec) || p.batchWindowSec<0 || p.batchWindowSec>86400))
     throw new Error("合并时间应在一天内。");
-  return {...detail.fields,...p};
+  return {...detail.fields,...p,...(p.toolId==="" ? {toolGateMode:"always" as const}:{})};
 }
 
 function candidate(rule:TriggerRule,f:TriggerFields):TriggerRule {
   const basic={title:f.title,enabled:!!f.enabled};
   const folder={folderPath:f.folderPath!,extensions:f.extensions!,recursive:!!f.recursive,globPattern:f.globPattern || undefined};
-  if (!isFlow(rule)) return {...rule,...basic,...folder,promptTemplate:f.promptTemplate!,targetAgentId:f.targetAgentId};
+  if (!isFlow(rule)) return {...rule,...basic,...folder,promptTemplate:f.promptTemplate!,targetAgentId:f.targetAgentId,
+    toolId:f.toolId || undefined,toolGateMode:f.toolId && (rule.toolGateMode || f.toolGateMode!=="always") ? f.toolGateMode : undefined};
   const next:SignalFlowRule={...rule,...basic};
   const old=fields(rule);
   if (rule.source.kind==="folder" && (old.folderPath!==f.folderPath || digest(old.extensions)!==digest(f.extensions)
@@ -270,8 +298,30 @@ function review(store:AgentStore,ctx:Context,args:Args):TriggerPreview {
   if (args.scope!=="rule" || (args.versionId!==undefined && args.patch!==undefined)) throw new Error("请选择调整范围。");
   const version=args.versionId!==undefined?entries.find(e=>e.id===args.versionId):undefined;
   if (args.versionId!==undefined && !version) throw stale();
-  if (version && version.authority!==authority(rule)) throw new Error("来源、关联工具或授权已变更。请到原规则中重新核对。");
-  const f=version?{...version.fields,enabled:rule.enabled}:validatePatch(args.patch,ctx);
+  // Legacy entries never stored the tool. They can only restore under the original authority.
+  const versionedTool=version && !isFlow(rule) && version.fields.toolId!==undefined;
+  const restored=versionedTool && !isFlow(rule) ? {...rule,toolId:version.fields.toolId||undefined,toolGateMode:version.fields.toolGateMode} : rule;
+  if (version && (version.authority!==authority(restored) ||
+      versionedTool && version.toolStamp!==toolStamp(store,version.fields.toolId)))
+    throw new Error("来源、关联工具或授权已变更。请到原规则中重新核对。");
+  const f=version?{...(!isFlow(rule) ? {toolId:detail.fields.toolId,toolGateMode:detail.fields.toolGateMode}:{}),
+    ...version.fields,enabled:rule.enabled}:validatePatch(args.patch,ctx);
+  if (!isFlow(rule)) {
+    if (!f.toolId && f.toolGateMode!=="always") throw new Error("请先接入小工具。");
+    if (!f.promptTemplate?.trim() && !rule.playbookId && (!f.toolId || f.toolGateMode!==detail.fields.toolGateMode))
+      throw new Error("请保留伙伴的处理要求。");
+    if (f.toolId && f.toolId!==rule.toolId) {
+      if (rule.toolId || rule.playbookId || rule.notifyConnectorBindingId || !rule.promptTemplate.trim() ||
+          f.folderPath!==rule.folderPath || digest(f.extensions)!==digest(rule.extensions) ||
+          !!f.recursive!==!!rule.recursive || (f.globPattern||"")!==(rule.globPattern||""))
+        throw new Error("原流程或材料范围已变化，请重新核对。");
+      assertWatcherTool(store,rule,f.toolId);
+      if (!version) {
+        if (!args.insightTicket || typeof args.receipt!=="string") throw new Error("请先选择一份材料试用。");
+        assertTriggerToolTrial(store,ctx.account,rule,f.toolId,args.receipt);
+      }
+    }
+  }
   const changed=identity(f)!==identity(detail.fields);
   if (!changed && f.enabled===rule.enabled) throw new Error("设置没有变化。");
   if (changed && isFlow(rule) && !detail.plugin) store.signalFlows.assertCanRevise(rule.id);
@@ -290,10 +340,11 @@ function review(store:AgentStore,ctx:Context,args:Args):TriggerPreview {
       if (rule.playbookId && !store.workspace.findQuickActionByActionId(rule.playbookId)) throw new Error("关联的快捷指令已不可用。");
     }
     const tools=isFlow(rule)?[rule.filter.filterToolId,rule.source.kind==="micro_tool" && rule.source.toolId,
-      rule.target.kind==="run_micro_tool" && rule.target.toolId]:[rule.toolId];
+      rule.target.kind==="run_micro_tool" && rule.target.toolId]:[f.toolId];
     if (tools.some(id=>id && !store.workspace.findTool(id)?.enabled)) throw new Error("关联的小工具已不可用，请检查原规则。");
   }
   const next=candidate(rule,f);
+  if (!isFlow(rule) && !isFlow(next)) checkWatcherToolRange(store,ctx.account,rule,next);
   const newBaseline=isFlow(rule) && isFlow(next)?needsSignalBaseline(rule,next):
     f.folderPath!==detail.fields.folderPath || digest(f.extensions)!==digest(detail.fields.extensions) ||
     f.recursive!==detail.fields.recursive || f.globPattern!==detail.fields.globPattern;
@@ -305,7 +356,7 @@ function review(store:AgentStore,ctx:Context,args:Args):TriggerPreview {
     : fieldChange ? f.fieldPredicates?.length ? "请核对字段和阈值。缺少对应字段的记录可能被跳过。":"已移除字段限制，可能处理更多记录。"
     : f.dedupMode==="on_change_update_linked" && detail.fields.dedupMode!==f.dedupMode ?
       "仅续接仍在处理或等待的关联任务。原任务已结束时可能新建任务。" : undefined;
-  return {scope:"rule",fields:f,newBaseline,warning};
+  return {scope:"rule",fields:f,newBaseline,warning,tool:f.toolId ? store.workspace.findTool(f.toolId)?.title : undefined};
 }
 
 function changeObject(store:AgentStore,account:string,ctx:Context,ignored:boolean) {
@@ -372,6 +423,8 @@ export function handleTriggerRevision(store:AgentStore,args:Args,account:string,
       markTriggerBoundary(store,account,rule,args.action==="restore");
     }
     const saved=load();
+    if (plan.scope==="rule" && !isFlow(saved.rule) && !isFlow(rule) && saved.rule.toolId!==rule.toolId)
+      markWatcherToolInput(store,account,saved.rule,args.action==="restore");
     if (args.insightTicket || args.action==="restore") {
       feedback={target:triggerKey(account,rule),before:triggerConfigKey(rule),after:triggerConfigKey(saved.rule)};
     }

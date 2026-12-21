@@ -679,7 +679,7 @@ export function AutomationCenterView({
           {focusedRule && focusedSummary && orgId && reviewRule===focusedRule.id &&
             (focusedRule.kind==="watcher" || focusedRule.kind==="signal_flow") &&
             <TriggerRevision target={{orgId,kind:focusedRule.kind,id:focusedRule.kind==="watcher"?focusedRule.watcher.id:focusedRule.flow.id}}
-              onManage={focusedSummary.onEdit} onClose={()=>setReviewRule(undefined)}
+              onTask={onOpenAutomationMatter} onManage={focusedSummary.onEdit} onClose={()=>setReviewRule(undefined)}
               onChanged={()=>setShowFlowEntities(false)} />}
           {focusedRule && focusedSummary && (
             <section

@@ -117,12 +117,17 @@ export function TriggerInsight({orgId,kind,id,taskId,onChanged,onTask,stamp}:Pro
           reacted.current=true;
           setReview(offer);
           void ask({orgId,ticket:offer.ticket,action:"tried"}).catch(()=>{});
-        }}>{tr("查看调整","Review changes")}</button>
+        }}>{offer.tool ? offer.tool.existingId || offer.tool.options ? tr("试用工具","Try tool") : tr("查看工具草稿","Review tool draft")
+          : tr("查看调整","Review changes")}</button>
         <button type="button" className="ph-dismiss" title={closeLabel} aria-label={closeLabel}
           onClick={()=>dismiss(offer,"later")}>×</button>
       </div>
       {prepare && <div className="ph-reason">
         {tr("「{name}」调整草稿","Draft for {name}",{name:offer.title})}
+        {patch?.batchWindowSec && <div>{tr("从第一条开始等待约 {n} 分钟，只有一条也会等待。","Wait about {n} minutes from the first item, even for a single item.",{n:patch.batchWindowSec/60})}</div>}
+        {patch?.toolGateMode && <div>{tr("继续运行工具，未命中时不调用伙伴。","Keep running the tool. Skip analysis when there is no match.")}</div>}
+        {patch?.targetAgentId && <div>{tr("仅改变新任务的执行伙伴。","Only change the partner for new tasks.")}</div>}
+        {offer.tool && <div>{offer.tool.description}</div>}
         {patch?.promptTemplate && <div>{patch.promptTemplate.split("\n").at(-1)}</div>}
         {patch?.dedupMode && <div>{offer.type==="continue"
           ?tr("仅续接仍在处理或等待的任务。","Only continue open tasks.")

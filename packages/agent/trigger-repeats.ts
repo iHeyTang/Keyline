@@ -12,7 +12,7 @@ type Decisions = ReturnType<typeof triggerDecisions>;
 const independent = /逐(?:条|笔|个|次|单)|每(?:次|条|笔|个事件|次命中|次更新)|每一(?:次|条|笔)|分别|单独|独立|各自|分开|一事一|另(?:起|开)|另建|新(?:建|开)(?:一个)?任务|(?:不|别)(?:要|可|能|用|再)?(?:去重|合并|续接|跳过)|即使.*(?:相同|不变)|审计|留痕|告警|报警|预警|紧急|审批|催办|提醒|付款|支付|转账|退款|回写|写回|自动(?:发送|回复|提交)|\b(?:each|every|always|independent|individually|separately|separate|audit|urgent|alerts?|payments?|refunds?|reminders?|approvals?)\b/i;
 const sensitive = /密码|验证码|密钥|口令|\b(?:password|authorization|credential|secret|bearer|api[_ -]?key|access[_ -]?token)\b/i;
 
-function eligible(store: AgentStore, rule: SignalFlowRule) {
+export function canSuggestGrouping(store: AgentStore, rule: SignalFlowRule) {
   const { governor, target, filter, effectPolicy } = rule;
   if (!rule.orgId || !rule.enabled || rule.orgId !== store.workspace.getActiveOrganizationId()
     || rule.lastError || rule.consecutiveErrors || rule.id.startsWith("flow:plugin:")
@@ -29,7 +29,7 @@ function eligible(store: AgentStore, rule: SignalFlowRule) {
   return !independent.test(instruction) && !sensitive.test(instruction) && scrubDiagnosticText(instruction) === instruction;
 }
 
-function successfulRoots(store: AgentStore, rule: SignalFlowRule, ids: string[]) {
+export function successfulGroupingRoots(store: AgentStore, rule: SignalFlowRule, ids: string[]) {
   const target = rule.target;
   if (target.kind !== "create_matter" && target.kind !== "wake_or_create_matter") return false;
   // An ignore, rebind, deletion or newer unseen delivery invalidates the series.
@@ -66,7 +66,7 @@ function successfulRoots(store: AgentStore, rule: SignalFlowRule, ids: string[])
  * verifiable links. A changed fingerprint alone says nothing about whether an
  * earlier task was open at the time. Old receipts don't get that assumption. */
 export function repeatCandidate(store: AgentStore, rule: TriggerRule, decisions: Decisions, now: number, en: boolean) {
-  if (!("source" in rule) || !eligible(store, rule)) return;
+  if (!("source" in rule) || !canSuggestGrouping(store, rule)) return;
   const config = triggerConfigKey(rule), source = sourceKey(rule);
   const groups = new Map<string, Decisions>();
   for (const d of decisions) {
@@ -87,7 +87,7 @@ export function repeatCandidate(store: AgentStore, rule: TriggerRule, decisions:
       const same = d.inputs![0] === prior.inputs![0];
       return unchanged ? same : !same && d.priorOpen === true;
     })) continue;
-    const latest = successfulRoots(store, rule, ids);
+    const latest = successfulGroupingRoots(store, rule, ids);
     if (!latest || opaque(latest.entityKey) !== object || opaque(latest.lastFingerprint) !== group[0].inputs![0]) continue;
     const patch: TriggerPatch = {dedupMode: unchanged ? "on_change_new" : "on_change_update_linked"};
     const reason = unchanged

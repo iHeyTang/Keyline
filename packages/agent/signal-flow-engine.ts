@@ -9,6 +9,7 @@ import type { ConnectorEventObservation } from "./async-wakeup-manager.ts";
 import { bundledSeedExisting, bundledPollInterval, pollBundledSource, type BundledSignalDeps } from "./connectors/plugins/bundled-workflows.ts";
 import {
   boundText,
+  MAX_TEXT_BYTES,
   errorMessage,
   type ExternalSignal,
   type SignalEntityState,
@@ -31,6 +32,8 @@ import {
   type SignalFlowStore,
 } from "./signal-flow-store.ts";
 import { extractWebWatcherContent } from "./web-watcher.ts";
+
+class OversizedBatchRecord extends Error {}
 
 const TICK_INTERVAL_MS = 15_000;
 const MIN_POLL_INTERVAL_SEC = 30;
@@ -543,6 +546,8 @@ export class SignalFlowEngine {
   private readonly deps: SignalFlowEngineDeps;
   private readonly nextDueAt = new Map<string, number>();
   private readonly inFlight = new Set<string>();
+  private readonly flushing = new Set<string>();
+  private readonly retryBatchAfter = new Map<string, number>();
   private readonly explicitKeys = new WeakSet<ExternalSignal>();
   private readonly etags = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
@@ -639,7 +644,9 @@ export class SignalFlowEngine {
     const dueBatchFlowIds = this.deps.store.listDueBatchFlowIds(now);
     for (const flowId of dueBatchFlowIds) {
       if (this.closed) break;
-      await this.flushBatchForFlow(flowId);
+      if ((this.retryBatchAfter.get(flowId) ?? 0) > now) continue;
+      this.retryBatchAfter.delete(flowId);
+      await this.flushBatchForFlow(flowId, now);
     }
 
     // 2. Poll due pull-based flows
@@ -1415,35 +1422,10 @@ export class SignalFlowEngine {
         continue;
       }
 
-      // Batch aggregation window: collect multiple signals into a single aggregated dispatch
-      if (flow.governor.batchWindowSec > 0 && dedup.action === "new") {
-        if (existing?.status === "queued" && existing.lastFingerprint === signal.fingerprint) {
-          observe("skipped", "本批次已有此对象，跳过重复记录");
-          skipped++;
-          continue;
-        }
-        this.deps.store.upsertEntityState({
-          sourceId: flow.id,
-          entityKey: signal.entityKey,
-          flowId: flow.id,
-          sourceKind: signal.sourceKind,
-          title: signal.title,
-          sourceUrl: signal.url,
-          fingerprint: signal.fingerprint,
-          status: "queued",
-          originRef: signal.originRef,
-          at: now,
-        });
-        this.deps.store.enqueueBatchSignal(flow.id, signal.entityKey, signal, flow.governor.batchWindowSec, now);
-        this.deps.store.recordFlowRun({
-          flowId: flow.id,
-          signalEntityKey: signal.entityKey,
-          signalTitle: signal.title,
-          outcome: "batched",
-          summary: `已进入 ${flow.governor.batchWindowSec}s 聚合窗口等待合并处理`,
-        });
-        observe("batched", "已进入聚合窗口");
-        queued += 1;
+      if (flow.governor.batchWindowSec && existing?.status === "queued" &&
+          existing.lastFingerprint === signal.fingerprint && this.deps.store.hasPendingItem(flow.id, signal.entityKey)) {
+        observe("skipped", "本批次已有此对象，跳过重复记录");
+        skipped++;
         continue;
       }
 
@@ -1494,6 +1476,43 @@ export class SignalFlowEngine {
         }
         aiProjectOverride = triage?.suggestedProjectId;
         aiAgentOverride = triage?.suggestedAgentId;
+      }
+
+      // Triage is per-record. Never lose a routing override by replacing the
+      // original record with an aggregate whose business fields are different.
+      const routed = (flow.target.kind === "create_matter" || flow.target.kind === "wake_or_create_matter")
+        && (aiAgentOverride || aiProjectOverride || flow.target.projectRouteRules?.length);
+      if (flow.governor.batchWindowSec > 0 && dedup.action === "new" && !routed) {
+        const pending = flow.filter.aiTriageEnabled ? this.deps.store.getEntityState(flow.id, signal.entityKey) : undefined;
+        if (pending?.status === "queued" && pending.lastFingerprint === signal.fingerprint &&
+            this.deps.store.hasPendingItem(flow.id, signal.entityKey)) {
+          observe("skipped", "本批次已有此对象，跳过重复记录");
+          skipped++;
+          continue;
+        }
+        this.deps.store.upsertEntityState({
+          sourceId: flow.id,
+          entityKey: signal.entityKey,
+          flowId: flow.id,
+          sourceKind: signal.sourceKind,
+          title: signal.title,
+          sourceUrl: signal.url,
+          fingerprint: signal.fingerprint,
+          status: "queued",
+          originRef: signal.originRef,
+          at: now,
+        });
+        this.deps.store.enqueueBatchSignal(flow.id, signal.entityKey, signal, flow.governor.batchWindowSec, now);
+        this.deps.store.recordFlowRun({
+          flowId: flow.id,
+          signalEntityKey: signal.entityKey,
+          signalTitle: signal.title,
+          outcome: "batched",
+          summary: `已进入 ${flow.governor.batchWindowSec}s 聚合窗口等待合并处理`,
+        });
+        observe("batched", "已进入聚合窗口");
+        queued += 1;
+        continue;
       }
 
       // Governor checks for new dispatches (updating an already-linked active Matter bypasses new-matter cap)
@@ -1582,78 +1601,113 @@ export class SignalFlowEngine {
     };
   }
 
-  private async flushBatchForFlow(flowId: string): Promise<void> {
-    const flow = this.deps.store.getFlow(flowId);
-    if (!flow?.enabled || this.closed) return;
-    const rows = this.deps.store.drainBatchForFlow(flowId);
-    if (rows.length === 0) return;
-
-    const signals: ExternalSignal[] = [];
-    for (const row of rows) {
-      try {
-        const signal = JSON.parse(row.signalJson) as ExternalSignal;
-        const state = this.deps.store.getEntityState(flowId, row.entityKey);
-        if (state?.status === "ignored" || state?.status === "suppressed") {
-          this.recordDecision(flow, signal, "skipped", "已忽略此对象");
-          continue;
+  private async flushBatchForFlow(flowId: string, until = Number.MAX_SAFE_INTEGER - 1): Promise<void> {
+    const store = this.deps.store;
+    const flow = store.getFlow(flowId);
+    if (!flow?.enabled || this.closed || this.flushing.has(flowId)) return;
+    const matter = flow.target.kind === "create_matter" || flow.target.kind === "wake_or_create_matter";
+    this.flushing.add(flowId);
+    try {
+      for (let n = 0; n < flow.governor.maxDispatchPerRun; n++) {
+        if (this.closed || !store.isCurrent(flow)) break;
+        const midnight = new Date(Date.now()).setHours(0, 0, 0, 0);
+        if (store.countDispatchedSince(flowId, midnight) >= flow.governor.dailyDispatchLimit) break;
+        if (matter && (this.deps.countActiveFlowMatters(flowId) >= flow.governor.maxConcurrentActive ||
+            this.deps.countActiveFlowMatters() >= store.getGlobalSettings().maxConcurrentFlowMatters)) break;
+        // Re-read after each await: the user may have paused the rule, ignored
+        // pending items or received another revision of one of these records.
+        const rows = store.pendingBatchWindow(flowId, until, matter ? 64 : -1);
+        if (!rows.length) break;
+        const signals: ExternalSignal[] = [];
+        const ids: string[] = [];
+        const items: Record<string, unknown>[] = [];
+        let bytes = 64;
+        for (const row of rows) {
+          const state = store.getEntityState(flowId, row.entityKey);
+          if (state?.status === "ignored" || state?.status === "suppressed") {
+            store.finishBatchRows(flowId, [row.id]);
+            continue;
+          }
+          let signal: ExternalSignal;
+          try {
+            signal = JSON.parse(row.signalJson);
+            if (!signal?.payload || signal.entityKey !== row.entityKey || signal.sourceId !== flowId) throw Error();
+          } catch {
+            store.finishBatchRows(flowId, [row.id], true);
+            store.recordFlowRun({flowId, signalEntityKey:row.entityKey, outcome:"error",
+              summary:"聚合记录格式无效。已保留原记录，请检查来源。"});
+            continue;
+          }
+          const item = {entityKey:signal.entityKey, title:signal.title, summary:signal.summary,
+            url:signal.url, payload:signal.payload};
+          const size = Buffer.byteLength(JSON.stringify(item)) + 1;
+          // Preserve whole records and links within the normal prompt budget.
+          // A larger record goes alone, never as a truncated JSON fragment.
+          if (matter && signals.length && bytes + size > 6_000) break;
+          bytes += size;
+          signals.push(signal);
+          items.push(item);
+          ids.push(row.id);
         }
-        signals.push(signal);
-      } catch {
-        // Ignore malformed
+        if (!signals.length) continue;
+        const batchKey = `batch:${flowId}:${computeSignalFingerprint(ids)}`;
+        const aggregated: ExternalSignal = {
+          id: `sig:${randomUUID()}`,
+          sourceKind: signals[0].sourceKind,
+          sourceId: flowId,
+          entityKey: batchKey,
+          fingerprint: computeSignalFingerprint(signals.map(s => s.fingerprint)),
+          eventType: "triggered",
+          title: `${flow.title} · 合并处理 ${signals.length} 条记录`,
+          summary: boundText(signals.map((s,i) =>
+            `${i+1}. ${s.title || s.entityKey}\n   ${boundText(s.summary || "",200)}`).join("\n"), 2_400),
+          payload: {batchCount:signals.length, items},
+          occurredAt: Date.now(),
+        };
+
+        const prior = store.getEntityState(flowId, batchKey);
+        let outcome;
+        try {
+          // A previous dispatch may have committed a target before its pending
+          // rows were acknowledged. Recover that link instead of sending again.
+          outcome = prior?.linkedTargetId && prior.lastFingerprint === aggregated.fingerprint
+            ? { targetKind:prior.linkedTargetKind, targetId:prior.linkedTargetId }
+            : await this.dispatchWithReceipt(flow, aggregated, {action:"new"}, {}, signals);
+        } catch (error) {
+          const large = error instanceof OversizedBatchRecord;
+          const retry = matter && !large && (flow.target.kind==="create_matter" || flow.target.kind==="wake_or_create_matter")
+            && (flow.target.autonomyLevel === "L1_readonly" || flow.target.safetyMode === "readonly")
+            && !store.deliveryEntry("rule",flow.id) && !flow.effectPolicy.stagedActionTemplates?.length;
+          if (!retry) store.finishBatchRows(flowId, ids, true);
+          else this.retryBatchAfter.set(flowId, Date.now() + 60_000 * Math.min(30, 2 ** flow.consecutiveErrors));
+          const summary = large ? "单条记录超过任务容量，已保留。请缩小来源内容后重发并忽略原记录。"
+            : retry ? "本批任务创建失败，保留队列后重试。" : "本批派发结果不明，已保留且不自动重试。请核对后忽略已处理记录。";
+          store.recordFlowRun({flowId, signalEntityKey:signals[0].entityKey, outcome:"error", summary});
+          store.recordPollState(flowId, {polledAt:Date.now(), error:summary});
+          this.deps.onStateChanged?.();
+          break;
+        }
+
+        store.finishBatchRows(flowId, ids);
+        for (const sig of signals) {
+          const state = store.getEntityState(flowId, sig.entityKey);
+          if (!state || state.status !== "queued") continue;
+          // A more recent queued value still needs its own window.
+          if (store.hasPendingItem(flowId, sig.entityKey)) continue;
+          store.upsertEntityState({
+            sourceId:flowId, entityKey:sig.entityKey, flowId,
+            sourceKind:sig.sourceKind, title:state.title, sourceUrl:state.sourceUrl,
+            fingerprint:state.lastFingerprint, status:"completed",
+            linkedTargetKind:outcome.targetKind, linkedTargetId:outcome.targetId, incrementTrigger:true,
+          });
+        }
+        store.recordPollState(flowId, {polledAt:Date.now(), incrementTrigger:1,
+          lastTriggeredAt:Date.now(), lastEventTitle:aggregated.title});
+        this.deps.onStateChanged?.();
       }
+    } finally {
+      this.flushing.delete(flowId);
     }
-    if (signals.length === 0) return;
-
-    const batchKey = `batch:${flow.id}:${Date.now()}`;
-    const combinedSummary = signals
-      .map((s, idx) => `${idx + 1}. ${s.title || s.entityKey}\n   ${boundText(s.summary || "", 200)}`)
-      .join("\n");
-    const aggregated: ExternalSignal = {
-      id: `sig:${randomUUID()}`,
-      sourceKind: signals[0]!.sourceKind,
-      sourceId: flow.id,
-      entityKey: batchKey,
-      fingerprint: computeSignalFingerprint(signals.map((s) => s.fingerprint)),
-      eventType: "triggered",
-      title: `${flow.title} · 聚合 ${signals.length} 条信号`,
-      summary: boundText(combinedSummary, 2_400),
-      payload: {
-        batchCount: signals.length,
-        items: signals.map((s) => ({
-          entityKey: s.entityKey,
-          title: s.title,
-          summary: s.summary,
-          url: s.url,
-          payload: s.payload,
-        })),
-      },
-      occurredAt: Date.now(),
-    };
-
-    const outcome = await this.dispatchWithReceipt(flow, aggregated, { action: "new" }, {}, signals);
-    for (const sig of signals) {
-      this.deps.store.upsertEntityState({
-        sourceId: flow.id,
-        entityKey: sig.entityKey,
-        flowId: flow.id,
-        sourceKind: sig.sourceKind,
-        title: sig.title,
-        sourceUrl: sig.url,
-        fingerprint: sig.fingerprint,
-        status: "completed",
-        ...(outcome.targetKind ? { linkedTargetKind: outcome.targetKind } : {}),
-        ...(outcome.targetId ? { linkedTargetId: outcome.targetId } : {}),
-        incrementTrigger: true,
-        originRef: sig.originRef,
-      });
-    }
-    this.deps.store.recordPollState(flow.id, {
-      polledAt: Date.now(),
-      incrementTrigger: 1,
-      lastTriggeredAt: Date.now(),
-      lastEventTitle: aggregated.title,
-    });
-    this.deps.onStateChanged?.();
   }
 
   private async dispatchWithReceipt(
@@ -1674,7 +1728,7 @@ export class SignalFlowEngine {
       catch { /* Optional evidence must never prevent actual work. */ }
     }
     try {
-      const result = await this.deps.store.dispatch(flow, () => this.dispatchSingleSignal(flow, signal, dedup, overrides));
+      const result = await this.deps.store.dispatch(flow, () => this.dispatchSingleSignal(flow, signal, dedup, overrides, !!batch));
       const reason = result.kind === "unchanged" ? "内容未变"
         : result.kind === "updated_linked" ? "内容变化，续接原任务"
         : batch ? "合并处理本批事件" : "符合触发条件";
@@ -1692,6 +1746,7 @@ export class SignalFlowEngine {
     signal: ExternalSignal,
     dedup: Extract<SignalDedupDecision, { action: "new" | "update_linked" }>,
     overrides: { projectOverride?: string; agentOverride?: string } = {},
+    batch = false,
   ): Promise<{
     kind: "dispatched" | "updated_linked" | "unchanged";
     targetKind?: SignalEntityState["linkedTargetKind"];
@@ -2047,7 +2102,7 @@ export class SignalFlowEngine {
       "",
       "触发数据：",
       "```json",
-      boundText(JSON.stringify(signal.payload, null, 2), 6_000),
+      batch ? JSON.stringify(signal.payload) : boundText(JSON.stringify(signal.payload, null, 2), 6_000),
       "```",
       ...(signal.originRef
         ? ["", `回写定位信息（originRef）：\`${JSON.stringify(signal.originRef)}\``]
@@ -2067,6 +2122,7 @@ export class SignalFlowEngine {
     const autonomyGuide = buildAutonomyDirective(target.autonomyLevel, flow, signal);
     const fullPrompt = autonomyGuide ? `${bodyCore}\n\n${autonomyGuide}`.trim() : bodyCore.trim();
 
+    if (batch && Buffer.byteLength(fullPrompt) > MAX_TEXT_BYTES) throw new OversizedBatchRecord();
     const created = await this.deps.createMatter({
       flow, orgId: flow.orgId,
       projectId: route.projectId,
