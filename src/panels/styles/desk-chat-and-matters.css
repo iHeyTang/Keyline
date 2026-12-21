@@ -3386,6 +3386,13 @@
   50% { opacity: 0.92; }
 }
 
+.pp-trace-rail,
+.pp-thread-system-detail {
+  max-height: min(320px, 40vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
 .pp-trace-rail {
   display: flex;
   flex-direction: column;
@@ -3394,9 +3401,6 @@
   padding: 2px 0 2px 12px;
   border-inline-start: 1px solid var(--pp-hairline-strong);
   min-width: 0;
-  max-height: min(320px, 40vh);
-  overflow-y: auto;
-  scrollbar-width: thin;
 }
 
 .pp-trace-with-header > .pp-trace-rail {

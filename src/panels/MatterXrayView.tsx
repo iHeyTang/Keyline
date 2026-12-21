@@ -409,7 +409,7 @@ function SystemNoticeGlyph({ icon }: { icon: SystemNoticeIcon }) {
 type SystemNoticePresentation = Extract<MatterTimelinePresentation, { kind: "system_notice" }>;
 
 function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) {
-  useI18n();
+  const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const detailText = notice.detail?.trim() ?? "";
   const canExpand = Boolean(detailText);
@@ -461,7 +461,9 @@ function ThreadSystemEventRow({ notice }: { notice: SystemNoticePresentation }) 
         <span className="pp-thread-system-rule" aria-hidden="true" />
       </div>
       {expanded && canExpand && (
-        <div className="pp-thread-system-detail">{detailText}</div>
+        <div className="pp-thread-system-detail" role="region" aria-label={tr("通知详情", "Notice details")} tabIndex={0}>
+          {detailText}
+        </div>
       )}
     </div>
   );
