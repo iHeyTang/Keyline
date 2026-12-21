@@ -4457,6 +4457,20 @@ pub fn run() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    // Keep the guard alive through RunEvent::Exit, including session and daemon
+    // cleanup. A duplicate must exit before any persistent initialization.
+    #[cfg(target_os = "macos")]
+    let _launcher_lock = match crate::coexistence::claim_launcher(&context.config().identifier) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("{} is already running", context.config().identifier);
+            return;
+        }
+        Err(error) => {
+            eprintln!("Could not lock {}: {error}", context.config().identifier);
+            std::process::exit(1);
+        }
+    };
     let builder = tauri::Builder::default();
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(

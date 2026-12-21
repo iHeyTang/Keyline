@@ -40,6 +40,8 @@ BACKUP="$4"
 MANIFEST="$5"
 LOG_PATH="$6"
 NO_OPEN="$7"
+UPDATE_ID="$8"
+STAGED_INODE="$9"
 
 i=0
 while [ "$i" -lt 240 ] && kill -0 "$OLD_PID" 2>/dev/null; do
@@ -51,6 +53,12 @@ if kill -0 "$OLD_PID" 2>/dev/null; then
 fi
 if [ ! -d "$STAGED" ]; then
   exit 1
+fi
+# The app may have dismissed the update during shutdown. Never consume a
+# different update that happens to use the same staging path.
+if [ -n "$UPDATE_ID" ]; then
+  [ "$(/usr/bin/plutil -extract updateId raw -o - "$MANIFEST" 2>/dev/null)" = "$UPDATE_ID" ] || exit 1
+  [ "$(/usr/bin/stat -f %i "$STAGED" 2>/dev/null)" = "$STAGED_INODE" ] || exit 1
 fi
 rm -rf "$BACKUP" 2>/dev/null || true
 if [ -d "$TARGET" ]; then
@@ -67,9 +75,9 @@ fi
 rm -rf "$BACKUP" "$MANIFEST" 2>/dev/null || true
 if [ "$NO_OPEN" != "1" ]; then
   if [ -n "$LOG_PATH" ]; then
-    /usr/bin/open -n -a "$TARGET" --stdout "$LOG_PATH" --stderr "$LOG_PATH" --args --show >/dev/null 2>&1 || true
+    /usr/bin/open -a "$TARGET" --stdout "$LOG_PATH" --stderr "$LOG_PATH" --args --show </dev/null >/dev/null 2>&1 || true
   else
-    /usr/bin/open -n -a "$TARGET" --args --show >/dev/null 2>&1 || true
+    /usr/bin/open -a "$TARGET" --args --show </dev/null >/dev/null 2>&1 || true
   fi
 fi
 "#;
@@ -542,6 +550,66 @@ fn verify_macos_staged_bundle(
 }
 
 #[cfg(target_os = "macos")]
+struct DevSwapGuard {
+    lock: fs::File,
+    update_id: String,
+    staged_inode: u64,
+}
+
+#[cfg(target_os = "macos")]
+fn claim_dev_swap(
+    manifest: &StagedUpdateManifest,
+    manifest_path: &Path,
+    parent: &Path,
+) -> Result<DevSwapGuard, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    // macOS File::try_lock and lockf(1) use the same BSD flock. Never wait
+    // for dev:mac here: its owner may be waiting for this host to exit.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(parent.join(".keyline-dev-build.lock"))
+        .map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|_| {
+        crate::i18n::tr(
+            "开发包正在更新，请稍后再试。",
+            "A development build is already updating. Try again later.",
+        )
+        .to_owned()
+    })?;
+    let stale = || {
+        crate::i18n::tr(
+            "暂存更新已变化，请刷新后重试。",
+            "The staged update changed. Refresh and try again.",
+        )
+        .to_owned()
+    };
+    let current: StagedUpdateManifest = fs::read(manifest_path)
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .ok_or_else(stale)?;
+    if manifest.update_id.is_empty()
+        || current.update_id != manifest.update_id
+        || current.target_bundle_path != manifest.target_bundle_path
+        || current.staged_bundle_path != manifest.staged_bundle_path
+        || current.bundle_id != manifest.bundle_id
+    {
+        return Err(stale());
+    }
+    let staged_inode = fs::metadata(&current.staged_bundle_path)
+        .map_err(|_| stale())?
+        .ino();
+    Ok(DevSwapGuard {
+        lock,
+        update_id: current.update_id,
+        staged_inode,
+    })
+}
+
+#[cfg(target_os = "macos")]
 fn spawn_macos_swap_helper(
     old_pid: u32,
     staged: &Path,
@@ -550,6 +618,7 @@ fn spawn_macos_swap_helper(
     manifest: &Path,
     log_path: Option<&str>,
     no_open: bool,
+    guard: Option<DevSwapGuard>,
 ) -> Result<(), String> {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c")
@@ -561,9 +630,17 @@ fn spawn_macos_swap_helper(
         .arg(backup)
         .arg(manifest)
         .arg(log_path.unwrap_or(""))
-        .arg(if no_open { "1" } else { "0" })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .arg(if no_open { "1" } else { "0" });
+    if let Some(guard) = guard {
+        // The helper does not read stdin. Hand off the locked open file
+        // description without a gap, including while the old process exits.
+        cmd.arg(guard.update_id)
+            .arg(guard.staged_inode.to_string())
+            .stdin(Stdio::from(guard.lock));
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
     cmd.spawn().map(|_| ()).map_err(|e| {
@@ -633,6 +710,15 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
 
         let staged_path = PathBuf::from(&manifest.staged_bundle_path);
         let target_path = PathBuf::from(&manifest.target_bundle_path);
+        let parent = target_path.parent().ok_or(crate::i18n::tr(
+            "无效的目标安装目录。",
+            "Invalid target installation directory.",
+        ))?;
+        let guard = if expected_bundle_id == "dev.keyline.launcher.dev" {
+            Some(claim_dev_swap(&manifest, &manifest_path, parent)?)
+        } else {
+            None
+        };
         verify_macos_staged_bundle(&staged_path, &target_path, expected_bundle_id)?;
 
         let preserve_daemon = args
@@ -644,14 +730,7 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
             .and_then(Value::as_bool)
             .unwrap_or(!preserve_daemon);
 
-        let parent = target_path.parent().ok_or(crate::i18n::tr(
-            "无效的目标安装目录。",
-            "Invalid target installation directory.",
-        ))?;
         let backup_path = parent.join(format!(".Keyline.previous-{}.app", Uuid::new_v4().simple()));
-
-        app.state::<crate::agent::AgentState>()
-            .set_exit_behavior(preserve_daemon, preserve_async_commands);
 
         spawn_macos_swap_helper(
             std::process::id(),
@@ -661,7 +740,10 @@ pub(crate) fn apply_staged_update(app: &AppHandle, args: Value) -> Result<Value,
             &manifest_path,
             manifest.log_path.as_deref(),
             false,
+            guard,
         )?;
+        app.state::<crate::agent::AgentState>()
+            .set_exit_behavior(preserve_daemon, preserve_async_commands);
 
         let app_clone = app.clone();
         thread::Builder::new()
@@ -778,19 +860,51 @@ mod tests {
         fs::write(target.join("version.txt"), b"old").unwrap();
         fs::create_dir_all(&staged).unwrap();
         fs::write(staged.join("version.txt"), b"new").unwrap();
-        fs::write(&manifest, b"{}").unwrap();
+        let update: StagedUpdateManifest = serde_json::from_value(json!({
+            "updateId": "test-update",
+            "stagedBundlePath": staged,
+            "targetBundlePath": target,
+            "bundleId": "dev.keyline.launcher.dev",
+            "agentRuntimeHash": "test",
+        }))
+        .unwrap();
+        fs::write(&manifest, serde_json::to_vec(&update).unwrap()).unwrap();
+        let mut stale = update.clone();
+        stale.update_id = "previous-update".into();
+        assert!(claim_dev_swap(&stale, &manifest, dir.path()).is_err());
+        let guard = claim_dev_swap(&update, &manifest, dir.path()).unwrap();
 
         // Spawn a short-lived dummy process so swap helper waits for it to exit first.
-        let mut sleeper = Command::new("/bin/sleep").arg("0.15").spawn().unwrap();
+        let mut sleeper = Command::new("/bin/sleep").arg("0.5").spawn().unwrap();
         let old_pid = sleeper.id();
 
-        spawn_macos_swap_helper(old_pid, &staged, &target, &backup, &manifest, None, true)
-            .expect("spawn swap helper");
+        spawn_macos_swap_helper(
+            old_pid,
+            &staged,
+            &target,
+            &backup,
+            &manifest,
+            None,
+            true,
+            Some(guard),
+        )
+        .expect("spawn swap helper");
+        // The helper, not this test process, must now exclude dev:mac.
+        let competing = Command::new("/usr/bin/lockf")
+            .args(["-k", "-t", "0"])
+            .arg(dir.path().join(".keyline-dev-build.lock"))
+            .arg("/usr/bin/true")
+            .status()
+            .unwrap();
+        assert_eq!(competing.code(), Some(75));
         let _ = sleeper.wait();
 
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
-            if fs::read_to_string(target.join("version.txt")).ok().as_deref() == Some("new")
+            if fs::read_to_string(target.join("version.txt"))
+                .ok()
+                .as_deref()
+                == Some("new")
                 && !staged.exists()
                 && !backup.exists()
                 && !manifest.exists()

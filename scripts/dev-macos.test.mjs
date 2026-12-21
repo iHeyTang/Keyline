@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -350,4 +351,49 @@ test("computeStagedUpdatePopoverPosition opens upward in place from sidebar foot
   );
   assert.equal(nearTop.placement, "down");
   assert.equal(nearTop.top, 86);
+});
+
+test("dev updater never replaces a new stage or a dismissed update, and respects the build lock",
+  {skip:process.platform !== "darwin"}, t=>{
+  const dir=mkdtempSync(join(tmpdir(),"keyline-dev-swap-"));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const rust=readFileSync(new URL("../src-tauri/src/updater.rs",import.meta.url),"utf8");
+  const script=rust.match(/const MACOS_SWAP_SCRIPT: &str = r#"([\s\S]*?)"#;/)[1];
+  const dev=readFileSync(new URL("./dev-macos.mjs",import.meta.url),"utf8");
+  assert.doesNotMatch(script,/open -n/);
+  assert.doesNotMatch(dev,/open", \["-n"/);
+  const lock=join(dir,".keyline-dev-build.lock");
+  const stage=join(dir,".Keyline Dev.staged.app");
+  const target=join(dir,"Keyline Dev.app");
+  const backup=join(dir,"Previous.app");
+  const manifest=join(dir,"staged-update.json");
+  mkdirSync(stage);
+  mkdirSync(target);
+  writeFileSync(join(target,"version"),"installed");
+  writeFileSync(join(stage,"version"),"original");
+  const inode=String(statSync(stage).ino);
+  const attempt=(id="original",expected=inode,contended=false)=>{
+    const args=["-k","-t","0",lock,"/bin/sh","-c",script,"swap","99999999",
+      stage,target,backup,manifest,"","1",id,expected];
+    const out=spawnSync("/usr/bin/lockf",contended ? ["-k","-t","0",lock,"/usr/bin/lockf",...args] : args,
+      {timeout:3000,encoding:"utf8"});
+    assert.ifError(out.error);
+    return out.status;
+  };
+  assert.equal(attempt(),1);
+  writeFileSync(manifest,JSON.stringify({updateId:"replacement"}));
+  assert.equal(attempt(),1);
+  renameSync(stage,join(dir,"retired"));
+  mkdirSync(stage);
+  writeFileSync(join(stage,"version"),"replacement");
+  assert.equal(attempt("replacement"),1);
+  const current=String(statSync(stage).ino);
+  assert.equal(attempt("replacement",current,true),75);
+  assert.equal(readFileSync(join(target,"version"),"utf8"),"installed");
+  assert.equal(readFileSync(join(stage,"version"),"utf8"),"replacement");
+  assert.equal(existsSync(backup),false);
+  assert.equal(attempt("replacement",current),0);
+  assert.equal(readFileSync(join(target,"version"),"utf8"),"replacement");
+  assert.equal(existsSync(manifest),false);
+  assert.equal(existsSync(stage),false);
 });
