@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -507,7 +507,7 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
     return followup ? store.backgroundDetail(followup.id, false).task : undefined;
   });
   const taskWorkspace = realpathSync(first.cwd);
-  assert.ok(taskWorkspace.startsWith(realpathSync(org.workspaceDir) + "/"));
+  assert.ok(taskWorkspace.startsWith(realpathSync(org.workspaceDir) + sep));
   assert.notEqual(taskWorkspace, expectedWorkstation);
   assert.equal(realpathSync(second.cwd), taskWorkspace);
   assert.equal(first.prev, "NONE");
