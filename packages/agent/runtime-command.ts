@@ -4,6 +4,7 @@ import {
 } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { win32 } from "node:path";
+import { localRuntimePath } from "./windows-path.ts";
 
 interface CommandPlan {
   executable: string;
@@ -35,7 +36,7 @@ export function nodeShimTarget(executable: string, shim: string): string | undef
   return win32.resolve(win32.dirname(executable), match[1]);
 }
 
-function resolveNodeEntry(executable: string): string | undefined {
+function resolveShimEntry(executable: string): string | undefined {
   if (/\.[cm]?js$/i.test(executable)) return executable;
   if (!/\.cmd$/i.test(executable)) return;
   const name = win32.basename(executable).toLowerCase();
@@ -44,13 +45,19 @@ function resolveNodeEntry(executable: string): string | undefined {
     if (isFile(entry)) return entry;
   }
   if ((statSync(executable, { throwIfNoEntry: false })?.size ?? Infinity) > 64 * 1024) return;
-  const target = nodeShimTarget(executable, readFileSync(executable, "utf8"));
+  const shim = readFileSync(executable, "utf8");
+  // npm also wraps native CLIs (e.g. Claude Code) in .cmd. Only unwrap
+  // its direct forwarding form so multiline prompts can stay literal argv.
+  const native = /^@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT \/b\n:start\nSETLOCAL\nCALL :find_dp0\n"%dp0%[\\/]([^"\n%]+\.exe)"[ \t]+%\*\s*$/i.exec(shim.replaceAll("\r\n", "\n"));
+  const target = native ? win32.resolve(win32.dirname(executable), native[1]) : nodeShimTarget(executable, shim);
   return target && isFile(target) ? target : undefined;
 }
 
-export function windowsNodeCommand(executable: string, args: readonly string[]): CommandPlan {
-  const entry = resolveNodeEntry(executable);
+export function windowsNodeCommand(command: string, args: readonly string[]): CommandPlan {
+  const executable = localRuntimePath(command);
+  const entry = resolveShimEntry(executable);
   if (!entry) return { executable, args: [...args] };
+  if (/\.exe$/i.test(entry)) return { executable: entry, args: [...args] };
   const localNode = win32.join(win32.dirname(executable), "node.exe");
   const node = isFile(localNode) ? localNode : process.execPath;
   return { executable: node, args: [entry, ...args] };

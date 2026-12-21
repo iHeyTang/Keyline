@@ -179,10 +179,72 @@ async function runChecks(worker) {
       const p=await rpc("runtime_provider_upsert",{id:"rt:probe-"+label,name:label,kind:"cli_process",preset:"custom",command,config:{argsTemplate:[],resumeArgsTemplate:["--resume-id","{{sessionId}}"],promptMode:"stdin",outputMode:"jsonl",mcpInjectMode:"env_only"},available:true});
       const [probe]=await rpc("runtime_probe",{providerId:p.id});
       console.log("ENGINE mock probe",label,probe.probe.available,probe.probe.version);
+      assert.equal(probe.probe.version,"mock 1.2.3");
       await conversation(label,p.id,["CLI_OK","RESUME_OK"]);
     });
   }
+  await testPresets({rpc,trial,conversation,regular});
   assert.equal((await cli("status")).pid,worker.pid);
   console.log("ENGINE desktop Agent stayed connected; failed cases",errors);
   if(errors) process.exitCode=1;
+}
+
+async function testPresets({rpc,trial,conversation,regular}) {
+  const common = String.raw`#!/usr/bin/env node
+import {createInterface} from "node:readline";
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("mock 1.2.3"); process.exit(0); }
+const lines = createInterface({input:process.stdin,crlfDelay:Infinity});
+const send = (message) => process.stdout.write(JSON.stringify(message)+"\n");
+`;
+  const codex = common + String.raw`
+if (!args.includes("app-server")) process.exit(1);
+const threadId = "win-codex-thread";
+let mode;
+for await (const line of lines) {
+  if (!line.trim()) continue;
+  const {id,method,params} = JSON.parse(line);
+  const reply = (result) => send({jsonrpc:"2.0",id,result});
+  if (method === "initialize") {
+    reply({userAgent:"mock-codex/1.2.3"});
+  } else if (method === "thread/start" || method === "thread/resume") {
+    mode = method === "thread/start" ? "FIRST" : params.threadId === threadId ? "RESUMED" : "BAD_ID";
+    reply({thread:{id:threadId},model:"gpt-5.4"});
+  } else if (method === "turn/start") {
+    const turnId = "win-turn-"+mode;
+    const hasPrompt = params.threadId === threadId && params.input.some(x => x.text?.includes("中文测试"));
+    reply({turn:{id:turnId,status:"inProgress",items:[]}});
+    send({jsonrpc:"2.0",method:"item/agentMessage/delta",params:{threadId,turnId,
+      delta:hasPrompt ? "WIN_CODEX_"+mode : "MISSING_PROMPT"}});
+    send({jsonrpc:"2.0",method:"turn/completed",params:{threadId,turn:{id:turnId,status:"completed"}}});
+  } else if (id != null) {
+    send({jsonrpc:"2.0",id,error:{code:-32601,message:"Unsupported method"}});
+  }
+}
+`;
+  const claude = common + String.raw`
+if (!args.includes("stream-json")) process.exit(1);
+const session_id = "545293d4-d824-4ecc-84ab-8ed166d79650";
+const index = args.indexOf("--resume");
+const mode = index < 0 ? "FIRST" : args[index+1] === session_id ? "RESUMED" : "BAD_ID";
+for await (const line of lines) {
+  if (!line.trim()) continue;
+  const frame = JSON.parse(line);
+  if (frame.type !== "user") continue;
+  const result = frame.message?.content?.includes("中文测试") ? "WIN_CLAUDE_"+mode : "MISSING_PROMPT";
+  send({type:"system",subtype:"init",session_id});
+  send({type:"result",subtype:"success",is_error:false,session_id,result});
+}
+`;
+  for (const [preset,source] of [["codex",codex],["claude",claude]]) {
+    const label = "preset-"+preset;
+    await trial(label, async () => {
+      const command = writeMockRuntime(regular,preset,source);
+      const provider = await rpc("runtime_provider_upsert", {
+        id:"rt:"+label,name:label,kind:"cli_process",preset,command,config:{},available:true,
+      });
+      const prefix = "WIN_"+preset.toUpperCase()+"_";
+      await conversation(label,provider.id,[prefix+"FIRST",prefix+"RESUMED"]);
+    });
+  }
 }

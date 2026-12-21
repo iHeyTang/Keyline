@@ -1,4 +1,5 @@
 import { canonicalJsonStringify } from "./sync-conflicts.ts";
+import { localRuntimePath } from "./windows-path.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
@@ -349,7 +350,7 @@ function taskFromRow({
     ...(maxRecoveryAttempts !== null ? { maxRecoveryAttempts } : {}),
     ...(bossSummary ? { bossSummary } : {}),
     ...(workspaceMode ? { workspaceMode } : {}),
-    ...(workspacePath ? { workspacePath } : {}),
+    ...(workspacePath ? { workspacePath: localRuntimePath(workspacePath) } : {}),
     ...(executionSafetyMode ? { executionSafetyMode } : {}),
     ...(runtimeProviderId ? { runtimeProviderId } : {}),
     ...(reviewRound ? { reviewRound } : {}),

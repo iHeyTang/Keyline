@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { localRuntimePath } from "./windows-path.ts";
 import { join, resolve } from "node:path";
 import { DEFAULT_MATTER_RELAY_MAX_HOPS } from "./matter-relay.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
@@ -549,7 +550,7 @@ export function providerFromRow(row: ProviderRow): RuntimeProviderRecord {
     name: row.name,
     kind: row.kind,
     ...(row.preset ? { preset: row.preset } : {}),
-    ...(row.command ? { command: row.command } : {}),
+    ...(row.command ? { command: localRuntimePath(row.command) } : {}),
     config: parseJson<Record<string, unknown>>(row.config_json, {}),
     available: Boolean(row.available),
     ...(row.detected_version ? { detectedVersion: row.detected_version } : {}),
@@ -570,8 +571,8 @@ export function organizationFromRow(row: OrganizationRow): Organization {
     mission: row.mission,
     ...(row.icon ? { icon: row.icon } : {}),
     ...(row.color ? { color: row.color } : {}),
-    ...(row.workspace_dir ? { workspaceDir: row.workspace_dir } : {}),
-    ...(row.state_dir ? { stateDir: row.state_dir } : {}),
+    ...(row.workspace_dir ? { workspaceDir: localRuntimePath(row.workspace_dir) } : {}),
+    ...(row.state_dir ? { stateDir: localRuntimePath(row.state_dir) } : {}),
     ...(typeof row.member_count === "number" ? { memberCount: Number(row.member_count) } : {}),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
     ...(row.cloud_space_id ? { cloudSpaceId: row.cloud_space_id } : {}),
@@ -608,7 +609,7 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
     ...(contextUrls.length > 0 ? { contextUrls } : {}),
     ...(pinnedDocIds.length > 0 ? { pinnedDocIds } : {}),
     color: row.color || "#2563eb",
-    ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+    ...(row.default_cwd ? { defaultCwd: localRuntimePath(row.default_cwd) } : {}),
     ...(row.default_agent_id ? { defaultAgentId: row.default_agent_id } : {}),
     archived: Boolean(row.archived),
     sortOrder: Number(row.sort_order ?? 0),
@@ -635,7 +636,7 @@ export function agentFromRow(row: AgentRow): AgentProfile {
     runtimeProviderId: row.runtime_provider_id,
     ...(row.runtime_override_json ? { runtimeOverride: parseJson<Record<string, unknown>>(row.runtime_override_json, {}) } : {}),
     systemPrompt: row.system_prompt,
-    ...(row.default_cwd ? { defaultCwd: row.default_cwd } : {}),
+    ...(row.default_cwd ? { defaultCwd: localRuntimePath(row.default_cwd) } : {}),
     workspacePolicy: row.workspace_policy,
     skillIds: parseJson<string[]>(row.skill_ids_json, []),
     extensionIds: parseJson<string[]>(row.extension_ids_json, []),
@@ -674,7 +675,7 @@ export function sessionFromRow(row: SessionRow): ChannelSession {
     ...(row.task_id ? { taskId: row.task_id } : {}),
     runtimeProviderId: row.runtime_provider_id,
     externalSessionId: row.external_session_id,
-    cwd: row.cwd,
+    cwd: localRuntimePath(row.cwd),
     status: row.status,
     updatedAt: row.updated_at,
   };
