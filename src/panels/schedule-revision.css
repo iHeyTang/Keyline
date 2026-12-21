@@ -38,3 +38,9 @@
 
 .tr-modal .tr-fields .pd-line { margin-bottom:6px; }
 .tr-modal .tr-fields small { margin-left:8px; }
+
+.pp-chat-user-bubble .pp-trigger-input-toggle {
+  display:block; margin-top:6px; padding:2px 0; border:0; background:none;
+  color:inherit; opacity:.88; font:inherit; font-size:12px; cursor:pointer;
+}
+.pp-chat-user-bubble .pp-trigger-input-toggle:is(:hover,:focus-visible) { opacity:1; text-decoration:underline; }
