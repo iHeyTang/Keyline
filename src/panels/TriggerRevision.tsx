@@ -174,7 +174,7 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
     const scopeLabel=object?.ignored?tr("恢复关注{item}","Follow {item}",{item}):tr("忽略{item}","Ignore {item}",{item});
     const full=onManage ?? (()=>actions?.editTrigger?.(d.kind,d.id));
     const historyBtn=<button type="button" onClick={()=>change({scope:"rule",patch:{}},"history")}>{tr("版本记录","History")}</button>;
-    const origin=[d.project,file?tr("文件夹监听","Folder watcher"):formatSignalSourceKindLabel(d.source as Parameters<typeof formatSignalSourceKindLabel>[0]),d.tool,d.destination].filter(Boolean).join(" · ");
+    const origin=[d.project,file?tr("文件夹监听","Folder watcher"):formatSignalSourceKindLabel(d.source as Parameters<typeof formatSignalSourceKindLabel>[0]),step==="home" ? undefined : d.tool,d.destination].filter(Boolean).join(" · ");
     const sampleKey=key || d.revision;
     const sample=files?.key===sampleKey?files.data:undefined;
     const sampleButton=file && <button type="button" disabled={editing && !!key && !data}
@@ -226,16 +226,18 @@ export function TriggerRevision({target,plan,onClose,onChanged,sendMessage,onMan
         <button type="button" onClick={()=>change({scope:"object",ignored:!object.ignored},"review")}>{scopeLabel}</button></div>}
       {!object && !!d.ignored.length && <details><summary>{tr("已忽略的文件","Ignored files")} · {d.ignored.length}</summary>
         {d.ignored.map(v=><button key={v.taskId} type="button" onClick={()=>{home();setRef({orgId:ref.orgId,taskId:v.taskId});}}>{v.label}</button>)}</details>}
-      <div className="pd-line pd-actions">
+      <div className="pd-line tr-inspect">
         {sampleButton}
-        {!d.plugin && !d.delivery && !d.pending && historyBtn}
-        <button type="button" onClick={()=>{close();full();}}>{d.plugin?tr("管理插件订阅","Manage subscription"):tr("完整设置","Full settings")}</button>
+        {!d.plugin && !d.delivery && !d.pending && d.history.length > 0 && historyBtn}
+        {(onManage || actions?.editTrigger) && <button type="button" onClick={()=>{close();full();}}>
+          {d.plugin?tr("管理插件订阅","Manage subscription"):tr("完整设置","Full settings")}
+        </button>}
       </div>
       {samples}
       <div className="pd-line pd-actions">{cancel}
         {!d.pending && (!(d.plugin || d.delivery) || f.enabled) && <button type="button" onClick={()=>change({scope:"rule",patch:{enabled:!f.enabled}},"review")}>
           {f.enabled?tr("暂停整条规则","Pause rule"):tr("重新开启","Enable rule")}</button>}
-        {!d.plugin && !d.delivery && !d.pending && <button type="button" className="pd-primary" onClick={()=>change({scope:"rule",patch:{}},"edit")}>{tr("调整同类触发","Adjust future matches")}</button>}
+        {!d.plugin && !d.delivery && !d.pending && <button type="button" className="pd-primary" onClick={()=>change({scope:"rule",patch:{}},"edit")}>{tr("修改规则","Edit rule")}</button>}
       </div>
     </>;
     if (past && !version) return <>

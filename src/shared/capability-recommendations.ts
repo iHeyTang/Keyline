@@ -4,6 +4,7 @@ import type { RecommendationListing } from "../../packages/agent/recommendation-
 import type { ToolRecommendation } from "../../packages/agent/tool-recommendation.ts";
 import { detectContextResources } from "./agent-context-routing.ts";
 import { matchesAppAndUrlRules } from "./capability-scope.ts";
+import { capabilityQuestion } from "./suggestion-intent.ts";
 import { tr } from "./i18n.ts";
 import { matchesMaterials, materialLimitError, type MaterialItem } from "./tool-materials.ts";
 
@@ -48,12 +49,12 @@ const topics: Topic[] = [
   { match: /去重|查重|重复(?:项|行|数据)|\b(?:deduplicat\w*|duplicates?)\b/i, action: true, zh: "查重", en: "Duplicates" },
   { match: /合并|拼接|\b(?:merge|combine)\b/i, action: true, zh: "合并", en: "Merge" },
   { match: /总结|摘要|提炼要点|\bsummari[sz]\w*\b/i, action: true, zh: "摘要", en: "Summary" },
-  { match: /改写|润色|\b(?:rewrite|proofread)\b/i, action: true, zh: "润色", en: "Rewrite" },
+  { match: /改写|润色|校对|错别字|拼写|\b(?:rewrite|proofread)\b/i, action: true, zh: "润色", en: "Rewrite" },
   { ask: /写.{0,8}(?:信|邮件)|\b(?:draft|write).{0,16}email\b/i, match: /邮件|信函|\bemail\b/i, action: true, zh: "邮件", en: "Email" },
   { ask: /转成|转为|转换为|\bconvert\b/i, match: /转换|转成|\bconvert\w*\b/i, action: true, zh: "格式转换", en: "Conversion" },
   { ask: /提取|抽取|\bextract\b/i, match: /提取|抽取|\bextract\w*\b/i, action: true, zh: "内容提取", en: "Extraction" },
   {
-    ask: /比价|比较报价|比(?:一比|较).{0,8}(?:价格|成本)|哪[个家份].{0,8}(?:便宜|划算|更低|性价比)|最低价|\b(?:cheapest|compare (?:prices|quotes|offers))\b/i,
+    ask: /比价|比较报价|比(?:一比|较|一下).{0,12}(?:价格|成本|到手价|总价|含税价)|哪[个家份].{0,8}(?:便宜|划算|合算|省钱|更低|性价比)|最低价|\b(?:cheapest|compare (?:prices|quotes|offers))\b/i,
     match: /比价|报价|到货成本|含税单价|采购成本|\b(?:quotes?|landed cost|price comparison|quotations?)\b/i,
     action: true, zh: "报价比较", en: "Compare quotes",
   },
@@ -95,10 +96,8 @@ function compatible(input: MaterialInput, materials: readonly MaterialItem[]) {
 export function recommendCapabilities(request: CapabilityRequest): CapabilityRecommendation[] {
   const { materials = [], tools = [], agents = [], catalog = [] } = request;
   const input = normalize(request.question.slice(0, 4096));
-  if (/^[/@]|(?:^|\s)@\S/.test(input)) return [];
-  // Remove declined actions before matching, including "不要翻译，只检查库存".
-  const question = input.replace(/(?:不要|不用|无需|不需要|别再|\b(?:do not|don't)\s+)[^，。,.!;；]{0,64}/gi, " ").trim();
-  if ((input && !question) || /(?:什么是|什么叫|怎么理解|是什么意思|\bwhat (?:is|does)\b)/i.test(question)) return [];
+  const question = capabilityQuestion(input);
+  if (question === undefined) return [];
   // Material signals alone can sort already-installed actions for 随境. A
   // nonempty request always wins, even when filenames contain other keywords.
   const fromMaterial = !question || /^(?:请|帮我)?(?:看看|看一下|处理一下|分析一下)[。！!]?$/.test(question);

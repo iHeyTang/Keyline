@@ -37,6 +37,7 @@ type Props = {
   pickLimits?: {limit: number; extensions?: readonly string[]; bytes?:number};
   onClose: () => void;
   onVisible?: (visible: boolean) => void;
+  onAutoMiss?: (query: string) => void;
   onReview?: (active: boolean) => void;
   onResize?: (height: number) => void;
   onApply: (choice: WorkChoice) => Promise<void>;
@@ -139,10 +140,15 @@ function History(props: Props) {
             }),
           };
           const matches = await invoke<WorkTask[]>("agent_workspace_rpc", {method:"work_history_search", args});
-          if (active) setResults(eligibleWorkTasks(matches, orgId, projectId, args.excludeTaskId));
+          if (!active) return;
+          const eligible = eligibleWorkTasks(matches, orgId, projectId, args.excludeTaskId);
+          setResults(eligible);
+          if (!open && !eligible.length) callbacks.current.onAutoMiss?.(automaticQuery);
         }
       } catch (e) {
-        if (active && open) setError(describeError(e));
+        if (!active) return;
+        if (open) setError(describeError(e));
+        else callbacks.current.onAutoMiss?.(automaticQuery);
       } finally {
         if (active) setLoading(false);
       }

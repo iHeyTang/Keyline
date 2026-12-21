@@ -1,5 +1,5 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+import { useQuietSuggestion, useSuggestionImpression } from "./useQuietSuggestion";
 import { useContext, useEffect, useRef, useState } from "react";
 import type { InsightRef, TriggerInsight as Offer } from "../../packages/agent/trigger-insights.ts";
 import { useI18n } from "../shared/i18n";
@@ -11,89 +11,36 @@ import "./proactive-help.css";
 type Props = InsightRef & {onChanged?:()=>void; onTask?:(id:string)=>void; stamp?:string|number};
 const ask = <T,>(args:object) => invoke<T>("agent_workspace_rpc",{method:"proactive_help",args});
 
-function writing() {
-  const el=document.activeElement;
-  return el instanceof HTMLElement && (el.isContentEditable && el.innerText.trim().length>0 ||
-    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.value.trim().length>0);
-}
-
 // Never start an optimization while the user is composing, reading a modal or
 // moving between tasks. A fresh request belongs to one foreground surface only.
 export function TriggerInsight({orgId,kind,id,taskId,onChanged,onTask,stamp}:Props) {
   const {locale,tr}=useI18n();
   const actions=useContext(ProactiveActions);
-  const [offer,setOffer]=useState<Offer|null>(null);
+  const draft = taskId ? matterDraftKey(taskId) : undefined;
+  const scope = orgId && id ? JSON.stringify([orgId,kind,id,taskId,locale,stamp]) : undefined;
+  const [offer,setOffer] = useQuietSuggestion(scope, taskId ? 850 : 500, () =>
+    ask<Offer|null>({action:"trigger_insight",orgId,kind,id,taskId,locale}), draft);
   const [review,setReview]=useState<Offer|null>(null);
   const [saved,setSaved]=useState(false);
   const [failed,setFailed]=useState(false);
   const slot=useRef<HTMLElement>(null);
   const reacted=useRef(false);
 
-  useEffect(()=>{
-    if (!isTauri() || !orgId || !id) return;
-    let timer:number|undefined, generation=0;
-    const draft=taskId ? matterDraftKey(taskId) : undefined;
-    const busy=()=>document.hidden || !document.hasFocus() || writing() ||
-      (draft && composerDraftCache.hasNonEmpty(draft)) || !!document.querySelector('[aria-modal="true"]');
-    const load=()=>{
-      const request=++generation;
-      clearTimeout(timer);
-      setOffer(null);setFailed(false);
-      if (busy()) return;
-      timer=window.setTimeout(()=>{
-        if (busy()) return;
-        void ask<Offer|null>({action:"trigger_insight",orgId,kind,id,taskId,locale}).then(next=>{
-          if (request===generation && !busy()) {
-            reacted.current=false;
-            setOffer(next);
-          }
-        }).catch(()=>{ /* Suggestions are optional. */ });
-      },taskId ? 850 : 500);
-    };
-    const quiet=()=>{
-      if (draft && composerDraftCache.hasNonEmpty(draft)) {
-        generation++;
-        clearTimeout(timer);
-        setOffer(null);
-      }
-    };
-    load();
-    const stop=draft ? composerDraftCache.subscribe(draft,quiet) : undefined;
-    const prefs=listen("proactive-preferences-changed",load).catch(()=>undefined);
-    return ()=>{
-      generation++;
-      clearTimeout(timer);
-      stop?.();
-      void prefs.then(dispose=>dispose?.());
-    };
-  },[orgId,kind,id,taskId,locale,stamp]);
+  useEffect(() => {
+    reacted.current = false;
+    setFailed(false);
+    if (!draft || !offer) return;
+    return composerDraftCache.subscribe(draft, () => {
+      if (composerDraftCache.hasNonEmpty(draft)) setOffer(null);
+    });
+  }, [draft, offer, setOffer]);
 
-  useEffect(()=>{
-    if (!slot.current || !offer) return;
-    let visible=false,timer:number|undefined;
-    const update=()=>{
-      clearTimeout(timer);
-      if (!visible || document.hidden || !document.hasFocus() || reacted.current) return;
-      timer=window.setTimeout(()=>{
-        if (reacted.current || writing() || document.querySelector('[aria-modal="true"]')) return;
-        reacted.current=true;
-        void ask({orgId,ticket:offer.ticket,action:"shown"}).then(ok=>{
-          if (!ok) setOffer(current=>current===offer?null:current);
-        }).catch(()=>{});
-      },650);
-    };
-    const observer=new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;update();});
-    observer.observe(slot.current);
-    window.addEventListener("focus",update);
-    window.addEventListener("blur",update);
-    document.addEventListener("visibilitychange",update);
-    return ()=>{
-      clearTimeout(timer);observer.disconnect();
-      window.removeEventListener("focus",update);
-      window.removeEventListener("blur",update);
-      document.removeEventListener("visibilitychange",update);
-    };
-  },[orgId,offer]);
+  useSuggestionImpression(slot, offer?.ticket, reacted, () => {
+    if (!offer) return;
+    void ask({orgId,ticket:offer.ticket,action:"shown"}).then(ok=>{
+      if (!ok) setOffer(current=>current===offer?null:current);
+    }).catch(()=>{});
+  });
 
   function dismiss(item:Offer,action:"later"|"never") {
     reacted.current=true;
