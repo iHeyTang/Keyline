@@ -38,6 +38,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSFileManager", "NSString", "NSDictionary", "NSData", "NSNotification", "NSOperation"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+dunce = "1.0.5"
 tauri-plugin-single-instance = "=2.5.5"
 webview2-com = "0.39"
 # COM interfaces passed to WebView2 must use its windows-rs version.
