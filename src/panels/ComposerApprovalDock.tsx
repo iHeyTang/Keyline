@@ -7,6 +7,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import {
   APPROVAL_ACTION_KIND_LABELS,
+  approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
@@ -338,6 +339,58 @@ export function ApprovalDetailBlock({
   );
 }
 
+export function ApprovalMessageDraft({
+  text, fallback, files, empty, busy, onChange, onOpenLink,
+}: {
+  text: string;
+  fallback: string;
+  files?: string[];
+  empty: boolean;
+  busy: boolean;
+  onChange: (text: string) => void;
+  onOpenLink?: (href: string) => void;
+}) {
+  const { tr } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const label = tr("即将发送的外部正文", "Outgoing message");
+  return (
+    <div className="pp-decision-draft-box pp-approval-detail-section">
+      <div className="pp-approval-detail-label-row">
+        <span className="pp-approval-detail-label">{label}</span>
+        <button
+          type="button"
+          className="pp-text-link"
+          disabled={busy || (editing && empty)}
+          onClick={() => setEditing(!editing)}
+        >
+          {editing ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
+        </button>
+      </div>
+      {editing ? (
+        <textarea
+          autoFocus
+          aria-label={label}
+          aria-invalid={empty}
+          className="keyline-input pp-decision-note-input"
+          rows={3}
+          value={text}
+          disabled={busy}
+          onChange={(e) => onChange(e.target.value)}
+          style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
+        />
+      ) : (
+        <p className="pp-approval-dock-summary" data-keyline-selectable="">
+          <ApprovalRichText text={text.trim() || (files?.length ? "" : fallback)} onOpenLink={onOpenLink} />
+        </p>
+      )}
+      {!!files?.length && (
+        <p className="pp-approval-dock-summary">{tr("附件：{files}", "Attachments: {files}", { files: files.join("、") })}</p>
+      )}
+      {empty && <span role="alert">{tr("请输入发送正文，或取消发送。", "Enter a message or cancel sending.")}</span>}
+    </div>
+  );
+}
+
 export function ComposerApprovalDock({
   approvals,
   agentsById,
@@ -374,7 +427,6 @@ export function ComposerApprovalDock({
   const [collapsed, setCollapsed] = useState(false);
   const [note, setNote] = useState("");
   const [rememberPreference, setRememberPreference] = useState(false);
-  const [editingDraft, setEditingDraft] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [busyOptionId, setBusyOptionId] = useState<string | null>(null);
@@ -417,7 +469,6 @@ export function ComposerApprovalDock({
   useEffect(() => {
     setNote("");
     setRememberPreference(false);
-    setEditingDraft(false);
     setDraftText(meta?.initialDraftText ?? "");
     setSubmitError("");
   }, [current?.id, meta?.initialDraftText]);
@@ -446,15 +497,14 @@ export function ComposerApprovalDock({
     && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
   );
 
+  const draft = approvalDraftState(meta, draftText, note);
   const handleChoose = async (opt: DecisionOption) => {
-    if (busy) return;
+    if (busy || (draft.empty && !isRejectApprovalOption(opt))) return;
     setBusyId(current.id);
     setBusyOptionId(opt.id);
     setSubmitError("");
     const isReject = isRejectApprovalOption(opt);
-    const resolvedNote = meta.isConnectorExternalSend
-      ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
-      : (note.trim() || undefined);
+    const resolvedNote = isReject && meta.isConnectorExternalSend ? undefined : draft.note;
     const extra: ApprovalResolveExtra | undefined = meta.canRememberPreference && rememberPreference
       ? { rememberPreference: true }
       : undefined;
@@ -472,7 +522,6 @@ export function ComposerApprovalDock({
       }
       setNote("");
       setRememberPreference(false);
-      setEditingDraft(false);
       setSubmitError("");
     } catch (failure) {
       setSubmitError(
@@ -598,33 +647,16 @@ export function ComposerApprovalDock({
             )}
 
             {meta.isConnectorExternalSend ? (
-              <div className="pp-decision-draft-box">
-                <div className="pp-approval-detail-label-row">
-                  <span className="pp-approval-detail-label">{tr("即将发送的外部正文", "Outgoing message")}</span>
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    disabled={busy}
-                    onClick={() => setEditingDraft((v) => !v)}
-                  >
-                    {editingDraft ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
-                  </button>
-                </div>
-                {editingDraft ? (
-                  <textarea
-                    className="keyline-input pp-decision-note-input"
-                    rows={3}
-                    value={draftText}
-                    disabled={busy}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
-                  />
-                ) : (
-                  <p className="pp-approval-dock-summary">
-                    <ApprovalRichText text={draftText || summaryText || ""} onOpenLink={onOpenLink} />
-                  </p>
-                )}
-              </div>
+              <ApprovalMessageDraft
+                key={current.id}
+                text={draftText}
+                fallback={summaryText ?? ""}
+                files={meta.outboundFileNames}
+                empty={draft.empty}
+                busy={busy}
+                onChange={setDraftText}
+                onOpenLink={onOpenLink}
+              />
             ) : (
               summaryText && !hideSummaryInExplainBlock && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
                 <p className="pp-approval-dock-summary">
@@ -677,7 +709,7 @@ export function ComposerApprovalDock({
                       className="pp-decision-choice-item"
                       data-recommended={isRec ? "true" : undefined}
                       data-destructive={isReject ? "true" : undefined}
-                      disabled={busy}
+                      disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                       onClick={() => { void handleChoose(opt); }}
                     >
                       <span className="pp-decision-choice-head">
@@ -774,7 +806,7 @@ export function ComposerApprovalDock({
                         key={opt.id}
                         type="button"
                         className="pp-btn-primary"
-                        disabled={busy}
+                        disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                         title={opt.description}
                         onClick={() => { void handleChoose(opt); }}
                       >
@@ -788,7 +820,7 @@ export function ComposerApprovalDock({
                       <Button
                         key={opt.id}
                         variant="glass"
-                        disabled={busy}
+                        disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                         data-destructive={opt.tone === "destructive" ? "" : undefined}
                         title={opt.description}
                         onClick={() => { void handleChoose(opt); }}

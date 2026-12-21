@@ -67,11 +67,12 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TaskProjectHeading, TaskProjectLabel } from "./TaskProjectLabel";
 import { readAgentModelOverride } from "./runtime-provider-picker";
-import { ApprovalDetailBlock } from "./ComposerApprovalDock";
+import { ApprovalDetailBlock, ApprovalMessageDraft } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
   APPROVAL_ACTION_KIND_LABELS,
+  approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   isRejectApprovalOption,
@@ -229,12 +230,10 @@ export function DecisionCard({
   const [rememberPreference, setRememberPreference] = useState(false);
   const [busy, setBusy] = useState(false);
   const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval, locale]);
-  const [editingDraft, setEditingDraft] = useState(false);
   const [draftText, setDraftText] = useState(meta.initialDraftText);
 
   useEffect(() => {
     setDraftText(meta.initialDraftText);
-    setEditingDraft(false);
     setNote("");
     setRememberPreference(false);
     setBusy(false);
@@ -263,13 +262,12 @@ export function DecisionCard({
     && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
   );
 
+  const draft = approvalDraftState(meta, draftText, note);
   const triggerOption = async (opt: DecisionOption) => {
-    if (busy) return;
+    if (busy || (draft.empty && !isRejectApprovalOption(opt))) return;
     setBusy(true);
     const isReject = isRejectApprovalOption(opt);
-    const resolvedNote = meta.isConnectorExternalSend
-      ? (editingDraft && draftText.trim() && draftText.trim() !== meta.initialDraftText ? draftText.trim() : undefined)
-      : (note.trim() || undefined);
+    const resolvedNote = isReject && meta.isConnectorExternalSend ? undefined : draft.note;
     const extra: ApprovalResolveExtra | undefined = !compact && meta.canRememberPreference && rememberPreference
       ? { rememberPreference: true }
       : undefined;
@@ -280,7 +278,6 @@ export function DecisionCard({
       }
       setNote("");
       setRememberPreference(false);
-      setEditingDraft(false);
     } finally {
       setBusy(false);
     }
@@ -337,33 +334,16 @@ export function DecisionCard({
       )}
 
       {meta.isConnectorExternalSend && !compact ? (
-        <div className="pp-decision-draft-box">
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 4 }}>
-            <span style={{ fontSize: 11.5, color: "var(--muted)", fontWeight: 500 }}>{tr("即将发送的外部正文", "Outgoing message body")}</span>
-            <button
-              type="button"
-              className="pp-text-link"
-              disabled={busy}
-              onClick={() => setEditingDraft((v) => !v)}
-            >
-              {editingDraft ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
-            </button>
-          </div>
-          {editingDraft ? (
-            <textarea
-              className="keyline-input pp-decision-note-input"
-              rows={4}
-              value={draftText}
-              disabled={busy}
-              onChange={(e) => setDraftText(e.target.value)}
-              style={{ width: "100%", resize: "vertical", fontFamily: "inherit", lineHeight: 1.5 }}
-            />
-          ) : (
-            <p className="pp-decision-summary" data-keyline-selectable="">
-              <ApprovalRichText text={draftText || summaryText || ""} onOpenLink={onOpenLink} />
-            </p>
-          )}
-        </div>
+        <ApprovalMessageDraft
+          key={approval.id}
+          text={draftText}
+          fallback={summaryText ?? ""}
+          files={meta.outboundFileNames}
+          empty={draft.empty}
+          busy={busy}
+          onChange={setDraftText}
+          onOpenLink={onOpenLink}
+        />
       ) : (
         summaryText && !hideSummaryInExplainBlock && (
           <p className="pp-decision-summary" data-keyline-selectable="">
@@ -438,7 +418,7 @@ export function DecisionCard({
                     className="pp-decision-choice-item"
                     data-recommended={isRec ? "true" : undefined}
                     data-destructive={isReject ? "true" : undefined}
-                    disabled={busy}
+                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                     onClick={() => { void triggerOption(opt); }}
                   >
                     <span className="pp-decision-choice-head">
@@ -460,7 +440,7 @@ export function DecisionCard({
                     key={opt.id}
                     type="button"
                     className="pp-btn-primary"
-                    disabled={busy}
+                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                     title={opt.description}
                     onClick={() => { void triggerOption(opt); }}
                   >
@@ -474,7 +454,7 @@ export function DecisionCard({
                   <Button
                     key={opt.id}
                     variant="glass"
-                    disabled={busy}
+                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
                     data-destructive={opt.tone === "destructive" ? "" : undefined}
                     title={opt.description}
                     onClick={() => { void triggerOption(opt); }}
@@ -847,6 +827,7 @@ export const TasksView = memo(function TasksView({
   }, [onRenameMatter]);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const taskSearchRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [createAutoMenuOpen, setCreateAutoMenuOpen] = useState(false);
 
@@ -987,10 +968,13 @@ export const TasksView = memo(function TasksView({
       list = list.filter((item) => (
         item.title.toLowerCase().includes(normalizedQuery)
         || item.summary.toLowerCase().includes(normalizedQuery)
+        || resolveInboxItemSource(item, {
+          channelsById, externalChannelLinksById, mattersById, agentsById,
+        }).fullLabel.toLowerCase().includes(normalizedQuery)
       ));
     }
     return list;
-  }, [externalPendingInboxItems, effectiveAgentFilter, normalizedQuery]);
+  }, [externalPendingInboxItems, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
 
   const filteredSchedules = useMemo(() => {
     return schedules.filter((s) => {
@@ -1850,7 +1834,7 @@ export const TasksView = memo(function TasksView({
           badge={(
             <span className="pp-phase-pill" data-tone="warn">
               <span className="pp-dot" data-state="warn" />
-              <span>{activeStage.item.kind === "decision" ? tr("待拍板", "Needs Decision") : tr("待审方案", "Plan Review")}</span>
+              <span>{activeStage.item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}</span>
             </span>
           )}
           actions={projectWikiHeaderButton ?? undefined}
@@ -1893,7 +1877,14 @@ export const TasksView = memo(function TasksView({
                   </svg>
                   <input
                     type="text"
+                    ref={taskSearchRef}
                     value={searchQuery}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape" || event.nativeEvent.isComposing || !searchQuery) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSearchQuery("");
+                    }}
                     aria-label={tr("搜索任务", "Search tasks")}
                     placeholder={tr("搜索任务…", "Search tasks…")}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -1905,7 +1896,10 @@ export const TasksView = memo(function TasksView({
                         type="button"
                         className="pp-chat-search-clear"
                         aria-label={tr("清空搜索", "Clear search")}
-                        onClick={() => setSearchQuery("")}
+                        onClick={() => {
+                          setSearchQuery("");
+                          taskSearchRef.current?.focus();
+                        }}
                       >
                         ×
                       </button>
@@ -2077,7 +2071,7 @@ export const TasksView = memo(function TasksView({
                               </div>
                               <div className="pp-task-rail-sub">
                                 <span className="pp-task-rail-tag" data-tone="warn">
-                                  {item.kind === "decision" ? tr("待拍板", "Needs Decision") : tr("待审方案", "Plan Review")}
+                                  {item.kind === "decision" ? tr("待确认", "Needs Decision") : tr("待审方案", "Plan Review")}
                                 </span>
                                 <span className="pp-task-rail-meta-text">{source.fullLabel}</span>
                               </div>

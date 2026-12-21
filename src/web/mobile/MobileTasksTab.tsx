@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { useI18n } from "../../shared/i18n.ts";
@@ -40,6 +40,7 @@ export function MobileTasksTab({
   const [filter, setFilter] = useState<MobileTaskFilter>("all");
   const [projectFilter, setProjectFilter] = useState<string>("all");
   const [showSearch, setShowSearch] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
 
@@ -71,6 +72,8 @@ export function MobileTasksTab({
     { id: "closed", label: tr("已完成", "Done"), count: counts.closed },
   ];
 
+  const hasQuery = Boolean(query.trim());
+  const filtered = hasQuery || projectFilter !== "all" || filter !== "all";
   const selectedProjectLabel = projectFilter === "all"
     ? tr("全部项目", "All Projects")
     : projectFilter === "unassigned"
@@ -90,10 +93,8 @@ export function MobileTasksTab({
               className="m-nav-icon-btn"
               aria-label={tr("搜索任务", "Search tasks")}
               onClick={() => {
-                setShowSearch((prev) => {
-                  if (prev) setQuery("");
-                  return !prev;
-                });
+                if (showSearch) setQuery("");
+                setShowSearch(!showSearch);
               }}
             >
               <SearchIcon />
@@ -115,7 +116,9 @@ export function MobileTasksTab({
           <div className="m-search-box">
             <SearchIcon />
             <input
+              ref={searchRef}
               type="search"
+              aria-label={tr("搜索任务", "Search tasks")}
               placeholder={tr("搜索任务标题、摘要或伙伴", "Search tasks or partners")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -125,8 +128,11 @@ export function MobileTasksTab({
               <button
                 type="button"
                 className="m-search-clear"
-                aria-label={tr("清空", "Clear")}
-                onClick={() => setQuery("")}
+                aria-label={tr("清空搜索", "Clear search")}
+                onClick={() => {
+                  setQuery("");
+                  searchRef.current?.focus();
+                }}
               >
                 ×
               </button>
@@ -169,27 +175,31 @@ export function MobileTasksTab({
             <TasksTabIcon active />
           </div>
           <h3>
-            {query
-              ? tr("没有匹配的任务", "No matching tasks")
-              : filter === "my_turn"
-                ? tr("当前没有待处理的任务", "Nothing needs your attention")
-                : !store.workstationOnline ? tr("暂无可查看的任务", "No tasks available offline")
-                : tr("还没有任务", "No Tasks Yet")}
+            {!hasQuery && filter === "my_turn" ? tr("当前没有待处理的任务", "Nothing needs your attention")
+              : filtered ? tr("没有匹配的任务", "No matching tasks")
+              : !store.workstationOnline ? tr("暂无可查看的任务", "No tasks available offline")
+              : tr("还没有任务", "No Tasks Yet")}
           </h3>
-          <p>
-            {store.workstationOnline
-              ? tr("点击右上角「+」为这台电脑布置任务。", "Tap + to create a task for this computer.")
-              : tr("新任务将排队，等这台电脑上线后执行。", "New tasks will wait for this computer to come online.")}
-          </p>
-          <button
-            type="button"
-            className="m-btn m-btn-primary m-btn-sm"
-            style={{ marginTop: 6 }}
-            onClick={() => onOpenNewTask(projectFilter)}
-          >
-            <PlusIcon />
-            <span>{tr("新建任务", "New Task")}</span>
-          </button>
+          {hasQuery ? (
+            <p>{tr("换个关键词试试。", "Try another search term.")}</p>
+          ) : filtered ? (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              onClick={() => {
+                setFilter("all");
+                setProjectFilter("all");
+              }}
+            >
+              {tr("清空筛选", "Clear filters")}
+            </button>
+          ) : (
+            <p>
+              {store.workstationOnline
+                ? tr("点击右上角「+」新建任务。", "Tap + to create a task.")
+                : tr("新任务将排队，等这台电脑上线后执行。", "New tasks will wait for this computer to come online.")}
+            </p>
+          )}
         </div>
       ) : (
         <div className="m-flat-list">

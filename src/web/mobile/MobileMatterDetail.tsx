@@ -20,7 +20,7 @@ import {
   resolveMatterSidebarStatus,
 } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
-import { deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
+import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { buildMatterThreadModel, isActiveFollowupItem, isBossInstructionItem } from "../../shared/matter-thread-order.ts";
 import { hasSubsequentConversationAfter } from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
@@ -206,10 +206,7 @@ export function MobileMatterDetail({
     };
   }, [loadXray]);
 
-  const detail = xray?.matter;
-  const matter = detail && fallbackMatter && (fallbackMatter.lastViewedAt ?? 0) > (detail.lastViewedAt ?? 0)
-    ? { ...detail, lastViewedAt: fallbackMatter.lastViewedAt }
-    : detail ?? fallbackMatter;
+  const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
   const pendingDecisions = useMemo(() => {
     const fromXray = (xray?.decisions ?? []).filter((d) => d.status === "pending");
     const fromStore = store.pendingApprovals.filter(

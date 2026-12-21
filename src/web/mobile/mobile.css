@@ -702,6 +702,10 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   outline: none;
 }
 
+.m-search-box input::-webkit-search-cancel-button {
+  appearance: none;
+}
+
 .m-search-clear {
   appearance: none;
   border: 0;
@@ -1824,6 +1828,12 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-text-2);
 }
 
+.m-approval-outgoing {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .m-approval-explain {
   padding: 10px 11px;
   border-radius: 9px;
@@ -1941,6 +1951,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   grid-template-columns: 1fr 1.35fr;
   gap: 8px;
   padding-top: 2px;
+}
+
+.m-approval-actions .m-btn {
+  min-width: 0;
+  padding: 6px 8px;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 
 .m-approval-actions.is-single {

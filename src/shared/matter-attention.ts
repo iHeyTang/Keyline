@@ -35,6 +35,13 @@ export function missingTargetLabel(kind: MatterAttentionTarget["kind"] | "outdat
   }
 }
 
+/** A viewed receipt can reach the list before a cached detail is refreshed. */
+export function withLatestViewReceipt(detail?: MatterSummary, listed?: MatterSummary | null) {
+  if (!detail || !listed) return detail ?? listed;
+  if (detail.task.id !== listed.task.id || (listed.lastViewedAt ?? 0) <= (detail.lastViewedAt ?? 0)) return detail;
+  return { ...detail, lastViewedAt: listed.lastViewedAt };
+}
+
 /** A list preview or cached detail predating the listed result cannot acknowledge it. */
 export function loadedDeliveryKey(
   detail: MatterSummary | null | undefined,

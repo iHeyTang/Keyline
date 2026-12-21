@@ -40,17 +40,15 @@ export function MobileApprovalsTab({
       <MobileNavBar
         left={leading}
         title={tr("审批", "Approvals")}
-        subtitle={
-          !store.workstationOnline ? null
-          : approvals.length > 0
-            ? tr("{count} 项等待你确认", "{count} waiting for you", { count: approvals.length })
-            : tr("全部已处理", "All caught up")
-        }
+        subtitle={store.workstationOnline && approvals.length > 0
+          ? tr("{count} 项等待你确认", "{count} waiting for you", { count: approvals.length })
+          : null}
         right={
           <button
             type="button"
             className="m-nav-icon-btn"
             aria-label={tr("刷新审批", "Refresh approvals")}
+            disabled={store.refreshing}
             onClick={() => { void store.refreshWorkspace({ silent: false }); }}
           >
             <RefreshIcon spinning={store.refreshing} />
@@ -64,20 +62,6 @@ export function MobileApprovalsTab({
             <ApprovalsTabIcon active />
           </div>
           <h3>{store.workstationOnline ? tr("暂无待审批事项", "No Pending Approvals") : tr("电脑上线后可查看审批", "Review requests when the computer returns")}</h3>
-          <p>
-            {tr(
-              "所选电脑在线时，你可以在这里确认伙伴的操作请求。",
-              "Review partner requests here while the selected computer is online.",
-            )}
-          </p>
-          <button
-            type="button"
-            className="m-btn m-btn-secondary m-btn-sm"
-            style={{ marginTop: 6 }}
-            onClick={() => { void store.refreshWorkspace({ silent: false }); }}
-          >
-            {tr("检查最新状态", "Check for Updates")}
-          </button>
         </div>
       ) : (
         <div className="m-flat-list">

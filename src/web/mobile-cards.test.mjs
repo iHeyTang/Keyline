@@ -12,6 +12,7 @@ const bundle = await build({
     contents: `
       export { MobileCardInteraction } from "./mobile/mobile-card-context.ts";
       export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
+      export { MobileApprovalCard } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { mobileCardSummary } from "./mobile/mobile-helpers.ts";
     `,
@@ -31,8 +32,37 @@ const bundle = await build({
     },
   }],
 });
-const { MobileMarkdown, MobileCardInteraction, mobileCardSummary, MobileTasksTab } =
+const { MobileApprovalCard, MobileMarkdown, MobileCardInteraction, mobileCardSummary, MobileTasksTab } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+
+test("mobile approvals default to one send and show the actual message and attachments without a comment field", () => {
+  const store = { agentsById: new Map(), bridge: { devices: [] }, workstationOnline: true };
+  const approval = {
+    id: "a", title: "供应商回复", actionKind: "external_send", createdAt: 100,
+    summary: "已截短的摘要",
+    options: [
+      { id: "approve_send", label: "批准发送", tone: "primary" },
+      { id: "approve_and_auto_send", label: "以后自动发送", recommended: true },
+      { id: "reject", label: "取消发送", tone: "destructive" },
+    ],
+    detail: { endpointId: "ep", externalChatId: "chat", text: "完整正文见附件", attachments: [{ name: "报价.pdf" }] },
+  };
+  const html = renderToStaticMarkup(h(MobileApprovalCard, { store, approval }));
+  assert.match(html, /完整正文见附件/);
+  assert.match(html, /报价\.pdf/);
+  assert.doesNotMatch(html, /已截短的摘要|添加说明/);
+  const choices = [...html.matchAll(/role="radio" aria-checked="(true|false)"[^>]*>(.*?)<\/button>/gs)];
+  assert.equal(choices.length, 2);
+  assert.equal(choices[0][1], "true");
+  assert.match(choices[0][2], /批准发送/);
+  assert.equal(choices[1][1], "false");
+  assert.match(choices[1][2], /以后自动发送/);
+  assert.match(html, /仅发送这次/);
+  const standard = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
+    ...approval, actionKind: "owner_escalation", options: [], detail: {},
+  } }));
+  assert.match(standard, /添加说明/);
+});
 
 test("mobile task rows show the project independently of plain file summaries", () => {
   const project = { id: "campaign", name: "春季活动", color: "#0f766e" };

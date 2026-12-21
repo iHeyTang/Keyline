@@ -26,7 +26,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
 } from "../shared/matter-disposition";
-import { deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../shared/matter-attention";
+import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../shared/matter-attention";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { createImeCompositionGuard } from "../shared/ime-guard";
 import {
@@ -636,7 +636,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onToolsChanged?: () => void;
 }) {
   const { tr, locale, isEn } = useI18n();
-  const matter = xray?.matter ?? fallbackMatter;
+  const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
   const matterId = matter?.task.id;
   const matterDraftPersistenceKey = matterId ? matterDraftKey(matterId) : null;
   const {
