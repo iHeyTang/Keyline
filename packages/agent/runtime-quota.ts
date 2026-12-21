@@ -1137,7 +1137,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.4.0" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.4.1" }, capabilities: null },
     });
   });
 }

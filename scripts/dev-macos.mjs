@@ -365,7 +365,7 @@ async function stageIncomingBundle(incoming, { newRuntimeHash, uiOnly, source, r
     stagedBundlePath: stagedBundle,
     targetBundlePath: installed,
     bundleId,
-    version: typeof pkg?.version === "string" ? pkg.version : "0.4.0",
+    version: typeof pkg?.version === "string" ? pkg.version : "0.4.1",
     revision: source.keyline.revision,
     agentRuntimeHash: newRuntimeHash,
     uiOnly,
