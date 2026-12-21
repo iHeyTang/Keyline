@@ -1,0 +1,34 @@
+.kl-human-image-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 4px 0;
+}
+
+.kl-human-image-row img {
+  width: min(180px, 68%);
+  height: auto;
+  border-radius: 8px;
+}
+
+.kl-human-image-row button,
+.kl-human-back {
+  appearance: none;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--keyline-accent, #2563eb);
+  cursor: pointer;
+}
+
+.kl-human-back {
+  align-self: center;
+  color: var(--keyline-text-secondary, #6b7280);
+}
+
+.kl-human-image-row button:hover,
+.kl-human-back:hover {
+  text-decoration: underline;
+}

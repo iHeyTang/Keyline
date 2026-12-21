@@ -1,3 +1,4 @@
+import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
@@ -89,6 +90,7 @@ export interface CloudBridgeSnapshot {
 
 export class CloudApiError extends Error {
   status: number;
+  challenge?: HumanChallenge;
   code?: string;
   retryAfterSeconds?: number;
   inviteCodeRequired?: boolean;
@@ -96,10 +98,11 @@ export class CloudApiError extends Error {
 
   constructor(
     message: string,
-    opts: { status: number; code?: string; retryAfterSeconds?: number; inviteCodeRequired?: boolean; isNewUser?: boolean },
+    opts: { status: number; challenge?: HumanChallenge; code?: string; retryAfterSeconds?: number; inviteCodeRequired?: boolean; isNewUser?: boolean },
   ) {
     super(message);
     this.status = opts.status;
+    this.challenge = opts.challenge;
     this.code = opts.code;
     this.retryAfterSeconds = opts.retryAfterSeconds;
     this.inviteCodeRequired = opts.inviteCodeRequired;
@@ -214,6 +217,7 @@ async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: num
         status: res.status,
         code: typeof json.code === "string" ? json.code : undefined,
         retryAfterSeconds: typeof json.retryAfterSeconds === "number" ? json.retryAfterSeconds : undefined,
+        challenge: readChallenge(res.status, json),
         inviteCodeRequired: json.inviteCodeRequired === true,
         isNewUser: json.isNewUser === true,
       },
@@ -617,7 +621,7 @@ export class CloudWebBridge {
     }
   }
 
-  async sendEmailOtp(email: string, inviteCode?: string) {
+  async sendEmailOtp(email: string, inviteCode?: string, human?: HumanAnswer) {
     return rawRequest<{
       ok: boolean;
       sent: boolean;
@@ -629,6 +633,7 @@ export class CloudWebBridge {
       method: "POST",
       body: JSON.stringify({
         email: email.trim(),
+        ...(human ? { human } : {}),
         ...(inviteCode?.trim() ? { inviteCode: inviteCode.trim() } : {}),
       }),
     });

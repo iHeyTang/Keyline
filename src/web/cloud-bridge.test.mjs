@@ -751,3 +751,29 @@ test("device labels use account API, preserve newer presence and never switch th
     assertCurrent();
   } finally { env.restore(); }
 });
+
+test("Web OTP handles inline challenge images, rejects remote images and passes the five digits intact", async () => {
+  const email = "signup@example.test";
+  const challenge = { id: "image-id", image: "data:image/png;base64,AA==", expiresAt: Date.now() + 90_000 };
+  const human = { id: challenge.id, answer: "01234" };
+  let image = "https://example.test/not-inline";
+  const env = installMockBrowserEnv({
+    fetchImpl: async (path, init) => {
+      assert.equal(path, "/v1/auth/email/code");
+      const body = JSON.parse(init.body);
+      if (!body.human) {
+        assert.deepEqual(body, { email });
+        return Response.json({ code: "HUMAN_VERIFICATION_REQUIRED", challenge: { ...challenge, image } }, { status: 403 });
+      }
+      assert.deepEqual(body, { email, human });
+      return Response.json({ ok: true, sent: true });
+    },
+  });
+  try {
+    const bridge = new CloudWebBridge();
+    await assert.rejects(bridge.sendEmailOtp(email), err => err instanceof CloudApiError && !err.challenge);
+    image = challenge.image;
+    await assert.rejects(bridge.sendEmailOtp(email), { challenge });
+    assert.equal((await bridge.sendEmailOtp(email, "", human)).sent, true);
+  } finally { env.restore(); }
+});
