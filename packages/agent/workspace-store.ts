@@ -2949,6 +2949,24 @@ export class WorkspaceStore {
     return rows.map(quickActionFromRow);
   }
 
+  // Updating an instruction must not round-trip the entire editor model. In
+  // particular, preserve hidden bindings, run mode, capabilities and unknown
+  // synced fields as-is. The caller commits its local undo entry in the same
+  // AgentStore transaction.
+  replaceInstruction(
+    target: { kind: "partner" | "shortcut"; id: string; orgId: string; projectId?: string; updatedAt: number },
+    body: string, at: number,
+  ): void {
+    const result = target.kind === "partner"
+      ? this.db.prepare(`UPDATE agents SET system_prompt=?, updated_at=?
+          WHERE id=? AND org_id=? AND archived=0 AND updated_at=?`)
+        .run(assertText(body, "角色指令", 32_768, true), at, target.id, target.orgId, target.updatedAt)
+      : this.db.prepare(`UPDATE quick_actions SET prompt_template=?, updated_at=?
+          WHERE id=? AND project_id IS ? AND kind='agent_prompt' AND updated_at=?`)
+        .run(assertText(body, "提示词模板", 16_000), at, target.id, target.projectId ?? null, target.updatedAt);
+    if (result.changes !== 1) throw new Error("内容已变更，请刷新后重新确认。");
+  }
+
   upsertQuickAction(input: QuickActionInput, at = Date.now()): QuickAction {
     const id = input.id ? assertId(input.id, "快捷动作标识") : `qa:${randomUUID().slice(0, 8)}`;
     const existing = this.db.prepare("SELECT * FROM quick_actions WHERE id = ?")
