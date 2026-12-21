@@ -5807,9 +5807,13 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 20%, transparent);
 }
 
-.pp-task-rail-item[data-renaming="true"] .pp-task-rail-hover-actions {
-  opacity: 0;
-  pointer-events: none;
+/* Use the timestamp's space for More without covering the title or the description. */
+.pp-task-rail-tail {
+  position: relative;
+  flex: none;
+  min-width: 22px;
+  text-align: right;
+  line-height: 1;
 }
 
 .pp-task-rail-time {
@@ -5821,10 +5825,51 @@
   transition: opacity 100ms ease;
 }
 
-.pp-task-rail-item:hover .pp-task-rail-time,
-.pp-task-rail-item:focus-within .pp-task-rail-time,
-.pp-task-rail-item[data-menu-open="true"] .pp-task-rail-time {
+.pp-task-rail-more {
+  position: absolute;
+  right: -3px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  appearance: none;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  cursor: pointer;
   opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms ease, background-color 100ms ease;
+}
+
+.pp-task-rail-item:is(:hover, :has(:focus-visible), [data-menu-open="true"]) .pp-task-rail-tail:has(.pp-task-rail-more) .pp-task-rail-time {
+  opacity: 0;
+}
+
+.pp-task-rail-item:is(:hover, :has(:focus-visible), [data-menu-open="true"]) .pp-task-rail-more {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pp-task-rail-more:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-rename:not(:first-child) {
+  position: relative;
+  margin-top: 11px;
+}
+
+.pp-task-rail-rename:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0 auto;
+  border-top: 1px solid var(--pp-hairline);
 }
 
 .pp-task-rail-sub {
@@ -5909,92 +5954,12 @@
   cursor: pointer;
 }
 
-.pp-task-rail-hover-actions {
-  --pp-rail-mask-bg: var(--pp-paper-rail-bg);
-  position: absolute;
-  right: 4px;
-  top: 6px;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding-left: 34px;
-  padding-right: 2px;
-  border-radius: 6px;
-  background: linear-gradient(
-    90deg,
-    transparent 0,
-    var(--pp-rail-mask-bg) 26px,
-    var(--pp-rail-mask-bg) 100%
-  );
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 110ms ease;
-}
-
 .pp-task-rail-item[data-menu-open="true"]:not([data-selected="true"]) {
   background: var(--pp-row-hover);
 }
 
 .pp-task-rail-item[data-dragging-task="true"] {
   opacity: 0.46;
-}
-
-.pp-task-rail-item:hover .pp-task-rail-hover-actions,
-.pp-task-rail-item[data-menu-open="true"] .pp-task-rail-hover-actions {
-  --pp-rail-mask-bg: color-mix(in srgb, var(--pp-paper-rail-bg) 97%, var(--keyline-text-primary) 3%);
-}
-
-.pp-task-rail-item:hover .pp-task-rail-hover-actions,
-.pp-task-rail-item:focus-within .pp-task-rail-hover-actions,
-.pp-task-rail-item[data-menu-open="true"] .pp-task-rail-hover-actions {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.pp-task-rail-item[data-selected="true"] .pp-task-rail-hover-actions {
-  --pp-rail-mask-bg: color-mix(in srgb, var(--pp-paper-rail-bg) 94.5%, var(--keyline-text-primary) 5.5%);
-}
-
-.pp-task-rail-icon-btn {
-  appearance: none;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--keyline-text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
-}
-
-.pp-task-rail-icon-btn:hover,
-.pp-task-rail-icon-btn[data-open="true"] {
-  background: var(--pp-surface-control);
-  color: var(--keyline-text-primary);
-}
-
-.pp-task-rail-icon-btn[data-tone="ready"]:hover {
-  background: color-mix(in srgb, var(--keyline-status-success) 14%, transparent);
-  color: var(--keyline-status-success);
-}
-
-.pp-task-rail-icon-btn[data-tone="warn"]:hover {
-  background: color-mix(in srgb, var(--keyline-status-warning) 16%, transparent);
-  color: var(--keyline-status-warning);
-}
-
-.pp-task-rail-icon-btn[data-tone="busy"]:hover {
-  background: color-mix(in srgb, var(--keyline-status-info) 14%, transparent);
-  color: var(--keyline-status-info);
-}
-
-.pp-task-rail-icon-btn[data-destructive="true"]:hover {
-  background: color-mix(in srgb, var(--keyline-status-error) 12%, transparent);
-  color: var(--keyline-status-error);
 }
 
 .pp-task-rail-foot-btn {
