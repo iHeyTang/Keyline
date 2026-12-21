@@ -23,8 +23,18 @@ function fixture(t, webApps = [site]) {
   const reveals = [];
   const engine = new AgentEngine(store, async (method, args) => {
     if (method === "browser_tab_create") {
-      pages.set(args.tabId, args);
-      return { url: args.url, title: "Board" };
+      const page = { ...args, title: "Board" };
+      pages.set(args.tabId, page);
+      return { url: page.url, title: page.title };
+    }
+    if (method === "browser_tab_list") return [...pages.values()];
+    if (method === "browser_tab_close") {
+      pages.delete(args.tabId);
+      return { ok: true };
+    }
+    if (method === "browser_tab_close_all") {
+      pages.clear();
+      return { ok: true };
     }
     if (method === "browser_reveal_tab") reveals.push(args);
     if (method === "browser_tab_eval") {
@@ -128,13 +138,14 @@ test("site shortcuts reuse a human tab per account and conversation and expire a
 });
 
 test("opening a site replaces only the original empty start tab",async t=>{
-  const {engine,scope,sites,call} = fixture(t);
+  const {engine,scope,sites,call,pages} = fixture(t);
   const [site] = await sites();
   const blank = await engine.handle("browser_tab_create",{...scope});
   const other = await engine.handle("browser_tab_create",{...scope,channelId:"another-chat"});
   const open = startTabId => call("open",{siteKey:site.key,startTabId});
   const result = await open(blank.tabId);
   assert.ok(!result.tabs.some(t=>t.tabId===blank.tabId));
+  assert.equal(pages.has(blank.tabId), false);
   assert.ok((await open(other.tabId)).tabs.some(t=>t.tabId===other.tabId));
   const article = await engine.handle("browser_tab_create",{...scope,url:detailUrl});
   assert.ok((await open(article.tabId)).tabs.some(t=>t.tabId===article.tabId));
