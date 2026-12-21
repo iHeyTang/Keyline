@@ -166,8 +166,8 @@ async function runChecks(worker) {
     catch(e){console.log("ENGINE FAIL",label,String(e.message).slice(0,300));errors++}
   }
   async function conversation(label, providerId, expected) {
-    const a=await rpc("agent_upsert",{orgId,id:"agent:"+label,slug:label,name:label,runtimeProviderId:providerId,workspacePolicy:"isolated_dir"});
-    const c=await rpc("channel_create",{orgId:a.orgId,kind:"team",title:label,primaryAgentId:a.id});
+    const a=await rpc("agent_upsert",{orgId,id:"agent:"+label,slug:label,name:label,runtimeProviderId:providerId,workspacePolicy:"shared",defaultCwd:process.env.EMPTY_PROJECT});
+    const c=await rpc("channel_create",{orgId:a.orgId,defaultCwd:process.env.EMPTY_PROJECT,kind:"team",title:label,primaryAgentId:a.id});
     for (let i=0;i<expected.length;i++){
       const ret=await rpc("send",{channelId:c.id,requestId:label+"-turn-"+i,text:"中文测试 文件 & spaces，回复 OK"});
       let done=false;
@@ -384,7 +384,7 @@ async function realLocalClients(trial,conversation) {
       }finally{
         await trial("standalone",async()=>{
           const main=join(process.env.ENGINE_BIN,"..","@google","gemini-cli","bundle","gemini.js");
-          const child=spawn(join(dir,"keyline-node.exe"),[main,"-m","gemini-2.5-flash","-p","中文测试 文件 & spaces，回复 OK","--output-format","stream-json"],{cwd:process.env.RUNNER_TEMP,env:{...process.env,...env},windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:45000});
+          const child=spawn(join(dir,"keyline-node.exe"),[main,"-m","gemini-2.5-flash","-p","中文测试 文件 & spaces，回复 OK","--output-format","stream-json"],{cwd:process.env.EMPTY_PROJECT,env:{...process.env,...env},windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:45000});
           let out="";
           child.stdout.on("data",chunk=>{out+=chunk;logTest("standalone-out",String(chunk))});
           child.stderr.on("data",chunk=>logTest("standalone-err",String(chunk)));

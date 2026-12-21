@@ -113,6 +113,14 @@ jobs:
           if (Test-Path $file) { throw 'Expected a pristine profile' }
           if (!(Test-Path $cfg)) { New-Item -Type Directory -Path $cfg | Out-Null }
           Set-Content -LiteralPath $file -Encoding utf8 -Value '{"security":{"auth":{"selectedType":"gemini-api-key"}},"model":{"name":"gemini-2.5-flash"}}'
+          $testProject = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "empty-project-$([guid]::NewGuid())")).FullName
+          if ((Get-ChildItem -Force $testProject).Count -gt 0) { throw 'Requires an empty test project' }
+          $folders = Join-Path $cfg 'trustedFolders.json'
+          if (Test-Path $folders) { throw 'Expected a pristine profile' }
+          $choice = @{}
+          $choice[$testProject] = 'TRUST_FOLDER'
+          $choice | ConvertTo-Json | Set-Content -LiteralPath $folders -Encoding utf8
+          "EMPTY_PROJECT=$testProject" >> $env:GITHUB_ENV
       - name: Exercise actual desktop and local service fixture
         if: matrix.mode != 'release-check'
         run: node scripts/check-engine-desktop.mjs "$env:DESKTOP"
