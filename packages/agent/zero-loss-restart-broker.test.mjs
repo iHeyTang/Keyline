@@ -19,6 +19,8 @@ import {
   captureWorkspaceGitStatusSummary,
   prepareExecutionWorkspace,
 } from "./workspace-isolation.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 function tempDir(t, prefix = "keyline-zero-loss-") {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -172,7 +174,8 @@ test("Phase 1: task-scoped worktreeKey reuses the exact worktree cwd and preserv
 });
 
 test("Phase 1: ACP session resume failure emits session_resume_status fallback_new and injects resumeFallbackContext into the fresh session", async (t) => {
-  const dir = tempDir(t, "keyline-acp-fallback-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-fallback-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockAcpPath = join(dir, "mock-acp-fallback.mjs");
   writeFileSync(
     mockAcpPath,
@@ -224,7 +227,7 @@ rl.on("line", (line) => {
   );
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   const events = [];
   const abort = new AbortController();

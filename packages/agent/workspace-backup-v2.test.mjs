@@ -31,7 +31,10 @@ test("home path normalization converts between local home dir and portable ~/ pa
   assert.equal(normalizeHomePath("/Users/alice/Projects/app", fakeHome), "~/Projects/app");
   assert.equal(normalizeHomePath("/Users/alice", fakeHome), "~");
   assert.equal(normalizeHomePath("/opt/shared/data", fakeHome), "/opt/shared/data");
-  assert.equal(expandHomePath("~/Projects/app", "/Users/bob"), "/Users/bob/Projects/app");
+  const destinationHome = join(tmpdir(), "bob");
+  const destinationPath = join(destinationHome, "Projects", "app");
+  assert.equal(expandHomePath("~/Projects/app", destinationHome), destinationPath);
+  assert.equal(normalizeHomePath(destinationPath, destinationHome), "~/Projects/app");
   assert.equal(expandHomePath("~", "/Users/bob"), "/Users/bob");
   assert.equal(expandHomePath("/opt/shared/data", "/Users/bob"), "/opt/shared/data");
 });

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -12,16 +11,13 @@ import {
   PRE_MIGRATION_BACKUP_DIR_NAME,
 } from "./migrations/index.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
-function makeTempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-migrations-gate-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 test("fresh AgentStore bootstraps latest schema cleanly with zero pre-migration backups and full metadata", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const store = new AgentStore(dir);
+  const unregisterStoreCleanup = onCleanup(() => store.close());
   try {
     assert.equal(store.migrationReport.isFreshDb, true);
     assert.equal(store.migrationReport.fromVersion, 0);
@@ -42,27 +38,33 @@ test("fresh AgentStore bootstraps latest schema cleanly with zero pre-migration 
     assert.ok(metaRows.app_version && metaRows.app_version.length > 0);
   } finally {
     store.close();
+    unregisterStoreCleanup();
   }
 
   // Second open must be a zero-migration fast path with no backups created
   const reopened = new AgentStore(dir);
+  const unregisterReopenedCleanup = onCleanup(() => reopened.close());
   try {
     assert.equal(reopened.migrationReport.isFreshDb, false);
     assert.deepEqual(reopened.migrationReport.appliedVersions, []);
     assert.equal(reopened.migrationReport.backupPath, undefined);
   } finally {
     reopened.close();
+    unregisterReopenedCleanup();
   }
 });
 
 test("strict downgrade guard blocks opening DB newer than supported version via user_version, schema_migrations, or schema_meta", (t) => {
   for (const mode of ["user_version", "schema_migrations", "schema_meta"]) {
-    const dir = makeTempDir(t);
+    const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
     const seed = new AgentStore(dir);
+    const unregisterSeedCleanup = onCleanup(() => seed.close());
     seed.close();
+    unregisterSeedCleanup();
 
     const dbPath = join(dir, "agent.sqlite");
     const raw = new DatabaseSync(dbPath);
+    const unregisterRawCleanup = onCleanup(() => raw.close());
     const futureVersion = LATEST_LOCAL_SCHEMA_VERSION + 2;
     if (mode === "user_version") {
       raw.exec(`PRAGMA user_version = ${futureVersion};`);
@@ -76,6 +78,7 @@ test("strict downgrade guard blocks opening DB newer than supported version via 
         .run("9.9.0");
     }
     raw.close();
+    unregisterRawCleanup();
 
     const backupDir = join(dir, PRE_MIGRATION_BACKUP_DIR_NAME);
     assert.throws(
@@ -102,27 +105,32 @@ test("strict downgrade guard blocks opening DB newer than supported version via 
 });
 
 test("upgrading an existing pre-v11 database creates a rolling pre-migration backup (capped at 3) and passes FK check", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const dbPath = join(dir, "agent.sqlite");
   const at = 1_700_000_000_000;
 
   // Build a realistic legacy v10 DB with pre-skillhub table, pre-secret_input approvals, and missing cloud_space_id
   const initial = new AgentStore(dir);
+  const unregisterInitialCleanup = onCleanup(() => initial.close());
   const org = initial.workspace.upsertOrganization({ name: "老版本工作区", activate: true }, at);
   initial.workspace.upsertAgent({ orgId: org.id, name: "老伙伴" }, at + 1);
   initial.close();
+  unregisterInitialCleanup();
 
   const backupDir = join(dir, PRE_MIGRATION_BACKUP_DIR_NAME);
   for (let i = 0; i < MAX_PRE_MIGRATION_BACKUPS + 2; i += 1) {
     const raw = new DatabaseSync(dbPath);
+    const unregisterRawCleanup = onCleanup(() => raw.close());
     raw.exec("PRAGMA user_version = 10;");
     raw.prepare("UPDATE agents SET fallback_runtime_provider_ids_json = ? WHERE org_id = ?")
       .run(JSON.stringify(["rt:codex"]), org.id);
     raw.exec("DROP TABLE IF EXISTS schema_migrations;");
     raw.exec("DROP TABLE IF EXISTS schema_meta;");
     raw.close();
+    unregisterRawCleanup();
 
     const upgraded = new AgentStore(dir);
+    const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
     try {
       assert.equal(upgraded.migrationReport.isFreshDb, false);
       assert.ok(upgraded.migrationReport.appliedVersions.includes(LATEST_LOCAL_SCHEMA_VERSION));
@@ -134,6 +142,7 @@ test("upgrading an existing pre-v11 database creates a rolling pre-migration bac
       assert.equal(upgraded.workspace.listAgents(false, org.id)[0]?.fallbackRuntimeProviderIds, undefined);
     } finally {
       upgraded.close();
+      unregisterUpgradedCleanup();
     }
   }
 
@@ -171,8 +180,9 @@ test("architecture guardrail: no sub-store initialize() runs ALTER TABLE or star
 });
 
 test("v22 upgrades rules and older runs without inventing comparison evidence", t => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
   const at = Date.now();
   const rule = before.background.createSchedule({
     requestId: "legacy-rule", title: "旧巡检", text: "核对", startsAt: at + 1,
@@ -188,8 +198,10 @@ test("v22 upgrades rules and older runs without inventing comparison evidence", 
     PRAGMA user_version = 21;
   `);
   before.close();
+  unregisterBeforeCleanup();
 
   const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
   try {
     assert.deepEqual(upgraded.migrationReport.appliedVersions, [22]);
     assert.equal(upgraded.background.schedule(rule.id).lastResultHash, "legacy-result");
@@ -199,31 +211,37 @@ test("v22 upgrades rules and older runs without inventing comparison evidence", 
     assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 1);
   } finally {
     upgraded.close();
+    unregisterUpgradedCleanup();
   }
 });
 
 test("v11 upgrade retires the builtin clipboard tool and preserves unrelated pins", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const store = new AgentStore(dir);
+  const unregisterStoreCleanup = onCleanup(() => store.close());
   const toolId = "keyline.clipboard-history";
   store.db.prepare(`INSERT INTO tool_registry (id, slug, title, source_kind, created_at, updated_at)
     VALUES (?, ?, 'Clipboard History', 'builtin', 1, 1)`).run(toolId, toolId);
   store.workspace.setLauncherPins([toolId, "keep-this-pin"]);
   store.db.exec("DELETE FROM schema_migrations WHERE version >= 12; PRAGMA user_version = 11;");
   store.close();
+  unregisterStoreCleanup();
 
   const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
   try {
     assert.equal(upgraded.workspace.findTool(toolId), undefined);
     assert.deepEqual(upgraded.workspace.getLauncherPins(), ["keep-this-pin"]);
   } finally {
     upgraded.close();
+    unregisterUpgradedCleanup();
   }
 });
 
 test("v13 to v14 keeps published connector identities, bindings, records and cursors intact with an old-reader backup", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const seed = new AgentStore(dir);
+  const unregisterSeedCleanup = onCleanup(() => seed.close());
   const platform = "ext:keyline-connector-notion";
   const ep = seed.connectors.upsertEndpoint({ platform, label: "Notion 1.0" });
   const org = seed.workspace.upsertOrganization({ name: "legacy" });
@@ -239,15 +257,19 @@ test("v13 to v14 keeps published connector identities, bindings, records and cur
     UPDATE schema_meta SET value='13' WHERE key='schema_version';
     PRAGMA user_version=13;`);
   seed.close();
+  unregisterSeedCleanup();
   const store = new AgentStore(dir);
+  const unregisterStoreCleanup = onCleanup(() => store.close());
   try {
     assert.ok(store.migrationReport.appliedVersions.includes(14));
     const before = new DatabaseSync(store.migrationReport.backupPath, { readOnly: true });
+    const unregisterBeforeCleanup = onCleanup(() => before.close());
     try {
       assert.equal(before.prepare("PRAGMA user_version").get().user_version, 13);
       assert.equal(before.prepare("SELECT id FROM external_events").get().id, record.id);
     } finally {
       before.close();
+      unregisterBeforeCleanup();
     }
     assert.equal(store.connectors.getEndpoint(ep.id).credentialKey, ep.credentialKey);
     assert.equal(store.connectors.listBindingsForEndpoint(ep.id)[0]?.id, "test");
@@ -258,13 +280,15 @@ test("v13 to v14 keeps published connector identities, bindings, records and cur
     assert.deepEqual(store.db.prepare("PRAGMA foreign_key_check").all(), []);
   } finally {
     store.close();
+    unregisterStoreCleanup();
   }
 });
 
 test("v14 webhook, cursor, pending event and verified identity survive v15 source migration", async t => {
   const { CONNECTOR_INBOX_V14 } = await import("./connectors/connector-inbox.ts");
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const ep = old.connectors.upsertEndpoint({platform:"ext:example",label:"Account"});
   old.connectors.updateEndpointIdentity(ep.id,{externalAppId:"tenant",externalActorId:"actor"});
   old.connectors.setCursor(ep.id,"poll_cursor","2026-01-01");
@@ -280,8 +304,9 @@ test("v14 webhook, cursor, pending event and verified identity survive v15 sourc
   old.connectors.inbox.synced(ep.id,"hook-one",true);
   old.db.prepare("INSERT INTO connector_inbox(endpoint_id,event_id,payload,received_at) VALUES (?,?,?,1)").run(ep.id,"first","{}");
   old.close();
+  unregisterOldCleanup();
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   assert.ok(store.migrationReport.appliedVersions.includes(15));
   assert.equal(store.connectors.inbox.webhook(ep.id,"alpha").verified,1);
   assert.equal(store.connectors.getEndpoint(ep.id).externalActorId,"actor");
@@ -294,8 +319,9 @@ test("v14 webhook, cursor, pending event and verified identity survive v15 sourc
 
 test("v16 recovers plugin rules from their channel, suspends orphans and preserves global rules", async t => {
   const {handleCapabilityFlow} = await import("./plugins/capability-flows.ts");
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const org = old.workspace.upsertOrganization({name:"Original workspace"});
   old.workspace.setActiveOrganizationId(org.id);
   const partner = old.workspace.upsertAgent({orgId:org.id,name:"Reader",description:"Read test pages"});
@@ -313,8 +339,9 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
     UPDATE schema_meta SET value='15' WHERE key='schema_version';
     PRAGMA user_version=15;`);
   old.close();
+  unregisterOldCleanup();
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   assert.ok(store.migrationReport.appliedVersions.includes(16));
   assert.ok(store.migrationReport.backupPath);
   assert.equal(store.signalFlows.getFlow(valid).orgId,channel.orgId);
@@ -325,8 +352,9 @@ test("v16 recovers plugin rules from their channel, suspends orphans and preserv
 });
 
 test("v20 adds empty local delivery receipts without inferring acceptance from v19 result hashes", t => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const { id } = old.createSchedule({
     requestId: "legacy", title: "旧规则", text: "检查库存", startsAt: Date.now() + 3600000,
     cadence: "daily", timeZone: "Asia/Shanghai", notifyConnectorBindingId: "old-binding",
@@ -340,8 +368,9 @@ test("v20 adds empty local delivery receipts without inferring acceptance from v
     PRAGMA user_version=19;
   `);
   old.close();
+  unregisterOldCleanup();
   const migrated = new AgentStore(dir);
-  t.after(() => migrated.close());
+  onCleanup(() => migrated.close());
   assert.ok(migrated.migrationReport.backupPath);
   assert.ok(migrated.migrationReport.appliedVersions.includes(20));
   assert.deepEqual(migrated.background.schedule(id), before);
@@ -350,8 +379,9 @@ test("v20 adds empty local delivery receipts without inferring acceptance from v
 });
 
 test("v19 keeps v18 paused schedules and change baselines intact", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const { id } = old.createSchedule({
     requestId: "legacy", title: "存量规则", text: "核对库存", startsAt: Date.now() + 3600000,
     cadence: "daily", timeZone: "Asia/Shanghai", onlyNotifyOnChange: true,
@@ -366,8 +396,9 @@ test("v19 keeps v18 paused schedules and change baselines intact", (t) => {
     PRAGMA user_version=18;
   `);
   old.close();
+  unregisterOldCleanup();
   const migrated = new AgentStore(dir);
-  t.after(() => migrated.close());
+  onCleanup(() => migrated.close());
   assert.ok(migrated.migrationReport.backupPath);
   assert.ok(migrated.migrationReport.appliedVersions.includes(19));
   assert.deepEqual(migrated.background.schedule(id), before);
@@ -375,8 +406,9 @@ test("v19 keeps v18 paused schedules and change baselines intact", (t) => {
 });
 
 test("v18 adds durable partner creation to v17 without changing existing matter state", t => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const task = old.createBackgroundTask({ requestId: "v17-demo", title: "保留", text: "历史事项" });
   old.db.exec(`
     ALTER TABLE background_tasks DROP COLUMN partner_creation_json;
@@ -385,8 +417,9 @@ test("v18 adds durable partner creation to v17 without changing existing matter 
     PRAGMA user_version=17;
   `);
   old.close();
+  unregisterOldCleanup();
   const migrated = new AgentStore(dir);
-  t.after(() => migrated.close());
+  onCleanup(() => migrated.close());
   assert.ok(migrated.migrationReport.backupPath);
   assert.ok(migrated.migrationReport.appliedVersions.includes(18));
   assert.deepEqual(migrated.background.task(task.id), task);
@@ -394,8 +427,9 @@ test("v18 adds durable partner creation to v17 without changing existing matter 
 });
 
 test("v17 backs up an older endpoint table, keeps original account across restarts and refuses swapped actors", t => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const source = old.connectors.upsertEndpoint({platform:"feishu",identityKind:"bot",label:"Original",
     externalAppId:"app:1",enabled:true,config:{ownerDmChatId:"original-chat"}});
   old.db.exec(`
@@ -407,23 +441,27 @@ test("v17 backs up an older endpoint table, keeps original account across restar
     PRAGMA user_version=16;
   `);
   old.close();
+  unregisterOldCleanup();
   const migrated = new AgentStore(dir);
+  const unregisterMigratedCleanup = onCleanup(() => migrated.close());
   assert.ok(migrated.migrationReport.backupPath);
   assert.ok(migrated.migrationReport.appliedVersions.includes(17));
   assert.equal(migrated.connectors.getEndpoint(source.id).externalActorId,"original-bot");
   assert.equal(migrated.connectors.getEndpoint(source.id).credentialKey,source.credentialKey);
   migrated.connectors.updateEndpointIdentity(source.id,{externalActorId:"replacement-bot"});
   migrated.close();
+  unregisterMigratedCleanup();
   const reopened = new AgentStore(dir);
-  t.after(() => reopened.close());
+  onCleanup(() => reopened.close());
   assert.deepEqual(reopened.migrationReport.appliedVersions,[]);
   assert.equal(reopened.connectors.matchesChatOrigin(reopened.connectors.getEndpoint(source.id)),false);
   assert.deepEqual(reopened.db.prepare("PRAGMA foreign_key_check").all(),[]);
 });
 
 test("v21 indexes legacy task originals without reading blobs, retains inputs and prunes deleted tasks", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
   const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
   const org = old.workspace.upsertOrganization({ name: "在库工作区", activate: true });
   const original = old.createBackgroundTask({
     requestId: "legacy-source", orgId: org.id, title: "报价", text: "比价",
@@ -444,8 +482,9 @@ test("v21 indexes legacy task originals without reading blobs, retains inputs an
     PRAGMA user_version=20;
   `);
   old.close();
+  unregisterOldCleanup();
   const migrated = new AgentStore(dir);
-  t.after(() => migrated.close());
+  onCleanup(() => migrated.close());
   assert.ok(migrated.migrationReport.backupPath);
   assert.ok(migrated.migrationReport.appliedVersions.includes(21));
   assert.equal(migrated.db.prepare("SELECT COUNT(hash) AS n FROM work_history_files").get().n, 0);

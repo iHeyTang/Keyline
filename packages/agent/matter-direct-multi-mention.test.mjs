@@ -1,17 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { isDirectMentionFanoutRequestId, isFreshContextRequestId } from "./matter-relay.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-multi-mention-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function createMockAvailableProvider(store) {
   return store.workspace.upsertProvider({
@@ -38,16 +30,14 @@ function completeTaskWithAnswer(store, task, agentId, channelId, answerText) {
 }
 
 test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan-out followed by lead-owner final synthesis", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-multi-mention-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
   engine.tickBackground = () => {};
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
 
   const provider = createMockAvailableProvider(store);
   const org = engine.handle("organization_upsert", { name: "Product Org", mission: "产品协作" });
@@ -157,16 +147,14 @@ test("matter_create @1 assigns owner directly and @2+ runs zero-hop parallel fan
 });
 
 test("matter_instruct @multiple partners fans out directly, isolates multi-wave context, and triggers wave-scoped final synthesis", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-multi-mention-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
   engine.tickBackground = () => {};
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
 
   const provider = createMockAvailableProvider(store);
   const org = engine.handle("organization_upsert", { name: "Product Org", mission: "协作" });
@@ -278,16 +266,14 @@ test("matter_instruct @multiple partners fans out directly, isolates multi-wave 
 });
 
 test("Adaptive roundtable allows lead owner to trigger Round 2 cross-examination, re-converges on new subtasks, and enforces hard round cap", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-multi-mention-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
   engine.tickBackground = () => {};
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
 
   const provider = createMockAvailableProvider(store);
   const org = engine.handle("organization_upsert", { name: "DebateOrg", mission: "自适应圆桌" });

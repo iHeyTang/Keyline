@@ -1,22 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { boundText, DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-xray-perf-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("matter_xray and matter summary queries use indexed lookups instead of full table scans", (t) => {
-  const store = new AgentStore(tempDir(t));
-  t.after(() => store.close());
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-xray-perf-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const db = store.db;
 
   const planOf = (sql, params) =>
@@ -60,13 +54,12 @@ test("matter_xray and matter summary queries use indexed lookups instead of full
 });
 
 test("matter_xray caches completed runs, truncates oversized tool outputs identically, tracks running lastEventAt, and counts child artifacts accurately", (t) => {
-  const store = new AgentStore(tempDir(t));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-xray-perf-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const matter = engine.handle("matter_create", {
     title: "高日志量事项性能验证",

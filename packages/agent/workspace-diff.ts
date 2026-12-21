@@ -92,7 +92,7 @@ export function isUntrackedRuntimeNoisePath(relPath: string): boolean {
 
 function realpathSafe(dir: string): string {
   try {
-    return realpathSync(dir);
+    return realpathSync.native(dir);
   } catch {
     return resolve(dir);
   }
@@ -108,7 +108,7 @@ async function resolveGitWorktreeIdentity(dir: string): Promise<GitWorktreeIdent
   try {
     const { stdout } = await execFileAsync(
       "git",
-      ["-C", dir, "rev-parse", "--is-inside-work-tree", "--git-common-dir", "--show-toplevel"],
+      ["-C", dir, "rev-parse", "--path-format=absolute", "--is-inside-work-tree", "--git-common-dir", "--show-toplevel"],
       {
         timeout: 4_000,
         encoding: "utf8",

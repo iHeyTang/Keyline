@@ -1,23 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { applyPlaybookVariables, extractPlaybookVariables } from "./composer-commands.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { editProactiveDraft } from "./proactive-draft-edit.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "keyline-draft-"));
+  const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-draft-");
   const store = new AgentStore(root);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(async () => {
-    await engine.close();
-    store.close();
-    rmSync(root, { recursive: true, force: true });
-  });
+  onCleanup(() => engine.close());
   const { id: orgId } = store.workspace.upsertOrganization({ name: "试用", activate: true });
   const { id: agentId } = store.workspace.upsertAgent({ orgId, name: "采买伙伴" });
   const { id: projectId } = store.workspace.upsertProject({ orgId, name: "采购" });

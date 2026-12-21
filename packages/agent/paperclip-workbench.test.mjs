@@ -1,28 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { detectContextResources, matchContextAgents } from "../../src/shared/agent-context-routing.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-paperclip-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("supports Paperclip org hierarchy, tasks, capability grants, and activity feed", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-paperclip-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Built-in Paperclip org metadata & context rules seeded cleanly
   const agents = engine.handle("agents_list", {});
@@ -57,9 +47,9 @@ test("supports Paperclip org hierarchy, tasks, capability grants, and activity f
 });
 
 test("routes right-click context resources to matching agents by rules", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-paperclip-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const agents = store.workspace.listAgents();
   const team = store.workspace.createChannel({

@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { extractReadableSummary, stripAgentDirectives } from "./text-sanitize.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-ball-ownership-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function waitUntil(fn, timeoutMs = 10_000) {
   const deadline = Date.now() + timeoutMs;
@@ -45,7 +39,7 @@ test("stripAgentDirectives strips legacy keyline-handoff blocks and extractReada
 });
 
 test("matter_mark_viewed never clears needs_action, and dependency/timer wake-ups support notify and auto_resume", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ball-ownership-");
   const cliPath = join(dir, "mock-handoff-cli.mjs");
   writeFileSync(cliPath, `#!/usr/bin/env node
 import { readFileSync } from "node:fs";
@@ -70,12 +64,10 @@ if (prompt.includes("自动续跑验证")) {
 `, { mode: 0o755 });
 
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:mock-ball",

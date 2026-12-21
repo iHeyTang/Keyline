@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -20,11 +19,13 @@ import {
   listInstalledTemplates,
 } from "./template-pack.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
-function makeTempDir(t, prefix = "kl-market-test-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
+function openFixtureStore(t, prefix = "kl-market-test-") {
+  const fixture = createTemporaryDirectory(t, prefix);
+  const store = new AgentStore(fixture.dir);
+  fixture.onCleanup(() => store.close());
+  return { ...fixture, store };
 }
 
 function createSampleCustomMicroTool(store, rootTmp) {
@@ -62,9 +63,7 @@ export default async function run() { return { output: { ok: true } }; }
 }
 
 test("Sanitization preflight strips secrets, webhooks, and host user paths while discovering linked dependencies", async (t) => {
-  const dir = makeTempDir(t);
-  const store = new AgentStore(dir);
-  t.after(() => store.close());
+  const { dir, store } = openFixtureStore(t);
   seedTestTeam(store.workspace);
 
   const skill = store.skills.import(
@@ -142,9 +141,7 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(!exportedJson.includes("/Users/alice"), "Local macOS username path must be anonymized to ~");
 
   // 3. Install into a completely clean second workspace with Remix overrides
-  const dirB = makeTempDir(t, "kl-market-target-");
-  const storeB = new AgentStore(dirB);
-  t.after(() => storeB.close());
+  const { store: storeB } = openFixtureStore(t, "kl-market-target-");
   seedTestTeam(storeB.workspace);
 
   const preview = inspectKpackArchive(storeB, exported.archiveBase64);
@@ -205,9 +202,8 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
 });
 
 test("Acquisition history keeps partial installs, renamed copies and schedule-only Remix provenance", async t => {
-  const source = new AgentStore(makeTempDir(t));
-  const target = new AgentStore(makeTempDir(t));
-  t.after(() => { source.close(); target.close(); });
+  const { store: source } = openFixtureStore(t);
+  const { store: target } = openFixtureStore(t);
   const schedule = source.createSchedule({
     requestId: "ledger-check", title: "检查日程", text: "检查今天的日程",
     startsAt: Date.now() + 3600_000, timeZone: "Asia/Shanghai", cadence: "daily",
@@ -258,9 +254,8 @@ test("Acquisition history keeps partial installs, renamed copies and schedule-on
 });
 
 test("Acquisitions isolate public, team, file and replacement templates and bound retained history", async t => {
-  const source = new AgentStore(makeTempDir(t));
-  const target = new AgentStore(makeTempDir(t));
-  t.after(() => { source.close(); target.close(); });
+  const { store: source } = openFixtureStore(t);
+  const { store: target } = openFixtureStore(t);
   const shortcut = source.workspace.upsertQuickAction({
     title: "核对", kind: "agent_prompt", slashSlug: "audit", promptTemplate: "核对日程",
   });
@@ -295,11 +290,10 @@ test("Acquisitions isolate public, team, file and replacement templates and boun
 });
 
 test("Standalone schedules bring dependencies by package key without exporting local data or binding an unrelated copy", async t => {
-  const dirs = [makeTempDir(t), makeTempDir(t)];
-  const [sender, receiver] = dirs.map(dir => new AgentStore(dir));
-  t.after(() => { sender.close(); receiver.close(); });
+  const { dir: senderDir, store: sender } = openFixtureStore(t);
+  const { store: receiver } = openFixtureStore(t);
   const partner = sender.workspace.upsertAgent({ name: "核对员", description: "核对金额", slug: "auditor" });
-  const tool = createSampleCustomMicroTool(sender, dirs[0]);
+  const tool = createSampleCustomMicroTool(sender, senderDir);
   const shortcut = sender.workspace.upsertQuickAction({
     title: "门店核对", kind: "agent_prompt", slashSlug: "store-check", agentId: partner.id,
     promptTemplate: "核对 {{门店}} 在 {{date}} 的记录 {{toolOutput}}",
@@ -403,8 +397,7 @@ test("Standalone schedules bring dependencies by package key without exporting l
   for (const field of ["tool", "agent", "shortcut"]) assert.ok(unbound.setupRequired.includes(field));
   assert.throws(() => receiver.runScheduleNow(unbound.id), /配置/);
 
-  const fresh = new AgentStore(makeTempDir(t));
-  t.after(() => fresh.close());
+  const { store: fresh } = openFixtureStore(t);
   fresh.workspace.upsertQuickAction({
     title: shortcut.title, kind: "agent_prompt", slashSlug: "another-action", promptTemplate: "无关指令",
   });
@@ -415,10 +408,8 @@ test("Standalone schedules bring dependencies by package key without exporting l
 });
 
 test("Ready templates still start paused, and legacy or one-off schedules ask for time confirmation", async t => {
-  const dir = makeTempDir(t);
-  const sender = new AgentStore(dir);
-  const receiver = new AgentStore(makeTempDir(t));
-  t.after(() => { sender.close(); receiver.close(); });
+  const { dir, store: sender } = openFixtureStore(t);
+  const { store: receiver } = openFixtureStore(t);
   const tool = createSampleCustomMicroTool(sender, dir);
   const daily = sender.createSchedule({
     requestId: "recurring", title: "核对日程", text: "检查 {{date}} {{time}} {{datetime}} {{toolOutput}}",
@@ -459,16 +450,14 @@ test("Ready templates still start paused, and legacy or one-off schedules ask fo
 });
 
 test("A remixed schedule uses the recipient's data on its first run, then skips AI on the next unchanged occurrence", async t => {
-  const source = new AgentStore(makeTempDir(t));
-  const target = new AgentStore(makeTempDir(t));
+  const sourceFixture = openFixtureStore(t);
+  const { store: source } = sourceFixture;
   const first = new AgentEngine(source, async () => ({}), () => {});
+  sourceFixture.onCleanup(() => first.close());
+  const targetFixture = openFixtureStore(t);
+  const { store: target } = targetFixture;
   const second = new AgentEngine(target, async () => ({}), () => {});
-  t.after(async () => {
-    await first.close();
-    await second.close();
-    source.close();
-    target.close();
-  });
+  targetFixture.onCleanup(() => second.close());
   const tool = await first.handle("micro_tool_publish", {
     slug: "paid-sales", title: "实收核对", description: "汇总实收", permissions: [],
     inputSchema: { type: "object", properties: { rows: { type: "array", items: { type: "number" } } } },
@@ -539,13 +528,11 @@ test("Automation discovery finds schedules beyond the first page of mixed bundle
 });
 
 test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RPC installs offline .kpack archives cleanly", async (t) => {
-  const dir = makeTempDir(t, "kl-market-clean-");
-  const store = new AgentStore(dir);
+  const authorFixture = openFixtureStore(t, "kl-market-clean-");
+  const { dir, store } = authorFixture;
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  authorFixture.onCleanup(() => engine.close());
+  authorFixture.onCleanup(() => engine.plugins.stopAll());
   seedTestTeam(store.workspace);
 
   const requestedUrls = [];
@@ -604,13 +591,11 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
     toolIds: [tool.id],
   });
 
-  const targetDir = makeTempDir(t, "kl-market-rpc-target-");
-  const targetStore = new AgentStore(targetDir);
+  const targetFixture = openFixtureStore(t, "kl-market-rpc-target-");
+  const { store: targetStore } = targetFixture;
   const targetEngine = new AgentEngine(targetStore, async () => ({}), () => {});
-  t.after(() => {
-    targetEngine.close();
-    targetStore.close();
-  });
+  targetFixture.onCleanup(() => targetEngine.close());
+  targetFixture.onCleanup(() => targetEngine.plugins.stopAll());
   seedTestTeam(targetStore.workspace);
 
   const inspectRes = await targetEngine.handle("marketplace_inspect_template", {
@@ -636,7 +621,7 @@ test("Marketplace catalog has no hardcoded built-in templates and AgentEngine RP
 });
 
 test("Native .kplugin standalone publish/inspect/install and .kpack bundle with embedded .kplugin work end-to-end", async (t) => {
-  const srcTmp = makeTempDir(t, "kl-market-kplugin-src-");
+  const { dir: srcTmp } = createTemporaryDirectory(t, "kl-market-kplugin-src-");
   const pluginDir = join(srcTmp, "demo-wechat-plugin");
   mkdirSync(pluginDir, { recursive: true });
   writeFileSync(
@@ -712,13 +697,11 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   const rawPluginB64 = packed.archive.toString("base64");
 
   // 1. Author preflights & exports uploaded local .kplugin directly (before even installing it locally)
-  const dirA = makeTempDir(t, "kl-market-plugin-author-");
-  const storeA = new AgentStore(dirA);
+  const pluginAuthorFixture = openFixtureStore(t, "kl-market-plugin-author-");
+  const { store: storeA } = pluginAuthorFixture;
   const engineA = new AgentEngine(storeA, async () => ({}), () => {});
-  t.after(() => {
-    engineA.close();
-    storeA.close();
-  });
+  pluginAuthorFixture.onCleanup(() => engineA.close());
+  pluginAuthorFixture.onCleanup(() => engineA.plugins.stopAll());
   seedTestTeam(storeA.workspace);
 
   const preflight = await engineA.handle("marketplace_preflight_pack", {
@@ -749,13 +732,11 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   assert.equal(exportedStandalone.archiveBase64, rawPluginB64, "Standalone .kplugin archive must stay untouched");
 
   // 2. Consumer inspects & installs the native .kplugin via marketplace RPCs
-  const dirB = makeTempDir(t, "kl-market-plugin-consumer-");
-  const storeB = new AgentStore(dirB);
+  const pluginConsumerFixture = openFixtureStore(t, "kl-market-plugin-consumer-");
+  const { store: storeB } = pluginConsumerFixture;
   const engineB = new AgentEngine(storeB, async () => ({}), () => {});
-  t.after(() => {
-    engineB.close();
-    storeB.close();
-  });
+  pluginConsumerFixture.onCleanup(() => engineB.close());
+  pluginConsumerFixture.onCleanup(() => engineB.plugins.stopAll());
   seedTestTeam(storeB.workspace);
 
   const inspected = await engineB.handle("marketplace_inspect_template", {
@@ -814,13 +795,11 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
   assert.equal(exportedBundle.manifest.counts.partners, 1);
   assert.equal(exportedBundle.manifest.counts.plugins, 1);
 
-  const dirC = makeTempDir(t, "kl-market-bundle-consumer-");
-  const storeC = new AgentStore(dirC);
+  const bundleConsumerFixture = openFixtureStore(t, "kl-market-bundle-consumer-");
+  const { store: storeC } = bundleConsumerFixture;
   const engineC = new AgentEngine(storeC, async () => ({}), () => {});
-  t.after(() => {
-    engineC.close();
-    storeC.close();
-  });
+  bundleConsumerFixture.onCleanup(() => engineC.close());
+  bundleConsumerFixture.onCleanup(() => engineC.plugins.stopAll());
   seedTestTeam(storeC.workspace);
 
   const bundleInspect = await engineC.handle("marketplace_inspect_template", {
@@ -894,10 +873,10 @@ test("Marketplace negotiates the same compatible artifact on every public route 
 });
 
 test("Cross-platform publishing checks archive and keeps local install gates; bundle requirements use intersection", async t => {
-  const dir = makeTempDir(t);
-  const store = new AgentStore(dir);
+  const { dir, store, onCleanup } = openFixtureStore(t);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => { engine.close(); store.close(); });
+  onCleanup(() => engine.close());
+  onCleanup(() => engine.plugins.stopAll());
   seedTestTeam(store.workspace);
   const other = process.platform === "win32" ? "macos" : "windows";
   const local = {darwin:"macos",win32:"windows"}[process.platform] || "linux";
@@ -936,10 +915,8 @@ test("Cross-platform publishing checks archive and keeps local install gates; bu
 });
 
 test("Plugin receipts follow package installs across toggles and restarts, never local overrides or reinstalls", async t => {
-  const dataDir = makeTempDir(t);
-  const store = new AgentStore(dataDir);
-  t.after(() => store.close());
-  const pkg = makeTempDir(t);
+  const { dir: dataDir, store, onCleanup } = openFixtureStore(t);
+  const { dir: pkg } = createTemporaryDirectory(t, "kl-market-pkg-");
   const slug = "daily-clock";
   writeFileSync(join(pkg, "manifest.json"), JSON.stringify({
     schemaVersion: 1, kind: "plugin", slug, name: "Clock", author: "Test", version: "1.0.0", tagline: "Clock",
@@ -948,7 +925,7 @@ test("Plugin receipts follow package installs across toggles and restarts, never
   writeFileSync(join(pkg, "bridge.mjs"), "export default {};");
   const archiveBuffer = packKeylinePluginDir(pkg).archive;
   const registry = new KeylinePluginRegistry({ dataDir });
-  t.after(() => registry.stopAll());
+  onCleanup(() => registry.stopAll());
   const origin = { source: "cloud", sourceSlug: "original-clock", templateId: "clock" };
   await installKpackArchive(store, archiveBuffer, origin, registry);
   const [receipt] = listInstalledTemplates(store);
@@ -964,9 +941,11 @@ test("Plugin receipts follow package installs across toggles and restarts, never
     const toggled = await registry.togglePlugin(slug, enabled);
     assert.equal(matchesPluginAcquisition(receipt, toggled), true);
     const restarted = new KeylinePluginRegistry({ dataDir });
+    const unregisterRestarted = onCleanup(() => restarted.stopAll());
     restarted.loadInstalledPlugins();
     assert.equal(matchesPluginAcquisition(receipt, restarted.getPlugin(slug)), true);
     await restarted.stopAll();
+    unregisterRestarted();
   }
 
   const replacement = await registry.importPlugin({ directoryPath: pkg });
@@ -996,10 +975,10 @@ test("Plugin receipts follow package installs across toggles and restarts, never
 });
 
 test("Prebuilt marketplace packs are revalidated offline and preserve reviewed bytes", async t => {
-  const dir = makeTempDir(t);
-  const store = new AgentStore(dir);
+  const { dir, store, onCleanup } = openFixtureStore(t);
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => { engine.close(); store.close(); });
+  onCleanup(() => engine.close());
+  onCleanup(() => engine.plugins.stopAll());
   seedTestTeam(store.workspace);
   const tool = createSampleCustomMicroTool(store, dir);
   engine.cloudService.init = async () => {};
@@ -1072,9 +1051,8 @@ test("Prebuilt marketplace packs are revalidated offline and preserve reviewed b
 });
 
 test("Pack start remaps to the actual acquisition and never launches a skipped or unrelated tool", async t => {
-  const dir = makeTempDir(t);
-  const sender = new AgentStore(dir), receiver = new AgentStore(makeTempDir(t));
-  t.after(() => { sender.close(); receiver.close(); });
+  const { dir, store: sender } = openFixtureStore(t);
+  const { store: receiver } = openFixtureStore(t);
   const tool = createSampleCustomMicroTool(sender, dir);
   const options = { title: "比价", toolIds: [tool.id], start: { kind: "tool", key: tool.id, label: "开始比价", example: true } };
   const pack = exportKpackArchive(sender, options);
@@ -1091,8 +1069,8 @@ test("Pack start remaps to the actual acquisition and never launches a skipped o
 });
 
 test("Repeated installations keep active rules intact and prevent duplicate sources on enable and edit", async t => {
-  const sender = new AgentStore(makeTempDir(t)), receiver = new AgentStore(makeTempDir(t));
-  t.after(() => { sender.close(); receiver.close(); });
+  const { store: sender } = openFixtureStore(t);
+  const { store: receiver } = openFixtureStore(t);
   const daily = sender.createSchedule({
     requestId: "once-per-day", title: "检查门店", text: "整理经营变化", startsAt: Date.now() + 3600000,
     timeZone: "Asia/Shanghai", cadence: "daily",

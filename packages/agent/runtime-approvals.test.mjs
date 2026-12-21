@@ -25,6 +25,7 @@ import {
   DEFAULT_TASK_TOTAL_TIMEOUT_MS,
   LEGACY_DEFAULT_TASK_TIMEOUT_MS,
 } from "./workspace-store-mappers.ts";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 function writeMockRuntime(dir, name, source) {
   const windows = process.platform === "win32";
@@ -1938,6 +1939,7 @@ rl.on("line", async (line) => {
 
 test("AcpLocalAdapter uses ACP-compliant selected reject_once, handles cancelled stopReason without bogus completion, and closes orphaned rejected tools", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-approvals-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockAcp = join(dir, "mock-acp-reject.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";

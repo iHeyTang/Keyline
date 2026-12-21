@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -15,14 +14,9 @@ import {
 } from "./matter-title-generator.ts";
 import { AgentStore } from "./store.ts";
 import { resolveTaskDestination, taskDispatchRequest } from "../../src/shared/task-dispatch.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-matter-title-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function seedAgentAndProvider(store) {
   store.workspace.upsertProvider({
@@ -140,9 +134,9 @@ test("generateMatterTitleWithCompleter builds full context and parses clean titl
 });
 
 test("AgentStore applies auto-generated title atomically and never overwrites user-renamed or explicit titles", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-title-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   seedAgentAndProvider(store);
 
   // 1. auto_pending -> auto succeeds without bumping updatedAt
@@ -208,9 +202,9 @@ test("AgentStore applies auto-generated title atomically and never overwrites us
 });
 
 test("AgentEngine schedules background auto-title on matter_create, respects setting toggle, defers opaque screenshot tasks, and aborts on matter_rename", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-title-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   seedAgentAndProvider(store);
 
   const publishedSnapshots = [];
@@ -219,7 +213,7 @@ test("AgentEngine schedules background auto-title on matter_create, respects set
     async () => null,
     (snapshot) => { publishedSnapshots.push(snapshot); },
   );
-  t.after(() => engine.close());
+  onCleanup(() => engine.close());
 
   // Prevent background task worker from trying to invoke real CLI binary during test
   engine.tickBackground = () => {};

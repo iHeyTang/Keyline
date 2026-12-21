@@ -9,16 +9,15 @@ import {
   isQuietInTurnSystemTimelineItem,
 } from "../../src/shared/matter-thread-presentation.ts";
 import { buildMatterGroupRoster } from "../../src/shared/matter-group-members.ts";
-import { finishTaskWithReply, startRunForTask, tempDir } from "./matter-self-organizing-collab-fixture.mjs";
+import { finishTaskWithReply, startRunForTask } from "./matter-self-organizing-collab-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("Scenario 1: review and revision handoffs keep each partner's session and a single timeline", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "自组织多伙伴研发协作" });
   const dev = engine.handle("agent_upsert", {
@@ -233,13 +232,11 @@ test("Scenario 1: review and revision handoffs keep each partner's session and a
 });
 
 test("Wave hop guardrail enforces maxHops, rejects non-review self-handoff, and resets cleanly after Boss decision or new user message", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "GuardOrg", mission: "测试跳数护栏" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "研发", description: "开发" });
@@ -350,17 +347,15 @@ test("Wave hop guardrail enforces maxHops, rejects non-review self-handoff, and 
 });
 
 test("Multi-wave planned subtasks unlock per-wave owner synthesis after wave 0 already finalized", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
   // Keep unit test deterministic by preventing background CLI spawning.
   engine.tickBackground = () => {};
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
 
   const provider = store.workspace.upsertProvider({
     id: "rt:mock-avail",
@@ -461,13 +456,11 @@ test("Multi-wave planned subtasks unlock per-wave owner synthesis after wave 0 a
 });
 
 test("Harness contextMode defaults to clean for first-time peers, continue for returning peers, and isolates session on explicit clean for any task", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "ContextOrg", mission: "验证干净上下文元能力" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "研发伙伴", description: "开发" });
@@ -546,13 +539,11 @@ test("Harness contextMode defaults to clean for first-time peers, continue for r
 });
 
 test("Unified matter_stop_turn stops an active summoned colleague turn (taskKind=subtask)", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "StopOrg", mission: "统一停止入口" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "开发伙伴", description: "开发" });
@@ -598,16 +589,14 @@ test("Unified matter_stop_turn stops an active summoned colleague turn (taskKind
 });
 
 test("Open peer-to-peer relay chain (A -> B and A -> B -> C): every baton holder sees full handover chain and can directly finish for Boss or hand onward", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-matter-relay-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
   engine.tickBackground = () => {};
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
 
   const org = engine.handle("organization_upsert", { name: "OpenChainOrg", mission: "开放去中心化接力" });
   const a = engine.handle("agent_upsert", { orgId: org.id, id: "agent:a", name: "伙伴 A", description: "需求与研发" });

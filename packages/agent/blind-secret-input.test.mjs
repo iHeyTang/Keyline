@@ -17,6 +17,7 @@ import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 async function mcpPost(url, token, body) {
   const res = await fetch(url, {
@@ -268,7 +269,7 @@ test("boss_request_secret availability, keychain_generic blind flow, and strict 
     status: "saved",
     configured: true,
     targetKind: "keychain_generic",
-    targetSummary: "系统钥匙串 · Mofli Deskpet Stats / deskpet-stats",
+    targetSummary: (process.platform === "darwin" ? "系统钥匙串" : "系统凭据库") + " · Mofli Deskpet Stats / deskpet-stats",
     savedFieldIds: ["DESKPET_STATS_TOKEN"],
   });
   // Verify matter automatically resumed to running
@@ -417,6 +418,7 @@ test("boss_request_secret supports mcp_secret placeholder sync and tool_secret p
 
 test("micro-tool ctx.secrets enforces permissions, isolates scopes, redacts leaked secrets, and preserves prompt_secret effect", async (t) => {
   const { dir: root, onCleanup } = createTemporaryDirectory(t, "keyline-tool-secrets-");
+  trackChildProcesses(t, root, onCleanup);
   const pkgAllowed = join(root, "pkg-allowed");
   const pkgDenied = join(root, "pkg-denied");
   const pkgA2ui = join(root, "pkg-a2ui");

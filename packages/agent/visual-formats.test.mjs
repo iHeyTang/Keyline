@@ -10,7 +10,7 @@ import { readChart, readDiagram, visualKind, visualSourceLimit } from "../../src
 test("all built-in visual skill examples fit the desktop renderer", () => {
   for (const [id, kind, read] of [["data-charts", "vega-lite", readChart], ["mermaid-diagrams", "mermaid", readDiagram]]) {
     const document = readFileSync(new URL(`./skills/${id}/SKILL.md`, import.meta.url), "utf8");
-    const examples = [...document.matchAll(/^```([^\n]+)\n([\s\S]*?)\n```/gm)];
+    const examples = [...document.matchAll(/^```([^\r\n]+)\r?\n([\s\S]*?)\r?\n```/gm)];
     assert.ok(examples.length > 0);
     for (const [, syntax, source] of examples) {
       assert.equal(visualKind(syntax), kind);

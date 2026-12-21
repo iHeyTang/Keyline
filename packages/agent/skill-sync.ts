@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { inflateRawSync } from "node:zlib";
 import type {
@@ -1466,40 +1466,37 @@ export class SkillSyncService {
 
     // 2. Folder (or symlink target) sits inside a Git repository with an origin remote
     try {
-      const realDir = realpathSync(sourceDir);
-      const repoRoot = (await runGit(["-C", realDir, "rev-parse", "--show-toplevel"], { timeoutMs: 5_000 })).trim();
-      if (repoRoot) {
-        const originUrl = (await runGit(["-C", realDir, "remote", "get-url", "origin"], { timeoutMs: 5_000 })).trim();
-        if (originUrl) {
-          const parsed = parseGitSkillLocation(originUrl, { allowFileScheme: this.allowFileScheme });
-          let branch = "main";
-          try {
-            const sym = (await runGit(["-C", realDir, "symbolic-ref", "--short", "HEAD"], { timeoutMs: 5_000 })).trim();
-            if (sym) branch = sym;
-          } catch {
-            // Detached HEAD fallback
-          }
-          const relRaw = relative(realpathSync(repoRoot), realDir).replaceAll("\\", "/");
-          const subpath = relRaw === "." ? "" : relRaw.replace(/^\/+|\/+$/g, "");
-          const treeExpr = subpath ? `HEAD:${subpath}` : "HEAD^{tree}";
-          const treeSha = (await runGit(["-C", realDir, "rev-parse", "--verify", treeExpr], { timeoutMs: 5_000 })).trim();
-          const logArgs = ["-C", realDir, "log", "-1", "--format=%H%x1f%cI%x1f%s", "HEAD"];
-          if (subpath) logArgs.push("--", subpath);
-          const logOut = (await runGit(logArgs, { timeoutMs: 5_000 })).trim();
-          const [commitSha = treeSha, updatedAt = "", commitMessage = ""] = logOut.split("\x1f");
-          return {
-            kind: parsed.kind,
-            repoUrl: parsed.repoUrl,
-            repoSlug: parsed.repoSlug,
-            ref: branch,
-            subpath,
-            installedTreeSha: treeSha,
-            installedCommitSha: commitSha,
-            installedCommitMessage: commitMessage || undefined,
-            installedUpdatedAt: updatedAt || undefined,
-            installedContentHash: contentHash,
-          };
+      const realDir = realpathSync.native(sourceDir);
+      const gitPrefix = await runGit(["-C", realDir, "rev-parse", "--show-prefix"], { timeoutMs: 5_000 });
+      const originUrl = (await runGit(["-C", realDir, "remote", "get-url", "origin"], { timeoutMs: 5_000 })).trim();
+      if (originUrl) {
+        const parsed = parseGitSkillLocation(originUrl, { allowFileScheme: this.allowFileScheme });
+        let branch = "main";
+        try {
+          const sym = (await runGit(["-C", realDir, "symbolic-ref", "--short", "HEAD"], { timeoutMs: 5_000 })).trim();
+          if (sym) branch = sym;
+        } catch {
+          // Detached HEAD fallback
         }
+        const subpath = gitPrefix.replace(/\r?\n$/, "").replace(/\/$/, "");
+        const treeExpr = subpath ? `HEAD:${subpath}` : "HEAD^{tree}";
+        const treeSha = (await runGit(["-C", realDir, "rev-parse", "--verify", treeExpr], { timeoutMs: 5_000 })).trim();
+        const logArgs = ["-C", realDir, "log", "-1", "--format=%H%x1f%cI%x1f%s", "HEAD"];
+        if (subpath) logArgs.push("--", ".");
+        const logOut = (await runGit(logArgs, { timeoutMs: 5_000 })).trim();
+        const [commitSha = treeSha, updatedAt = "", commitMessage = ""] = logOut.split("\x1f");
+        return {
+          kind: parsed.kind,
+          repoUrl: parsed.repoUrl,
+          repoSlug: parsed.repoSlug,
+          ref: branch,
+          subpath,
+          installedTreeSha: treeSha,
+          installedCommitSha: commitSha,
+          installedCommitMessage: commitMessage || undefined,
+          installedUpdatedAt: updatedAt || undefined,
+          installedContentHash: contentHash,
+        };
       }
     } catch {
       // Not inside a git repo with an origin remote

@@ -115,12 +115,16 @@ test("imports full directory skill packages, preserves scripts/references/assets
   assert.equal(imported.id, "vibe-reel");
   assert.equal(imported.fileCount, 4);
   assert.deepEqual(imported.resourceSummary, { scripts: 1, references: 1, assets: 1, other: 0 });
-  assert.ok(imported.files.some((f) => f.relativePath === "scripts/render.sh" && f.executable));
+  const sourceExecutable = Boolean(statSync(scriptPath).mode & 0o100);
+  const importedScript = imported.files.find((file) => file.relativePath === "scripts/render.sh");
+  assert.ok(importedScript);
+  assert.equal(Boolean(importedScript.executable), sourceExecutable);
   assert.ok(!imported.files.some((f) => f.relativePath.includes(".git") || f.relativePath.includes("node_modules")));
 
   // Executable permission preserved in managed folder
   const managedScript = join(managedDir, "vibe-reel", "scripts", "render.sh");
-  assert.ok((statSync(managedScript).mode & 0o100) !== 0);
+  assert.deepEqual(readFileSync(managedScript), readFileSync(scriptPath));
+  assert.equal(Boolean(statSync(managedScript).mode & 0o100), sourceExecutable);
 
   // Conflict check + replace preserving enabled state
   skills.setEnabled("vibe-reel", false);

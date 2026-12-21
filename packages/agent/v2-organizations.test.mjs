@@ -1,27 +1,21 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { ensureMatterSharedDir, prepareExecutionWorkspace } from "./workspace-isolation.ts";
 
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-orgs-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 test("fresh install starts with zero organizations and guides Org -> First Agent seamlessly", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // 1. Brand-new database has ZERO user organizations (triggers Step 1 onboarding in UI)
   const initialBundle = engine.handle("channel_workspace_bundle", {});
@@ -69,13 +63,11 @@ test("fresh install starts with zero organizations and guides Org -> First Agent
 });
 
 test("strictly isolates agents, slugs, channels, matters, docs, and auto-routing across organizations", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Org A: Product Engineering
   const orgA = engine.handle("organization_upsert", {
@@ -168,8 +160,9 @@ test("strictly isolates agents, slugs, channels, matters, docs, and auto-routing
 });
 
 test("upgrades populated v6 databases to v7 by migrating existing work into default org without data loss", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store1 = new AgentStore(dir);
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   const custom = store1.workspace.upsertAgent({
     slug: "analyst",
     name: "研究员",
@@ -182,9 +175,11 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
     assigneeAgentId: custom.id,
   });
   store1.close();
+  unregisterStore1Cleanup();
 
   // Simulate upgrading from a v6 database before organizations existed
   const db = new DatabaseSync(join(dir, "agent.sqlite"));
+  const unregisterDbCleanup = onCleanup(() => db.close());
   db.exec(`
     DELETE FROM organizations;
     DELETE FROM agent_workspace_settings WHERE key = 'active_org_id';
@@ -194,9 +189,10 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
     PRAGMA user_version = 6;
   `);
   db.close();
+  unregisterDbCleanup();
 
   const store2 = new AgentStore(dir);
-  t.after(() => store2.close());
+  onCleanup(() => store2.close());
   const orgs = store2.workspace.listOrganizations();
   assert.equal(orgs.length, 1);
   assert.equal(orgs[0].id, "org:default");
@@ -209,13 +205,11 @@ test("upgrades populated v6 databases to v7 by migrating existing work into defa
 });
 
 test("separates software runtime state from agent-operable workspaces, gives each agent persistent dirs, and purges cleanly", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Create two organizations — each gets separate operable workspace (<dataDir>/workspaces/) and software state (<dataDir>/runtime-state/orgs/)
   const orgA = engine.handle("organization_upsert", { name: "个人工作室", mission: "日常研究", activate: true });
@@ -347,13 +341,14 @@ test("separates software runtime state from agent-operable workspaces, gives eac
 });
 
 test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-state and workspaces without losing files, and purge protects external workspaces", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const externalUserProject = join(dir, "user-external-project");
   mkdirSync(externalUserProject, { recursive: true });
   writeFileSync(join(externalUserProject, "keep-me.txt"), "important user file", "utf8");
 
   // Seed a store, create an org + artifact, then simulate a v8 legacy mixed layout on disk
   const store1 = new AgentStore(dir);
+  const unregisterStore1Cleanup = onCleanup(() => store1.close());
   const org = store1.workspace.upsertOrganization({ name: "旧版组织", mission: "测试迁移", activate: true });
   const agent = store1.workspace.upsertAgent({ orgId: org.id, name: "研究员", description: "调研" });
   const ch = store1.workspace.listChannels(false, org.id)[0];
@@ -366,6 +361,7 @@ test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-sta
   }, "迁移测试");
   const artId = run.artifacts[0].id;
   store1.close();
+  unregisterStore1Cleanup();
 
   // Rearrange disk and SQLite to simulate a v8 database with mixed <dataDir>/orgs/<folder>
   const legacyOrgDir = join(dir, "orgs", "legacy-mixed");
@@ -382,13 +378,15 @@ test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-sta
   rmSync(org.workspaceDir, { recursive: true, force: true });
 
   const db = new DatabaseSync(join(dir, "agent.sqlite"));
+  const unregisterDbCleanup = onCleanup(() => db.close());
   db.prepare("UPDATE organizations SET workspace_dir = ?, state_dir = NULL WHERE id = ?").run(legacyOrgDir, org.id);
   db.exec("PRAGMA user_version = 8;");
   db.close();
+  unregisterDbCleanup();
 
   // Reopen -> triggers v9 upgrade & automatic split migration
   const store2 = new AgentStore(dir);
-  t.after(() => store2.close());
+  onCleanup(() => store2.close());
 
   const migrated = store2.workspace.getOrganization(org.id);
   assert.ok(migrated.workspaceDir && migrated.workspaceDir.startsWith(join(dir, "workspaces")));
@@ -403,8 +401,10 @@ test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-sta
 
   // External workspace protection: if an org points to an external user folder, purging the org removes stateDir ONLY
   const extDb = new DatabaseSync(join(dir, "agent.sqlite"));
+  const unregisterExtDbCleanup = onCleanup(() => extDb.close());
   extDb.prepare("UPDATE organizations SET workspace_dir = ? WHERE id = ?").run(externalUserProject, org.id);
   extDb.close();
+  unregisterExtDbCleanup();
 
   const purgeRes = store2.purgeOrganization(org.id);
   assert.equal(purgeRes.deleted, true);
@@ -414,13 +414,11 @@ test("v9 migration cleanly splits legacy v8 mixed orgs/<folder> into runtime-sta
 });
 
 test("direct CLI agent turns persist files in agent's own workstation dir across runs without exposing runtime-state secrets", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "个人空间", mission: "持久化验证", activate: true });
   const scriptPath = join(dir, "mock-agent-cli.mjs");
@@ -489,9 +487,9 @@ console.log(JSON.stringify({ cwd, prev, leakedMcp }));
 });
 
 test("agent defaultCwd expands leading tilde paths and clears whitespace-only values", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-orgs-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const org = store.workspace.upsertOrganization({ name: "目录测试空间" });
   const created = store.workspace.upsertAgent({

@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 
@@ -21,12 +18,7 @@ import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { TeamOrchestrator } from "./orchestrator.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-browser-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function createFakeEmbeddedDriver() {
   const pages = new Map();
@@ -466,13 +458,15 @@ test("Native meta updates and target=_blank new_tab inherit parent tab ownership
 });
 
 test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrator + remote IM approval", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const orchestrator = new TeamOrchestrator(store, {
     onStateChange: () => {},
     onPublish: () => {},
     onTickBackground: () => {},
   });
+  onCleanup(() => orchestrator.close());
   const driver = createFakeEmbeddedDriver();
   const agents = store.workspace.listAgents();
   const agent = agents[0];
@@ -496,6 +490,7 @@ test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrato
     resolveApproval: (approvalId, status, note, chosenOptionId) =>
       orchestrator.resolveApproval(approvalId, status, note, chosenOptionId),
   });
+  onCleanup(() => manager.closeAll());
 
   const ctx = {
     actor: "agent",
@@ -696,19 +691,21 @@ test("presenting a scoped work product keeps the current viewport, manual contro
 });
 
 test("LocalMcpBridge exposes multi-tab embedded browser tools and enforces per-grant isolation", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const driver = createFakeEmbeddedDriver();
   const manager = new ControlledBrowserManager({
     hostCall: async () => ({ ok: true }),
     driver,
     requestTakeoverApproval: async () => ({ status: "approved", chosenOptionId: "resume" }),
   });
+  onCleanup(() => manager.closeAll());
   const mcp = new LocalMcpBridge(store, {
     hostCall: async () => ({ ok: true }),
     browser: manager,
   });
-  t.after(() => mcp.close());
+  onCleanup(() => mcp.close());
 
   const agents = store.workspace.listAgents();
   const agent = agents[0];
@@ -1010,8 +1007,9 @@ test("ControlledBrowserManager preserves conversation scope on human-opened tabs
 });
 
 test("detached browser_takeover resumes via continuation follow-up instead of flipping Matter to ready_to_close", async (t) => {
-  const store = new AgentStore(tempDir(t));
-  t.after(() => store.close());
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const agent = store.workspace.getSecretaryAgent();
 
   const activeRunIds = new Set(["run-takeover-early-exit"]);
@@ -1021,6 +1019,7 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
     scheduleTick: () => { tickCount += 1; },
     isRunActive: (runId) => activeRunIds.has(runId),
   });
+  onCleanup(() => orchestrator.close());
 
   const matter = store.createBackgroundTask({
     requestId: "req-matter-takeover",
@@ -1062,6 +1061,7 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
     resolveApproval: (approvalId, status, note, chosenOptionId) =>
       orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, "desktop"),
   });
+  onCleanup(() => manager.closeAll());
 
   const opened = await manager.open({
     url: "https://mofli.superun.yun/studio",
@@ -1129,8 +1129,9 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
 });
 
 test("cancelling a detached browser_takeover pauses with needs_next_step without cancelling the Matter", async (t) => {
-  const store = new AgentStore(tempDir(t));
-  t.after(() => store.close());
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const agent = store.workspace.getSecretaryAgent();
 
   const activeRunIds = new Set(["run-takeover-cancel"]);
@@ -1139,6 +1140,7 @@ test("cancelling a detached browser_takeover pauses with needs_next_step without
     scheduleTick: () => {},
     isRunActive: (runId) => activeRunIds.has(runId),
   });
+  onCleanup(() => orchestrator.close());
 
   const matter = store.createBackgroundTask({
     requestId: "req-matter-takeover-cancel",
@@ -1193,8 +1195,9 @@ test("cancelling a detached browser_takeover pauses with needs_next_step without
 });
 
 test("live browser_takeover resumes in-turn without creating a duplicate continuation follow-up", async (t) => {
-  const store = new AgentStore(tempDir(t));
-  t.after(() => store.close());
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const agent = store.workspace.getSecretaryAgent();
 
   const activeRunIds = new Set(["run-takeover-live"]);
@@ -1203,6 +1206,7 @@ test("live browser_takeover resumes in-turn without creating a duplicate continu
     scheduleTick: () => {},
     isRunActive: (runId) => activeRunIds.has(runId),
   });
+  onCleanup(() => orchestrator.close());
 
   const matter = store.createBackgroundTask({
     requestId: "req-matter-takeover-live",
@@ -1223,6 +1227,7 @@ test("live browser_takeover resumes in-turn without creating a duplicate continu
     resolveApproval: (approvalId, status, note, chosenOptionId) =>
       orchestrator.resolveApproval(approvalId, status, note, chosenOptionId, "desktop"),
   });
+  onCleanup(() => manager.closeAll());
 
   const liveSubmission = store.begin({
     requestId: "req-run-takeover-live",

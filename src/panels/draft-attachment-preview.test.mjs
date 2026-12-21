@@ -13,26 +13,33 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../..");
 
-test("draftAttachmentStreamUrl builds a keyline-artifact /_draft/ URL preserving extension and params", () => {
-  const url = draftAttachmentStreamUrl({
-    contextId: "ctx-123",
-    id: "att-456",
-    name: "设计稿 final.PNG",
-  });
-  assert.equal(
-    url,
-    "keyline-artifact://localhost/_draft/file.png?contextId=ctx-123&id=att-456",
-  );
+test("draftAttachmentStreamUrl builds a keyline-artifact /_draft/ URL preserving extension and params", (t) => {
+  for (const [platform, origin] of [
+    ["MacIntel", "keyline-artifact://localhost"],
+    ["Win32", "http://keyline-artifact.localhost"],
+  ]) {
+    t.mock.getter(navigator, "platform", () => platform);
+    const url = draftAttachmentStreamUrl({
+      contextId: "ctx-123",
+      id: "att-456",
+      name: "设计稿 final.PNG",
+    });
+    assert.equal(
+      url,
+      origin + "/_draft/file.png?contextId=ctx-123&id=att-456",
+    );
 
-  const noExt = draftAttachmentStreamUrl({
-    contextId: "ctx-1",
-    id: "att-2",
-    name: "README",
-  });
-  assert.equal(
-    noExt,
-    "keyline-artifact://localhost/_draft/file?contextId=ctx-1&id=att-2",
-  );
+    const noExt = draftAttachmentStreamUrl({
+      contextId: "ctx-1",
+      id: "att-2",
+      name: "README",
+    });
+    assert.equal(
+      noExt,
+      origin + "/_draft/file?contextId=ctx-1&id=att-2",
+    );
+    t.mock.restoreAll();
+  }
 });
 
 test("bytesToBase64 and base64ToBytes round-trip arbitrary binary payloads cleanly", () => {

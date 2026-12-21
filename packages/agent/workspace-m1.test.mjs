@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -9,13 +8,8 @@ import { describeMemoryScope } from "./memory-scope.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID } from "./protocol.ts";
 import { LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/index.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-m1-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function createMockExternalCli(dir) {
   const logFile = join(dir, "mock-cli-requests.jsonl");
@@ -50,9 +44,10 @@ if (input.includes("PPT-ROLE-TAG")) {
 }
 
 test("migrates a populated v1 agent.sqlite to v2 without data loss and stays idempotent", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const dbPath = join(dir, "agent.sqlite");
   const legacy = new DatabaseSync(dbPath);
+  const unregisterLegacyCleanup = onCleanup(() => legacy.close());
   const at = 1_700_000_000_000;
   legacy.exec(`
     PRAGMA foreign_keys = ON;
@@ -93,8 +88,10 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
   legacy.prepare(`INSERT INTO background_tasks VALUES ('task-1', 'bg-1', '旧后台任务', '分析日志', '[]', 'completed', NULL, 'run-1', NULL, NULL, NULL, ?, ?, ?, NULL, 'msg-u1')`).run(at + 20, at, at + 20);
   legacy.prepare(`INSERT INTO task_schedules VALUES ('sched-1', 'sc-1', '每日巡检', '汇总状态', ?, 'Asia/Shanghai', 'daily', 1, ?, ?, ?)`).run(at + 1000, at + 1000, at, at);
   legacy.close();
+  unregisterLegacyCleanup();
 
   const store = new AgentStore(dir);
+  const unregisterStoreCleanup = onCleanup(() => store.close());
   try {
     const providers = store.workspace.listProviders();
     assert.equal(providers.length, 0, "fresh workspace should not seed legacy builtin_api provider");
@@ -120,21 +117,26 @@ test("migrates a populated v1 agent.sqlite to v2 without data loss and stays ide
     assert.equal(snapshot.schedules?.[0].targetAgentId, DEFAULT_AGENT_ID);
   } finally {
     store.close();
+    unregisterStoreCleanup();
   }
 
   // Re-opening must be idempotent and report LATEST_LOCAL_SCHEMA_VERSION.
   const verify = new DatabaseSync(dbPath);
+  const unregisterVerifyCleanup = onCleanup(() => verify.close());
   assert.equal(verify.prepare("PRAGMA user_version").get().user_version, LATEST_LOCAL_SCHEMA_VERSION);
   verify.close();
+  unregisterVerifyCleanup();
   const reopened = new AgentStore(dir);
+  const unregisterReopenedCleanup = onCleanup(() => reopened.close());
   assert.equal(reopened.snapshot().runs.length, 1);
   reopened.close();
+  unregisterReopenedCleanup();
 });
 
 test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review escalation and approvals", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   const ws = store.workspace;
   seedTestTeam(ws);
 
@@ -276,15 +278,13 @@ test("enforces workspace CRUD, DAG cycle rejection, mailbox maxHops, review esca
 });
 
 test("isolates multi-channel conversations, restarts, and custom agent prompts via external CLI", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const cli = createMockExternalCli(dir);
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const snapshots = [];
   const engine = new AgentEngine(store, async () => ({}), (snap) => snapshots.push(snap));
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const provider = engine.handle("runtime_provider_upsert", {
     id: "rt:mock-cli",
@@ -372,10 +372,10 @@ test("isolates multi-channel conversations, restarts, and custom agent prompts v
 });
 
 test("isolates specialist personas and migrates legacy builtin_api DB cleanly", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const cli = createMockExternalCli(dir);
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
   seedTestTeam(store.workspace);
 
   const provider = store.workspace.upsertProvider({
@@ -410,7 +410,7 @@ test("isolates specialist personas and migrates legacy builtin_api DB cleanly", 
   });
 
   const engine = new AgentEngine(store, async () => ({ entries: [] }), () => {});
-  t.after(() => engine.close());
+  onCleanup(() => engine.close());
 
   const waitCompleted = async (channelId, runId) => {
     const deadline = Date.now() + 8_000;
@@ -445,13 +445,11 @@ test("isolates specialist personas and migrates legacy builtin_api DB cleanly", 
 });
 
 test("runtime_discover and runtime_probe clear stale versions and unavailable cached providers", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   // Insert a stale custom provider pointing at a missing binary with an old cached version
   store.workspace.upsertProvider({
@@ -488,7 +486,7 @@ test("runtime_discover and runtime_probe clear stale versions and unavailable ca
 });
 
 test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-referencing org data intact", async (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m1-");
   const dbPath = join(dir, "agent.sqlite");
   const now = 1_796_700_000_000;
 
@@ -496,6 +494,7 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
   // including ON DELETE CASCADE child tables (partner_bindings, external_channel_links)
   // and ON DELETE SET NULL child tables (external_actor_aliases).
   const seed = new DatabaseSync(dbPath);
+  const unregisterSeedCleanup = onCleanup(() => seed.close());
   seed.exec(`
     PRAGMA foreign_keys = ON;
     CREATE TABLE organizations (
@@ -723,14 +722,13 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
     PRAGMA user_version = 10;
   `);
   seed.close();
+  unregisterSeedCleanup();
 
   // Opening AgentStore must migrate cleanly under Node's default PRAGMA foreign_keys = 1.
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const bundle = await engine.handle("channel_workspace_bundle", { channelId: "channel:lead" });
   assert.equal(bundle.organizations.length, 1);
@@ -746,7 +744,7 @@ test("migrates legacy builtin_api, per-org slug, and approval schemas with FK-re
 
   // Verify no ON DELETE CASCADE / SET NULL data loss occurred and FK enforcement is restored.
   const checkDb = new DatabaseSync(dbPath, { readOnly: true });
-  t.after(() => checkDb.close());
+  onCleanup(() => checkDb.close());
   assert.deepEqual(checkDb.prepare("PRAGMA foreign_key_check").all(), []);
   const endpoint = store.connectors.getEndpoint("ep:1");
   assert.equal(endpoint.credentialKey, "connector:ep:1");

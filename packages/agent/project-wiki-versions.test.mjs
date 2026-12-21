@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
@@ -10,12 +9,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { ensureProjectWikiScaffold, readProjectWikiFile, resolveProjectWikiRoot } from "./project-wiki.ts";
 import { applyProjectWikiCuratorOperations, curateProjectWikiWithCompleter } from "./project-wiki-curator.ts";
 import { AgentEngine } from "./engine.ts";
-
-function makeTempDir(t, prefix = "keyline-wiki-ver-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function setupOrgAndProject(store) {
   const org = store.workspace.upsertOrganization({ name: "WikiVer Org" });
@@ -40,9 +34,9 @@ function setupOrgAndProject(store) {
 }
 
 test("atomic revisions, external edit auto-baseline, optimistic lock, diff, trace, and rollbacks", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project, orgWsDir } = setupOrgAndProject(store);
   const { path: wikiRoot } = resolveProjectWikiRoot(orgWsDir, project);
@@ -180,9 +174,9 @@ test("atomic revisions, external edit auto-baseline, optimistic lock, diff, trac
 });
 
 test("matter rollback detects later conflicts and restores cleanly when unconflicted", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project, orgWsDir } = setupOrgAndProject(store);
   store.wikiVersions.applyChangeset({
@@ -234,9 +228,9 @@ test("matter rollback detects later conflicts and restores cleanly when unconfli
 });
 
 test("binary assets use meta_only blobs and curator commits atomically", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   const binSrc = join(dir, "sample.pdf");
@@ -285,9 +279,9 @@ test("binary assets use meta_only blobs and curator commits atomically", (t) => 
 });
 
 test("MCP project_wiki_write (patch + optimistic lock), project_wiki_read(revision), and project_wiki_history work end-to-end", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { agent, project } = setupOrgAndProject(store);
   const channel = store.workspace.ensureAgentDirectChannel(agent);
@@ -405,9 +399,9 @@ test("MCP project_wiki_write (patch + optimistic lock), project_wiki_read(revisi
 });
 
 test("L1 curator cannot overwrite L3 locked headings and diverts to staged proposal, while appending new section succeeds", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   // User authors L3 doc with locked heading "认证红线"
@@ -467,11 +461,12 @@ test("L1 curator cannot overwrite L3 locked headings and diverts to staged propo
 });
 
 test("auditWikiHealth surfaces broken links, duplicate headings, and L3 stats; export/import revision log is idempotent", (t) => {
-  const dirA = makeTempDir(t, "keyline-wiki-audit-a-");
-  const dirB = makeTempDir(t, "keyline-wiki-audit-b-");
-  const storeA = new AgentStore(dirA);
-  const storeB = new AgentStore(dirB);
-  t.after(() => { storeA.close(); storeB.close(); });
+  const fixtureA = createTemporaryDirectory(t, "keyline-wiki-audit-a-");
+  const storeA = new AgentStore(fixtureA.dir);
+  fixtureA.onCleanup(() => storeA.close());
+  const fixtureB = createTemporaryDirectory(t, "keyline-wiki-audit-b-");
+  const storeB = new AgentStore(fixtureB.dir);
+  fixtureB.onCleanup(() => storeB.close());
 
   const { project: projA, orgWsDir: wsA } = setupOrgAndProject(storeA);
   const { project: projB } = setupOrgAndProject(storeB);
@@ -514,9 +509,9 @@ test("auditWikiHealth surfaces broken links, duplicate headings, and L3 stats; e
 });
 
 test("first-time external baseline is L1 (unlocked), while subsequent external edits lock only touched headings", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   const { path: wikiRoot } = resolveProjectWikiRoot(orgWsDir, project);
@@ -586,9 +581,9 @@ test("first-time external baseline is L1 (unlocked), while subsequent external e
 });
 
 test("L3 allows purely additive appends on locked sections and headerless docs while blocking rewrites/deletes", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   store.wikiVersions.applyChangeset({
@@ -682,13 +677,11 @@ test("L3 allows purely additive appends on locked sections and headerless docs w
 });
 
 test("setFileProtection unlocks headings/docs, proposal approval stays L2, and curator prompt surfaces locked headings", async (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   store.wikiVersions.applyChangeset({
@@ -811,9 +804,9 @@ test("setFileProtection unlocks headings/docs, proposal approval stays L2, and c
 });
 
 test("initialize migrates legacy false-L3 initial external baselines and approval loops while preserving manual edits", (t) => {
-  const dir = makeTempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-ver-");
   let store = new AgentStore(dir);
-  t.after(() => store.close());
+  let unregisterStore = onCleanup(() => store.close());
 
   const { project, orgWsDir } = setupOrgAndProject(store);
   const db = store.db;
@@ -876,7 +869,9 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
   // runs the legacy wiki trust migration cleanly inside its managed transaction.
   store.db.exec("PRAGMA user_version = 10;");
   store.close();
+  unregisterStore();
   store = new AgentStore(dir);
+  unregisterStore = onCleanup(() => store.close());
 
   const headA = store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md");
   assert.equal(headA?.trustLevel, 1);
@@ -892,7 +887,9 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
 
   // Reopening a second time at v11 is a zero-migration idempotent no-op.
   store.close();
+  unregisterStore();
   store = new AgentStore(dir);
+  unregisterStore = onCleanup(() => store.close());
   assert.deepEqual(store.migrationReport.appliedVersions, []);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.trustLevel, 1);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);

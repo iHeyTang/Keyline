@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import {
   MEMORY_UPDATES_FILENAME,
   applyCliMemoryUpdatesFile,
@@ -12,12 +12,6 @@ import {
   buildUnifiedMemoryPrompt,
   providerSupportsKeylineMcp,
 } from "./unified-memory.ts";
-
-function makeTempDir(t, prefix) {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 function makeAgent(overrides = {}) {
   return {
@@ -141,9 +135,9 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
 });
 
 test("applyCliMemoryUpdatesFile syncs save/forget, enforces scopes, blocks secrets, and cleans up", (t) => {
-  const dir = makeTempDir(t, "keyline-mem-sync-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mem-sync-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const agentShared = makeAgent({ id: "agent:shared", memoryMode: "shared_global" });
   const agentPrivateWrite = makeAgent({ id: "agent:priv", memoryMode: "read_global_write_private" });
@@ -217,9 +211,9 @@ test("applyCliMemoryUpdatesFile syncs save/forget, enforces scopes, blocks secre
 });
 
 test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scopes", async (t) => {
-  const dir = makeTempDir(t, "keyline-mcp-mem-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-mcp-mem-");
   const store = new AgentStore(dir);
-  t.after(() => store.close());
+  onCleanup(() => store.close());
 
   const mcp = new LocalMcpBridge(store, {
     delegateTask: () => { throw new Error("unused"); },
@@ -228,7 +222,7 @@ test("LocalMcpBridge exposes memory_propose and memory_forget and enforces scope
     requestApproval: async () => "approved",
     reviewSubtask: () => { throw new Error("unused"); },
   });
-  t.after(() => mcp.close());
+  onCleanup(() => mcp.close());
 
   const agent = makeAgent({ id: "agent:mcp-mem", memoryMode: "shared_global" });
   const ownerIssued = await mcp.issueToken({

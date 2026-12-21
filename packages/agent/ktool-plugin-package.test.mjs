@@ -126,7 +126,8 @@ test("ktool ZIP v2 round-trips binary assets & executable bits, enforces SHA-256
     const exportedSeed = zipEntries.find((e) => e.name === "assets/seed.bin");
     assert.deepEqual(exportedSeed?.data, Buffer.from([0x00, 0xff, 0x10, 0x89, 0x42]));
     const exportedSh = zipEntries.find((e) => e.name === "scripts/helper.sh");
-    assert.equal(exportedSh?.executable, true);
+    const sourceExecutable = Boolean(lstatSync(shPath).mode & 0o111);
+    assert.equal(exportedSh?.executable, sourceExecutable);
 
     // 4. Inspect exported .ktool ZIP -> detects upgrade & verified SHA-256 checksums
     const zipPreview = await engine.handle("tool_inspect_import", { archiveBase64: exportedRpc.archiveBase64 });
@@ -172,10 +173,9 @@ test("ktool ZIP v2 round-trips binary assets & executable bits, enforces SHA-256
     // 8. Re-importing ZIP preserves executable bit on disk
     const reimported = await engine.handle("tool_import_ktool", { archiveBase64: exportedRpc.archiveBase64 });
     assert.equal(reimported.id, installed.id);
-    if (process.platform !== "win32") {
-      const mode = lstatSync(join(reimported.packageDir, "scripts", "helper.sh")).mode;
-      assert.notEqual(mode & 0o111, 0);
-    }
+    const reimportedScript = join(reimported.packageDir, "scripts", "helper.sh");
+    assert.deepEqual(readFileSync(reimportedScript), readFileSync(shPath));
+    assert.equal(Boolean(lstatSync(reimportedScript).mode & 0o111), sourceExecutable);
   } finally {
     engine.close();
     store.close();

@@ -1,4 +1,4 @@
-import { resolve as resolvePath } from "node:path";
+import { posix, resolve as resolvePath } from "node:path";
 
 export type ShellRmRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
 
@@ -643,7 +643,8 @@ function isSafeDeviceTempPath(path: string, allowInnerWildcard: boolean): boolea
 function normalizeCwdPath(cwd?: string): string | undefined {
   const trimmed = cwd?.trim();
   if (!trimmed) return undefined;
-  const resolved = resolvePath(trimmed).replace(/\/+/g, "/").replace(/\/$/, "");
+  const absolute = trimmed.startsWith("/") ? posix.resolve(trimmed) : resolvePath(trimmed);
+  const resolved = absolute.replace(/\/+/g, "/").replace(/\/$/, "");
   if (!resolved || resolved === "/") return undefined;
   return resolved;
 }

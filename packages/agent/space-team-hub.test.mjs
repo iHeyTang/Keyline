@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { listInstalledTemplates } from "./template-pack.ts";
-
-function makeTempDir(t, prefix = "kl-space-hub-") {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 /**
  * Pure in-memory Keyline-Cloud Spaces + Space Hub HTTP fetch handler (no TCP ports required).
@@ -354,13 +346,11 @@ test("Space Hub E2E: offline local space -> lazy cloud bind -> publish -> invite
   });
 
   // Alice's Keyline desktop instance
-  const aliceDir = makeTempDir(t, "kl-alice-");
-  const aliceStore = new AgentStore(aliceDir);
+  const aliceFixture = createTemporaryDirectory(t, "kl-alice-");
+  const aliceStore = new AgentStore(aliceFixture.dir);
+  aliceFixture.onCleanup(() => aliceStore.close());
   const aliceEngine = new AgentEngine(aliceStore, async () => ({}), () => {});
-  t.after(() => {
-    aliceEngine.close();
-    aliceStore.close();
-  });
+  aliceFixture.onCleanup(() => aliceEngine.close());
 
   // 1. Alice works completely offline without signing in: creates local Space + Skill
   const aliceOrg = aliceEngine.handle("organization_upsert", {
@@ -425,13 +415,11 @@ test("Space Hub E2E: offline local space -> lazy cloud bind -> publish -> invite
   assert.ok(invRes.invite.code);
 
   // 4. Bob's Keyline desktop instance signs in, previews invite, and joins -> materializes local Organization automatically
-  const bobDir = makeTempDir(t, "kl-bob-");
-  const bobStore = new AgentStore(bobDir);
+  const bobFixture = createTemporaryDirectory(t, "kl-bob-");
+  const bobStore = new AgentStore(bobFixture.dir);
+  bobFixture.onCleanup(() => bobStore.close());
   const bobEngine = new AgentEngine(bobStore, async () => ({}), () => {});
-  t.after(() => {
-    bobEngine.close();
-    bobStore.close();
-  });
+  bobFixture.onCleanup(() => bobEngine.close());
 
   await bobEngine.handle("cloud_auth_verify_code", {
     email: "bob@keyline.test",
@@ -530,14 +518,11 @@ test("team creation, joining, signing back in and explicit publishing leave both
   });
   t.mock.method(globalThis, "fetch", mockFetch);
   function desktop(user) {
-    const dir = mkdtempSync(join(tmpdir(), "kl-team-directory-"));
+    const { dir, onCleanup } = createTemporaryDirectory(t, "kl-team-directory-");
     const store = new AgentStore(dir);
+    onCleanup(() => store.close());
     const engine = new AgentEngine(store, async () => ({}), () => {});
-    t.after(() => {
-      engine.close();
-      store.close();
-      rmSync(dir, { recursive: true, force: true });
-    });
+    onCleanup(() => engine.close());
     const login = () => engine.handle("cloud_auth_verify_code", {
       serverUrl: baseUrl, email: user + "@keyline.test", code: "123456",
     });
@@ -635,7 +620,11 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
   const { mockFetch, baseUrl } = createMockSpaceCloudFetch();
   const previous = process.env.KEYLINE_DISABLE_AUTO_SYNC;
   process.env.KEYLINE_DISABLE_AUTO_SYNC = "1";
-  const dir = mkdtempSync(join(tmpdir(), "kl-team-files-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-team-files-");
+  onCleanup(() => {
+    if (previous === undefined) delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
+    else process.env.KEYLINE_DISABLE_AUTO_SYNC = previous;
+  });
   const capabilities = ["spaces.v1", "marketplace.v1"];
   const calls = [];
   const bytes = Buffer.from([0, 10, 13, 127, 128, 200, 255]);
@@ -675,14 +664,9 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
     return mockFetch(input, init);
   });
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-    if (previous === undefined) delete process.env.KEYLINE_DISABLE_AUTO_SYNC;
-    else process.env.KEYLINE_DISABLE_AUTO_SYNC = previous;
-  });
+  onCleanup(() => engine.close());
   await engine.handle("cloud_auth_verify_code", { email: "alice@keyline.test", code: "123456", serverUrl: baseUrl });
   const { space } = await engine.handle("team_create", { name: "Files" });
   const spaceId = space.id;

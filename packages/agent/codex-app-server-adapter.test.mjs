@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   CODEX_EXECUTION_EFFICIENCY_GUIDANCE,
@@ -14,6 +13,8 @@ import {
   parseCodexMcpElicitationParams,
   runCodexViaAppServer,
 } from "./codex-app-server-adapter.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 function makeBaseOptions(dir, executable, overrides = {}) {
   const controller = new AbortController();
@@ -55,8 +56,8 @@ function makeBaseOptions(dir, executable, overrides = {}) {
 }
 
 test("Codex App Server isolates sub-agent turns, text, tools, errors, usage, and preserves root steer & sub-agent approvals", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-subagent-iso-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-subagent-iso-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCodex = join(dir, "mock-codex-subagents.mjs");
   writeFileSync(mockCodex, `#!/usr/bin/env node
@@ -390,8 +391,8 @@ rl.on("line", (line) => {
 });
 
 test("Codex App Server promotes prior root agentMessage when a new agentMessage starts and falls back to turn.items", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-msg-boundary-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-msg-boundary-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCodex = join(dir, "mock-codex-msgs.mjs");
   writeFileSync(mockCodex, `#!/usr/bin/env node
@@ -565,8 +566,8 @@ test("parseCodexMcpElicitationParams and buildCodexMcpElicitationResponse handle
 });
 
 test("Codex App Server caches in-turn MCP elicitation session grants and auto-approves simple confirmations in full_auto", async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-mcp-elicit-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-mcp-elicit-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCodex = join(dir, "mock-codex-elicit.mjs");
   writeFileSync(mockCodex, `#!/usr/bin/env node
@@ -818,8 +819,8 @@ test("Codex App Server applies low effort in quickMode (with fallback), appends 
   assert.equal(composeCodexDeveloperInstructions(normalDev, false), normalDev, "efficiency guidance must be idempotent");
   assert.equal(composeCodexDeveloperInstructions("BASE_ROLE", true), "BASE_ROLE", "quickMode must skip efficiency block");
 
-  const dir = mkdtempSync(join(tmpdir(), "keyline-codex-quick-effort-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-quick-effort-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCodex = join(dir, "mock-codex-effort.mjs");
   writeFileSync(mockCodex, `#!/usr/bin/env node

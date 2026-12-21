@@ -29,6 +29,7 @@ import { parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { trackChildProcesses } from "./test-child-processes.mjs";
 
 const SAMPLE_VARS = {
   cwd: "/tmp/keyline-org-workspace",
@@ -1067,8 +1068,9 @@ test("classifyAcpPermissionRequest classifies actions accurately and enforces Ex
   );
 });
 
-test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-acp-pool-"));
+test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-pool-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockAcp = join(dir, "mock-acp.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1180,7 +1182,6 @@ rl.on("line", (line) => {
     assert.equal(adapter.warmProcessCount(), 0);
   } finally {
     adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1255,6 +1256,7 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
 
 test("Codex App Server passes developerInstructions on thread/start & thread/resume without duplicating systemContext in turn/start", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-devinst-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1359,6 +1361,7 @@ rl.on("line", (line) => {
 test("AcpLocalAdapter sends systemContext once on fresh session, skips on unchanged resume, and refreshes on change", async (t) => {
   clearDeliveredSystemContextCache();
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-sysdedup-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockAcp = join(dir, "mock-acp-dedup.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1454,6 +1457,7 @@ rl.on("line", (line) => {
 
 test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-syssep-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockClaude = join(dir, process.platform === "win32" ? "claude.mjs" : "claude");
   writeFileSync(mockClaude, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1541,6 +1545,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter suppresses historical session/load replay updates and prefers session/resume when advertised", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-replay-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockLoadOnly = join(dir, "mock-acp-load.mjs");
   writeFileSync(mockLoadOnly, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1685,6 +1690,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter promotes pre-tool progress narration to thinking instead of concatenating it into finalText", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-narration-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockNarration = join(dir, "mock-acp-narration.mjs");
   writeFileSync(mockNarration, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1765,6 +1771,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter preserves streamed final answer when an earlier background tool completes late", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-late-tool-end-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockLateTool = join(dir, "mock-acp-late-tool.mjs");
   writeFileSync(mockLateTool, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -1856,6 +1863,7 @@ rl.on("line", (line) => {
 
 test("CliProcessAdapter preserves streamed answer on late tool_end while still promoting pre-tool narration before one-shot tools", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-late-tool-end-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCli = join(dir, "mock-cli-late-tool.mjs");
   writeFileSync(mockCli, `#!/usr/bin/env node
@@ -1934,6 +1942,7 @@ console.log(JSON.stringify({ type: "item.completed", item: { id: "msg-ack", type
 
 test("Codex App Server keeps sandboxPolicy.writableRoots stable across turns when stableWritableDir is provided", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-stable-roots-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockCodex = join(dir, process.platform === "win32" ? "codex.mjs" : "codex");
   writeFileSync(mockCodex, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -2055,6 +2064,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter prefers HTTP MCP when advertised, refreshes rotated per-run tokens on warm resume, and falls back to stdio otherwise", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-mcp-http-");
+  trackChildProcesses(t, dir, onCleanup);
   const mockHttpAcp = join(dir, "mock-http-acp.mjs");
   writeFileSync(mockHttpAcp, `#!/usr/bin/env node
 import { createInterface } from "node:readline";
@@ -2228,6 +2238,7 @@ rl.on("line", (line) => {
 
 test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-activity-timeout-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockAcp = join(dir, "mock-acp-timeout.mjs");
   writeFileSync(mockAcp, `#!/usr/bin/env node
@@ -2416,6 +2427,7 @@ rl.on("line", (line) => {
 
 test("CliProcessAdapter renews inactivity timeout on active stdout and fails quickly on silent hang", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-activity-timeout-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const mockCli = join(dir, "mock-cli-timeout.mjs");
   writeFileSync(mockCli, `#!/usr/bin/env node
@@ -2513,6 +2525,7 @@ if (mode.includes("cli-active-1")) {
 
 test("CliProcessAdapter forwards request.extraWritableDirs in non-readonly modes and omits them in readonly mode", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-extra-writable-");
+  trackChildProcesses(t, dir, onCleanup);
 
   const larkConfigDir = join(dir, ".lark-cli");
   const larkTokenDir = join(dir, "lark-token-store");

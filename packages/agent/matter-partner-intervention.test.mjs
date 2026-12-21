@@ -1,16 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-
-function tempDir(t) {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-partner-intervene-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function startRunForTask(store, task, agentId, channelId) {
   return store.begin({
@@ -23,13 +15,11 @@ function startRunForTask(store, task, agentId, channelId) {
 }
 
 test("matter_instruct routes @mentioned partner directly to intervene inside the current matter", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-partner-intervene-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "测试任务内伙伴介入" });
   const project = engine.handle("project_upsert", { orgId: org.id, name: "Superun iOS" });
@@ -128,13 +118,11 @@ test("matter_instruct routes @mentioned partner directly to intervene inside the
 });
 
 test("matter_instruct with deliveryMode=auto never steers a different running partner when @mentioning another partner", (t) => {
-  const dir = tempDir(t);
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-partner-intervene-");
   const store = new AgentStore(dir);
+  onCleanup(() => store.close());
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(() => {
-    engine.close();
-    store.close();
-  });
+  onCleanup(() => engine.close());
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "测试插话隔离" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, name: "superun 开发工程师", description: "研发" });
