@@ -5889,34 +5889,6 @@
   color: var(--pp-ink-faint);
 }
 
-.pp-task-rail-jump {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  color: var(--keyline-accent);
-  cursor: pointer;
-}
-
-.pp-task-rail-jump > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.pp-task-rail-item:not([data-unseen]):not(:hover) .pp-task-rail-jump:not(:focus-visible) {
-  color: var(--keyline-text-secondary);
-}
-
-.pp-task-rail-jump:is(:hover, :focus-visible) {
-  color: var(--keyline-accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
 .pp-task-jump-notice {
   display: flex;
   flex-wrap: wrap;

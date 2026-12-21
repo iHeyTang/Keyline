@@ -59,6 +59,28 @@ test("project task rail only offers Quick Actions and Automations with legacy to
   assert.match(render(TasksView, { ...props, showShortcuts: true }), /活动摘要/);
 });
 
+test("task rail descriptions stay plain text for files, documents, approvals and URLs", async () => {
+  const { TasksView } = await views;
+  const matter = (id, overrides) => ({
+    task: { id, title: id, text: "", status: "completed", updatedAt: 10 },
+    matterPhase: "completed", disposition: "needs_action", lastDeliveredAt: 10,
+    pendingDecisionCount: 0, ...overrides,
+  });
+  const rail = render(TasksView, {
+    agents: [], schedules: [],
+    approvals: [{ id: "request", rootTaskId: "decision", status: "pending", title: "确认发送报告" }],
+    matters: [
+      matter("file", { latestDeliverable: { kind: "artifact", id: "html", name: "图册.html" }, lastViewedAt: 11 }),
+      matter("doc", { latestDeliverable: { kind: "document", id: "report", title: "报告", revision: 3 } }),
+      matter("decision", { pendingDecisionCount: 1 }),
+      matter("summary", { bossSummary: "详见 https://example.org" }),
+    ],
+  });
+  const descriptions = [...rail.matchAll(/<span class="pp-task-rail-meta-text"[^>]*>([^<]*)<\/span>/g)];
+  assert.deepEqual(descriptions.map(match => match[1]).sort(),
+    ["图册.html", "报告 · v3", "确认发送报告", "详见 https://example.org"].sort());
+});
+
 test("legacy tools are available together without a project, including after archival", async () => {
   const { ToolsWorkspaceView, ToolSettingsModal } = await views;
   for (const availableProjects of [[], projects]) {
