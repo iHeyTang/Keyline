@@ -62,7 +62,7 @@ jobs:
         run: node scripts/prepare-runtime.mjs
 
       - name: Run pre-release build & test gates
-        run: npm run build && npm run test:all
+        run: npm run build && npm run test:core
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
 

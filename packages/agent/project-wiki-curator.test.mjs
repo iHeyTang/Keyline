@@ -333,7 +333,7 @@ test("curateProjectWikiWithCompleter skips LLM call when evidence fingerprint is
   }
 });
 
-test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces bursts, enforces cooldown, and skips redundant close sweeps", async () => {
+test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces bursts, enforces cooldown, and skips redundant close sweeps", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-wiki-engine-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
@@ -364,7 +364,6 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
       description: "桌面工作台本体",
     });
 
-    // Fast deterministic debounce/cooldown timings for testing
     engine.wikiCurationTiming = {
       debounceHighMs: 40,
       debounceCloseMs: 20,
@@ -481,7 +480,13 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
     const refreshedProject = listedProjects.find((p) => p.id === project.id);
     assert.ok(refreshedProject?.wikiRevision && refreshedProject.wikiRevision > 0);
 
-    // Verify cooldown: immediate new doc revision should NOT fire before cooldownMs (220ms)
+    // Queue a new revision while the project is still cooling down, regardless
+    // of how long the preceding I/O checks took on this runner.
+    const { lastCuratedAt } = engine.readProjectWikiCuratorState(project.id);
+    assert.ok(lastCuratedAt > 0);
+    const { cooldownMs } = engine.wikiCurationTiming;
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: lastCuratedAt });
+
     nextResponse = () => JSON.stringify({
       skip: false,
       reason: "补充排查要点",
@@ -506,12 +511,13 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
       content: `${doc.content}\n\n## 补充排查\n- 修复 \`extractMatterWikiAdr\` 路径 bug，确保统一落入 \`orgWorkspaceRoot\` 并刷新 FTS 索引。`,
       authorType: "agent",
     });
-    await sleep(90);
+    t.mock.timers.tick(cooldownMs - 1);
     assert.equal(completerPrompts.length, 1, "Must respect per-project cooldown and not immediately re-invoke LLM");
 
     // Once cooldown elapses, the queued update flushes automatically
-    const ranSecond = await waitFor(() => completerPrompts.length >= 2, 1_500);
-    assert.equal(ranSecond, true, "Queued update during cooldown should flush once cooldown expires");
+    t.mock.timers.tick(1);
+    assert.equal(completerPrompts.length, 2, "Queued update during cooldown should flush once cooldown expires");
+    t.mock.timers.reset();
     await sleep(50);
     assert.equal(completerPrompts.length, 2);
     const runbookDoc = readProjectWikiFile(store.orgWorkspaceRoot(project.orgId), project, "wiki", "wiki/runbook.md");
@@ -538,6 +544,7 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
     await sleep(120);
     assert.equal(completerPrompts.length, 2, "Disabling autoCurateProjectWiki must prevent LLM calls");
   } finally {
+    t.mock.timers.reset();
     await engine.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });

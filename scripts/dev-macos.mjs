@@ -552,13 +552,10 @@ async function main() {
   const previous = installedSignature();
   const identity = signingIdentity(previous?.authority);
   const target = capture("rustc", ["--print", "host-tuple"]);
-  const kitDirectory = [join(root, "../Keyline-Official-Plugins/dist"), join(root, "../../../Keyline-Official-Plugins/dist")]
-    .find(directory => existsSync(join(directory, "catalog.json")));
   run("npm", [
     "run", "tauri", "--", "build", "--debug", "--no-sign", "--target", target,
     "--bundles", "app", "--config", "src-tauri/tauri.dev-macos.conf.json",
-  ], { ...process.env, CARGO_TARGET_DIR: targetDir, KEYLINE_HOSTS_DEV: "1",
-    KEYLINE_OFFICIAL_KITS_DIR: process.env.KEYLINE_OFFICIAL_KITS_DIR ?? kitDirectory ?? "" });
+  ], { ...process.env, CARGO_TARGET_DIR: targetDir, KEYLINE_HOSTS_DEV: "1" });
   const bundle = join(targetDir, target, "debug", "bundle", "macos", bundleName);
   const result = await installBundle(bundle, identity, previous, source, {
     stageOnly: args.includes("--stage"),
