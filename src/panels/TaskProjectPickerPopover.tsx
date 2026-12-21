@@ -29,9 +29,9 @@ export interface TaskProjectPickerPopoverProps {
   currentProjectId?: string | null;
   projects: TaskProject[];
   busy?: boolean;
-  /** Optional quick actions rendered above the project selector (context menu mode). */
+  /** When task actions are present, the project picker opens from a menu item. */
   leadingActions?: ReactNode;
-  /** Optional trailing actions rendered below the project selector (e.g., destructive Delete). */
+  /** Separate final group for destructive task actions. */
   trailingActions?: ReactNode;
   onSelectProject: (projectId: string | null) => void;
   onCreateProject?: () => void;
@@ -77,6 +77,11 @@ export function TaskProjectPickerPopover({
   const resolvedAriaLabel = ariaLabel ?? tr("移动到项目", "Move to project");
   const resolvedSectionTitle = sectionTitle ?? tr("移动到项目", "Move to project");
   const popoverRef = useRef<HTMLDivElement>(null);
+  const moveButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreMoveFocus = useRef(false);
+  const [choosingProject, setChoosingProject] = useState(false);
+  const hasActions = Boolean(leadingActions || trailingActions);
+  const showActions = hasActions && !choosingProject;
   const [pendingTarget, setPendingTarget] = useState<{ projectId: string | null; name: string | null } | null>(null);
   const [position, setPosition] = useState<FloatingMenuPosition>({
     left: 16,
@@ -88,7 +93,10 @@ export function TaskProjectPickerPopover({
   const normalizedCurrentId = normalizeTaskProjectId(currentProjectId);
 
   useEffect(() => {
-    if (!open) setPendingTarget(null);
+    if (!open) {
+      setPendingTarget(null);
+      setChoosingProject(false);
+    }
   }, [open, normalizedCurrentId]);
   const targetProjects = useMemo(
     () => selectMoveTargetProjects(projects, normalizedCurrentId),
@@ -101,11 +109,10 @@ export function TaskProjectPickerPopover({
       width: window.innerWidth,
       height: window.innerHeight,
     };
-    const hasExtraSections = Boolean(leadingActions) || Boolean(trailingActions);
     const confirmExtraHeight = pendingTarget ? 68 : 0;
-    const estimatedHeight = Math.min(
+    const estimatedHeight = showActions ? 210 : Math.min(
       400,
-      72 + targetProjects.length * 32 + (hasExtraSections ? 84 : 0) + (onCreateProject ? 38 : 0) + confirmExtraHeight,
+      72 + targetProjects.length * 32 + (onCreateProject ? 38 : 0) + confirmExtraHeight,
     );
     if (anchorPoint) {
       setPosition(
@@ -128,12 +135,26 @@ export function TaskProjectPickerPopover({
         }),
       );
     }
-  }, [align, anchorEl, anchorPoint, leadingActions, onCreateProject, pendingTarget, targetProjects.length, trailingActions]);
+  }, [align, anchorEl, anchorPoint, showActions, onCreateProject, pendingTarget, targetProjects.length]);
 
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
   }, [open, updatePosition]);
+
+  const backToActions = useCallback(() => {
+    restoreMoveFocus.current = true;
+    setPendingTarget(null);
+    setChoosingProject(false);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!open || !hasActions) return;
+    const target = restoreMoveFocus.current ? moveButtonRef.current
+      : popoverRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)');
+    restoreMoveFocus.current = false;
+    target?.focus({ preventScroll: true });
+  }, [open, hasActions, showActions]);
 
   useEffect(() => {
     if (!open) return;
@@ -145,11 +166,15 @@ export function TaskProjectPickerPopover({
       onClose();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" || (choosingProject && event.key === "ArrowLeft")) {
         event.preventDefault();
         event.stopPropagation();
         if (pendingTarget) {
           setPendingTarget(null);
+          return;
+        }
+        if (choosingProject) {
+          backToActions();
           return;
         }
         onClose();
@@ -196,11 +221,9 @@ export function TaskProjectPickerPopover({
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [anchorEl, onClose, open, pendingTarget, updatePosition]);
+  }, [anchorEl, onClose, open, pendingTarget, updatePosition, choosingProject, backToActions]);
 
   if (!open || typeof document === "undefined") return null;
-
-  const isContextMenu = Boolean(anchorPoint);
 
   const handleChooseProject = (nextProjectId: string | null, nextProjectName: string | null) => {
     if (isSameTaskProject(normalizedCurrentId, nextProjectId)) {
@@ -224,9 +247,9 @@ export function TaskProjectPickerPopover({
       ref={popoverRef}
       className="pp-task-filter-popover pp-task-move-popover"
       role="menu"
-      aria-label={resolvedAriaLabel}
+      aria-label={choosingProject ? resolvedSectionTitle : resolvedAriaLabel}
       data-placement={position.placement}
-      data-context-menu={isContextMenu || undefined}
+      data-context-menu={showActions || undefined}
       style={{
         left: position.left,
         ...(position.top !== undefined ? { top: position.top } : {}),
@@ -236,27 +259,59 @@ export function TaskProjectPickerPopover({
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
     >
-      {!isContextMenu && (
+      {choosingProject ? (
+        <button
+          type="button"
+          className="pp-task-filter-item"
+          role="menuitem"
+          aria-label={tr("返回任务操作", "Back to task actions")}
+          onClick={backToActions}
+        >
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M10 3.5 5.5 8l4.5 4.5" />
+          </svg>
+          <span className="pp-task-filter-label">{resolvedSectionTitle}</span>
+        </button>
+      ) : !showActions && (
         <div className="pp-task-filter-head">
           <span className="pp-task-filter-head-title">{resolvedSectionTitle}</span>
         </div>
       )}
 
       <div className="pp-task-filter-scroll">
-        {leadingActions && (
+        {showActions && leadingActions && (
           <div className="pp-task-filter-section">
             {leadingActions}
           </div>
         )}
 
-        {hasProjectSection && (
-          <div
-            className="pp-task-filter-section"
-            data-divided={Boolean(leadingActions) || undefined}
+        {showActions && hasProjectSection && (
+          <button
+            ref={moveButtonRef}
+            type="button"
+            role="menuitem"
+            className="pp-task-filter-item"
+            disabled={busy}
+            onClick={() => setChoosingProject(true)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight") {
+                e.preventDefault();
+                setChoosingProject(true);
+              }
+            }}
           >
-            {isContextMenu && (
-              <div className="pp-task-filter-section-label">{resolvedSectionTitle}</div>
-            )}
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
+              <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
+            </svg>
+            <span className="pp-task-filter-label">{resolvedSectionTitle}</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M6 3.5 10.5 8 6 12.5" />
+            </svg>
+          </button>
+        )}
+        {!showActions && hasProjectSection && (
+          <div className="pp-task-filter-section">
             <button
               type="button"
               className="pp-task-filter-item"
@@ -308,8 +363,8 @@ export function TaskProjectPickerPopover({
           </div>
         )}
 
-        {trailingActions && (
-          <div className="pp-task-filter-section" data-divided="true">
+        {showActions && trailingActions && (
+          <div className="pp-task-filter-section" data-divided={Boolean(leadingActions || hasProjectSection) || undefined}>
             {trailingActions}
           </div>
         )}
@@ -342,7 +397,7 @@ export function TaskProjectPickerPopover({
             </button>
           </div>
         </div>
-      ) : onCreateProject ? (
+      ) : !showActions && onCreateProject ? (
         <div className="pp-task-filter-foot">
           <button
             type="button"

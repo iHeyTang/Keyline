@@ -501,6 +501,14 @@ function shortFolderTail(rawPath: string): string {
   return normalized || rawPath;
 }
 
+type TaskRailPopup = {
+  matterId: string;
+  kind: "menu" | Exclude<TaskConfirmActionKind, "stop">;
+} & (
+  | { anchorEl: HTMLElement; anchorPoint?: never }
+  | { anchorPoint: { x: number; y: number }; anchorEl?: never }
+);
+
 export const TasksView = memo(function TasksView({
   matters,
   projects = [],
@@ -790,33 +798,12 @@ export const TasksView = memo(function TasksView({
   const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
 
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
-  const [movePopover, setMovePopover] = useState<{ matterId: string; anchorEl: HTMLElement } | null>(null);
-  const [contextMenu, setContextMenu] = useState<{ matterId: string; x: number; y: number } | null>(null);
-  const [confirmPopover, setConfirmPopover] = useState<{
-    matterId: string;
-    kind: TaskConfirmActionKind;
-    anchorEl?: HTMLElement;
-    anchorPoint?: { x: number; y: number };
-  } | null>(null);
+  const [railPopup, setRailPopup] = useState<TaskRailPopup | null>(null);
+  const closeRailPopup = useCallback(() => setRailPopup(null), []);
   const [renamingMatter, setRenamingMatter] = useState<{ matterId: string; value: string; original: string } | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameCommitLockRef = useRef(false);
   const renameImeGuardRef = useRef(createImeCompositionGuard());
-  const closeMovePopover = useCallback(() => setMovePopover(null), []);
-  const closeContextMenu = useCallback(() => setContextMenu(null), []);
-  const closeConfirmPopover = useCallback(() => setConfirmPopover(null), []);
-  const toggleRailActionConfirm = useCallback(
-    (matterId: string, kind: TaskConfirmActionKind, anchorEl: HTMLElement) => {
-      setMovePopover(null);
-      setContextMenu(null);
-      setConfirmPopover((curr) => (
-        curr?.matterId === matterId && curr.kind === kind && curr.anchorEl === anchorEl
-          ? null
-          : { matterId, kind, anchorEl }
-      ));
-    },
-    [],
-  );
 
   useEffect(() => {
     if (!renamingMatter?.matterId) return;
@@ -1500,6 +1487,23 @@ export const TasksView = memo(function TasksView({
 
   const canCreateProjectFromPicker = Boolean(onCreateProjectForMatter || onCreateProject);
 
+  const taskMenuOptions = (matter: MatterSummary, state = resolveMatterInteractionState(matter)) => {
+    const canMove = Boolean(
+      onMoveMatterToProject && (activeProjects.length > 0 || matter.task.projectId || canCreateProjectFromPicker),
+    );
+    const setupPending = isPartnerSetupPending(matter);
+    const canComplete = !setupPending && canMarkMatterComplete(state);
+    const canShelve = !setupPending && canShelveMatter(state);
+    const canResume = !setupPending && state === "waiting";
+    const canReopen = !setupPending && state === "closed";
+    const hasLeading = Boolean(
+      onRenameMatter
+      || (onRequestWaitMatter && (canShelve || canResume))
+      || (onSetMatterDisposition && (canComplete || canShelve || canResume || canReopen)),
+    );
+    return { canMove, canComplete, canShelve, canResume, canReopen, hasLeading };
+  };
+
   const renderSidebarMatterItem = (matter: MatterSummary) => {
     const owner = agentsById.get(matter.ownerAgentId);
     const matterProject = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
@@ -1507,13 +1511,9 @@ export const TasksView = memo(function TasksView({
     const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
     const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
-    const canMoveProject = Boolean(
-      onMoveMatterToProject && (activeProjects.length > 0 || matter.task.projectId || canCreateProjectFromPicker),
-    );
-    const isMovePopoverOpen = movePopover?.matterId === matter.task.id;
-    const isContextMenuOpen = contextMenu?.matterId === matter.task.id;
-    const isConfirmPopoverOpen = confirmPopover?.matterId === matter.task.id;
-    const isMenuOpen = isMovePopoverOpen || isContextMenuOpen || isConfirmPopoverOpen;
+    const { canMove, hasLeading } = taskMenuOptions(matter, state);
+    const hasMenu = canMove || hasLeading || Boolean(onDeleteMatter);
+    const isMenuOpen = railPopup?.matterId === matter.task.id;
     const isDraggingRow = draggingMatterId === matter.task.id;
 
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
@@ -1583,12 +1583,9 @@ export const TasksView = memo(function TasksView({
           handleSelectMatterItem(matter.task.id);
         }}
         onContextMenu={(e) => {
-          if (isRenamingRow) return;
-          if (!canMoveProject && !onSetMatterDisposition && !onRequestWaitMatter && !onRenameMatter && !onDeleteMatter) return;
+          if (isRenamingRow || !hasMenu) return;
           e.preventDefault();
-          setMovePopover(null);
-          setConfirmPopover(null);
-          setContextMenu({ matterId: matter.task.id, x: e.clientX, y: e.clientY });
+          setRailPopup({ kind: "menu", matterId: matter.task.id, anchorPoint: { x: e.clientX, y: e.clientY } });
         }}
       >
         <span className="pp-task-rail-glyph" aria-hidden="true">
@@ -1645,8 +1642,32 @@ export const TasksView = memo(function TasksView({
               >{matter.task.title}</span>
             )}
             {!isRenamingRow && (
-              <span className="pp-task-rail-time">
-                {formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}
+              <span className="pp-task-rail-tail">
+                <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>
+                {hasMenu && (
+                  <button
+                    type="button"
+                    className="pp-task-rail-more"
+                    data-no-task-drag="true"
+                    aria-label={tr("更多任务操作：{title}", "More task actions: {title}", { title: matter.task.title })}
+                    aria-haspopup="menu"
+                    aria-expanded={isMenuOpen && railPopup.kind === "menu"}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const anchorEl = e.currentTarget;
+                      setRailPopup((current) => current?.anchorEl === anchorEl
+                        ? null
+                        : { kind: "menu", matterId: matter.task.id, anchorEl });
+                    }}
+                  >
+                    <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                      <circle cx="3.5" cy="8" r="1.2" />
+                      <circle cx="8" cy="8" r="1.2" />
+                      <circle cx="12.5" cy="8" r="1.2" />
+                    </svg>
+                  </button>
+                )}
               </span>
             )}
           </div>
@@ -1656,156 +1677,6 @@ export const TasksView = memo(function TasksView({
             )}
             <span className="pp-task-rail-meta-text" title={subtitleText}>{subtitleText}</span>
           </div>
-        </div>
-
-        <div
-          className="pp-task-rail-hover-actions"
-          data-no-task-drag="true"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {canMoveProject && (
-            <Tooltip
-              content={matterProject
-                ? tr("移动到项目（当前：{name}）", "Move to project (current: {name})", { name: matterProject.name })
-                : tr("移动到项目", "Move to project")}
-              placement="down"
-              renderAnchor={(props) => (
-                <button
-                  {...props}
-                  type="button"
-                  className="pp-task-rail-icon-btn"
-                  data-open={isMovePopoverOpen || undefined}
-                  aria-label={tr("将「{title}」移动到项目", "Move \"{title}\" to project", { title: matter.task.title })}
-                  aria-haspopup="menu"
-                  aria-expanded={isMovePopoverOpen}
-                  disabled={Boolean(busyActionKey)}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setContextMenu(null);
-                    setConfirmPopover(null);
-                    const anchorEl = e.currentTarget;
-                    setMovePopover((curr) => (
-                      curr?.matterId === matter.task.id ? null : { matterId: matter.task.id, anchorEl }
-                    ));
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M2.2 4.4c0-.66.54-1.2 1.2-1.2h2.7l1.35 1.4h5.15c.66 0 1.2.54 1.2 1.2v5.8c0 .66-.54 1.2-1.2 1.2H3.4c-.66 0-1.2-.54-1.2-1.2V4.4Z" />
-                    <path d="M6.3 8.7h3.8m0 0-1.35-1.35M10.1 8.7l-1.35 1.35" />
-                  </svg>
-                </button>
-              )}
-            />
-          )}
-          {!isPartnerSetupPending(matter) && canShelveMatter(state) && onSetMatterDisposition && (
-            <Tooltip content={tr("搁置任务", "Shelve task")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-icon-btn"
-                data-tone="warn"
-                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "shelve") || undefined}
-                aria-label={tr("搁置任务 {title}", "Shelve task {title}", { title: matter.task.title })}
-                aria-haspopup="dialog"
-                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "shelve"}
-                disabled={Boolean(busyActionKey)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleRailActionConfirm(matter.task.id, "shelve", e.currentTarget);
-                }}
-              >
-                <PauseCircleGlyph size={13} />
-              </button>
-            )} />
-          )}
-          {!isPartnerSetupPending(matter) && state === "waiting" && onSetMatterDisposition && (
-            <Tooltip content={tr("恢复处理", "Resume task")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-icon-btn"
-                data-tone="busy"
-                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "resume") || undefined}
-                aria-label={tr("恢复处理 {title}", "Resume task {title}", { title: matter.task.title })}
-                aria-haspopup="dialog"
-                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "resume"}
-                disabled={Boolean(busyActionKey)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleRailActionConfirm(matter.task.id, "resume", e.currentTarget);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
-                </svg>
-              </button>
-            )} />
-          )}
-          {!isPartnerSetupPending(matter) && canMarkMatterComplete(state) && onSetMatterDisposition && (
-            <Tooltip content={tr("标记完成", "Mark complete")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-icon-btn"
-                data-tone="ready"
-                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "complete") || undefined}
-                aria-label={tr("标记完成 {title}", "Mark complete {title}", { title: matter.task.title })}
-                aria-haspopup="dialog"
-                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "complete"}
-                disabled={Boolean(busyActionKey)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleRailActionConfirm(matter.task.id, "complete", e.currentTarget);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m3.5 8.5 3 3 6-6.5" />
-                </svg>
-              </button>
-            )} />
-          )}
-          {!isPartnerSetupPending(matter) && state === "closed" && onSetMatterDisposition && (
-            <Tooltip content={tr("重新打开", "Reopen")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-icon-btn"
-                data-open={(isConfirmPopoverOpen && confirmPopover?.kind === "reopen") || undefined}
-                aria-label={tr("重新打开 {title}", "Reopen {title}", { title: matter.task.title })}
-                aria-haspopup="dialog"
-                aria-expanded={isConfirmPopoverOpen && confirmPopover?.kind === "reopen"}
-                disabled={Boolean(busyActionKey)}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleRailActionConfirm(matter.task.id, "reopen", e.currentTarget);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
-                  <path d="M3.2 4.1v3.4h3.4" />
-                </svg>
-              </button>
-            )} />
-          )}
-          {onDeleteMatter && (
-            <Tooltip content={tr("删除任务", "Delete task")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pp-task-rail-icon-btn"
-                data-destructive="true"
-                aria-label={tr("删除任务 {title}", "Delete task {title}", { title: matter.task.title })}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteMatter(matter);
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M3 4.2h10M6.2 4.2V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.2M4.3 4.2l.6 8.3a1.1 1.1 0 0 0 1.1 1h4a1.1 1.1 0 0 0 1.1-1l.6-8.3" />
-                </svg>
-              </button>
-            )} />
-          )}
         </div>
       </div>
     );
@@ -2747,83 +2618,70 @@ export const TasksView = memo(function TasksView({
       </div>
 
       {(() => {
-        const moveMatter = movePopover ? mattersById.get(movePopover.matterId) : undefined;
-        if (!movePopover || !moveMatter || !onMoveMatterToProject) return null;
-        return (
-          <TaskProjectPickerPopover
-            open
-            anchorEl={movePopover.anchorEl}
-            align="end"
-            ariaLabel={tr("将「{title}」移动到项目", "Move \"{title}\" to project", { title: moveMatter.task.title })}
-            sectionTitle={tr("移动到项目", "Move to project")}
-            currentProjectId={moveMatter.task.projectId ?? null}
-            projects={projects}
-            busy={Boolean(busyActionKey)}
-            onSelectProject={(projectId) => {
-              void runQuickMoveProject(moveMatter.task.id, projectId);
-            }}
-            onCreateProject={
-              onCreateProjectForMatter
-                ? () => onCreateProjectForMatter(moveMatter.task.id)
-                : onCreateProject
-            }
-            onClose={closeMovePopover}
-          />
-        );
-      })()}
-
-      {(() => {
-        const ctxMatter = contextMenu ? mattersById.get(contextMenu.matterId) : undefined;
-        if (!contextMenu || !ctxMatter) return null;
-        const ctxState = resolveMatterInteractionState(ctxMatter);
-        const showMoveSection = Boolean(
-          onMoveMatterToProject && (activeProjects.length > 0 || ctxMatter.task.projectId || canCreateProjectFromPicker),
-        );
-        const canCloseCtx = !isPartnerSetupPending(ctxMatter) && canMarkMatterComplete(ctxState);
-        const canShelveCtx = !isPartnerSetupPending(ctxMatter) && canShelveMatter(ctxState);
+        if (!railPopup) return null;
+        const ctxMatter = mattersById.get(railPopup.matterId);
+        if (!ctxMatter) return null;
+        const { kind, anchorEl, anchorPoint } = railPopup;
+        if (kind !== "menu") {
+          if (!onSetMatterDisposition) return null;
+          return (
+            <TaskActionConfirmPopover
+              open
+              kind={kind}
+              isActive={isActiveMatterPhase(ctxMatter.matterPhase)}
+              taskTitle={ctxMatter.task.title}
+              anchorEl={anchorEl}
+              anchorPoint={anchorPoint}
+              busy={Boolean(busyActionKey)}
+              onConfirm={() => runQuickDisposition(ctxMatter.task.id,
+                kind === "shelve" ? "waiting" : kind === "complete" ? "closed" : "needs_action")}
+              onSecondaryAction={kind === "shelve" && onRequestWaitMatter
+                ? () => onRequestWaitMatter(ctxMatter)
+                : undefined}
+              onClose={closeRailPopup}
+            />
+          );
+        }
+        const { canMove, canComplete, canShelve, canResume, canReopen, hasLeading } = taskMenuOptions(ctxMatter);
+        const confirmAction = (action: Exclude<TaskRailPopup["kind"], "menu">) => {
+          setRailPopup({ ...railPopup, kind: action });
+        };
         const leadingActions = (
           <>
-            {onRenameMatter && (
+            {canComplete && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  closeContextMenu();
-                  startRenameMatter(ctxMatter);
-                }}
+                onClick={() => confirmAction("complete")}
               >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m3.5 8.5 3 3 6-6.5" />
                 </svg>
-                <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
+                <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
               </button>
             )}
-            {canShelveCtx && onSetMatterDisposition && (
+            {canShelve && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  const pt = { x: contextMenu.x, y: contextMenu.y };
-                  closeContextMenu();
-                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "shelve", anchorPoint: pt });
-                }}
+                onClick={() => confirmAction("shelve")}
               >
                 <PauseCircleGlyph size={13} />
                 <span className="pp-task-filter-label">{tr("搁置任务", "Shelve task")}</span>
               </button>
             )}
-            {canShelveCtx && onRequestWaitMatter && (
+            {canShelve && !onSetMatterDisposition && onRequestWaitMatter && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
-                  closeContextMenu();
+                  closeRailPopup();
                   onRequestWaitMatter(ctxMatter);
                 }}
               >
@@ -2834,17 +2692,13 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">{tr("设置搁置条件…", "Set shelve condition…")}</span>
               </button>
             )}
-            {ctxState === "waiting" && onSetMatterDisposition && (
+            {canResume && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  const pt = { x: contextMenu.x, y: contextMenu.y };
-                  closeContextMenu();
-                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "resume", anchorPoint: pt });
-                }}
+                onClick={() => confirmAction("resume")}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M5.5 3.6 12.2 8l-6.7 4.4V3.6Z" />
@@ -2852,14 +2706,14 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">{tr("恢复处理", "Resume task")}</span>
               </button>
             )}
-            {ctxState === "waiting" && onRequestWaitMatter && (
+            {canResume && onRequestWaitMatter && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
                 onClick={() => {
-                  closeContextMenu();
+                  closeRailPopup();
                   onRequestWaitMatter(ctxMatter);
                 }}
               >
@@ -2867,35 +2721,13 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">{tr("修改搁置条件", "Edit shelve condition")}</span>
               </button>
             )}
-            {canCloseCtx && onSetMatterDisposition && (
+            {canReopen && onSetMatterDisposition && (
               <button
                 type="button"
                 className="pp-task-filter-item"
                 role="menuitem"
                 disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  const pt = { x: contextMenu.x, y: contextMenu.y };
-                  closeContextMenu();
-                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "complete", anchorPoint: pt });
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="m3.5 8.5 3 3 6-6.5" />
-                </svg>
-                <span className="pp-task-filter-label">{tr("标记完成", "Mark complete")}</span>
-              </button>
-            )}
-            {!isPartnerSetupPending(ctxMatter) && ctxState === "closed" && onSetMatterDisposition && (
-              <button
-                type="button"
-                className="pp-task-filter-item"
-                role="menuitem"
-                disabled={Boolean(busyActionKey)}
-                onClick={() => {
-                  const pt = { x: contextMenu.x, y: contextMenu.y };
-                  closeContextMenu();
-                  setConfirmPopover({ matterId: ctxMatter.task.id, kind: "reopen", anchorPoint: pt });
-                }}
+                onClick={() => confirmAction("reopen")}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                   <path d="M3.2 7.5A4.8 4.8 0 1 1 4.6 11" />
@@ -2904,12 +2736,24 @@ export const TasksView = memo(function TasksView({
                 <span className="pp-task-filter-label">{tr("重新打开", "Reopen")}</span>
               </button>
             )}
+            {onRenameMatter && (
+              <button
+                type="button"
+                className="pp-task-filter-item pp-task-rail-rename"
+                role="menuitem"
+                disabled={Boolean(busyActionKey)}
+                onClick={() => {
+                  closeRailPopup();
+                  startRenameMatter(ctxMatter);
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6.2 12l-3.1.9.9-3.1 7.3-7.3Z" />
+                </svg>
+                <span className="pp-task-filter-label">{tr("重命名", "Rename")}</span>
+              </button>
+            )}
           </>
-        );
-        const hasLeading = Boolean(
-          onRenameMatter
-          || (onRequestWaitMatter && (canShelveCtx || ctxState === "waiting"))
-          || (onSetMatterDisposition && (canCloseCtx || ctxState === "waiting" || ctxState === "closed")),
         );
         const trailingActions = onDeleteMatter ? (
           <button
@@ -2918,7 +2762,7 @@ export const TasksView = memo(function TasksView({
             role="menuitem"
             disabled={Boolean(busyActionKey)}
             onClick={() => {
-              closeContextMenu();
+              closeRailPopup();
               onDeleteMatter(ctxMatter);
             }}
           >
@@ -2931,58 +2775,28 @@ export const TasksView = memo(function TasksView({
         return (
           <TaskProjectPickerPopover
             open
-            anchorPoint={{ x: contextMenu.x, y: contextMenu.y }}
+            key={ctxMatter.task.id}
+            anchorEl={anchorEl}
+            anchorPoint={anchorPoint}
             ariaLabel={tr("任务操作：{title}", "Task actions: {title}", { title: ctxMatter.task.title })}
             sectionTitle={tr("移动到项目", "Move to project")}
-            currentProjectId={showMoveSection ? (ctxMatter.task.projectId ?? null) : null}
-            projects={showMoveSection ? projects : []}
+            currentProjectId={canMove ? (ctxMatter.task.projectId ?? null) : null}
+            projects={canMove ? projects : []}
             busy={Boolean(busyActionKey)}
             leadingActions={hasLeading ? leadingActions : undefined}
             trailingActions={trailingActions}
             onSelectProject={(projectId) => {
-              if (!showMoveSection) return;
+              if (!canMove) return;
               void runQuickMoveProject(ctxMatter.task.id, projectId);
             }}
             onCreateProject={
-              showMoveSection
+              canMove
                 ? (onCreateProjectForMatter
                   ? () => onCreateProjectForMatter(ctxMatter.task.id)
                   : onCreateProject)
                 : undefined
             }
-            onClose={closeContextMenu}
-          />
-        );
-      })()}
-
-      {(() => {
-        const confirmMatter = confirmPopover ? mattersById.get(confirmPopover.matterId) : undefined;
-        if (!confirmPopover || !confirmMatter || !onSetMatterDisposition) return null;
-        return (
-          <TaskActionConfirmPopover
-            open
-            kind={confirmPopover.kind}
-            isActive={isActiveMatterPhase(confirmMatter.matterPhase)}
-            taskTitle={confirmMatter.task.title}
-            anchorEl={confirmPopover.anchorEl ?? null}
-            anchorPoint={confirmPopover.anchorPoint ?? null}
-            align="end"
-            busy={Boolean(busyActionKey)}
-            onConfirm={async () => {
-              if (confirmPopover.kind === "shelve") {
-                await runQuickDisposition(confirmMatter.task.id, "waiting");
-              } else if (confirmPopover.kind === "complete") {
-                await runQuickDisposition(confirmMatter.task.id, "closed");
-              } else {
-                await runQuickDisposition(confirmMatter.task.id, "needs_action");
-              }
-            }}
-            onSecondaryAction={
-              confirmPopover.kind === "shelve" && onRequestWaitMatter
-                ? () => onRequestWaitMatter(confirmMatter)
-                : undefined
-            }
-            onClose={closeConfirmPopover}
+            onClose={closeRailPopup}
           />
         );
       })()}
