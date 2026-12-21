@@ -1,3 +1,4 @@
+import { delegation, durationMinutes, quantity, requestEnding, revisionText, temporary, uniqueDelegate } from "./revision-language.ts";
 import type { FolderWatcher, SignalDedupMode, SignalFieldPredicate, SignalFlowRule } from "./protocol.ts";
 
 type Rule = FolderWatcher | SignalFlowRule;
@@ -24,7 +25,6 @@ export type TriggerIntent =
   | { scope: "object"; ignored: boolean }
   | { scope: "rule"; patch: TriggerPatch };
 
-const temporary = /这次|本次|这回|这一回|这一次|今天|明天|下次|这周|下周|本周|暂时|一次性|仅此|先别|不要改|不用改|不调整|别改|不保存|不要保存|举例|比如|假设|如果|是否|能否|[?\r\n]|\b(?:this time|just once|today|tomorrow|for now|example|if|don't change)\b/i;
 const lasting = /^(?:以后|今后|往后|后续|从现在起|接下来每次|每次|默认|from now on\b|going forward\b|always\b)(?:都)?[,\s]*/i;
 const polite = /^(?:请你?|麻烦你?|帮我|please\b)\s*/i;
 const include = /^(?:仅|只)(?:需|要)?(?:处理|跟进|接收|监听|监控|关注|看|检查|保留|分析|筛选|匹配)\s*/;
@@ -34,7 +34,7 @@ const fileTypes = new Set("pdf doc docx xls xlsx xlsm ppt pptx csv tsv zip rar 7
 // Unquoted literals can accidentally absorb an additional request after the
 // condition. Reject compound/ambiguous fragments rather than silently accepting
 // them as a filename, member name or status.
-const compound = /然后|以及|并|和|还要|再把|或|除外|以外|发给|发送|推送|转给|执行|改成|修改|暂停|启用|改为|忽略|指令|不要|保存|通知我|帮我|请你|不含|不超过|删除|给我|也要|取消|重新|接着|\b(?:and|or|then|ignore|send|run|also)\b/i;
+const compound = /然后|以及|并|和|还要|再把|或|除外|以外|发给|发送|推送|转给|执行|改成|修改|暂停|启用|改为|忽略|指令|不要|保存|通知我|帮我|请你|不含|不超过|删除|给我|也要|取消|重新|接着|(?:再|就|还|也|同时|记得)(?:通知|提醒|发送|发给|转发|汇总)|\b(?:and|or|then|ignore|send|run|also)\b/i;
 
 const existingTypes = (folder: Folder) =>
   (folder.extensions ?? []).map(s=>s.startsWith(".") ? s.toLowerCase() : "." + s.toLowerCase());
@@ -108,22 +108,6 @@ function adjustFolder(folder: Folder, flow: SignalFlowRule | undefined, text: st
   }
 }
 
-// Accept precise quantities only. Abbreviations such as 一万五 are ambiguous.
-function quantity(input: string): number | undefined {
-  const arabic = input.match(/^(\d+|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?([万千百]?)$/);
-  if (arabic) {
-    const cents = Number(arabic[1].replaceAll(",", "") + (arabic[2] ?? "").padEnd(2,"0"));
-    const value = cents * (arabic[3] === "万" ? 10000 : arabic[3] === "千" ? 1000 : arabic[3] === "百" ? 100 : 1);
-    if (Number.isSafeInteger(value)) return value / 100;
-    return;
-  }
-  const word = input.replaceAll("两", "二").replace(/^十/, "一十");
-  const match = word.match(/^(?:([一二三四五六七八九])十)?([一二三四五六七八九])?([百千万]?)$/);
-  if (!match || (!match[1] && !match[2])) return;
-  const digit = (s?:string) => s ? "零一二三四五六七八九".indexOf(s) : 0;
-  return (digit(match[1]) * 10 + digit(match[2])) * (match[3] === "万" ? 10000 : match[3] === "千" ? 1000 : match[3] === "百" ? 100 : 1);
-}
-
 function condition(flow: SignalFlowRule, next: SignalFieldPredicate): TriggerPatch | undefined {
   const predicates = flow.filter.fieldPredicates ?? [];
   const fields = flow.source.kind === "feishu_bitable" ? flow.source.fieldNames : undefined;
@@ -136,6 +120,28 @@ function condition(flow: SignalFlowRule, next: SignalFieldPredicate): TriggerPat
   return { fieldPredicates:predicates.map(p=>p === same[0] ? {...p, value:next.value} : p) };
 }
 
+// A named setting is itself a durable instruction. Other wording still
+// needs a lasting prefix, e.g. “以后五分钟合并一次”.
+function batchWindow(flow: SignalFlowRule, text: string, namedOnly: boolean): TriggerPatch | undefined {
+  if ((flow.target.kind !== "create_matter" && flow.target.kind !== "wake_or_create_matter") ||
+      flow.target.projectRouteRules?.length || flow.effectPolicy?.stagedActionTemplates?.length) return;
+  const current = flow.governor.batchWindowSec;
+  const request = text.replace(requestEnding, "");
+  const setting = request.match(/^(?:把|将)?(?:批量)?(?:合并|聚合)(?:时间|时长|间隔|窗口)\s*(?:太(久|长|短)了?\s*,?\s*)?(?:改成|改为|调整为|调成|设为|设置为)\s*(.+)$/);
+  let duration = setting?.[2];
+  if (!setting && !namedOnly) {
+    const group = request.match(/^(?:把|将)?(.{1,12}?)\s*内(?:的)?(?:新到的?|新增的?)?(?:事件|消息|记录|文件)?(?:都)?(?:合并|汇总|聚合)(?:为一条任务|成一个任务|处理)?$/);
+    // “每五分钟汇总一次” could mean a schedule, not grouping incoming events.
+    const every = request.match(/^(?:每隔?|隔)?\s*(.{1,12}?)\s*(?:(?:合并|聚合)(?:处理)?一次|攒一批)$/);
+    duration = group?.[1] ?? every?.[1];
+  }
+  const minutes = duration && durationMinutes(duration);
+  if (!minutes || minutes > 1440) return;
+  const seconds = minutes * 60;
+  if (seconds === current || (setting?.[1] && (!current || (setting[1] === "短" ? seconds < current : seconds > current)))) return;
+  return {batchWindowSec:seconds};
+}
+
 function adjustFlow(flow: SignalFlowRule, text: string): TriggerPatch | undefined {
   const matter = flow.target.kind === "create_matter" || flow.target.kind === "wake_or_create_matter";
   if (matter) {
@@ -144,11 +150,8 @@ function adjustFlow(flow: SignalFlowRule, text: string): TriggerPatch | undefine
     if (/^(?:同一(?:条|个|份)?(?:记录|文件|对象|事件)|每(?:条|个|份)(?:记录|文件|对象|事件))只(?:触发|处理|跟进|建任务)一次$/.test(text)) dedupMode = "once_per_entity";
     if (/^(?:同一(?:条|个|份)?(?:记录|文件|对象|事件)|每次)(?:有)?(?:更新|变化|变更)(?:时|后|了)?(?:都|就)?(?:新建任务|建新任务)$/.test(text)) dedupMode = "on_change_new";
     if (dedupMode) return dedupMode === flow.governor.dedupMode ? undefined : { dedupMode };
-    const batch = text.match(/^(?:把|将)?([\d一二三四五六七八九十两]{1,4})(分钟|小时)内(?:的)?(?:新到的?|新增的?)?(?:事件|消息|记录|文件)?(?:都)?(?:合并|汇总|聚合)(?:为一条任务|成一个任务|处理)?$/);
-    if (batch && !flow.effectPolicy?.stagedActionTemplates?.length) {
-      const seconds = (quantity(batch[1]) ?? 0) * (batch[2]==="小时" ? 3600 : 60);
-      if (seconds > 0 && seconds <= 86400 && seconds !== flow.governor.batchWindowSec) return {batchWindowSec:seconds};
-    }
+    const batch = batchWindow(flow,text,false);
+    if (batch) return batch;
     if (/^(?:取消|关闭|停止)(?:批量|事件)?(?:合并|聚合)$/.test(text) && flow.governor.batchWindowSec) return { batchWindowSec:0 };
   }
 
@@ -203,12 +206,18 @@ function objectIntent(text: string, folder: boolean): TriggerIntent | undefined 
   }
 }
 
-function adjustment(rule: Rule, text: string, agents: readonly Agent[]): TriggerPatch | undefined {
+function adjustment(rule: Rule, request: string, agents: readonly Agent[]): TriggerPatch | undefined {
   const flow = "source" in rule ? rule : undefined;
   const target = flow?.target;
   if (target && target.kind !== "create_matter" && target.kind !== "wake_or_create_matter") return;
 
   const folder = "folderPath" in rule ? rule : rule.source.kind === "folder" ? rule.source : undefined;
+  const text = request.replace(requestEnding, "");
+  // Never guess whether a trailing word is part of a free-form literal.
+  // Quotes or the trailing noun in “包含退款的消息就行” delimit the value.
+  if (text !== request && /含|带有|状态|跟进阶段|优先级|负责人/.test(text)
+      && !/(?:[」”"]|的(?:文件|消息|记录|内容|事件|订单|客户|任务|工单|条目|数据))$/.test(text)
+      && (include.test(text) || exclude.test(text))) return;
   const scoped = folder && adjustFolder(folder, flow, text);
   if (scoped) return scoped;
   if (flow) {
@@ -219,12 +228,10 @@ function adjustment(rule: Rule, text: string, agents: readonly Agent[]): Trigger
   const owner = "folderPath" in rule ? rule : target;
   if (!owner || (!flow && !owner.promptTemplate?.trim() && !owner.playbookId) || target?.projectRouteRules?.length) return;
   const currentAgentId = "folderPath" in rule ? rule.targetAgentId : target?.ownerAgentId;
-  const delegate = text.match(/^(?:交给|改由|由|让|换成|指派给|分配给)\s*@?([^,。\s@]{1,40})$/);
+  const delegate = request.match(delegation);
   if (delegate) {
-    const matches = agents.filter(a=>a.name && delegate[1].startsWith(a.name) && /^(?:来)?(?:处理|执行|负责|分析)?$/.test(delegate[1].slice(a.name.length)));
-    if (matches.length === 1 && matches[0].id !== currentAgentId) {
-      return {targetAgentId:matches[0].id};
-    }
+    const id = uniqueDelegate(delegate[1], agents);
+    if (id && id !== currentAgentId) return {targetAgentId:id};
   }
   if (/^(?:(?:加上|附上|补上|标注|列出|给出|保留)(?:负责人|截止时间|截止日期|来源|原文链接|优先级|处理建议|异常原因|结论)(?:(?:和|及|、|与)(?:负责人|截止时间|截止日期|来源|原文链接|优先级|处理建议|异常原因|结论))*|只列出异常数据)$/.test(text)) {
     const old = owner.promptTemplate?.trimEnd();
@@ -238,14 +245,14 @@ function adjustment(rule: Rule, text: string, agents: readonly Agent[]): Trigger
  */
 export function parseTriggerIntent(rule: Rule, text: string, agents: readonly Agent[]): TriggerIntent | undefined {
   if (!text || text.length > 240) return;
-  const raw = text.normalize("NFKC").trim().replace(/[。!]+$/, "").trim().replace(polite, "");
+  const raw = revisionText(text);
   if (!raw || temporary.test(raw)) return;
   const plugin = "source" in rule && (rule.id.startsWith("flow:plugin:") ||
     (rule.target.kind === "execute_action" && rule.target.actionType === "plugin_action"));
   const folder = "folderPath" in rule ? rule : rule.source.kind === "folder" ? rule.source : undefined;
 
   const body = raw.replace(lasting, "").replace(polite, "");
-  const toggle = body.match(/^(?:先)?(暂停|停用|恢复|启用|重新开启|重新启用|关闭|开启|pause|resume)\s*(?:这条|这个|这项|该|当前|整个|整条|this |the )?(?:文件夹监听|事件触发规则|监听规则|自动化规则|触发规则|自动化|规则|监听|watcher|rule|automation)$/i);
+  const toggle = body.replace(requestEnding, "").match(/^(?:先)?(暂停|停用|恢复|启用|重新开启|重新启用|关闭|开启|pause|resume)\s*(?:这条|这个|这项|该|当前|整个|整条|this |the )?(?:文件夹监听|事件触发规则|监听规则|自动化规则|触发规则|自动化|规则|监听|watcher|rule|automation)$/i);
   if (toggle) {
     const enabled = !/^(?:暂停|停用|关闭|pause)$/i.test(toggle[1]);
     if (rule.enabled !== enabled && !(enabled && (plugin || ("source" in rule && rule.filter.packBinding?.pending)))) {
@@ -254,12 +261,22 @@ export function parseTriggerIntent(rule: Rule, text: string, agents: readonly Ag
     return;
   }
   if (plugin || ("source" in rule && rule.filter.packBinding?.pending)) return;
-  const object = objectIntent(raw,!!folder);
+  const object = objectIntent(raw.replace(requestEnding, ""),!!folder);
   if (object) return object;
+  if ("source" in rule) {
+    const batch = batchWindow(rule, body, true);
+    if (batch) return {scope:"rule",patch:batch};
+  }
   const request = body.replace(/^(?:把|将)?(?:(?:这条|这个|这项|该|当前)(?:监听规则|触发规则|规则|监听|自动化))(?:调整为|改成|改为|设为|设置为)/, "");
   if (request === body && !lasting.test(raw)) return;
   const patch: TriggerPatch = {};
-  const parts = request.split(/(?:[;。]|,(?!\s*\.?[a-z0-9]))\s*/i);
+  // Only a complete positive list of file types makes “其他的不用管”
+  // redundant. Never swallow a second instruction or a named exception.
+  const types = folder && include.test(request)
+    ? request.replace(/\s*[,;。]?\s*(?:其他|其它|别的|其余)(?:的)?(?:文件|格式)?(?:都)?(?:不用|不要|无需|不)(?:再)?(?:管|处理|看)(?:了)?$/, "")
+    : request;
+  const command = types !== request && fileExtensions(types.replace(include,"").replace(requestEnding,"")) ? types : request;
+  const parts = command.split(/(?:[;。]|,(?!\s*\.?[a-z0-9]))\s*/i);
   for (const part of parts) {
     const next = adjustment(rule, part.trim(), agents);
     if (!next || Object.keys(next).some(k=>k in patch)) return;

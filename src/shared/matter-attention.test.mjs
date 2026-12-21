@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deliveryJumpState, loadedDeliveryKey, matterAttention, pendingByMatter, withPendingApprovals } from "./matter-attention.ts";
+import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, matterAttention, pendingByMatter, withPendingApprovals } from "./matter-attention.ts";
 import { computeTasksNavBadgeSummary, formatTasksAttentionCounts, resolveMatterSidebarStatus } from "./matter-disposition.ts";
 
 function matter(id, overrides = {}) {
@@ -10,6 +10,18 @@ function matter(id, overrides = {}) {
     bossSummary: "比上次少 12 箱", pendingDecisionCount: 0, ...overrides,
   };
 }
+
+test("task header uses the view receipt without overwriting new results or unrelated tasks", () => {
+  const detail = matter("task");
+  const listed = matter("task", { lastViewedAt: 12, bossSummary: "旧摘要" });
+  const viewed = withLatestViewReceipt(detail, listed);
+  assert.equal(viewed.bossSummary, detail.bossSummary);
+  assert.equal(viewed.lastViewedAt, 12);
+  assert.equal(loadedDeliveryKey(viewed), undefined);
+  assert.equal(loadedDeliveryKey(withLatestViewReceipt(matter("task", { lastDeliveredAt: 15 }), listed)), "task:15");
+  assert.equal(withLatestViewReceipt(detail, matter("other", { lastViewedAt: 13 })), detail);
+  assert.equal(withLatestViewReceipt(listed, detail), listed);
+});
 
 test("task navigation separates new replies from decisions and counts each task once", () => {
   const counts = computeTasksNavBadgeSummary([

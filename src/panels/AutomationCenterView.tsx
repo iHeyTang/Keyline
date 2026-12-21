@@ -2,7 +2,7 @@ import { TriggerInsight } from "./TriggerInsight";
 import { canShareFlow } from "../../packages/agent/portable-flows.ts";
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryProvider } from "../plugins/provider-ui";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button, Menu, Switch, type MenuGroup } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
@@ -231,8 +231,6 @@ export function AutomationCenterView({
   const [pollingFlowId, setPollingFlowId] = useState<string | null>(null);
   const [flowEntities, setFlowEntities] = useState<SignalEntityState[]>([]);
   const [showFlowEntities, setShowFlowEntities] = useState(false);
-  const [starterRequest, setStarterRequest] = useState<{ id: number; prompt: string } | null>(null);
-  const requestSeqRef = useRef(0);
 
   const resolveNotifyLabel = (ref?: string): string | undefined => {
     if (!ref) return undefined;
@@ -309,11 +307,6 @@ export function AutomationCenterView({
   const normalizedQuery = searchQuery.trim();
   const hasFilter = Boolean(normalizedQuery || activeFilterAgent);
   const showStarterCards = unifiedRules.length === 0 && !hasFilter;
-
-  const triggerStarterScenario = (prompt: string) => {
-    requestSeqRef.current += 1;
-    setStarterRequest({ id: requestSeqRef.current, prompt });
-  };
 
   const openRuleTasks = (ruleKey: string) => {
     onSelectRuleKey(ruleKey);
@@ -621,6 +614,49 @@ export function AutomationCenterView({
     })),
   }] : [];
 
+  // Keep the same composer mounted when checking runs. Scope its draft
+  // to the workspace and project that generated it.
+  const composer = onAutomationApplied && onFineTuneAutomationDraft && (
+    <AutomationNLComposer
+      key={JSON.stringify([orgId, activeProjectIdForCreate, effectiveProjectFilter])}
+      visible={viewMode === "config"}
+      activeProjectId={activeProjectIdForCreate}
+      channelId={activeChannelId}
+      onAutomationApplied={onAutomationApplied}
+      onFineTuneAutomationDraft={onFineTuneAutomationDraft}
+      renderStarters={showStarterCards ? generate => (
+        <section className="pp-auto-starter-section" aria-label={tr("常用自动化场景", "Common automation scenarios")}>
+          <div className="pp-auto-section-bar">
+            <span className="pp-auto-section-label">
+              {tr("选择一个示例生成草稿，确认后才会启用", "Choose an example to preview. Confirm to enable it.")}
+            </span>
+            <CapabilityBoundaryButton current="automation" />
+          </div>
+          <div className="pp-auto-starter-grid">
+            {starterScenarios.map((scenario) => (
+              <button
+                key={scenario.id}
+                type="button"
+                className="pp-auto-starter-card"
+                onClick={() => generate(scenario.prompt)}
+              >
+                <div className="pp-auto-starter-card-head">
+                  <span className="pp-auto-rule-icon" data-kind={scenario.kind} data-active="true">
+                    {scenario.kind === "schedule" ? <ClockGlyph /> : <FolderGlyph />}
+                  </span>
+                  <span className="pp-auto-starter-badge">{scenario.badge}</span>
+                </div>
+                <div className="pp-auto-starter-title">{scenario.title}</div>
+                <p className="pp-auto-starter-desc">{scenario.description}</p>
+                <span className="pp-auto-starter-cta">{tr("生成草稿 →", "Generate draft →")}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : undefined}
+    />
+  );
+
   if (viewMode === "tasks") {
     const pending = triggeredMatters.filter(m => m.automationDelivery?.status === "failed" || m.automationDelivery?.status === "unknown" || m.task.status === "failed");
     const showPending = attentionOnly && pending.length > 0;
@@ -638,9 +674,6 @@ export function AutomationCenterView({
             actions: [
               ...(focusedSummary.onShare
                 ? [{ title: tr("分享到广场 / 打包…", "Share to Marketplace / Export…"), onSelect: focusedSummary.onShare }]
-                : []),
-              ...(focusedSummary.onEdit
-                ? [{ title: tr("编辑配置", "Edit Configuration"), onSelect: focusedSummary.onEdit }]
                 : []),
               ...shareActions(focusedRule),
               {
@@ -676,6 +709,7 @@ export function AutomationCenterView({
     return (
       <div className="pp-scroll">
         <div className="pp-scroll-centered pp-automation-stack pp-auto-clean-stack">
+          {composer}
           {focusedRule && focusedSummary && orgId && reviewRule===focusedRule.id &&
             (focusedRule.kind==="watcher" || focusedRule.kind==="signal_flow") &&
             <TriggerRevision target={{orgId,kind:focusedRule.kind,id:focusedRule.kind==="watcher"?focusedRule.watcher.id:focusedRule.flow.id}}
@@ -1005,26 +1039,13 @@ export function AutomationCenterView({
                             "When new Issues or PR activity appear in the watched repository, triggered tasks and analysis will appear here.",
                           )}
                 </p>
-                <div className="pp-auto-empty-actions">
-                  {!needsSetup && !focusedRule.enabled && focusedSummary.onToggle ? (
-                    <>
-                      <Button variant="glass" size="small" onClick={() => focusedSummary.onToggle?.(true)}>
-                        {tr("开启规则", "Enable Rule")}
-                      </Button>
-                      {focusedRule.kind !== "schedule" && focusedSummary.runAction && !focusedSummary.runAction.disabled && (
-                        <Button variant="text" size="small" onClick={focusedSummary.runAction.run}>
-                          {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : focusedSummary.runAction.label}
-                        </Button>
-                      )}
-                    </>
-                  ) : focusedRule.kind !== "schedule" && focusedRule.kind !== "signal_flow" && focusedSummary.runAction && !focusedSummary.runAction.disabled ? (
-                    <Button variant="glass" size="small" onClick={focusedSummary.runAction.run}>
-                      {focusedSummary.runAction.busy
-                        ? focusedSummary.runAction.busyLabel
-                        : tr("{action}一次", "{action}", { action: focusedSummary.runAction.label })}
+                {!needsSetup && !focusedRule.enabled && focusedSummary.onToggle && (
+                  <div className="pp-auto-empty-actions">
+                    <Button variant="glass" size="small" onClick={() => focusedSummary.onToggle?.(true)}>
+                      {tr("开启规则", "Enable Rule")}
                     </Button>
-                  ) : null}
-                </div>
+                  </div>
+                )}
               </div>
             ) : unifiedRules.length === 0 ? (
               <div className="pp-auto-empty-card">
@@ -1072,50 +1093,12 @@ export function AutomationCenterView({
   return (
     <div className="pp-scroll">
       <div className="pp-scroll-centered pp-automation-stack pp-auto-clean-stack">
-        {onAutomationApplied && onFineTuneAutomationDraft && (
-          <AutomationNLComposer
-            activeProjectId={activeProjectIdForCreate}
-            channelId={activeChannelId}
-            hideInspirationPills={showStarterCards}
-            externalPromptRequest={starterRequest}
-            onAutomationApplied={onAutomationApplied}
-            onFineTuneAutomationDraft={onFineTuneAutomationDraft}
-          />
-        )}
+        {composer}
 
         {!hasFilter && <ScheduleInsight orgId={orgId} ids={schedules.filter(s=>s.enabled).map(s=>s.id).sort()}
           onTask={onOpenAutomationMatter}/>}
 
-        {showStarterCards ? (
-          <section className="pp-auto-starter-section" aria-label={tr("常用自动化场景", "Common automation scenarios")}>
-            <div className="pp-auto-section-bar">
-              <span className="pp-auto-section-label">
-                {tr("到点自动跑或监听文件夹自动触发 · 点一下快速上手", "Run on schedule or watch folders automatically · Click to get started")}
-              </span>
-              <CapabilityBoundaryButton current="automation" />
-            </div>
-            <div className="pp-auto-starter-grid">
-              {starterScenarios.map((scenario) => (
-                <button
-                  key={scenario.id}
-                  type="button"
-                  className="pp-auto-starter-card"
-                  onClick={() => triggerStarterScenario(scenario.prompt)}
-                >
-                  <div className="pp-auto-starter-card-head">
-                    <span className="pp-auto-rule-icon" data-kind={scenario.kind} data-active="true">
-                      {scenario.kind === "schedule" ? <ClockGlyph /> : <FolderGlyph />}
-                    </span>
-                    <span className="pp-auto-starter-badge">{scenario.badge}</span>
-                  </div>
-                  <div className="pp-auto-starter-title">{scenario.title}</div>
-                  <p className="pp-auto-starter-desc">{scenario.description}</p>
-                  <span className="pp-auto-starter-cta">{tr("试一下 →", "Try it →")}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : unifiedRules.length === 0 ? (
+        {showStarterCards ? null : unifiedRules.length === 0 ? (
           <div className="pp-empty-note">
             {normalizedQuery ? (
               <>

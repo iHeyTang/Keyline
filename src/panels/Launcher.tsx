@@ -1267,7 +1267,7 @@ export function Launcher() {
     const tool = materialTools[0];
     const materialChips: QuickChipSpec[] = tool && !suggesting ? [{
       id: "tool-materials", kind: "material", actionId: materialTools.length === 1 ? tool.id : "",
-      label: materialTools.length === 1 ? tool.title : tr("用工具打开…", "Open with…"),
+      label: tr("用工具打开…", "Open with…"),
     }] : [];
     const hasOnlyImages = attachments.every((a) => a.isImage);
     if (hasOnlyImages) {

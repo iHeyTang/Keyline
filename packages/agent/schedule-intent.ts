@@ -1,3 +1,4 @@
+import { delegation, durationMinutes, quantity, requestEnding, revisionText, temporary, uniqueDelegate } from "./revision-language.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentStore } from "./store.ts";
 import type { TaskSchedule } from "./protocol.ts";
@@ -17,7 +18,6 @@ type Suggestion = Change & {
 
 // The entire request must parse. A time in a document, a parameter in a quoted
 // example or an additional work request must not divert a message into editing.
-const temporary = /这次|本次|这回|这一回|今天|明天|后天|下次|这周|下周|本周|这一次|临时|仅限|一次性|一次就好|暂时|先别|先不改|不要改|不调整|不用改|别改|不要保存|不保存|举例|假设|如果|是否|能否|[?？\r\n]|\b(?:just once|this time|today|tomorrow|temporarily|for now|example|if|don't change)\b/i;
 const lasting = /以后|今后|往后|从现在起|后续|每次|一直|固定|默认|\b(?:going forward|from now on|always)\b/i;
 const recurring = /周末(?:就)?(?:不用|不再|不要|别|不)|每(?:个?工作日|天|日|周|星期|小时|早|晚)|\b(?:every|daily|weekly|hourly|weekdays)\b/i;
 const management = /定时(?:任务)?|日程|计划任务|执行时间|运行时间|提醒时间|\bschedule\b/i;
@@ -26,17 +26,16 @@ const changeVerb = /改成|改为|改到|改至|调整到|调整为|调到|调�
 const ruleWords = /^(?:请你?|麻烦|帮我|以后|往后|今后|后续|从现在起|默认|固定|把|将|这个|这条|这份|该|这项|的|时间|频率|定时任务|定时|日程|计划任务|执行时间|运行时间|提醒时间|报告|任务|规则|都|改成|改为|改到|改至|调整到|调整为|调到|调成|设为|并且|并|\s|(?:please|change|reschedule|the|schedule|to|from now on|going forward|always)\b)+/i;
 const weekdayOff = /^周末(?:就)?(?:不用|不要|无需|不再|别|不)(?:再)?(?:发|发送|推送|提醒|通知|执行|运行|检查|汇总|分析)(?:我)?(?:了)?$/;
 const exceptionFormat = /(?:只需|只|仅)(?:列出?|列明|保留|显示|展示|输出|报告|汇总)(?:有)?异常(?:的)?(?:数据|项|内容|情况|记录|部分|条目)?/;
-const changeNotice = /^(?:(?:只|仅)?(?:在)?(?:结果|内容|数据)?(?:有|发生)?(?:变化|变动|更新)(?:的?时候?|了)?(?:才|再)?|(?:结果|内容|数据)?(?:无|没有|没|不)(?:变化|变动|更新)(?:就)?(?:不再|不用|不要|无需|别|不)(?:再)?)(通知|提醒|推送|打扰|发送|发给我|发|(?:让|叫|唤醒|调用)?(?:伙伴|助手|AI|大模型|模型)(?:分析|处理|工作)?|分析|处理)(?:我)?(?:了)?$/i;
+const changeNotice = /^(?:(?:只|仅)?(?:在)?(?:结果|内容|数据)?(?:有|发生)?(?:变化|变动|更新)(?:的?时候?|了)?(?:才|再)?|(?:结果|内容|数据)?(?:无|没有|没|不)(?:变化|变动|更新)(?:就)?(?:不再|不用|不要|无需|别|不)(?:再)?)(通知|提醒|推送|(?:来)?打扰|发送|发给我|发|(?:让|叫|唤醒|调用)?(?:伙伴|助手|AI|大模型|模型)(?:分析|处理|工作)?|分析|处理)(?:我)?(?:了)?$/i;
 
 function timing(value: string, current: TaskSchedule): Patch | undefined {
-  if (current.cadence === "once") return;
+  if (current.cadence === "once" || /\d\s+\d/.test(value)) return;
   if (/[\u4e00-\u9fff]/.test(value)) value = value.replace(/\s+/g, "");
   value = value.replace("半个小时", "半小时").replace(/^每?周一(?:到|至|-)周五/,"工作日").replace(/^((?:每个?)?工作日|每天|每日|每周[一二三四五六日天])的?早(?=[一二三四五六七八九十0-9])/,"$1早上");
-  const offset = value.match(/^(?:(?:每天|每日|工作日|每个工作日)(?:都)?)?(提前|推迟|延后)(半小时|一小时|一个小时|两小时|[1-9]\d?(?:分钟|小时))$/);
+  const offset = value.match(/^(?:(?:每天|每日|工作日|每个工作日)(?:都)?)?(提前|推迟|延后)(.+)$/);
   if (offset) {
-    const amount = offset[2];
-    const minutes = amount === "半小时" ? 30 : amount.endsWith("小时")
-      ? (amount.startsWith("一") ? 1 : amount.startsWith("两") ? 2 : parseInt(amount)) * 60 : parseInt(amount);
+    const minutes = durationMinutes(offset[2]);
+    if (!minutes) return;
     const cadence = value.startsWith("每天") || value.startsWith("每日") ? "daily" : value.includes("工作日") ? "weekdays" : undefined;
     return { ...(cadence ? {cadence} : {}), shiftMinutes: (offset[1] === "提前" ? -1 : 1) * minutes };
   }
@@ -48,6 +47,15 @@ function timing(value: string, current: TaskSchedule): Patch | undefined {
   if (!parsed || (!parsed[1] && !parsed[2]) || (!parsed[2] && /每早|每晚/.test(value))) return;
   if (!parsed[1] && current.cadence === "hourly") return;
   if (parsed[2] && /[ap]m$/i.test(parsed[2]) && !/^(?:0?[1-9]|1[012])(?::[0-5][0-9])?\s*[ap]m$/i.test(parsed[2])) return;
+  // The draft parser falls back to a default clock for an invalid hour.
+  // In a revision “每天八九点” must never become a silent cadence edit.
+  const clock = parsed[2]?.match(/^(早上|上午|中午|下午|晚上|凌晨|傍晚)?(.+?)(点|时|:)/);
+  if (clock) {
+    const hour = clock[2] === "零" ? 0 : quantity(clock[2].replace(/^零(?=[一二两三四五六七八九]$)/, ""));
+    const period = clock[1] ?? (parsed[1] === "每早" ? "早上" : parsed[1] === "每晚" ? "晚上" : "");
+    if (hour == null || hour > 23 || (/凌晨|早上|上午/.test(period) && hour > 12)
+        || (clock[3] === "时" && !/^\d+$/.test(clock[2]))) return;
+  }
   const text = value.replace("每晚", "每天晚上").replace("每早", "每天早上");
   try {
     const p = editProactiveDraft("schedule", "", text);
@@ -60,7 +68,15 @@ function timing(value: string, current: TaskSchedule): Patch | undefined {
 }
 
 function clause(value: string, current: TaskSchedule, store: AgentStore): Patch | undefined {
-  const text = value.trim().replace(ruleWords, "").replace(/(?:一下|吧|就行|即可)$/,"").trim();
+  const request = value.trim().replace(ruleWords, "");
+  const partner = request.match(delegation);
+  if (partner && (current.text.trim() || current.playbookId)) {
+    const agents = store.workspace.listAgents(false, current.orgId)
+      .filter(a => a.orgId === current.orgId && !a.archived);
+    const id = uniqueDelegate(partner[1], agents);
+    return id ? {targetAgentId:id} : undefined;
+  }
+  const text = request.replace(requestEnding, "").replace(/一下$/,"").trim();
   if (/^(?:先)?(?:暂停|停用|恢复|启用|重新开启|重新启用|pause|resume)\s*(?:这个|这条|这项|该|the |this )?(?:定时任务|定时|任务|日程|计划任务|规则|运行|schedule)?(?:了)?$/i.test(text)) {
     return { enabled: !/暂停|停用|pause/i.test(text) };
   }
@@ -77,13 +93,6 @@ function clause(value: string, current: TaskSchedule, store: AgentStore): Patch 
   if (/^每次(?:都)?(?:通知|提醒|推送)(?:我)?$/.test(text)) return { onlyNotifyOnChange: false };
   if (/^每次(?:都)?(?:让)?(?:伙伴|AI|大模型)?分析$/i.test(text) && current.toolId && (current.text.trim() || current.playbookId))
     return {toolGateMode:"always"};
-  const partner = text.match(/^(?:交给|改由|由|让|换成|指派给|分配给)\s*@?([^,，。\s@]{1,40}?)(?:来)?(?:处理|执行|负责|分析)?$/);
-  if (partner && (current.text.trim() || current.playbookId)) {
-    const matches = store.workspace.listAgents(false, current.orgId)
-      .filter(a => a.orgId === current.orgId && !a.archived && a.name === partner[1]);
-    if (matches.length === 1) return {targetAgentId: matches[0].id};
-    return;
-  }
   // Only a small set of formatting clauses belong in the prompt. Do not
   // convert "only notify on exceptions" into an instruction to the model.
   if (current.text.trim()) {
@@ -103,15 +112,18 @@ function clause(value: string, current: TaskSchedule, store: AgentStore): Patch 
 }
 
 function parse(store: AgentStore, current: TaskSchedule, raw: string): Change | undefined {
-  if (!raw.trim() || raw.length > 200 || current.setupRequired?.length || temporary.test(raw)) return;
-  let text = raw.normalize("NFKC").trim();
+  if (!raw.trim() || raw.length > 200 || current.setupRequired?.length || temporary.test(raw) || /临时|一次就好/.test(raw)) return;
+  let text = revisionText(raw);
   const title = current.title.normalize("NFKC").trim();
-  if (title.length > 1 && text.includes(title)) {
+  const named = title.length > 1 && text.includes(title);
+  if (named) {
     for (const key of ["「"+title+"」","“"+title+"”",'"'+title+'"',title]) {
       if (text.includes(key)) { text = text.replace(key, "").trim(); break; }
     }
   }
   const permanent = lasting.test(text) || management.test(text);
+  const complaint = text.match(/^(?:以后)?(?:执行|运行|提醒)时间太(早|晚)了?\s*,\s*(?=改成|改为|改到|调整到|调到)/);
+  if (complaint) text = text.slice(complaint[0].length);
   const patch: Patch = {};
   const parts = text.split(/[,。;!]+/).map(s=>s.trim()).filter(Boolean);
   for (const part of parts) {
@@ -121,10 +133,16 @@ function parse(store: AgentStore, current: TaskSchedule, raw: string): Change | 
     for (const k of Object.keys(next) as (keyof Patch)[]) if (k in patch && patch[k] !== next[k]) return;
     Object.assign(patch, next);
   }
+  if (complaint && !patch.time) return;
+  // “先暂停一下” can refer to this conversation. Require a schedule,
+  // an explicit task or a durable instruction for a persistent switch.
+  if (patch.enabled !== undefined && !named && !permanent && !/任务|规则|运行/.test(text)) return;
   if (patch.time && (patch.shiftMinutes || patch.cadence === "hourly")) return;
   if (patch.time || patch.weekday != null || patch.shiftMinutes) {
     const local = new Date(scheduleClock(current.timeZone)(current.startsAt));
-    if (patch.time === local.toISOString().slice(11,16)) delete patch.time;
+    const clock = local.toISOString().slice(11,16);
+    if (complaint && patch.time && (complaint[1] === "早" ? patch.time <= clock : patch.time >= clock)) return;
+    if (patch.time === clock) delete patch.time;
     if (current.cadence === "weekly" && patch.weekday === local.getUTCDay()) delete patch.weekday;
     if (patch.shiftMinutes) {
       if (patch.weekday != null) return;

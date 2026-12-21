@@ -25,6 +25,10 @@
 .sr-origin .pp-text-link:hover { text-decoration:underline; }
 
 .tr-modal .sr-panel { max-height:calc(100dvh - 144px); overflow:auto; }
+.tr-modal .tr-inspect { flex-wrap:wrap; gap:4px 16px; }
+.tr-modal .tr-inspect:empty { display:none; }
+.tr-modal .tr-inspect button { border:none; background:none; color:var(--pd-blue); padding:2px 0; min-height:26px; }
+.tr-modal .tr-inspect button:not(:disabled):hover { background:none; text-decoration:underline; }
 .tr-modal .tr-object button { flex-shrink:0; }
 .tr-modal .sr-panel .sr-change > div { grid-template-columns: 78px minmax(0,1fr); }
 .tr-modal .sr-change > div > div { overflow-wrap:anywhere; }

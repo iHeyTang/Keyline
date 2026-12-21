@@ -29,11 +29,12 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
   const registry = workspace.tools ?? [];
   const tools = items.length ? registry.filter(t => matchesMaterials(t, items)) : [];
   const onTool = returnScope && returnOrgId ? workspace.onOpenToolInSidebar : undefined;
-  if (open && !historyMode) return <ToolMaterialPicker items={items} tools={tools} returnScope={returnScope}
-    returnOrgId={returnOrgId} projectId={projectId} question={question} onTool={onTool}
-    onCancel={() => setOpen(false)} onDone={() => setOpen(false)} />;
+  const choosing = open && !historyMode;
   return <>
-    {(suggest || historyMode) && <CapabilitySuggestion
+    {choosing && <ToolMaterialPicker items={items} tools={tools} returnScope={returnScope}
+      returnOrgId={returnOrgId} projectId={projectId} question={question} onTool={onTool}
+      onCancel={() => setOpen(false)} onDone={() => setOpen(false)} />}
+    <CapabilitySuggestion paused={!suggest || choosing}
       projectId={projectId} historyMode={historyMode} onHistoryClose={onHistoryClose}
       onReference={onReference} disableHistory={disableHistory}
       items={items} tools={registry} question={question} returnOrgId={returnOrgId} returnScope={returnScope}
@@ -41,10 +42,9 @@ export function ComposerMaterialTools({ items, question, returnScope, returnOrgI
       projectAgentId={projectAgentId ?? undefined} currentAgentId={currentAgentId}
       onAgent={a => onMention(a.name)} onVisible={setVisible} onTool={onTool}
       onMore={tools.length > 1 ? () => setOpen(true) : undefined}
-    />}
-    {!visible && tools.length > 0 && <button className="tool-material-open" type="button" onClick={() => setOpen(true)}>
-      {tools.length === 1 ? tr("用「{name}」处理附件…", "Open attachments with {name}…", { name: tools[0]!.title })
-        : tr("用工具处理附件…", "Open attachments with…")}
+    />
+    {!choosing && !visible && tools.length > 0 && <button className="tool-material-open" type="button" onClick={() => setOpen(true)}>
+      {tr("用工具处理附件…", "Open attachments with…")}
     </button>}
   </>;
 }

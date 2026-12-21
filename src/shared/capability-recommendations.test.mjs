@@ -45,6 +45,21 @@ test("unrelated, declined, explicit and ambiguous requests stay quiet", () => {
   assert.equal(best(""), quote.id);
 });
 
+test("use the requested action, not an incidental filename or an action the user rejected", () => {
+  for (const text of ["先别比价，只看排版", "报价单这次不比价了", "这份报价先别处理", "报价是啥意思",
+    "我想了解下比价是怎么做的", "报价单里有错别字吗", "不要推荐工具，直接比较报价",
+    "别再给我推荐了，帮我比较报价", "不要用工具，帮我比价", "请关闭自动推荐，采购比价",
+    "Don't suggest tools, compare prices", "Compare prices without tools"]) {
+    assert.deepEqual(rank(text, { catalog: [listing], agents: [agent] }), [], text);
+  }
+  assert.equal(best("比较下三家的到手价"), quote.id);
+  assert.equal(best("算上运费哪家更合算"), quote.id);
+  assert.equal(best("别用上次的报价，重新比价"), quote.id);
+  assert.equal(best("这次不比价，先核对库存"), stock.id);
+  assert.equal(best("不是要看库存，而是要比价"), quote.id);
+  assert.equal(best("分别查库存和补货量"), stock.id);
+});
+
 test("only offer a compatible material set, never grant or read the file behind a reference", () => {
   const forbidden = { id: "file", name: "一.xlsx", path: "/private/" + query,
     file: { size: 32, arrayBuffer() { throw Error("No reads during ranking"); } } };

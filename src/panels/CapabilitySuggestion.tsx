@@ -6,6 +6,8 @@ import { recommendCapabilities } from "../shared/capability-recommendations";
 import { useI18n } from "../shared/i18n";
 import type { MaterialItem } from "../shared/tool-materials";
 import type { InlineToolSidebarRequest } from "./AgentSnippetCard";
+import { capabilityQuestion } from "../shared/suggestion-intent";
+import { autoHistoryRequested } from "../shared/work-history-selection";
 import { WorkHistoryPanel } from "./WorkHistoryPanel";
 import { applyWork, type WorkReference } from "../shared/work-handoff";
 import { ToolMaterialPicker, type PickerSelection } from "./ToolMaterialPicker";
@@ -16,6 +18,7 @@ type Options = {
   onReference?: WorkReference;
   onHistoryClose?: () => void;
   disableHistory?: boolean;
+  paused?: boolean;
   question: string;
   tools: readonly ToolRegistryRecord[];
   items: readonly MaterialItem[];
@@ -65,11 +68,28 @@ export function CapabilitySuggestion(props: Options) {
   const running = useRef<AbortController | null>(null);
   const currentTaskId = returnScope?.startsWith("task:") ? returnScope.slice(5) : undefined;
   const checkingTaskFiles = !props.origin && items.some(item => !item.artifactId);
-  const autoHistory = !dismissed && !props.disableHistory && (!currentTaskId || checkingTaskFiles);
-  const showHistory = !!orgId && !capabilityReview && (historyMode || autoHistory);
-  const showCapability = !historyMode && !historyShown;
+  // Parent keys scope dismissal to this draft and its attachments. Keep it through IME composition.
+  const automatic = !dismissed && !props.paused && !historyMode;
+  const autoHistory = automatic && !props.disableHistory && (!currentTaskId || checkingTaskFiles)
+    && autoHistoryRequested(question, items.length);
+  const [miss, setMiss] = useState<string>();
+  const [timedOut, setTimedOut] = useState(false);
+  const query = question.trim();
+  useLayoutEffect(() => {
+    setMiss(undefined);
+    setTimedOut(false);
+  }, [orgId, projectId, query, automatic]);
+  const showHistory = !!orgId && !capabilityReview && (historyMode || (autoHistory && !timedOut));
+  const waiting = !!showHistory && !historyMode && !historyShown && miss !== query;
+  const showCapability = automatic && !historyShown && !waiting;
+  // Bound the wait for automatic history. Ignore late replies once a tool is offered.
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => setTimedOut(true), 1000);
+    return () => window.clearTimeout(timer);
+  }, [waiting, query]);
   useLayoutEffect(() => () => { running.current?.abort(); }, [orgId,returnScope,question,historyMode,projectId]);
-  useLayoutEffect(() => { onVisible?.(historyShown || capabilityShown); }, [historyShown,capabilityShown,onVisible]);
+  useLayoutEffect(() => { onVisible?.(waiting || historyShown || capabilityShown); }, [waiting,historyShown,capabilityShown,onVisible]);
   useLayoutEffect(() => { onReview?.(historyReview || capabilityReview); }, [historyReview,capabilityReview,onReview]);
   useLayoutEffect(() => { onResize?.(historyShown ? historyHeight : capabilityHeight); },
     [onResize,historyShown,historyHeight,capabilityHeight]);
@@ -85,7 +105,7 @@ export function CapabilitySuggestion(props: Options) {
       projectId={projectId} currentTaskId={currentTaskId} manual={!!historyMode}
       referenceToNewTask={props.origin === "context"}
       initialTaskId={historyMode==="versions" ? currentTaskId : undefined}
-      onReview={setHistoryReview} onVisible={setHistoryShown} onResize={setHistoryHeight}
+      onAutoMiss={setMiss} onReview={setHistoryReview} onVisible={setHistoryShown} onResize={setHistoryHeight}
       onClose={close} onApply={async choice=>{
         running.current?.abort();
         const controller = new AbortController();
@@ -94,17 +114,16 @@ export function CapabilitySuggestion(props: Options) {
           question,tools,controller.signal,props.onReference);
         if (!controller.signal.aborted) close();
       }}/>}
-    {showCapability && <CapabilityOnly {...props} onResize={setCapabilityHeight}
+    {showCapability && <CapabilityOnly {...props} onDismiss={close} onResize={setCapabilityHeight}
       onReview={setCapabilityReview} onVisible={setCapabilityShown}/>}
   </>;
 }
 
-function CapabilityOnly(props: Options) {
+function CapabilityOnly(props: Options & { onDismiss: () => void }) {
   const { question, tools, items, agents, projectAgentId, currentAgentId, appName, appId, url, returnOrgId,
     returnScope, onAgent, onTool, onResize, onClose, onVisible, onReview, onMore } = props;
   const { tr } = useI18n();
   const [directory, setDirectory] = useState<{ org: string; entries: RecommendationListing[] }>();
-  const [dismissed, setDismissed] = useState("");
   const [selected, setSelected] = useState<{ target: Match; question: string }>();
   const review = selected?.question === question ? selected.target : undefined;
   const recent = useRef<{ id: string; selection: PickerSelection } | null>(null);
@@ -113,7 +132,7 @@ function CapabilityOnly(props: Options) {
   const input = { question: query, tools, materials: items, agents: onAgent ? agents : undefined,
     projectAgentId, currentAgentId, appName, appId, url };
   const best = recommendCapabilities(input)[0];
-  const lookup = Boolean(!best && query.length >= 2 && !/(?:^[/@]|\s@)/.test(query) && returnOrgId);
+  const lookup = Boolean(!best && query.length >= 2 && returnOrgId && capabilityQuestion(query.normalize("NFKC")) !== undefined);
   const hasLocal = directory?.org === returnOrgId && directory?.entries.some(t => t.localKitId);
   const catalogMatch = directory && directory.org === returnOrgId && !best
     ? recommendCapabilities({ ...input, catalog: directory.entries })[0] : undefined;
@@ -132,7 +151,7 @@ function CapabilityOnly(props: Options) {
     const timer = window.setTimeout(() => void load(), 360);
     return () => { active = false; window.clearTimeout(timer); };
   }, [returnOrgId, lookup, query, catalogMatch?.id]);
-  const visible = Boolean(review || (match && match.id !== dismissed));
+  const visible = Boolean(review || match);
   useLayoutEffect(() => {
     onVisible?.(visible);
     const el = node.current;
@@ -172,7 +191,9 @@ function CapabilityOnly(props: Options) {
       onKeyDown={e => { if (e.key === "Enter" || e.key === " ") e.stopPropagation(); }}>
       <span className="capability-copy" title={target.reason}>
         <strong>{title}</strong>
-        <span>{installing ? tr("官方提供 · 安装前可查看权限", "Official · Review access first") : target.reason}</span>
+        <span>{installing ? tr("官方提供 · 安装前可查看权限", "Official · Review access first")
+          : !partner && items.length > 1 ? tr("可一起处理 {n} 份材料", "Can open all {n} items", {n: items.length})
+          : target.reason}</span>
       </span>
       {onMore && <button type="button" onClick={onMore}>{tr("其他工具", "Other tools")}</button>}
       <button type="button" data-use onClick={() => {
@@ -180,7 +201,7 @@ function CapabilityOnly(props: Options) {
         else setSelected({ target, question });
       }}>{label}</button>
       <button type="button" aria-label={tr("忽略建议", "Dismiss suggestion")}
-        onClick={() => { setDismissed(target.id); onClose?.(); }}>×</button>
+        onClick={props.onDismiss}>×</button>
     </div>}
   </div>;
 }

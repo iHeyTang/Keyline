@@ -9,7 +9,10 @@ const original = (name, extra = {}) => ({id:name, name, mimeType:"text/plain", s
 const file = (name, extra = {}) => ({id:"new:"+name, name, ...extra});
 
 test("History suggestions respect direct instructions and never leak another workspace or project", () => {
-  for (const q of ["新建任务 参考上次", "@采购 重新报价", "不要沿用之前", "/translate", "new task please"]) {
+  for (const q of ["新建任务 参考上次", "@采购 重新报价", "不要沿用之前", "/translate", "new task please",
+    "先别按上次的来，看看报价", "不要拿历史报价来比较", "别用上次的报价，重新比价",
+    "只看这次的材料", "不要推荐工具，直接比较报价", "别再给我推荐了", "报价是啥意思",
+    "Ignore previous files", "＠采购 继续跟进"]) {
     assert.equal(autoHistoryRequested(q, 1), false, q);
   }
   assert.equal(autoHistoryRequested("帮我找一下上次活动的方案", 0), true);

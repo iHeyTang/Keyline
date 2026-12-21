@@ -6175,6 +6175,26 @@ export function AgentWorkspaceWindow({
     () => starterPromptsFor(primaryAgent ?? secretaryAgent),
     [locale, primaryAgent, secretaryAgent],
   );
+  const prefillChatPrompt = (prompt: string) => {
+    const merged = mergePrefillIntoDraft(
+      chatDraftStore.getSnapshot().text,
+      prompt,
+      lastPrefilledTextRef.current,
+    );
+    if (!merged) return;
+    lastPrefilledTextRef.current = merged.nextLastPrefilledText;
+    if (merged.mode !== "already_present") {
+      updateDraft((prev) => ({
+        ...prev,
+        requestId: prev.requestId || crypto.randomUUID(),
+        text: merged.text,
+      }));
+    }
+    requestAnimationFrame(() => {
+      applyPrefillFocusToComposer(composerRef.current, merged.cursorOffset);
+    });
+    return merged.mode;
+  };
   const primaryAgentTarget = primaryAgent ?? secretaryAgent;
   const primaryAgentBusy = Boolean(
     primaryAgentTarget
@@ -8192,14 +8212,7 @@ export function AgentWorkspaceWindow({
                               <div className="pp-starter-chips">
                                 {starterPrompts.map((prompt) => (
                                   <button key={prompt} type="button" className="pp-starter-chip"
-                                    onClick={() => {
-                                      updateDraft((prev) => ({
-                                        ...prev,
-                                        requestId: prev.requestId || crypto.randomUUID(),
-                                        text: prompt,
-                                      }));
-                                      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
-                                    }}>
+                                    onClick={() => prefillChatPrompt(prompt)}>
                                     {prompt}
                                   </button>
                                 ))}
@@ -8218,26 +8231,7 @@ export function AgentWorkspaceWindow({
                             requestId: crypto.randomUUID(),
                           });
                         }}
-                        onPrefillPrompt={(prompt) => {
-                          const merged = mergePrefillIntoDraft(
-                            chatDraftStore.getSnapshot().text,
-                            prompt,
-                            lastPrefilledTextRef.current,
-                          );
-                          if (!merged) return;
-                          lastPrefilledTextRef.current = merged.nextLastPrefilledText;
-                          if (merged.mode !== "already_present") {
-                            updateDraft((prev) => ({
-                              ...prev,
-                              requestId: prev.requestId || crypto.randomUUID(),
-                              text: merged.text,
-                            }));
-                          }
-                          requestAnimationFrame(() => {
-                            applyPrefillFocusToComposer(composerRef.current, merged.cursorOffset);
-                          });
-                          return merged.mode;
-                        }}
+                        onPrefillPrompt={prefillChatPrompt}
                       >
                       {snapshotRuns?.map((run: Run, runIdx: number, allRuns: Run[]) => {
                         const runMessages = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
@@ -8351,7 +8345,7 @@ export function AgentWorkspaceWindow({
                       {activeOrgId && currentChannel?.kind === "direct" && !currentExternalLink && !sending && !runningRun && !restarting
                         && !currentChannelDirectAsyncCommands.some(c => c.wakeOnComplete)
                         && !currentChannelApprovals.length && lastSnapshotRun?.status === "completed" && (
-                          <ProactiveHelp key={lastSnapshotRun.id} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
+                          <ProactiveHelp key={lastSnapshotRun.id} draftKey={chatDraftPersistenceKey} stream={chatScroll.streamEl} orgId={activeOrgId} runId={lastSnapshotRun.id} />
                         )}
                       </MatterReplyInteractionProvider>
                     )}
@@ -8615,11 +8609,12 @@ export function AgentWorkspaceWindow({
                         <KeylineAiAccess provider={primaryProvider} onRefresh={handleDiscoverCli} refreshing={probing} />
                       ) : (
                         <>
-                          <span className="pp-cloud-badge is-warm">{tr("引擎一致性护栏", "Runtime Consistency Guardrail")}</span>
                           <span className="pp-cloud-banner-title">
-                            {tr("本机未就绪原装引擎「{provider}」（已阻止静默降级）", "Native runtime \"{provider}\" is unavailable locally (silent fallback blocked)", { provider: primaryAgentEngineConsistency.primaryProviderName })}
+                            {tr("这台电脑暂时用不了「{provider}」", "“{provider}” is unavailable on this computer", { provider: primaryAgentEngineConsistency.primaryProviderName })}
                           </span>
-                          <span className="pp-cloud-banner-sub">{primaryAgentEngineConsistency.message}</span>
+                          <span className="pp-cloud-banner-sub">
+                            {tr("请在「设置 → 执行引擎」检查配置。未经你确认，伙伴不会切换引擎。", "Check Settings → Runtimes. Your partner will only switch runtimes with your approval.")}
+                          </span>
                           {isKeylineRuntime(primaryAgentEngineConsistency.localAlternatives[0]) && (
                             <span className="pp-cloud-banner-sub">{keylineAiDisclosure()}</span>
                           )}
@@ -8633,7 +8628,7 @@ export function AgentWorkspaceWindow({
                           size="small"
                           onClick={() => setSelectedWorkstationDeviceId(primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceId)}
                         >
-                          {tr("切到「{device}」原装执行", "Run natively on \"{device}\"", { device: primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName })}
+                          {tr("在「{device}」上运行", "Run on \"{device}\"", { device: primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName })}
                         </Button>
                       )}
                       {primaryAgentEngineConsistency.canInstallLocally && !isKeylineRuntime(primaryProvider) && (

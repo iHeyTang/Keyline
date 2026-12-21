@@ -24,7 +24,7 @@ function formatLocaleName(locale: ResolvedLocale, uiIsEn: boolean): string {
 }
 
 function LanguageSettings() {
-  const { preference, locale, systemLocale, isEn, tr, setPreference } = useI18n();
+  const { preference, systemLocale, isEn, tr, setPreference } = useI18n();
   const [saving, setSaving] = useState(false);
 
   const handleChange = async (next: LocalePreference) => {
@@ -50,8 +50,8 @@ function LanguageSettings() {
         label={tr("界面语言", "Display Language")}
         htmlFor="keyline-locale-select"
         description={tr(
-          "支持跟随系统、简体中文或 English。切换后会立即同步到所有窗口、菜单栏与原生提示，无需重启。",
-          "Choose Follow System, Simplified Chinese, or English. Updates apply immediately across all windows, the menu bar, and native prompts without restarting.",
+          "切换后立即生效，无需重启。",
+          "Changes apply immediately without restarting.",
         )}
       >
         <SettingsSelect
@@ -70,24 +70,6 @@ function LanguageSettings() {
           <option value="zh-CN">简体中文</option>
           <option value="en-US">English</option>
         </SettingsSelect>
-      </SettingsRow>
-      <SettingsRow
-        label={tr("当前生效语言", "Active Language")}
-        description={
-          preference === "system"
-            ? tr(
-              "当前跟随操作系统语言设置自动切换。",
-              "Automatically following your operating system language setting.",
-            )
-            : tr(
-              "已手动锁定界面语言，不受系统语言变更影响。",
-              "Display language is pinned manually and independent of OS language changes.",
-            )
-        }
-      >
-        <span className="settings-pill">
-          {locale === "zh-CN" ? "简体中文 · zh-CN" : "English · en-US"}
-        </span>
       </SettingsRow>
     </SettingsGroup>
   );
@@ -132,11 +114,11 @@ function ProactiveSettings() {
     }
   };
   const labels = { smart: tr("适时建议", "Suggest occasionally"), prepare: tr("展开草稿", "Show drafts"), off: tr("关闭", "Off") };
-  return <SettingsGroup title={tr("主动帮助", "Proactive help")}>
-    <SettingsRow label={tr("完成工作后", "After a result")} description={
-      mode === "off" ? tr("仅在你明确要求时创建。", "Only create when you ask.")
-        : mode === "smart" ? tr("根据当前空间的近期工作，偶尔在结果下建议复用。连续调参时可直接试算。", "Occasionally suggest reusing recent work in this workspace. Repeated calculations open inline.")
-        : tr("更常展示可编辑的草稿。保存或启用前仍需你确认。", "Show editable drafts more often. Saving and enabling still require confirmation.")
+  return <SettingsGroup data-settings-target="proactive-help" title={tr("主动帮助", "Proactive help")}>
+    <SettingsRow label={tr("完成后的建议", "Suggestions after completion")} description={
+      mode === "off" ? tr("当前工作区不再主动提示复用。你仍可直接要求伙伴创建。", "Reuse suggestions are off in this workspace. You can still ask a partner directly.")
+        : mode === "smart" ? tr("在当前工作区重复做相似的事时，偶尔在结果下提示如何复用。", "Occasionally suggest ways to reuse repeated work in this workspace.")
+        : tr("在当前工作区更常展开可编辑的草稿，保存或启用前仍需确认。", "Show editable drafts more often in this workspace. Saving and enabling still require confirmation.")
     }>
       <SettingsSelect aria-label={tr("主动帮助", "Proactive help")} value={mode} disabled={busy} selectedLabel={labels[mode]}
         onChange={event => void update({ mode: event.target.value })}>
@@ -144,9 +126,9 @@ function ProactiveSettings() {
       </SettingsSelect>
     </SettingsRow>
     {muted > 0 && <SettingsRow label={tr("已隐藏的建议（{n}）", "Hidden suggestions ({n})", {n: muted})}
-      description={tr("清除当前空间的忽略记录和提醒间隔。", "Clear dismissals and quiet periods in this workspace.")}>
+      description={tr("清除当前工作区的忽略记录和提醒间隔，保留上方设置。", "Clear dismissals and quiet periods in this workspace without changing the setting above.")}>
       <Button variant="capsule" size="small" disabled={busy} onClick={() => void update({ reset: true })}>
-        {tr("恢复建议", "Restore suggestions")}
+        {tr("清除记录", "Clear history")}
       </Button>
     </SettingsRow>}
   </SettingsGroup>;

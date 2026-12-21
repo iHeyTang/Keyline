@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  approvalDraftState,
   countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
@@ -17,6 +18,15 @@ import {
   selectChannelPendingApprovals,
   selectMatterPendingApprovals,
 } from "./approval-presentation.ts";
+
+test("an edited outgoing message survives preview without falling back to the original or a private comment", () => {
+  const meta = { isConnectorExternalSend: true, initialDraftText: "周一交付" };
+  assert.deepEqual(approvalDraftState(meta, " 周三交付 ", "内部意见"), { empty: false, note: "周三交付" });
+  assert.deepEqual(approvalDraftState(meta, "周一交付", "内部意见"), { empty: false, note: undefined });
+  assert.deepEqual(approvalDraftState(meta, "  ", ""), { empty: true, note: undefined });
+  assert.deepEqual(approvalDraftState({ ...meta, initialDraftText: "" }, "", ""), { empty: false, note: undefined });
+  assert.deepEqual(approvalDraftState({ ...meta, isConnectorExternalSend: false }, "周三交付", " 备注 "), { empty: false, note: "备注" });
+});
 
 function makeApproval(overrides = {}) {
   return {

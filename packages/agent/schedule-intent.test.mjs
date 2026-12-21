@@ -76,6 +76,7 @@ test("plain management commands address the schedule that actually ran, respecti
     ["以后附上负责人和截止时间",{text:schedule.text+"\n附上负责人和截止时间。"}],
     ["以后没变化就不用提醒我",{onlyNotifyOnChange:true}],
     ["先暂停这个任务",{enabled:false}],
+    ["暂停「门店经营分析」",{enabled:false}],
     ["pause this schedule",{enabled:false}],
     ["以后每天10:00，有变化再通知我",{time:"10:00",onlyNotifyOnChange:true}],
   ]) assert.deepEqual(direct(root,text),patch,text);
@@ -240,4 +241,27 @@ test("a moved task or archived channel cannot provide supporting evidence",async
   assert.equal(offer(second),undefined);
   db.prepare("UPDATE channels SET archived=1 WHERE id=(SELECT channel_id FROM background_tasks WHERE id=?)").run(second);
   assert.equal(direct(second,change),undefined);
+});
+
+test("informal changes require an unambiguous clock, recipient or notification preference",t=>{
+  const {schedule,store,orgId,ws,finance,run,direct}=useCase(t,{cadence:"weekdays"});
+  const root=run();
+  for (const [text,patch] of [
+    ["后面让财务伙伴来处理吧",{targetAgentId:finance.id}],
+    ["之后交给 @财务伙伴 跟进就好",{targetAgentId:finance.id}],
+    ["后面提前十五分钟就好",{shiftMinutes:-15}],
+    ["以后推迟二十五分钟发给我就可以了",{shiftMinutes:25}],
+    ["提醒时间太早了，改成上午十点吧",{time:"10:00"}],
+    ["以后没变化就别再来打扰我了",{onlyNotifyOnChange:true}],
+    ["之后工作日早八点发给我就行",{time:"08:00"}],
+    ["后面只列异常数据就好",{text:schedule.text+"\n只列出异常数据。"}],
+  ]) assert.deepEqual(direct(root,text),patch,text);
+  ws.upsertAgent({orgId,name:"财务伙伴来处理"});
+  for (const text of [
+    "以后让财务伙伴来处理吧","以后让财务伙伴来处理吧，然后发给客户","这次提前十五分钟就好","之后提前三五分钟",
+    "后面提前十五分钟就好，再分析一下销量","假设以后提前十五分钟","每天八九点","以后每天早上18点",
+    "以后每天 1 2 点","提醒时间太早了，改成上午八点","提醒时间太晚了，改成上午十点",
+    "提醒时间太早了，改成上午十点，顺便发给老板","暂停","先暂停一下","以后五分钟合并一次",
+  ]) assert.equal(direct(root,text),undefined,text);
+  assert.deepEqual(store.background.schedule(schedule.id),schedule);
 });

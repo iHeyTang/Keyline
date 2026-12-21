@@ -76,6 +76,7 @@ test("a real folder run opens the original rule, previews without dispatch, and 
   assert.equal(base.outcome,"dispatched");
   assert.equal(direct(ref,"这次只处理 PDF"),null);
   const plan = direct(ref,"以后只处理 PDF");
+  assert.deepEqual(direct(ref,"以后只处理 PDF 就行，其他的不用管了"),plan);
   assert.equal(plan.revision,base.revision);
   assert.deepEqual(plan.intent,{scope:"rule",patch:{extensions:[".pdf"]}});
   const preview = review(ref,base,plan.intent.patch);
@@ -139,6 +140,11 @@ test("webhook receipts support per-record ignore and restoration without losing 
   const initial = read(ref);
   assert.equal(initial.id,flow.id);
   assert.equal(initial.source,"webhook");
+  const batch = direct(ref,"以后把合并时间改成五分钟");
+  assert.deepEqual(batch.intent,{scope:"rule",patch:{batchWindowSec:300}});
+  assert.equal(batch.revision,initial.revision);
+  assert.equal(direct(ref,"以后每五分钟汇总一次"),null);
+  assert.deepEqual(read(ref),initial);
   assert.equal(initial.object.ignored,false);
   const entity = () => store.signalFlows.getEntityState(flow.id,payload.id);
   const before = entity();

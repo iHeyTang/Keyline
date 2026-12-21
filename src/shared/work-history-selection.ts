@@ -1,3 +1,4 @@
+import { silenceSuggestions } from "./suggestion-intent.ts";
 import { fileParts } from "../../packages/agent/work-history-names.ts";
 import type { WorkMaterial, WorkTask } from "../../packages/agent/work-history-types.ts";
 import type { MaterialItem } from "./tool-materials.ts";
@@ -110,8 +111,8 @@ export function eligibleWorkTasks(
 }
 
 export function autoHistoryRequested(question: string, itemCount: number) {
-  const query = question.trim();
-  if (/^(?:[/@]|新建任务|新任务|另起|重新开始|new task\b)|\s@\S|(?:不要|不用|不必|别)(?:再)?(?:沿用|继续|接着|参考|引用|关联)/i.test(query)) return false;
+  const query = question.normalize("NFKC").trim();
+  if (silenceSuggestions(query) || /^(?:新建任务|新任务|另起|重新开始|new task\b)|(?:不要|不用|不必|无需|不需要|别)(?:再)?(?:沿用|继续|接着|参考|引用|关联|(?:看|用|管|按|拿|找|查|翻|调取)?(?:历史|旧的?|上次|上回|之前|过去|原来))|(?:只看|只用|仅用|仅看)(?:这次|本次|当前|这份)|\b(?:ignore|skip|without|don't use|do not use) (?:the )?(?:history|previous|last|earlier)\b/i.test(query)) return false;
   return itemCount > 0 || /上(?:次|回|周|月|一?版)|之前|接着|继续|重新|原任务|再算|修改版|同上|跟进|last (?:time|week|month)|previous|continue|recalculate|resume\b/i.test(query);
 }
 
