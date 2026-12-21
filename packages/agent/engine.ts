@@ -34,6 +34,7 @@ import {
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
+import { RepositoryDeliveryFlow } from "./repository-delivery-flow.ts";
 import type { AutomationDeliveries } from "./automation-deliveries.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
@@ -676,6 +677,7 @@ export class AgentEngine {
   private readonly webWatchers: WebWatcherService;
   readonly signalFlows: SignalFlowEngine;
   readonly stagedActionExecutor: StagedActionExecutor;
+  readonly repositoryDelivery: RepositoryDeliveryFlow;
   readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
   readonly microToolHostBridge: MicroToolHostApiBridge;
@@ -1554,6 +1556,9 @@ export class AgentEngine {
         return installed;
       },
       asyncCommands: this.asyncCommands,
+      canEditPiProject: (taskId, cwd) => this.repositoryDelivery.canEdit(taskId, cwd),
+      resolvePiMcpServer: async (agent, id) =>
+        (await this.resolveAgentMcpServersWithSecrets(agent, id)).find(server => server.id === id),
       resolveWorkspaceEnv: (runId) => this.workspaceSessions.get(runId)?.env,
       onAsyncCommandChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       asyncWakeups: this.asyncWakeups,
@@ -1872,6 +1877,9 @@ export class AgentEngine {
         if (!this.closed) this.publish(this.snapshot());
       },
     });
+    this.repositoryDelivery = new RepositoryDeliveryFlow(store, () => {
+      if (!this.closed) { this.tickBackground(); this.publish(this.snapshot()); }
+    }, () => { if (!this.closed) this.publish(this.snapshot()); });
     this.signalFlows = new SignalFlowEngine({
       onDecision:d=>captureSignalDecision(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",d),
       store: store.signalFlows,
@@ -1906,7 +1914,9 @@ export class AgentEngine {
           return false;
         }
       },
-      createMatter: async ({ orgId, projectId, ownerAgentId, title, text, safetyMode, flowId, signal, pluginOrigin }) => {
+      createMatter: async ({ flow, orgId, projectId, ownerAgentId, title, text, safetyMode, flowId, signal, pluginOrigin }) => {
+        const linked = flow && this.repositoryDelivery.dispatch(flow,signal);
+        if (linked) return linked;
         const created = await Promise.resolve(this.handle("matter_create", {
           requestId: pluginOrigin?.requestId ?? `sflow:${flowId}:${Date.now()}:${randomUUID().slice(0, 8)}`,
           ...(pluginOrigin ? { channelId: pluginOrigin.channelId } : {}),
@@ -2236,7 +2246,7 @@ export class AgentEngine {
       version: KEYLINE_APP_VERSION,
       handleRpc: (method, args) => {
         if (method === "plugin_capability_invoke") return this.capabilities.invokeCli(args);
-        if (method.startsWith("plugin_capability_")) throw new Error("请在本机工作台管理应用授权。");
+        if (method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_")) throw new Error("请在本机工作台管理应用授权。");
         return this.handle(method, args);
       },
       onWakeSignal: (token, payload, meta) => this.asyncWakeups.handleWebhookSignal(token, payload, meta),
@@ -2272,6 +2282,7 @@ export class AgentEngine {
         for(const runtime of this.providerRuntimes.values()) runtime.service.start();
         this.webWatchers.start();
         this.signalFlows.start();
+        this.repositoryDelivery.start();
         this.asyncWakeups.start();
         if (process.env.KEYLINE_DISABLE_CLI_BRIDGE !== "1") {
           void this.localCliServer.start().catch(() => {});
@@ -6142,6 +6153,16 @@ export class AgentEngine {
           ...(args.enabledOnly === true ? { enabledOnly: true } : {}),
         });
       }
+      case "signal_flow_delivery_save": {
+        const saved = this.repositoryDelivery.save(args);
+        this.signalFlows.sync();
+        this.publish(this.snapshot());
+        return saved;
+      }
+      case "signal_flow_delivery_inspect":
+        return this.repositoryDelivery.inspect(validation(args.flowId,"规则",120),args.orgId);
+      case "signal_flow_delivery_retry":
+        return this.repositoryDelivery.retry(validation(args.flowId,"规则",120),args.orgId,validation(args.id,"交付记录",100));
       case "signal_flow_upsert": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
@@ -6179,6 +6200,7 @@ export class AgentEngine {
         this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
         if (typeof args.enabled !== "boolean") throw new Error("启停状态无效。");
         const updated = this.store.signalFlows.setFlowEnabled(id, args.enabled);
+        if (!args.enabled) this.repositoryDelivery.stopFlow(id);
         this.signalFlows.sync();
         this.publish(this.snapshot());
         return updated;
@@ -6186,6 +6208,7 @@ export class AgentEngine {
       case "signal_flow_delete": {
         const id = validation(args.flowId ?? args.id, "连线流标识", 120);
         this.store.signalFlows.assertPluginFlowScope(id, this.store.workspace.getActiveOrganizationId());
+        this.repositoryDelivery.stopFlow(id);
         this.store.signalFlows.deleteFlow(id);
         this.signalFlows.sync();
         this.publish(this.snapshot());
@@ -13166,7 +13189,7 @@ export class AgentEngine {
       throw new Error("桌面端 Agent 引擎已关闭。");
     }
     const method = req.method.trim();
-    if (!method || method.startsWith("plugin_capability_") || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
+    if (!method || method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_") || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
       throw new Error(`操作「${method || "unknown"}」仅限在本机桌面端执行，不支持远程网页调用。`);
     }
 
@@ -15773,6 +15796,10 @@ export class AgentEngine {
           rootHumanMessageId: extMeta?.rootHumanMessageId,
           hotContext,
           ...(piAttachmentIds ? { piAttachmentIds } : {}),
+          ...(builtin && owner && this.repositoryDelivery.canEdit(backgroundTaskId,executionWorkspace.cwd) ? {piProjectEdit:true} : {}),
+          ...(builtin ? { piHostMode: !owner || externalLink || extMeta ? "external" as const
+            : task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId
+              ? "automation" as const : "local" as const } : {}),
           unlockedToolsets: unlockedNativeToolsets,
         }) : undefined;
         mcpToken = active.mcpToken = issued?.token;
@@ -18254,6 +18281,7 @@ export class AgentEngine {
 
   private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string, output?: ActiveRun["scheduleOutput"]) {
     try {
+      void this.repositoryDelivery.finish(taskId,status,finalText)?.catch(()=>{});
       this.deliveries.finished(taskId, status, finalText, output);
       finishScheduleEvidence(this.store, this.cloudService.getStatusSnapshot().user?.id ?? "local", taskId, status, finalText, output?.hash);
     } catch {
@@ -18338,9 +18366,9 @@ export class AgentEngine {
     return { env: {}, headers: {} };
   }
 
-  private async resolveAgentMcpServersWithSecrets(agent: AgentProfile): Promise<AgentMcpServerConfig[]> {
+  private async resolveAgentMcpServersWithSecrets(agent: AgentProfile, onlyId?: string): Promise<AgentMcpServerConfig[]> {
     const resolved = this.store.workspace.resolveAgentMcpServers(agent)
-      .filter(server => allowPartnerServer(server,slug => this.capabilities.managesProvider(slug,agent.id)));
+      .filter(server => (!onlyId || server.id === onlyId) && allowPartnerServer(server,slug => this.capabilities.managesProvider(slug,agent.id)));
     const out: AgentMcpServerConfig[] = [];
     for (const server of resolved) {
       const needsEnv = server.env && Object.values(server.env).some((v) => v === "__keychain__");
@@ -20239,6 +20267,7 @@ export class AgentEngine {
     for(const runtime of this.providerRuntimes.values()) runtime.service.close();
     this.webWatchers.stop();
     this.signalFlows.stop();
+    this.repositoryDelivery.close();
     this.asyncWakeups.stop();
     if (this.syncStartupTimer) {
       clearTimeout(this.syncStartupTimer);

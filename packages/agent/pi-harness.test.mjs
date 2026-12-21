@@ -637,3 +637,54 @@ test("Pi supports cropped vision without returning base64 as text", async () => 
   assert.equal(payload.images.length,1);
   assert.equal(payload.images[0].data,out.base64);
 });
+
+test("Pi exposes the host-managed project, shell and mounted MCP tools without forwarding host authorization", async t => {
+  const names = ["shell", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"];
+  const calls = mcp(t, names.map(name => descriptor(name, { annotations: { readOnlyHint: false } })));
+  const result = await run({
+    prompt: "用 MCP 和 Shell 修复代码", mcpEndpoint: endpoint,
+    onPermissionRequest: async () => { throw new Error("unexpected second approval"); },
+  }, n => n === 1 ? useTools(names.map(name => [name])) : answer());
+  assert.deepEqual(calls.map(c => c.name).sort(), names.sort());
+  assert.equal(result.last.type, "completed");
+});
+
+test("Pi reaches a real host command and scoped code-edit tools from model tool calls", async t => {
+  const { LocalMcpBridge } = await import("./mcp-bridge.ts");
+  const { AsyncCommandManager } = await import("./async-command-manager.ts");
+  const { mkdirSync, mkdtempSync, realpathSync, rmSync, readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "keyline-pi-command-")));
+  const cwd = join(root, "project");
+  mkdirSync(cwd);
+  const agent = { id: "agent-A", orgId: "org-A", mcpPolicy: { artifacts: true }, executionSafetyMode: "workspace_write" };
+  const manager = new AsyncCommandManager({ logDir: join(root, "logs") });
+  const approvals = [];
+  const bridge = new LocalMcpBridge({
+    workspace: { findAgent: () => agent }, connectors: {
+      listPartnerConnectors: () => [], listBindingsForAgent: () => [], listChannelLinksForAgent: () => [], listEndpoints: () => [],
+    },
+  }, {
+    asyncCommands: manager, canEditPiProject: (taskId, dir) => taskId === "fix" && dir === cwd,
+    requestApproval: async request => { approvals.push(request); return "approved"; },
+  });
+  t.after(async () => {
+    await bridge.close();
+    manager.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const grant = await bridge.issueToken({
+    agent, agentId: agent.id, channelId: "ch-A", runId: "run", taskId: "fix", cwd, taskDir: cwd, role: "member",
+    externalTrustScope: "owner", piProjectEdit: true, piHostMode: "automation",
+  });
+  const { requests, last } = await run({
+    agent, cwd, mcpEndpoint: grant, prompt: "用 project_write_file 修复代码，使用 shell 检查",
+  }, n => n === 1 ? useTools([["project_write_file", { path: "demo.js", content: "console.log('host-verified')" }]])
+    : n === 2 ? useTools([["shell", { command: "node demo.js" }]]) : answer());
+  assert.equal(last.type, "completed");
+  assert.equal(readFileSync(join(cwd, "demo.js"), "utf8"), "console.log('host-verified')");
+  assert.equal(approvals.length, 1);
+  assert.match(requests.at(-1).messages.at(-1).content, /host-verified/);
+  assert.ok(!JSON.stringify(requests).includes(grant.token));
+});

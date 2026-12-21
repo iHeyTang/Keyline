@@ -5870,23 +5870,50 @@
   border-top: 1px solid var(--pp-hairline);
 }
 
+.keyline-tooltip-anchor.pp-task-rail-preview {
+  --keyline-tooltip-gap: 14px;
+  --keyline-tooltip-max-width: 344px;
+  min-width: 0;
+}
+
+.pp-task-rail-preview > .keyline-tooltip {
+  min-inline-size: min(220px, var(--keyline-tooltip-available-width, calc(100vw - 16px)));
+  padding: 13px 16px;
+  border-color: var(--keyline-surface-border);
+  border-radius: var(--keyline-radius-overlay);
+  background: var(--keyline-surface-dialog);
+  box-shadow: var(--keyline-shadow-popover);
+  color: color-mix(in srgb, var(--keyline-text-primary) 72%, var(--keyline-text-secondary));
+  font-size: var(--keyline-font-size-body);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
 .pp-task-rail-sub {
   display: flex;
   align-items: center;
   gap: 5px;
+  width: 100%;
   min-width: 0;
-  font-size: 11.5px;
-  line-height: 1.35;
+  font-size: var(--keyline-font-size-caption);
+  line-height: 17px;
   color: var(--keyline-text-secondary);
 }
 
+.pp-task-rail-sub > :is(.task-project-label, .pp-task-rail-tag) {
+  display: block;
+  padding: 0 6px;
+  border-radius: var(--keyline-radius-pill);
+  font-size: inherit;
+  line-height: inherit;
+}
+
 .pp-task-rail-sub > .task-project-label {
-  max-width: 38%;
+  max-width: 36%;
 }
 
 /* Long localized statuses must still leave room for the task preview. */
 .task-project-label + .pp-task-rail-tag {
-  display: block;
   flex-shrink: 1;
   overflow: hidden;
   white-space: nowrap;

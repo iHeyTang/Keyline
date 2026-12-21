@@ -1,7 +1,7 @@
 import { PROACTIVE_GUIDANCE, type AutonomyPromptMode } from "./autonomy-protocol.ts";
 import { boundText, type ConnectorTrustScope } from "./protocol.ts";
 
-/** Pi has no shell and can only see host-granted tools. Keep paths, examples and
+/** Pi can only see host-granted tools. Keep paths, examples and
  * full skill bodies out of the stable prefix. Named skills are loaded separately. */
 export function piCapabilities(
   skills: readonly { id: string; description: string }[],

@@ -5,6 +5,7 @@ import {
 import { activeLegacyProviders } from "../connectors/plugins/bundled-legacy.ts";
 import { SNAPSHOT_MODES } from "../browser/types.ts";
 import { workspaceAccess, workspaceTools } from "../pi-workspace.ts";
+import { piHostDescriptors } from "../pi-host-tools.ts";
 import { browserToolAccess } from "./browser-policy.ts";
 import {
   MOFLI_VALID_EYES,
@@ -539,7 +540,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   }
 
   // 6. Async Commands (owner)
-  if (isOwner && ctx.callbacks.asyncCommands) {
+  if (grant.piHostMode) {
+    for (const tool of piHostDescriptors(ctx, grant)) register(tool, { expose: true });
+  }
+  if (isOwner && grant.piHostMode !== "external" && ctx.callbacks.asyncCommands) {
     register(
       {
         name: "async_command_start",

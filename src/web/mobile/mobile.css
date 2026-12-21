@@ -1228,6 +1228,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 8px;
   margin-top: 6px;
   font-size: var(--m-font-meta);
+  line-height: 21px;
   color: var(--m-text-2);
 }
 
@@ -1246,9 +1247,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   white-space: nowrap;
 }
 
+.m-task-foot > .m-pill,
+.m-task-owner > .task-project-label {
+  border-radius: var(--keyline-radius-pill);
+  padding: 0 7px;
+  font-size: inherit;
+}
+
 .m-task-owner > .task-project-label {
   max-width: 50%;
-  color: var(--m-text);
 }
 
 /* ---------- Chat & Thread Stream (Desktop agent.css Paper Flow) ---------- */

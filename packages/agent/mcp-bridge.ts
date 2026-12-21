@@ -38,6 +38,7 @@ import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
+import { PiHostTools } from "./pi-host-tools.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
@@ -71,6 +72,8 @@ export class LocalMcpBridge {
   // In-process catalog inspection (Pi, prompts, settings) does not count.
   private readonly catalogs = new WeakMap<McpRunGrant, () => void>();
   private readonly grants = new Map<string, McpRunGrant>();
+  // Connections and credentials stay in the host, scoped to one live grant.
+  private readonly piHosts = new Map<McpRunGrant, PiHostTools>();
   private readonly approvedLegacyReads = new WeakMap<McpRunGrant, Map<string, Promise<"approved" | "rejected">>>();
   private server?: Server;
   private port?: number;
@@ -188,13 +191,19 @@ export class LocalMcpBridge {
   revokeToken(token: string) {
     const grant = this.grants.get(token);
     if (!grant) return;
+    this.piHosts.get(grant)?.close();
+    this.piHosts.delete(grant);
     this.grants.delete(token);
     this.callbacks.browser?.cancelRun?.(grant.runId);
   }
 
   revokeRun(runId: string) {
     for (const [token, grant] of this.grants) {
-      if (grant.runId === runId) this.grants.delete(token);
+      if (grant.runId === runId) {
+        this.piHosts.get(grant)?.close();
+        this.piHosts.delete(grant);
+        this.grants.delete(token);
+      }
     }
     this.callbacks.browser?.cancelRun?.(runId);
   }
@@ -206,6 +215,11 @@ export class LocalMcpBridge {
         if (agent.mcpPolicy?.extensions !== grant.agent.mcpPolicy?.extensions ||
             JSON.stringify(agent.extensionIds) !== JSON.stringify(grant.agent.extensionIds)) {
           this.approvedLegacyReads.delete(grant);
+        }
+        if (agent.executionSafetyMode !== grant.agent.executionSafetyMode
+            || JSON.stringify(agent.mcpPolicy) !== JSON.stringify(grant.agent.mcpPolicy)) {
+          this.piHosts.get(grant)?.close();
+          this.piHosts.delete(grant);
         }
         // A permission refresh must not replace a per-turn read-only override
         // with the persisted (possibly writable) partner profile.
@@ -236,6 +250,8 @@ export class LocalMcpBridge {
 
   async close() {
     const runs = new Set([...this.grants.values()].map(grant => grant.runId));
+    for (const host of this.piHosts.values()) host.close();
+    this.piHosts.clear();
     this.grants.clear();
     for (const runId of runs) this.callbacks.browser?.cancelRun?.(runId);
     const server = this.server;
@@ -672,6 +688,15 @@ export class LocalMcpBridge {
 
   private async executeHandlerTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
     const ctx = this.createToolContext();
+    if (grant.piHostMode && ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name)) {
+      ctx.assertActiveGrant(grant);
+      let host = this.piHosts.get(grant);
+      if (!host) {
+        host = new PiHostTools(ctx, grant);
+        this.piHosts.set(grant, host);
+      }
+      return host.handle(name, args);
+    }
     for (const handler of MCP_TOOL_HANDLERS) {
       const result = await handler(ctx, grant, name, args);
       if (result !== UNHANDLED_MCP_TOOL) return result;

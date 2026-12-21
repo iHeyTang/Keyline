@@ -481,6 +481,7 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
   linkedPluginMatter?: (receiptId:string) => {taskId:string; manual:boolean; unchanged:boolean} | undefined;
   syncPluginMatter?: (receiptId:string, taskId:string) => void;
   createMatter: (params: {
+    flow?: SignalFlowRule;
     pluginOrigin?: { requestId: string; channelId: string };
     orgId?: string;
     projectId?: string;
@@ -1039,7 +1040,7 @@ export class SignalFlowEngine {
 
       this.deps.store.recordPollState(flow.id, {
         polledAt: now,
-        ...(fetched.nextCursor !== undefined ? { cursor: fetched.nextCursor } : {}),
+        ...(fetched.nextCursor !== undefined && !(flow.source.kind === "github_repo" && processed.queued) ? { cursor: fetched.nextCursor } : {}),
         seeded: true,
         error: null,
         incrementTrigger: processed.dispatched + processed.updatedLinked,
@@ -1293,6 +1294,10 @@ export class SignalFlowEngine {
   }> {
     const now = Date.now();
     const globalSettings = this.deps.store.getGlobalSettings();
+    // A reopened or newly matching entity can first appear long after it was
+    // created. A local delivery grant only covers events since confirmation.
+    const deliverySince = flow.source.kind === "github_repo"
+      ? this.deps.store.deliveryEntry<{since:number}>("rule", flow.id)?.since : undefined;
     const startOfDay = new Date(now);
     startOfDay.setHours(0, 0, 0, 0);
     let dispatchedToday = this.deps.store.countDispatchedSince(flow.id, startOfDay.getTime());
@@ -1329,7 +1334,7 @@ export class SignalFlowEngine {
         skipped++;
         continue;
       }
-      if (opts.seedOnly) {
+      if (opts.seedOnly || (deliverySince && signal.occurredAt < deliverySince)) {
         this.deps.store.upsertEntityState({
           sourceId: flow.id,
           entityKey: signal.entityKey,
@@ -2030,7 +2035,7 @@ export class SignalFlowEngine {
     const fullPrompt = autonomyGuide ? `${bodyCore}\n\n${autonomyGuide}`.trim() : bodyCore.trim();
 
     const created = await this.deps.createMatter({
-      orgId: flow.orgId,
+      flow, orgId: flow.orgId,
       projectId: route.projectId,
       ownerAgentId: route.agentId,
       title,

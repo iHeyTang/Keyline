@@ -1,23 +1,49 @@
+.task-project-label,
+.task-project-heading svg {
+  color: color-mix(in srgb, var(--task-project-color) 65%, var(--keyline-text-primary));
+}
+
+/* Keep the original hue and a little lightness variation, even for grayscale projects. */
+@supports (color: oklch(from red l c h)) {
+  .task-project-label,
+  .task-project-heading svg {
+    color: oklch(from var(--task-project-color) calc(var(--task-project-lightness, 0.49) + min(l, 0.6) * 0.12) min(c, 0.2) h);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance]) {
+    --task-project-lightness: 0.7;
+    --task-project-tint: 14%;
+  }
+}
+
+:root[data-keyline-appearance="dark"] {
+  --task-project-lightness: 0.7;
+  --task-project-tint: 14%;
+}
+
 .task-project-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+  box-sizing: border-box;
   flex: none;
   min-width: 0;
-  color: var(--keyline-text-primary);
+  background: color-mix(in srgb, currentColor var(--task-project-tint, 6%), var(--pp-window-bg, var(--m-canvas)));
   font-weight: var(--keyline-font-weight-medium, 500);
-}
-
-.task-project-swatch {
-  flex: none;
-  width: 0.7em;
-  height: 0.7em;
-  border-radius: 2px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 18%, transparent);
-}
-
-.task-project-name {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.task-project-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-bottom: 7px;
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+  line-height: 18px;
+}
+
+.task-project-heading svg {
+  flex: none;
 }

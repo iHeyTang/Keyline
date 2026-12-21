@@ -170,6 +170,10 @@ export interface McpRunGrant {
   rootHumanMessageId?: string;
   /** Set by the host only for a local, owner-initiated Pi run. */
   piAttachmentIds?: readonly string[];
+  /** A bound repair worktree. The host must still validate the live task before every file operation. */
+  piProjectEdit?: boolean;
+  /** External turns cannot use local execution, even with owner identity. */
+  piHostMode?: "local" | "automation" | "external";
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
@@ -544,6 +548,8 @@ export interface McpBridgeCallbacks {
   browser?: ControlledBrowserManager;
   openCapabilityPage?: (grant:McpRunGrant,receiptId:string,linkId:string|undefined,url:string,previewOnly?:boolean) => Promise<{tabId:string;url:string}>;
   asyncCommands?: AsyncCommandManager;
+  canEditPiProject?: (taskId: string, cwd: string) => boolean;
+  resolvePiMcpServer?: (agent: AgentProfile, serverId: string) => Promise<import("../protocol.ts").AgentMcpServerConfig | undefined>;
   resolveWorkspaceEnv?: (runId: string) => Record<string, string> | undefined;
   onAsyncCommandChanged?: (channelId: string) => void;
   asyncWakeups?: AsyncWakeupManager;
@@ -633,6 +639,8 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "schedule_list",
   "watcher_list",
   "quick_action_list",
+  "project_list_files",
+  "project_read_file",
   "project_list",
   "project_wiki_list",
   "project_wiki_read",

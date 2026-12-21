@@ -94,9 +94,12 @@ test("all-project task rows lead with one noninteractive project label and keep 
         matterPhase: "completed", disposition: "needs_action", pendingDecisionCount: 0, ...overrides,
       }],
     });
-    const sub = html.match(/<div class="pp-task-rail-sub">(.*?)<\/div>/)?.[1];
-    assert.ok(sub);
-    return sub;
+    assert.match(html, /class="pp-task-rail-item"[^>]*data-tooltip-reference/);
+    assert.match(html, /class="keyline-tooltip-anchor pp-task-rail-preview"[^>]*data-placement="right"/);
+    const row = html.match(/<span class="pp-task-rail-sub" aria-describedby="([^"]+)">(.*?)<\/span><span id="\1" class="keyline-tooltip" role="tooltip"[^>]*>(.*?)<\/span>/);
+    assert.ok(row, "the whole subtitle shares one tooltip");
+    assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"/);
+    return { sub: row[2], preview: row[3] };
   };
   for (const [overrides, expected] of [
     [{ bossSummary: "已校对" }, "已校对"],
@@ -104,15 +107,18 @@ test("all-project task rows lead with one noninteractive project label and keep 
     [{ pendingDecisionCount: 1 }, "确认发布"],
     [{}, "本轮交付已完成，待你确认"],
   ]) {
-    const sub = subtitle(overrides);
+    const { sub, preview } = subtitle(overrides);
     assert.match(sub, /^<span class="task-project-label"/);
-    assert.ok(sub.includes(`background-color:${project.color}`));
+    assert.ok(sub.includes(`--task-project-color:${project.color}`));
+    assert.match(preview, /^<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
+    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + expected);
     assert.equal(sub.replace(/<[^>]+>/g, "").match(/三月活动/g)?.length, 1);
     assert.doesNotMatch(sub, /<(?:button|a)\b|role="(?:button|link)"/);
     assert.equal(sub.match(/class="pp-task-rail-meta-text"[^>]*>([^<]*)</)?.[1], expected);
   }
-  assert.doesNotMatch(subtitle({}, project.id, project.id), /task-project-label|三月活动/);
-  assert.doesNotMatch(subtitle({}, null), /task-project-label|三月活动/);
+  for (const { sub, preview } of [subtitle({}, project.id, project.id), subtitle({}, null)]) {
+    assert.doesNotMatch(sub + preview, /task-project-label|三月活动/);
+  }
 });
 
 test("each task rail row exposes only one More menu when actions are available", async () => {

@@ -1,0 +1,42 @@
+.pp-issue-delivery, .pp-issue-job {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.pp-issue-delivery {
+  padding: 12px;
+  border: 1px solid var(--pp-hairline);
+  border-radius: 10px;
+  background: var(--pp-surface-subtle);
+}
+.pp-issue-delivery code, .pp-issue-review code {
+  display: block;
+  font: 12px/1.6 var(--keyline-font-mono);
+  color: var(--keyline-text-primary);
+  white-space: pre-wrap;
+}
+.pp-issue-check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.pp-issue-check input { margin: 3px 0 0; accent-color: var(--keyline-accent); }
+.pp-issue-review dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.pp-issue-review dt, .pp-issue-job { color: var(--keyline-text-secondary); }
+.pp-issue-review dd { margin: 0; overflow-wrap: anywhere; }
+.pp-issue-jobs { max-height: 215px; overflow: auto; }
+.pp-issue-job { gap: 4px; }
+.pp-issue-job + .pp-issue-job { border-top: 1px solid var(--pp-hairline); margin-top: 10px; padding-top: 10px; }
