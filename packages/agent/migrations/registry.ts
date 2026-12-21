@@ -1,5 +1,5 @@
 import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
-import { AUTOMATION_DELIVERIES_V20 } from "../automation-deliveries.ts";
+import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
@@ -287,6 +287,17 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       const originals = db.prepare(`SELECT id,name,size FROM artifacts WHERE id IN
         (SELECT artifact_id FROM work_history_inputs)`).iterate();
       indexWorkFiles(db, originals as unknown as Iterable<{id:string;name:string;size:number}>);
+    },
+  },
+  {
+    version: 22,
+    name: "0022_schedule_run_results",
+    mode: "transactional",
+    up({ db }) {
+      if (!db.prepare("PRAGMA table_info(task_schedules)").all().some(c => c.name === "result_config_revision")) {
+        db.exec("ALTER TABLE task_schedules ADD COLUMN result_config_revision INTEGER NOT NULL DEFAULT 0");
+      }
+      db.exec(SCHEDULE_RUN_RESULTS_V22);
     },
   },
 ];

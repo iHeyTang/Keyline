@@ -257,3 +257,56 @@ test("deriveAutomationTaskSource and automation_tasks_list unify schedule, folde
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("automation_tasks_list pages past the most recent 80 runs and keeps the original closed task openable", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-auto-history-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const org = await engine.handle("organization_upsert", { name: "个人空间" });
+    const project = await engine.handle("project_upsert", { orgId: org.id, name: "巡检" });
+    const anotherProject = await engine.handle("project_upsert", { orgId: org.id, name: "发布" });
+    const base = Date.now() - 86_400_000;
+    const schedule = store.background.createSchedule({
+      orgId: org.id, projectId: project.id, requestId: "history-rule", title: "每日巡检",
+      text: "汇总巡检结果", cadence: "daily", timeZone: "Asia/Shanghai", startsAt: Date.now() + 3_600_000,
+    }, base);
+    const addRun = (index, runAt, projectId = project.id) => store.background.createTask({
+      orgId: org.id, projectId, requestId: `history-run-${index}`,
+      title: `巡检 ${index}`, text: `巡检输入 ${index}`,
+    }, base + 1_000 + index, { id: schedule.id, at: runAt });
+    const earliest = addRun(0, base);
+    store.background.markSkipped(earliest.id, "已有结果", base + 2_000);
+    store.setMatterDisposition(earliest.id, "closed", { bossSummary: "保留的巡检结果", at: base + 3_000 });
+    // The timestamp tie crosses the page boundary. Creation time differs from scheduling time.
+    const tied = Array.from({ length: 82 }, (_, i) => addRun(i + 1, base + 50));
+    const outside = addRun(100, base + 60, anotherProject.id);
+
+    const scope = { orgId: org.id, projectId: project.id, ruleKind: "schedule", ruleId: schedule.id, limit: 80 };
+    const legacy = await engine.handle("automation_tasks_list", scope);
+    assert.equal(legacy.length, 80);
+    assert.ok(!legacy.some(item => item.task.id === outside.id));
+
+    const first = await engine.handle("automation_tasks_list", { ...scope, paginated: true });
+    assert.equal(first.items.length, 80);
+    assert.equal(first.nextCursor.runAt, base + 50);
+    const newer = addRun(101, base + 70);
+    const second = await engine.handle("automation_tasks_list", { ...scope, paginated: true, cursor: first.nextCursor });
+    assert.equal(second.nextCursor, undefined);
+    const expectedIds = [...tied.map(task => task.id).sort().reverse(), earliest.id];
+    assert.deepEqual([...first.items, ...second.items].map(item => item.task.id), expectedIds);
+    assert.equal(second.items.at(-1).disposition, "closed");
+    const reopened = await engine.handle("matter_xray", { taskId: second.items.at(-1).task.id });
+    assert.equal(reopened.matter.task.text, earliest.text);
+    assert.equal(reopened.matter.bossSummary, "保留的巡检结果");
+
+    const current = await engine.handle("automation_tasks_list", { orgId: org.id, paginated: true, limit: 1 });
+    assert.equal(current.items[0].task.id, newer.id);
+    const next = await engine.handle("automation_tasks_list", { orgId: org.id, paginated: true, limit: 1, cursor: current.nextCursor });
+    assert.equal(next.items[0].task.id, outside.id);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -21,6 +21,7 @@ import { useI18n } from "../shared/i18n";
 import { resolveMatterInteractionState } from "../shared/matter-disposition";
 import { AutomationDeliveryStatus, type DeliveryControls } from "./AutomationDeliveryStatus";
 import { AutomationCenterView } from "./AutomationCenterView";
+import { useAutomationTaskHistory } from "./useAutomationTaskHistory";
 import { SignalFlowEditorModal } from "./SignalFlowEditorModal";
 import {
   countAutomationMattersByRule,
@@ -31,7 +32,6 @@ import {
   getUnifiedAutomationRuleProjectId,
   getUnifiedAutomationRuleTitle,
   mergeAutomationTriggeredMatters,
-  parseAutomationRuleKey,
   partitionAutomationRulesForSidebar,
   resolveInitialAutomationStageView,
   sortUnifiedAutomationRules,
@@ -61,6 +61,7 @@ export interface AutomationsLaunchRequest {
 export interface AutomationsWorkspaceViewProps {
   orgId?: string | null;
   matters: readonly MatterSummary[];
+  recentBackgroundTasks: readonly BackgroundTask[];
   agents: readonly AgentProfile[];
   projects: readonly TaskProject[];
   schedules: readonly TaskSchedule[];
@@ -159,6 +160,7 @@ function RuleKindGlyph({ kind }: { kind: UnifiedAutomationRule["kind"] }) {
 export function AutomationsWorkspaceView({
   orgId = null,
   matters,
+  recentBackgroundTasks,
   agents,
   projects,
   schedules,
@@ -220,9 +222,6 @@ export function AutomationsWorkspaceView({
   const [wikiProjectId, setWikiProjectId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedProjectIds, setCollapsedProjectIds] = useState<string[]>([]);
-  const [fetchedScopeMatters, setFetchedScopeMatters] = useState<MatterSummary[]>([]);
-  const [fetchedRuleMatters, setFetchedRuleMatters] = useState<MatterSummary[]>([]);
-  const [loadingMatters, setLoadingMatters] = useState(false);
   const [fetchNonce, setFetchNonce] = useState(0);
 
   const rail = useDeskListSidebar({
@@ -344,14 +343,19 @@ export function AutomationsWorkspaceView({
     }
   }, [selectedRuleKey, focusedRule]);
 
+  const historyScope = { orgId, schedules, recentTasks: recentBackgroundTasks, refreshNonce: fetchNonce };
+  const scopeHistory = useAutomationTaskHistory({ ...historyScope, limit: 120 });
+  const ruleHistory = useAutomationTaskHistory({
+    ...historyScope,
+    enabled: Boolean(focusedRule),
+    ruleKey: focusedRule?.id,
+    limit: 80,
+  });
   const deliveryControls: DeliveryControls = {
     orgId, onSetupSource,
     onDeliveryChange(receipt) {
-      const apply = (rows: MatterSummary[]) => rows.map(row => row.task.id === receipt.taskId &&
-        (!row.automationDelivery || row.automationDelivery.updatedAt <= receipt.updatedAt)
-        ? { ...row, automationDelivery: receipt } : row);
-      setFetchedScopeMatters(apply);
-      setFetchedRuleMatters(apply);
+      scopeHistory.applyDelivery(receipt);
+      ruleHistory.applyDelivery(receipt);
       setFetchNonce(n => n + 1);
     },
   };
@@ -359,45 +363,11 @@ export function AutomationsWorkspaceView({
   useEffect(() => {
     if (prevOrgIdRef.current === orgId) return;
     prevOrgIdRef.current = orgId;
-    setFetchedScopeMatters([]);
-    setFetchedRuleMatters([]);
     setSelectedRuleKey(null);
     setDetailMatterId(null);
     setSearchQuery("");
     setViewMode(resolveInitialAutomationStageView(totalRuleCount));
   }, [orgId, totalRuleCount]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const parsedRule = parseAutomationRuleKey(selectedRuleKey);
-    setLoadingMatters(true);
-    const scopeReq = invoke<MatterSummary[]>("agent_workspace_rpc", {
-      method: "automation_tasks_list",
-      args: { ...(orgId ? { orgId } : {}), limit: 120 },
-    }).catch(() => [] as MatterSummary[]);
-    const ruleReq = parsedRule
-      ? invoke<MatterSummary[]>("agent_workspace_rpc", {
-          method: "automation_tasks_list",
-          args: {
-            ...(orgId ? { orgId } : {}),
-            ruleKind: parsedRule.kind,
-            ruleId: parsedRule.ruleId,
-            limit: 80,
-          },
-        }).catch(() => [] as MatterSummary[])
-      : Promise.resolve([] as MatterSummary[]);
-
-    void Promise.all([scopeReq, ruleReq]).then(([scopeItems, ruleItems]) => {
-      if (cancelled) return;
-      setFetchedScopeMatters(Array.isArray(scopeItems) ? scopeItems : []);
-      setFetchedRuleMatters(Array.isArray(ruleItems) ? ruleItems : []);
-      setLoadingMatters(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [orgId, selectedRuleKey, fetchNonce, matters.length]);
 
   const ruleTitlesByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -410,9 +380,9 @@ export function AutomationsWorkspaceView({
   const mergedAutomationMatters = useMemo(
     () => mergeAutomationTriggeredMatters(
       matters,
-      [...fetchedScopeMatters, ...fetchedRuleMatters],
+      [...scopeHistory.items, ...ruleHistory.items],
     ),
-    [matters, fetchedScopeMatters, fetchedRuleMatters],
+    [matters, scopeHistory.items, ruleHistory.items],
   );
   // Live task updates arrive separately from channel receipts. Refresh on
   // completion, and only poll while the channel is still accepting a message.
@@ -1050,7 +1020,7 @@ export function AutomationsWorkspaceView({
               hideRuleFilterBar
               triggeredMatters={triggeredMatters}
               allScopedAutomationMatters={allScopedAutomationMatters}
-              loadingTriggeredMatters={loadingMatters}
+              taskHistory={focusedRule ? ruleHistory.controls : scopeHistory.controls}
               schedules={stageSchedules}
               watchers={stageWatchers}
               repositoryWatchers={stageRepositoryWatchers}

@@ -1057,7 +1057,9 @@ export class AgentEngine {
         });
       },
       onMatterDelivered: (matter) => {
-        void this.connectors.notifyMatterHandoffReady(matter);
+        if (!matter.task.scheduleId || !this.store.background.isQuietScheduleRun(matter.task.id)) {
+          void this.connectors.notifyMatterHandoffReady(matter);
+        }
         this.scheduleMatterOverviewCuration(matter.task.id);
         this.scheduleMatterTitleGeneration(matter.task.id, { phase: "completed" });
         this.scheduleProjectWikiSignalForDeliveredMatter(matter.task.id);
@@ -4214,7 +4216,14 @@ export class AgentEngine {
         const activeChannel = hasRequestedChannel ? channelId : (channels[0]?.id ?? DEFAULT_CHANNEL_ID);
         const hasActiveChannel = channels.some((c) => c.id === activeChannel);
         const secretary = this.store.workspace.findSecretaryAgent(orgScope);
-        const baseMatters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
+        const activeAsyncCommands = this.asyncCommands.listActiveSummaries();
+        const activeCommandMatterIds = activeAsyncCommands.flatMap(({ rootTaskId, taskId, wakeOnComplete }) => {
+          const id = rootTaskId ?? taskId;
+          return id && wakeOnComplete ? [id] : [];
+        });
+        const baseMatters = this.store.listMatters({
+          orgId: orgScope, limit: 80, scheduleList: "visible", activeCommandMatterIds,
+        });
         return {
           organizations,
           activeOrgId,
@@ -4254,7 +4263,7 @@ export class AgentEngine {
           inbox: this.store.listInboxItems(false, orgScope, baseMatters),
           activeRunCounts: this.activeCounts(),
           liveRuns: this.liveRunSummaries(),
-          activeAsyncCommands: this.asyncCommands.listActiveSummaries(),
+          activeAsyncCommands,
           activeWakeupWatches: this.asyncWakeups.listActiveSummaries(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
@@ -6149,20 +6158,41 @@ export class AgentEngine {
         const ruleId = typeof args.ruleId === "string" && args.ruleId.trim()
           ? args.ruleId.trim().slice(0, 120)
           : undefined;
-        const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 60;
+        const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
+          ? Math.max(1, Math.min(120, Math.round(args.limit)))
+          : 60;
+        const paginated = args.paginated === true;
+        let after: { runAt: number; taskId: string } | undefined;
+        if (paginated && args.cursor !== undefined) {
+          const cursor = args.cursor as { runAt?: unknown; taskId?: unknown } | null;
+          if (typeof cursor?.runAt !== "number" || !Number.isFinite(cursor.runAt)
+            || typeof cursor.taskId !== "string" || cursor.taskId.length === 0 || cursor.taskId.length > 120) {
+            throw new Error("自动化运行记录分页位置无效。");
+          }
+          after = { runAt: cursor.runAt, taskId: cursor.taskId };
+        }
         const list = this.store.listAutomationMatters({
           ...(orgId ? { orgId } : {}),
           ...(projectId ? { projectId } : {}),
           ...(ruleKind ? { ruleKind } : {}),
           ...(ruleId ? { ruleId } : {}),
           limit,
+          ...(paginated ? { page: { after } } : {}),
         });
-        const receipts = this.deliveries.list(list.map(m => m.task));
-        return list.map(m => ({
+        const hasMore = list.length > limit;
+        const page = hasMore ? list.slice(0, limit) : list;
+        const receipts = this.deliveries.list(page.map(m => m.task));
+        const items = page.map(m => ({
           ...m,
           ...(this.curatingOverviewMatterIds.has(m.task.id) ? { overviewCurating: true } : {}),
           ...(receipts.has(m.task.id) ? { automationDelivery: receipts.get(m.task.id) } : {}),
         }));
+        if (!paginated) return items;
+        const last = page.at(-1)?.task;
+        return {
+          items,
+          ...(hasMore && last ? { nextCursor: { runAt: last.scheduledAt ?? last.createdAt, taskId: last.id } } : {}),
+        };
       }
       case "watcher_list": {
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
@@ -12932,7 +12962,7 @@ export class AgentEngine {
           }
         }
         if (!(await maybeYield())) return;
-        const matters = this.store.listMatters({ ...(orgScope ? { orgId: orgScope } : {}), limit: 80 });
+        const matters = this.store.listMatters({ orgId: orgScope, limit: 80, scheduleList: "include-history" });
         const isActiveMatterForProjection = (m: MatterSummary) => (
           m.matterPhase === "triaged"
           || m.matterPhase === "planning"
@@ -16561,8 +16591,7 @@ export class AgentEngine {
           ),
         );
         if (!isStaleSupersededRun) {
-          this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
-          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText, active.scheduleOutput);
+          this.finishBackgroundTaskRun(backgroundTaskId, status, finalText, Boolean(latestTask?.scheduleId), active.scheduleOutput);
         }
       }
       this.publish(this.snapshot(undefined, active.channelId));
@@ -18378,6 +18407,20 @@ export class AgentEngine {
     }
   }
 
+  private finishBackgroundTaskRun(
+    taskId: string, status: "completed" | "failed" | "stopped" | "interrupted", finalText: string, scheduled: boolean,
+    output?: ActiveRun["scheduleOutput"],
+  ) {
+    let recorded = false;
+    const recordAutomationResult = () => {
+      recorded = true;
+      this.handleAutomationTaskFinished(taskId, status, finalText, output);
+    };
+    // Record schedule evidence after the completion status is stored, before notifications and snapshots.
+    this.orchestrator.onTaskRunFinished(taskId, status, finalText, scheduled && status === "completed" ? recordAutomationResult : undefined);
+    if (!recorded) recordAutomationResult();
+  }
+
   private async saveMcpServerWithSecrets(input: McpServerInput): Promise<McpServerRecord> {
     const rawEnv = input.env ?? {};
     const rawHeaders = input.headers ?? {};
@@ -19874,8 +19917,7 @@ export class AgentEngine {
           ),
         );
         if (!isStaleSupersededRun) {
-          this.orchestrator.onTaskRunFinished(backgroundTaskId, status, finalText);
-          this.handleAutomationTaskFinished(backgroundTaskId, status, finalText);
+          this.finishBackgroundTaskRun(backgroundTaskId, status, finalText, Boolean(latestTask?.scheduleId));
         }
       }
       this.emitUpdateStateIfChanged();

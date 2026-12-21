@@ -47,7 +47,7 @@ function definition(s: TaskSchedule) {
     s.toolId, s.toolInputJson, s.notifyConnectorBindingId, s.notifyExternalChatId, s.packRuleId, s.setupRequired];
 }
 
-function configOf(store: AgentStore, s: TaskSchedule) {
+export function scheduleEvidenceConfigKey(store: AgentStore, s: TaskSchedule) {
   const ws = store.workspace;
   const playbook = s.playbookId && !s.useSavedPrompt ? ws.findQuickActionByActionId(s.playbookId) : undefined;
   const tool = s.toolId ? ws.findTool(s.toolId) : undefined;
@@ -78,7 +78,7 @@ export function beginScheduleEvidence(store: AgentStore, account: string, task: 
     if (!orgId || task.scheduleId !== schedule.id || task.orgId !== orgId || task.projectId !== schedule.projectId
         || !store.proactive.canHint(account, orgId, undefined)) return;
     const inflight = started.get(store) ?? new Map<string, Capture>();
-    inflight.set(task.id, { key: scope(account, schedule), orgId, scheduleId: schedule.id, config: configOf(store, schedule) });
+    inflight.set(task.id, { key: scope(account, schedule), orgId, scheduleId: schedule.id, config: scheduleEvidenceConfigKey(store, schedule) });
     if (inflight.size > 128) inflight.delete(inflight.keys().next().value!);
     started.set(store, inflight);
   } catch { /* The corresponding run cannot be replayed. */ }
@@ -122,7 +122,7 @@ export function finishScheduleEvidence(
 export function scheduleEvidenceMatches(store: AgentStore, account: string, current: TaskSchedule, rootTaskId: string) {
   const item = read(store, scope(account, current)).find(entry => entry.taskId === rootTaskId);
   if (!item) return true;
-  try { return item.config === configOf(store, current); }
+  try { return item.config === scheduleEvidenceConfigKey(store, current); }
   catch { return false; }
 }
 
@@ -132,7 +132,7 @@ function recent(store: AgentStore, account: string, deliveries: DeliveryReader, 
   const items = read(store, scope(account, schedule));
   if (!items.length) return [];
   let config: string;
-  try { config = configOf(store, schedule); }
+  try { config = scheduleEvidenceConfigKey(store, schedule); }
   catch { return []; } // A deleted channel or dependency should not hide other schedules.
 
   const tasks = store.background.scheduleHistory(id, limit);

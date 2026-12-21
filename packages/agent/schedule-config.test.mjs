@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { computeTasksNavBadgeSummary } from "../../src/shared/matter-disposition.ts";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "kl-schedule-"));
@@ -20,6 +21,64 @@ function fixture(t) {
 
 const base = { title: "核对", text: "核对 {{门店}}", startsAt: Date.now() + 3600000, cadence: "daily", timeZone: "Asia/Shanghai",
   useSavedPrompt: true, variableValues: { 门店: "乙店" } };
+
+test("task navigation folds ordinary timer reports before the workspace limit", t => {
+  const { store, engine } = fixture(t);
+  const orgId = store.workspace.getActiveOrganizationId();
+  const ordinary = store.createBackgroundTask({ orgId, requestId: "ordinary", title: "普通事项", text: "还需查看", matterPhase: "completed" });
+  const rule = engine.handle("schedule_create", base);
+  const nextOccurrence = () => {
+    assert.equal(store.materializeSchedules(store.background.schedule(rule.id).nextAt), true);
+    return store.background.scheduleHistory(rule.id, 1)[0];
+  };
+  const finish = (task, at = task.createdAt + 1) => store.background.updateMatterMeta(task.id, {
+    status: "completed", matterPhase: "completed", disposition: "needs_action", lastDeliveredAt: at, finishedAt: at,
+  }, at);
+  const bundle = () => engine.handle("channel_workspace_bundle", {});
+  const ids = () => bundle().matters.map(matter => matter.task.id);
+
+  const first = nextOccurrence();
+  finish(first);
+  const late = nextOccurrence();
+  assert.ok(ids().includes(first.id), "starting a new occurrence leaves the previous report visible");
+  const newest = nextOccurrence();
+  finish(newest);
+  finish(late, newest.createdAt + 60_000);
+  assert.ok(ids().includes(newest.id));
+  assert.ok(!ids().includes(late.id));
+  const ruleBadge = () => computeTasksNavBadgeSummary(bundle().matters.filter(matter => matter.task.scheduleId === rule.id), []);
+  assert.equal(ruleBadge().newReplyCount, 1);
+  store.markMatterViewed(newest.id, newest.createdAt + 60_001);
+  assert.equal(ruleBadge().newReplyCount, 0);
+  assert.equal(ruleBadge().total, 1);
+
+  let latest;
+  for (let index = 0; index < 82; index++) {
+    latest = nextOccurrence();
+    finish(latest);
+  }
+  assert.deepEqual(bundle().matters.filter(matter => matter.task.scheduleId === rule.id).map(matter => matter.task.id), [latest.id]);
+  assert.ok(ids().includes(ordinary.id), "schedule history must not consume the workspace limit");
+  assert.equal(bundle().inbox.filter(item => item.kind === "matter_completed" && item.matter?.task.scheduleId === rule.id).length, 1);
+  assert.equal(store.getMatterXray(first.id).matter.task.id, first.id);
+  assert.equal(store.getMatterXray(first.id).matter.disposition, "needs_action");
+
+  store.workspace.sendMail({
+    channelId: first.channelId, taskId: first.id, rootTaskId: first.id,
+    kind: "boss_instruction", subject: "人工跟进", body: "请解释上一轮结果",
+  });
+  store.workspace.createApproval({
+    channelId: late.channelId, taskId: late.id, rootTaskId: late.id,
+    agentId: late.ownerAgentId, actionKind: "owner_escalation", title: "请核对旧场次",
+  });
+  store.background.updateMatterMeta(newest.id, { disposition: "waiting" }, latest.createdAt + 1);
+  const manual = store.runScheduleNow(rule.id);
+  finish(manual);
+  const failed = nextOccurrence();
+  store.background.updateMatterMeta(failed.id, { status: "failed", matterPhase: "needs_boss", disposition: "needs_action" }, failed.createdAt + 1);
+  for (const record of [first, late, newest, latest, manual, failed]) assert.ok(ids().includes(record.id));
+  assert.equal(computeTasksNavBadgeSummary(bundle().matters, bundle().inbox).awaitingApprovalCount, 1);
+});
 test("Saved shortcut bindings resolve once at run time, with no live shortcut text prepended", t => {
   const { store, engine } = fixture(t);
   const provider = store.workspace.upsertProvider({ id: "rt:fake", kind: "cli_process", name: "Mock", preset: "codex",

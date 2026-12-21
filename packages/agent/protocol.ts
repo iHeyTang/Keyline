@@ -2261,6 +2261,8 @@ export interface BackgroundTask {
   topicReplyCount?: number;
   scheduleId?: string;
   scheduledAt?: number;
+  /** Task list projection for ordinary timer results. Historic records retain their own disposition. */
+  scheduleListMode?: "routine" | "quiet";
   automationSource?: AutomationTaskSource;
   finishedAt?: number;
   error?: string;
@@ -2526,6 +2528,16 @@ export interface WorkspaceResolvedTarget {
 export type TaskScheduleCadence = "once" | "hourly" | "daily" | "weekdays" | "weekly";
 
 export type AutomationRuleKind = "schedule" | "watcher" | "github_watcher" | "signal_flow";
+
+export interface AutomationTaskCursor {
+  runAt: number;
+  taskId: string;
+}
+
+export interface AutomationTasksPage {
+  items: MatterSummary[];
+  nextCursor?: AutomationTaskCursor;
+}
 
 export interface MatterSignalOrigin {
   flowId?: string;

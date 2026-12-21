@@ -1,7 +1,6 @@
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryWatcherTitle } from "./automation-view-model";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
-import { invoke } from "@tauri-apps/api/core";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
@@ -16,11 +15,11 @@ import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import type { ConnectorPlatform, ExternalChannelLink, PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { AutomationCenterView } from "./AutomationCenterView";
+import { useAutomationTaskHistory } from "./useAutomationTaskHistory";
 import {
   filterAutomationTriggeredMatters,
   formatAutomationRuleKey,
   mergeAutomationTriggeredMatters,
-  parseAutomationRuleKey,
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
 } from "./automation-view-model";
@@ -492,6 +491,7 @@ type TaskRailPopup = {
 
 export const TasksView = memo(function TasksView({
   matters,
+  recentBackgroundTasks,
   projects = [],
   playbooks = [],
   agents,
@@ -505,6 +505,7 @@ export const TasksView = memo(function TasksView({
   endpoints = [],
   approvals,
   selectedMatterId = null,
+  selectedMatterDetail,
   onSelectMatter,
   showAutomations = false,
   onShowAutomationsChange,
@@ -568,6 +569,7 @@ export const TasksView = memo(function TasksView({
   emptyGuide,
 }: {
   matters: MatterSummary[];
+  recentBackgroundTasks: readonly BackgroundTask[];
   projects?: TaskProject[];
   playbooks?: QuickAction[];
   agents: AgentProfile[];
@@ -581,6 +583,7 @@ export const TasksView = memo(function TasksView({
   endpoints?: PlatformEndpoint[];
   approvals: ApprovalRequest[];
   selectedMatterId?: string | null;
+  selectedMatterDetail?: MatterSummary;
   onSelectMatter?: (rootTaskId: string) => void;
   showAutomations?: boolean;
   onShowAutomationsChange?: (show: boolean) => void;
@@ -676,9 +679,6 @@ export const TasksView = memo(function TasksView({
   const [selectedRailAutomationKey, setSelectedRailAutomationKey] = useState<string | null>(null);
   const [automationStageView, setAutomationStageView] = useState<AutomationStageViewMode>("tasks");
   const [automationDetailMatterId, setAutomationDetailMatterId] = useState<string | null>(null);
-  const [fetchedAutomationScopeMatters, setFetchedAutomationScopeMatters] = useState<MatterSummary[]>([]);
-  const [fetchedAutomationRuleMatters, setFetchedAutomationRuleMatters] = useState<MatterSummary[]>([]);
-  const [loadingAutomationMatters, setLoadingAutomationMatters] = useState(false);
   const [automationFetchNonce, setAutomationFetchNonce] = useState(0);
 
   const [toolsMaxHeight, setToolsMaxHeight] = useState<number>(() => readTaskRailToolsMaxHeight());
@@ -1091,46 +1091,21 @@ export const TasksView = memo(function TasksView({
     }
   }, [selectedRailAutomationKey, focusedAutomationRule]);
 
-  useEffect(() => {
-    if (!automationsActive || !selectedProject) return;
-    let cancelled = false;
-    const parsedRule = parseAutomationRuleKey(selectedRailAutomationKey);
-    const projectArg = effectiveProjectFilter === "unassigned"
-      ? "__unassigned__"
-      : (effectiveProjectFilter !== "all" ? effectiveProjectFilter : undefined);
-
-    setLoadingAutomationMatters(true);
-    const scopeReq = invoke<MatterSummary[]>("agent_workspace_rpc", {
-      method: "automation_tasks_list",
-      args: {
-        ...(projectArg ? { projectId: projectArg } : {}),
-        limit: 100,
-      },
-    }).catch(() => [] as MatterSummary[]);
-
-    const ruleReq = parsedRule
-      ? invoke<MatterSummary[]>("agent_workspace_rpc", {
-          method: "automation_tasks_list",
-          args: {
-            ...(projectArg ? { projectId: projectArg } : {}),
-            ruleKind: parsedRule.kind,
-            ruleId: parsedRule.ruleId,
-            limit: 80,
-          },
-        }).catch(() => [] as MatterSummary[])
-      : Promise.resolve([] as MatterSummary[]);
-
-    void Promise.all([scopeReq, ruleReq]).then(([scopeItems, ruleItems]) => {
-      if (cancelled) return;
-      setFetchedAutomationScopeMatters(Array.isArray(scopeItems) ? scopeItems : []);
-      setFetchedAutomationRuleMatters(Array.isArray(ruleItems) ? ruleItems : []);
-      setLoadingAutomationMatters(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [automationsActive, effectiveProjectFilter, selectedRailAutomationKey, automationFetchNonce, matters.length]);
+  const automationHistoryScope = {
+    enabled: automationsActive && Boolean(selectedProject),
+    orgId: selectedProject?.orgId,
+    projectId: selectedProject?.id,
+    refreshNonce: automationFetchNonce,
+    recentTasks: recentBackgroundTasks,
+    schedules,
+  };
+  const scopeHistory = useAutomationTaskHistory({ ...automationHistoryScope, limit: 100 });
+  const ruleHistory = useAutomationTaskHistory({
+    ...automationHistoryScope,
+    enabled: automationHistoryScope.enabled && Boolean(focusedAutomationRule),
+    ruleKey: focusedAutomationRule?.id,
+    limit: 80,
+  });
 
   const validProjectIdSet = useMemo(() => new Set(projects.map((p) => p.id)), [projects]);
   const agentNamesById = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
@@ -1146,9 +1121,9 @@ export const TasksView = memo(function TasksView({
   const mergedAutomationMatters = useMemo(
     () => mergeAutomationTriggeredMatters(
       matters,
-      [...fetchedAutomationScopeMatters, ...fetchedAutomationRuleMatters],
+      [...scopeHistory.items, ...ruleHistory.items],
     ),
-    [matters, fetchedAutomationScopeMatters, fetchedAutomationRuleMatters],
+    [matters, scopeHistory.items, ruleHistory.items],
   );
   const allScopedAutomationMatters = useMemo(
     () => filterAutomationTriggeredMatters({
@@ -1314,12 +1289,15 @@ export const TasksView = memo(function TasksView({
     }
   }, [wikiRevealRequest?.nonce, wikiRevealRequest?.projectId]);
 
+  const selectedMatterInScope = selectedMatterId && (projectScopedMatterIds.has(selectedMatterId)
+    || (effectiveProjectFilter === "all" && !mattersById.has(selectedMatterId))) ? selectedMatterId : null;
+
   const underlyingMatter = useMemo(() => {
     if (automationsActive && selectedProject && automationDetailMatterId) {
       return automationMattersById.get(automationDetailMatterId);
     }
-    if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
-      return mattersById.get(selectedMatterId);
+    if (selectedMatterInScope) {
+      return mattersById.get(selectedMatterInScope) ?? selectedMatterDetail;
     }
     if (!selectedExternalItem && scopedExternalPending.length === 0 && firstMatterId) {
       return mattersById.get(firstMatterId);
@@ -1330,8 +1308,8 @@ export const TasksView = memo(function TasksView({
     selectedProject,
     automationDetailMatterId,
     automationMattersById,
-    selectedMatterId,
-    projectScopedMatterIds,
+    selectedMatterInScope,
+    selectedMatterDetail,
     mattersById,
     selectedExternalItem,
     scopedExternalPending.length,
@@ -1361,8 +1339,8 @@ export const TasksView = memo(function TasksView({
     if (shortcutsActive && selectedProject) return { kind: "shortcuts", project: selectedProject };
     if (automationsActive && selectedProject) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
-    if (selectedMatterId && projectScopedMatterIds.has(selectedMatterId)) {
-      return { kind: "matter", matterId: selectedMatterId };
+    if (selectedMatterInScope) {
+      return { kind: "matter", matterId: selectedMatterInScope };
     }
     if (scopedExternalPending.length > 0) {
       return { kind: "external", item: scopedExternalPending[0]! };
@@ -1371,7 +1349,7 @@ export const TasksView = memo(function TasksView({
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [wikiActive, wikiStageProject, shortcutsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterId, projectScopedMatterIds, scopedExternalPending, firstMatterId]);
+  }, [wikiActive, wikiStageProject, shortcutsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId]);
 
   const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
     if (wikiActive && wikiStageProject?.id === targetProject.id) {
@@ -2535,7 +2513,7 @@ export const TasksView = memo(function TasksView({
               }}
               triggeredMatters={triggeredAutomationMatters}
               allScopedAutomationMatters={allScopedAutomationMatters}
-              loadingTriggeredMatters={loadingAutomationMatters}
+              taskHistory={focusedAutomationRule ? ruleHistory.controls : scopeHistory.controls}
               schedules={filteredSchedules}
               watchers={filteredWatchers}
               repositoryWatchers={filteredRepositoryWatchers}

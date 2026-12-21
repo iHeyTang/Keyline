@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { inspectAutomationPush, sendAutomationSummary, type AutomationPush } from "./connectors/automation-push.ts";
 import type { ConnectorManager } from "./connectors/connector-manager.ts";
-import type { AutomationDelivery, BackgroundTask, FolderWatcher, RunStatus } from "./protocol.ts";
+import type { AutomationDelivery, BackgroundTask, FolderWatcher, RunStatus, TaskSchedule } from "./protocol.ts";
+import { scheduleEvidenceConfigKey } from "./schedule-evidence.ts";
 import type { AgentStore } from "./store.ts";
 
 export const AUTOMATION_DELIVERIES_V20 = `
@@ -27,6 +28,21 @@ export const AUTOMATION_DELIVERIES_V20 = `
   CREATE INDEX IF NOT EXISTS automation_delivery_pending ON automation_deliveries(status) WHERE status = 'sending';
 `;
 
+export const SCHEDULE_RUN_RESULTS_V22 = `
+  CREATE TABLE IF NOT EXISTS schedule_run_results (
+    task_id TEXT PRIMARY KEY REFERENCES background_tasks(id) ON DELETE CASCADE,
+    run_key TEXT NOT NULL DEFAULT '',
+    schedule_id TEXT NOT NULL,
+    rule_revision INTEGER NOT NULL,
+    config_key TEXT,
+    result_hash TEXT,
+    history_only INTEGER NOT NULL DEFAULT 0
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS schedule_run_results_rule ON schedule_run_results(schedule_id);
+  CREATE INDEX IF NOT EXISTS background_tasks_schedule_history_idx ON background_tasks(schedule_id, scheduled_at DESC)
+    WHERE task_kind = 'matter' AND schedule_id IS NOT NULL;
+`;
+
 type Details = Pick<AutomationDelivery, "reason" | "action" | "manuallyConfirmed" | "destination" | "attempts" | "externalMessageId">;
 type Row = {
   id: number; task_id: string; run_key: string; schedule_id: string | null;
@@ -34,6 +50,7 @@ type Row = {
   payload: string | null; submitted: number; status: AutomationDelivery["status"]; updated_at: number; details: string;
 };
 type Target = Omit<AutomationPush, "body">;
+type Started = { targetHash?: string; configKey?: string };
 
 export interface AutomationDeliveryDeps {
   manager: ConnectorManager;
@@ -50,7 +67,7 @@ export class AutomationDeliveries {
   private readonly db: DatabaseSync;
   private readonly store: AgentStore;
   private readonly deps: AutomationDeliveryDeps;
-  private readonly started = new Map<string, string | undefined>();
+  private readonly started = new Map<string, Started>();
 
   constructor(db: DatabaseSync, store: AgentStore, deps: AutomationDeliveryDeps) {
     this.db = db;
@@ -105,16 +122,52 @@ export class AutomationDeliveries {
         }).targetHash;
       } catch { /* No verifiable target, so a new one must not receive this file. */ }
     }
-    return (task: BackgroundTask) => { this.started.set(task.id, this.scopedHash(task, hash)); };
+    return (task: BackgroundTask) => { this.started.set(task.id, { targetHash: this.scopedHash(task, hash) }); };
   }
 
   /** Also protect the first dispatch when a rule or account is edited while a partner works. */
   begin(task: BackgroundTask) {
     if (!task.automationSource || this.started.has(task.id)) return;
+    const capture: Started = {};
+    this.started.set(task.id, capture);
     try {
       const target = this.target(task);
-      this.started.set(task.id, target && this.inspect(task, target).hash);
-    } catch { this.started.set(task.id, undefined); }
+      capture.targetHash = target && this.inspect(task, target).hash;
+    } catch { /* No verifiable delivery target. */ }
+    if (!task.scheduleId) return;
+    try {
+      capture.configKey = this.scheduleResultConfig(task, this.store.background.schedule(task.scheduleId));
+    } catch { /* Incomplete configuration evidence leaves the normal task flow intact. */ }
+  }
+
+  private scheduleResultConfig(task: BackgroundTask, schedule: TaskSchedule) {
+    if (!schedule.onlyNotifyOnChange || task.orgId !== schedule.orgId || task.projectId !== schedule.projectId) return;
+    const entry = this.db.prepare(`SELECT r.rule_revision FROM schedule_run_results r
+      JOIN task_schedules s ON s.id = r.schedule_id AND s.result_config_revision = r.rule_revision
+      WHERE r.task_id = ? AND r.schedule_id = ? AND r.config_key IS NULL AND r.history_only = 0`)
+      .get(task.id, schedule.id);
+    return entry && scheduleEvidenceConfigKey(this.store, schedule);
+  }
+
+  private recordScheduleResult(task: BackgroundTask, schedule: TaskSchedule, before: string | undefined, body: string) {
+    if (!before || !body.trim() || task.status !== "completed" || task.matterPhase !== "completed" ||
+        task.error || task.scheduledAt === undefined || before !== this.scheduleResultConfig(task, schedule)) return;
+    // A matching message alone cannot establish equivalence when this run produced files.
+    if (task.runId && this.store.runArtifacts(task.runId).length) return;
+    const resultHash = digest(body.replace(/\r\n?/g, "\n").trim());
+    const previous = this.db.prepare(`SELECT r.config_key, r.result_hash, r.rule_revision, t.status, t.matter_phase
+      FROM background_tasks t LEFT JOIN schedule_run_results r
+        ON r.task_id = t.id AND r.run_key = COALESCE(t.run_id, '')
+      WHERE t.task_kind = 'matter' AND t.schedule_id = ? AND t.scheduled_at < ?
+        AND t.request_id = 'schedule:' || t.schedule_id || ':' || t.scheduled_at
+        AND NOT (COALESCE(r.history_only, 0) = 1 AND r.result_hash IS NULL)
+      ORDER BY t.scheduled_at DESC, t.rowid DESC LIMIT 1`).get(schedule.id, task.scheduledAt);
+    const current = this.db.prepare("SELECT rule_revision FROM schedule_run_results WHERE task_id = ?").get(task.id);
+    const unchanged = previous?.status === "completed" && previous.matter_phase === "completed" &&
+      previous.rule_revision === current?.rule_revision && previous.config_key === before && previous.result_hash === resultHash;
+    this.db.prepare(`UPDATE schedule_run_results SET run_key = ?, config_key = ?, result_hash = ?, history_only = ?
+      WHERE task_id = ? AND config_key IS NULL AND history_only = 0`)
+      .run(task.runId ?? "", before, resultHash, Number(unchanged), task.id);
   }
 
   private find(taskId: string): Row | undefined {
@@ -275,6 +328,10 @@ export class AutomationDeliveries {
   /** On identical input, replay only an unsubmitted delivery. A human reconciliation is always explicit. */
   skipped(task: BackgroundTask, toolHash: string, retry: boolean) {
     this.started.delete(task.id);
+    try {
+      this.db.prepare(`UPDATE schedule_run_results SET run_key = ?, history_only = 1
+        WHERE task_id = ? AND config_key IS NULL AND history_only = 0`).run(task.runId ?? "", task.id);
+    } catch { /* Local visibility metadata must never block retrying the original receipt. */ }
     if (!task.scheduleId || !retry) return;
     const previous = this.db.prepare(`SELECT * FROM automation_deliveries
       WHERE schedule_id = ? AND tool_hash = ? ORDER BY id DESC LIMIT 1`).get(task.scheduleId, toolHash) as Row | undefined;
@@ -287,27 +344,36 @@ export class AutomationDeliveries {
   }
 
   finished(taskId: string, status: RunStatus, finalText: string, output?: { hash: string; updatedAt: number }) {
-    const captured = this.started.has(taskId);
-    const original = this.started.get(taskId);
+    const capture = this.started.get(taskId);
+    const original = capture?.targetHash;
     this.started.delete(taskId);
     const task = this.store.background.task(taskId);
     if (status !== "completed" && !(task.scheduleId && status === "failed")) return;
     const schedule = task.scheduleId ? this.store.background.schedule(task.scheduleId) : undefined;
     const target = this.target(task, status === "failed");
     const route = target ? this.inspect(task, target) : undefined;
-    const moved = captured && original !== route?.hash;
+    const moved = Boolean(capture && original !== route?.hash);
     const body = status === "failed" ? task.error || finalText || "执行失败，请在 Keyline 工作台查看详情。" : finalText;
     const resultHash = schedule ? (status === "failed" ? "error:" : "") + digest(body.replace(/\s+/g, " ").trim()).slice(0, 24) : null;
+    const recordLocalResult = () => {
+      if (schedule && status === "completed") {
+        try { this.recordScheduleResult(task, schedule, capture?.configKey, body); }
+        catch { /* Missing history evidence cannot interrupt dispatch or task completion. */ }
+      }
+    };
+    const isAutomatic = task.scheduledAt !== undefined && schedule &&
+      this.store.background.getTaskRequestId(task.id) === `schedule:${schedule.id}:${task.scheduledAt}`;
     const consumeOutput = () => {
       if (schedule && output && status === "completed" && !moved && schedule.updatedAt === output.updatedAt)
         this.store.background.recordScheduleToolOutputHash(schedule.id, output.hash, false, Date.now());
     };
     if (!target || !route) {
+      recordLocalResult();
       consumeOutput();
       if (schedule && resultHash && status === "completed" && !moved) {
         const skipped = Boolean(schedule.onlyNotifyOnChange && resultHash === schedule.lastResultHash);
         this.store.background.recordScheduleResultFingerprint(schedule.id, resultHash, skipped, Date.now());
-        if (skipped) this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
+        if (skipped && !isAutomatic) this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
       }
       return;
     }
@@ -334,11 +400,12 @@ export class AutomationDeliveries {
       .get(task.id, task.runId ?? "", schedule?.id ?? null, hash ?? null, resultHash, output?.hash ?? null,
         payload, skipped ? "unchanged" : "failed", Date.now(), JSON.stringify(data)) as Row | undefined;
     if (!row) return;
+    recordLocalResult();
     // A completed analysis can be reused only after its delivery has a durable address and body.
     if (hash) consumeOutput();
     if (alreadyAccepted && schedule && resultHash) {
       this.store.background.recordScheduleResultFingerprint(schedule.id, resultHash, true, Date.now());
-      this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
+      if (!isAutomatic) this.store.workspace.dismissInboxItem(`inbox:matter:${task.id}`);
     } else if (!skipped && !issue.reason) this.sendPending(row);
   }
 }

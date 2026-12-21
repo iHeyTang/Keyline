@@ -7054,6 +7054,7 @@ export function AgentWorkspaceWindow({
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && (
           <TasksView
             matters={matters}
+            recentBackgroundTasks={bundle.allTasks ?? []}
             projects={projects}
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
@@ -7067,6 +7068,7 @@ export function AgentWorkspaceWindow({
             endpoints={bundle?.endpoints ?? []}
             approvals={pendingApprovals}
             selectedMatterId={xrayMatterId ?? selectedTaskId}
+            selectedMatterDetail={xrayByMatter[xrayMatterId ?? selectedTaskId ?? ""]?.matter}
             onSelectMatter={(matterId) => {
               setFocusedMatterFile(null);
               setFocusedApprovalId(null);
@@ -7298,6 +7300,7 @@ export function AgentWorkspaceWindow({
             onShareSchedule={schedule => openTemplateShareModal({ scheduleIds: [schedule.id] })}
             orgId={activeOrgId}
             matters={matters}
+            recentBackgroundTasks={bundle.allTasks ?? []}
             agents={bundle?.agents ?? []}
             projects={projects}
             schedules={bundle?.schedules ?? []}
