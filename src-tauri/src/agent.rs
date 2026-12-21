@@ -1322,6 +1322,11 @@ fn worker_command(
         .path()
         .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
         .map_err(|_| start_error())?;
+    // Tauri resolves Windows resources through a canonical executable path.
+    // Node 22 fails before loading the main module on \\?\C:\... (EISDIR).
+    // Only simplify the script argument when it denotes the same file.
+    #[cfg(windows)]
+    let runner = dunce::simplified(&runner);
     let data_dir = data_directory(app)?;
     let mut directory = fs::DirBuilder::new();
     directory.recursive(true);

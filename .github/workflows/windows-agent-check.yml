@@ -1,44 +1,55 @@
-name: Windows Agent installation check
+name: Windows Agent fix package
 on:
   push:
     branches: [feat/windows-agent-check-040]
 permissions:
   contents: read
 jobs:
-  installed:
+  package:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compare startup paths using the published Windows installer
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: rustup target add x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri -> target
+            installer/windows -> target
+      - run: npm ci
+      - name: Build x64 NSIS from the patched Windows host
+        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: Stage the test installer
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem -LiteralPath 'src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis' -File -Filter '*-setup.exe')
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          Copy-Item $setup[0].FullName Keyline-Setup-0.4.0-win-x64-agent-fix.exe
+          Get-FileHash Keyline-Setup-0.4.0-win-x64-agent-fix.exe | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Keyline-Windows-Agent-fix
+          path: Keyline-Setup-0.4.0-win-x64-agent-fix.exe
+          if-no-files-found: error
+          compression-level: 0
+      - name: Test installed desktop and sign-in with a local fixture
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
           $scratch = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "应用 test-$([guid]::NewGuid())")).FullName
-          $setup = Join-Path $scratch 'setup.exe'
-          Invoke-WebRequest -Uri 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.0/Keyline-Setup-x86_64-pc-windows-msvc.exe' -OutFile $setup
-          if ((Get-FileHash $setup).Hash -ne 'ecc156f46a821f82d50cf6b03f3b06a7d3dc230b0541b01cf104bf2d9f112435') { throw 'Unexpected installer' }
           $dir = Join-Path $scratch 'Keyline'
+          $setup = (Get-Item Keyline-Setup-0.4.0-win-x64-agent-fix.exe).FullName
           $process = Start-Process $setup -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw 'Install failed' }
-          & (Join-Path $dir 'keyline-node.exe') scripts/windows-agent-check.mjs $dir --matrix
-          if ($LASTEXITCODE -ne 0) { throw 'Comparison failed' }
-          $env:KEYLINE_CLOUD_SERVER_URL = 'http://127.0.0.1:1'
-          $p = Start-Process (Join-Path $dir 'keyline.exe') -ArgumentList '--show' -WorkingDirectory $dir -PassThru
-          $data = Join-Path $env:APPDATA 'dev.keyline.launcher\agent'
-          try {
-            foreach ($i in 1..12) {
-              Start-Sleep 2
-              $children = @(Get-Process -Name 'keyline-node' -ErrorAction SilentlyContinue)
-              $bridge = Test-Path (Join-Path $data 'cli-bridge.json')
-              $db = Test-Path (Join-Path $data 'agent.sqlite')
-              Write-Host "Host alive=$(!$p.HasExited) workers=$($children.Id -join ',') database=$db bridge=$bridge"
-              if ($i -ge 4 -and $db -and $bridge -and $children.Count) { break }
-            }
-            if ($p.HasExited -or !$db -or !$bridge -or !$children.Count) { throw 'Desktop startup failed' }
-          } finally {
-            if (!$p.HasExited) { Stop-Process -Id $p.Id }
-          }
+          node scripts/check-windows-installed-agent.mjs $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop verification failed' }
+          $process = Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw 'Uninstall failed' }

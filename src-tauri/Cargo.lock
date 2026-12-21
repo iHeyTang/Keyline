@@ -2127,6 +2127,7 @@ dependencies = [
  "block2 0.6.1",
  "cc",
  "crossbeam-channel",
+ "dunce",
  "image",
  "libc",
  "objc2 0.6.5",
