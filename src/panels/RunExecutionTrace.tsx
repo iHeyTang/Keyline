@@ -768,7 +768,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   };
 
   const railNode = open && canExpand ? (
-    <div className="pp-trace-rail">
+    <div className="pp-trace-rail" role="region" aria-label={tr("运行记录", "Execution trace")} tabIndex={0}>
       {visibleSteps.length > 0 && (
         <ol className="pp-trace-list" role="list" aria-label={tr("执行步骤", "Execution steps")}>
           {visibleSteps.map((step) => (
