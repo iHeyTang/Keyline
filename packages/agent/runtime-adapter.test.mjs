@@ -2236,12 +2236,37 @@ rl.on("line", (line) => {
   assert.deepEqual(tStdio.lastMcpServers[0].args, ["/path/to/mcp-stdio-bridge.mjs"]);
 });
 
+// Measure the watchdog from fixture output so process startup and ACP initialization
+// cannot consume its short test budgets.
+function startTimeoutOnOutput(events, isReady = (event) => event.type === "text_delta") {
+  let resume;
+  return {
+    onTimeoutControlReady(control) {
+      control?.pause();
+      resume = control?.resume;
+    },
+    onEvent(event) {
+      events.push(event);
+      if (resume && isReady(event)) {
+        resume();
+        resume = undefined;
+      }
+    },
+  };
+}
+
+function isRuntimeMarker(event, marker) {
+  return event.type === "cli_log" && event.stream === "stderr" && event.line === marker;
+}
+
 test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-activity-timeout-");
   trackChildProcesses(t, dir, onCleanup);
 
   const mockAcp = join(dir, "mock-acp-timeout.mjs");
+  const resumeGate = join(dir, "resume-allowed");
   writeFileSync(mockAcp, `#!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
@@ -2273,7 +2298,7 @@ rl.on("line", (line) => {
       const timer = setInterval(emitStep, 110);
       emitStep();
     } else if (promptText.includes("CASE_SILENT_HANG")) {
-      // Never responds or emits updates -> should hit idle timeout
+      console.error("silent-ready");
     } else if (promptText.includes("CASE_ENDLESS_STREAM")) {
       setInterval(() => {
         send({
@@ -2283,9 +2308,12 @@ rl.on("line", (line) => {
         });
       }, 80);
     } else if (promptText.includes("CASE_DELAYED_AFTER_PAUSE")) {
-      setTimeout(() => {
+      console.error("pause-ready");
+      const timer = setInterval(() => {
+        if (!existsSync(${JSON.stringify(resumeGate)})) return;
+        clearInterval(timer);
         send({ jsonrpc: "2.0", id: frame.id, result: { text: "RESUMED_OK" } });
-      }, 700);
+      }, 15);
     }
   }
 });
@@ -2326,6 +2354,7 @@ rl.on("line", (line) => {
 
   // 1. Active streaming (~770ms across 8 ticks) exceeds idleTimeoutMs (500ms) but succeeds cleanly!
   const ev1 = [];
+  const active = startTimeoutOnOutput(ev1);
   await adapter.run({
     runId: "acp-active-1",
     channelId: "ch-1",
@@ -2339,15 +2368,21 @@ rl.on("line", (line) => {
     timeoutMs: 5_000,
     idleTimeoutMs: 500,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
-  }, (e) => ev1.push(e));
+    signal: AbortSignal.timeout(15_000),
+    onTimeoutControlReady: active.onTimeoutControlReady,
+  }, active.onEvent);
   const completed1 = ev1.find((e) => e.type === "completed");
   assert.ok(completed1, `expected active stream to finish without timing out, events=${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
   assert.match(completed1.finalText, /step8/);
 
   // 2. Truly silent hang hits idleTimeoutMs (400ms) well before hard total cap (5_000ms)
   const ev2 = [];
-  const t2Start = Date.now();
+  let silentReadyAt;
+  const silent = startTimeoutOnOutput(ev2, (event) => {
+    if (!isRuntimeMarker(event, "silent-ready")) return false;
+    silentReadyAt = performance.now();
+    return true;
+  });
   await adapter.run({
     runId: "acp-hang-2",
     channelId: "ch-1",
@@ -2361,9 +2396,11 @@ rl.on("line", (line) => {
     timeoutMs: 5_000,
     idleTimeoutMs: 400,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
-  }, (e) => ev2.push(e));
-  const t2Elapsed = Date.now() - t2Start;
+    signal: AbortSignal.timeout(15_000),
+    onTimeoutControlReady: silent.onTimeoutControlReady,
+  }, silent.onEvent);
+  assert.notEqual(silentReadyAt, undefined, "fixture should reach the silent hang");
+  const t2Elapsed = performance.now() - silentReadyAt;
   const failed2 = ev2.find((e) => e.type === "failed");
   assert.ok(failed2, "silent hang should fail with idle timeout");
   assert.match(failed2.error, /ACP 执行超时（连续 .*无响应）。/);
@@ -2371,6 +2408,9 @@ rl.on("line", (line) => {
 
   // 3. Endless chatter still hits the hard total ceiling (850ms)
   const ev3 = [];
+  const isThoughtUpdate = (event) =>
+    event.type === "cli_log" && event.stream === "stdout" && event.line.includes("agent_thought_chunk");
+  const endless = startTimeoutOnOutput(ev3, isThoughtUpdate);
   await adapter.run({
     runId: "acp-total-3",
     channelId: "ch-1",
@@ -2384,8 +2424,10 @@ rl.on("line", (line) => {
     timeoutMs: 850,
     idleTimeoutMs: 500,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
-  }, (e) => ev3.push(e));
+    signal: AbortSignal.timeout(15_000),
+    onTimeoutControlReady: endless.onTimeoutControlReady,
+  }, endless.onEvent);
+  assert.ok(ev3.filter(isThoughtUpdate).length > 1, "fixture should stream updates before hitting its ceiling");
   const failed3 = ev3.find((e) => e.type === "failed");
   assert.ok(failed3, "endless chatter should still hit hard total ceiling");
   assert.match(failed3.error, /ACP 执行超时（已达单轮最长执行上限 .*）。/);
@@ -2394,6 +2436,7 @@ rl.on("line", (line) => {
   //    prevents timeout even when wall time exceeds both idleTimeoutMs and timeoutMs
   const ev4 = [];
   let hostCtrl = null;
+  let resumeTimer;
   let clearedOnFinish = false;
   await adapter.run({
     runId: "acp-paused-4",
@@ -2408,17 +2451,26 @@ rl.on("line", (line) => {
     timeoutMs: 600,
     idleTimeoutMs: 400,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
+    signal: AbortSignal.timeout(15_000),
     onTimeoutControlReady: (ctrl) => {
       if (ctrl) {
         hostCtrl = ctrl;
         ctrl.pause();
-        setTimeout(() => ctrl.resume(), 550);
       } else if (hostCtrl) {
+        clearTimeout(resumeTimer);
         clearedOnFinish = true;
       }
     },
-  }, (e) => ev4.push(e));
+  }, (event) => {
+    ev4.push(event);
+    if (isRuntimeMarker(event, "pause-ready")) {
+      // Wait beyond both watchdog limits before letting the fixture respond.
+      resumeTimer = setTimeout(() => {
+        hostCtrl.resume();
+        writeFileSync(resumeGate, "");
+      }, 750);
+    }
+  });
   const completed4 = ev4.find((e) => e.type === "completed");
   assert.ok(completed4, `expected turn to survive host pause and complete, events=${JSON.stringify(ev4.filter((e) => e.type === "failed"))}`);
   assert.equal(completed4.finalText, "RESUMED_OK");
@@ -2445,6 +2497,7 @@ if (mode.includes("cli-active-1")) {
   const timer = setInterval(emitChunk, 110);
   emitChunk();
 } else {
+  console.error("silent-ready");
   setInterval(() => {}, 10_000);
 }
 `, { mode: 0o755 });
@@ -2484,6 +2537,7 @@ if (mode.includes("cli-active-1")) {
 
   // 1. Active CLI output (~770ms across 8 chunks) survives 500ms idleTimeoutMs
   const ev1 = [];
+  const active = startTimeoutOnOutput(ev1);
   await adapter.run({
     runId: "cli-active-1",
     channelId: "ch-cli",
@@ -2497,12 +2551,14 @@ if (mode.includes("cli-active-1")) {
     timeoutMs: 5_000,
     idleTimeoutMs: 500,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
-  }, (e) => ev1.push(e));
+    signal: AbortSignal.timeout(15_000),
+    onTimeoutControlReady: active.onTimeoutControlReady,
+  }, active.onEvent);
   assert.ok(ev1.some((e) => e.type === "completed" && e.finalText.includes("chunk-8")), `unexpected events: ${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
 
   // 2. Silent CLI hang hits idleTimeoutMs
   const ev2 = [];
+  const silent = startTimeoutOnOutput(ev2, (event) => isRuntimeMarker(event, "silent-ready"));
   await adapter.run({
     runId: "cli-hang-2",
     channelId: "ch-cli",
@@ -2516,8 +2572,9 @@ if (mode.includes("cli-active-1")) {
     timeoutMs: 5_000,
     idleTimeoutMs: 400,
     timeoutMinFloorMs: 20,
-    signal: new AbortController().signal,
-  }, (e) => ev2.push(e));
+    signal: AbortSignal.timeout(15_000),
+    onTimeoutControlReady: silent.onTimeoutControlReady,
+  }, silent.onEvent);
   const failed2 = ev2.find((e) => e.type === "failed");
   assert.ok(failed2);
   assert.match(failed2.error, /本地 CLI 执行超时（连续 .*无响应）。/);

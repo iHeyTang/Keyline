@@ -7,6 +7,8 @@ import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { importMicroToolPackage, runMicroToolSandbox } from "./micro-tool-runner.ts";
 import { AgentStore } from "./store.ts";
+import { trackChildProcesses } from "./test-child-processes.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
@@ -158,62 +160,60 @@ test("listTools keeps canonical builtin order and stable custom order even after
   }
 });
 
-test("importMicroToolPackage rejects symlinks & unsupported permissions, and sandbox blocks outside fs reads", async () => {
-  const workDir = makeTempDir("keyline-micro-sec-");
-  try {
-    const toolsRoot = join(workDir, "installed-tools");
-    const secretFile = join(workDir, "host-secret.txt");
-    writeFileSync(secretFile, "TOP_SECRET_VALUE", "utf8");
+test("importMicroToolPackage rejects symlinks & unsupported permissions, and sandbox blocks outside fs reads", async (t) => {
+  const { dir: workDir, onCleanup } = createTemporaryDirectory(t, "keyline-micro-sec-");
+  const pendingChildren = trackChildProcesses(t, workDir, onCleanup);
+  const toolsRoot = join(workDir, "installed-tools");
+  const secretFile = join(workDir, "host-secret.txt");
+  writeFileSync(secretFile, "TOP_SECRET_VALUE", "utf8");
 
-    // 1. Reject symlink inside package
-    const symPkg = join(workDir, "symlink-pkg");
-    writeSampleMicroTool(symPkg, { slug: "symlink-bad" });
-    symlinkSync(secretFile, join(symPkg, "leak.txt"));
-    assert.throws(() => importMicroToolPackage(symPkg, toolsRoot), /符号链接/);
+  // 1. Reject symlink inside package
+  const symPkg = join(workDir, "symlink-pkg");
+  writeSampleMicroTool(symPkg, { slug: "symlink-bad" });
+  symlinkSync(secretFile, join(symPkg, "leak.txt"));
+  assert.throws(() => importMicroToolPackage(symPkg, toolsRoot), /符号链接/);
 
-    // 2. Reject undeclared/disallowed permissions
-    const permPkg = join(workDir, "bad-perm-pkg");
-    writeSampleMicroTool(permPkg, { slug: "perm-bad", permissions: ["shell:exec"] });
-    assert.throws(() => importMicroToolPackage(permPkg, toolsRoot), /不支持的权限/);
+  // 2. Reject undeclared/disallowed permissions
+  const permPkg = join(workDir, "bad-perm-pkg");
+  writeSampleMicroTool(permPkg, { slug: "perm-bad", permissions: ["shell:exec"] });
+  assert.throws(() => importMicroToolPackage(permPkg, toolsRoot), /不支持的权限/);
 
-    // 3. Valid package trying to read outside its packageDir is blocked by node --permission
-    const escapePkg = join(workDir, "escape-pkg");
-    writeSampleMicroTool(escapePkg, {
-      slug: "escape-test",
-      code: `
+  // 3. Valid package trying to read outside its packageDir is blocked by node --permission
+  const escapePkg = join(workDir, "escape-pkg");
+  writeSampleMicroTool(escapePkg, {
+    slug: "escape-test",
+    code: `
 import { readFileSync } from "node:fs";
 export default async function run(input) {
-  return { leaked: readFileSync(input.path, "utf8") };
+return { leaked: readFileSync(input.path, "utf8") };
 }
 `,
-    });
-    const imported = importMicroToolPackage(escapePkg, toolsRoot);
-    const fakeRecord = {
-      id: imported.id,
-      slug: imported.slug,
-      title: imported.title,
-      description: imported.description ?? "",
-      sourceKind: imported.sourceKind,
-      version: imported.version ?? "1.0.0",
-      packageDir: imported.packageDir,
-      hasCustomView: false,
-      inputSchema: imported.inputSchema ?? {},
-      outputSchema: {},
-      permissions: [],
-      showInLauncher: true,
-      enabled: true,
-      humanRunCount: 0,
-      agentRunCount: 0,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await assert.rejects(
-      () => runMicroToolSandbox(fakeRecord, { path: secretFile }),
-      /小工具执行失败|ERR_ACCESS_DENIED/,
-    );
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
+  });
+  const imported = importMicroToolPackage(escapePkg, toolsRoot);
+  const fakeRecord = {
+    id: imported.id,
+    slug: imported.slug,
+    title: imported.title,
+    description: imported.description ?? "",
+    sourceKind: imported.sourceKind,
+    version: imported.version ?? "1.0.0",
+    packageDir: imported.packageDir,
+    hasCustomView: false,
+    inputSchema: imported.inputSchema ?? {},
+    outputSchema: {},
+    permissions: [],
+    showInLauncher: true,
+    enabled: true,
+    humanRunCount: 0,
+    agentRunCount: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  await assert.rejects(
+    () => runMicroToolSandbox(fakeRecord, { path: secretFile }),
+    /小工具执行失败|ERR_ACCESS_DENIED/,
+  );
+  assert.equal(pendingChildren().length, 0, "sandbox rejection must release its process");
 });
 
 test("Dual-Use execution: Human via AgentEngine RPC and Agent via LocalMcpBridge run the same micro-tool", async () => {

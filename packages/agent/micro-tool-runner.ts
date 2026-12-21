@@ -2245,28 +2245,29 @@ export async function runMicroToolSandbox(
     const stderrChunks: Buffer[] = [];
     let stderrBytes = 0;
     const loadedSecrets = new Set<string>();
-    let settled = false;
-    let finalReceived = false;
+    let outcome: MicroToolExecutionOutput | Error | undefined;
+    let terminationError: Error | undefined;
+    let closeDeadline: ReturnType<typeof setTimeout> | undefined;
 
-    const finish = (err: Error | null, res?: MicroToolExecutionOutput) => {
-      if (settled) return;
-      settled = true;
+    const terminate = (error: Error) => {
+      if (closeDeadline) return;
+      terminationError = error;
       clearTimeout(timer);
-      if (err) rejectRun(err);
-      else resolveRun(res!);
+      closeDeadline = setTimeout(() => {
+        rejectRun(new Error(`${error.message} 沙盒进程尚未确认退出。`, { cause: error }));
+      }, 3_000);
+      try { child.kill("SIGKILL"); } catch { /* The child may already be closing. */ }
     };
 
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
-      finish(new Error(`小工具「${tool.title}」执行超时（>${Math.round(timeoutMs / 1000)}s）。`));
+      terminate(new Error(`小工具「${tool.title}」执行超时（>${Math.round(timeoutMs / 1000)}s）。`));
     }, timeoutMs);
 
     const rl = createInterface({ input: child.stdout });
     rl.on("line", (line) => {
-      if (settled) return;
+      if (outcome || terminationError) return;
       if (line.length > MAX_STDOUT_BYTES) {
-        try { child.kill("SIGKILL"); } catch { /* ignore */ }
-        finish(new Error("小工具输出超过 4 MiB 上限。"));
+        terminate(new Error("小工具输出超过 4 MiB 上限。"));
         return;
       }
       let msg: Record<string, unknown>;
@@ -2317,11 +2318,11 @@ export async function runMicroToolSandbox(
             } else {
               throw new Error(`不支持的宿主代理方法：${methodName}`);
             }
-            if (!settled && !child.killed) {
+            if (!outcome && !terminationError && child.stdin.writable) {
               child.stdin.write(`${JSON.stringify({ __hostRes: true, callId, ok: true, result: res })}\n`);
             }
           } catch (err) {
-            if (!settled && !child.killed) {
+            if (!outcome && !terminationError && child.stdin.writable) {
               child.stdin.write(`${JSON.stringify({
                 __hostRes: true,
                 callId,
@@ -2335,7 +2336,8 @@ export async function runMicroToolSandbox(
       }
 
       if (msg.__final === true) {
-        finalReceived = true;
+        // The result can arrive while the child still owns its working directory.
+        // Settle the operation only after the child and its stdio have closed.
         const durationMs = Math.max(1, Date.now() - startedAt);
         if (!msg.ok || typeof msg.error === "string") {
           const rawErr = redactSecretText(
@@ -2343,7 +2345,7 @@ export async function runMicroToolSandbox(
             loadedSecrets,
           );
           const formatted = rawErr.startsWith("小工具执行失败") ? rawErr : `小工具执行失败：${rawErr}`;
-          finish(new Error(formatted));
+          outcome = new Error(formatted);
           return;
         }
         try {
@@ -2352,16 +2354,16 @@ export async function runMicroToolSandbox(
             name: redactSecretText(art.name, loadedSecrets),
             ...(art.text !== undefined ? { text: redactSecretText(art.text, loadedSecrets) } : {}),
           }));
-          finish(null, {
+          outcome = {
             output: redactSecretValues(msg.output ?? null, loadedSecrets),
             artifacts,
             ...(typeof msg.clipboardText === "string"
               ? { clipboardText: redactSecretText(msg.clipboardText, loadedSecrets) }
               : {}),
             durationMs,
-          });
+          };
         } catch (err) {
-          finish(new Error(`小工具返回结果解析失败：${redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets)}`));
+          outcome = new Error(`小工具返回结果解析失败：${redactSecretText(err instanceof Error ? err.message : String(err), loadedSecrets)}`);
         }
       }
     });
@@ -2374,19 +2376,33 @@ export async function runMicroToolSandbox(
     });
 
     child.on("error", (error) => {
-      finish(new Error(`无法启动小工具沙盒：${error.message}`));
+      terminate(new Error(`无法启动小工具沙盒：${error.message}`));
     });
 
-    child.on("close", (code) => {
-      if (finalReceived || settled) return;
+    child.stdin.on("error", (error) => {
+      if (!outcome) terminate(new Error(`无法连接小工具沙盒：${error.message}`));
+    });
+
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      clearTimeout(closeDeadline);
+      if (terminationError) {
+        rejectRun(terminationError);
+        return;
+      }
+      if (outcome) {
+        if (outcome instanceof Error) rejectRun(outcome);
+        else resolveRun(outcome);
+        return;
+      }
       const durationMs = Math.max(1, Date.now() - startedAt);
       const stderrText = redactSecretText(Buffer.concat(stderrChunks).toString("utf8").trim(), loadedSecrets);
       if (code !== 0) {
         const detail = stderrText ? boundText(stderrText, 600) : `进程退出码 ${code ?? "unknown"}`;
-        finish(new Error(`小工具执行失败：${detail}`));
+        rejectRun(new Error(`小工具执行失败：${detail}`));
         return;
       }
-      finish(null, { output: null, artifacts: [], durationMs });
+      resolveRun({ output: null, artifacts: [], durationMs });
     });
 
     child.stdin.write(`${JSON.stringify({ type: "run", payload })}\n`);
@@ -2503,7 +2519,7 @@ export async function testMicroToolDraft(options: {
           durationMs: Date.now() - started,
         };
       } finally {
-        sessions.closeAll();
+        await sessions.closeAll();
       }
     }
     return await runMicroToolSandbox(mockTool, options.input, {
@@ -2641,7 +2657,7 @@ export async function testMicroToolPackageDir(options: {
           durationMs: Date.now() - started,
         };
       } finally {
-        sessions.closeAll();
+        await sessions.closeAll();
       }
     }
     const res = await runMicroToolSandbox(mockTool, sampleInput, {
@@ -2889,6 +2905,7 @@ const A2UI_ACTION_TIMEOUT_MS = 30_000;
 
 export class MicroToolA2UISessionManager {
   private readonly sessions = new Map<string, LiveA2UISession>();
+  private readonly childClosures = new Map<string, Promise<void>>();
   private readonly nodePath: string;
   private readonly rootDataDir?: string;
   private readonly secretStore?: MicroToolSecretStore;
@@ -3035,6 +3052,12 @@ export class MicroToolA2UISessionManager {
     });
 
     const sessionId = randomUUID();
+    this.childClosures.set(sessionId, new Promise<void>((resolveClose) => {
+      child.once("close", () => {
+        this.childClosures.delete(sessionId);
+        resolveClose();
+      });
+    }));
     const session: LiveA2UISession = {
       id: sessionId,
       sourceOrgId: options.sourceOrgId,
@@ -3179,6 +3202,11 @@ export class MicroToolA2UISessionManager {
 
     child.on("error", (err) => failAll(`无法启动小工具沙盒：${err.message}`));
     child.on("exit", (code) => failAll(`小工具交互沙盒已退出（code=${code ?? "null"}）。`));
+    child.stdin.on("error", (err) => {
+      if (session.closed) return;
+      failAll(`无法连接小工具沙盒：${err.message}`);
+      try { child.kill("SIGKILL"); } catch { /* The child may already be closing. */ }
+    });
 
     this.sessions.set(sessionId, session);
     child.stdin.write(`${JSON.stringify({
@@ -3193,20 +3221,24 @@ export class MicroToolA2UISessionManager {
       providerMethods: providerMethods(),
     })}\n`);
 
-    await bootPromise;
-    const raw = await this.sendRequest(session, { type: "init", input: initialInput });
-    const normalized = normalizeA2UIResponse(raw, tool.slug);
-    if (!normalized) {
-      this.closeSession(sessionId);
-      throw new Error(`小工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
+    try {
+      await bootPromise;
+      const raw = await this.sendRequest(session, { type: "init", input: initialInput });
+      const normalized = normalizeA2UIResponse(raw, tool.slug);
+      if (!normalized) {
+        throw new Error(`小工具「${tool.title}」未返回有效的 A2UI 界面描述。`);
+      }
+      const filteredEffects = filterPermittedA2UIEffects(normalized.effects, session.declaredPermissions);
+      return {
+        ...normalized,
+        ...(filteredEffects ? { effects: filteredEffects } : {}),
+        sessionId,
+        durationMs: Math.max(1, Date.now() - startedAt),
+      };
+    } catch (error) {
+      await this.closeSession(sessionId);
+      throw error;
     }
-    const filteredEffects = filterPermittedA2UIEffects(normalized.effects, session.declaredPermissions);
-    return {
-      ...normalized,
-      ...(filteredEffects ? { effects: filteredEffects } : {}),
-      sessionId,
-      durationMs: Math.max(1, Date.now() - startedAt),
-    };
   }
 
   assertSourcePickerSession(id: string, toolId: string, orgId: string | null) {
@@ -3238,8 +3270,9 @@ export class MicroToolA2UISessionManager {
   }
 
   closeSession(sessionId: string) {
+    const childClosed = this.childClosures.get(sessionId);
     const session = this.sessions.get(sessionId);
-    if (!session) return;
+    if (!session) return childClosed;
     session.closed = true;
     this.sessions.delete(sessionId);
     this.onSessionClose?.(sessionId);
@@ -3253,6 +3286,7 @@ export class MicroToolA2UISessionManager {
     } catch {
       /* ignore */
     }
+    return childClosed;
   }
 
   closeSessionsForTool(toolId: string) {
@@ -3267,5 +3301,6 @@ export class MicroToolA2UISessionManager {
     for (const id of [...this.sessions.keys()]) {
       this.closeSession(id);
     }
+    return Promise.all(this.childClosures.values()).then(() => undefined);
   }
 }
