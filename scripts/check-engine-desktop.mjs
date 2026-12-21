@@ -180,9 +180,12 @@ async function runChecks(worker) {
           if (!process.env.ENGINE_BIN && existsSync(join(regular,"trace.log"))) console.log("ENGINE handshake",readFileSync(join(regular,"trace.log"),"utf8").slice(0,240));
         }
         if(!r||r.status==="running"||r.status==="queued")continue;
-        if (label.startsWith("preset-")) assert.equal(r.runtimeProviderId,providerId);
+        assert.equal(r.runtimeProviderId,providerId);
         console.log("ENGINE turn",label,i,r.status,r.runtimeProviderId, "artifacts=",r.artifacts?.length);
-        if(r.status!=="completed")throw new Error(r.error||r.status);
+        if(r.status!=="completed" || !s.messages.some(m=>m.text?.includes(expected[i]))) {
+          console.log("ENGINE client result",label,String(r.error||s.messages.at(-1)?.text||"").replace(/[\r\n]/g," ").replace(/[A-Za-z0-9_-]{25,}/g,"...").slice(-450));
+        }
+        if(r.status!=="completed")throw new Error(r.status);
         assert(s.messages.some(m=>m.text?.includes(expected[i])), "Expected reply missing");
         if(expected[i]==="CLI_OK")assert(r.artifacts?.some(a=>a.name==="结果.md"),"Artifact missing");
         done=true;break;
@@ -372,8 +375,9 @@ async function realLocalClients(trial,conversation) {
         'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
         'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
       ].join("\n"));
-      const p=await rpc("runtime_provider_upsert",{id:"rt:"+label,name:label,kind:name==="opencode"?"acp_local":"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:name==="opencode"?"acp_local":"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
         config:{env,...(name==="opencode"?{args:["acp"]}:{}),model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
+      assert.equal(p.id,"rt:"+name);
       await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
     });
   }
