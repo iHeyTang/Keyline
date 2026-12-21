@@ -16,7 +16,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { formatToolImageTitlePath, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
@@ -539,6 +539,7 @@ export function buildCodexMcpElicitationResponse(
 function extractCodexRateLimitEvent(
   snapshot: Record<string, unknown>,
 ): Extract<RuntimeEvent, { type: "rate_limit" }> | undefined {
+  if (typeof snapshot.limitId === "string" && snapshot.limitId !== "codex") return undefined;
   const windows: RuntimeQuotaWindow[] = [];
   const pushWindow = (raw: unknown, fallbackLabel: string, fallbackId: string) => {
     const obj = asRecord(raw);
@@ -568,12 +569,15 @@ function extractCodexRateLimitEvent(
   };
   pushWindow(snapshot.primary, "主额度窗口", "primary");
   pushWindow(snapshot.secondary, "周期额度窗口", "secondary");
-  const limitReached = snapshot.spendControlReached === true || Boolean(snapshot.rateLimitReachedType);
-  if (windows.length === 0 && !limitReached) return undefined;
-  const resetsAt = windows.find((w) => w.resetsAt)?.resetsAt;
+  const codexQuotaAccess = getCodexQuotaAccess(snapshot);
+  const limitReached = codexQuotaAccess !== "credits" && Boolean(snapshot.rateLimitReachedType);
+  if (windows.length === 0 && !codexQuotaAccess && !limitReached) return undefined;
+  const resetsAt = normalizeQuotaTimestampMs(asRecord(snapshot.individualLimit)?.resetsAt)
+    ?? windows.find((w) => w.resetsAt)?.resetsAt;
   return {
     type: "rate_limit",
     windows,
+    ...(codexQuotaAccess ? { codexQuotaAccess } : {}),
     ...(limitReached ? { limitReached: true } : {}),
     ...(resetsAt ? { resetsAt } : {}),
   };

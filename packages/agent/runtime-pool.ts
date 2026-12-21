@@ -540,10 +540,11 @@ function isProviderHealthy(
 }
 
 function remainingQuotaPercent(health?: RuntimeQuickHealth): number | undefined {
-  if (typeof health?.maxUsedPercent !== "number" || !Number.isFinite(health.maxUsedPercent)) {
+  const used = health?.quotaRoutingUsedPercent === undefined ? health?.maxUsedPercent : health.quotaRoutingUsedPercent;
+  if (typeof used !== "number" || !Number.isFinite(used)) {
     return undefined;
   }
-  return Math.max(0, Math.min(100, 100 - health.maxUsedPercent));
+  return Math.max(0, Math.min(100, 100 - used));
 }
 
 interface RuntimeChainInput {

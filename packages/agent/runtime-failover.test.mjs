@@ -22,6 +22,109 @@ function makeMockCli(dir, name, scriptBody) {
 }
 
 describe("runtime failover & retry-with-runtime", () => {
+  it("starts Codex on credits and only switches for a spending cap, exhausted credits or a 429", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-codex-credits-"));
+    const store = new AgentStore(dir);
+    const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const fixture = join(dir, "quota.json");
+      const codex = store.workspace.upsertProvider({
+        id: "rt:codex", name: "Codex", kind: "cli_process", preset: "codex", available: true,
+        command: makeMockCli(dir, "mock-codex.mjs", `
+          import { readFileSync } from "node:fs";
+          import { createInterface } from "node:readline";
+          const { rateLimits, rejectTurn } = JSON.parse(readFileSync(${JSON.stringify(fixture)}, "utf8"));
+          const send = (frame) => console.log(JSON.stringify({ jsonrpc: "2.0", ...frame }));
+          const threadId = "thread-credits";
+          const turnId = "turn-credits";
+          createInterface({ input: process.stdin }).on("line", (line) => {
+            const { id, method } = JSON.parse(line);
+            const reply = (result) => send({ id, result });
+            const notify = (method, params) => send({ method, params });
+            if (method === "initialize") reply({ userAgent: "codex/test" });
+            else if (method === "account/read") reply({ account: { type: "chatgpt", planType: "pro" } });
+            else if (method === "account/rateLimits/read") {
+              reply({ rateLimits, ordinaryUsageAllowed: rateLimits.primary.usedPercent < 100 });
+            } else if (method === "thread/start") reply({ thread: { id: threadId } });
+            else if (method === "turn/start") {
+              reply({ turn: { id: turnId, status: "inProgress", items: [] } });
+              notify("account/rateLimits/updated", { rateLimits });
+              if (!rejectTurn) {
+                notify("item/agentMessage/delta", { threadId, turnId, itemId: "message", delta: "CODEX" });
+              }
+              notify("turn/completed", {
+                threadId, turn: { id: turnId, items: [], status: rejectTurn ? "failed" : "completed",
+                  error: rejectTurn ? { message: "HTTP 429 rate limit exceeded" } : null },
+              });
+            } else if (id != null) reply({});
+          });
+        `),
+        config: { argsTemplate: ["exec", "--json", "-"], mcpInjectMode: "none" },
+      });
+      const backup = store.workspace.upsertProvider({
+        id: "rt:backup", name: "Backup", kind: "cli_process", preset: "custom", available: true,
+        command: makeMockCli(dir, "backup.mjs", 'console.log("BACKUP");'),
+        config: {},
+      });
+      const agent = store.workspace.upsertAgent({
+        name: "Codex 额度回归", runtimeProviderId: codex.id, workspacePolicy: "isolated_dir",
+      });
+      await engine.handle("runtime_pool_settings_update", {
+        engineKey: runtimeEngineKey(codex),
+        failoverPolicy: { backupEngineKeys: [runtimeEngineKey(backup)], reservePercent: 10 },
+      });
+
+      const run = async (title, expectedProviders) => {
+        const matter = await engine.handle("matter_create", { title, text: "请继续任务", ownerAgentId: agent.id });
+        const deadline = Date.now() + 12_000;
+        let task = store.getMatterXray(matter.task.id).matter.task;
+        while (Date.now() < deadline && !["completed", "failed"].includes(task.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          task = store.getMatterXray(matter.task.id).matter.task;
+        }
+        assert.equal(task.status, "completed", task.error);
+        const starts = store.db.prepare("SELECT payload FROM events WHERE kind = 'started' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload).provider);
+        assert.deepEqual(starts, expectedProviders, title);
+        assert.equal(task.result.text, starts.at(-1) === codex.id ? "CODEX" : "BACKUP");
+      };
+      const readQuota = async ({ balance = "41447.49", usedPercent = 100, spendControlReached = false, rejectTurn = false } = {}) => {
+        writeFileSync(fixture, JSON.stringify({
+          rejectTurn,
+          rateLimits: {
+            primary: { usedPercent, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+            credits: { hasCredits: true, balance },
+            spendControlReached,
+            rateLimitReachedType: usedPercent === 100 ? "rate_limit_reached" : null,
+          },
+        }));
+        const [snapshot] = await engine.handle("runtime_quota_status", { providerId: codex.id, force: true });
+        return snapshot;
+      };
+
+      const credits = await readQuota();
+      await run("正积分，7 天窗口耗尽", [codex.id]);
+      assert.equal(credits.windows[0]?.remainingPercent, 0);
+      assert.ok(!credits.limitReached);
+      assert.equal(engine.runtimeQuota.getQuickHealth(codex).status, "warning");
+      await run("额度推送和回合完成后仍使用积分", [codex.id]);
+
+      assert.equal((await readQuota({ usedPercent: 15, spendControlReached: true })).limitReached, true);
+      await run("支出上限，周期窗口尚有余额", [backup.id]);
+      assert.equal((await readQuota({ balance: "0" })).limitReached, true);
+      await run("积分与周期窗口均耗尽", [backup.id]);
+
+      await readQuota({ rejectTurn: true });
+      await run("Codex 运行中返回 429", [codex.id, backup.id]);
+      assert.match((await readQuota()).rateLimitAlert?.message ?? "", /429/);
+      await run("真实限流期间事前切换", [backup.id]);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("classifies failover-eligible errors and promotes healthy fallback in preflight resolution", () => {
     assert.equal(isFailoverEligibleError("HTTP 429 Too Many Requests: rate limit exceeded"), true);
     assert.equal(isFailoverEligibleError("Unauthorized: invalid api key"), true);
