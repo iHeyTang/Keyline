@@ -1,5 +1,5 @@
 .pt-tool {
-  --pt-line: color-mix(in srgb, currentColor 14%, transparent);
+  --pt-line: var(--pp-hairline-strong, var(--keyline-surface-border));
   --pt-accent: var(--keyline-accent, var(--accent, #2477e5));
   container: proactive-tool / inline-size;
   display: grid;
@@ -18,7 +18,7 @@
 }
 .pt-field, .pt-name {
   display: grid;
-  gap: 3px;
+  gap: 5px;
   align-content: start;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -32,15 +32,15 @@
   padding: 5px 8px;
   box-sizing: border-box;
   color: inherit;
-  background: color-mix(in srgb, currentColor 3%, transparent);
+  background-color: var(--keyline-surface-input);
   font: inherit;
   font-variant-numeric: tabular-nums;
   border: 1px solid var(--pt-line);
-  border-radius: 6px;
+  border-radius: var(--keyline-radius-control);
 }
 .pt-tool :is(input, select, textarea, button):focus-visible {
   outline: 2px solid var(--pt-accent);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 .pt-tool textarea { resize: vertical; max-height: 160px; }
 .pt-tool .pt-output-label { display: flex; justify-content: space-between; font-size: 12px; }
@@ -63,14 +63,14 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   border-top: 1px solid var(--pt-line);
-  padding-top: 8px;
+  padding-top: 12px;
   column-gap: 12px;
   margin: 0;
 }
 .pt-results dd {
   margin: 0;
   line-height: 1.4;
-  font-size: 18px;
+  font-size: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -81,12 +81,12 @@
   font: inherit;
   border: 0;
   color: inherit;
-  border-radius: 6px;
+  border-radius: var(--keyline-radius-control);
   background: color-mix(in srgb, currentColor 7%, transparent);
   padding: 5px 10px;
   cursor: pointer;
 }
-.pt-tool button[data-primary] { background: var(--pt-accent); color: white; }
+.pt-tool button[data-primary] { background: var(--pp-primary-bg, var(--keyline-text-primary)); color: var(--pp-accent-fg, var(--keyline-surface-dialog)); }
 .pt-tool button:disabled { opacity: .48; cursor: default; }
 .pt-tool summary, .pt-tool .pt-link {
   font-size: 12px;
@@ -97,6 +97,13 @@
   color: var(--pt-accent);
 }
 .pt-tool summary:hover, .pt-tool .pt-link:hover { text-decoration: underline; }
-@container proactive-tool (max-width: 240px) {
+.pt-tool select.keyline-select { padding-inline-end: 24px; }
+.pt-tool summary, .pt-tool button.pt-link { color: var(--keyline-text-secondary); }
+.pt-tool button:not(.pt-link):enabled:hover { background-color: var(--keyline-state-selected); }
+.pt-tool button[data-primary]:enabled:hover { background-color: var(--pp-primary-hover, var(--keyline-text-primary)); }
+@container proactive-tool (min-width: 480px) {
+  .pt-fields[data-calculator] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@container proactive-tool (max-width: 270px) {
   .pt-fields, .pt-tool .pt-results { grid-template-columns: 1fr; }
 }

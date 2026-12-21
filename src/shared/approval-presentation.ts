@@ -24,6 +24,8 @@ import { formatExternalChannelBadge, type ExternalOriginScopeKind } from "./exte
 import { tr } from "./i18n.ts";
 
 export interface ApprovalResolveExtra {
+  /** The submitting surface renders a retryable error beside the draft. UI only. */
+  inlineError?: boolean;
   rememberPreference?: boolean;
   preferenceText?: string;
 }

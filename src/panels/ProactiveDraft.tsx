@@ -62,6 +62,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<Preview>();
   const [sample, setSample] = useState("");
+  const [editing, setEditing] = useState(false);
   const [change, setChange] = useState("");
   const [trying, setTrying] = useState(false);
   const sampleBox = useRef<HTMLTextAreaElement>(null);
@@ -144,6 +145,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
         }
         update(patch);
         setChange("");
+        setEditing(false);
       } else if (action === "pick") {
         const folderPath = await invoke<string | null>("agent_pick_directory", { title: tr("选择要监听的文件夹", "Choose a folder to watch") });
         if (active.current && folderPath) update({ folderPath });
@@ -179,7 +181,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
 
   return <div className="pd-draft" onKeyDown={e => { if (e.key !== "Escape") e.stopPropagation(); }}>
     <fieldset disabled={!!busy} aria-label={tr("编辑草稿", "Edit draft")}>
-      <div className="pd-line">
+      <div className="pd-line pd-identity">
         {partner && <PartnerAvatar agent={{ name: form.title }} mofliConfig={context.avatar} size="md" />}
         <label className="pd-field">{partner ? tr("伙伴名称", "Partner name") : tr("名称", "Name")}
           <input value={form.title} maxLength={80} onChange={e => update({ title: e.target.value })} />
@@ -188,13 +190,13 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
           <span className="pd-slug">/<input value={form.slug} maxLength={48} onChange={e => update({ slug: e.target.value.replace(/^\/+/, "") })} /></span>
         </label>}
         {partner && <label className="pd-field">{tr("执行引擎", "Engine")}
-          <select value={form.runtimeProviderId} onChange={e => update({ runtimeProviderId: e.target.value })}>
+          <select className="keyline-select" value={form.runtimeProviderId} onChange={e => update({ runtimeProviderId: e.target.value })}>
             <option value="">{tr("稍后配置", "Configure later")}</option>
             {context.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </label>}
         {agentRequired && <label className="pd-field">{tr("交给", "Assign to")}
-          <select value={form.agentId} onChange={e => {
+          <select className="keyline-select" value={form.agentId} onChange={e => {
             const next = context.agents.find(a => a.id === e.target.value);
             update({ agentId: e.target.value, runtimeProviderId: next?.runtimeProviderId || "" });
           }}>
@@ -206,14 +208,14 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
       {schedule && <>
         <div className="pd-line">
           <label className="pd-field">{tr("频率", "Repeat")}
-            <select value={form.cadence} onChange={e => update({ cadence: e.target.value as typeof form.cadence })}>
+            <select className="keyline-select" value={form.cadence} onChange={e => update({ cadence: e.target.value as typeof form.cadence })}>
               <option value="daily">{tr("每天", "Daily")}</option>
               <option value="weekdays">{tr("工作日（周一至五）", "Weekdays")}</option>
               <option value="weekly">{tr("每周", "Weekly")}</option>
             </select>
           </label>
           {form.cadence === "weekly" && <label className="pd-field">{tr("星期", "Day")}
-            <select value={form.weekday} onChange={e => update({ weekday: Number(e.target.value) })}>
+            <select className="keyline-select" value={form.weekday} onChange={e => update({ weekday: Number(e.target.value) })}>
               {weekdays.map((day, i) => <option key={day} value={i}>{day}</option>)}
             </select>
           </label>}
@@ -223,7 +225,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
         </div>
         {toolId && <div className="pd-line pd-bottom">
           <label className="pd-field">{context.toolName} · {tr("持续取数", "Live source")}
-            <select value={form.source} onChange={e => update({ source: e.target.value })}>
+            <select className="keyline-select" value={form.source} onChange={e => update({ source: e.target.value })}>
               <option value="">{context.sources?.length ? tr("选择来源", "Choose a source") : tr("请先在工具里配置来源", "Set up a source first")}</option>
               {context.sources?.map(s => <option key={s.name} value={s.name}>{s.name}</option>)}
             </select>
@@ -253,7 +255,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
           </div>)}
         </div>
         {projectId && <label className="pd-field">{tr("保存为", "Save as")}
-          <select value={scope} onChange={e => { reset(); setScope(e.target.value); }}>
+          <select className="keyline-select" value={scope} onChange={e => { reset(); setScope(e.target.value); }}>
             <option value="project">{tr("项目快捷指令 · ", "Project shortcut · ") + context.projectName}</option>
             <option value="library">{tr("本机共享技能 · 跨项目可用", "Local skill library · All projects")}</option>
           </select>
@@ -265,13 +267,13 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
       </> : <label className="pd-field">{partner ? tr("职责和工作方式", "Responsibilities and approach") : tr("工作内容", "Instructions")}
         <textarea rows={3} value={form.body} maxLength={4000} onChange={e => update({ body: e.target.value })} />
       </label>}
-      <div className="pd-line">
-        <input aria-label={tr("用一句话调整", "Adjust draft")} placeholder={tr("例如，", "Try saying ") + hint} value={change} maxLength={400}
+      {editing && <div className="pd-line pd-adjust">
+        <input autoFocus aria-label={tr("用一句话调整", "Adjust draft")} placeholder={tr("例如，", "Try saying ") + hint} value={change} maxLength={400}
           onChange={e => setChange(e.target.value)} onKeyDown={e => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing && change.trim()) { e.preventDefault(); void run("edit"); }
           }} />
         <button type="button" disabled={!change.trim()} onClick={() => void run("edit")}>{tr("调整", "Apply")}</button>
-      </div>
+      </div>}
       <div className="pd-note">
         {partner && <>{form.title !== suggestion.title && suggestion.title + " · "}{context.orgName} · {tr("独立工作目录和私有记忆，暂不绑定工具或技能。", "Private workspace and memory. No tools or skills linked.")}</>}
         {shortcut && <>{context.projectName || tr("所有项目", "All projects")} · {tr("单独输入指令可填写新材料，保存时不会派发任务。", "Use the command alone to enter new material. Saving creates no task.")}</>}
@@ -286,7 +288,7 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
         </label>
         {shortcut && sample.trim() && <div>{applyPlaybookVariables(body, {}, sample)}</div>}
         {!partner && context.providers.length > 0 && <label className="pd-field">{tr("试用引擎", "Trial engine")}
-          <select value={provider?.id ?? ""} onChange={e => update({ runtimeProviderId: e.target.value })}>
+          <select className="keyline-select" value={provider?.id ?? ""} onChange={e => update({ runtimeProviderId: e.target.value })}>
             {!provider && <option value="">{tr("选择已就绪的引擎", "Choose an available engine")}</option>}
             {context.providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
@@ -305,7 +307,11 @@ function Editor({ suggestion, orgId, agentId, projectId, channelId, onSaved, onC
       </div>}
       {displayError}
       <div className="pd-line pd-actions">
-        <button type="button" className="pd-quiet" onClick={onClose}>{tr("取消", "Cancel")}</button>
+        <button type="button" className="pd-quiet" aria-expanded={editing} disabled={!!change.trim()}
+          onClick={() => setEditing(!editing)}>
+          {editing ? tr("收起调整", "Hide input") : tr("用一句话调整", "Adjust draft")}
+        </button>
+        <button type="button" className="pd-cancel" onClick={onClose}>{tr("取消", "Cancel")}</button>
         {!automated && <button type="button" onClick={() => setTrying(v => !v)}>{trying ? tr("收起试用", "Hide trial") : tr("先试用", "Try first")}</button>}
         {(automated || (trying && provider)) && <button type="button" disabled={!ready || !!change.trim() || (!automated && (!sample.trim() || !provider))}
             onClick={() => void run("trial")}>{busy === "trial" ? tr("检查中…", "Checking…")

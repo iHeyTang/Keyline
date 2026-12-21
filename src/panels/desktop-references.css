@@ -23,6 +23,7 @@
 
 .desktop-references-row {
   gap: 3px;
+  flex-wrap: wrap;
 }
 
 .desktop-references :is(button, label) {
@@ -67,11 +68,15 @@
 
 .desktop-references-row .desktop-references-close {
   margin-left: auto;
-  font-size: 16px;
+  justify-content: center;
+  padding-inline: 5px;
 }
 
 .desktop-references-choices {
-  max-height: 116px;
+  margin-block: 4px;
+  padding-block: 4px;
+  border-block: 1px solid var(--pp-hairline, var(--keyline-surface-border));
+  max-height: min(152px, 21vh);
   overflow-y: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;
@@ -115,3 +120,16 @@
   color: var(--keyline-accent, var(--dl-live, Highlight));
   font-weight: 500;
 }
+
+.desktop-references-choices label[data-checked] {
+  color: var(--reference-ink);
+  background: var(--pp-surface-subtle, var(--keyline-state-hover));
+}
+.desktop-references-choices input { flex: none; }
+.desktop-references :is(button,input):focus-visible {
+  outline: 2px solid var(--keyline-focus-ring);
+  outline-offset: -1px;
+}
+.desktop-references .desktop-references-choices :is(button,label) { min-height: 28px; }
+.desktop-references-row .desktop-references-source[aria-expanded="true"] { color: var(--reference-secondary); }
+.desktop-references-confirm button { margin-inline-start: auto; }

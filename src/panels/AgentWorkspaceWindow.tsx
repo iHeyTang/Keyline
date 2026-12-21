@@ -3554,7 +3554,7 @@ export function AgentWorkspaceWindow({
     const cleanApprovalId = (approvalId || "").trim();
     if (!cleanApprovalId) {
       const msg = tr("审批标识缺失，请刷新后重试。", "Approval ID is missing. Please refresh and try again.");
-      setError(msg);
+      if (!extra?.inlineError) setError(msg);
       return { ok: false, error: msg };
     }
     setError("");
@@ -3603,7 +3603,7 @@ export function AgentWorkspaceWindow({
       return { ok: true };
     } catch (failure) {
       const msg = errorText(failure);
-      setError(msg);
+      if (!extra?.inlineError) setError(msg);
       return { ok: false, error: msg };
     }
   };
@@ -6625,12 +6625,14 @@ export function AgentWorkspaceWindow({
               <span className="pp-nav-label">{tr("任务", "Tasks")}</span>
               {tasksNavBadge.decisionCount > 0 && (
                 <span className="pp-tab-badge" data-tone="warn" aria-hidden="true">
-                  {tr("{n} 待确认", "{n} to do", { n: tasksNavBadge.decisionCount })}
+                  <span className="pp-count-long">{tr("{n} 待确认", "{n} to do", { n: tasksNavBadge.decisionCount })}</span>
+                  <span className="pp-count-short">{Math.min(99, tasksNavBadge.decisionCount)}{tasksNavBadge.decisionCount > 99 && "+"}</span>
                 </span>
               )}
               {tasksNavBadge.newReplyCount > 0 && (
                 <span className="pp-tab-badge" aria-hidden="true">
-                  {tr("{n} 新", "{n} new", { n: tasksNavBadge.newReplyCount })}
+                  <span className="pp-count-long">{tr("{n} 新", "{n} new", { n: tasksNavBadge.newReplyCount })}</span>
+                  <span className="pp-count-short">{Math.min(99, tasksNavBadge.newReplyCount)}{tasksNavBadge.newReplyCount > 99 && "+"}</span>
                 </span>
               )}
               {tasksNavBadge.total > 0 && !tasksNavBadge.decisionCount && !tasksNavBadge.newReplyCount && (

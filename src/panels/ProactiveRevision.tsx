@@ -163,7 +163,7 @@ function Editor({ data, historyMode, ticket, additions, orgId, projectId, kind, 
     <fieldset disabled={!!busy} aria-busy={!!busy}>
       <div className="pr-scope">{data.slashSlug ? "/" + data.slashSlug + " · " : ""}{scope}{!partner && data.agentName && tr(" · {name}", " · {name}", { name: data.agentName })}</div>
       {historyMode ? <label className="pd-field">{tr("本机保留的旧版", "Local history")}
-        <select value={version} onChange={e => { setVersion(e.target.value); invalidate(); }}>
+        <select className="keyline-select" value={version} onChange={e => { setVersion(e.target.value); invalidate(); }}>
           {data.history.map((v,index) => <option value={v.id} key={v.id}>
             {index === 0 ? tr("上一版", "Previous") : tr("前 {n} 版", "{n} edits back", { n: index+1 })} · {new Date(v.at).toLocaleString(locale)}
           </option>)}
@@ -191,7 +191,7 @@ function Editor({ data, historyMode, ticket, additions, orgId, projectId, kind, 
             onChange={e => { setValues({...values,[name]:e.target.value}); invalidate(); }}/>
         </label>)}
         <label className="pd-field">{tr("试用引擎", "Trial engine")}
-          <select value={provider} onChange={e => { setProvider(e.target.value); invalidate(); }}>
+          <select className="keyline-select" value={provider} onChange={e => { setProvider(e.target.value); invalidate(); }}>
             {data.providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>

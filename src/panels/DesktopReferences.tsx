@@ -193,6 +193,7 @@ export function DesktopReferences({ launcher, context, existing = [], remaining,
           type="button"
           disabled={blocked}
           className="desktop-references-source"
+          aria-expanded={!!snapshot}
           title={tr("查看选中文字、网页链接或文件", "Check selected text, web links or files")}
           onClick={() => void run(async () => {
             const latest = await readSnapshot();
@@ -222,7 +223,9 @@ export function DesktopReferences({ launcher, context, existing = [], remaining,
           <button
             type="button" className="desktop-references-close" disabled={busy}
             aria-label={tr("收起桌面引用", "Dismiss desktop references")} onClick={close}
-          >×</button>
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M4 4l8 8M4 12l8-8" /></svg>
+          </button>
         )}
       </div>
       {notice && (
@@ -236,14 +239,14 @@ export function DesktopReferences({ launcher, context, existing = [], remaining,
         </div>
       )}
       {choices.length > 0 && (
-        <div className="desktop-references-choices">
+        <div className="desktop-references-choices" role="group" aria-label={tr("可引用的内容", "Available references")}>
           {choices.map(choice => {
             const file = choice.kind === "file";
             const name = file ? choice.value.split(/[\\/]/).pop() : choice.value;
             if (file && multiple) {
               const checked = selected.has(choice.value);
               return (
-                <label key={choice.value} title={choice.value}>
+                <label key={choice.value} title={choice.value} data-checked={checked || undefined}>
                   <input type="checkbox" checked={checked}
                     disabled={blocked || (!checked && selected.size >= remaining)}
                     onChange={() => {

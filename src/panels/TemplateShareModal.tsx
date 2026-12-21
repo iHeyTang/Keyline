@@ -480,7 +480,7 @@ export function TemplateShareModal({
                 </button>
               ) : (
                 <button type="button" className="kl-pd-primary-btn" onClick={onOpenCloudSignIn}>
-                  {tr("登录 Keyline 账号以生成分享链接", "Sign in to Keyline to Create Share Link")}
+                  {tr("登录并生成分享链接", "Sign in to Keyline to Create Share Link")}
                 </button>
               )}
             </div>
@@ -816,11 +816,11 @@ export function TemplateShareModal({
                 />
               </div>
               <div className="kl-pack-field">
-                <label>{tr("URL 标识（Slug，留空自动生成）", "URL Slug (auto-generated if blank)")}</label>
+                <label>{tr("网址标识", "URL slug")}</label>
                 <input
                   className="kl-pack-input"
                   value={slug}
-                  placeholder="pr-review-kit"
+                  placeholder={tr("留空自动生成", "Generated if blank")}
                   onChange={(e) => {
                     edited.current.add("slug");
                     setSlug(e.target.value);

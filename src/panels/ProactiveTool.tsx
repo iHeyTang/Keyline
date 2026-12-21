@@ -165,7 +165,7 @@ function TrialPanel({ suggestion, orgId, onSaved, onClose, onOpen }: Props) {
       <p>{tr("仅将上方名称和规则交给模型生成本地工具，可能消耗额度。请移除私人信息。", "Only the name and instructions above go to the model. Usage may apply. Remove private details.")}</p>
     </>}
     {draft && <p>{draft.description}</p>}
-    {fields.length > 0 && <div className="pt-fields">
+    {fields.length > 0 && <div className="pt-fields" data-calculator={kind === "profit" && !moreCosts || undefined}>
       {fields.map(f => {
         if (kind === "profit" && !moreCosts && (f.name === "ads" || f.name === "refund")) return null;
         const value = values[f.name];
@@ -178,7 +178,7 @@ function TrialPanel({ suggestion, orgId, onSaved, onClose, onOpen }: Props) {
           <span>{f.label}{draft && f.required ? " *" : ""}</span>
           {f.kind === "boolean" ? <input type="checkbox" disabled={!!busy} checked={!!value}
             onChange={e => fieldValue(f.name, e.target.checked)} />
-            : f.kind === "select" ? <select {...props}>
+            : f.kind === "select" ? <select className="keyline-select" {...props}>
               {!f.required && <option value="">—</option>}
               {f.enumValues?.map(v => <option key={v} value={v}>{v}</option>)}
             </select>
