@@ -1,6 +1,7 @@
 import type { ApprovalRequest, DecisionOption, MatterSummary } from "../../packages/agent/protocol.ts";
 import {
   formatApprovalDisplayTitle,
+  isBrowserFormSubmitApproval,
   isRejectApprovalOption,
 } from "../shared/approval-presentation.ts";
 import {
@@ -663,9 +664,8 @@ export function resolvePetBubbleWindowSize(params: {
 }
 
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {
-  // Blind secret input requires typing into Keyline's desktop password form;
-  // never expose a 1-click approve button on the floating pet bubble.
-  if (approval.actionKind === "secret_input") {
+  // The workspace displays the secure input or full form summary for these requests.
+  if (approval.actionKind === "secret_input" || isBrowserFormSubmitApproval(approval)) {
     return [];
   }
   const rawOpts: DecisionOption[] = Array.isArray(approval.options) && approval.options.length > 0

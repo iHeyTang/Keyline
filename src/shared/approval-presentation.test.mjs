@@ -17,6 +17,7 @@ import {
   resolveInboxItemSource,
   selectChannelPendingApprovals,
   selectMatterPendingApprovals,
+  shouldHideApprovalSummaryInExplainBlock,
 } from "./approval-presentation.ts";
 
 test("an edited outgoing message survives preview without falling back to the original or a private comment", () => {
@@ -47,6 +48,22 @@ function makeApproval(overrides = {}) {
     ...overrides,
   };
 }
+
+test("the browser form summary stays visible when the approval has an AI explanation", () => {
+  const form = makeApproval({
+    actionKind: "external_send",
+    title: "提交申请",
+    summary: "目标页面：申请单\n已填写：申请理由\n已清空：备注",
+    detail: {
+      requestType: "browser_form_submit",
+      aiCommandExplanation: { status: "ready", whatItDoes: "提交申请。" },
+    },
+  });
+  assert.equal(shouldHideApprovalSummaryInExplainBlock(form, extractApprovalDetailSummary(form), form.summary), false);
+
+  const regular = { ...form, detail: { aiCommandExplanation: form.detail.aiCommandExplanation } };
+  assert.equal(shouldHideApprovalSummaryInExplainBlock(regular, extractApprovalDetailSummary(regular), regular.summary), true);
+});
 
 test("selectChannelPendingApprovals isolates channel chat approvals and excludes task approvals", () => {
   const approvals = [

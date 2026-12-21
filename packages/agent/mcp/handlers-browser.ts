@@ -71,7 +71,7 @@ import {
   type SecretInputFieldSpec, type SecretInputTarget,
   type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "../protocol.ts";
-import type { ControlledBrowserManager } from "../browser/browser-manager.ts";
+import type { BrowserFormSubmissionReview, ControlledBrowserManager } from "../browser/browser-manager.ts";
 import { SNAPSHOT_MODES, type BrowserSnapshotOptions, type BrowserNavigateAction, type BrowserScrollDirection } from "../browser/types.ts";
 import type { SameGroupPeerInfo } from "../connectors/connector-manager.ts";
 import { platformDisplayName } from "../connectors/outbound-renderer.ts";
@@ -161,6 +161,48 @@ async function approveBrowserInput(
   });
   if (decision !== "approved") throw new Error("用户拒绝了此次浏览器操作。");
   return { tabId: target.tabId, expectedUrl: target.url, expectedRevision };
+}
+
+function approveBrowserForm(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  name: "browser_click" | "browser_type",
+  review: BrowserFormSubmissionReview,
+) {
+  if (!ctx.callbacks.requestApproval) throw new Error("当前运行时不支持浏览器操作审批。");
+  const cardLabel = (value: string, fallback: string) =>
+    boundText(value.replace(/[\s\p{Cf}\p{Cc}]+/gu, " ").trim(), 120) || fallback;
+  const pageHost = new URL(review.sourceUrl).host;
+  const destinationHost = new URL(review.actionUrl).host;
+  const pageTitle = cardLabel(review.pageTitle ?? "", pageHost);
+  const actionLabel = cardLabel(review.actionLabel, "提交");
+  const fields = review.fields.map(({ label, length, clear }, index) => {
+    const fieldLabel = cardLabel(label, `字段 ${index + 1}`);
+    if (!length && clear) return `清空「${fieldLabel}」`;
+    if (!clear) return `向「${fieldLabel}」追加内容`;
+    return `填写「${fieldLabel}」`;
+  });
+  return ctx.callbacks.requestApproval({
+    channelId: grant.channelId, taskId: grant.taskId, runId: grant.runId, agentId: grant.agentId,
+    actionKind: "external_send",
+    title: boundText(`确认在 ${pageHost} 点击「${actionLabel}」`, 320),
+    summary: boundText([
+      `批准后，将在「${pageTitle}」填写已暂存的 ${fields.length} 个字段，再点击「${actionLabel}」向 ${destinationHost} 提交。`,
+      `将${fields.join("、")}。`,
+    ].join("\n"), 4_096),
+    detail: {
+      requestType: "browser_form_submit",
+      toolName: name,
+      tabId: review.tabId,
+      networkHost: destinationHost,
+      submit: true,
+      fieldCount: fields.length,
+    },
+    options: [
+      { id: "accept", label: "批准并提交", tone: "primary" },
+      { id: "reject", label: "取消提交", tone: "destructive" },
+    ],
+  });
 }
 
 function snapshotArgs(args: Record<string, unknown>): BrowserSnapshotOptions {
@@ -315,10 +357,12 @@ export async function handleBrowserMcpTool(
           },
         };
         if (grant.agent.executionSafetyMode !== "full_auto") {
-          const navigation = await browser.tryReadNavigation({
-            ...target, checkAccess: () => checkBrowserGrant(ctx, grant, name, args),
-          });
+          const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
+          const navigation = await browser.tryReadNavigation(checkedTarget);
           if (navigation) return navigation;
+          const submission = await browser.trySubmitFormDraft(checkedTarget,
+            review => approveBrowserForm(ctx, grant, name, review));
+          if (submission) return submission;
         }
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);
@@ -333,6 +377,7 @@ export async function handleBrowserMcpTool(
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供目标输入框的 ref 或 selector。");
         const text = typeof args.text === "string" ? args.text : "";
+        const clear = args.clear !== false;
         const target = {
           tabId, ref, selector, ...verificationArgs(args),
           context: {
@@ -340,13 +385,19 @@ export async function handleBrowserMcpTool(
             rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
           },
         };
-        if (args.submit === true && grant.agent.executionSafetyMode !== "full_auto") {
-          const navigation = await browser.tryReadNavigation({
-            ...target,
-            query: { text, append: args.clear === false },
-            checkAccess: () => checkBrowserGrant(ctx, grant, name, args),
-          });
-          if (navigation) return navigation;
+        if (grant.agent.executionSafetyMode !== "full_auto") {
+          const checkedTarget = { ...target, owner: grant, checkAccess: () => checkBrowserGrant(ctx, grant, name, args) };
+          if (args.submit === true) {
+            const navigation = await browser.tryReadNavigation({ ...checkedTarget, query: { text, append: !clear } });
+            if (navigation) return navigation;
+            const submission = await browser.trySubmitFormDraft({
+              ...checkedTarget, finalInput: { text, clear },
+            }, review => approveBrowserForm(ctx, grant, name, review));
+            if (submission) return submission;
+          } else {
+            const staged = await browser.tryStageFormInput({ ...checkedTarget, text, clear });
+            if (staged) return staged;
+          }
         }
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);

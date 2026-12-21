@@ -4,12 +4,43 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
+import { formatRemoteApprovalPrompt } from "./connectors/remote-approval.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
 import { classifyRuntimePermissionAction } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 
 const url = "https://notes.example/page?private-query";
+
+function formDriver(driver, calls) {
+  const labels = new Map([["#subject", "标题"], ["#body", "说明"], ["#save-form", "保存表单"]]);
+  driver.probeFormTarget = async (_tabId, input) => {
+    const selector = input.kind === "implicit_submit" ? "#save-form" : input.selector;
+    const label = labels.get(selector);
+    if (!label) return null;
+    const isField = input.kind === "field";
+    if (isField === (selector === "#save-form")) return null;
+    return {
+      kind: isField ? "field" : "submit",
+      documentId: "draft-document",
+      sourceUrl: url,
+      sourceTitle: "发布申请",
+      formId: "request",
+      formVersion: "1",
+      formEditVersion: 0,
+      controlId: selector,
+      controlVersion: "1",
+      editVersion: 0,
+      actionUrl: "https://notes.example/save?private-submit",
+      method: "post",
+      label,
+    };
+  };
+  driver.applyFormDraft = async (_tabId, draft) => {
+    calls.push({ action: "apply", draft });
+    return { ok: true, url, title: "发布申请", clickedLabel: draft.submit.label };
+  };
+}
 
 function fixture(t, decide = () => "approved") {
   const dir = mkdtempSync(join(tmpdir(), "keyline-browser-policy-"));
@@ -64,6 +95,74 @@ async function call(endpoint, tool, input, gateway) {
     : { name: tool, arguments: input };
   return JSON.parse((await rpc(endpoint, "tools/call", params)).content[0].text);
 }
+
+test("form input stays a draft until one approval describes and releases the complete submission", async t => {
+  const requested = Promise.withResolvers();
+  const decision = Promise.withResolvers();
+  t.after(() => decision.resolve("rejected"));
+  const { grant, driver, calls, approvals } = fixture(t, card => {
+    requested.resolve(card);
+    return decision.promise;
+  });
+  formDriver(driver, calls);
+  const endpoint = await grant("auto_approve");
+  const { tabId } = await call(endpoint, "browser_open", { url });
+  assert.equal((await call(endpoint, "browser_type", {
+    tabId, selector: "#subject", text: "draft title value",
+  })).staged, true);
+  assert.equal((await call(endpoint, "browser_type", {
+    tabId, selector: "#body", text: "draft body value",
+  }, "exec")).staged, true);
+  assert.deepEqual(calls, ["open"]);
+  assert.equal(approvals.length, 0);
+  const submitting = call(endpoint, "browser_click", { tabId, selector: "#save-form" }, "exec");
+  const card = await requested.promise;
+  assert.equal(card.detail.requestType, "browser_form_submit");
+  assert.match(card.summary, /发布申请.*2 个字段.*保存表单.*notes\.example/);
+  assert.match(card.summary, /填写「标题」、填写「说明」/);
+  assert.doesNotMatch(JSON.stringify(card), /draft title value|draft body value|private-submit|private-query/);
+  const longSummary = `${card.summary}\n${"填写另一个字段。".repeat(80)}最后一项。`;
+  assert.match(formatRemoteApprovalPrompt({
+    shortCode: "A1", approval: { ...card, summary: longSummary },
+  }), /最后一项/);
+  assert.deepEqual(calls, ["open"]);
+
+  decision.resolve("approved");
+  assert.equal((await submitting).ok, true);
+  assert.equal(approvals.length, 1);
+  const [opened, applied] = calls;
+  assert.equal(opened, "open");
+  assert.equal(calls.length, 2);
+  assert.equal(applied.action, "apply");
+  assert.equal(applied.draft.submit.controlId, "#save-form");
+  assert.deepEqual(applied.draft.fields.map(field => field.text), ["draft title value", "draft body value"]);
+});
+
+test("declining a form submission leaves the website untouched", async t => {
+  const { grant, driver, calls, approvals } = fixture(t, () => "rejected");
+  formDriver(driver, calls);
+  const endpoint = await grant("auto_approve");
+  const { tabId } = await call(endpoint, "browser_open", { url });
+  await call(endpoint, "browser_type", { tabId, selector: "#subject", text: "draft value" });
+  await assert.rejects(call(endpoint, "browser_click", { tabId, selector: "#save-form" }), /拒绝|取消/);
+  assert.equal(approvals.length, 1);
+  assert.deepEqual(calls, ["open"]);
+});
+
+test("typing the final field with submit:true reviews it together with all prior fields", async t => {
+  const { grant, driver, calls, approvals } = fixture(t);
+  formDriver(driver, calls);
+  const endpoint = await grant("auto_approve");
+  const { tabId } = await call(endpoint, "browser_open", { url });
+  await call(endpoint, "browser_type", { tabId, selector: "#subject", text: "draft title" });
+  const result = await call(endpoint, "browser_type", {
+    tabId, selector: "#body", text: "final typed field", submit: true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].detail.fieldCount, 2);
+  assert.deepEqual(calls[1].draft.fields.map(field => field.text), ["draft title", "final typed field"]);
+});
 
 test("readonly MCP grants keep page reads and deny mutations through direct names, aliases and gateways", async t => {
   const { calls, approvals, grant } = fixture(t);

@@ -1,9 +1,11 @@
 import {
+  buildApplyFormDraftScript,
   buildClickScript,
   buildDiagnosticsHookScript,
   buildExtractPageContextScript,
   buildPageMetaScript,
   buildPollElementPickerScript,
+  buildProbeFormTargetScript,
   buildReadDiagnosticsScript,
   buildReadNavigationScript,
   buildReferenceSnapshotScript,
@@ -21,6 +23,9 @@ import {
   type BrowserClickTarget,
   type BrowserDiagnosticsResult,
   type BrowserElementPickerPollResult,
+  type BrowserFormDraftInput,
+  type BrowserFormTarget,
+  type BrowserFormTargetProbe,
   type BrowserHostTab,
   type BrowserNavigateAction,
   type BrowserPageContextResult,
@@ -166,12 +171,28 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
     return this.evalJson(tabId, buildReadNavigationScript(target), null);
   }
 
+  async probeFormTarget(tabId: string, target: BrowserFormTargetProbe): Promise<BrowserFormTarget | null> {
+    return this.evalJson(tabId, buildProbeFormTargetScript(target), null);
+  }
+
+  async applyFormDraft(tabId: string, draft: BrowserFormDraftInput): Promise<BrowserClickResult> {
+    const result = await this.evalJson<BrowserClickResult>(
+      tabId, buildApplyFormDraftScript(draft),
+      { ok: false, url: "", title: "", error: "内置浏览器未能返回表单提交结果。" },
+    );
+    return this.settleClick(tabId, result);
+  }
+
   async click(tabId: string, target: BrowserClickTarget): Promise<BrowserClickResult> {
     const res = await this.evalJson<BrowserClickResult>(
       tabId,
       buildClickScript(target),
       { ok: false, url: "", title: "", error: "内置浏览器未能返回点击结果。" },
     );
+    return this.settleClick(tabId, res);
+  }
+
+  private async settleClick(tabId: string, res: BrowserClickResult): Promise<BrowserClickResult> {
     if (res.ok) {
       await delay(280);
       const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));

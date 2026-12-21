@@ -1369,7 +1369,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_click",
-        description: "Click a current snapshot ref or unique CSS selector. Verified read-only links and search controls can navigate directly. Use verifyText to check the result before claiming success or retrying.",
+        description: "Click a current snapshot ref or unique CSS selector. For staged form fields, click the form's actual submit button to request one approval for the entire form. Verified read-only links and search controls can navigate directly. Use verifyText before claiming success or retrying.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1387,7 +1387,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_type",
-        description: "Type by current ref or unique selector. For a search, pass submit:true on the search field so the host can navigate a verified GET query directly. Use verifyText to check the result before claiming success.",
+        description: "Type by current ref or unique selector. If staged:true is returned, the field is saved as a draft for this page and no text has been entered on the site. Continue staging fields, then click the form's submit button. For a search, use submit:true to run a verified GET query directly. Use verifyText on the final action.",
         inputSchema: {
           type: "object",
           properties: {

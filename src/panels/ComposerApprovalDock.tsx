@@ -11,9 +11,11 @@ import {
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
+  isBrowserFormSubmitApproval,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
   resolveApprovalOptions,
+  shouldHideApprovalSummaryInExplainBlock,
   type ApprovalDetailSummary,
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
@@ -496,12 +498,7 @@ export function ComposerApprovalDock({
   const summaryText = meta.isConnectorExternalSend && meta.initialDraftText
     ? meta.initialDraftText
     : current.summary;
-  const hideSummaryInExplainBlock = Boolean(
-    !meta.isConnectorExternalSend
-    && summaryText
-    && (meta.interceptionReason || meta.riskSignals.length > 0 || meta.aiExplanation?.status === "ready")
-    && (meta.aiExplanation?.status === "ready" || (meta.instantSummary && summaryText.trim() === meta.instantSummary.trim())),
-  );
+  const hideSummaryInExplainBlock = shouldHideApprovalSummaryInExplainBlock(current, meta, summaryText);
 
   const draft = approvalDraftState(meta, draftText, note);
   const handleChoose = async (opt: DecisionOption) => {
@@ -674,7 +671,7 @@ export function ComposerApprovalDock({
             ) : (
               summaryText && !hideSummaryInExplainBlock && !(current.actionKind === "secret_input" && meta.secretInput && hideSecretSummary) && (
                 <p className="pp-approval-dock-summary">
-                  <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />
+                  {isBrowserFormSubmitApproval(current) ? summaryText : <ApprovalRichText text={summaryText} onOpenLink={onOpenLink} />}
                 </p>
               )
             )}
