@@ -24,6 +24,7 @@ import {
   classifyDestructiveCommandRisk,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
+  hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
   isSessionApprovalChoice,
@@ -31,6 +32,7 @@ import {
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
+  splitNativeQaRemovalRetryNote,
   summarizeToolInputPreview,
   type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
@@ -1005,7 +1007,8 @@ export async function runCodexViaAppServer(
       const command = typeof params.command === "string" ? params.command : "";
       const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
       const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
-      const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
+      const hasRmCommand = (commandRisk !== undefined && commandRisk.level !== "none")
+        || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
         codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
@@ -1042,8 +1045,11 @@ export async function runCodexViaAppServer(
       return;
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
+      const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
+      const allowSession = isSessionApprovalChoice(decision)
+        && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
       const reviewDecision = decision.status === "approved"
-        ? (isSessionApprovalChoice(decision) ? "approved_for_session" : "approved")
+        ? (allowSession ? "approved_for_session" : "approved")
         : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该操作。" } };
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: reviewDecision } });
       return;
@@ -1146,6 +1152,15 @@ export async function runCodexViaAppServer(
     };
 
     try {
+      const submittedCommand = method === "item/commandExecution/requestApproval" && !asRecord(params.networkApprovalContext)
+        && typeof params.command === "string" ? params.command
+        : method === "execCommandApproval" && Array.isArray(params.command) ? params.command : undefined;
+      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode);
+      if (splitNote) {
+        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${splitNote}` });
+        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note: splitNote });
+        return;
+      }
       if (method === "item/commandExecution/requestApproval") {
         const command = typeof params.command === "string" ? params.command : "";
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;

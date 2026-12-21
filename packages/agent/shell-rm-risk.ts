@@ -327,7 +327,7 @@ function preprocessShellSource(source: string): {
   };
 }
 
-function splitLineIntoSegmentsWithOps(line: string, lineIndex: number): RawShellSegment[] {
+function splitLineIntoSegmentsWithOps(line: string, lineIndex: number, requireComplete = false): RawShellSegment[] {
   const segments: RawShellSegment[] = [];
   let cur = "";
   let prevOp: PrevOperator = lineIndex === 0 ? "start" : "newline";
@@ -408,6 +408,7 @@ function splitLineIntoSegmentsWithOps(line: string, lineIndex: number): RawShell
     }
     cur += ch;
   }
+  if (requireComplete && (inSingle || inDouble || escaped || parenDepth || backtick)) return [];
   if (cur.trim()) {
     segments.push({ text: cur.trim(), prevOp });
   }
@@ -2242,4 +2243,75 @@ export function classifyDestructiveCommandRisk(
   opts?: DestructiveCommandRiskOptions,
 ): DestructiveCommandRiskAnalysis {
   return analyzeDestructiveCommandInternal(command, opts).analysis;
+}
+
+const XCODE_LOCAL_QA_ACTIONS = new Set(["build", "build-for-testing", "test", "test-without-building"]);
+const LOCAL_BUILD_TEST_RUNNERS = new Set(["swift", "cargo", "go", "npm", "pnpm", "yarn", "bun"]);
+const LOCAL_TEST_TOOLS = new Set(["pytest", "vitest", "jest"]);
+
+function shellExecutableTokens(segment: RawShellSegment): ShellToken[] {
+  const { tokens } = stripLeadingControlPrefixes(tokenizeShellSegment(segment.text));
+  let start = 0;
+  while (start < tokens.length) {
+    const token = tokens[start]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token.text)) {
+      start++;
+      continue;
+    }
+    if (WRAPPER_BINS.has(basenameBinary(token.text)) && !token.quoted) {
+      if (tokens[start + 1]?.text === "--") start += 2;
+      else if (!tokens[start + 1]?.text.startsWith("-")) start++;
+      else break;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(start);
+}
+
+function isShellRemovalStatement(tokens: ShellToken[]): boolean {
+  const executable = basenameBinary(tokens[0]?.text ?? "");
+  return (executable === "rm" || executable === "unlink")
+    && collectNonFlagOperands(tokens).some(operand => Boolean(operand.text.trim()));
+}
+
+export function hasUnownedShellRemoval(command: string, opts?: DestructiveCommandRiskOptions): boolean {
+  const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
+  for (const [index, line] of shellLines.entries()) {
+    for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
+      if (isShellRemovalStatement(shellExecutableTokens(segment))) return true;
+    }
+  }
+  return classifyDestructiveCommandRisk(command, opts).destructiveRmCount > 0;
+}
+
+// This is a deny-and-retry check, separate from the permission granted to
+// either command. Require actual local validation and removal statements.
+export function shouldSplitQaAndRemoval(command: string): boolean {
+  const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
+  let hasLocalQa = false;
+  let hasRemoval = false;
+  for (const [index, line] of shellLines.entries()) {
+    const segments = splitLineIntoSegmentsWithOps(line, index, true);
+    if (segments.length === 0) return false;
+    for (const segment of segments) {
+      const cmd = shellExecutableTokens(segment);
+      if (!cmd.length) continue;
+      if (isShellRemovalStatement(cmd)) hasRemoval = true;
+      if (basenameBinary(cmd[0]!.text) === "xcrun" && basenameBinary(cmd[1]?.text ?? "") === "xcodebuild") cmd.shift();
+      const binary = basenameBinary(cmd[0]!.text);
+      if (binary === "xcodebuild" && cmd.slice(1).some(arg => !arg.quoted && XCODE_LOCAL_QA_ACTIONS.has(arg.text))) {
+        hasLocalQa = true;
+      }
+      if (binary === "xcrun" && cmd[1]?.text === "simctl" && cmd[2]?.text === "io" && cmd[4]?.text === "screenshot") {
+        hasLocalQa = true;
+      }
+      const action = cmd[1]?.text === "run" ? cmd[2]?.text : cmd[1]?.text;
+      if ((binary === "xcodegen" && action === "generate") || LOCAL_TEST_TOOLS.has(binary)
+        || (LOCAL_BUILD_TEST_RUNNERS.has(binary) && (action === "test" || action === "build"))) {
+        hasLocalQa = true;
+      }
+    }
+  }
+  return hasLocalQa && hasRemoval;
 }

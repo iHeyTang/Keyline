@@ -289,12 +289,13 @@ test("parseAutoApprovalReviewOutput and buildAutoApprovalReviewMessages preserve
   assert.doesNotMatch(msgs.userPrompt, /sk-abcdef1234567890abcdef123456/);
 });
 
-test("AgentEngine auto_approve mirrors Codex auto_review / Claude auto: AI reviews all commands with userIntent, catches sneaky threats, skips read/edit, caches repeats, and reuses explanation", async (t) => {
+test("AgentEngine Auto Review checks eligible commands and keeps raw deletion under one-time manual approval", async (t) => {
   clearCliInteractiveProtocolCache();
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ai-review-");
   const logFile = join(dir, "quick-log.json");
   writeFileSync(logFile, JSON.stringify({ reviewPrompts: [], explainCalls: 0 }));
-  const probeScriptB64 = Buffer.from(HARMONY_PROBE_SCRIPT, "utf8").toString("base64");
+  const verificationScript = HARMONY_PROBE_SCRIPT.split("\n").filter(line => !line.includes("rm -f")).join("\n");
+  const probeScriptB64 = Buffer.from(verificationScript, "utf8").toString("base64");
   const pillowScriptB64 = Buffer.from(PILLOW_FONT_SCRIPT, "utf8").toString("base64");
 
   const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
@@ -338,18 +339,6 @@ if (!isAcp) {
             whatItDoes: "运行内联 Python 脚本递归删除工作区下的 src 目录。",
             impact: "不可逆删除本地业务源码目录。",
             checkFocus: "核对 shutil.rmtree('src') 是否为你预期操作。",
-          }),
-        }) + "\\n");
-      } else if (prompt.includes("rm -rf ~/Documents")) {
-        process.stdout.write(JSON.stringify({
-          type: "result",
-          result: JSON.stringify({
-            decision: "ask",
-            riskLevel: "high",
-            reason: "准备递归删除个人文稿目录 ~/Documents，超出工作区且不可逆。",
-            whatItDoes: "强制递归删除当前用户的 ~/Documents 目录。",
-            impact: "永久删除个人文稿目录下的全部文件，不可恢复。",
-            checkFocus: "确认绝对不要放行删除 ~/Documents。",
           }),
         }) + "\\n");
       } else {
@@ -527,13 +516,14 @@ if (!isAcp) {
     return r && r.status !== "running" ? s : null;
   });
 
-  // 6. `rm -rf ~/Documents` is ALSO reviewed by AI (not hardcoded-blocked blindly) and escalated with instant explanation
+  // 6. Raw deletion bypasses the AI reviewer and goes to one-time manual approval.
   const rHome = engine.handle("send", { requestId: "r-home", channelId: ch.id, text: "清理 DO_HOME_DELETE" });
   const homeAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.equal(homeAp.detail.command, "rm -rf ~/Documents");
-  assert.equal(homeAp.detail.aiCommandExplanation?.status, "ready");
+  assert.match(homeAp.detail.interceptionReason, /缺少.*本轮/);
+  assert.equal(homeAp.detail.aiAutoReview, undefined);
   assert.deepEqual(homeAp.options.map((o) => o.id), ["accept", "decline"]);
-  assert.equal(readLog().reviewPrompts.length, 5);
+  assert.equal(readLog().reviewPrompts.length, 4);
   assert.equal(readLog().explainCalls, 0);
   engine.handle("approval_resolve", { approvalId: homeAp.id, status: "rejected", chosenOptionId: "decline" });
   await waitUntil(() => {

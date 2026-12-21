@@ -5,8 +5,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeOsSandboxSettings, OS_SANDBOX_SETTING_KEY, type OsSandboxSettings } from "../os-sandbox.ts";
+import { defaultSensitivePaths, normalizeOsSandboxSettings, OS_SANDBOX_SETTING_KEY, type OsSandboxSettings } from "../os-sandbox.ts";
 import { inspectWorkspaceCommand } from "../workspace-inspection.ts";
+import { cleanupWorkspaceTemporaryFile, createWorkspaceTemporaryFile } from "../workspace-temporary-files.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import { isWakeupWatchKind } from "../async-wakeup-manager.ts";
 import {
@@ -102,8 +103,10 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import {
+  hasUnownedShellRemoval,
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
+  splitNativeQaRemovalRetryNote,
 } from "../runtime-permissions.ts";
 import {
   buildInspectionDetailFields,
@@ -1515,6 +1518,31 @@ export async function handleWorkspaceMcpTool(
         return result;
       }
 
+      case "workspace_create_temp_file":
+      case "workspace_cleanup_temp_file": {
+        ctx.assertActiveGrant(grant);
+        if (!grant.workspaceTemporaryFiles || (grant.externalTrustScope ?? "owner") !== "owner"
+          || grant.externalLink || grant.externalInboundMessageId || grant.agent.executionSafetyMode === "readonly") {
+          throw new Error("当前运行未获得工作区临时文件权限。");
+        }
+        const settings = normalizeOsSandboxSettings(ws.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY));
+        const deniedPaths = [...defaultSensitivePaths(), ...settings.extraDeniedPaths];
+        if (name === "workspace_create_temp_file") {
+          if ((args.directory !== undefined && typeof args.directory !== "string")
+            || (args.content !== undefined && typeof args.content !== "string")) {
+            throw new Error("临时文件的目录和文本内容必须为字符串。");
+          }
+          return createWorkspaceTemporaryFile(grant, {
+            workspace: grant.cwd,
+            directory: args.directory,
+            filename: typeof args.filename === "string" ? args.filename : "",
+            content: args.content,
+            deniedPaths,
+          });
+        }
+        return cleanupWorkspaceTemporaryFile(grant, typeof args.id === "string" ? args.id : "", { deniedPaths });
+      }
+
       case "async_command_start": {
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("当前外部会话权限不允许启动宿主异步后台命令。");
@@ -1540,8 +1568,12 @@ export async function handleWorkspaceMcpTool(
         const wakeOnComplete = typeof args.wakeOnComplete === "boolean" ? args.wakeOnComplete : true;
 
         const safetyMode = grant.agent.executionSafetyMode ?? "workspace_write";
+        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode);
+        if (splitNote) throw new Error(splitNote);
+        const unownedRemoval = safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd: resolvedCwd });
         const isExternalSend = isExternalSendShellCommand(command);
-        const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command);
+        const isDestructive = !isExternalSend && safetyMode !== "full_auto"
+          && (unownedRemoval || isHighRiskDestructiveCommand(command));
         if (isDestructive || isExternalSend) {
           const actionKind = isExternalSend ? "external_send" : "destructive_command";
           const inspection = inspectRuntimePermissionRequest({
@@ -1568,6 +1600,7 @@ export async function handleWorkspaceMcpTool(
               cwd: resolvedCwd,
               ...(label ? { label } : {}),
               ...buildInspectionDetailFields(inspection),
+              ...(unownedRemoval ? { interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。" } : {}),
             },
           });
           if (verdict !== "approved") {
@@ -1575,6 +1608,7 @@ export async function handleWorkspaceMcpTool(
           }
         }
 
+        ctx.assertActiveGrant(grant);
         const rootId = grant.rootTaskId ?? grant.taskId;
         const workspaceEnv = ctx.callbacks.resolveWorkspaceEnv?.(grant.runId);
         const job = manager.start({

@@ -559,6 +559,29 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     }, { expose: true });
   }
 
+  if (isOwner && grant.workspaceTemporaryFiles && !isReadonlyMode) {
+    register({
+      name: "workspace_create_temp_file",
+      description: "Create a disposable file in a new private directory inside the current workspace. Set directory to the relative parent (for example the test suite's source directory) and filename to a single leaf name with its required extension. Supply content for temporary test source or omit it to reserve a file for disposable output written in place. Use the returned path for the work and save the returned id for cleanup. Store deliverable screenshots and other artifacts separately.",
+      inputSchema: {
+        type: "object",
+        properties: { directory: { type: "string" }, filename: { type: "string" }, content: { type: "string" } },
+        required: ["filename"],
+        additionalProperties: false,
+      },
+    }, { expose: true });
+    register({
+      name: "workspace_cleanup_temp_file",
+      description: "Remove the exact disposable file created by workspace_create_temp_file in this run. Pass its returned id. If the host cannot confirm ownership, leave the file in place or ask for a separate deletion approval without including build, test or screenshot commands.",
+      inputSchema: {
+        type: "object",
+        properties: { id: { type: "string" } },
+        required: ["id"],
+        additionalProperties: false,
+      },
+    }, { expose: true });
+  }
+
   // 6. Async Commands (owner)
   if (grant.piHostMode) {
     for (const tool of piHostDescriptors(ctx, grant)) register(tool, { expose: true });

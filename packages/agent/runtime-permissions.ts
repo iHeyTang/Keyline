@@ -9,6 +9,8 @@ import {
 import {
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
+  hasUnownedShellRemoval,
+  shouldSplitQaAndRemoval,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
   type DestructiveCommandRiskOptions,
@@ -19,6 +21,8 @@ import {
 export {
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
+  hasUnownedShellRemoval,
+  shouldSplitQaAndRemoval,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
   type DestructiveCommandRiskOptions,
@@ -362,18 +366,41 @@ export const MAX_APPROVAL_TITLE_BYTES = 320;
 export const MAX_APPROVAL_SUMMARY_BYTES = 4_096;
 export const MAX_APPROVAL_DETAIL_BYTES = 28_000;
 
-export function extractShellCommandFromInput(rawInput: unknown): string | undefined {
+function shellCommandInput(rawInput: unknown): string | unknown[] | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
   const obj = rawInput as Record<string, unknown>;
   for (const key of ["command", "cmd", "CommandLine", "commandLine", "command_line"]) {
     const val = obj[key];
     if (typeof val === "string" && val.trim()) return val.trim();
-    if (Array.isArray(val) && val.length > 0) {
-      const joined = val.map(String).join(" ").trim();
-      if (joined) return joined;
-    }
+    if (Array.isArray(val) && val.length > 0 && val.map(String).join(" ").trim()) return val;
   }
   return undefined;
+}
+
+export function extractShellCommandFromInput(rawInput: unknown): string | undefined {
+  const command = shellCommandInput(rawInput);
+  return Array.isArray(command) ? command.map(String).join(" ").trim() : command;
+}
+
+export const SPLIT_NATIVE_QA_REMOVAL_GUIDANCE =
+  "本次混合命令未执行。请按原顺序拆开调用，保留步骤依赖和失败条件。单独运行本地构建、测试或截图。本轮专用临时文件用 workspace_cleanup_temp_file 清理，其他删除单独提交审批。";
+
+export function splitNativeQaRemovalRetryNote(
+  command: string | readonly unknown[] | undefined,
+  mode: ExecutionSafetyMode,
+): string | undefined {
+  if (mode !== "auto_approve" || !command) return undefined;
+  const script = typeof command === "string" ? command : (
+    command.length === 3
+    && typeof command[0] === "string" && /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh)$/.test(command[0])
+    && typeof command[1] === "string" && /^-[a-zA-Z]*c$/.test(command[1])
+    && typeof command[2] === "string" ? command[2] : undefined
+  );
+  return script && shouldSplitQaAndRemoval(script) ? SPLIT_NATIVE_QA_REMOVAL_GUIDANCE : undefined;
+}
+
+export function splitNativeQaRemovalRetryNoteForToolInput(rawInput: unknown, mode: ExecutionSafetyMode): string | undefined {
+  return splitNativeQaRemovalRetryNote(shellCommandInput(rawInput), mode);
 }
 
 const EXTERNAL_SEND_ACTION_RE =
@@ -638,6 +665,10 @@ function mcpArguments(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 
+export function isKeylineOwnedTempTool(name: unknown): boolean {
+  return name === "workspace_create_temp_file" || name === "workspace_cleanup_temp_file";
+}
+
 // Use only a known Keyline tool identity, never a tool name found in a URL,
 // user text or an unrelated tool's arguments. The host performs any click/type
 // approval itself, including for engines with no permission callback.
@@ -678,6 +709,14 @@ export function classifyKeylineNativeMcpPermission(
   const qualified = /^(?:run\s+)?(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)(?:\s|$)/.exec(titleLower.trim())?.[1];
   const envelopeTool = isMcpEnvelope || /^mcp tool\s/.test(titleLower) ? inputTool : undefined;
   const named = qualified ?? envelopeTool ?? (isMcpEnvelope ? titleLower.trim() : "");
+  if (isMcpEnvelope && isKeylineOwnedTempTool(qualified ?? inputTool)) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    const wrongServer = typeof server === "string" && server.trim().toLowerCase() !== "keyline";
+    const wrongTool = Boolean(qualified && inputTool && qualified !== inputTool);
+    const denied = safetyMode === "readonly" || wrongServer || wrongTool || Boolean(extractShellCommandFromInput(rawInput));
+    return { decision: denied ? "reject" : "allow", actionKind: "extension_write" };
+  }
   if (isMcpEnvelope && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
@@ -848,6 +887,7 @@ export function classifyRuntimePermissionAction(
       || isCrossChannel
       || destructiveRisk.level === "high_risk"
       || destructiveRisk.level === "workspace_cleanup"
+      || (effectiveShellCommand !== undefined && hasUnownedShellRemoval(effectiveShellCommand, { cwd: opts?.cwd }))
     ) {
       return { decision: "ask", actionKind };
     }

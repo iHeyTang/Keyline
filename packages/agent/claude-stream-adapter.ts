@@ -16,12 +16,15 @@ import {
   classifyPluginTool,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
+  hasUnownedShellRemoval,
+  isKeylineOwnedTempTool,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
   shouldDeferAutoApproveToAiReviewer,
+  splitNativeQaRemovalRetryNote,
   summarizeToolInputPreview,
   type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
@@ -378,7 +381,7 @@ export async function runClaudeStreamControl(
       : undefined;
     const described = describeClaudeToolRequest(engineLabel, toolName, toolInput);
     const pluginName = /^mcp__keyline__([a-zA-Z0-9_]+)$/.exec(toolName)?.[1];
-    const permissionKind = pluginName === "workspace_read_command" ? "mcp" : described.kindHint;
+    const permissionKind = pluginName === "workspace_read_command" || isKeylineOwnedTempTool(pluginName) ? "mcp" : described.kindHint;
     const classified = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk)
       ?? classifyRuntimePermissionAction(
       `${toolName} ${described.title}`,
@@ -408,7 +411,8 @@ export async function runClaudeStreamControl(
     const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
     const isHighRiskCmd = commandRisk?.level === "high_risk";
     const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
-    const hasRmCommand = commandRisk !== undefined && commandRisk.level !== "none";
+    const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+    const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
     const toolKey = classified.actionKind === "external_send"
       ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
       : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
@@ -424,9 +428,13 @@ export async function runClaudeStreamControl(
       && Boolean(request.onPermissionRequest)
       && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput);
 
-    if (
-      (classified.decision === "allow" && !deferToAiReviewer)
-      || (classified.decision === "ask" && !isHighRiskCmd && toolKey && sessionAllowedTools.has(toolKey))
+    const splitNote = toolName.toLowerCase() === "bash" ? splitNativeQaRemovalRetryNote(command, safetyMode) : undefined;
+    if (splitNote) {
+      denyMessage = splitNote;
+      emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });
+    } else if (
+      (classified.decision === "allow" && !deferToAiReviewer && !manualRemoval)
+      || (classified.decision === "ask" && !isHighRiskCmd && !manualRemoval && toolKey && sessionAllowedTools.has(toolKey))
     ) {
       allow = true;
     } else if (classified.decision === "reject") {
@@ -447,7 +455,8 @@ export async function runClaudeStreamControl(
             actionKind: classified.actionKind,
             title: approvalTitle,
             summary: boundText(inspection.instantSummary || described.summary, MAX_APPROVAL_SUMMARY_BYTES),
-            options: buildInspectedPermissionOptions(inspection, classified.actionKind),
+            options: buildInspectedPermissionOptions(inspection, classified.actionKind)
+              .filter(option => !manualRemoval || option.id === "accept" || option.id === "decline"),
             detail: sanitizeRuntimePermissionDetail({
               engine: engineLabel,
               cwd: request.cwd,
@@ -464,7 +473,7 @@ export async function runClaudeStreamControl(
                 actionKind: classified.actionKind,
                 permGroupKey: toolKey,
                 hasRmCommand,
-                canSession: inspection.grantRule?.canSession !== false,
+                canSession: !manualRemoval && inspection.grantRule?.canSession !== false,
                 toolName,
                 toolInput,
               });
@@ -477,7 +486,7 @@ export async function runClaudeStreamControl(
         }
         pendingPermissions.delete(requestId);
         allow = decision.status === "approved";
-        sessionAllow = isSessionApprovalChoice(decision);
+        sessionAllow = !manualRemoval && isSessionApprovalChoice(decision);
         if (allow && sessionAllow && toolKey && inspection.grantRule?.canSession !== false) {
           sessionAllowedTools.add(toolKey);
         }

@@ -367,6 +367,7 @@ import {
 } from "./os-sandbox.ts";
 import {
   formatRuntimePermissionTitle,
+  hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isHighRiskDestructiveCommand,
   isSessionApprovalChoice,
@@ -379,6 +380,7 @@ import {
   removePersistedRuntimeCommandGrant,
   RUNTIME_COMMAND_GRANTS_SETTING_KEY,
   sanitizeRuntimePermissionDetail,
+  splitNativeQaRemovalRetryNoteForToolInput,
   upsertPersistedMcpElicitationGrant,
   upsertPersistedRuntimeCommandGrant,
   type PersistedMcpElicitationGrant,
@@ -10572,6 +10574,18 @@ export class AgentEngine {
       ? detail.staticAutoApproveDecision
       : undefined;
 
+    if (input.safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd })) {
+      const onceOptions = input.perm.options?.filter(option => option.id === "accept" || option.id === "decline");
+      return {
+        decision: "ask",
+        detailOverrides: {
+          interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。",
+          grantCanAlways: false,
+        },
+        ...(onceOptions?.length === 2 ? { optionsOverride: onceOptions } : {}),
+      };
+    }
+
     const eligibility = checkAutoReviewEligibility({
       safetyMode: input.safetyMode,
       actionKind: input.perm.actionKind,
@@ -14020,12 +14034,14 @@ export class AgentEngine {
   private matchAutoApprovedRuntimeCommandGrant(
     perm: RuntimePermissionRequest,
     sessionScopeKey: string,
+    safetyMode?: ExecutionSafetyMode,
   ): ApprovalDecisionResult | undefined {
     const detail = perm.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
     const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
-    if (command && isHighRiskDestructiveCommand(command, { cwd })) {
+    if (command && (isHighRiskDestructiveCommand(command, { cwd })
+      || (safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd })))) {
       return undefined;
     }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
@@ -15803,10 +15819,11 @@ export class AgentEngine {
         const builtin = currentProvider.id === KEYLINE_RUNTIME_ID;
         const owner = effectiveTrustScope === "owner";
         const readOnly = effectiveSafetyMode === "readonly";
-        const workspaceInspection = !builtin && supportsMcp && owner && !externalLink && !extMeta
+        const localInteractiveWorkspace = supportsMcp && owner && !externalLink && !extMeta
           && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID)
-          && !task?.automationSource && !rootTaskEarly?.automationSource && !task?.scheduleId && !rootTaskEarly?.scheduleId
-          && isMacOsSandboxAvailable();
+          && !task?.automationSource && !rootTaskEarly?.automationSource && !task?.scheduleId && !rootTaskEarly?.scheduleId;
+        const workspaceInspection = !builtin && localInteractiveWorkspace && isMacOsSandboxAvailable();
+        const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
@@ -15929,6 +15946,7 @@ export class AgentEngine {
           cwd: executionWorkspace.cwd,
           sharedDir: executionWorkspace.sharedDir,
           ...(workspaceInspection ? { workspaceInspection: true } : {}),
+          ...(workspaceTemporaryFiles ? { workspaceTemporaryFiles: true } : {}),
           externalTrustScope: extMeta?.trustScope ?? "owner",
           ...(privateChatTaskRouting ? { privateChatTaskRouting } : {}),
           externalLink,
@@ -16018,9 +16036,13 @@ export class AgentEngine {
             ...autonomyGuidance,
             ...v2Guidance,
             ...(workspaceInspection ? ["检查当前工作区文件或本地 Git 状态时优先调用 `workspace_read_command`。可传入只读命令和相对执行目录。工具仅在只读、断网的工作区沙箱运行。其他操作沿用运行时的正常执行与审批流程。"] : []),
+            ...(workspaceTemporaryFiles ? [
+              "本轮可丢弃的截图测试源码和临时日志，请用 `workspace_create_temp_file` 在目标目录内独占新建；使用返回的路径做测试或截图，保留返回的清理凭据。需清理时单独调用 `workspace_cleanup_temp_file`，传入该凭据。截图成品和用户交付物应保存为任务产物。",
+            ] : []),
             ...(effectiveSafetyMode === "auto_approve" ? [
               "在「帮我批准」档位，先独立完成只读核对、构建、测试与其他可独立完成的本地准备。把推送远端、对外发送、发布和不可逆变更放进独立工具调用，写清实际目标，并保留前置失败即停止的依赖。",
               "同一次交付的本地准备完成后再发起远端变更。已经给出的确认只覆盖当时的目标和已审阅的变更范围。",
+              "把截图、生成工程和测试与删除拆开执行，保留原顺序和失败条件。如果混合命令被拒绝，请立即按顺序重试。删除前能完成的步骤照常做，删除后才能完成的步骤在清理成功后继续。",
             ] : []),
             ...(executionWorkspace.promptNotes?.length
               ? [`## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`]
@@ -16075,6 +16097,7 @@ export class AgentEngine {
                         cwd: executionWorkspace.cwd,
                         ...(executionWorkspace.sharedDir ? { sharedDir: executionWorkspace.sharedDir } : {}),
                         ...(workspaceInspection ? { workspaceInspection: true } : {}),
+                        ...(workspaceTemporaryFiles ? { workspaceTemporaryFiles: true } : {}),
                         externalTrustScope: effectiveTrustScope,
                         ...(privateChatTaskRouting ? { privateChatTaskRouting } : {}),
                         ...(unlockedToolsets.length > 0 ? { unlockedToolsets } : {}),
@@ -16138,9 +16161,11 @@ export class AgentEngine {
             if (privateChatTaskRouting && perm.detail.requestType !== "user_input") {
               return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
             }
+            const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, effectiveSafetyMode ?? "workspace_write");
+            if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
             const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
             const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
-              ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
+              ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, effectiveSafetyMode);
             if (autoApproved) return autoApproved;
 
             const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
@@ -19739,9 +19764,11 @@ export class AgentEngine {
               if (record.privateChatTaskRouting && perm.detail.requestType !== "user_input") {
                 return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
               }
+              const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, agent.executionSafetyMode ?? "workspace_write");
+              if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
               const elicitationSessionScope = resolvedRootTaskId ? `matter:${resolvedRootTaskId}` : `channel:${channel.id}`;
               const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
-                ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope);
+                ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, agent.executionSafetyMode);
               if (autoApproved) return autoApproved;
               const rootMatterTitle = resolvedRootTaskId ? this.store.background.findTask(resolvedRootTaskId)?.title : undefined;
               const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, submission.text);
