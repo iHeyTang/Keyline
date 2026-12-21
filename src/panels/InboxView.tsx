@@ -33,6 +33,7 @@ import { DecisionCard } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { StagedActionsPanel } from "./StagedActionsPanel";
+import { MatterTriggerSource } from "./MatterTriggerSource";
 import { CopyActionIcon } from "./RunExecutionTrace";
 
 function InboxSourceIcon({ kind }: { kind: InboxSourceKind }) {
@@ -925,14 +926,21 @@ export function InboxView({
                                 ))}
                               </div>
                             )}
+                            {matter.signalOrigin && (
+                              <MatterTriggerSource
+                                key={matter.task.id}
+                                origin={matter.signalOrigin}
+                                onOpenLink={onOpenLink}
+                                onChanged={() => { void onRefresh(); }}
+                              />
+                            )}
                             <StagedActionsPanel
-                      matterId={matter.task.id}
-                      signalOrigin={matter.signalOrigin}
-                      compact
-                      onOpenLink={onOpenLink}
-                      onChanged={() => { void onRefresh(); }}
-                    />
-                    <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible defaultCollapsed />
+                              matterId={matter.task.id}
+                              compact
+                              onOpenLink={onOpenLink}
+                              onChanged={() => { void onRefresh(); }}
+                            />
+                            <WorkspaceDiffPanel taskId={matter.task.id} compact collapsible defaultCollapsed />
                             <div className="pp-inbox-action-btns" style={{ justifyContent: "flex-end" }}>
                               <Button
                                 variant="glass"
@@ -1345,9 +1353,16 @@ export function InboxView({
                       </section>
                     )}
 
+                    {matter.signalOrigin && (
+                      <MatterTriggerSource
+                        key={matter.task.id}
+                        origin={matter.signalOrigin}
+                        onOpenLink={onOpenLink}
+                        onChanged={() => { void onRefresh(); }}
+                      />
+                    )}
                     <StagedActionsPanel
                       matterId={matter.task.id}
-                      signalOrigin={matter.signalOrigin}
                       compact
                       onOpenLink={onOpenLink}
                       onChanged={() => { void onRefresh(); }}

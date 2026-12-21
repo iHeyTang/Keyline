@@ -537,12 +537,74 @@
   max-width: none;
 }
 
+.pp-composer-top-rail[data-has-source="true"] {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.pp-composer-top-rail[data-has-source="true"] .pp-composer-top-rail-leading {
+  flex-basis: 0;
+  overflow: hidden;
+}
+
+.pp-composer-top-rail[data-has-source="true"] .pp-composer-top-rail-leading:empty {
+  display: none;
+}
+
+.pp-composer-lifecycle-btn.pp-trigger-source-btn {
+  padding-inline-start: 4px;
+}
+
+.pp-trigger-source-chevron {
+  width: 5px;
+  height: 5px;
+  margin-top: -2px;
+  border: solid currentColor;
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+.pp-trigger-source-popover {
+  --keyline-popover-width: min(248px, calc(100vw - 32px));
+  --keyline-popover-padding: 10px 12px;
+  --keyline-popover-z-index: 15;
+}
+
+.pp-trigger-source-title {
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pp-trigger-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin: 5px -6px 0;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+}
+
+.pp-trigger-source-error {
+  margin-top: 4px;
+  color: var(--keyline-status-error);
+  overflow-wrap: anywhere;
+}
+
 .pp-composer-lifecycle-actions {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   margin-left: auto;
+}
+
+.pp-composer-top-rail[data-has-source="true"] .pp-composer-lifecycle-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .pp-composer-lifecycle-btn {

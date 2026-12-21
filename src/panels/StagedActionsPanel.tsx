@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Modal } from "../../packages/ui/index.js";
 import type {
-  MatterSignalOrigin,
   StagedActionBatchResult,
   StagedActionRecord,
   StagedActionType,
@@ -569,8 +568,6 @@ export function StagedActionDetailModal({
 export interface StagedActionsPanelProps {
   matterId?: string;
   standaloneAction?: StagedActionRecord;
-  signalOrigin?: MatterSignalOrigin;
-  onTriggerRule?:()=>void;
   compact?: boolean;
   className?: string;
   refreshSeq?: number;
@@ -578,19 +575,9 @@ export interface StagedActionsPanelProps {
   onChanged?: () => void;
 }
 
-export function shouldRenderStagedActionsCard(input: {
-  actionsCount: number;
-  hasSignalOrigin: boolean;
-  hasFeedback: boolean;
-}): boolean {
-  return input.actionsCount > 0 || input.hasSignalOrigin || input.hasFeedback;
-}
-
 export function StagedActionsPanel({
   matterId,
   standaloneAction,
-  signalOrigin,
-  onTriggerRule,
   compact = false,
   className,
   refreshSeq = 0,
@@ -623,7 +610,6 @@ export function StagedActionsPanel({
     targetKey: string;
     value: { tone: "ok" | "err"; text: string };
   } | null>(null);
-  const [ignoredOriginTargetKey, setIgnoredOriginTargetKey] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
   const targetKeyRef = useRef(targetKey);
   targetKeyRef.current = targetKey;
@@ -632,7 +618,6 @@ export function StagedActionsPanel({
     ? (actionsState.targetKey === targetKey && actionsState.items.length > 0 ? actionsState.items : [standaloneAction])
     : (actionsState.targetKey === targetKey ? actionsState.items : []);
   const feedback = feedbackState && feedbackState.targetKey === targetKey ? feedbackState.value : null;
-  const ignoredOrigin = ignoredOriginTargetKey === targetKey;
   const isBusy = batchRunning || busyActionId !== null;
 
   const setActions = useCallback(
@@ -687,7 +672,6 @@ export function StagedActionsPanel({
     setEditDrafts({});
     setModalFeedback(null);
     setFeedbackState(null);
-    setIgnoredOriginTargetKey(null);
   }, [targetKey, matterId]);
 
   useEffect(() => {
@@ -740,11 +724,7 @@ export function StagedActionsPanel({
     ? actions.length
     : activeActions.length;
 
-  if (!shouldRenderStagedActionsCard({
-    actionsCount: visibleActionsCount,
-    hasSignalOrigin: Boolean(signalOrigin),
-    hasFeedback: Boolean(feedback),
-  })) {
+  if (visibleActionsCount === 0 && !feedback) {
     return null;
   }
 
@@ -1020,30 +1000,6 @@ export function StagedActionsPanel({
     }
   };
 
-  const handleIgnoreSignalOrigin = async () => {
-    if (!signalOrigin || isBusy) return;
-    try {
-      await workspaceRpc("signal_flow_entity_set_status", {
-        sourceId: signalOrigin.sourceId,
-        entityKey: signalOrigin.entityKey,
-        status: "ignored",
-      });
-      if (targetKeyRef.current === targetKey) {
-        setIgnoredOriginTargetKey(targetKey);
-      }
-      setFeedback({
-        tone: "ok",
-        text: tr(
-          "已将该外部来源标记为忽略，后续轮询不再重复触发。",
-          "Marked this external source as ignored. Future polls will skip it.",
-        ),
-      });
-      onChanged?.();
-    } catch (err) {
-      setFeedback({ tone: "err", text: err instanceof Error ? err.message : String(err) });
-    }
-  };
-
   const renderActionItem = (act: StagedActionRecord, options: {
     showCheckbox: boolean;
     modalScope: "active" | "all";
@@ -1208,8 +1164,6 @@ export function StagedActionsPanel({
     />
   ) : null;
 
-  const isBatchOrigin = signalOrigin?.entityKey.startsWith("batch:"+signalOrigin.sourceId+":") &&
-    signalOrigin.title?.match(/ · 合并处理 (\d+) 条记录$/);
   const showBatchFooter = !standaloneAction && activeActions.length > 1;
   const listToRender = standaloneAction ? actions : activeActions;
 
@@ -1218,41 +1172,6 @@ export function StagedActionsPanel({
       className={className ? `pp-staged-card ${className}` : "pp-staged-card"}
       data-compact={compact || undefined}
     >
-      {signalOrigin && (
-        <div className="pp-staged-origin" data-has-actions={visibleActionsCount > 0 || undefined}>
-          <div className="pp-staged-origin-lead">
-            <span className="pp-staged-origin-badge">{tr("触发来源", "Trigger Source")}</span>
-            <span className="pp-staged-origin-title">
-              {signalOrigin.flowTitle ? `${signalOrigin.flowTitle} · ` : ""}
-              {isBatchOrigin ? tr("合并处理 {count} 条记录", "Grouped {count} records", {count:isBatchOrigin[1]})
-                : signalOrigin.title || signalOrigin.entityKey}
-            </span>
-            {!isBatchOrigin && signalOrigin.sourceUrl && (
-              <button
-                type="button"
-                className="pp-auto-inline-link"
-                onClick={() => onOpenLink ? onOpenLink(signalOrigin.sourceUrl!) : window.open(signalOrigin.sourceUrl, "_blank")}
-              >
-                {tr("查看原记录 ↗", "View original ↗")}
-              </button>
-            )}
-          </div>
-          {onTriggerRule ? <button type="button" className="pp-auto-inline-link" onClick={onTriggerRule}>
-            {tr("查看规则","View rule")}
-          </button> : isBatchOrigin ? null : !ignoredOrigin ? (
-            <button
-              type="button"
-              className="pp-staged-muted-btn"
-              onClick={() => { void handleIgnoreSignalOrigin(); }}
-            >
-              {tr("忽略这条记录", "Ignore source (don't trigger again)")}
-            </button>
-          ) : (
-            <span className="pp-staged-footer-hint">{tr("已标记忽略", "Ignored")}</span>
-          )}
-        </div>
-      )}
-
       {visibleActionsCount > 0 && (
         <>
           <div className="pp-staged-head">
