@@ -1,3 +1,4 @@
+import { handleProactiveRevision, recordManualRevision } from "./proactive-revisions.ts";
 import { saveProactiveDraft, previewProactiveDraft } from "./proactive-drafts.ts";
 import { handleProactiveTool } from "./proactive-tool.ts";
 import { availableListings, officialKitArchive } from "./recommendation-catalog.ts";
@@ -451,7 +452,7 @@ const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
-  "proactive_help", "proactive_settings", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
+  "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
   "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
@@ -3958,7 +3959,16 @@ export class AgentEngine {
       case "agent_upsert": {
         const input = args as unknown as AgentProfileInput;
         const orgId = input.orgId ?? (input.id ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
-        const saved = this.store.workspace.upsertAgent(orgId ? { ...input, orgId } : input);
+        const save = () => this.store.workspace.upsertAgent(orgId ? { ...input, orgId } : input);
+        const saved = input.id && input.systemPrompt !== undefined ? this.store.runAtomic(() => {
+          const before = this.store.workspace.findAgent(input.id!);
+          const current = save();
+          if (before && before.orgId === current.orgId && before.systemPrompt !== current.systemPrompt) {
+            recordManualRevision(this.store, this.cloudService.getStatusSnapshot().user?.id ?? "local",
+              "partner", current.id, before.systemPrompt);
+          }
+          return current;
+        }) : save();
         this.syncAgentPersistentSkills(saved);
         return saved;
       }
@@ -4506,6 +4516,20 @@ export class AgentEngine {
           return { path: realpathSync(tool.packageDir), kind: "package" };
         }
         throw new Error("找不到该小工具对应的本地源码或包目录。");
+      }
+      case "proactive_revision": {
+        const account = this.cloudService.getStatusSnapshot().user?.id ?? "local";
+        return handleProactiveRevision(this, this.store, args, account).then(result => {
+          if (args.action !== "get") {
+            try { this.store.proactive.revisionOutcome(args, account, "revision" in result ? result.revision : undefined); }
+            catch { /* A local feedback write cannot invalidate the actual edit or trial. */ }
+          }
+          if (args.action === "apply" || args.action === "restore") {
+            this.markWorkspaceSyncDirty();
+            this.publish(this.snapshot());
+          }
+          return result;
+        });
       }
       case "proactive_help":
         return this.store.proactive.request(args, this.cloudService.getStatusSnapshot().user?.id ?? "local");
@@ -5608,7 +5632,18 @@ export class AgentEngine {
         });
       }
       case "quick_action_upsert": {
-        const saved = this.store.workspace.upsertQuickAction(args as unknown as QuickActionInput);
+        const save = () => this.store.workspace.upsertQuickAction(args as unknown as QuickActionInput);
+        const id = typeof args.id === "string" ? args.id : undefined;
+        const saved = id && args.kind === "agent_prompt" ? this.store.runAtomic(() => {
+          const before = this.store.workspace.findQuickActionByActionId(id);
+          const current = save();
+          if (before?.promptTemplate && before.id === current.id && before.projectId === current.projectId
+              && before.kind === current.kind && before.promptTemplate !== current.promptTemplate) {
+            recordManualRevision(this.store, this.cloudService.getStatusSnapshot().user?.id ?? "local",
+              "shortcut", current.id, before.promptTemplate);
+          }
+          return current;
+        }) : save();
         this.publish(this.snapshot());
         return saved;
       }

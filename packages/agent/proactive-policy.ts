@@ -5,7 +5,16 @@ import type { ProactiveKind } from "./proactive-types.ts";
 // text, client names, prompts, document IDs or sample values are recorded here.
 export type HelpMode = "off" | "smart" | "prepare";
 type Reaction = "shown" | "tried" | "collapsed" | "later" | "never" | "saved";
-type Impression = { id:string; topic:string; kind:ProactiveKind; at:number; action:Reaction };
+type Impression = {
+  id:string; topic:string; kind:ProactiveKind; at:number; action:Reaction;
+  intent?: "reuse" | "revise";
+  target?: string;
+  comparedAt?: number;
+  appliedAt?: number;
+  appliedRevision?: string;
+  restoredAt?: number;
+  usedAt?: number;
+};
 export interface HelpPreferences {
   mode: HelpMode;
   recent: Impression[];
@@ -31,6 +40,7 @@ export function mayOffer(prefs: HelpPreferences, opportunity: Pick<Impression,"t
   if (previous?.action === "later" && now - previous.at < 14*day) return false;
   if (previous?.action === "saved" && now - previous.at < 30*day) return false;
   // Re-rendering the same result must not create a new impression.
+  if (previous?.id === id && previous.intent === "reuse" && previous.action === "tried") return false;
   if (previous?.id === id) return previous.action === "shown" || previous.action === "tried" || previous.action === "collapsed";
   // Active calculations are part of this conversation. They do not consume the
   // unsolicited suggestion budget. Explicit refusals above are still respected.

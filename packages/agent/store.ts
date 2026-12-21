@@ -644,6 +644,15 @@ export class AgentStore {
     return join(this.blobs, artifactId);
   }
 
+  /** Keep related local edits and their history in a single synchronous commit. */
+  runAtomic<T>(work: () => T): T {
+    return this.transaction(() => {
+      const value = work();
+      if (value instanceof Promise) throw new Error("Local commits must be synchronous");
+      return value;
+    });
+  }
+
   private transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
     try {
