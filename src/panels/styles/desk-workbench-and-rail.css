@@ -5880,6 +5880,23 @@
   color: var(--keyline-text-secondary);
 }
 
+.pp-task-rail-sub > .task-project-label {
+  max-width: 38%;
+}
+
+/* Long localized statuses must still leave room for the task preview. */
+.task-project-label + .pp-task-rail-tag {
+  display: block;
+  flex-shrink: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.task-project-label ~ .pp-task-rail-meta-text {
+  flex: 1 0 1.7em;
+}
+
 .pp-task-rail-tag {
   flex: none;
   display: inline-flex;
