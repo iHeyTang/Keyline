@@ -2506,6 +2506,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "proactive_help",
     "proactive_revision",
     "schedule_revision",
+    "trigger_revision",
     "proactive_settings",
     "proactive_tool",
     "proactive_draft_save",
@@ -2770,7 +2771,7 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
     if method.starts_with("signal_flow_delivery_") {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
     }
-    if method.starts_with("proactive_") || method == "schedule_revision" {
+    if method.starts_with("proactive_") || matches!(method, "schedule_revision" | "trigger_revision") {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             || (label == "settings" && method == "proactive_settings");
     }
@@ -6999,6 +7000,7 @@ mod tests {
             "proactive_tool",
             "proactive_revision",
             "schedule_revision",
+            "trigger_revision",
             "proactive_draft_save",
             "proactive_draft_preview",
             "proactive_help",

@@ -17,7 +17,7 @@ type Ticket = {
   scope:string; id:string; topic:string; kind:ProactiveKind; expires:number;
   intent?: "reuse" | "revise"; target?:string;
 };
-const automation = /^(?:watcher|web-watcher|github-watcher|schedule(?:-manual)?|signal(?:-flow)?|connector|webhook|external|flow|wakeup|automation|cloud-remote|topic|partner-creation):/;
+const automation = /^(?:watcher|web-watcher|github-watcher|ghwatch|sflow|schedule(?:-manual)?|signal(?:-flow)?|connector|webhook|external|flow|wakeup|automation|cloud-remote|topic|partner-creation):/;
 const kinds = new Set(["shortcut","partner","skill","tool","watcher","schedule"]);
 const privateText = /(?:-----BEGIN [A-Z ]*PRIVATE KEY|\bBearer\s+\S+|\bsk-[\w-]{12,}|(?:口令|密钥|验证码|密码|password|secret|access[_ -]?token|API[_ -]?key)\s*[:=：是]\s*\S+)/i;
 const manualCard = /["']type["']\s*:\s*["'](?:schedule|playbook|micro_tool|partner_creation|triage|action|connector_qr)["']/i;

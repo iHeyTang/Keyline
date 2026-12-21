@@ -836,6 +836,8 @@ export function AgentWorkspaceWindow({
   const [submittingSchedule, setSubmittingSchedule] = useState(false);
 
   // Folder watcher form state
+  const [originalWatchAgent,setOriginalWatchAgent]=useState("");
+  const [watchBase,setWatchBase]=useState<FolderWatcher>();
   const [editingWatcherId, setEditingWatcherId] = useState<string | null>(null);
   const [watchTitle, setWatchTitle] = useState("");
   const [watchFolderPath, setWatchFolderPath] = useState("");
@@ -4733,6 +4735,7 @@ export function AgentWorkspaceWindow({
   };
 
   const openEditWatcherModal = (watcher: FolderWatcher) => {
+    setWatchBase(watcher);
     setEditingWatcherId(watcher.id);
     setWatchTitle(watcher.title);
     setWatchFolderPath(watcher.folderPath);
@@ -4744,10 +4747,9 @@ export function AgentWorkspaceWindow({
     setWatchToolId(watcher.toolId ?? "");
     setWatchToolGateMode(watcher.toolGateMode ?? "always");
     setWatchProjectId(watcher.projectId ?? "");
-    const validTarget = watcher.targetAgentId && agentsById.has(watcher.targetAgentId)
-      ? watcher.targetAgentId
-      : undefined;
-    setWatchAgentId(validTarget ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    const initialAgent=watcher.targetAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "";
+    setOriginalWatchAgent(initialAgent);
+    setWatchAgentId(initialAgent);
     setWatchNotifyBindingId(watcher.notifyConnectorBindingId ?? "");
     setWatchNotifyChatId(watcher.notifyExternalChatId ?? "");
     setWatchShowMore(false);
@@ -5172,18 +5174,19 @@ export function AgentWorkspaceWindow({
         folderPath: watchFolderPath.trim(),
         extensions,
         recursive: watchRecursive,
-        globPattern: watchGlobPattern.trim() || undefined,
+        globPattern: watchGlobPattern.trim(),
         promptTemplate: watchPrompt.trim(),
-        playbookId: watchPlaybookId || undefined,
-        toolId: watchToolId || undefined,
-        toolGateMode: watchToolId ? watchToolGateMode : "always",
-        targetAgentId: watchAgentId || undefined,
-        channelId: currentChannel?.id ?? DEFAULT_CHANNEL,
-        notifyConnectorBindingId: watchNotifyBindingId || undefined,
-        notifyExternalChatId: watchNotifyBindingId && watchNotifyChatId.trim() ? watchNotifyChatId.trim() : undefined,
+        playbookId: watchPlaybookId,
+        toolId: watchToolId,
+        toolGateMode: editingWatcherId && watchToolId===(watchBase?.toolId ?? "") && watchToolGateMode===(watchBase?.toolGateMode ?? "always")
+          ? watchBase?.toolGateMode : watchToolId ? watchToolGateMode : "always",
+        targetAgentId: editingWatcherId && watchAgentId===originalWatchAgent ? watchBase?.targetAgentId : watchAgentId || undefined,
+        channelId: (editingWatcherId ? watchBase?.channelId : undefined) ?? currentChannel?.id ?? DEFAULT_CHANNEL,
+        notifyConnectorBindingId: watchNotifyBindingId,
+        notifyExternalChatId: watchNotifyBindingId && watchNotifyChatId.trim() ? watchNotifyChatId.trim() : "",
       };
       if (editingWatcherId) {
-        await workspaceRpc("watcher_update", { watcherId: editingWatcherId, ...payload });
+        await workspaceRpc("watcher_update", { watcherId: editingWatcherId, editingBase:watchBase, ...payload });
       } else {
         await workspaceRpc("watcher_create", payload);
       }
@@ -6448,6 +6451,16 @@ export function AgentWorkspaceWindow({
   return (
     <ProactiveActions.Provider value={{
       openTask: focusMatterById,
+      editTrigger: async (kind,id) => {
+        const latest=await loadBundle();
+        if (!latest || latest.activeOrgId!==activeOrgId) return;
+        if (kind==="watcher") {
+          const watcher=latest.watchers?.find(r=>r.id===id && r.orgId===activeOrgId);
+          if (watcher) openEditWatcherModal(watcher);
+          else showWorkspaceNotice(tr("原文件夹监听已不可用","Folder watcher unavailable"));
+        } else openAutomationsNav({ruleKey:formatAutomationRuleKey(kind,id),viewMode:"tasks",
+          ...(kind==="signal_flow"?{editFlowId:id}:{})});
+      },
       editSchedule: async (id) => {
         const latest = await loadBundle();
         if (!latest || latest.activeOrgId !== activeOrgId) return;

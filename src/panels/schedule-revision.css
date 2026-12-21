@@ -23,3 +23,18 @@
 .sr-origin { text-align:center; padding:0 0 8px; }
 .sr-origin .pp-text-link { font-size:12px; color:color-mix(in srgb, currentColor 68%, transparent); }
 .sr-origin .pp-text-link:hover { text-decoration:underline; }
+
+.tr-modal .sr-panel { max-height:calc(100dvh - 144px); overflow:auto; }
+.tr-modal .tr-object button { flex-shrink:0; }
+.tr-modal .sr-panel .sr-change > div { grid-template-columns: 78px minmax(0,1fr); }
+.tr-modal .sr-change > div > div { overflow-wrap:anywhere; }
+.tr-modal .pd-preview { max-height:150px;overflow:auto; }
+.tr-modal .pd-field textarea { flex:auto; }
+.tr-modal .tr-object { display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:12px; }
+.tr-modal .pd-note { color:color-mix(in srgb,currentColor 76%,transparent);line-height:1.55; }
+.tr-modal .pd-draft fieldset { gap:12px; }
+.tr-modal details summary { cursor:pointer; }
+.tr-modal details button { display:block; margin:5px 0; max-width:100%; white-space:normal; }
+
+.tr-modal .tr-fields .pd-line { margin-bottom:6px; }
+.tr-modal .tr-fields small { margin-left:8px; }

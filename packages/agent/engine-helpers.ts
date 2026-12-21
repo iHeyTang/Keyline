@@ -131,12 +131,15 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
       ? args.extensions.split(/[,，\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean).slice(0, 24)
       : [];
   const recursive = args.recursive === true;
-  const globPattern = typeof args.globPattern === "string" && args.globPattern.trim()
-    ? boundText(args.globPattern.trim(), 240)
-    : undefined;
+  const globPattern = typeof args.globPattern === "string" ? args.globPattern.trim() : undefined;
+  if (globPattern && globPattern.length > 240) throw new Error("文件名匹配规则不能超过 240 个字符。");
   const toolId = typeof args.toolId === "string" && args.toolId.trim() ? args.toolId.trim() : undefined;
   const toolGateMode = args.toolGateMode !== undefined ? normalizeToolGateMode(args.toolGateMode) : undefined;
   return {
+    // Omitted fields in partial edits keep the existing configuration. Explicit
+    // empty selections must actually unlink a previous filter or destination.
+    ...Object.fromEntries(["globPattern", "playbookId", "toolId", "targetAgentId", "notifyConnectorBindingId", "notifyExternalChatId"]
+      .filter(key => args[key] === null || typeof args[key] === "string" && !args[key].trim()).map(key => [key, ""])),
     ...(typeof args.orgId === "string" && args.orgId.trim() ? { orgId: args.orgId.trim() } : {}),
     ...(args.projectId === null || args.projectId === ""
       ? { projectId: null }
@@ -145,8 +148,8 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
         : {}),
     title,
     folderPath,
-    extensions,
-    ...(recursive ? { recursive: true } : { recursive: false }),
+    ...(args.extensions !== undefined ? { extensions } : {}),
+    ...(args.recursive !== undefined ? { recursive } : {}),
     ...(globPattern ? { globPattern } : {}),
     promptTemplate,
     ...(typeof args.playbookId === "string" && args.playbookId.trim() ? { playbookId: args.playbookId.trim() } : {}),

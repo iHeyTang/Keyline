@@ -259,7 +259,7 @@ export class RepositoryDeliveryFlow {
     check(policy || current, "未找到可撤销的交付授权。");
     const opts = policy ? this.binding(flow, policy) : undefined;
     const result = this.store.runAtomic(() => {
-      const saved = this.store.signalFlows.saveDeliveryFlow(flow);
+      const saved = this.store.signalFlows.saveDeliveryFlow(flow, policy === null);
       const revision = ruleRevision(saved);
       const same =
         current &&

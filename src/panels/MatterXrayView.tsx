@@ -1,3 +1,5 @@
+import { TriggerRevision, triggerRequest } from "./TriggerRevision";
+import type { TriggerPlan } from "../../packages/agent/trigger-revisions.ts";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
 import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
@@ -744,9 +746,12 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskId:string; orgId:string; text:string; draft:AgentDraft;
     plan:ScheduleProposal & {id:string;title:string};
   }>();
+  const [triggerReview,setTriggerReview]=useState<{
+    taskId:string; request?:{plan:TriggerPlan;draft:AgentDraft;text:string};
+  }>();
   const [reviewBusy,setReviewBusy]=useState(false);
   const [reviewError,setReviewError]=useState("");
-  useEffect(()=>{setScheduleReview(undefined);setReviewError("");},[matterId]);
+  useEffect(()=>{setScheduleReview(undefined);setTriggerReview(undefined);setReviewError("");},[matterId]);
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
@@ -1998,10 +2003,18 @@ export const MatterXrayView = memo(function MatterXrayView({
       // Only an explicit, plain management request submitted by the user is eligible.
       // Attachments, mixed instructions and active conversations continue as ordinary work.
       const orgId=matter.task.orgId;
-      if (matter.task.scheduleId && orgId && isTauri() && !activeCommand && !activeSkills.length
+      const trigger=matter.task.automationSource?.kind;
+      if ((matter.task.scheduleId || trigger==="watcher" || trigger==="signal_flow") && orgId && isTauri() && !activeCommand && !activeSkills.length
         && !submission.attachments.length && !submission.contextRefs?.length && !options?.alternateSubmit
         && !hasActiveLeadTurn && !pendingDecisions.length && !matter.pendingDecisionCount
         && matter.task.status==="completed" && composedText.length<=350) {
+        if (trigger==="watcher" || trigger==="signal_flow") {
+          const plan=await triggerRequest<TriggerPlan|null>({orgId,taskId:submittedMatterId,action:"direct",text:composedText});
+          if (plan) {
+            setTriggerReview({taskId:submittedMatterId,request:{plan,text:composedText,draft:submission}});
+            return;
+          }
+        } else {
         const plan=await scheduleRequest<(ScheduleProposal & {id:string;title:string})|null>({
           orgId,taskId:submittedMatterId,action:"direct",text:composedText,
         });
@@ -2009,6 +2022,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           setReviewError("");
           setScheduleReview({taskId:submittedMatterId,orgId,plan,text:composedText,draft:submission});
           return;
+        }
         }
       }
       await onInstructMatter(submittedMatterId, composedText, submission.attachments, deliveryMode);
@@ -2669,6 +2683,14 @@ export const MatterXrayView = memo(function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
+          {!matter.signalOrigin && matter.task.orgId && isTauri() && matter.task.automationSource && !matter.task.scheduleId &&
+            <div className="sr-origin"><button type="button" className="pp-text-link" onClick={()=>{
+              const source=matter.task.automationSource!;
+              if (source.kind==="github_watcher") scheduleActions?.editTrigger?.(source.kind,source.ruleId);
+              else setTriggerReview({taskId:matter.task.id});
+            }}>{matter.task.automationSource.kind==="watcher"?tr("来自文件夹监听 · 查看规则","Folder watcher · View rule"):
+              matter.task.automationSource.kind==="github_watcher"?tr("来自仓库监听 · 查看规则","Repository watcher · View rule"):
+              tr("来自事件触发 · 查看规则","Event trigger · View rule")}</button></div>}
           {matter.task.scheduleId && scheduleActions?.editSchedule && <div className="sr-origin">
             <button type="button" className="pp-text-link" onClick={()=>scheduleActions.editSchedule?.(matter.task.scheduleId!)}>
               {tr("来自定时任务 · 查看规则","Scheduled run · View schedule")}
@@ -3639,7 +3661,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
             && (interactionState === "closed" || interactionState === "needs_review")
             && !pendingDecisions.length && !matter.pendingDecisionCount
-            && !matter.signalOrigin && !scheduleReview && (
+            && !matter.signalOrigin && !triggerReview && !scheduleReview
+            && (!matter.task.automationSource || !!matter.task.scheduleId) && (
             <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
                 matterDocsForSidebar.filter(doc => doc.docKey.startsWith("history-")).length].join(":")}
               orgId={matter.task.orgId} taskId={matter.task.id} />
@@ -3652,6 +3675,20 @@ export const MatterXrayView = memo(function MatterXrayView({
         )}
       </div>
 
+      {triggerReview && triggerReview.taskId===matterId && matter.task.orgId && <TriggerRevision
+        key={triggerReview.request?.draft.requestId ?? matterId}
+        target={{orgId:matter.task.orgId,taskId:triggerReview.taskId}} plan={triggerReview.request?.plan}
+        onClose={()=>setTriggerReview(undefined)}
+        onChanged={()=>{
+          if (triggerReview.request) composerDraftCache.clearIfRequestMatches(matterDraftKey(triggerReview.taskId),triggerReview.request.draft.requestId);
+          setWorkspaceRefreshSeq(n=>n+1);
+          onRefresh(triggerReview.taskId);
+        }}
+        sendMessage={triggerReview.request?async()=>{
+          await onInstructMatter(triggerReview.taskId,triggerReview.request!.text,[],"queue");
+          composerDraftCache.clearIfRequestMatches(matterDraftKey(triggerReview.taskId),triggerReview.request!.draft.requestId);
+        }:undefined}
+      />}
       {scheduleReview && scheduleReview.taskId===matterId && <Modal open
         className="pp-org-modal sr-modal" title={tr("调整「{name}」","Update {name}",{name:scheduleReview.plan.title})}
         onCancel={()=>{if(!reviewBusy)setScheduleReview(undefined);}}>
@@ -3681,6 +3718,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           className="pp-matter-staged-panel"
           matterId={matter.task.id}
           signalOrigin={matter.signalOrigin}
+          onTriggerRule={matter.task.automationSource?.kind==="signal_flow" && matter.task.orgId && isTauri()
+            ?()=>setTriggerReview({taskId:matter.task.id}):undefined}
           compact={embedded}
           refreshSeq={workspaceRefreshSeq}
           onOpenLink={onOpenLink}

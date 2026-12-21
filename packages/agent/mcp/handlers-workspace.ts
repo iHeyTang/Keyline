@@ -925,9 +925,10 @@ export async function handleWorkspaceMcpTool(
             : {}),
         };
         const existingId = typeof args.watcherId === "string" && args.watcherId.trim() ? args.watcherId.trim() : undefined;
-        const saved = existingId
+        const save = () => existingId
           ? ctx.store.background.updateWatcher(existingId, watcherPayload, Date.now())
           : ctx.store.background.createWatcher(watcherPayload, Date.now());
+        const saved = ctx.callbacks.editTrigger?.("watcher",existingId,save) ?? save();
         ctx.callbacks.onWatchersChanged?.();
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, updated: Boolean(existingId), watcher: saved };

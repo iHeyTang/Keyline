@@ -288,6 +288,8 @@ import {
   normalizeBudgetRoutingPolicy,
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
+import { editTrigger, handleTriggerRevision } from "./trigger-revisions.ts";
+import { captureFileDecision, captureSignalDecision, previousFileResult, skipIgnoredFile, triggerConfigKey } from "./trigger-evidence.ts";
 import { handleScheduleRevision, recordManualScheduleRevision, scheduleConfigKey } from "./schedule-revisions.ts";
 import { beginScheduleEvidence, finishScheduleEvidence, noteScheduleTool, scheduleInsights,
   simulateSchedule, scheduleEvidenceMatches } from "./schedule-evidence.ts";
@@ -454,7 +456,7 @@ const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
-  "schedule_revision", "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
+  "trigger_revision", "schedule_revision", "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
   "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
@@ -1562,6 +1564,7 @@ export class AgentEngine {
       asyncWakeups: this.asyncWakeups,
       onWakeupWatchChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
+      editTrigger: (kind,id,save) => editTrigger(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",kind,id,undefined,save),
       updateSchedule: (id, input) => this.editSchedule(id, input),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onMatterDocumentWritten: (doc, meta) => {
@@ -1751,6 +1754,7 @@ export class AgentEngine {
       },
     });
     this.folderWatchers = new FolderWatcherService({
+      isIgnored:event=>skipIgnoredFile(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",event),
       listEnabled: () => this.store.background.listWatchers().filter((w) => w.enabled),
       isProcessed: (watcherId, signature) => this.store.background.isWatcherFileProcessed(watcherId, signature),
       markProcessed: (watcherId, signature, fileName, countIncrement) => {
@@ -1877,6 +1881,7 @@ export class AgentEngine {
       if (!this.closed) { this.tickBackground(); this.publish(this.snapshot()); }
     }, () => { if (!this.closed) this.publish(this.snapshot()); });
     this.signalFlows = new SignalFlowEngine({
+      onDecision:d=>captureSignalDecision(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",d),
       store: store.signalFlows,
       pollPluginSource: flow => this.capabilities.pollSubscription(flow),
       linkedPluginMatter: id => this.capabilities.linkedMatter(id),
@@ -4532,6 +4537,20 @@ export class AgentEngine {
         }
         throw new Error("找不到该小工具对应的本地源码或包目录。");
       }
+      case "trigger_revision": {
+        const result=handleTriggerRevision(this.store,args,this.cloudService.getStatusSnapshot().user?.id ?? "local",this.connectors);
+        if (args.action==="apply" || args.action==="restore") {
+          if (args.scope!=="object") {
+            if (result && "kind" in result && result.delivery && !result.fields.enabled)
+              this.repositoryDelivery.stopFlow(result.id);
+            this.folderWatchers.sync();
+            this.signalFlows.sync();
+            this.markWorkspaceSyncDirty();
+          }
+          this.publish(this.snapshot());
+        }
+        return result;
+      }
       case "schedule_revision": {
         const account = this.cloudService.getStatusSnapshot().user?.id ?? "local";
         const orgId = this.store.workspace.getActiveOrganizationId();
@@ -6090,7 +6109,10 @@ export class AgentEngine {
       }
       case "watcher_update": {
         const id = validation(args.watcherId, "监听规则标识", 80);
-        const updated = this.store.background.updateWatcher(id, watcherInput(args), Date.now());
+        const old=this.store.background.watcher(id);
+        const input=watcherInput({title:old.title,folderPath:old.folderPath,promptTemplate:args.promptTemplate ?? args.prompt ?? old.promptTemplate,...args});
+        const updated=editTrigger(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local","watcher",id,args.editingBase,
+          ()=>this.store.background.updateWatcher(id,input,Date.now()));
         this.folderWatchers.sync();
         this.publish(this.snapshot());
         return updated;
@@ -6134,6 +6156,13 @@ export class AgentEngine {
         });
       }
       case "signal_flow_delivery_save": {
+        if (args.editingBase !== undefined) {
+          const id = validation((args.flow as SignalFlowRuleInput)?.id, "规则", 120);
+          const current = this.store.signalFlows.getFlow(id);
+          if (!current || !args.editingBase || typeof args.editingBase !== "object" ||
+              triggerConfigKey(current) !== triggerConfigKey(args.editingBase as typeof current))
+            throw new Error("规则已变化，请重新打开并核对交付授权。");
+        }
         const saved = this.repositoryDelivery.save(args);
         this.signalFlows.sync();
         this.publish(this.snapshot());
@@ -6155,7 +6184,8 @@ export class AgentEngine {
           throw new Error("缺少触发目标配置（target）。");
         }
         const title = validation(rawInput.title, "连线流名称", 120);
-        const saved = this.store.signalFlows.upsertFlow({
+        const saved = editTrigger(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",
+          "signal_flow", typeof rawInput.id==="string"?rawInput.id.trim():undefined,args.editingBase,()=>this.store.signalFlows.upsertFlow({
           ...(typeof rawInput.id === "string" && rawInput.id.trim() ? { id: rawInput.id.trim() } : {}),
           ...(orgId ? { orgId } : {}),
           projectId: rawInput.projectId === null
@@ -6169,7 +6199,7 @@ export class AgentEngine {
           ...(rawInput.governor && typeof rawInput.governor === "object" ? { governor: rawInput.governor as SignalFlowRuleInput["governor"] } : {}),
           target: rawInput.target as SignalFlowRuleInput["target"],
           ...(rawInput.effectPolicy && typeof rawInput.effectPolicy === "object" ? { effectPolicy: rawInput.effectPolicy as SignalFlowRuleInput["effectPolicy"] } : {}),
-        });
+        }));
         this.signalFlows.sync();
         this.publish(this.snapshot());
         return saved;
@@ -17567,12 +17597,13 @@ export class AgentEngine {
       if (!flowDraft || typeof flowDraft !== "object") {
         throw new Error("缺少连线流配置。");
       }
-      const flow = this.store.signalFlows.upsertFlow({
+      const flow = editTrigger(this.store,this.cloudService.getStatusSnapshot().user?.id ?? "local",
+        "signal_flow",flowDraft.id,undefined,()=>this.store.signalFlows.upsertFlow({
         ...flowDraft,
         title: draft.title || flowDraft.title,
         ...(orgId ? { orgId } : {}),
         projectId: flowDraft.projectId !== undefined ? flowDraft.projectId : projectId,
-      });
+      }));
       this.signalFlows.sync();
       this.publish(this.snapshot());
       return { kind: "signal_flow" as const, flow };
@@ -18058,6 +18089,8 @@ export class AgentEngine {
   private async handleWatcherNewFile(event: DetectedWatcherFile) {
     if (this.closed) return;
     const { watcher, filePath, fileName, relativePath } = event;
+    const account=this.cloudService.getStatusSnapshot().user?.id ?? "local";
+    let resultHash:string|undefined;
     const rememberTarget = this.deliveries.captureWatcher(watcher);
     const tokens = formatDateTokens();
     const playbook = watcher.playbookId
@@ -18068,6 +18101,16 @@ export class AgentEngine {
     let toolRawOutput: unknown = undefined;
     let toolTitle = "";
     if (watcher.toolId) {
+      // A tool may finish after the user has paused, rebound or removed this rule.
+      // Never start a task (including a failure task) from an obsolete callback.
+      const stillCurrent = () => {
+        if (this.closed || (this.cloudService.getStatusSnapshot().user?.id ?? "local") !== account) return false;
+        try {
+          const current = this.store.background.watcher(watcher.id);
+          return current.enabled && triggerConfigKey(current) === triggerConfigKey(watcher)
+            && !skipIgnoredFile(this.store, account, event);
+        } catch { return false; }
+      };
       try {
         const toolRecord = this.store.workspace.getTool(watcher.toolId);
         toolTitle = toolRecord.title;
@@ -18083,9 +18126,11 @@ export class AgentEngine {
           actor: "agent",
           sourceOrgId: watcher.orgId ?? this.store.workspace.getActiveOrganizationId() ?? null,
         });
+        if (!stillCurrent()) return;
         toolRawOutput = ran.output;
         toolOutputText = formatMicroToolOutputText(ran.output);
       } catch (err) {
+        if (!stillCurrent()) return;
         const targetAgentId = watcher.targetAgentId ?? playbook?.agentId ?? this.store.workspace.findSecretaryAgent(watcher.orgId)?.id;
         const channelId = watcher.channelId ?? DEFAULT_SECRETARY_CHANNEL_ID;
         try {
@@ -18099,6 +18144,7 @@ export class AgentEngine {
             assigneeAgentId: targetAgentId,
             ownerAgentId: targetAgentId,
           });
+          captureFileDecision(this.store,account,event,"error",failedTask.id);
           this.store.failQueuedBackgroundTask(failedTask.id, `本地小工具执行失败：${errorMessage(err)}`);
           this.publish(this.snapshot(undefined, channelId));
         } catch { /* ignore */ }
@@ -18116,8 +18162,11 @@ export class AgentEngine {
         mode: watcher.toolGateMode,
         toolOutputText,
         rawOutput: toolRawOutput,
+        previousHash: watcher.toolGateMode==="on_change" ? previousFileResult(this.store,account,event) : undefined,
       });
+      resultHash=gate.hash;
       if (!gate.shouldWakeAgent) {
+        captureFileDecision(this.store,account,event,"duplicate",undefined,gate.hash);
         return;
       }
     }
@@ -18143,6 +18192,7 @@ export class AgentEngine {
           bossSummary: boundText(summary, 320),
           finishedAt: now,
         }, now);
+        captureFileDecision(this.store,account,event,"tool",task.id);
         rememberTarget(task);
         this.handleAutomationTaskFinished(task.id, "completed", summary);
         this.publish(this.snapshot(undefined, task.channelId ?? channelId));
@@ -18214,6 +18264,7 @@ export class AgentEngine {
         ownerAgentId: targetAgentId,
         ...(attachments.length > 0 ? { attachments } : {}),
       });
+      captureFileDecision(this.store,account,event,"dispatched",task.id,resultHash);
       rememberTarget(task);
       this.publish(this.snapshot(undefined, task.channelId ?? channelId));
       setImmediate(() => {

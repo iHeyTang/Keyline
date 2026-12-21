@@ -16,6 +16,7 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
+import { TriggerRevision } from "./TriggerRevision";
 import { ScheduleInsight } from "./ProactiveHelp";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
@@ -219,6 +220,7 @@ export function AutomationCenterView({
   const { tr, locale, isEn } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
   useEffect(() => setAttentionOnly(false), [selectedRuleKey, effectiveProjectFilter, viewMode]);
+  const [reviewRule,setReviewRule]=useState<string>();
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
   const [scanningWatcherId, setScanningWatcherId] = useState<string | null>(null);
@@ -647,6 +649,11 @@ export function AutomationCenterView({
     return (
       <div className="pp-scroll">
         <div className="pp-scroll-centered pp-automation-stack pp-auto-clean-stack">
+          {focusedRule && focusedSummary && orgId && reviewRule===focusedRule.id &&
+            (focusedRule.kind==="watcher" || focusedRule.kind==="signal_flow") &&
+            <TriggerRevision target={{orgId,kind:focusedRule.kind,id:focusedRule.kind==="watcher"?focusedRule.watcher.id:focusedRule.flow.id}}
+              onManage={focusedSummary.onEdit} onClose={()=>setReviewRule(undefined)}
+              onChanged={()=>setShowFlowEntities(false)} />}
           {focusedRule && focusedSummary && (
             <section
               className="pp-auto-focus-card"
@@ -703,6 +710,8 @@ export function AutomationCenterView({
                     {focusedSummary.runAction.busy ? focusedSummary.runAction.busyLabel : focusedSummary.runAction.label}
                   </Button>
                 )}
+                {orgId && !needsSetup && (focusedRule.kind==="watcher" || focusedRule.kind==="signal_flow" && !focusedRule.flow.id.startsWith("flow:plugin:")) &&
+                  <Button variant="text" size="small" onClick={()=>setReviewRule(focusedRule.id)}>{tr("调整与历史","Changes & history")}</Button>}
                 {focusedSummary.onEdit && (
                   <Button variant={needsSetup ? "glass" : "text"} size="small" onClick={focusedSummary.onEdit}>
                     {needsSetup ? tr("补齐配置", "Finish setup") : tr("编辑", "Edit")}
@@ -812,14 +821,14 @@ export function AutomationCenterView({
                             size="small"
                             onClick={() => {
                               void invoke("agent_workspace_rpc", {
-                                method: "signal_flow_entity_reset",
-                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey },
+                                method: "signal_flow_entity_set_status",
+                                args: { sourceId: ent.sourceId, entityKey: ent.entityKey, status: "completed" },
                               }).then(() => {
-                                setFlowEntities((prev) => prev.filter((x) => x.entityKey !== ent.entityKey));
+                                setFlowEntities((prev) => prev.map(x=>x.entityKey===ent.entityKey?{...x,status:"completed"}:x));
                               });
                             }}
                           >
-                            {tr("重置", "Reset")}
+                            {tr("恢复关注", "Follow again")}
                           </Button>
                         )}
                       </div>

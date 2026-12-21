@@ -2,6 +2,8 @@ import { checkPortableBinding, portableSourceKey } from "./portable-flows.ts";
 import { isPluginTarget, validatePluginFlow } from "./plugins/capability-flows.ts";
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import { canonicalJsonStringify, hashCanonicalObject } from "./sync-conflicts.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type {
   SignalEffectPolicy,
@@ -16,6 +18,49 @@ import type {
   SignalSourceKind,
   SignalTargetConfig,
 } from "./protocol.ts";
+
+// One provider can reuse the same entity IDs in different accounts, folders or tables.
+// A polling interval, glob, view filter or password change alone doesn't move the object.
+export function signalSourceIdentity(source: SignalSourceConfig): string {
+  switch (source.kind) {
+    case "folder": return hashCanonicalObject([source.kind, source.folderPath ? resolve(source.folderPath) : ""]);
+    case "micro_tool": return hashCanonicalObject([source.kind, source.toolId, source.toolInput ?? {}]);
+    case "web_url": return hashCanonicalObject([source.kind, source.url]);
+    case "webhook": return hashCanonicalObject([source.kind, source.pathSlug]);
+    case "connector_event": return hashCanonicalObject([source.kind, source.platform, source.endpointId, source.externalChatId]);
+    case "github_repo": return hashCanonicalObject([source.kind, source.endpointId, source.repo]);
+    case "feishu_bitable": {
+      const key = portableSourceKey(source);
+      const [base, table] = key ? JSON.parse(key) : [];
+      return hashCanonicalObject([source.kind, source.endpointId, base, table]);
+    }
+    default: return hashCanonicalObject(source);
+  }
+}
+
+function scopeChanged(existing: SignalFlowRule, input: SignalFlowRuleInput): boolean {
+  return (input.orgId !== undefined && (input.orgId || undefined) !== existing.orgId)
+    || (input.projectId !== undefined && (input.projectId || undefined) !== existing.projectId)
+    || signalSourceIdentity(existing.source) !== signalSourceIdentity(input.source);
+}
+
+// Treat a revision as an explicit boundary even when the original rule was configured
+// to process existing items on creation. A live incremental cursor already is a boundary.
+export function needsSignalBaseline(existing: SignalFlowRule, next: SignalFlowRuleInput): boolean {
+  if (isPluginTarget(next.target) || next.source.kind === "connector_event" || next.source.kind === "webhook") return false;
+  if (scopeChanged(existing, next)) return true;
+  if (existing.cursor) return false;
+  const range = (source: SignalSourceConfig, filter: SignalFilterConfig) => {
+    const { pollIntervalSec, seedExisting, ...selection } = source as SignalSourceConfig & { pollIntervalSec?: number; seedExisting?: boolean };
+    const { packBinding, ...conditions } = filter;
+    return canonicalJsonStringify([selection, conditions]);
+  };
+  return range(existing.source, existing.filter) !== range(next.source, next.filter ?? existing.filter);
+}
+
+const baselineSetting = (id: string) => "baseline:" + id;
+const archivedScope = (id: string, orgId: string | null | undefined, projectId: string | null | undefined, source: SignalSourceConfig) =>
+  "detached:" + hashCanonicalObject([id, orgId ?? null, projectId ?? null, signalSourceIdentity(source)]);
 
 export interface SignalFlowGlobalSettings {
   maxConcurrentFlowMatters: number;
@@ -235,8 +280,33 @@ export class SignalFlowStore {
     `);
   }
 
+  // Runtime counters and cursor writes are not edits. A new snapshot token invalidates
+  // in-flight reads even across pause/resume or two edits within the same millisecond.
+  private readonly revisions = new Map<string, object>();
+  private readonly snapshots = new WeakMap<SignalFlowRule, object>();
+  private readonly dispatching = new Map<string, number>();
+
+  isCurrent(flow: SignalFlowRule): boolean {
+    return this.snapshots.has(flow) && this.snapshots.get(flow) === this.revisions.get(flow.id);
+  }
+
+  hasPendingBaseline(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM signal_flow_settings WHERE key = ?").get(baselineSetting(id));
+  }
+
+  async dispatch<T>(flow: SignalFlowRule, work: () => Promise<T>): Promise<T> {
+    if (!this.isCurrent(flow)) throw new Error("事件规则已更新，请按最新配置重试。");
+    this.dispatching.set(flow.id, (this.dispatching.get(flow.id) ?? 0) + 1);
+    try { return await work(); }
+    finally {
+      const left = (this.dispatching.get(flow.id) ?? 1) - 1;
+      if (left) this.dispatching.set(flow.id, left);
+      else this.dispatching.delete(flow.id);
+    }
+  }
+
   private mapFlow(row: FlowRow): SignalFlowRule {
-    return {
+    const flow: SignalFlowRule = {
       id: row.id,
       ...(row.org_id ? { orgId: row.org_id } : {}),
       ...(row.project_id ? { projectId: row.project_id } : {}),
@@ -259,6 +329,10 @@ export class SignalFlowStore {
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
+    const token = this.revisions.get(row.id) ?? {};
+    this.revisions.set(row.id, token);
+    this.snapshots.set(flow, token);
+    return flow;
   }
 
   private mapEntity(row: EntityRow): SignalEntityState {
@@ -329,6 +403,7 @@ export class SignalFlowStore {
   }
 
   upsertFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
+    if (input.id?.trim().startsWith("detached:")) throw new Error("事件规则标识无效。");
     if (isPluginTarget(input.target) || input.id?.trim().startsWith("flow:plugin:")) {
       throw new Error("请使用本地插件设置管理自动化规则。");
     }
@@ -338,8 +413,20 @@ export class SignalFlowStore {
 
   // Only the local workspace can create a delivery grant. These settings are never
   // part of a portable flow, a template, an MCP tool argument or a sync payload.
-  saveDeliveryFlow(input: SignalFlowRuleInput) {
+  saveDeliveryFlow(input: SignalFlowRuleInput, revoking = false) {
     if (isPluginTarget(input.target) || input.id?.startsWith("flow:plugin:")) throw new Error("无效的交付目标。");
+    if (revoking && input.id) {
+      // Revoking a grant alone cannot reroute a queued event. Any accompanying
+      // edit still passes through saveFlow, including its dispatch/queue guard.
+      const current = this.getFlow(input.id);
+      if (current) {
+        const config = (r:SignalFlowRuleInput) => canonicalJsonStringify([
+          r.orgId, r.projectId, r.title, r.description, r.enabled, r.source, r.filter, r.target,
+          normalizeGovernor(r.governor), normalizeEffectPolicy(r.effectPolicy),
+        ]);
+        if (config({...current,...input}) === config(current)) return current;
+      }
+    }
     return this.saveFlow(input, Date.now());
   }
 
@@ -378,8 +465,18 @@ export class SignalFlowStore {
     if (duplicate) throw new Error("同一套装的规则已在此来源运行。请先暂停原规则，或选择其他来源。");
   }
 
+  assertCanRevise(id: string): void {
+    // A waiting batch is addressed to the original partner, tool or account.
+    // Pausing the rule and ignoring individual objects are still supported.
+    if (this.dispatching.has(id)) throw new Error("事件正在派发，请稍后再保存。");
+    if (this.db.prepare("SELECT 1 FROM signal_flow_pending_batches WHERE flow_id = ? LIMIT 1").get(id)
+      || this.db.prepare("SELECT 1 FROM signal_entity_states WHERE source_id = ? AND status = 'queued' LIMIT 1").get(id)) {
+      throw new Error("还有聚合或排队的事件。请等本批处理完成，或在来源记录中忽略不再需要的排队对象，再修改规则。");
+    }
+  }
+
   private saveFlow(input: SignalFlowRuleInput, now: number): SignalFlowRule {
-    const existing = input.id ? this.getFlow(input.id) : undefined;
+    const existing = input.id?.trim() ? this.getFlow(input.id.trim()) : undefined;
     const id = existing?.id ?? input.id?.trim() ?? `flow:${randomUUID()}`;
     const title = input.title.trim() || "未命名连线流";
     const description = input.description?.trim() || null;
@@ -395,42 +492,66 @@ export class SignalFlowStore {
     this.checkImportedFlow({...input, id, orgId: orgId ?? undefined, projectId, filter}, !!enabled);
     const governor = normalizeGovernor(input.governor ?? existing?.governor);
     const effectPolicy = normalizeEffectPolicy(input.effectPolicy ?? existing?.effectPolicy);
-    // A plugin can bind a different object on the same account. Its first read must seed again.
-    const sourceChanged = existing && (JSON.stringify(existing.source) !== JSON.stringify(input.source) ||
-      (isPluginTarget(input.target) && isPluginTarget(existing.target) &&
-        (!isDeepStrictEqual(input.target.plugin.filters,existing.target.plugin.filters) ||
-         !isDeepStrictEqual(input.target.paramsTemplate,existing.target.paramsTemplate))));
-    const seeded = existing && !sourceChanged ? (existing.seeded ? 1 : 0) : 0;
-    const cursor = existing && !sourceChanged ? (existing.cursor ?? null) : null;
-
     if (existing) {
-      const resume = isPluginTarget(input.target) && enabled && (!existing.enabled || sourceChanged) ? 1 : 0;
-      this.db.prepare(`
-        UPDATE signal_flow_rules
-        SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
-            source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
-            cursor = ?, seeded = ?, updated_at = ?,
-            consecutive_errors = CASE WHEN ? THEN 0 ELSE consecutive_errors END,
-            last_error = CASE WHEN ? THEN NULL ELSE last_error END
-        WHERE id = ?
-      `).run(
-        orgId,
-        projectId,
-        title,
-        description,
-        enabled,
-        JSON.stringify(input.source),
-        JSON.stringify(filter),
-        JSON.stringify(governor),
-        JSON.stringify(input.target),
-        JSON.stringify(effectPolicy),
-        cursor,
-        seeded,
-        now,
-        resume,
-        resume,
-        id,
-      );
+      const plugin = isPluginTarget(input.target);
+      if (plugin !== isPluginTarget(existing.target)) throw new Error("请使用本地插件设置管理自动化规则。");
+      if (!plugin) this.assertCanRevise(id);
+      const changeScope = !plugin && scopeChanged(existing, input);
+      const reseed = needsSignalBaseline(existing, input);
+      const pluginChanged = isPluginTarget(input.target) && isPluginTarget(existing.target) &&
+        (!isDeepStrictEqual(input.target.plugin.filters,existing.target.plugin.filters)
+          || !isDeepStrictEqual(input.target.paramsTemplate,existing.target.paramsTemplate)
+          || !isDeepStrictEqual(input.source, existing.source));
+      const seeded = existing.seeded && !reseed && !changeScope && !pluginChanged ? 1 : 0;
+      const cursor = changeScope || pluginChanged ? null : existing.cursor ?? null;
+      const resume = enabled && (reseed || (plugin && (!existing.enabled || pluginChanged))) ? 1 : 0;
+      this.db.exec("SAVEPOINT revise_signal_flow");
+      try {
+        if (changeScope) {
+          // Keep the old namespace out of the current source ledger. If the user later
+          // restores that source, its ignores and task links return, without replaying.
+          const move = this.db.prepare(`UPDATE signal_entity_states SET source_id = ?, flow_id = ?
+            WHERE source_id = ? AND (flow_id = ? OR flow_id IS NULL)`);
+          move.run(archivedScope(id, existing.orgId, existing.projectId, existing.source), id, id, id);
+          move.run(id, id, archivedScope(id, orgId, projectId, input.source), id);
+        }
+        if (reseed) {
+          this.db.prepare("INSERT OR REPLACE INTO signal_flow_settings(key,value_json,updated_at) VALUES (?, 'true', ?)")
+            .run(baselineSetting(id), now);
+        } else if (changeScope) {
+          this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id));
+        }
+        this.db.prepare(`
+          UPDATE signal_flow_rules
+          SET org_id = ?, project_id = ?, title = ?, description = ?, enabled = ?,
+              source_json = ?, filter_json = ?, governor_json = ?, target_json = ?, effect_policy_json = ?,
+              cursor = ?, seeded = ?, updated_at = ?,
+              consecutive_errors = CASE WHEN ? THEN 0 ELSE consecutive_errors END,
+              last_error = CASE WHEN ? THEN NULL ELSE last_error END
+          WHERE id = ?
+        `).run(
+          orgId,
+          projectId,
+          title,
+          description,
+          enabled,
+          JSON.stringify(input.source),
+          JSON.stringify(filter),
+          JSON.stringify(governor),
+          JSON.stringify(input.target),
+          JSON.stringify(effectPolicy),
+          cursor,
+          seeded,
+          now,
+          resume,
+          resume,
+          id,
+        );
+        this.db.exec("RELEASE SAVEPOINT revise_signal_flow");
+      } catch (err) {
+        this.db.exec("ROLLBACK TO SAVEPOINT revise_signal_flow; RELEASE SAVEPOINT revise_signal_flow");
+        throw err;
+      }
     } else {
       this.db.prepare(`
         INSERT INTO signal_flow_rules (
@@ -454,6 +575,7 @@ export class SignalFlowStore {
         now,
       );
     }
+    this.revisions.delete(id);
     return this.getFlow(id)!;
   }
 
@@ -468,10 +590,13 @@ export class SignalFlowStore {
       SET enabled = ?, consecutive_errors = CASE WHEN ? = 1 THEN 0 ELSE consecutive_errors END, updated_at = ?
       WHERE id = ?
     `).run(enabled ? 1 : 0, enabled ? 1 : 0, now, id);
+    if (enabled !== existing.enabled) this.revisions.delete(id);
     return this.getFlow(id)!;
   }
 
   deleteFlow(id: string): { id: string } {
+    this.revisions.delete(id);
+    this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(id));
     this.saveDeliveryEntry("rule",id,null);
     this.db.prepare("DELETE FROM signal_flow_settings WHERE key GLOB 'delivery:job:*' AND json_extract(value_json,'$.flowId') = ?").run(id);
     this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(id);
@@ -525,6 +650,7 @@ export class SignalFlowStore {
       patch.polledAt,
       flowId,
     );
+    if (patch.seeded) this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(baselineSetting(flowId));
   }
 
   getEntityState(sourceId: string, entityKey: string): SignalEntityState | undefined {
@@ -539,7 +665,7 @@ export class SignalFlowStore {
     linkedTargetId: string,
   ): SignalEntityState | undefined {
     const row = this.db.prepare(
-      `SELECT * FROM signal_entity_states WHERE linked_target_kind = ? AND linked_target_id = ? ORDER BY last_seen_at DESC LIMIT 1`,
+      `SELECT * FROM signal_entity_states WHERE linked_target_kind = ? AND linked_target_id = ? AND source_id NOT LIKE 'detached:%' ORDER BY last_seen_at DESC LIMIT 1`,
     ).get(linkedTargetKind, linkedTargetId) as EntityRow | undefined;
     return row ? this.mapEntity(row) : undefined;
   }
@@ -556,7 +682,7 @@ export class SignalFlowStore {
     status?: SignalEntityStatus;
     limit?: number;
   } = {}): SignalEntityState[] {
-    const clauses: string[] = [];
+    const clauses: string[] = ["source_id NOT LIKE 'detached:%'"];
     const params: unknown[] = [];
     if (filter.pluginOrgId !== undefined) {
       clauses.push(`(flow_id IS NULL OR flow_id NOT LIKE 'flow:plugin:%' OR
@@ -602,7 +728,10 @@ export class SignalFlowStore {
     const now = input.at ?? Date.now();
     const existing = this.getEntityState(input.sourceId, input.entityKey);
     if (existing) {
-      const nextStatus = input.status ?? existing.status;
+      // An asynchronous delivery can finish after the user has muted this object.
+      // Update its receipt and task link, but only an explicit status change may re-enable it.
+      const nextStatus = existing.status === "ignored" || existing.status === "suppressed"
+        ? existing.status : input.status ?? existing.status;
       const nextLinkedKind = input.linkedTargetKind ?? existing.linkedTargetKind ?? null;
       const nextLinkedId = input.linkedTargetId ?? existing.linkedTargetId ?? null;
       const nextTriggerCount = existing.triggerCount + (input.incrementTrigger ? 1 : 0);
@@ -678,6 +807,11 @@ export class SignalFlowStore {
   ): SignalEntityState | undefined {
     const existing = this.getEntityState(sourceId, entityKey);
     if (!existing) return undefined;
+    // Explicitly ignoring an item also cancels its pending batch membership. Leaving
+    // it queued would replay it after a quick re-follow and keep a paused rule locked.
+    if (existing.status === "queued" && (status === "ignored" || status === "suppressed")) {
+      this.db.prepare("DELETE FROM signal_flow_pending_batches WHERE flow_id = ? AND entity_key = ?").run(sourceId, entityKey);
+    }
     this.db.prepare(`
       UPDATE signal_entity_states
       SET status = ?, last_seen_at = ?

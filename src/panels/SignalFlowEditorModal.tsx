@@ -31,6 +31,7 @@ import type {
   TaskProject,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
+import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
 import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -310,7 +311,23 @@ export function SignalFlowEditorModal({
     setManualBase(flow);
     setTitle(flow.title || "");
     const targetProject = "projectId" in flow.target ? flow.target.projectId : undefined;
-    setProjectId(flow.projectId ?? targetProject ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    setProjectId(isRuleWithId(flow) ? triggerProject(flow) : flow.projectId ?? targetProject ?? (flow.filter?.packBinding ? "" : defaultProjectId ?? ""));
+    // This modal is reused across rules. Start unrelated controls empty so a
+    // source change cannot pick up the last rule's channel, webhook or tool.
+    setConnectorEndpointId("");
+    setConnectorChatId("");
+    setIncludeNonMention(true);
+    setSourceToolId("");
+    setWebUrl("");
+    setFolderPath("");
+    setWebhookSlug("");
+    setWebhookSecret("");
+    setPollIntervalSec(180);
+    setSeedExisting(true);
+    setOwnerAgentId("");
+    setTargetToolId("");
+    setWikiDest("project_wiki");
+    setWikiPath("notes/signal-digest.md");
     setLocalToolInput(flow.source.kind === "micro_tool" && flow.source.toolInput
       ? JSON.stringify(flow.source.toolInput, null, 2) : "");
     setCheckedKeys({source:"", preview:""});
@@ -410,6 +427,9 @@ export function SignalFlowEditorModal({
     }
 
     setMode(initialMode);
+    setLocalToolInput("");
+    setCheckedKeys({ source:"", preview:"" });
+    setInspectedFields([]);
     setTitle("");
     setProjectId(defaultProjectId ?? "");
     setSourceKind("web_url");
@@ -495,7 +515,8 @@ export function SignalFlowEditorModal({
     } else if (sourceKind === "webhook") {
       source = {
         kind: "webhook",
-        pathSlug: webhookSlug.trim() || `hook-${Date.now().toString(36).slice(-5)}`,
+        pathSlug: webhookSlug.trim() || (isEditingExisting && initialFlow.source.kind === "webhook"
+          ? undefined : `hook-${Date.now().toString(36).slice(-5)}`),
         ...(webhookSecret.trim() ? { secretToken: webhookSecret.trim() } : {}),
       };
     } else {
@@ -569,7 +590,13 @@ export function SignalFlowEditorModal({
         ...(stagedTemplates.length > 0 ? { stagedActionTemplates: stagedTemplates } : {}),
       },
     };
-    return localProcessing ? prepareIssueFlow(input) : input;
+    // Explicit Issue approval uses its own constrained preview and save.
+    // Reapplying hidden routing or write grants here would defeat that scope.
+    if (localProcessing) return prepareIssueFlow(input);
+    return isEditingExisting ? mergeTriggerEdit(initialFlow,input,{
+      pollIntervalSec, seedExisting, providerSource:pluginSource,
+      providerFields:sourceEditor && [sourceEditor.spec.input,...(sourceEditor.spec.advanced ?? []).map(field=>field.key)],
+    }) : input;
   };
 
   // ---- AI handlers ----
@@ -688,8 +715,9 @@ export function SignalFlowEditorModal({
   // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
   const selectedEndpoint = sourceEditor?.active(pluginSource, endpoints);
   const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId]);
-  const previewKey = JSON.stringify([sourceKey, localProcessing, pollIntervalSec, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
-    projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction]);
+  const previewKey = JSON.stringify([sourceKey, localProcessing, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
+    projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction,
+    pollIntervalSec, maxConcurrentActive, dailyDispatchLimit, batchWindowSec, writeMode, wikiDest, wikiPath]);
   const sampleFields = inspectedFields.length ? inspectedFields
     : checkedKeys.source === sourceKey ? dryRunResult?.schemaHints?.fields ?? [] : [];
   const mappedFields = binding && sourceEditor?.spec.inspect ? bindingFields(fieldPredicates, stagedTemplates) : [];
@@ -817,7 +845,9 @@ export function SignalFlowEditorModal({
         });
         return;
       }
-      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", { flow: input, orgId });
+      const saved = await workspaceRpc<SignalFlowRule>("signal_flow_upsert", {
+        flow: input, orgId, ...(isEditingExisting ? { editingBase: initialFlow } : {}),
+      });
       await Promise.resolve(onSaved(saved));
       onClose();
     } catch (err) {
@@ -834,6 +864,7 @@ export function SignalFlowEditorModal({
     try {
       const saved = await workspaceRpc<SignalFlowRule>("signal_flow_delivery_save", {
         flow: review.flow, policy: review.policy, orgId,
+        ...(isEditingExisting ? { editingBase: initialFlow } : {}),
       });
       await Promise.resolve(onSaved(saved));
       onClose();
@@ -1430,7 +1461,10 @@ export function SignalFlowEditorModal({
                     ? `${selectedConnectorEndpoint.platform} · ${selectedConnectorEndpoint.label}`
                     : tr("全部已连接渠道", "All connected channels")}
                   value={connectorEndpointId}
-                  onChange={(e) => setConnectorEndpointId(e.target.value)}
+                  onChange={(e) => {
+                    setConnectorEndpointId(e.target.value);
+                    if (e.target.value !== connectorEndpointId) setConnectorChatId("");
+                  }}
                 >
                   <option value="">{tr("全部已连接渠道", "All connected channels")}</option>
                   {endpoints.filter((ep) => ep.enabled).map((ep) => (
@@ -1474,11 +1508,12 @@ export function SignalFlowEditorModal({
                   {isTauri() && <Button type="button" variant="glass" size="small" disabled={saving || pickingFolder || dryRunning}
                     onClick={() => void pickFolder()}>{tr("选择文件夹", "Choose folder")}</Button>}
                 </div>
-                {binding && initialFlow?.source.kind === "folder" && <small className="pp-onboard-optional">
+                {initialFlow?.source.kind === "folder" && <small className="pp-onboard-optional">
                   {initialFlow.source.extensions?.length
                     ? tr("仅监听 {extensions} 文件", "Watch {extensions} files only", { extensions: initialFlow.source.extensions.join(", ").toUpperCase() })
                     : tr("监听所有文件类型", "Watch all file types")}
                   {initialFlow.source.recursive ? tr(" · 包含子文件夹", " · Includes subfolders") : tr(" · 不含子文件夹", " · Excludes subfolders")}
+                  {initialFlow.source.globPattern && " · " + initialFlow.source.globPattern}
                 </small>}
               </>
             )}
@@ -1491,7 +1526,10 @@ export function SignalFlowEditorModal({
                   variant="compact"
                   selectedLabel={selectedSourceTool ? selectedSourceTool.title : tr("选择小工具", "Select Micro-Tool")}
                   value={sourceToolId}
-                  onChange={(e) => setSourceToolId(e.target.value)}
+                  onChange={(e) => {
+                    setSourceToolId(e.target.value);
+                    if (e.target.value !== sourceToolId) setLocalToolInput("");
+                  }}
                 >
                   <option value="">{tr("选择小工具…", "Select Micro-Tool…")}</option>
                   {enabledMicroTools.map((t) => (
