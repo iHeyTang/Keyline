@@ -301,56 +301,61 @@ export async function handleBrowserMcpTool(
       }
 
       case "browser_click": {
-        if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const browser = ctx.callbacks.browser;
+        if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供要点击元素的 ref（如 'e12'）或 selector。");
-        const verify = verificationArgs(args);
+        const target = {
+          tabId, ref, selector, ...verificationArgs(args),
+          context: {
+            runId: grant.runId, agentId: grant.agentId, taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
+          },
+        };
+        if (grant.agent.executionSafetyMode !== "full_auto") {
+          const navigation = await browser.tryReadNavigation({
+            ...target, checkAccess: () => checkBrowserGrant(ctx, grant, name, args),
+          });
+          if (navigation) return navigation;
+        }
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);
-        return ctx.callbacks.browser.click({
-          ...approved,
-          ...verify,
-          ...(ref ? { ref } : {}),
-          ...(selector ? { selector } : {}),
-          context: {
-            runId: grant.runId,
-            agentId: grant.agentId,
-            taskId: grant.taskId,
-            rootTaskId: grant.rootTaskId,
-            channelId: grant.channelId,
-            actor: "agent",
-          },
-        });
+        return browser.click({ ...target, ...approved });
       }
 
       case "browser_type": {
-        if (!ctx.callbacks.browser) throw new Error("当前运行时未启用内置浏览器能力。");
+        const browser = ctx.callbacks.browser;
+        if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const ref = typeof args.ref === "string" && args.ref.trim() ? args.ref.trim() : undefined;
         const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : undefined;
         if (!ref && !selector) throw new Error("请提供目标输入框的 ref 或 selector。");
         const text = typeof args.text === "string" ? args.text : "";
-        const verify = verificationArgs(args);
+        const target = {
+          tabId, ref, selector, ...verificationArgs(args),
+          context: {
+            runId: grant.runId, agentId: grant.agentId, taskId: grant.taskId,
+            rootTaskId: grant.rootTaskId, channelId: grant.channelId, actor: "agent" as const,
+          },
+        };
+        if (args.submit === true && grant.agent.executionSafetyMode !== "full_auto") {
+          const navigation = await browser.tryReadNavigation({
+            ...target,
+            query: { text, append: args.clear === false },
+            checkAccess: () => checkBrowserGrant(ctx, grant, name, args),
+          });
+          if (navigation) return navigation;
+        }
         const approved = await approveBrowserInput(ctx, grant, name, args, tabId);
         checkBrowserGrant(ctx, grant, name, args);
-        return ctx.callbacks.browser.type({
+        return browser.type({
+          ...target,
           ...approved,
-          ...verify,
-          ...(ref ? { ref } : {}),
-          ...(selector ? { selector } : {}),
           text,
           ...(typeof args.clear === "boolean" ? { clear: args.clear } : {}),
           ...(typeof args.submit === "boolean" ? { submit: args.submit } : {}),
-          context: {
-            runId: grant.runId,
-            agentId: grant.agentId,
-            taskId: grant.taskId,
-            rootTaskId: grant.rootTaskId,
-            channelId: grant.channelId,
-            actor: "agent",
-          },
         });
       }
 

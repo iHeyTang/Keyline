@@ -162,6 +162,8 @@ export interface McpRunGrant {
   sharedDir?: string;
   externalTrustScope?: ConnectorTrustScope;
   externalLink?: ExternalChannelLink;
+  /** The host enables scoped read-only terminal inspection for local runs. */
+  workspaceInspection?: boolean;
   externalInboundMessageId?: string;
   externalInboundInThread?: boolean;
   externalSupportsThreads?: boolean;
@@ -647,6 +649,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "quick_action_list",
   "project_list_files",
   "project_read_file",
+  "workspace_read_command",
   "project_list",
   "project_wiki_list",
   "project_wiki_read",

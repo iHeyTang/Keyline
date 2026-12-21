@@ -5,6 +5,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeOsSandboxSettings, OS_SANDBOX_SETTING_KEY, type OsSandboxSettings } from "../os-sandbox.ts";
+import { inspectWorkspaceCommand } from "../workspace-inspection.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import { isWakeupWatchKind } from "../async-wakeup-manager.ts";
 import {
@@ -1494,6 +1496,23 @@ export async function handleWorkspaceMcpTool(
           limit,
         });
         return { query, hits };
+      }
+
+      case "workspace_read_command": {
+        ctx.assertActiveGrant(grant);
+        if (!grant.workspaceInspection || (grant.externalTrustScope ?? "owner") !== "owner" || grant.externalLink) {
+          throw new Error("当前运行的工作区未启用只读命令检查。");
+        }
+        const settings = normalizeOsSandboxSettings(ws.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY));
+        const result = await inspectWorkspaceCommand({
+          command: typeof args.command === "string" ? args.command : "",
+          workspace: grant.cwd,
+          cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+          extraDeniedPaths: settings.extraDeniedPaths,
+          signal: ctx.callbacks.getRunAbortSignal?.(grant.runId),
+        });
+        ctx.assertActiveGrant(grant);
+        return result;
       }
 
       case "async_command_start": {

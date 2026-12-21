@@ -3333,6 +3333,7 @@ export interface BrokerMcpGrantSnapshot {
   cwd: string;
   sharedDir?: string;
   externalTrustScope?: ConnectorTrustScope;
+  workspaceInspection?: boolean;
   unlockedToolsets?: string[];
 }
 

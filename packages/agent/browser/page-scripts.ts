@@ -1,6 +1,7 @@
 import { MAX_BROWSER_SELECTION } from "./references.ts";
 import type {
   BrowserClickTarget,
+  BrowserReadNavigationTarget,
   BrowserScrollDirection,
   BrowserSnapshotOptions,
   BrowserTypeTarget,
@@ -68,6 +69,17 @@ const RESOLVE_TARGET = String.raw`
     if ((!bounds.width && !bounds.height) || style?.visibility === "hidden" || style?.opacity === "0") {
       throw new Error("目标不可见，请先核对页面。");
     }
+`;
+
+const TARGET_LABEL = String.raw`
+    const label = element => (
+      element.getAttribute("aria-label")
+      || element.getAttribute("placeholder")
+      || element.getAttribute("title")
+      || element.innerText
+      || element.textContent
+      || element.tagName
+    ).replace(/\s+/g, " ").trim().slice(0, 100);
 `;
 
 // Keep serialized replies small enough that a continuation cursor survives
@@ -303,6 +315,70 @@ export function buildVerifyTextScript(text: string) {
   })()`;
 }
 
+// Discover a native navigation without dispatching a click, input or submit
+// event. Only the host's existing URL navigation path executes the result.
+export function buildReadNavigationScript(target: BrowserReadNavigationTarget): string {
+  return String.raw`(() => {
+    try {
+      const ref = ${JSON.stringify(target.ref ?? "")};
+      const selector = ${JSON.stringify(target.selector ?? "")};
+      const query = ${JSON.stringify(target.query ?? null)};
+      ${RESOLVE_TARGET}
+      ${TARGET_LABEL}
+      const source = new URL(location.href);
+      const html = (node, tag) => node?.namespaceURI === "http://www.w3.org/1999/xhtml" && node.localName === tag;
+      const targetsSelf = node => {
+        const target = node.getAttribute("target") || document.querySelector("base[target]")?.getAttribute("target") || "";
+        return !target || target.toLowerCase() === "_self";
+      };
+      const customAction = node => node.matches("[data-action],[data-method],[data-turbo-method],[data-remote],[data-confirm],[data-turbo-confirm],[onclick],[onsubmit]")
+        || node.onclick || node.onsubmit;
+      const methodIntent = /^(?:submit|save|merge|delete|destroy|remove|publish|approve|reject|send|deploy|pay|logout|sign.out|update|confirm|revert)(?:$|\b)|^(?:提交|保存|合并|删除|移除|发布|批准|拒绝|发送|部署|支付|退出登录|确认|撤销)/i;
+      let destination;
+      if (!query && html(el, "a") && el.hasAttribute("href")) {
+        const role = el.getAttribute("role");
+        if ((role && role !== "link") || !targetsSelf(el) || customAction(el) || el.matches("[download],[ping]")
+          || methodIntent.test(label(el))) return "null";
+        destination = new URL(el.href);
+      } else {
+        const form = el.form;
+        if (!html(form, "form") || form.getAttribute("method")?.toLowerCase() !== "get"
+          || !targetsSelf(form) || customAction(form)) return "null";
+        const fields = Array.from(form.elements);
+        const input = fields.find(field => html(field, "input") && field.type === "search");
+        const submitter = fields.find(field => (html(field, "button") || html(field, "input")) && field.type === "submit");
+        if (!input || !input.name || input.disabled || input.readOnly || input.matches(":disabled")
+          || input.matches("[dirname],[pattern]") || input.closest("[hidden],[inert],[aria-hidden='true'],[aria-disabled='true']")
+          || !form.contains(input) || customAction(input)
+          || fields.length !== (submitter ? 2 : 1)) return "null";
+        const bounds = input.getBoundingClientRect();
+        const style = window.getComputedStyle?.(input);
+        if (!bounds.width || !bounds.height || style?.visibility === "hidden" || style?.opacity === "0") return "null";
+        if (submitter && (submitter.name || submitter.disabled || submitter.matches(":disabled")
+          || !form.contains(submitter) || customAction(submitter)
+          || submitter.matches("[formmethod],[formaction],[formtarget],[formenctype],[formnovalidate]")
+          || methodIntent.test(label(submitter))
+          || (html(submitter, "input") && methodIntent.test(submitter.value.trim())))) return "null";
+        if (el !== (query ? input : submitter)) return "null";
+        const value = query ? ((query.append ? input.value : "") + query.text).replace(/[\r\n]/g, "") : input.value;
+        if (input.required && !value) return "null";
+        destination = new URL(form.action);
+        destination.search = new URLSearchParams([[input.name, value]]).toString();
+      }
+      if ((destination.protocol !== "https:" && destination.protocol !== "http:") || destination.origin !== source.origin
+        || destination.username || destination.password || destination.href === source.href || destination.hash
+        || destination.pathname.split("/").some(segment => methodIntent.test(decodeURIComponent(segment)))
+        || destination.searchParams.has("_method")) return "null";
+      for (const key of ["action", "method"]) {
+        if (destination.searchParams.getAll(key).some(value => methodIntent.test(value))) return "null";
+      }
+      return JSON.stringify({ sourceUrl: source.href, url: destination.href, label: label(el) });
+    } catch {
+      return "null";
+    }
+  })()`;
+}
+
 export function buildClickScript(target: BrowserClickTarget): string {
   const refJson = JSON.stringify(target.ref ?? "");
   const selectorJson = JSON.stringify(target.selector ?? "");
@@ -312,6 +388,7 @@ export function buildClickScript(target: BrowserClickTarget): string {
     const ref = ${refJson};
     const selector = ${selectorJson};
     ${RESOLVE_TARGET}
+    ${TARGET_LABEL}
     if (el.scrollIntoView) {
       el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
     }
@@ -335,19 +412,11 @@ export function buildClickScript(target: BrowserClickTarget): string {
     } else {
       el.dispatchEvent(new MouseEvent("click", mouseOpts));
     }
-    const label = (
-      el.getAttribute("aria-label")
-      || el.getAttribute("placeholder")
-      || el.getAttribute("title")
-      || el.innerText
-      || el.textContent
-      || el.tagName
-    ).replace(/\\s+/g, " ").trim().slice(0, 100);
     return JSON.stringify({
       ok: true,
       url: String(location.href || ""),
       title: String(document.title || ""),
-      clickedLabel: label,
+      clickedLabel: label(el),
     });
   } catch (err) {
     return JSON.stringify({

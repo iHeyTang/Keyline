@@ -149,6 +149,66 @@ test("the host approves each click or type once with no query or form text in th
   assert.equal(approvals.length, 12);
 });
 
+test("verified web navigation does not call click or type, and unknown actions still need approval", async t => {
+  const { calls, approvals, driver, grant } = fixture(t, () => "rejected");
+  const ep = await grant("auto_approve");
+  const { tabId } = await call(ep, "browser_open", { url });
+  let currentUrl = url;
+  driver.readNavigation = async (id, target) => {
+    assert.equal(id, tabId);
+    if (target.selector === "#view") {
+      return { sourceUrl: currentUrl, url: "https://notes.example/order/42", label: "查看详情" };
+    }
+    if (target.selector === "#q" && target.query) {
+      assert.deepEqual(target.query, { text: "pending order", append: false });
+      return { sourceUrl: currentUrl, url: "https://notes.example/search?q=pending+order", label: "" };
+    }
+    return null;
+  };
+  driver.navigate = async (id, action, destination) => {
+    assert.equal(id, tabId);
+    assert.equal(action, "url");
+    calls.push("navigate");
+    currentUrl = destination;
+    return { url: destination, title: "Orders" };
+  };
+  assert.equal((await call(ep, "browser_click", { tabId, selector: "#view" })).url, "https://notes.example/order/42");
+  const search = { tabId, selector: "#q", text: "pending order" };
+  assert.equal((await call(ep, "browser_type", { ...search, submit: true }, "exec")).url, "https://notes.example/search?q=pending+order");
+  assert.deepEqual(calls, ["open", "navigate", "navigate"]);
+  assert.equal(approvals.length, 0);
+
+  await assert.rejects(call(ep, "browser_click", { tabId, selector: "#save" }), /拒绝/);
+  await assert.rejects(call(ep, "browser_type", search), /拒绝/);
+  await assert.rejects(call(ep, "browser_type", { ...search, selector: "#post", submit: true }), /拒绝/);
+  assert.equal(approvals.length, 3);
+  assert.doesNotMatch(JSON.stringify(approvals), /pending order/);
+  assert.deepEqual(calls, ["open", "navigate", "navigate"]);
+});
+
+test("verified navigation rechecks the page and grant after reading the browser", async t => {
+  const { calls, approvals, driver, grant, bridge } = fixture(t);
+  let ep = await grant("workspace_write");
+  const { tabId } = await call(ep, "browser_open", { url });
+  for (const invalidation of ["snapshot", "revocation"]) {
+    const reading = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    driver.readNavigation = () => {
+      entered.resolve();
+      return reading.promise;
+    };
+    const click = call(ep, "browser_click", { tabId, selector: "#view" });
+    await entered.promise;
+    if (invalidation === "snapshot") await call(ep, "browser_snapshot", { tabId });
+    else bridge.revokeToken(ep.token);
+    reading.resolve({ sourceUrl: url, url: "https://notes.example/order/42", label: "查看详情" });
+    await assert.rejects(click, invalidation === "snapshot" ? /网页已变化/ : /授权已撤销/);
+    ep = await grant("workspace_write");
+  }
+  assert.deepEqual(calls, ["open", "snapshot"]);
+  assert.equal(approvals.length, 0);
+});
+
 test("a delayed approval cannot revive an expired grant or apply to re-indexed elements", async t => {
   let pending, entered;
   const { calls, grant, bridge } = fixture(t, () => { entered.resolve(); return pending.promise; });
