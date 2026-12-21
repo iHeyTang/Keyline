@@ -10,14 +10,13 @@ import type {
   FolderWatcher,
   MatterSummary,
   PlatformEndpoint,
-  ScheduleRunHistoryItem,
   SignalEntityState,
   SignalFlowRule,
   TaskProject,
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
-import { analyzeAutomationOptimizationInsights } from "../../packages/agent/automation-insights.ts";
+import { ScheduleInsight } from "./ProactiveHelp";
 import type { PartnerConnectorRecord } from "../../packages/agent/connectors/types.ts";
 import { describeScheduleRule, formatNextRunLabel } from "../shared/schedule-helpers";
 import { AutomationDeliveryStatus, type DeliveryControls } from "./AutomationDeliveryStatus";
@@ -119,6 +118,7 @@ function getRuleTitle(rule: UnifiedAutomationRule): string {
 }
 
 export interface AutomationCenterViewProps {
+  orgId?: string | null;
   deliveryControls?: DeliveryControls;
   viewMode: AutomationStageViewMode;
   onViewModeChange: (mode: AutomationStageViewMode) => void;
@@ -168,6 +168,7 @@ export interface AutomationCenterViewProps {
 }
 
 export function AutomationCenterView({
+  orgId,
   deliveryControls,
   viewMode,
   onViewModeChange,
@@ -226,7 +227,6 @@ export function AutomationCenterView({
   const [flowEntities, setFlowEntities] = useState<SignalEntityState[]>([]);
   const [showFlowEntities, setShowFlowEntities] = useState(false);
   const [starterRequest, setStarterRequest] = useState<{ id: number; prompt: string } | null>(null);
-  const [insightsExpanded, setInsightsExpanded] = useState(false);
   const requestSeqRef = useRef(0);
 
   const resolveNotifyLabel = (ref?: string): string | undefined => {
@@ -277,35 +277,6 @@ export function AutomationCenterView({
     () => buildAutomationStarterScenarios(selectedProject?.name),
     [selectedProject?.name, locale],
   );
-  const derivedScheduleHistoryMap = useMemo(() => {
-    const map: Record<string, ScheduleRunHistoryItem[]> = {};
-    for (const matter of allScopedAutomationMatters) {
-      const sid = matter.task.scheduleId;
-      if (!sid) continue;
-      const list = map[sid] ?? (map[sid] = []);
-      list.push({
-        id: matter.task.id,
-        title: matter.task.title,
-        status: matter.task.status === "queued" ? "running" : matter.task.status,
-        matterPhase: matter.matterPhase,
-        ...(matter.task.scheduledAt !== undefined ? { scheduledAt: matter.task.scheduledAt } : {}),
-        createdAt: matter.task.createdAt,
-        ...(matter.task.finishedAt !== undefined ? { finishedAt: matter.task.finishedAt } : {}),
-        ...(matter.task.error ? { error: matter.task.error } : {}),
-      });
-    }
-    return map;
-  }, [allScopedAutomationMatters]);
-  const optimizationInsights = useMemo(
-    () => analyzeAutomationOptimizationInsights({
-      schedules,
-      watchers,
-      githubWatchers: repositoryWatchers,
-      historyByScheduleId: derivedScheduleHistoryMap,
-    }),
-    [schedules, watchers, repositoryWatchers, derivedScheduleHistoryMap, locale],
-  );
-
   const normalizedQuery = searchQuery.trim();
   const hasFilter = Boolean(normalizedQuery || activeFilterAgent);
   const showStarterCards = unifiedRules.length === 0 && !hasFilter;
@@ -949,6 +920,8 @@ export function AutomationCenterView({
               </div>
             </div>
 
+            {focusedRule?.kind === "schedule" && !hasFilter && !showPending &&
+              <ScheduleInsight orgId={orgId} ids={[focusedRule.schedule.id]} onTask={onOpenAutomationMatter}/>}
             {triggeredMatters.length > 0 ? (
               <div className="pp-auto-task-list">
                 {(showPending ? pending : triggeredMatters).map(renderTriggeredTaskRow)}
@@ -1094,72 +1067,8 @@ export function AutomationCenterView({
           />
         )}
 
-        {optimizationInsights.length > 0 && (
-          <section className="pp-auto-insights-card" aria-label={tr("自动化省流优化建议", "Automation optimization suggestions")}>
-            <div className="pp-auto-insights-head">
-              <div>
-                {tr(
-                  "检测到 {count} 项 0-Token 省流与防打扰优化建议",
-                  optimizationInsights.length === 1
-                    ? "1 zero-token optimization & noise-reduction suggestion found"
-                    : "{count} zero-token optimization & noise-reduction suggestions found",
-                  { count: optimizationInsights.length },
-                )}
-              </div>
-              <button
-                type="button"
-                className="pp-text-link"
-                style={{ fontSize: 12 }}
-                onClick={() => setInsightsExpanded((v) => !v)}
-              >
-                {insightsExpanded ? tr("收起", "Collapse") : tr("查看建议", "View Suggestions")}
-              </button>
-            </div>
-            {insightsExpanded && (
-              <div className="pp-auto-insights-list">
-                {optimizationInsights.slice(0, 6).map((ins) => (
-                  <div key={ins.id} className="pp-auto-insights-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div className="pp-auto-insights-title">
-                        {ins.title}{" "}
-                        <span className="pp-auto-insights-savings">
-                          · {ins.estimatedSavingsLabel}
-                        </span>
-                      </div>
-                      <div className="pp-auto-insights-desc">{ins.description}</div>
-                    </div>
-                    {ins.targetType === "schedule" && onEditSchedule && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        style={{ fontSize: 12, flexShrink: 0 }}
-                        onClick={() => {
-                          const target = schedules.find((s) => s.id === ins.targetId);
-                          if (target) onEditSchedule(target);
-                        }}
-                      >
-                        {tr("去配置", "Configure")}
-                      </button>
-                    )}
-                    {ins.targetType === "folder_watcher" && onEditWatcher && (
-                      <button
-                        type="button"
-                        className="pp-text-link"
-                        style={{ fontSize: 12, flexShrink: 0 }}
-                        onClick={() => {
-                          const target = watchers.find((w) => w.id === ins.targetId);
-                          if (target) onEditWatcher(target);
-                        }}
-                      >
-                        {tr("去配置", "Configure")}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
+        {!hasFilter && <ScheduleInsight orgId={orgId} ids={schedules.filter(s=>s.enabled).map(s=>s.id).sort()}
+          onTask={onOpenAutomationMatter}/>}
 
         {showStarterCards ? (
           <section className="pp-auto-starter-section" aria-label={tr("常用自动化场景", "Common automation scenarios")}>

@@ -2505,6 +2505,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "space_invite_accept",
     "proactive_help",
     "proactive_revision",
+    "schedule_revision",
     "proactive_settings",
     "proactive_tool",
     "proactive_draft_save",
@@ -6988,6 +6989,7 @@ mod tests {
         for method in [
             "proactive_tool",
             "proactive_revision",
+            "schedule_revision",
             "proactive_draft_save",
             "proactive_draft_preview",
             "proactive_help",

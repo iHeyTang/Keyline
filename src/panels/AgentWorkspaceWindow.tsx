@@ -1,3 +1,4 @@
+import { ScheduleRevision } from "./ScheduleRevision";
 import { resolveShortcutReuse } from "../shared/proactive-revision";
 import { ProactiveActions, ProactiveHelp } from "./ProactiveHelp";
 import { ProactiveTool } from "./ProactiveTool";
@@ -811,6 +812,9 @@ export function AgentWorkspaceWindow({
   }, [modal, taskModalIntent, taskDraftHasContent, taskAssigneeId, taskProjectId, newTaskSafetyOverride]);
 
   // Schedule form state (supports both create & edit with exact time/weekday/cadence + playbook + connector push)
+  const [scheduleBase, setScheduleBase] = useState<TaskSchedule>();
+  const [viewScheduleHistory, setViewScheduleHistory] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
   const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [schedTitle, setSchedTitle] = useState("");
   const [schedText, setSchedText] = useState("");
@@ -4582,6 +4586,7 @@ export function AgentWorkspaceWindow({
   const openNewScheduleModal = (agentId?: string, initialText = "", explicitProjectId?: string) => {
     setToolScheduleDraft(null);
     schedDrafts.current.clear();
+    setViewScheduleHistory(false);
     setEditingScheduleId(null);
     setSchedTitle("");
     setSchedText(initialText);
@@ -4627,6 +4632,8 @@ export function AgentWorkspaceWindow({
   const openEditScheduleModal = (schedule: TaskSchedule, workspace: WorkspaceBundle | null = bundle) => {
     setToolScheduleDraft(null);
     schedDrafts.current.clear();
+    setScheduleBase(schedule);
+    setViewScheduleHistory(false);
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
     setSchedText(scheduleEditText(schedule, workspace?.quickActions?.find(p => p.id === schedule.playbookId)?.promptTemplate));
@@ -5110,7 +5117,7 @@ export function AgentWorkspaceWindow({
         onlyNotifyOnChange: schedOnlyOnChange,
       };
       const saved = editingScheduleId
-        ? await workspaceRpc<TaskSchedule>("schedule_update", { scheduleId: editingScheduleId, ...payload })
+        ? await workspaceRpc<TaskSchedule>("schedule_update", { scheduleId: editingScheduleId, editingBase:scheduleBase, ...payload })
         : await workspaceRpc<TaskSchedule>("schedule_create", { requestId: crypto.randomUUID(), ...payload });
       setEditingScheduleId(null);
       setModal(null);
@@ -6421,6 +6428,7 @@ export function AgentWorkspaceWindow({
 
   return (
     <ProactiveActions.Provider value={{
+      openTask: focusMatterById,
       saved: () => { void loadBundle(); },
       open: (kind, id, reuse) => {
         void (async () => {
@@ -8930,6 +8938,21 @@ export function AgentWorkspaceWindow({
         const canSubmitSchedule = Boolean(effectiveSchedTitle && (schedText.trim() || schedToolId)
           && !submittingSchedule && !schedIssues.length && (!editingScheduleId || editingSchedule));
 
+        if (viewScheduleHistory && editingSchedule && activeOrgId) {
+          return <Modal open className="pp-org-modal sr-modal"
+            title={tr("「{name}」的版本记录","History of {name}",{name:editingSchedule.title})}
+            onCancel={()=>{ if(!historyBusy)setViewScheduleHistory(false); }}>
+            <ScheduleRevision key={editingSchedule.id} id={editingSchedule.id} orgId={activeOrgId}
+              onBusy={setHistoryBusy} onClose={()=>setViewScheduleHistory(false)}
+              onChanged={({current})=>{
+                setViewScheduleHistory(false);setEditingScheduleId(null);setModal(null);
+                void loadBundle();
+                showWorkspaceNotice(current.enabled ? tr("已恢复配置，未补跑或重发","Settings restored without replay")
+                  : tr("已恢复配置，规则仍暂停","Settings restored. Schedule remains paused."));
+              }}/>
+          </Modal>;
+        }
+
         return (
           <Modal
             open
@@ -8974,6 +8997,10 @@ export function AgentWorkspaceWindow({
             )}
           >
             <form className="pp-org-modal-form" onSubmit={(e) => { void submitScheduleForm(e); }}>
+              {editingSchedule && !editingSchedule.setupRequired?.length && activeOrgId && !toolScheduleDraft && (
+                <button type="button" className="pp-text-link sr-history-link" disabled={submittingSchedule}
+                  onClick={()=>setViewScheduleHistory(true)}>{tr("版本记录","Version history")}</button>
+              )}
               {editingSchedule && priorScheduleBindings(editingSchedule, bundle?.schedules ?? []).map(({ prior, projectId, input, variables }) => {
                 const toolInput = schedToolId === editingSchedule.toolId && input;
                 const settings = [projectId && activeProjects.some(p => p.id === projectId) && tr("项目", "project"),

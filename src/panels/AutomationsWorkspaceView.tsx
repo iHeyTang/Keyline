@@ -1035,6 +1035,7 @@ export function AutomationsWorkspaceView({
             })}</>;
           })() : (
             <AutomationCenterView
+              orgId={orgId}
               deliveryControls={deliveryControls}
               viewMode={viewMode}
               onViewModeChange={(mode) => {

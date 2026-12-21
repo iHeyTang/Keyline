@@ -1,8 +1,9 @@
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
-import { ProactiveHelp } from "./ProactiveHelp";
+import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
+import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  memo, useCallback, useEffect, useMemo, useRef, useState,
+  memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
@@ -738,6 +739,14 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   const [instructing, setInstructing] = useState(false);
+  const scheduleActions = useContext(ProactiveActions);
+  const [scheduleReview,setScheduleReview]=useState<{
+    taskId:string; orgId:string; text:string; draft:AgentDraft;
+    plan:ScheduleProposal & {id:string;title:string};
+  }>();
+  const [reviewBusy,setReviewBusy]=useState(false);
+  const [reviewError,setReviewError]=useState("");
+  useEffect(()=>{setScheduleReview(undefined);setReviewError("");},[matterId]);
   const [defaultRunningSendMode] = useRunningSendMode();
   const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
   const [stoppingTaskId, setStoppingTaskId] = useState<string | null>(null);
@@ -1986,6 +1995,22 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
     const submittedMatterId = matter.task.id;
     try {
+      // Only an explicit, plain management request submitted by the user is eligible.
+      // Attachments, mixed instructions and active conversations continue as ordinary work.
+      const orgId=matter.task.orgId;
+      if (matter.task.scheduleId && orgId && isTauri() && !activeCommand && !activeSkills.length
+        && !submission.attachments.length && !submission.contextRefs?.length && !options?.alternateSubmit
+        && !hasActiveLeadTurn && !pendingDecisions.length && !matter.pendingDecisionCount
+        && matter.task.status==="completed" && composedText.length<=350) {
+        const plan=await scheduleRequest<(ScheduleProposal & {id:string;title:string})|null>({
+          orgId,taskId:submittedMatterId,action:"direct",text:composedText,
+        });
+        if (plan) {
+          setReviewError("");
+          setScheduleReview({taskId:submittedMatterId,orgId,plan,text:composedText,draft:submission});
+          return;
+        }
+      }
       await onInstructMatter(submittedMatterId, composedText, submission.attachments, deliveryMode);
       lastAutoSummonTextRef.current = undefined;
       composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
@@ -3609,7 +3634,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
             && (interactionState === "closed" || interactionState === "needs_review")
             && !pendingDecisions.length && !matter.pendingDecisionCount
-            && !matter.task.scheduleId && !matter.signalOrigin && (
+            && !matter.signalOrigin && !scheduleReview && (
             <ProactiveHelp stream={threadScroll.streamEl} key={[matter.task.id, matter.lastDeliveredAt ?? matter.task.runId,
                 matterDocsForSidebar.filter(doc => doc.docKey.startsWith("history-")).length].join(":")}
               orgId={matter.task.orgId} taskId={matter.task.id} />
@@ -3621,6 +3646,28 @@ export const MatterXrayView = memo(function MatterXrayView({
           <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
         )}
       </div>
+
+      {scheduleReview && scheduleReview.taskId===matterId && <Modal open
+        className="pp-org-modal sr-modal" title={tr("调整「{name}」","Update {name}",{name:scheduleReview.plan.title})}
+        onCancel={()=>{if(!reviewBusy)setScheduleReview(undefined);}}>
+        <ScheduleRevision key={scheduleReview.draft.requestId}
+          id={scheduleReview.plan.id} orgId={scheduleReview.orgId} proposal={scheduleReview.plan}
+          onClose={()=>setScheduleReview(undefined)} onBusy={setReviewBusy}
+          onChanged={()=>{
+            composerDraftCache.clearIfRequestMatches(matterDraftKey(scheduleReview.taskId),scheduleReview.draft.requestId);
+            scheduleActions?.saved();
+          }}
+          alternative={<button type="button" disabled={reviewBusy} onClick={async()=>{
+            setReviewBusy(true);setReviewError("");
+            try {
+              await onInstructMatter(scheduleReview.taskId,scheduleReview.text,[],"queue");
+              composerDraftCache.clearIfRequestMatches(matterDraftKey(scheduleReview.taskId),scheduleReview.draft.requestId);
+              setScheduleReview(undefined);
+            } catch(e){setReviewError(String(e));} finally{setReviewBusy(false);}
+          }}>{tr("作为消息发送","Send as message")}</button>}
+        />
+        {reviewError && <div className="pd-error" role="alert">{reviewError}</div>}
+      </Modal>}
 
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">

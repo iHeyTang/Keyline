@@ -820,7 +820,7 @@ export async function handleWorkspaceMcpTool(
 
         const existingId = typeof args.scheduleId === "string" && args.scheduleId.trim() ? args.scheduleId.trim() : undefined;
         const saved = existingId
-          ? ctx.store.updateSchedule(existingId, schedulePayload)
+          ? (ctx.callbacks.updateSchedule?.(existingId, schedulePayload) ?? ctx.store.updateSchedule(existingId, schedulePayload))
           : ctx.store.createSchedule({ requestId: randomUUID(), ...schedulePayload });
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, updated: Boolean(existingId), schedule: saved };
