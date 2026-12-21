@@ -203,11 +203,18 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
   if (process.platform === "win32") return;
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acmd-reattach-");
   const logDir = join(dir, "logs");
+  // Bound the wait even if the test fails while neither manager owns the children.
+  const waitForSignal = (file) => `attempt=0
+    while [ ! -f "${file}" ]; do
+      attempt=$((attempt + 1))
+      [ -d logs ] && [ "$attempt" -le 300 ] || exit 1
+      sleep 0.05
+    done`;
 
   const mgr1 = new AsyncCommandManager({ logDir });
   const unregisterMgr1Cleanup = onCleanup(() => mgr1.close());
   const runningJob = mgr1.start({
-    command: "sleep 0.6; echo SURVIVED_RESTART_OK",
+    command: `${waitForSignal("finish-live")}; echo SURVIVED_RESTART_OK`,
     label: "跨重启长命令",
     cwd: dir,
     runId: "run-survive",
@@ -216,7 +223,7 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
     wakeNote: "完成后继续验收",
   });
   const quickDuringRestart = mgr1.start({
-    command: "sleep 0.15; echo FINISHED_DURING_GAP",
+    command: `${waitForSignal("finish-gap")}; echo FINISHED_DURING_GAP`,
     label: "重启间隙完成的命令",
     cwd: dir,
     runId: "run-gap",
@@ -230,9 +237,9 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
   mgr1.close({ preserveRunning: true });
   unregisterMgr1Cleanup();
 
-  // Wait long enough for quickDuringRestart to finish while NO manager is running,
-  // while runningJob is still alive!
-  await new Promise((r) => setTimeout(r, 320));
+  // Release only the gap job and observe the wrapper's atomic exit marker.
+  writeFileSync(join(dir, "finish-gap"), "");
+  await waitUntil(() => existsSync(join(logDir, `${quickDuringRestart.jobId}.exit.json`)));
   assert.ok(runningJob.pid, "expected pid for POSIX async command");
   assert.doesNotThrow(() => process.kill(runningJob.pid, 0), "detached command must stay alive after prepareForRestart + close");
 
@@ -255,6 +262,7 @@ test("AsyncCommandManager preserves detached POSIX commands across restart and r
   assert.equal(gapSnap.exitCode, 0);
   assert.ok(gapSnap.tailOutput.includes("FINISHED_DURING_GAP"));
 
+  writeFileSync(join(dir, "finish-live"), "");
   const liveSnap = await waitUntil(() => finished.find((j) => j.jobId === runningJob.jobId), 5_000);
   assert.equal(liveSnap.status, "completed");
   assert.equal(liveSnap.exitCode, 0);

@@ -2,7 +2,7 @@
 ; Only the interactive first install gets a WebView. Keep NSIS in charge of
 ; maintenance, silent installs, updates, WebView2 bootstrap and uninstall.
 !define MUI_CUSTOMFUNCTION_GUIINIT KeylineGuide
-!define KEYLINE_GUIDE_EXE "${__FILEDIR__}/keyline-setup.exe"
+!define KEYLINE_GUIDE_EXE "${__FILEDIR__}\keyline-setup.exe"
 
 Function KeylineGuide
   IfSilent native
