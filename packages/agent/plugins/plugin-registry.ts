@@ -2571,14 +2571,19 @@ export class KeylinePluginRegistry {
 
       const record = this.getPlugin(manifest.slug);
       if (!record) throw new Error(`插件「${manifest.slug}」导入后读取失败。`);
+      const provider = manifest.contributes.provider && this.connectorManager && enabled
+        ? this.providerFromDisk(manifest) : undefined;
+      // Retire grants by package slug before starting replacement hooks. Providers
+      // with a separate legacy capability slug keep their existing authorization.
+      if (previous && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) {
+        await this.onCapabilityRetired?.(previous,false,false,true);
+      }
       if (manifest.contributes.provider && this.connectorManager) {
-        const provider=enabled ? this.providerFromDisk(manifest) : undefined;
         const platform=manifest.contributes.provider.id as ProviderPlatform;
         if (this.connectorManager.hasPlatform(platform)) await this.connectorManager.detachProvider(platform);
         if (provider) this.connectorManager.registerProvider(provider,true);
         this.onProviderChange?.(platform,enabled);
       }
-      if (previous && !manifest.contributes.provider && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) await this.onCapabilityRetired?.(previous,false,false,true);
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
     } catch (err) {
@@ -2621,7 +2626,7 @@ export class KeylinePluginRegistry {
       else await this.connectorManager.detachProvider(id);
       this.onProviderChange?.(id,enabled);
     }
-    if (!enabled && !manifest.contributes.provider && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,false);
+    if (!enabled && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,false);
 
     if (enabled) {
       if (this.hasNonConnectorDaemonRuntime(manifest) && !this.hosts.has(slug)) {
@@ -2661,7 +2666,8 @@ export class KeylinePluginRegistry {
       writeFileSync(join(this.pluginDataRoot,".removed-"+slug),"1",{mode:0o600});
       await this.connectorManager?.detachProvider(id);
       this.onProviderChange?.(id,false);
-    } else if (manifest && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
+    }
+    if (manifest && manifest.schemaVersion >= 2) await this.onCapabilityRetired?.(manifest,true,options?.purgeData);
     this.disposeSidecarInstallJob(slug);
     const host = this.hosts.get(slug);
     if (host) {

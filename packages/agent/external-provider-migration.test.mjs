@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import { historicalProviderPins, providerPins } from "./connectors/provider-trus
 import { providerPacks as directory } from "./connectors/provider-test-packs.mjs";
 import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { CapabilityHost } from "./plugins/capability-host.ts";
 import { KeylinePluginRegistry } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
 
@@ -259,6 +260,56 @@ test("reviewed historical providers load only for their existing installation an
       assert.deepEqual(snapshot(store), before);
     });
   });
+});
+
+test("provider lifecycle retires only same-slug grants and pending approvals, preserving accounts and watchers", async t => {
+  for (const change of ["disable", "upgrade", "uninstall"]) {
+    const dataDir = dataFolder(t);
+    const vault = new Map();
+    await open(dataDir, vault, async (store, manager) => {
+      const ids = ["github", "feishu", "webhook"];
+      seed(store, vault, ids);
+      const before = snapshot(store);
+      const watcher = store.background.createGitHubWatcher({
+        title: "Existing watcher", endpointId: "ep:github-0", repo: "example/demo",
+      }, Date.now());
+      // Restore a previous session. The Feishu and Webhook capability IDs predate
+      // independent provider packages and differ from their distribution slugs.
+      const actions = [slug("github"), "builtin-feishu", "builtin-webhook"].map((slug, i) => ({
+        slug, endpointId: "ep:" + ids[i] + "-" + i, agentId: "owner", actionId: "send", revision: "previous",
+      }));
+      const journal = join(dataDir, "capability-journal.json");
+      writeFileSync(journal, JSON.stringify({
+        version: 1, grants: actions,
+        receipts: actions.map(a => ({ ...a, id: a.slug, risk: "send", status: "pending" })),
+      }));
+      const registry = new KeylinePluginRegistry({
+        dataDir, connectorManager: manager, onCapabilityRetired: (...args) => host.retire(...args),
+      });
+      const host = new CapabilityHost({ store, connectors: manager, registry, mcp: { close() {} } });
+      try {
+        for (const id of ids) await registry.importPlugin({ archiveBuffer: archive(id) });
+        assert.equal(host.runtime.upgradeImpact(slug("github"))?.pending, 1);
+        for (const id of ids) {
+          if (change === "upgrade") await registry.importPlugin({ archiveBuffer: archive(id) });
+          if (change === "uninstall") await registry.uninstallPlugin(slug(id));
+          if (change === "disable") {
+            await registry.togglePlugin(slug(id), false);
+            await registry.togglePlugin(slug(id), true);
+          }
+        }
+        const saved = JSON.parse(readFileSync(journal, "utf8"));
+        assert.deepEqual(saved.grants, actions.slice(1), change);
+        assert.deepEqual(saved.receipts.map(r => r.status), ["rejected", "pending", "pending"], change);
+        assert.deepEqual(host.runtime.pendingActions(slug("github"), "owner"), change === "upgrade" ? ["send"] : []);
+        assert.deepEqual(snapshot(store), before);
+        assert.deepEqual(store.background.githubWatcher(watcher.id), watcher);
+      } finally {
+        host.close();
+        await registry.stopAll();
+      }
+    });
+  }
 });
 
 test("a changed package with matching slug and regenerated internal checksums cannot replace a trusted provider", async t => {
