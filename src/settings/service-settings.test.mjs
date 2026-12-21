@@ -152,6 +152,19 @@ test("personal cloud must be active and the seven-day AI period starts at first 
   assert.doesNotMatch(active, /每日额度|Daily allowance|未开通个人云服务|Personal cloud is inactive/);
 });
 
+test("eligible accounts can claim a timed cloud trial without replacing an active plan", () => {
+  const props = { onClaimTrial: () => {} };
+  const cloud = { ...summary.cloud, enabled: false };
+  assert.doesNotMatch(page({ cloud }, props), /领取并开通|Claim and activate/);
+  const offer = { ...cloud, trialDaysAvailable: 14 };
+  const available = page({ cloud: offer }, props);
+  assert.match(available, /领取并开通|Claim and activate/);
+  assert.match(available, /14 天，开通后开始计时|14 days from activation/);
+  const active = page({ cloud: { ...offer, enabled: true } }, { ...props, claimingTrial: true });
+  assert.match(active, /多设备访问|Access across devices/);
+  assert.match(active, /<button[^>]* disabled=""[^>]*>[^<]*(?:开通中|Activating)/);
+});
+
 test("each personal bundle has one price and expiry for AI and cloud, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,

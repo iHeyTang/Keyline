@@ -1,4 +1,4 @@
-// Read-only account summary shared by the desktop and web workbench.
+// Account services shared by the desktop and web workbench.
 type AiAllowance = { dailyTokens: number; packTokens?: never } | { packTokens: number; dailyTokens?: never };
 type CloudCapacity = { storageMB: number; retentionDays: number; hubItems?: number | null };
 
@@ -40,7 +40,15 @@ export interface ServiceSummary {
     packRemainingPercent: number | null; upgradeAvailable?: boolean; requestBlockedUntil?: number;
   };
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
-  cloud: { enabled?: boolean; storageMB: number | null; usedBytes: number; retentionDays: number; hubItems?: number | null; usedHubItems?: number };
+  cloud: {
+    enabled?: boolean;
+    storageMB: number | null;
+    usedBytes: number;
+    retentionDays: number;
+    hubItems?: number | null;
+    usedHubItems?: number;
+    trialDaysAvailable?: number;
+  };
   // Older cloud versions also send membership and team usage alongside the account.
   teams?: Array<{
     id: string;
@@ -77,6 +85,15 @@ export function personalOffers({ account, plans, grants }: ServiceSummary) {
 export type ServiceResult =
   | { state: "ready"; summary: ServiceSummary; serverUrl: string }
   | { state: "signedOut" | "unsupported" | "upgrade" | "error" };
+
+export async function claimCloudTrial(request: (path: string) => Promise<{ ok: true }>) {
+  try {
+    return await request("/v1/entitlements/cloud-trial/claim");
+  } catch (error) {
+    if ((error as { code?: string })?.code === "CLOUD_TRIAL_UNAVAILABLE") return { ok: false };
+    throw error;
+  }
+}
 
 // Only the gateway's account-specific response may produce this failure.
 export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 额度不足，请缩短上下文或等待额度重置。";
