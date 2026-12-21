@@ -436,8 +436,8 @@ function getSettingNavGroups(locale: ResolvedLocale): ReadonlyArray<{
           id: "connectors",
           label: t("外部平台连接", "External Connections"),
           subtitle: t(
-            "将该伙伴接入外部办公与社区平台，各渠道独立成对话并共享长期记忆",
-            "Connect this partner to external messaging and community platforms with per-channel conversations and shared long-term memory",
+            "为伙伴绑定聊天渠道，或授权使用外部账号的指定操作。",
+            "Bind chat channels or grant this Partner access to specific operations on external accounts.",
           ),
         },
         {

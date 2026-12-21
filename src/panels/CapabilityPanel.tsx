@@ -1,6 +1,7 @@
 import { matchesWebApp } from "../../packages/agent/plugins/capability-web.ts";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Switch } from "../../packages/ui/index.js";
 import type {
   CapabilityAccount, CapabilityIdentity, CapabilityPlugin, CapabilityReceipt, CapabilitySnapshot,
 } from "../../packages/agent/plugins/capability-types.ts";
@@ -29,6 +30,8 @@ interface PanelProps extends ConversationScope {
   projectName?: string;
   grantsOnly?: boolean;
   partnerSettings?: boolean;
+  channelSetup?: ReactNode;
+  channelLabel?: string;
   manage?: boolean;
   view?: {slug:string;id:string};
   onOpenSettings?: (page: "connections" | "plugins") => void;
@@ -115,12 +118,14 @@ export function usePartnerPlatformAccess(agentId: string | undefined) {
   return useCapabilityState({ agentId, agentName: "", grantsOnly: true }, Boolean(agentId));
 }
 
-export function PartnerPlatformAccess({ agentId, agentName, plugin, state, onOpenSettings }: {
+export function PartnerPlatformAccess({ agentId, agentName, plugin, state, onOpenSettings, channel, channelLabel }: {
   agentId: string;
   agentName: string;
   plugin: CapabilityPlugin;
   state: ReturnType<typeof usePartnerPlatformAccess>;
   onOpenSettings?: PanelProps["onOpenSettings"];
+  channel?: ReactNode;
+  channelLabel?: string;
 }) {
   const { tr } = useI18n();
   if (!state.snapshot) return null;
@@ -133,6 +138,7 @@ export function PartnerPlatformAccess({ agentId, agentName, plugin, state, onOpe
           grantsOnly partnerSettings agentId={agentId} agentName={agentName} plugin={plugin}
           snapshot={state.snapshot} run={state.run} reload={state.load}
           onDismissError={state.dismissError} onOpenSettings={onOpenSettings}
+          channelSetup={channel} channelLabel={channelLabel}
         />
       </fieldset>
     </div>
@@ -235,6 +241,10 @@ function PluginAccounts(props: AppProps) {
   const { tr } = useI18n();
   const [endpointId, setEndpointId] = useState<string | undefined>(props.flowBinding?.endpointId);
   const [localChannel,setLocalChannel] = useState("");
+  const [area, setArea] = useState<"channel" | "grants" | "skills" | "events">(props.channelSetup ? "channel" : "grants");
+  const [eventId, setEventId] = useState("");
+  const [grantAction, setGrantAction] = useState<string>();
+  const grantTab = useRef<HTMLButtonElement>(null);
   const channels = (props.snapshot.localChannels ?? []).filter(c =>
     !props.flowBinding || c.id === props.flowBinding.channelId);
   const channel = channels.find(c => c.id === localChannel) ?? (channels.length === 1 ? channels[0] : undefined);
@@ -287,49 +297,92 @@ function PluginAccounts(props: AppProps) {
     );
   }
 
-  const skills = props.grantsOnly && props.agentId && !!plugin.skillChoices?.length && (
-    <details className="kl-cap-support kl-cap-stack">
-      <summary>{tr("配套技能 · {n}","Included skills · {n}",{n:plugin.skillChoices.length})}</summary>
-      <p>{tr("获得相关工具授权后，伙伴会按需读取已勾选的技能。开关不会授予操作权限。",
-        "Selected skills become available with the relevant tool permissions. These switches grant no tool access.")}</p>
-      {plugin.skillChoices.map(skill => <label key={skill.id} className="kl-cap-check">
-        <input type="checkbox" checked={skill.enabled} onChange={e=>{
-          const checked = e.currentTarget.checked;
-          void run(async()=>{await capabilities.skill(plugin.slug,skill.id,props.agentId!,checked);});
-        }} />
-        <span title={skill.description}>{skill.title}{skill.summary && <small style={{display:"block",overflowWrap:"anywhere"}}>{skill.summary}</small>}</span>
-      </label>)}
-    </details>
+  const skillChoices = props.grantsOnly && props.agentId ? plugin.skillChoices ?? [] : [];
+  const eventSources = identity?.connected && props.grantsOnly ? plugin.eventSources.filter(e =>
+    e.actionId && (!props.flowBinding || (e.actionId === props.flowBinding.actionId &&
+      (!props.flowBinding.sourceId || e.id === props.flowBinding.sourceId))) &&
+    plugin.resources.some(r => r.id === e.resource && r.account === identity.account)) : [];
+  const event = eventSources.find(e => e.id === eventId) ?? eventSources[0];
+
+  const toggleSkill = (id: string, checked: boolean) => {
+    const agentId = props.agentId;
+    if (agentId) void run(async () => { await capabilities.skill(plugin.slug, id, agentId, checked); });
+  };
+  const skills = skillChoices.length > 0 && (
+    <div className="kl-cap-skill-settings">
+      <p>{tr("已启用的技能会在工具获得授权后按需使用。", "Enabled skills are used once the relevant tools are authorized.")}</p>
+      {skillChoices.map(skill => (
+        <label key={skill.id} className="kl-cap-skill-setting">
+          <span>
+            <strong>{skill.title}</strong>
+            {skill.summary && <small>{skill.summary}</small>}
+          </span>
+          <Switch checked={skill.enabled} onChange={e => toggleSkill(skill.id, e.currentTarget.checked)} />
+        </label>
+      ))}
+    </div>
   );
-  const automation = props.grantsOnly && identity?.connected && plugin.eventSources.some(e => e.actionId) && (
-    <details className="kl-cap-support" open={props.flowBinding ? true : undefined}>
-      <summary>{tr("变更自动化","Change automation")}</summary>
+  const automation = eventSources.length > 0 && identity && (
+    <>
+      <div className="kl-cap-event-controls">
+        {props.partnerSettings && eventSources.length > 1 && (
+          <label className="kl-cap-field">{tr("订阅类型", "Subscription type")}
+            <select value={event?.id ?? ""} onChange={e => setEventId(e.target.value)}>
+              {eventSources.map(source => <option key={source.id} value={source.id}>{source.title}</option>)}
+            </select>
+          </label>
+        )}
+        {channels.length > 1 && <label className="kl-cap-field">{tr("本地对话", "Local conversation")}
+          <select value={channel?.id ?? ""} onChange={e => setLocalChannel(e.target.value)}>
+            <option value="" disabled>{tr("选择本地对话","Choose a local conversation")}</option>
+            {channels.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>
+        </label>}
+      </div>
       {channels.length === 0 && <p>{tr("请先打开伙伴的本地对话。","Open a local conversation with this partner first.")}</p>}
-      {channels.length > 1 && <select value={channel?.id ?? ""} onChange={e => setLocalChannel(e.target.value)}>
-        <option value="" disabled>{tr("选择本地对话","Choose a local conversation")}</option>
-        {channels.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
-      </select>}
-      {channel && props.agentId && plugin.eventSources.filter(e => e.actionId &&
-        (!props.flowBinding || (e.actionId === props.flowBinding.actionId &&
-          (!props.flowBinding.sourceId || e.id === props.flowBinding.sourceId))) &&
-        plugin.resources.some(r => r.id === e.resource && r.account === identity.account)).map(e =>
-        <CapabilityEventFlow key={JSON.stringify([channel.id,e.id,identity.endpointId])}
+      {channel && props.agentId && eventSources.map(e =>
+        <div key={JSON.stringify([channel.id,e.id,identity.endpointId])} hidden={props.partnerSettings && e.id !== event?.id}>
+        <CapabilityEventFlow
           target={{slug:plugin.slug,endpointId:identity.endpointId,agentId:props.agentId!,channelId:channel.id,
             sourceId:e.id,actionId:e.actionId!}} name={props.agentName} event={e}
+          compact={props.partnerSettings}
+          onRequireAccess={props.partnerSettings ? () => {
+            setGrantAction(e.actionId);
+            setArea("grants");
+            grantTab.current?.focus();
+          } : undefined}
           authorized={props.snapshot.grants.some(g => g.slug === plugin.slug && g.endpointId === identity.endpointId &&
-            g.actionId === e.actionId && g.agentId === props.agentId && !g.projectId)} />)}
-    </details>
+            g.actionId === e.actionId && g.agentId === props.agentId && !g.projectId)} />
+        </div>)}
+    </>
   );
+
+  const tabs = [
+    ...(props.channelSetup ? [{id: "channel" as const, label: props.channelLabel ?? tr("聊天接入", "Chat connection")}] : []),
+    {id: "grants" as const, label: tr("操作授权", "Operation access")},
+    ...(skillChoices.length ? [{id: "skills" as const, label: tr("配套技能", "Included skills")}] : []),
+    ...(eventSources.length ? [{id: "events" as const, label: tr("变更订阅", "Change subscriptions")}] : []),
+  ];
+  const activeArea = tabs.some(tab => tab.id === area) ? area : "grants";
+  const showsAccount = !props.partnerSettings || activeArea !== "channel";
 
   return (
     <>
+      {props.partnerSettings && tabs.length > 1 && (
+        <div className="kl-cap-section-nav" role="group" aria-label={plugin.name}>
+          {tabs.map(tab => <button type="button" key={tab.id} aria-pressed={tab.id === activeArea}
+            ref={tab.id === "grants" ? grantTab : undefined} onClick={() => setArea(tab.id)}>{tab.label}</button>)}
+        </div>
+      )}
+      {props.partnerSettings && activeArea === "channel" && props.channelSetup}
+      {showsAccount && <>
       <div className={props.partnerSettings || (props.view && identity?.connected) ? "kl-cap-account" : "kl-cap-stack"}>
       {props.partnerSettings && plugin.identities.length === 1 && identity && (
         <strong className="kl-cap-account-title">{identity.title}</strong>
       )}
       {!props.manage && !!plugin.identities.length && (!props.partnerSettings || plugin.identities.length > 1) && (
         <select disabled={Boolean(props.flowBinding)} aria-label={tr("选择账号", "Account")} value={identity?.endpointId ?? ""}
-          onChange={(event) => { setEndpointId(event.target.value); setDisconnect(false); setQr(undefined); props.onDismissError(); }}>
+          onChange={(event) => { setEndpointId(event.target.value); setDisconnect(false); setQr(undefined); setGrantAction(undefined); props.onDismissError(); }}>
           {!identity && <option value="" disabled>{tr("请选择账号", "Choose an account")}</option>}
           {plugin.identities.map((i) => (
             <option key={i.endpointId} value={i.endpointId}>
@@ -391,32 +444,43 @@ function PluginAccounts(props: AppProps) {
         </button>
       )}
       {!plugin.identities.length && <p>{tr("请先连接账号，再选择操作。", "Connect an account to choose an action.")}</p>}
-      {props.grantsOnly && props.agentId && !!plugin.pendingActions?.length && (
-        <small>{tr("升级或恢复插件后，请核对账号和范围，再逐项授权。", "After upgrading or restoring a plugin, verify the account and scope before granting each action again.")} {plugin.pendingActions.map(id => plugin.actions.find(a=>a.id===id)?.title ?? id).join(" · ")}
-          <button type="button" onClick={()=>run(async()=>{await capabilities.dismissReminders(plugin.slug,props.agentId!);})}>
-            {tr("清除此插件的提醒","Dismiss reminders for this plugin")}
-          </button>
-        </small>
+      </>}
+      {!props.partnerSettings && skills && (
+        <details className="kl-cap-support"><summary>{tr("配套技能 · {n}", "Included skills · {n}", { n: skillChoices.length })}</summary>{skills}</details>
       )}
-      {props.grantsOnly && props.agentId && plugin.replacesLegacyAccess !== undefined && (
-        <small>{plugin.replacesLegacyAccess
-          ? tr("此伙伴已按操作授权。撤销后不会恢复旧工具，需重新授权才能继续使用。",
-              "This partner uses per-action access. Revoking access will not re-enable legacy tools. Grant an action again to resume.")
-          : tr("首次授权后，此伙伴将只使用已授权的插件操作，原有账号和会话保留。",
-              "After the first grant, this partner will use only authorized plugin actions. Accounts and conversations are preserved.")}</small>
-      )}
-      {!props.partnerSettings && skills}
       {subscriptions}
-      {!props.partnerSettings && automation}
-      {!props.manage && identity && account && <AccountWorkspace key={JSON.stringify([props.taskId,props.agentId,props.channelId,identity.endpointId,identity.connected,
-        props.view?.id,props.snapshot.panel?.revisions[identity.endpointId]])} {...props} identity={identity} />}
-      {props.partnerSettings && skills}
-      {props.partnerSettings && automation}
+      {!props.partnerSettings && automation && (
+        <details className="kl-cap-support" open={props.flowBinding ? true : undefined}>
+          <summary>{tr("变更自动化", "Change automation")}</summary>{automation}
+        </details>
+      )}
+      <div className="kl-cap-grant-area" hidden={props.partnerSettings && activeArea !== "grants"}>
+        {props.grantsOnly && props.agentId && !!plugin.pendingActions?.length && (
+          <small>{tr("升级或恢复插件后，请核对账号和范围，再逐项授权。", "After upgrading or restoring a plugin, verify the account and scope before granting each action again.")} {plugin.pendingActions.map(id => plugin.actions.find(a=>a.id===id)?.title ?? id).join(" · ")}
+            <button type="button" onClick={()=>run(async()=>{await capabilities.dismissReminders(plugin.slug,props.agentId!);})}>
+              {tr("清除此插件的提醒","Dismiss reminders for this plugin")}
+            </button>
+          </small>
+        )}
+        {props.grantsOnly && props.agentId && plugin.replacesLegacyAccess !== undefined && (
+          <small>{plugin.replacesLegacyAccess
+            ? tr("此伙伴已按操作授权。撤销后不会恢复旧工具，需重新授权才能继续使用。",
+                "This partner uses per-action access. Revoking access will not re-enable legacy tools. Grant an action again to resume.")
+            : tr("首次授权后，此伙伴将只使用已授权的插件操作，原有账号和会话保留。",
+                "After the first grant, this partner will use only authorized plugin actions. Accounts and conversations are preserved.")}</small>
+        )}
+        {!props.manage && identity && account && <AccountWorkspace
+          key={JSON.stringify([props.taskId,props.agentId,props.channelId,identity.endpointId,identity.connected,
+            props.view?.id,props.snapshot.panel?.revisions[identity.endpointId],grantAction])}
+          {...props} identity={identity} initialGrantAction={grantAction} />}
+      </div>
+      {props.partnerSettings && skills && <div hidden={activeArea !== "skills"}>{skills}</div>}
+      {props.partnerSettings && automation && <div hidden={activeArea !== "events"}>{automation}</div>}
     </>
   );
 }
 
-function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
+function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity; initialGrantAction?: string }) {
   const { identity, plugin, snapshot, run, taskId, channelId, agentId, agentName, projectId, projectName } = props;
   const { tr, formatDateTime } = useI18n();
   const { slug } = plugin;
@@ -516,7 +580,8 @@ function AccountWorkspace(props: AppProps & { identity: CapabilityIdentity }) {
       )}
       {section === "grants" && agentId && (
         <CapabilityGrants {...{ identity, plugin, agentId, agentName, projectId, projectName }}
-          initialAction={currentAction} initialResource={typeof resourceId === "string" ? resourceId : undefined}
+          initialAction={plugin.actions.find(action => action.id === props.initialGrantAction) ?? currentAction}
+          compact={props.partnerSettings} initialResource={typeof resourceId === "string" ? resourceId : undefined}
           grants={snapshot.grants}
           onChange={(grant, enabled) => run(async () => {
             await capabilities.grant(grant, enabled);

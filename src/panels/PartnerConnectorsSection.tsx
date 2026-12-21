@@ -385,7 +385,6 @@ export function PartnerConnectorsSection({
   const getConnectorStatus = useConnectorStatus();
   const accessState = usePartnerPlatformAccess(isTauri() ? agentId : undefined);
   const [expanded, setExpanded] = useState<string>();
-  const [section, setSection] = useState<"channel" | "access">("channel");
   const [allEndpoints, setAllEndpoints] = useState<PlatformEndpointSummary[]>([]);
   const [platformCatalogMeta, setPlatformCatalogMeta] = useState<ConnectorPlatformMeta[]>([]);
   const [threads, setThreads] = useState<PartnerChannelThreadItem[]>([]);
@@ -1283,9 +1282,7 @@ export function PartnerConnectorsSection({
   return (
     <div className="pp-conn-stack pp-partner-platforms">
       <div className="pp-partner-platform-head">
-        <p>{agentId
-          ? tr("为此伙伴绑定聊天渠道，或按操作授权使用外部账号。", "Bind chat channels or grant this Partner access to individual account operations.")
-          : tr("保存伙伴后即可配置渠道和账号授权。", "Save the Partner to configure channels and account access.")}</p>
+        {!agentId && <p>{tr("保存伙伴后即可配置渠道和账号授权。", "Save the Partner to configure channels and account access.")}</p>}
         <div className="pp-set-inline-actions">
           {totalUndigested > 0 && (
             <Button variant="capsule" size="small" onClick={() => { void handleDigest(); }}>
@@ -1319,9 +1316,7 @@ export function PartnerConnectorsSection({
             const { key, platform, channel, access, bindings } = row;
             const showChannel = Boolean(channel || bindings.length);
             const showAccess = Boolean(access);
-            const hasBoth = showChannel && showAccess;
             const active = expanded === key;
-            const activeSection = hasBoth ? section : showChannel ? "channel" : "access";
             const name = channel?.name ?? access?.name ?? (platform ? getLabel(platform) : "");
             const count = platform ? reusableCountByPlatform.get(platform) ?? 0 : 0;
             const accounts = access?.identities.filter(i => i.connected).length ?? 0;
@@ -1337,13 +1332,25 @@ export function PartnerConnectorsSection({
                 : tr("操作授权 · 未连接账号", "Operation access · no connected accounts") : "",
             ].filter(Boolean);
             const id = "pp-platform-" + key;
+            const channelContent = showChannel && (
+              <div className="pp-partner-channel">
+                {bindings.map(renderBinding)}
+                {channel && (
+                  <div className="pp-partner-channel-footer">
+                    <p>{bindings.length
+                      ? tr("绑定仅调整聊天归属，账号和密钥由 Keyline 管理。", "Binding controls chat ownership. Keyline manages the account and credentials.")
+                      : channel.tagline}</p>
+                    <Button variant="capsule" size="small" onClick={() => openCreateModal(channel.platform)}>
+                      {count > 0 ? tr("绑定账号", "Bind account") : tr("添加连接", "Add connection")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
             return (
               <section className="pp-partner-platform" key={key} data-expanded={active}>
                 <button type="button" className="pp-partner-platform-toggle" aria-expanded={active} aria-controls={id}
-                  onClick={() => {
-                    setExpanded(active ? undefined : key);
-                    setSection(showChannel ? "channel" : "access");
-                  }}>
+                  onClick={() => setExpanded(active ? undefined : key)}>
                   <span className="pp-partner-platform-logo">
                     <PluginIcon className="pp-partner-platform-image" iconDataUrl={access?.iconDataUrl} fallback={platform ? getLogo(platform) : undefined} />
                   </span>
@@ -1352,38 +1359,11 @@ export function PartnerConnectorsSection({
                   <span className="keyline-disclosure-chevron" aria-hidden="true" />
                 </button>
                 <div id={id} className="pp-partner-platform-body" hidden={!active}>
-                  {active && <>
-                    {hasBoth && (
-                      <div className="pp-partner-platform-tabs" role="group" aria-label={name}>
-                        <button type="button" aria-pressed={activeSection === "channel"} onClick={() => setSection("channel")}>
-                          {channelLabel}
-                        </button>
-                        <button type="button" aria-pressed={activeSection === "access"} onClick={() => setSection("access")}>
-                          {tr("操作授权", "Operation access")}
-                        </button>
-                      </div>
-                    )}
-                    {activeSection === "channel" && (
-                      <div className="pp-partner-channel">
-                        {bindings.map(renderBinding)}
-                        {channel && (
-                          <div className="pp-partner-channel-footer">
-                            <p>{bindings.length
-                              ? tr("绑定仅调整聊天归属，账号和密钥由 Keyline 管理。", "Binding controls chat ownership. Keyline manages the account and credentials.")
-                              : channel.tagline}</p>
-                            <Button variant="capsule" size="small" onClick={() => openCreateModal(channel.platform)}>
-                              {count > 0 ? tr("绑定账号", "Bind account")
-                                : tr("添加连接", "Add connection")}
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {activeSection === "access" && access && (
-                      <PartnerPlatformAccess agentId={agentId} agentName={agentName} plugin={access}
-                        state={accessState} onOpenSettings={onOpenGlobalConnections} />
-                    )}
-                  </>}
+                  {active && (access
+                    ? <PartnerPlatformAccess agentId={agentId} agentName={agentName} plugin={access}
+                        state={accessState} onOpenSettings={onOpenGlobalConnections}
+                        channel={channelContent || undefined} channelLabel={channelLabel} />
+                    : channelContent)}
                 </div>
               </section>
             );

@@ -136,11 +136,13 @@ export function CapabilitySubscription({ slug, endpointId, sourceId, title }: Pr
   );
 }
 
-export function CapabilityEventFlow({ target, authorized, name, event }: {
+export function CapabilityEventFlow({ target, authorized, name, event, compact, onRequireAccess }: {
   event: import("../../packages/agent/plugins/capability-types.ts").CapabilityEventSource;
   target: FlowTarget;
   authorized: boolean;
   name: string;
+  compact?: boolean;
+  onRequireAccess?: () => void;
 }) {
   const { tr } = useI18n();
   const [active, setActive] = useState<boolean>();
@@ -178,10 +180,30 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
     }
   }
 
+  if (compact && active === undefined) {
+    return error ? <p className="kl-cap-event-status" role="alert">{error}</p>
+      : <p className="kl-cap-event-status" role="status">{tr("正在读取订阅状态…", "Loading subscription…")}</p>;
+  }
+  if (compact && !authorized && !active) {
+    return (
+      <section className="kl-cap-event-gate">
+        <div>
+          <strong>{tr("需要读取权限", "Read access required")}</strong>
+          <p>{tr("为伙伴授权对应的读取操作后，即可设置此订阅。", "Grant the corresponding read operation to configure this subscription.")}</p>
+        </div>
+        {onRequireAccess && <button className="kl-cap-primary" type="button" onClick={onRequireAccess}>
+          {tr("前往授权", "Review access")}
+        </button>}
+      </section>
+    );
+  }
+
   return (
-    <section className="kl-cap-block">
-      <strong>{title}</strong>
-      <p>{fixedTarget
+    <section className={compact ? "kl-cap-event-form" : "kl-cap-block"}>
+      {!compact && <strong>{title}</strong>}
+      <p>{compact && fixedTarget
+        ? tr("首次读取用于比对，之后仅在指定内容变化时触发。", "The first read sets a baseline. The subscription triggers on later changes.")
+        : fixedTarget
         ? tr("「{name}」首次读取用于比对，之后仅在指定内容变化时触发。", "The first read sets a baseline for {name}. Only later changes trigger this rule.", {name})
         : tr("允许「{name}」自动读取符合条件的变更。留空表示不限。", "Allow {name} to read matching changes. Leave filters empty for all.", {name})}</p>
       {event.changeDigest && <>
@@ -199,17 +221,23 @@ export function CapabilityEventFlow({ target, authorized, name, event }: {
           "Create a read-only matter on the first match and update it on content changes while active. Each run may use model quota."
         )}</small>}
       </>}
-      {event.filters?.map(field => (
-        <label key={field.key} className="kl-cap-field">{field.title}
-          <input required={field.required} disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}
-            onChange={e => setFilters({...filters,[field.key]:e.target.value})} />
-        </label>
-      ))}
+      <div className={compact ? "kl-cap-event-fields" : "kl-cap-stack"}>
+        {event.filters?.map(field => (
+          <label key={field.key} className="kl-cap-field">{field.title}
+            <input required={field.required} disabled={pending || active} maxLength={240} value={filters[field.key] ?? ""}
+              onChange={e => setFilters({...filters,[field.key]:e.target.value})} />
+          </label>
+        ))}
+      </div>
       {!authorized && <p>{tr("请先为伙伴授权对应读取操作。", "Grant read access to this partner first.")}</p>}
       {error && <p role="alert">{error}</p>}
-      <button type="button" disabled={pending || active === undefined || (!active && (!authorized || incomplete))} onClick={() => void toggle()}>
-        {active ? tr("停用自动读取", "Disable automatic reading") : tr("启用自动读取", "Enable automatic reading")}
-      </button>
+      <div className="kl-cap-event-submit">
+        {compact && active && <span className="kl-cap-event-active">{tr("订阅已启用", "Subscription active")}</span>}
+        <button type="button" className={compact && !active ? "kl-cap-primary" : undefined}
+          disabled={pending || active === undefined || (!active && (!authorized || incomplete))} onClick={() => void toggle()}>
+          {active ? tr("停用自动读取", "Disable automatic reading") : tr("启用自动读取", "Enable automatic reading")}
+        </button>
+      </div>
     </section>
   );
 }

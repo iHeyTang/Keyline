@@ -2655,28 +2655,8 @@
   padding: 0 14px 14px;
 }
 
-.pp-partner-platform-tabs {
-  display: flex;
-  gap: 16px;
-  border-bottom: 1px solid var(--keyline-surface-border);
-  margin-bottom: 8px;
-}
-
-.pp-partner-platform-tabs button {
-  appearance: none;
-  padding: 9px 2px 7px;
-  color: var(--keyline-text-secondary);
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-}
-
-.pp-partner-platform-tabs button[aria-pressed="true"] {
-  color: var(--keyline-text-primary);
-  border-bottom-color: var(--keyline-accent);
+.pp-partner-platform-head > .pp-set-inline-actions {
+  margin-inline-start: auto;
 }
 
 .pp-partner-channel > .pp-conn-live-item {
