@@ -170,6 +170,36 @@ test("AgentDaemonServer authenticates via Bearer token, hot-swaps UI hosts, queu
   assert.equal(existsSync(socketPath), false);
 });
 
+test("a replacement host receives a fresh browser inventory call even when the old host never replied", async (t) => {
+  const dir = tempDir(t, "keyline-daemon-uds-");
+  const socketPath = join(dir, "d.sock");
+  const daemon = new AgentDaemonServer({
+    dataDir: dir, socketPath, runtimeHash: "test", version: "test", handleRpc: () => null,
+  });
+  t.after(() => daemon.shutdown());
+  const { token } = await daemon.start();
+  const oldHost = await connectUdsClient(socketPath);
+  t.after(() => oldHost.close());
+  oldHost.send({ type: "hello", token, clientRole: "host" });
+  await oldHost.nextMessage();
+
+  const cancelled = assert.rejects(daemon.callHost("browser_tab_list", {}), /已断开连接/);
+  assert.equal((await oldHost.nextMessage()).method, "browser_tab_list");
+  const newHost = await connectUdsClient(socketPath);
+  t.after(() => newHost.close());
+  newHost.send({ type: "hello", token, clientRole: "host" });
+  assert.equal((await newHost.nextMessage()).reattached, true);
+  await Promise.race([
+    cancelled,
+    waitUntil(() => false, 500).then(() => {}),
+  ]);
+
+  const pending = daemon.callHost("browser_tab_list", {});
+  const call = await newHost.nextMessage();
+  newHost.send({ hostReply: call.hostCall, ok: true, result: [] });
+  assert.deepEqual(await pending, []);
+});
+
 test("AsyncCommandManager preserves detached POSIX commands across restart and reattaches both running and already-finished jobs", async (t) => {
   if (process.platform === "win32") return;
   const dir = tempDir(t, "keyline-acmd-reattach-");

@@ -1,6 +1,6 @@
 import type {
   ApprovalActionKind, ApprovalRequest, ApprovalStatus, DecisionOption,
-  Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution,
+  CodexQuotaAccess, Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution,
 } from "./protocol.ts";
 
 // Presentation callers supply their locale-bound translator; agent consumers retain Chinese defaults.
@@ -416,6 +416,23 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function getCodexQuotaAccess(snapshot: Record<string, unknown> | undefined): CodexQuotaAccess | undefined {
+  const reason = snapshot?.rateLimitReachedType;
+  const individualRemaining = asRecord(snapshot?.individualLimit)?.remainingPercent;
+  if (snapshot?.spendControlReached === true
+    || (typeof individualRemaining === "number" && individualRemaining <= 0)
+    || (reason && reason !== "rate_limit_reached")) {
+    return "blocked";
+  }
+  const credits = asRecord(snapshot?.credits);
+  if (!credits) return undefined;
+  const rawBalance = credits.balance;
+  const balance = typeof rawBalance === "number" || typeof rawBalance === "string" ? Number(rawBalance) : NaN;
+  return credits.unlimited === true || (credits.hasCredits === true && Number.isFinite(balance) && balance > 0)
+    ? "credits"
+    : "included_only";
 }
 
 export function normalizeQuotaTimestampMs(value: unknown): number | undefined {

@@ -1187,6 +1187,8 @@ export interface RuntimeRateLimitAlert {
   resetsAt?: number;
 }
 
+export type CodexQuotaAccess = "credits" | "included_only" | "blocked";
+
 export interface RuntimeQuotaSnapshot {
   /** Account usage only. Never included in quota or backup thresholds. */
   todayModelRequests?: number;
@@ -1200,6 +1202,7 @@ export interface RuntimeQuotaSnapshot {
   accountLabel?: string;
   windows: RuntimeQuotaWindow[];
   creditsBalance?: string;
+  codexQuotaAccess?: CodexQuotaAccess;
   limitReached?: boolean;
   rateLimitAlert?: RuntimeRateLimitAlert;
   usagePageUrl?: string;

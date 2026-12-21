@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
   formatQuotaWindowLabel,
+  getCodexQuotaAccess,
   normalizeQuotaTimestampMs,
   parseStreamRateLimitObject,
 } from "./execution-trace.ts";
 import type {
+  CodexQuotaAccess,
   RuntimeAuthStateInfo,
   RuntimeBillingMode,
   RuntimeLocalUsageSummary,
@@ -35,6 +37,7 @@ const CLAUDE_AUTH_TIMEOUT_MS = 4_500;
 const AGY_USAGE_TIMEOUT_MS = 12_000;
 const ALERT_FALLBACK_TTL_MS = 6 * 60 * 60 * 1000;
 const STREAM_WINDOW_FALLBACK_TTL_MS = 24 * 60 * 60 * 1000;
+const STREAM_LIMIT_MESSAGE = "当前已触发官方周期限额，请等待额度重置或切换引擎";
 const MIN_VALID_QUOTA_RESET_MS = Date.UTC(2000, 0, 1);
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 
@@ -46,6 +49,8 @@ export interface RuntimeQuickHealth {
   preset?: RuntimeProviderRecord["preset"];
   status: RuntimeQuickHealthStatus;
   maxUsedPercent?: number;
+  /** For automatic routing when a displayed window is covered by credits. */
+  quotaRoutingUsedPercent?: number | null;
   resetsAt?: number;
   detail?: string;
 }
@@ -54,6 +59,7 @@ export interface PersistedProviderStreamState {
   windows?: RuntimeQuotaWindow[];
   limitReached?: boolean;
   updatedAt?: number;
+  codexAccess?: { access: CodexQuotaAccess; checkedAt: number; resetsAt?: number };
   rateLimitAlert?: RuntimeRateLimitAlert;
 }
 
@@ -192,6 +198,7 @@ export interface ParsedCodexQuota {
   accountLabel?: string;
   windows: RuntimeQuotaWindow[];
   creditsBalance?: string;
+  codexQuotaAccess?: CodexQuotaAccess;
   limitReached?: boolean;
   note?: string;
 }
@@ -273,12 +280,12 @@ export function parseCodexQuotaPayload(accountRes: unknown, rateLimitsRes: unkno
     )
     : undefined;
 
-  const limitReached = Boolean(
+  const codexQuotaAccess = getCodexQuotaAccess(primarySnapshot);
+  const limitReached = codexQuotaAccess === "blocked" || (codexQuotaAccess !== "credits" && Boolean(
     primarySnapshot?.rateLimitReachedType
-    || primarySnapshot?.spendControlReached === true
     || rlRoot?.ordinaryUsageAllowed === false
     || windows.some((w) => w.status === "limit_reached"),
-  );
+  ));
 
   let coverage: RuntimeQuotaCoverage = "local_only";
   let source = "Keyline 本地用量统计";
@@ -300,6 +307,7 @@ export function parseCodexQuotaPayload(accountRes: unknown, rateLimitsRes: unkno
     ...(accountLabel ? { accountLabel } : {}),
     windows,
     ...(creditsBalance ? { creditsBalance } : {}),
+    ...(codexQuotaAccess ? { codexQuotaAccess } : {}),
     ...(limitReached ? { limitReached: true } : {}),
     ...(note ? { note } : {}),
   };
@@ -1152,6 +1160,24 @@ function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, n
   return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS ? alert : undefined;
 }
 
+function readCodexAccess(
+  snapshot: RuntimeQuotaSnapshot | undefined,
+  stream: PersistedProviderStreamState | undefined,
+  now: number,
+): PersistedProviderStreamState["codexAccess"] {
+  const access = snapshot?.codexQuotaAccess && snapshot.checkedAt >= (stream?.codexAccess?.checkedAt ?? 0)
+    ? { access: snapshot.codexQuotaAccess, checkedAt: snapshot.checkedAt }
+    : stream?.codexAccess;
+  const ttl = access?.access === "blocked" ? QUOTA_CACHE_TTL_MS : STREAM_WINDOW_FALLBACK_TTL_MS;
+  return access && (access.resetsAt ?? access.checkedAt + ttl) > now ? access : undefined;
+}
+
+function quotaAlert(state: PersistedProviderStreamState | undefined, now: number, creditsAvailable: boolean): RuntimeRateLimitAlert | undefined {
+  const alert = activeRateLimitAlert(state, now);
+  // Older Codex notifications recorded a synthetic alert for ordinary allowance exhaustion.
+  return creditsAvailable && alert?.message === STREAM_LIMIT_MESSAGE ? undefined : alert;
+}
+
 export class RuntimeQuotaService {
   private readonly getLocalUsageByProvider: (now?: number) => Record<string, RuntimeLocalUsageSummary>;
   private readonly getKeylineQuota?: RuntimeQuotaServiceOptions["getKeylineQuota"];
@@ -1205,10 +1231,22 @@ export class RuntimeQuotaService {
 
   recordStreamQuota(
     providerId: string,
-    payload: { windows?: RuntimeQuotaWindow[]; limitReached?: boolean; resetsAt?: number; message?: string },
+    payload: { windows?: RuntimeQuotaWindow[]; codexQuotaAccess?: CodexQuotaAccess; limitReached?: boolean; resetsAt?: number; message?: string },
   ): void {
     const now = this.nowFn();
     const existing = this.streamStateByProvider.get(providerId) ?? {};
+    const codexAccess = payload.codexQuotaAccess
+      ? {
+        access: payload.codexQuotaAccess,
+        checkedAt: now,
+        ...(payload.codexQuotaAccess === "blocked" ? { resetsAt: payload.resetsAt ?? now + ALERT_FALLBACK_TTL_MS } : {}),
+      }
+      : readCodexAccess(this.snapshotCache.get(providerId), existing, now);
+    const activeAlert = activeRateLimitAlert(existing, now);
+    const canRecordStreamAlert = payload.message || (
+      codexAccess?.access !== "credits" && codexAccess?.access !== "blocked"
+      && (!activeAlert || activeAlert.message === STREAM_LIMIT_MESSAGE)
+    );
     const mergedWindows = [...activeStreamWindows(existing, now)];
     for (const incoming of payload.windows ?? []) {
       const idx = mergedWindows.findIndex((item) => item.id === incoming.id);
@@ -1218,12 +1256,14 @@ export class RuntimeQuotaService {
     const nextState: PersistedProviderStreamState = {
       ...existing,
       windows: mergedWindows,
-      limitReached: payload.limitReached === true || mergedWindows.some((w) => w.status === "limit_reached"),
+      limitReached: codexAccess?.access !== "credits"
+        && (payload.limitReached === true || mergedWindows.some((w) => w.status === "limit_reached")),
       updatedAt: now,
-      ...(payload.limitReached
+      codexAccess,
+      ...(payload.limitReached && canRecordStreamAlert
         ? {
           rateLimitAlert: {
-            message: payload.message ?? "当前已触发官方周期限额，请等待额度重置或切换引擎",
+            message: payload.message ?? STREAM_LIMIT_MESSAGE,
             detectedAt: now,
             ...(payload.resetsAt ? { resetsAt: payload.resetsAt } : {}),
           },
@@ -1299,18 +1339,24 @@ export class RuntimeQuotaService {
     }
 
     const streamState = this.streamStateByProvider.get(provider.id);
-    const alert = activeRateLimitAlert(streamState, now);
-    const streamWindows = activeStreamWindows(streamState, now);
     const cached = this.snapshotCache.get(provider.id);
+    const codexObservation = readCodexAccess(cached, streamState, now);
+    const codexAccess = codexObservation?.access;
+    const creditsAvailable = codexAccess === "credits";
+    const alert = quotaAlert(streamState, now, creditsAvailable);
+    const streamWindows = activeStreamWindows(streamState, now);
     const cachedWindows = cached?.windows.filter((window) =>
       window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
     ) ?? [];
-    const mergedWindows = streamWindows.length > 0 ? streamWindows : cachedWindows;
+    const useCodexProbeWindows = cached?.preset === "codex" && cachedWindows.length > 0
+      && cached.checkedAt >= (streamState?.updatedAt ?? 0);
+    const mergedWindows = useCodexProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
     const cachedLimitWithoutWindow = cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
 
     let maxUsedPercent: number | undefined;
-    let earliestReset: number | undefined = alert?.resetsAt;
+    let earliestReset = alert?.resetsAt ?? codexObservation?.resetsAt;
     let limitWindow: RuntimeQuotaWindow | undefined;
+    let otherWindowUsedPercent: number | null = null;
     for (const win of mergedWindows) {
       if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
         maxUsedPercent = maxUsedPercent === undefined ? win.usedPercent : Math.max(maxUsedPercent, win.usedPercent);
@@ -1320,10 +1366,12 @@ export class RuntimeQuotaService {
         if (win.resetsAt && (!earliestReset || win.resetsAt < earliestReset)) {
           earliestReset = win.resetsAt;
         }
+      } else if (Number.isFinite(win.usedPercent)) {
+        otherWindowUsedPercent = Math.max(otherWindowUsedPercent ?? 0, win.usedPercent);
       }
     }
 
-    if (alert || cachedLimitWithoutWindow || limitWindow) {
+    if (alert || codexAccess === "blocked" || cachedLimitWithoutWindow || (limitWindow && !creditsAvailable)) {
       return {
         providerId: provider.id,
         providerName: provider.name,
@@ -1331,18 +1379,22 @@ export class RuntimeQuotaService {
         status: "rate_limited",
         ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
         ...(earliestReset ? { resetsAt: earliestReset } : {}),
-        detail: alert?.message ?? (limitWindow ? `${limitWindow.label} 额度已用尽` : "当前引擎已触发限流"),
+        detail: alert?.message ?? (codexAccess === "blocked" ? "Codex 账号额度或支出已受限"
+          : limitWindow ? `${limitWindow.label} 额度已用尽` : "当前引擎已触发限流"),
       };
     }
 
-    if (maxUsedPercent !== undefined && maxUsedPercent >= 85) {
+    const usingCredits = creditsAvailable && Boolean(limitWindow);
+    if (usingCredits || (maxUsedPercent !== undefined && maxUsedPercent >= 85)) {
       return {
         providerId: provider.id,
         providerName: provider.name,
         preset: provider.preset,
         status: "warning",
-        maxUsedPercent,
-        detail: `周期额度已使用 ${Math.round(maxUsedPercent)}%`,
+        ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
+        ...(usingCredits ? { quotaRoutingUsedPercent: otherWindowUsedPercent } : {}),
+        detail: usingCredits ? "套餐周期额度已用尽，可使用 Codex 积分继续执行"
+          : `周期额度已使用 ${Math.round(maxUsedPercent ?? 0)}%`,
       };
     }
 
@@ -1362,7 +1414,9 @@ export class RuntimeQuotaService {
   ): RuntimeQuotaSnapshot {
     const localUsage = localUsageMap[base.providerId] ?? emptyLocalUsageSummary(base.providerId);
     const streamState = this.streamStateByProvider.get(base.providerId);
-    const alert = activeRateLimitAlert(streamState, now);
+    const codexAccess = readCodexAccess(base, streamState, now)?.access;
+    const creditsAvailable = codexAccess === "credits";
+    const alert = quotaAlert(streamState, now, creditsAvailable);
     const streamWindows = activeStreamWindows(streamState, now);
 
     const windows = base.windows.length > 0 ? base.windows : streamWindows;
@@ -1376,11 +1430,11 @@ export class RuntimeQuotaService {
       : streamWindows.length > 0
         ? (base.planLabel ? `${base.source} + 实时限额流` : "实时限额流")
         : base.source;
-    const limitReached = Boolean(
+    const limitReached = codexAccess === "blocked" || (!creditsAvailable && Boolean(
       base.limitReached
       || (base.windows.length === 0 && streamState?.limitReached && streamWindows.length > 0)
-      || windows.some((w) => w.status === "limit_reached"),
-    );
+      || windows.some((w) => w.status === "limit_reached" || (base.preset === "codex" && w.usedPercent >= 100)),
+    ));
 
     return {
       ...base,
@@ -1447,6 +1501,7 @@ export class RuntimeQuotaService {
           ...(parsed.accountLabel ? { accountLabel: parsed.accountLabel } : {}),
           windows: parsed.windows,
           ...(parsed.creditsBalance ? { creditsBalance: parsed.creditsBalance } : {}),
+          ...(parsed.codexQuotaAccess ? { codexQuotaAccess: parsed.codexQuotaAccess } : {}),
           ...(parsed.limitReached ? { limitReached: true } : {}),
           ...(usagePageUrl ? { usagePageUrl } : {}),
           ...(parsed.note ? { note: parsed.note } : {}),

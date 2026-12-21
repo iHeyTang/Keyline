@@ -1288,6 +1288,7 @@ export class AgentEngine {
     });
     this.browser = new ControlledBrowserManager({
       hostCall: host,
+      reclaimCompletedTabs: process.platform === "darwin",
       resolveOwnerLabels: ({ taskId, rootTaskId, channelId, agentId }) => {
         let taskTitle: string | undefined;
         const lookupTaskId = rootTaskId || taskId;
@@ -8237,7 +8238,7 @@ export class AgentEngine {
         return { removed };
       }
       case "browser_status":
-        return this.browser.getStatus();
+        return this.browser.getConnectedStatus(process.platform === "darwin");
       case "browser_reference_create":
         return args.preferSelection === true ? this.browser.quoteCurrentSelection(args) : this.browser.createReference(args);
       case "browser_tab_keep":
@@ -20125,6 +20126,7 @@ export class AgentEngine {
   }
 
   onHostReconnected(): void {
+    if (process.platform === "darwin") void this.browser.reconcileHostTabs();
     this.emitUpdateStateIfChanged(true);
     if (this.pendingPlannedResumeSummary) {
       this.emitCustomEvent?.("agent-update-resumed", this.pendingPlannedResumeSummary);
@@ -20388,7 +20390,7 @@ export class AgentEngine {
     this.cloudService.close();
     void this.localCliServer.stop();
     this.a2uiSessions.closeAll();
-    void this.browser.closeAll();
+    void this.browser.closeAll().catch(() => { /* The desktop may already be disconnected. */ });
     this.runtimeLifecycle.shutdown();
     this.cliAdapter.dispose();
     this.acpAdapter.dispose();

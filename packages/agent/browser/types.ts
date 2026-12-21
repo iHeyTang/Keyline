@@ -166,6 +166,15 @@ export interface BrowserElementPickerPollResult {
   picked?: BrowserPickedElement;
 }
 
+export interface BrowserHostTab extends BrowserPageLocation {
+  tabId: string;
+  profileId?: string;
+  isLoading?: boolean;
+  progress?: number;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+}
+
 export interface EmbeddedBrowserDriver {
   createTab(tabId: string, url: string, opts?: { waitForSettle?: boolean; profileId?: string; preview?: boolean }): Promise<BrowserPageLocation>;
   navigate(
@@ -193,6 +202,7 @@ export interface EmbeddedBrowserDriver {
   stopElementPicker?(tabId: string): Promise<{ ok: boolean }>;
   closeTab(tabId: string): Promise<void>;
   closeAllTabs(): Promise<void>;
+  listHostTabs?(): Promise<BrowserHostTab[]>;
   revealTab(payload: BrowserTabRevealPayload): Promise<void>;
 }
 
