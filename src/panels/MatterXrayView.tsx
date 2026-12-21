@@ -4248,6 +4248,10 @@ export const MatterXrayView = memo(function MatterXrayView({
     </>
   );
 
+  const openOwnerChange = onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0
+    ? () => onRequestOwnerChange(matter)
+    : undefined;
+
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
     return (
@@ -4528,6 +4532,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             disabled={instructing}
             onMentionPartner={(partner) => handleSummonPartner(partner)}
             onStopTask={(taskId) => { void handleStopTask(taskId); }}
+            onChangeOwner={openOwnerChange}
           />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
@@ -4868,6 +4873,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   disabled={instructing}
                   onMentionPartner={(partner) => handleSummonPartner(partner)}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
+                  onChangeOwner={openOwnerChange}
                 />
               )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
@@ -4967,7 +4973,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             });
           }
 
-          if (onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0) {
+          if (openOwnerChange) {
             headerActionItems.push({
               id: "matter.owner",
               group: "primary",
@@ -4975,7 +4981,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               collapsible: true,
               visibility: "menu_only",
               label: tr("更换负责人", "Change task owner"),
-              onSelect: () => onRequestOwnerChange(matter),
+              onSelect: openOwnerChange,
             });
           }
 
