@@ -622,6 +622,7 @@ export function parseAgyUsagePayload(
 
   const windows: RuntimeQuotaWindow[] = [];
   const seenIds = new Set<string>();
+  let hasDisabledBucket = false;
 
   if (!explicitFailure && Array.isArray(dataRec?.groups)) {
     for (let gIdx = 0; gIdx < dataRec.groups.length; gIdx++) {
@@ -632,6 +633,12 @@ export function parseAgyUsagePayload(
       for (let bIdx = 0; bIdx < group.buckets.length; bIdx++) {
         const bucket = asRecord(group.buckets[bIdx]);
         if (!bucket) continue;
+        // The CLI still reports a positive 5h balance after the weekly cap
+        // disables that bucket. It is neither usable quota nor a routing signal.
+        if (bucket.disabled === true) {
+          hasDisabledBucket = true;
+          continue;
+        }
         const frac = asNumber(bucket.remaining_fraction ?? bucket.remainingFraction);
         const remPct = asNumber(bucket.remaining_percent ?? bucket.remainingPercent);
         const usedPct = asNumber(bucket.used_percent ?? bucket.usedPercent);
@@ -667,7 +674,7 @@ export function parseAgyUsagePayload(
     }
   }
 
-  if (!explicitFailure && windows.length === 0) {
+  if (!explicitFailure && !hasDisabledBucket && windows.length === 0) {
     const responseText = typeof parsed?.response === "string" ? parsed.response : stdout;
     windows.push(...parseAgyTsvFallback(responseText, now));
   }
@@ -713,6 +720,8 @@ export function parseAgyUsagePayload(
 
 const RATE_LIMIT_ERROR_RE = /(?:\b(?:http|status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b|resource[_\s-]*exhausted|rate[_\s-]*limit(?:ed|s|\s*exceeded)?|too\s+many\s+requests|quota[_\s-]*(?:exceeded|reached)|insufficient[_\s-]*quota|exceeded\s+your\s+current\s+quota|usage\s+limit|hit\s+your\s+(?:\d+\s*(?:hour|day)\s+)?limit|usage\s+cap|配额已用尽|额度已用完|额度不足|请求过于频繁|触发限流)/i;
 
+const INSUFFICIENT_CREDITS_RE = /AI 积分不足|\bAI credits balance is too low to continue\b/i;
+
 function parseResetHintFromErrorText(text: string, now: number): number | undefined {
   const isoMatch = text.match(/\b(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))\b/);
   if (isoMatch?.[1]) {
@@ -737,7 +746,7 @@ export function detectRateLimitFromErrorText(
   now = Date.now(),
 ): RuntimeRateLimitAlert | undefined {
   const cleaned = errorText.replace(/\s+/g, " ").trim();
-  if (!cleaned || !RATE_LIMIT_ERROR_RE.test(cleaned)) return undefined;
+  if (!cleaned || (!RATE_LIMIT_ERROR_RE.test(cleaned) && !INSUFFICIENT_CREDITS_RE.test(cleaned))) return undefined;
   const resetsAt = parseResetHintFromErrorText(cleaned, now);
   const shortDetail = cleaned.length > 140 ? `${cleaned.slice(0, 139)}…` : cleaned;
   return {
@@ -1306,7 +1315,7 @@ export class RuntimeQuotaService {
       if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
         maxUsedPercent = maxUsedPercent === undefined ? win.usedPercent : Math.max(maxUsedPercent, win.usedPercent);
       }
-      if (win.status === "limit_reached" || win.usedPercent >= 99) {
+      if (win.status === "limit_reached" || win.usedPercent >= 100) {
         limitWindow = win;
         if (win.resetsAt && (!earliestReset || win.resetsAt < earliestReset)) {
           earliestReset = win.resetsAt;

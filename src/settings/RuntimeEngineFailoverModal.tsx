@@ -150,10 +150,10 @@ export function RuntimeEngineFailoverModal({
           </div>
           <div className="rt-slot-row rt-slot-row-tall">
             <div className="rt-slot-row-stack">
-              <label className="rt-slot-row-label" htmlFor="rt-failover-reserve">{tr("保留主引擎额度", "Reserve Main Engine Quota")}</label>
+              <label className="rt-slot-row-label" htmlFor="rt-failover-reserve">{tr("自动切换阈值", "Automatic Switching Threshold")}</label>
               <span className="rt-slot-row-sub">
-                {tr("读到剩余额度不高于此值时，新任务使用可用的备用引擎。0 表示关闭阈值。",
-                  "When reported quota falls to this level, new tasks use a healthy backup. Use 0 to turn off the threshold.")}
+                {tr("自动模式下，主引擎剩余额度不高于此值时优先使用备用引擎。备用都不可用时，仍可使用主引擎的剩余额度。设为 0 关闭阈值。",
+                  "In Automatic mode, prefer backups at or below this level. If none are available, the main engine can still use its remaining quota. Set to 0 to disable the threshold.")}
               </span>
               {!quotaReadable && (
                 <span className="rt-slot-row-sub">
