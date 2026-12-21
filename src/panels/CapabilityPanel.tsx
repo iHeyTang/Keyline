@@ -341,7 +341,9 @@ function PluginAccounts(props: AppProps) {
         </select>
       )}
       <div className="kl-cap-row">
-        {identity?.connected && (!props.manage || account?.mcpUrl || identity.authorization) && <small className="kl-cap-grow">{tr("已连接", "Connected")}</small>}
+        {identity?.connected && (!props.manage || account?.mcpUrl || identity.authorization) && (
+          <small className="kl-cap-grow" data-account-status="connected">{tr("已连接", "Connected")}</small>
+        )}
         {identity && !identity.connected && (
           <small className="kl-cap-grow">{identity.pending
             ? tr("请在浏览器完成授权", "Finish authorization in your browser")
