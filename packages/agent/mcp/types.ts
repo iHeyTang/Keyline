@@ -73,7 +73,7 @@ import {
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
   type RuntimeProviderRecord, type ScheduleWorkflowMode,
   type SecretInputFieldSpec, type SecretInputTarget,
-  type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
+  type TaskSchedule, type TaskScheduleInput, type TaskScheduleCadence, type ToolDefinition, type ToolRegistryRecord, type ToolScopeMode,
 } from "../protocol.ts";
 import type { AsyncCommandManager } from "../async-command-manager.ts";
 import type { AsyncWakeupManager } from "../async-wakeup-manager.ts";
@@ -310,6 +310,7 @@ export interface McpBridgeCallbacks {
     reversibility?: DecisionReversibility;
     preferenceKey?: string;
   }) => unknown;
+  updateSchedule?: (id: string, input: TaskScheduleInput) => TaskSchedule;
   onMatterChanged?: (channelId: string) => void;
   onMatterDocumentWritten?: (doc: MatterDocument, meta: { agentId: string; runId?: string; taskId?: string }) => void;
   onProjectWikiWritten?: (params: {

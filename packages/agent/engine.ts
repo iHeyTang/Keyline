@@ -287,9 +287,10 @@ import {
   normalizeBudgetRoutingPolicy,
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
-import {
-  analyzeAutomationOptimizationInsights,
-} from "./automation-insights.ts";
+import { handleScheduleRevision, recordManualScheduleRevision, scheduleConfigKey } from "./schedule-revisions.ts";
+import { beginScheduleEvidence, finishScheduleEvidence, noteScheduleTool, scheduleInsights,
+  simulateSchedule, scheduleEvidenceMatches } from "./schedule-evidence.ts";
+import { scheduleDirect } from "./schedule-intent.ts";
 import {
   createAppleCalendarEvent,
   createAppleReminder,
@@ -452,7 +453,7 @@ const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
-  "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
+  "schedule_revision", "proactive_help", "proactive_settings", "proactive_revision", "proactive_tool", "proactive_draft_save", "proactive_draft_preview",
   "cloud_remote_workspace",
   "first_use_account",
   "first_use_begin",
@@ -1556,6 +1557,7 @@ export class AgentEngine {
       asyncWakeups: this.asyncWakeups,
       onWakeupWatchChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onEscalateToBoss: (params) => this.orchestrator.escalateMatterToBoss(params),
+      updateSchedule: (id, input) => this.editSchedule(id, input),
       onMatterChanged: (channelId) => this.publish(this.snapshot(undefined, channelId)),
       onMatterDocumentWritten: (doc, meta) => {
         this.scheduleProjectWikiSignalForDocument(doc, "doc_written", meta.taskId);
@@ -4519,6 +4521,50 @@ export class AgentEngine {
         }
         throw new Error("找不到该小工具对应的本地源码或包目录。");
       }
+      case "schedule_revision": {
+        const account = this.cloudService.getStatusSnapshot().user?.id ?? "local";
+        const orgId = this.store.workspace.getActiveOrganizationId();
+        if (!orgId || orgId !== args.orgId) throw new Error("工作区已切换，请重新打开规则。");
+        const get = (id: string) => {
+          const detail = handleScheduleRevision(this.store, { action:"get", id, orgId }, account, this.connectors);
+          if (!("current" in detail)) throw new Error("未找到定时规则。");
+          return detail;
+        };
+        if (args.action === "direct") {
+          if (typeof args.taskId !== "string" || typeof args.text !== "string" || args.text.length > 350) return null;
+          const request = scheduleDirect(this.store, orgId, args.taskId, args.text);
+          if (!request) return null;
+          const { current, patch } = request;
+          const changedSinceRun = !scheduleEvidenceMatches(this.store, account, current, args.taskId);
+          return { id:current.id, title:current.title, revision:get(current.id).revision, patch, changedSinceRun };
+        }
+        if (args.action === "insights") {
+          if (!this.store.proactive.canHint(account, orgId, undefined)) return null;
+          const visible = new Set(Array.isArray(args.ids) ? args.ids : []);
+          const insights = scheduleInsights(this.store, account, this.deliveries, args.locale);
+          for (const item of insights) {
+            if (!item.patch || !visible.has(item.targetId)) continue;
+            const {current, revision} = get(item.targetId);
+            const offer = this.store.proactive.scheduleOffer(account, current, revision, item.patch,
+              item.description, item.id + ":" + Math.floor(Date.now() / 86400000), false, [], Date.now(), args.locale);
+            if (offer) return offer;
+          }
+          return null;
+        }
+        const result = handleScheduleRevision(this.store, args, account, this.connectors);
+        if ("candidate" in result) {
+          const current = this.store.background.schedule(result.candidate.id);
+          return { ...result, simulation:simulateSchedule(this.store, account, this.deliveries, current, result.candidate, args.locale) };
+        }
+        if (args.action === "apply" || args.action === "restore") {
+          try {
+            this.store.proactive.revisionOutcome({ ...args, kind:"schedule" }, account, result.revision);
+          } catch { /* Statistics do not participate in the schedule transaction. */ }
+          this.markWorkspaceSyncDirty();
+          this.publish(this.snapshot());
+        }
+        return result;
+      }
       case "proactive_revision": {
         const account = this.cloudService.getStatusSnapshot().user?.id ?? "local";
         return handleProactiveRevision(this, this.store, args, account).then(result => {
@@ -4534,7 +4580,7 @@ export class AgentEngine {
         });
       }
       case "proactive_help":
-        return this.store.proactive.request(args, this.cloudService.getStatusSnapshot().user?.id ?? "local");
+        return this.store.proactive.request(args, this.cloudService.getStatusSnapshot().user?.id ?? "local", Date.now(), this.connectors);
       case "proactive_settings":
         return this.store.proactive.settings(args, this.cloudService.getStatusSnapshot().user?.id ?? "local");
       case "proactive_draft_save":
@@ -5947,7 +5993,7 @@ export class AgentEngine {
             throw new Error("规则已发生变化，请重新检查后再保存。");
           }
         }
-        const updated = this.store.updateSchedule(id, scheduleInput(hydrated));
+        const updated = this.editSchedule(id, scheduleInput(hydrated), args.editingBase);
         this.publish(this.snapshot());
         return updated;
       }
@@ -6368,21 +6414,8 @@ export class AgentEngine {
         return buildMatterTraceForDistill(this.store, rootTaskId);
       }
       case "automation_insights_get": {
-        const schedules = this.store.listTaskSchedules();
-        const watchers = this.store.background.listWatchers();
-        const githubWatchers = this.store.background.listGitHubWatchers();
-        const historyByScheduleId: Record<string, ReturnType<AgentStore["scheduleHistory"]>> = {};
-        for (const sched of schedules) {
-          historyByScheduleId[sched.id] = this.store.scheduleHistory(sched.id, 6);
-        }
-        return {
-          insights: analyzeAutomationOptimizationInsights({
-            schedules,
-            watchers,
-            githubWatchers,
-            historyByScheduleId,
-          }),
-        };
+        const account = this.cloudService.getStatusSnapshot().user?.id ?? "local";
+        return { insights: scheduleInsights(this.store, account, this.deliveries, args.locale) };
       }
       case "usage_analytics_summary": {
         const days = typeof args.days === "number" && Number.isFinite(args.days) ? args.days : 30;
@@ -13521,6 +13554,7 @@ export class AgentEngine {
         } catch {
           schedule = undefined;
         }
+        if (schedule) beginScheduleEvidence(this.store, this.cloudService.getStatusSnapshot().user?.id ?? "local", task, schedule);
         if (schedule?.useSavedPrompt && !schedule.toolId) {
           scheduledText = renderSchedulePrompt(schedule.text, schedule.variableValues ?? {}, { ...formatDateTokens(new Date(task.createdAt)), toolOutput: "" }).text;
         } else if (schedule && (schedule.toolId || schedule.playbookId)) {
@@ -17809,6 +17843,7 @@ export class AgentEngine {
       const record = toolRawOutput && typeof toolRawOutput === "object" ? toolRawOutput as Record<string, unknown> : undefined;
       const hasKey = typeof record?.changeKey === "string" && Boolean(record.changeKey.trim());
       const skip = hasKey && record?.skip === true;
+      noteScheduleTool(this.store, task.id, toolOutputText, toolRawOutput);
       const mode = schedule.toolGateMode ?? (!rawPrompt && hasKey ? "on_change" : "always");
       const gate = evaluateTwoStageGate({
         mode,
@@ -18162,9 +18197,23 @@ export class AgentEngine {
     }
   }
 
+  private editSchedule(id: string, input: TaskScheduleInput, base?: unknown) {
+    return this.store.runAtomic(() => {
+      const previous = this.store.background.schedule(id);
+      if (base !== undefined && (!base || typeof base !== "object"
+        || scheduleConfigKey(previous) !== scheduleConfigKey(base as typeof previous))) {
+        throw new Error("规则已在其他窗口更新，请重新打开后再修改。");
+      }
+      const saved = this.store.background.updateSchedule(id, input, Date.now());
+      recordManualScheduleRevision(this.store, previous, saved, this.cloudService.getStatusSnapshot().user?.id ?? "local", this.connectors);
+      return saved;
+    });
+  }
+
   private handleAutomationTaskFinished(taskId: string, status: RunStatus, finalText: string, output?: ActiveRun["scheduleOutput"]) {
     try {
       this.deliveries.finished(taskId, status, finalText, output);
+      finishScheduleEvidence(this.store, this.cloudService.getStatusSnapshot().user?.id ?? "local", taskId, status, finalText, output?.hash);
     } catch {
       // A missing rule or local receipt failure must not interrupt task completion.
     }

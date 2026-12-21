@@ -368,7 +368,7 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * 60 * 60 * 1000;
 const VALID_CADENCES = new Set<TaskScheduleCadence>(["once", "hourly", "daily", "weekdays", "weekly"]);
 
-function scheduleClock(timeZone: string) {
+export function scheduleClock(timeZone: string) {
   const formatter = new Intl.DateTimeFormat("en-GB", {
     timeZone,
     year: "numeric", month: "2-digit", day: "2-digit",
@@ -398,7 +398,7 @@ function assertSchedule(input: ScheduleInput) {
   }
 }
 
-function instantForLocalTime(clock: ReturnType<typeof scheduleClock>, local: number) {
+export function instantForLocalTime(clock: ReturnType<typeof scheduleClock>, local: number) {
   // Probe both sides of a possible offset transition. Repeated times use the first occurrence.
   // A skipped time keeps its minutes by moving forward by the size of the gap.
   const probes = [local - DAY, local, local + DAY];
@@ -459,6 +459,17 @@ export function computeScheduleOccurrences(
 }
 
 const occurrences = computeScheduleOccurrences;
+
+/** A preview and the eventual write must agree on whether the next result is a new baseline. */
+export function scheduleResetsBaseline(current: TaskSchedule, next: ScheduleInput): boolean {
+  return current.text !== next.text || current.targetAgentId !== next.targetAgentId
+    || current.projectId !== (next.projectId ?? undefined) || current.toolId !== next.toolId
+    || current.toolInputJson !== next.toolInputJson || current.toolGateMode !== next.toolGateMode
+    || current.playbookId !== next.playbookId || !!current.useSavedPrompt !== !!next.useSavedPrompt
+    || JSON.stringify(current.variableValues ?? {}) !== JSON.stringify(next.variableValues ?? {})
+    || current.notifyConnectorBindingId !== next.notifyConnectorBindingId
+    || current.notifyExternalChatId !== next.notifyExternalChatId;
+}
 
 export class BackgroundStore {
   private readonly db: DatabaseSync;
@@ -1680,7 +1691,7 @@ export class BackgroundStore {
   }
 
   // Versions of the same imported rule can coexist for different projects or inputs.
-  private assertDistinctSchedule(schedule: TaskSchedule) {
+  assertDistinctSchedule(schedule: TaskSchedule) {
     if (!schedule.packRuleId) return;
     const source = (s: TaskSchedule) => {
       const input = s.toolInputJson || "{}";
@@ -1714,7 +1725,7 @@ export class BackgroundStore {
       .run(Number(enabled), nextAt, at, id);
   }
 
-  updateSchedule(id: string, input: ScheduleInput, at: number) {
+  updateSchedule(id: string, input: ScheduleInput, at: number, options?: { replaceConfig: true }) {
     const schedule = this.schedule(id);
     assertSchedule(input);
     const timingChanged = schedule.startsAt !== input.startsAt || schedule.timeZone !== input.timeZone ||
@@ -1728,35 +1739,38 @@ export class BackgroundStore {
       }
     }
     const channelId = input.channelId ?? schedule.channelId ?? DEFAULT_CHANNEL_ID;
-    const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : schedule.targetAgentId;
+    // Ordinary editor patches inherit omitted fields. A historical configuration
+    // is complete, including the absence of a tool, variables or destination.
+    const fallback: Partial<ScheduleInput> = options?.replaceConfig ? {} : schedule;
+    const targetAgentId = input.targetAgentId !== undefined ? input.targetAgentId : fallback.targetAgentId;
     const workflowMode = input.workflowMode ?? schedule.workflowMode ?? "single";
     const requireApprovalOnWrite = input.requireApprovalOnWrite ?? schedule.requireApprovalOnWrite ?? true;
     const playbookId = input.playbookId !== undefined
       ? (input.playbookId?.trim() || null)
-      : (schedule.playbookId ?? null);
+      : (fallback.playbookId ?? null);
     const projectId = input.projectId !== undefined
       ? (input.projectId?.trim() || null)
       : (schedule.projectId ?? null);
     const toolId = input.toolId !== undefined
       ? (input.toolId?.trim() || null)
-      : (schedule.toolId ?? null);
+      : (fallback.toolId ?? null);
     const toolInputJson = input.toolInputJson !== undefined
       ? (input.toolInputJson?.trim() || null)
-      : (schedule.toolInputJson ?? null);
+      : (fallback.toolInputJson ?? null);
     const toolGateMode = input.toolGateMode !== undefined
       ? (input.toolGateMode ?? null)
-      : (schedule.toolGateMode ?? null);
+      : (fallback.toolGateMode ?? null);
     const notifyConnectorBindingId = input.notifyConnectorBindingId !== undefined
       ? (input.notifyConnectorBindingId?.trim() || null)
-      : (schedule.notifyConnectorBindingId ?? null);
+      : (fallback.notifyConnectorBindingId ?? null);
     const notifyExternalChatId = input.notifyExternalChatId !== undefined
       ? (input.notifyExternalChatId?.trim() || null)
-      : (schedule.notifyExternalChatId ?? null);
+      : (fallback.notifyExternalChatId ?? null);
     const onlyNotifyOnChange = input.onlyNotifyOnChange !== undefined
       ? Number(Boolean(input.onlyNotifyOnChange))
-      : Number(Boolean(schedule.onlyNotifyOnChange));
+      : Number(Boolean(fallback.onlyNotifyOnChange));
     const config = {
-      ...scheduleConfig({ ...schedule, ...input }),
+      ...scheduleConfig({ ...fallback, ...input }),
       ...(schedule.packRuleId ? { packRuleId: schedule.packRuleId } : {}),
     };
     if (schedule.enabled) this.assertDistinctSchedule({
@@ -1767,13 +1781,12 @@ export class BackgroundStore {
       if (schedule.setupRequired?.includes("input") && !toolInputJson) throw new Error("请先配置小工具输入。");
       assertScheduleReady({ ...config, text: input.text, toolId: toolId ?? undefined });
     }
-    const sourceChanged = (schedule.toolId ?? null) !== toolId || (schedule.toolInputJson ?? null) !== toolInputJson
-      || (schedule.projectId ?? null) !== projectId || (schedule.toolGateMode ?? null) !== toolGateMode;
-    const analysisChanged = sourceChanged || input.text !== schedule.text || (schedule.playbookId ?? null) !== playbookId
-      || targetAgentId !== schedule.targetAgentId || JSON.stringify(config.variableValues ?? {}) !== JSON.stringify(schedule.variableValues ?? {});
-    const destinationChanged = (schedule.notifyConnectorBindingId ?? null) !== notifyConnectorBindingId
-      || (schedule.notifyExternalChatId ?? null) !== notifyExternalChatId;
-    const clearBaseline = Number(analysisChanged || destinationChanged);
+    const clearBaseline = Number(scheduleResetsBaseline(schedule, {
+      ...input, ...config, targetAgentId, projectId, toolId: toolId ?? undefined,
+      toolInputJson: toolInputJson ?? undefined, toolGateMode: toolGateMode ?? undefined,
+      playbookId: playbookId ?? undefined, notifyConnectorBindingId: notifyConnectorBindingId ?? undefined,
+      notifyExternalChatId: notifyExternalChatId ?? undefined,
+    }));
     this.db.prepare(`UPDATE task_schedules SET title = ?, text = ?, starts_at = ?, time_zone = ?, cadence = ?,
       project_id = ?, channel_id = ?, target_agent_id = ?, workflow_mode = ?, require_approval_on_write = ?,
       playbook_id = ?, tool_id = ?, tool_input_json = ?, tool_gate_mode = ?, notify_connector_binding_id = ?, notify_external_chat_id = ?, only_notify_on_change = ?,

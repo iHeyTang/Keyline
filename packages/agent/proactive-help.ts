@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentStore } from "./store.ts";
-import type { ProactiveHint, ProactiveKind, ProactiveResource, ProactiveSample } from "./proactive-types.ts";
+import type { ConnectorManager } from "./connectors/connector-manager.ts";
+import type { TaskSchedule } from "./protocol.ts";
+import { scheduleEvidenceMatches } from "./schedule-evidence.ts";
+import { handleScheduleRevision, type ScheduleRevisionPatch } from "./schedule-revisions.ts";
+import { scheduleSuggestion, isScheduleSource } from "./schedule-intent.ts";
+import type { ProactiveHint, ProactiveKind, ProactiveResource, ProactiveSample, ProactiveSuggestion } from "./proactive-types.ts";
 import { day, mayOffer, opaque, readPreferences, recordReaction, type HelpPreferences } from "./proactive-policy.ts";
 import { withOrigins } from "./proactive-origin.ts";
 import { detectProactiveRefinement } from "./proactive-refine.ts";
@@ -230,7 +235,35 @@ export class ProactiveHelp {
     this.store.workspace.setWorkspaceSettingJson(scope,prefs);
   }
 
-  request(args:Record<string,unknown>, account:string, now = Date.now()) {
+  // All automatic suggestions share the same quiet periods, including the automation center.
+  // The patch and the user correction stay out of the preference ledger.
+  scheduleOffer(account:string, current:TaskSchedule, revision:string, patch:ScheduleRevisionPatch,
+    reason:string, eventId:string, explicit:boolean, evidence:string[], now:number, locale?:unknown) {
+    const orgId = this.store.workspace.getActiveOrganizationId();
+    if (!orgId || current.orgId !== orgId) return null;
+    const scope = "local_help."+opaque(account,orgId);
+    const prefs = readPreferences(this.store.workspace.getWorkspaceSettingJson<HelpPreferences>(scope),now);
+    const kind = "schedule";
+    const target = opaque(kind,current.id);
+    const topic = opaque("schedule-change",current.id);
+    const id = opaque(eventId,topic);
+    if (!mayOffer(prefs,{id,topic,kind},now)) return null;
+    const ticket = randomUUID();
+    this.offered.set(ticket,{scope,id,topic,kind,expires:now+day,intent:"revise",target});
+    if (this.offered.size>96) this.offered.delete(this.offered.keys().next().value!);
+    const last = prefs.recent.filter(item => item.topic===topic).at(-1);
+    const collapsed = last?.action === "collapsed" && now-last.at < day;
+    const description = locale !== "en-US" ? reason
+      : explicit ? "Review the new settings before changing this schedule."
+      : evidence.length ? "You made similar requests on different runs of this schedule."
+      : "Recent runs repeated results. Check which ones would change.";
+    return { ticket, mode:prefs.mode, collapsed, projectId:current.projectId,
+      schedule:{ revision,patch,explicit },
+      suggestion: { kind, intent:"revise", existingId:current.id, title:current.title, key:topic,
+        reason:description,brief:"",evidence:evidence.map(item => opaque(item)) } satisfies ProactiveSuggestion };
+  }
+
+  request(args:Record<string,unknown>, account:string, now = Date.now(), manager?:ConnectorManager) {
     const orgId = this.store.workspace.getActiveOrganizationId();
     if (!orgId || orgId !== args.orgId) return null;
     const scope = "local_help."+opaque(account,orgId);
@@ -249,7 +282,19 @@ export class ProactiveHelp {
     const runId = typeof args.runId === "string" ? args.runId : undefined;
     const taskId = typeof args.taskId === "string" ? args.taskId : undefined;
     if (!!runId === !!taskId) return null;
-    const inputs = this.samples(orgId,{runId,taskId},now);
+    const source = {runId,taskId};
+    const proposed = scheduleSuggestion(this.store,orgId,source,now,this.db,account);
+    if (proposed) {
+      const { current,patch,reason,explicit,evidence,eventId,rootTaskId } = proposed;
+      if (rootTaskId && !scheduleEvidenceMatches(this.store,account,current,rootTaskId)) return null;
+      try {
+        const detail = handleScheduleRevision(this.store,{action:"get",orgId,id:current.id},account,manager);
+        if ("current" in detail) return this.scheduleOffer(account,current,detail.revision,patch,reason,eventId,explicit,evidence,now,args.locale);
+      } catch { /* An incomplete, moved or sensitive configuration cannot be suggested. */ }
+      return null;
+    }
+    if (isScheduleSource(this.db,orgId,source)) return null;
+    const inputs = this.samples(orgId,source,now);
     if (!inputs) return null;
     const {current:row,history} = inputs;
     if (now-row.finished > day || row.finished > now + 60_000 || !row.result?.trim() || manualCard.test(row.result)

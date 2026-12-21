@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ProactiveKind, ProactiveSuggestion } from "../../packages/agent/proactive-types.ts";
 import type { ReuseSource } from "../shared/proactive-revision";
 import { useI18n } from "../shared/i18n";
+import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { ProactiveRevision } from "./ProactiveRevision";
 import { ProactiveTool } from "./ProactiveTool";
 import { ProactiveDraft } from "./ProactiveDraft";
@@ -17,12 +18,15 @@ type Offer = {
   projectId?: string;
   agentId?: string;
   channelId?: string;
+  schedule?: ScheduleProposal;
   suggestion: ProactiveSuggestion;
 };
 type Reaction = "shown" | "later" | "never" | "tried" | "collapsed" | "saved";
 export const ProactiveActions = createContext<{
   open: (kind: ProactiveKind, id: string, reuse?: ReuseSource) => void;
   saved: () => void;
+  openTask?: (id:string)=>void;
+  editSchedule?: (id:string)=>void;
 } | null>(null);
 
 function request<T>(args: Record<string, unknown>) {
@@ -62,7 +66,27 @@ export function ProactiveHelp({ orgId, runId, taskId, stream }: Source) {
   return orgId && offer ? <Suggestion key={offer.ticket} orgId={orgId} offer={offer} stream={stream} /> : null;
 }
 
-function Suggestion({ orgId, offer, stream }: { orgId: string; offer: Offer; stream?: HTMLElement | null }) {
+// Load once per visible set of rules. A workspace refresh must not erase an in-progress review.
+export function ScheduleInsight({orgId,ids,onTask}:{orgId?:string | null;ids:string[];onTask:(id:string)=>void}) {
+  const {locale}=useI18n();
+  const [offer,setOffer]=useState<Offer|null>(null);
+  const scope=JSON.stringify(ids);
+  useEffect(()=>{
+    setOffer(null);
+    if(!orgId || !ids.length || !isTauri())return;
+    let live=true;
+    const refresh=()=>void scheduleRequest<Offer|null>({orgId,action:"insights",ids,locale}).then(next=>{
+      if(live)setOffer(next);
+    }).catch(()=>{if(live)setOffer(null);});
+    refresh();
+    const stop=listen("proactive-preferences-changed",refresh).catch(()=>undefined);
+    return ()=>{live=false;void stop.then(f=>f?.());};
+  },[orgId,scope,locale]);
+  return orgId && offer && ids.includes(offer.suggestion.existingId ?? "")
+    ? <Suggestion key={offer.ticket} orgId={orgId} offer={offer} onTask={onTask}/> : null;
+}
+
+function Suggestion({ orgId, offer, stream, onTask }: { orgId: string; offer: Offer; stream?: HTMLElement | null; onTask?:(id:string)=>void }) {
   const { tr } = useI18n();
   const actions = useContext(ProactiveActions);
   const { suggestion, ticket } = offer;
@@ -71,7 +95,7 @@ function Suggestion({ orgId, offer, stream }: { orgId: string; offer: Offer; str
   const [updated, setUpdated] = useState(false);
   // Keep the answer in sight in shallow panes, even for a live calculation.
   const [expanded, setExpanded] = useState(() => intent !== "reuse" && !offer.collapsed
-    && (offer.mode === "prepare" || (kind === "calculator" && (stream?.clientHeight ?? window.innerHeight) >= 480)));
+    && (offer.schedule?.explicit || offer.mode === "prepare" || (kind === "calculator" && (stream?.clientHeight ?? window.innerHeight) >= 480)));
   const [visited, setVisited] = useState(expanded);
   const [hidden, setHidden] = useState(false);
   const [saved, setSaved] = useState<{ kind: ProactiveKind; id?: string }>();
@@ -215,7 +239,11 @@ function Suggestion({ orgId, offer, stream }: { orgId: string; offer: Offer; str
       </button>}
     </div>}
     {visited && <div hidden={!expanded} className="ph-body">
-      {intent === "revise" && existingId && (kind === "partner" || kind === "shortcut") ?
+      {intent === "revise" && existingId && kind === "schedule" && offer.schedule ?
+        <ScheduleRevision id={existingId} orgId={orgId} proposal={offer.schedule} ticket={ticket}
+          onBusy={setWorking} onTask={onTask ?? actions?.openTask} onClose={collapse}
+          onChanged={()=>{setUpdated(true);actions?.saved();}}/>
+        : intent === "revise" && existingId && (kind === "partner" || kind === "shortcut") ?
         <ProactiveRevision id={existingId} kind={kind} orgId={orgId} projectId={offer.projectId}
           ticket={ticket} additions={suggestion.brief} onBusy={setWorking}
           onClose={collapse} onChanged={() => { setUpdated(true); actions?.saved(); }}/>
