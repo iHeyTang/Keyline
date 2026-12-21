@@ -184,7 +184,7 @@ export function McpAccountControls({ plugin, account, identity, run, auth }: {
             {test && !identity?.error && <p role="status">{tr("连接正常，已识别 {n} 个工具。", "Connected. Found {n} tools.", { n: test.toolCount })}</p>}
             {!label && account.mcpDiscovery && <p>{test || codex ? tr("服务未提供账号名称。", "The service did not return an account name.")
               : tr("测试连接时会尝试只读查询当前账号。", "Testing will try to read the current account name.")}</p>}
-            <p>{tr("在伙伴的「应用账号与操作授权」中选择允许使用的工具。", "Choose tools under Application accounts and action grants in partner settings.")}</p>
+            <p>{tr("在伙伴的「外部平台连接」中展开此平台，选择允许使用的操作。", "Expand this platform under External Connections in partner settings to grant operation access.")}</p>
           </>}
           <div className="kl-mcp-actions">
             <button type="button" className="kl-mcp-link" onClick={() => setConfirm("disconnect")}>

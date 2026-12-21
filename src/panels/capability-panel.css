@@ -292,3 +292,71 @@
   .kl-mcp-sources { grid-column: 1 / -1; }
   .kl-mcp-actions > button { flex: 1 1 100%; }
 }
+
+/* This panel sits in the normal settings scroll area. */
+.kl-cap.kl-cap-partner {
+  overflow: visible;
+  padding: 10px 0 0;
+}
+
+.kl-cap-partner > fieldset {
+  max-width: none;
+  gap: 8px;
+}
+
+.kl-cap-partner .kl-cap-account {
+  min-height: 32px;
+  gap: 6px 12px;
+}
+
+.kl-cap-account-title {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kl-cap-partner .kl-cap-account > select {
+  max-width: 430px;
+  padding: 4px 8px;
+  background: var(--keyline-surface-input);
+  border: 1px solid var(--keyline-surface-border);
+}
+
+.kl-cap-partner .kl-cap-account button {
+  padding-inline: 8px;
+  border: 1px solid var(--keyline-surface-border);
+}
+
+.kl-cap-partner .kl-cap-grants {
+  display: flex;
+  gap: 10px;
+}
+
+.kl-cap-partner .kl-cap-grants .kl-cap-block {
+  gap: 7px;
+  padding-top: 10px;
+}
+
+.kl-cap-partner .kl-cap-grants select,
+.kl-cap-partner .kl-cap-grants input:not([type="checkbox"]) {
+  max-width: 480px;
+}
+
+.kl-cap-partner .kl-cap-grant-submit button {
+  width: fit-content;
+  padding-inline: 12px;
+}
+
+.kl-cap-partner .kl-cap-support {
+  display: block;
+  padding: 5px 0 2px;
+}
+
+.kl-cap-partner .kl-cap-support > summary {
+  font-weight: 500;
+  min-height: 24px;
+}
+
+.kl-cap-partner .kl-cap-support[open] > :not(summary) {
+  margin-inline-start: 14px;
+}
