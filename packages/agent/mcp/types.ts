@@ -172,6 +172,8 @@ export interface McpRunGrant {
   piAttachmentIds?: readonly string[];
   /** A bound repair worktree. The host must still validate the live task before every file operation. */
   piProjectEdit?: boolean;
+  /** Host-defined tool ceiling for a specialized run. An empty list permits no tools. */
+  nativeToolAllowlist?: readonly string[];
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
   hotContext?: McpHotContextHints;

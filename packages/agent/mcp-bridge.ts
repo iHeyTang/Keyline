@@ -465,10 +465,18 @@ export class LocalMcpBridge {
     }
   }
 
+  private withinToolLimits(grant: McpRunGrant, name: string, args?: Record<string, unknown>) {
+    return (grant.nativeToolAllowlist?.includes(name) ?? true) &&
+      (this.callbacks.allowsNativeTool?.(grant, name, args) ?? true);
+  }
+
   private toolsForGrant(grant: McpRunGrant): McpToolDescriptor[] {
     const catalog = this.catalogForGrant(grant);
-    const ceiling = this.callbacks.allowsNativeTool;
-    if (ceiling) return catalog.exposedTools.filter(t => catalog.authorizedTools.has(t.name) && ceiling(grant, t.name));
+    if (grant.nativeToolAllowlist || this.callbacks.allowsNativeTool) {
+      return catalog.exposedTools.filter(t =>
+        catalog.authorizedTools.has(t.name) && this.withinToolLimits(grant, t.name),
+      );
+    }
     const builtInNames = new Set<string>(catalog.authorizedTools.keys());
     const pluginTools = this.pluginToolsForGrant(grant, builtInNames);
     if (pluginTools.length === 0) return catalog.exposedTools;
@@ -608,8 +616,8 @@ export class LocalMcpBridge {
         const catalog = this.catalogForGrant(grant);
 
         try {
-          const ceiling = this.callbacks.allowsNativeTool;
-          if (ceiling && (!catalog.authorizedTools.has(name) || !ceiling(grant, name, args))) {
+          if ((grant.nativeToolAllowlist || this.callbacks.allowsNativeTool) &&
+              (!catalog.authorizedTools.has(name) || !this.withinToolLimits(grant, name, args))) {
             throw new Error("此工作区未授权该工具或参数。");
           }
           if (name === "keyline_toolset_help") {
