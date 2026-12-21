@@ -2215,7 +2215,7 @@ export class KeylinePluginRegistry {
     if (!manifest.contributes.provider) return;
     const dir=this.packageDirFor(manifest.slug);
     if (!lstatSync(dir).isDirectory()) throw new Error("连接器插件路径无效");
-    return readProvider(dir,collectPluginDirectoryEntries(dir,"installed"));
+    return readProvider(dir,collectPluginDirectoryEntries(dir,"installed"),this.state.get(manifest.slug)?.installDigest);
   }
 
   loadInstalledPlugins(): KeylinePluginRecord[] {

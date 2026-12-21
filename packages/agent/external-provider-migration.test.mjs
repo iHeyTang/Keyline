@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
+import { packageDigest, verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { migrateConnectorProviders } from "./connectors/provider-migration.ts";
 import { providers, replaceProvider } from "./connectors/provider-runtime.ts";
+import { historicalProviderPins, providerPins } from "./connectors/provider-trust.ts";
 // Deliberately resolve the archives without loading the preinstalled test fixture.
 import { providerPacks as directory } from "./connectors/provider-test-packs.mjs";
-import { buildChecksumsDocument, createZipArchive, extractZipArchive } from "./ktool-zip.ts";
+import { buildChecksumsDocument, createZipArchive, extractZipArchive, sha256Hex } from "./ktool-zip.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { KeylinePluginRegistry } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
@@ -206,6 +208,55 @@ test("six native providers retain accounts, original secret keys, bindings, mess
       }
       assert.deepEqual(snapshot(store), before);
       assert.ok((await manager.listPartnerConnectors()).every(({ endpoint }) => endpoint.hasSecret));
+    });
+  });
+});
+
+test("reviewed historical providers load only for their existing installation and upgrade in place", async t => {
+  // Simulate a host update in this test process without shipping an old executable.
+  const index = providerPins.findIndex(pin => pin.id === "github");
+  const current = providerPins[index];
+  const next = archive(current.id);
+  const entries = extractZipArchive(next);
+  verifyProviderPackage(current.slug, current.id, entries);
+  const files = entries.filter(e => e.name !== "checksums.json");
+  const manifest = files.find(e => e.name === "manifest.json");
+  const release = JSON.parse(manifest.data);
+  manifest.data = Buffer.from(JSON.stringify({ ...release, version: "0.9.0" }));
+  files.push({ name: "checksums.json", data: Buffer.from(JSON.stringify(buildChecksumsDocument(files))) });
+  const old = createZipArchive(files);
+  const previous = { ...current, digest: packageDigest(files), sha256: sha256Hex(old) };
+  const historySize = historicalProviderPins.length;
+  t.after(() => {
+    providerPins[index] = current;
+    historicalProviderPins.length = historySize;
+  });
+  const dir = dataFolder(t);
+  const vault = new Map();
+  providerPins[index] = previous;
+  await open(dir, vault, async (store, manager) => {
+    seed(store, vault, [current.id]);
+    await load(store, manager, registry => registry.importPlugin({ archiveBuffer: old }));
+  });
+
+  providerPins[index] = current;
+  historicalProviderPins.push(previous);
+  assert.throws(() => verifyProviderPackage(current.slug, current.id, files, current.digest), /无法验证连接器插件/);
+  const modified = files.map(f => f === manifest ? { ...f, data: Buffer.concat([f.data, Buffer.from("\n")]) } : f);
+  assert.throws(() => verifyProviderPackage(current.slug, current.id, modified, packageDigest(modified)), /无法验证连接器插件/);
+  await open(dir, vault, async (store, manager) => {
+    const before = snapshot(store);
+    assert.deepEqual(await migrateConnectorProviders(store, { directory }), { installed: [], missing: [] });
+    await load(store, manager, async registry => {
+      assert.equal(manager.getPlatformMeta(current.id)?.pluginVersion, "0.9.0");
+      await assert.rejects(registry.importPlugin({ archiveBuffer: old }), /无法验证连接器插件/);
+      await registry.togglePlugin(current.slug, false);
+      const upgraded = await registry.importPlugin({ archiveBuffer: next });
+      assert.equal(upgraded.enabled, false);
+      assert.equal(manager.hasPlatform(current.id), false);
+      await registry.togglePlugin(current.slug, true);
+      assert.equal(manager.getPlatformMeta(current.id)?.pluginVersion, release.version);
+      assert.deepEqual(snapshot(store), before);
     });
   });
 });

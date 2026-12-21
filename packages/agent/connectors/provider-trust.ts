@@ -43,3 +43,16 @@ export const providerPins: readonly ProviderPin[] = [
     "digest": "373b9dfd355467f89fbb4d263dbc78b5c9af66de142a677307e7aa8f3b07d4d1"
   }
 ];
+
+// Reviewed releases that may keep running in existing installations only.
+// New installs, automatic migrations and updates use providerPins above.
+export const historicalProviderPins: readonly ProviderPin[] = [
+  {
+    // GitHub 1.0.0
+    id: "github",
+    slug: "keyline-provider-github",
+    filename: "keyline-provider-github.kplugin",
+    sha256: "2caaa3de9e3e803de6c818ccafa3916f7661e8971a14860a644f85bb8f8ca4f9",
+    digest: "4806c4c0a346521584d80ed1ab05a8f6cfc853f3547ee6047ee3231fd10fc997",
+  },
+];
