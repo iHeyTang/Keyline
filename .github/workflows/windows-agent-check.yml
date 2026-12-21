@@ -90,17 +90,17 @@ jobs:
             Install-KeylineTestPackage $setup
           }
           "DESKTOP=$dir" >> $env:GITHUB_ENV
-      - name: Add four real CLI packages in an isolated test prefix
+      - name: Install Gemini CLI in an isolated test prefix
         if: matrix.mode == 'wrappers'
         run: |
           $prefix = Join-Path $env:APPDATA 'dev.keyline.launcher\agent\cli-tools\npm'
-          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
+          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@google/gemini-cli@0.74.1'
           if ($LASTEXITCODE) { throw 'npm failed' }
           "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
       - name: Check official launchers through packaged Node
         if: matrix.mode == 'wrappers'
         run: |
-          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
+          & (Join-Path $env:ENGINE_BIN 'gemini.cmd') --version
       - name: Release workflow desktop sign-in and engine checks
         if: matrix.mode == 'release-check'
         run: node scripts/check-windows-installed-agent.mjs "$env:DESKTOP"

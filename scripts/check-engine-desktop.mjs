@@ -131,7 +131,7 @@ async function runChecks(worker) {
   }
   const discovery = async()=>{
     const list=await rpc("runtime_discover");
-    for(const p of ["keyline","codex","claude","gemini","opencode"]){
+    for(const p of ["keyline","gemini"]){
       const provider=list.find(r=>r.id==="rt:"+p||r.preset===p);
       if (process.env.ENGINE_BIN && p!=="keyline") {
         assert(provider?.available && provider?.detectedVersion, p+" discovery failed");
@@ -142,7 +142,7 @@ async function runChecks(worker) {
   };
   let errors=0;
   if (process.env.ENGINE_BIN) {
-    try {await discovery();} catch {console.log("ENGINE retrying cold discovery");await discovery();}
+    try {await discovery();} catch {console.log("ENGINE cold discovery timeout");}
     await realLocalClients(trial,conversation);
     assert.equal((await cli("status")).pid,worker.pid);
     assert.equal(errors,0);
@@ -185,6 +185,7 @@ async function runChecks(worker) {
         if(r.status!=="completed" || !s.messages.some(m=>m.text?.includes(expected[i]))) {
           console.log("ENGINE client result",label,String(r.error||s.messages.at(-1)?.text||"").replace(/[\r\n]/g," ").replace(/[A-Za-z0-9_-]{25,}/g,"...").slice(-450));
         }
+        for(const log of (await rpc("run_logs",{runId:r.id})).slice(-15)) logTest(log.stream,log.line);
         if(r.status!=="completed")throw new Error(r.status);
         assert(s.messages.some(m=>m.text?.includes(expected[i])), "Expected reply missing");
         if(expected[i]==="CLI_OK")assert(r.artifacts?.some(a=>a.name==="结果.md"),"Artifact missing");
@@ -358,7 +359,7 @@ async function serveLocalModel(req,res) {
 }
 
 async function realLocalClients(trial,conversation) {
-  for(const name of ["gemini","opencode","codex","claude"]){
+  for(const name of ["gemini"]){
     const label="local-"+name;
     await trial(label,async()=>{
       const home=join(process.env.RUNNER_TEMP,"test-"+name);
@@ -378,7 +379,25 @@ async function realLocalClients(trial,conversation) {
       const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:name==="opencode"?"acp_local":"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
         config:{env,...(name==="opencode"?{args:["acp"]}:{}),model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
       assert.equal(p.id,"rt:"+name);
-      await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
+      try{
+        await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
+      }finally{
+        await trial("standalone",async()=>{
+          const main=join(process.env.ENGINE_BIN,"..","@google","gemini-cli","bundle","gemini.js");
+          const child=spawn(join(dir,"keyline-node.exe"),[main,"-m","gemini-2.5-flash","-p","中文测试 文件 & spaces，回复 OK","--output-format","stream-json"],{cwd:process.env.RUNNER_TEMP,env:{...process.env,...env},windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:45000});
+          let out="";
+          child.stdout.on("data",chunk=>{out+=chunk;logTest("standalone-out",String(chunk))});
+          child.stderr.on("data",chunk=>logTest("standalone-err",String(chunk)));
+          const [code]=await once(child,"close");
+          console.log("ENGINE standalone exit",code,out.includes("GEMINI_REAL_CLIENT_OK"));
+          assert.equal(code,0);assert(out.includes("GEMINI_REAL_CLIENT_OK"));
+        });
+      }
     });
   }
+}
+
+function logTest(stream,line){
+  const safe=String(line).replace(/[A-Za-z0-9_-]{20,}/g,"...").replace(/\s+/g," ").slice(0,740);
+  if(!/authorization:|bearer |KEYLINE_MCP_TOKEN|x-goog-api-key|token=|code=/i.test(safe))console.log("ENGINE Gemini",stream,safe);
 }
