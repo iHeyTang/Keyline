@@ -20,6 +20,7 @@ import {
   type BrowserClickTarget,
   type BrowserDiagnosticsResult,
   type BrowserElementPickerPollResult,
+  type BrowserHostTab,
   type BrowserNavigateAction,
   type BrowserPageContextResult,
   type BrowserPageLocation,
@@ -257,11 +258,22 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
   }
 
   async closeTab(tabId: string): Promise<void> {
-    await this.hostCall("browser_tab_close", { tabId }).catch(() => {});
+    const result = await this.hostCall("browser_tab_close", { tabId }) as { ok?: boolean } | null;
+    if (result?.ok !== true) throw new Error("内置浏览器未确认关闭页签，请重试。");
   }
 
   async closeAllTabs(): Promise<void> {
-    await this.hostCall("browser_tab_close_all", {}).catch(() => {});
+    const result = await this.hostCall("browser_tab_close_all", {}) as { ok?: boolean } | null;
+    if (result?.ok !== true) throw new Error("内置浏览器未确认关闭全部页签，请重试。");
+  }
+
+  async listHostTabs(): Promise<BrowserHostTab[]> {
+    const result = await this.hostCall("browser_tab_list", {});
+    if (!Array.isArray(result) || result.some((tab) => !tab || typeof tab.tabId !== "string"
+      || typeof tab.url !== "string" || typeof tab.title !== "string")) {
+      throw new Error("内置浏览器返回的页签清单无效。");
+    }
+    return result;
   }
 
   async revealTab(payload: BrowserTabRevealPayload): Promise<void> {

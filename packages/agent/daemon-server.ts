@@ -368,12 +368,13 @@ export class AgentDaemonServer {
       let reattached = false;
       if (client.role === "host") {
         const previousHost = this.activeHost;
+        if (previousHost && !previousHost.socket.destroyed) {
+          this.interruptHostCalls();
+          previousHost.socket.end();
+        }
         this.activeHost = client;
         this.hostConnectCount += 1;
         reattached = this.hostConnectCount > 1;
-        if (previousHost && previousHost !== client && !previousHost.socket.destroyed) {
-          previousHost.socket.end();
-        }
       }
 
       this.writePacket(client.socket, {
@@ -397,6 +398,7 @@ export class AgentDaemonServer {
 
     // Host reply to an in-flight daemon -> host call
     if (typeof packet.hostReply === "string") {
+      if (this.activeHost !== client) return;
       const pending = this.pendingHostCalls.get(packet.hostReply);
       if (!pending) return;
       this.pendingHostCalls.delete(packet.hostReply);
@@ -481,7 +483,14 @@ export class AgentDaemonServer {
 
     if (this.activeHost !== client) return;
     this.activeHost = null;
+    this.interruptHostCalls();
 
+    try {
+      this.options.onHostDisconnected?.();
+    } catch { /* non-fatal */ }
+  }
+
+  private interruptHostCalls(): void {
     // Re-queue retryable in-flight host calls so a hot-swapping UI shell picks them right up.
     for (const [id, pending] of [...this.pendingHostCalls.entries()]) {
       if (this.closed || !pending.retryable) {
@@ -493,10 +502,6 @@ export class AgentDaemonServer {
         this.armHostCallGraceTimer(pending);
       }
     }
-
-    try {
-      this.options.onHostDisconnected?.();
-    } catch { /* non-fatal */ }
   }
 
   private writePacket(socket: net.Socket, value: object): void {
