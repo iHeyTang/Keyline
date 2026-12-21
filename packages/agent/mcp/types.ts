@@ -165,6 +165,8 @@ export interface McpRunGrant {
   externalLink?: ExternalChannelLink;
   /** The host enables scoped read-only terminal inspection for local runs. */
   workspaceInspection?: boolean;
+  /** The host can issue temporary-file ownership for this local run. */
+  workspaceTemporaryFiles?: boolean;
   externalInboundMessageId?: string;
   externalInboundInThread?: boolean;
   externalSupportsThreads?: boolean;

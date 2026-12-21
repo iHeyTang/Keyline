@@ -10,7 +10,9 @@ import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache, classifyAcpPermi
 import {
   classifyDestructiveCommandRisk,
   classifyRuntimePermissionAction,
+  hasUnownedShellRemoval,
   isHighRiskDestructiveCommand,
+  shouldSplitQaAndRemoval,
 } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
@@ -44,7 +46,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
   assert.equal(analysis.hasOtherHighRisk, false);
   assert.equal(isHighRiskDestructiveCommand(realWorldTestScript), false);
 
-  // Under auto_approve, this script executes without interrupting the user
+  // Syntactic temp classification does not grant raw removal in Auto Review.
   assert.equal(
     classifyRuntimePermissionAction(
       "Run superun-macbuild full npm test suite",
@@ -52,7 +54,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
       { CommandLine: realWorldTestScript },
       "auto_approve",
     ).decision,
-    "allow",
+    "ask",
   );
   assert.equal(
     classifyAcpPermissionRequest(
@@ -60,7 +62,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
       { toolCall: { kind: "execute", rawInput: { CommandLine: realWorldTestScript } } },
       "auto_approve",
     ).decision,
-    "allow",
+    "ask",
   );
 
   // Under workspace_write, it asks normally without a red high-risk warning and offers session allow
@@ -77,6 +79,27 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
     buildInspectedPermissionOptions(inspected, "destructive_command").map((o) => o.id),
     ["accept", "accept_session", "decline"],
   );
+});
+
+test("the split policy recognizes removal mixed with local verification", () => {
+  const qa = "xcodebuild -scheme Demo test";
+  const removeSource = "rm -f DemoTests/TempSnapshotTests.swift";
+  assert.equal(shouldSplitQaAndRemoval(["set -eu", "xcodegen generate", qa, removeSource].join("\n")), true);
+  assert.equal(shouldSplitQaAndRemoval(`/bin/zsh -lc 'xcodegen generate && ${qa}; ${removeSource}; xcodegen generate'`), true);
+  assert.equal(shouldSplitQaAndRemoval("xcrun simctl io booted screenshot /tmp/demo.png; unlink src/Demo.swift"), true);
+  assert.equal(shouldSplitQaAndRemoval(qa), false);
+  assert.equal(shouldSplitQaAndRemoval(removeSource), false);
+  assert.equal(shouldSplitQaAndRemoval(`${qa}; rm -f /tmp/foo`), true);
+  assert.equal(shouldSplitQaAndRemoval('xcodegen generate; rm -rf "$OUTPUT"'), true);
+  assert.equal(shouldSplitQaAndRemoval("npm run test; unlink build/report"), true);
+  assert.equal(shouldSplitQaAndRemoval(`${qa}; printf '%s\\n' '${removeSource}'`), false);
+  assert.equal(shouldSplitQaAndRemoval(`${qa}\ncat <<'EXAMPLE'\n${removeSource}\nEXAMPLE`), false);
+  assert.equal(shouldSplitQaAndRemoval(`printf 'fixture\n${removeSource}\n'\n${qa}`), false);
+  assert.equal(hasUnownedShellRemoval("unlink tracked-note.txt"), true);
+  assert.equal(hasUnownedShellRemoval("rm /tmp/demo.swift"), true);
+  assert.equal(hasUnownedShellRemoval("rm -rf build"), true);
+  assert.equal(hasUnownedShellRemoval("command -v rm"), false);
+  assert.equal(hasUnownedShellRemoval("git status --short"), false);
 });
 
 test("classifyDestructiveCommandRisk accepts verified safe_temp variants", () => {
@@ -217,7 +240,7 @@ test("classifyDestructiveCommandRisk fails closed to high_risk for dangerous pat
   }
 });
 
-test("AgentEngine auto-approves safe_temp scripts in auto_approve, scopes workspace_cleanup session grants, and still blocks high_risk", async (t) => {
+test("AgentEngine requires one-time approval for raw cleanup in Auto Review regardless of path tier", async (t) => {
   clearCliInteractiveProtocolCache();
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-rm-risk-");
   const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
@@ -244,21 +267,13 @@ rl.on("line", (line) => {
     promptId = msg.id;
     const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
     if (text.includes("SAFE_TEMP_SCRIPT")) {
-      const cmd = [
-        "set -euo pipefail",
-        "TMPDIR_MB=$(mktemp -d)",
-        "trap 'rm -rf \\"$TMPDIR_MB\\"' EXIT",
-        'cp -R /worktree/app "$TMPDIR_MB/app"',
-        'rm -rf "$TMPDIR_MB/app/node_modules"',
-        'ln -s /main/node_modules "$TMPDIR_MB/app/node_modules"',
-        'cd "$TMPDIR_MB/app" && npm test',
-      ].join("\\n");
+      const cmd = "rm -f /tmp/keyline-output-probe.txt";
       send({
         jsonrpc: "2.0",
         id: "perm-safe-temp",
         method: "session/request_permission",
         params: {
-          toolCall: { title: "Run superun-macbuild full npm test suite", kind: "execute", rawInput: { CommandLine: cmd } },
+          toolCall: { title: "Clean local output probe", kind: "execute", rawInput: { CommandLine: cmd } },
           options: [
             { optionId: "once_opt", kind: "allow_once" },
             { optionId: "always_opt", kind: "allow_always" },
@@ -291,7 +306,7 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
   } else if (msg.id === "perm-dist-1") {
     outcomes.push({ id: msg.id, outcome: msg.result?.outcome });
-    // Second workspace cleanup in same session should auto-approve via session grant
+    // Second workspace cleanup must request its own approval.
     send({
       jsonrpc: "2.0",
       id: "perm-build-2",
@@ -358,24 +373,32 @@ rl.on("line", (line) => {
   });
   const ch = engine.handle("channel_create", { kind: "team", title: "测试频道", primaryAgentId: agent.id });
 
-  // 1. Safe temp-dir test script runs with ZERO popups under auto_approve
+  // 1. A raw command does not acquire authorization from temp-path classification.
   const run1 = engine.handle("send", { requestId: "safe-temp-1", channelId: ch.id, text: "SAFE_TEMP_SCRIPT" });
+  const safeAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.equal(safeAp.detail.command, "rm -f /tmp/keyline-output-probe.txt");
+  assert.deepEqual(safeAp.options.map(option => option.id), ["accept", "decline"]);
+  engine.handle("approval_resolve", { approvalId: safeAp.id, status: "approved", chosenOptionId: "accept" });
   const snap1 = await waitUntil(() => {
     const s = engine.handle("snapshot", { channelId: ch.id });
     const r = s.runs.find((x) => x.id === run1.runId);
     return r && r.status !== "running" ? s : null;
   });
   assert.equal(snap1.runs.find((x) => x.id === run1.runId).status, "completed");
-  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
+  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 1);
 
-  // 2. rm -rf dist asks once with session grant, auto-approves rm -rf build, but STILL blocks rm -rf ~/Documents!
+  // 2. Each subsequent directory removal independently requests approval.
   const run2 = engine.handle("send", { requestId: "ws-high-1", channelId: ch.id, text: "WORKSPACE_THEN_HIGHRISK" });
   const distAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.equal(distAp.detail.command, "rm -rf dist");
-  assert.deepEqual(distAp.options.map((o) => o.id), ["accept", "accept_session", "decline"]);
-  engine.handle("approval_resolve", { approvalId: distAp.id, status: "approved", chosenOptionId: "accept_session" });
+  assert.deepEqual(distAp.options.map((o) => o.id), ["accept", "decline"]);
+  engine.handle("approval_resolve", { approvalId: distAp.id, status: "approved", chosenOptionId: "accept" });
 
-  // rm -rf build auto-approves; next pending approval must be rm -rf ~/Documents with danger options ONLY!
+  const buildAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.equal(buildAp.detail.command, "rm -rf build");
+  assert.deepEqual(buildAp.options.map((o) => o.id), ["accept", "decline"]);
+  engine.handle("approval_resolve", { approvalId: buildAp.id, status: "approved", chosenOptionId: "accept" });
+
   const highAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.equal(highAp.detail.command, "rm -rf ~/Documents");
   assert.deepEqual(highAp.options.map((o) => o.id), ["accept", "decline"]);

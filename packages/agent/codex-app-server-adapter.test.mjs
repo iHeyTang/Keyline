@@ -15,6 +15,7 @@ import {
 } from "./codex-app-server-adapter.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
+import { SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } from "./runtime-permissions.ts";
 
 function makeBaseOptions(dir, executable, overrides = {}) {
   const controller = new AbortController();
@@ -483,6 +484,51 @@ rl.on("line", (line) => {
   await runCodexViaAppServer(opts2, (e) => events2.push(e));
   const comp2 = events2.find((e) => e.type === "completed");
   assert.equal(comp2?.finalText, "来自 turn.items 的兜底回复");
+});
+
+test("Codex Auto Review declines mixed local Xcode verification and source removal without a card", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-split-qa-");
+  trackChildProcesses(t, dir, onCleanup);
+  const mock = join(dir, "mock-codex-split-qa.mjs");
+  writeFileSync(mock, `#!/usr/bin/env node
+import readline from "node:readline";
+const lineReader = readline.createInterface({ input: process.stdin });
+const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
+const command = "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift";
+const results = {};
+lineReader.on("line", line => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") send({ id: message.id, result: { userAgent: "codex/test" } });
+  else if (message.method === "thread/start") send({ id: message.id, result: { thread: { id: "thread-qa" } } });
+  else if (message.method === "turn/start") {
+    send({ id: message.id, result: { turn: { id: "turn-qa", status: "inProgress", items: [] } } });
+    send({ id: "mixed", method: "item/commandExecution/requestApproval", params: {
+      threadId: "thread-qa", turnId: "turn-qa", itemId: "command-id", command,
+    } });
+  } else if (message.id === "mixed") {
+    results.mixed = message.result.decision;
+    send({ id: "legacy", method: "execCommandApproval", params: { command: ["/bin/zsh", "-lc", command] } });
+  } else if (message.id === "legacy") {
+    results.legacy = message.result.decision;
+    send({ method: "turn/completed", params: {
+      threadId: "thread-qa", turn: { id: "turn-qa", status: "completed", error: null,
+        items: [{ type: "agentMessage", id: "answer", text: JSON.stringify(results), phase: "final_answer" }] },
+    } });
+  }
+});
+`, { mode: 0o755 });
+  let approvals = 0;
+  const { options } = makeBaseOptions(dir, mock, {
+    options: { safetyMode: "auto_approve" },
+    request: { onPermissionRequest: async () => { approvals++; return "approved"; } },
+  });
+  const events = [];
+  await runCodexViaAppServer(options, event => events.push(event));
+  assert.equal(approvals, 0);
+  assert.deepEqual(JSON.parse(events.find(event => event.type === "completed").finalText), {
+    mixed: "decline",
+    legacy: { denied: { rejection: SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } },
+  });
 });
 
 test("parseCodexMcpElicitationParams and buildCodexMcpElicitationResponse handle persist modes, form content, and URL mode", () => {
