@@ -27,6 +27,7 @@ import {
 import {
   normalizeEffectPolicy,
   normalizeGovernor,
+  needsSignalBaseline,
   type SignalFlowStore,
 } from "./signal-flow-store.ts";
 import { extractWebWatcherContent } from "./web-watcher.ts";
@@ -452,7 +453,20 @@ function usesProviderPoll(flow:SignalFlowRule) {
   return providers.some(p => p.capability?.slug === slug && p.capability.pollInput);
 }
 
+/** Only the local host receives these short-lived observations. Persist safe digests,
+ * never the event payload, user-supplied predicate values or runtime errors. */
+export interface SignalDecision {
+  flow: SignalFlowRule;
+  signal: ExternalSignal;
+  at: number;
+  outcome: "seeded" | "skipped" | "queued" | "batched" | "dispatched" | "updated_linked" | "error";
+  reason: string;
+  taskId?: string;
+  batch?: ExternalSignal[];
+}
+
 export interface SignalFlowEngineDeps extends BundledSignalDeps {
+  onDecision?: (decision: SignalDecision) => void;
   pollPluginSource?: (flow:SignalFlowRule) => Promise<{resourceId:string;fingerprint:string}>;
   store: SignalFlowStore;
   runMicroTool: (params: {
@@ -527,6 +541,12 @@ export class SignalFlowEngine {
     this.setProviderHooks = connectorHooks(deps);
   }
 
+  private recordDecision(flow: SignalFlowRule, signal: ExternalSignal, outcome: SignalDecision["outcome"],
+    reason: string, taskId?: string, batch?: ExternalSignal[]): void {
+    try { this.deps.onDecision?.({flow, signal, outcome, reason, taskId, batch, at:Date.now()}); }
+    catch { /* Receipt collection cannot interfere with an actual dispatch. */ }
+  }
+
   start(): void {
     if (this.closed) return;
     this.sync();
@@ -561,7 +581,8 @@ export class SignalFlowEngine {
     for (const flow of enabled) {
       const intervalSec = this.getPollIntervalSec(flow);
       if (intervalSec === null) continue;
-      if (!this.nextDueAt.has(flow.id) || (!flow.seeded && !flow.consecutiveErrors && usesProviderPoll(flow))) {
+      if (!this.nextDueAt.has(flow.id) || (flow.seeded && flow.lastPolledAt && !this.inFlight.has(flow.id)) ||
+          (!flow.seeded && !flow.consecutiveErrors && (usesProviderPoll(flow) || this.deps.store.hasPendingBaseline(flow.id)))) {
         const due = !flow.seeded
           ? now
           : (flow.lastPolledAt ? flow.lastPolledAt + intervalSec * 1000 : now);
@@ -639,27 +660,27 @@ export class SignalFlowEngine {
   // single local consumer per account and object while linking a new matter.
   private readonly pluginDeliveries = new Map<string, Promise<number>>();
   async ingestConnectorEvent(obs: ConnectorEventObservation): Promise<number> {
-    if (obs.sourceKind !== "feed") return this.routeConnectorEvent(obs);
+    // Capture the subscriptions at arrival. A feed event waiting behind an earlier
+    // delivery must never be routed through a replacement subscription.
+    const flows = this.deps.store.listFlows({enabledOnly:true}).filter(f => f.source.kind === "connector_event");
+    if (this.closed || !flows.length) return 0;
+    if (obs.sourceKind !== "feed") return this.routeConnectorEvent(obs, flows);
     const key = JSON.stringify([obs.endpointId, obs.resourceId || obs.externalChatId,
       obs.resourceId || obs.externalMessageId || obs.externalEventId]);
     const prior = this.pluginDeliveries.get(key);
-    const job = (prior ? prior.catch(() => 0) : Promise.resolve(0)).then(() => this.routeConnectorEvent(obs));
+    const job = (prior ? prior.catch(() => 0) : Promise.resolve(0)).then(() => this.routeConnectorEvent(obs, flows));
     this.pluginDeliveries.set(key, job);
     try { return await job; }
     finally { if (this.pluginDeliveries.get(key) === job) this.pluginDeliveries.delete(key); }
   }
 
-  private async routeConnectorEvent(obs: ConnectorEventObservation): Promise<number> {
+  private async routeConnectorEvent(obs: ConnectorEventObservation, flows: SignalFlowRule[]): Promise<number> {
     if (this.closed) return 0;
-    const flows = this.deps.store
-      .listFlows({ enabledOnly: true })
-      .filter((f) => f.source.kind === "connector_event");
-    if (flows.length === 0) return 0;
 
     let dispatchedTotal = 0;
     let deliveryFailed = false;
     for (const flow of flows) {
-      if (obs.flowDelivery?.completed(flow.id)) continue;
+      if (!this.deps.store.isCurrent(flow) || obs.flowDelivery?.completed(flow.id)) continue;
       if (flow.source.kind !== "connector_event" || usesProviderPoll(flow)) continue;
       const src = flow.source;
       const pluginFlow = isPluginTarget(flow.target);
@@ -724,6 +745,7 @@ export class SignalFlowEngine {
         try {
           validatePluginFlow(flow);
           const res = await this.processSignals(flow, [signal], { seedOnly: false });
+          if (!this.deps.store.isCurrent(flow)) continue;
           if (res.queued) deliveryFailed = true;
           else obs.flowDelivery?.complete(flow.id);
           dispatchedTotal += res.dispatched + res.updatedLinked;
@@ -742,6 +764,7 @@ export class SignalFlowEngine {
         this.deps.onStateChanged?.();
       } else {
         const res = await this.processSignals(flow, [signal], { seedOnly: false });
+        if (!this.deps.store.isCurrent(flow)) continue;
         obs.flowDelivery?.complete(flow.id);
         dispatchedTotal += res.dispatched + res.updatedLinked;
       }
@@ -830,7 +853,7 @@ export class SignalFlowEngine {
       target: flowInput.target,
       effectPolicy: normalizeEffectPolicy(flowInput.effectPolicy),
       // Keep the first-check preview consistent with the source reset in upsertFlow.
-      seeded: !!existing?.seeded && JSON.stringify(existing.source) === JSON.stringify(flowInput.source),
+      seeded: !!existing?.seeded && !needsSignalBaseline(existing, flowInput),
       triggerCount: existing?.triggerCount ?? 0,
       consecutiveErrors: 0,
       createdAt: Date.now(),
@@ -845,7 +868,8 @@ export class SignalFlowEngine {
       if (imported && !portableSourceKey(pseudoFlow.source)) {
         throw new Error(pseudoFlow.source.kind === "web_url" ? "请填写完整的网页地址。" : "请先配置本机来源。");
       }
-      const seedPreview = imported && !pseudoFlow.seeded && "seedExisting" in pseudoFlow.source && pseudoFlow.source.seedExisting;
+      const seedPreview = !pseudoFlow.seeded && ((imported && "seedExisting" in pseudoFlow.source && pseudoFlow.source.seedExisting)
+        || !!existing && (this.deps.store.hasPendingBaseline(existing.id) || needsSignalBaseline(existing, flowInput)));
       const fetched = await this.fetchSignalsFromSource(pseudoFlow, true);
       if (fetched.error) {
         return {
@@ -965,6 +989,10 @@ export class SignalFlowEngine {
     seeded: boolean;
     error?: string;
   }> {
+    const superseded = () => this.closed || !this.deps.store.isCurrent(flow);
+    const cancelled = () => ({ ok:false, fetched:0, dispatched:0, updatedLinked:0, queued:0, skipped:0,
+      seeded:false, error:"事件规则已变更，已停止本轮检查。" });
+    if (superseded()) return cancelled();
     if (flow.filter.packBinding && (!flow.enabled || flow.filter.packBinding.pending)) {
       throw new Error("请先配置并开启事件规则。");
     }
@@ -978,7 +1006,9 @@ export class SignalFlowEngine {
     this.inFlight.add(flow.id);
 
     try {
-      const fetched = await this.fetchSignalsFromSource(flow, forceFresh);
+      const reseed = !flow.seeded && this.deps.store.hasPendingBaseline(flow.id);
+      const fetched = await this.fetchSignalsFromSource(flow, forceFresh || reseed);
+      if (superseded()) return cancelled();
       const now = Date.now();
       if (fetched.error) {
         this.deps.store.recordPollState(flow.id, { polledAt: now, error: fetched.error });
@@ -1001,10 +1031,11 @@ export class SignalFlowEngine {
       }
 
       const wantsSeed = !flow.seeded && Boolean(
-        ("seedExisting" in flow.source && flow.source.seedExisting === true)
+        reseed || ("seedExisting" in flow.source && flow.source.seedExisting === true)
         || usesProviderPoll(flow) || bundledSeedExisting(flow.source),
       );
       const processed = await this.processSignals(flow, fetched.signals, { seedOnly: wantsSeed });
+      if (superseded()) return cancelled();
 
       this.deps.store.recordPollState(flow.id, {
         polledAt: now,
@@ -1027,6 +1058,7 @@ export class SignalFlowEngine {
         seeded: wantsSeed,
       };
     } catch (err) {
+      if (superseded()) return cancelled();
       const msg = errorMessage(err);
       this.deps.store.recordPollState(flow.id, { polledAt: Date.now(), error: msg });
       this.deps.store.recordFlowRun({
@@ -1272,36 +1304,31 @@ export class SignalFlowEngine {
     let lastEventTitle: string | undefined;
 
     for (const signal of signals) {
-      if (this.closed) break;
+      if (this.closed || !this.deps.store.isCurrent(flow)) break;
+      const observe = (outcome: SignalDecision["outcome"], reason: string, taskId?: string) =>
+        this.recordDecision(flow, signal, outcome, reason, taskId);
 
       const filterRes = evaluateSignalFilter(signal, flow.filter);
       if (!filterRes.matched) {
+        observe("skipped", "未满足筛选条件");
         skipped += 1;
         continue;
       }
 
-      // Optional 0-Token micro-tool predicate filter
-      if (flow.filter.filterToolId) {
-        try {
-          const predOut = await this.deps.runMicroTool({
-            toolId: flow.filter.filterToolId,
-            input: { signal, payload: signal.payload },
-            ...(flow.projectId ? { projectId: flow.projectId } : {}),
+      let existing = this.deps.store.getEntityState(flow.id, signal.entityKey);
+
+      // Seed and ignore paths never execute a downstream tool. While ignored, advance
+      // only the observed fingerprint so following an object again won't replay it.
+      if (existing?.status === "ignored" || existing?.status === "suppressed") {
+        if (!isPluginTarget(flow.target) && existing.lastFingerprint !== signal.fingerprint) {
+          this.deps.store.upsertEntityState({
+            sourceId: flow.id, entityKey: signal.entityKey, fingerprint: signal.fingerprint, at: now,
           });
-          const raw = predOut.output;
-          const passed = raw === true || (raw && typeof raw === "object" && (raw as Record<string, unknown>).matched !== false && (raw as Record<string, unknown>).skip !== true);
-          if (!passed) {
-            skipped += 1;
-            continue;
-          }
-        } catch {
-          skipped += 1;
-          continue;
         }
+        observe("skipped", "已忽略此对象");
+        skipped++;
+        continue;
       }
-
-      const existing = this.deps.store.getEntityState(flow.id, signal.entityKey);
-
       if (opts.seedOnly) {
         this.deps.store.upsertEntityState({
           sourceId: flow.id,
@@ -1316,8 +1343,34 @@ export class SignalFlowEngine {
           originRef: signal.originRef,
           at: now,
         });
+        observe("seeded", "只记录现有数据");
         skipped += 1;
         continue;
+      }
+
+      // Optional 0-Token micro-tool predicate filter
+      if (flow.filter.filterToolId) {
+        try {
+          const predOut = await this.deps.runMicroTool({
+            toolId: flow.filter.filterToolId,
+            input: { signal, payload: signal.payload },
+            ...(flow.projectId ? { projectId: flow.projectId } : {}),
+          });
+          if (this.closed || !this.deps.store.isCurrent(flow)) break;
+          existing = this.deps.store.getEntityState(flow.id, signal.entityKey);
+          const raw = predOut.output;
+          const passed = raw === true || (raw && typeof raw === "object" && (raw as Record<string, unknown>).matched !== false && (raw as Record<string, unknown>).skip !== true);
+          if (!passed) {
+            observe("skipped", "未通过工具筛选");
+            skipped += 1;
+            continue;
+          }
+        } catch {
+          if (this.closed || !this.deps.store.isCurrent(flow)) break;
+          observe("error", "筛选工具执行失败");
+          skipped += 1;
+          continue;
+        }
       }
 
       const dedup = classifySignalDedup({
@@ -1329,12 +1382,18 @@ export class SignalFlowEngine {
       });
 
       if (dedup.action !== "new" && dedup.action !== "update_linked") {
+        observe("skipped", dedup.action === "skip_unchanged" ? "内容未变" : dedup.reason);
         skipped += 1;
         continue;
       }
 
       // Batch aggregation window: collect multiple signals into a single aggregated dispatch
       if (flow.governor.batchWindowSec > 0 && dedup.action === "new") {
+        if (existing?.status === "queued" && existing.lastFingerprint === signal.fingerprint) {
+          observe("skipped", "本批次已有此对象，跳过重复记录");
+          skipped++;
+          continue;
+        }
         this.deps.store.upsertEntityState({
           sourceId: flow.id,
           entityKey: signal.entityKey,
@@ -1355,6 +1414,7 @@ export class SignalFlowEngine {
           outcome: "batched",
           summary: `已进入 ${flow.governor.batchWindowSec}s 聚合窗口等待合并处理`,
         });
+        observe("batched", "已进入聚合窗口");
         queued += 1;
         continue;
       }
@@ -1363,40 +1423,49 @@ export class SignalFlowEngine {
       let aiProjectOverride: string | undefined;
       let aiAgentOverride: string | undefined;
       if (flow.filter.aiTriageEnabled && this.deps.aiTriageSignal) {
+        let triage: Awaited<ReturnType<NonNullable<SignalFlowEngineDeps["aiTriageSignal"]>>> | undefined;
         try {
-          const triage = await this.deps.aiTriageSignal({
+          triage = await this.deps.aiTriageSignal({
             flow,
             signal,
             instruction: flow.filter.aiTriageInstruction?.trim() || "判断该信号是否值得触发处理，如属于噪音或无关内容则返回 pass=false。",
           });
-          if (!triage.pass) {
-            this.deps.store.upsertEntityState({
-              sourceId: flow.id,
-              entityKey: signal.entityKey,
-              flowId: flow.id,
-              sourceKind: signal.sourceKind,
-              title: signal.title,
-              sourceUrl: signal.url,
-              fingerprint: signal.fingerprint,
-              status: "completed",
-              originRef: signal.originRef,
-              at: now,
-            });
-            this.deps.store.recordFlowRun({
-              flowId: flow.id,
-              signalEntityKey: signal.entityKey,
-              signalTitle: signal.title,
-              outcome: "skipped",
-              summary: `AI 轻分诊跳过：${triage.reason || "无需处理"}`,
-            });
-            skipped += 1;
-            continue;
-          }
-          aiProjectOverride = triage.suggestedProjectId;
-          aiAgentOverride = triage.suggestedAgentId;
         } catch {
           // Non-fatal: continue with deterministic routing
         }
+        if (this.closed || !this.deps.store.isCurrent(flow)) break;
+        const state = this.deps.store.getEntityState(flow.id, signal.entityKey);
+        if (state?.status === "ignored" || state?.status === "suppressed") {
+          observe("skipped", "已忽略此对象");
+          skipped++;
+          continue;
+        }
+        if (triage && !triage.pass) {
+          this.deps.store.upsertEntityState({
+            sourceId: flow.id,
+            entityKey: signal.entityKey,
+            flowId: flow.id,
+            sourceKind: signal.sourceKind,
+            title: signal.title,
+            sourceUrl: signal.url,
+            fingerprint: signal.fingerprint,
+            status: "completed",
+            originRef: signal.originRef,
+            at: now,
+          });
+          this.deps.store.recordFlowRun({
+            flowId: flow.id,
+            signalEntityKey: signal.entityKey,
+            signalTitle: signal.title,
+            outcome: "skipped",
+            summary: `AI 轻分诊跳过：${triage.reason || "无需处理"}`,
+          });
+          observe("skipped", "未通过 AI 筛选");
+          skipped += 1;
+          continue;
+        }
+        aiProjectOverride = triage?.suggestedProjectId;
+        aiAgentOverride = triage?.suggestedAgentId;
       }
 
       // Governor checks for new dispatches (updating an already-linked active Matter bypasses new-matter cap)
@@ -1426,6 +1495,7 @@ export class SignalFlowEngine {
             ? `已达当日触发上限（${flow.governor.dailyDispatchLimit}），暂存排队`
             : `已达单次扇出上限（${flow.governor.maxDispatchPerRun}），下轮继续`,
         });
+        observe("queued", "触发量达到上限");
         queued += 1;
         continue;
       }
@@ -1453,16 +1523,16 @@ export class SignalFlowEngine {
             outcome: "queued",
             summary: `并发闸门限流（本规则活跃 ${flowActive}/${flow.governor.maxConcurrentActive}，全局 ${globalActive}/${globalSettings.maxConcurrentFlowMatters}），自动排队等待`,
           });
+          observe("queued", "并发数量达到上限");
           queued += 1;
           continue;
         }
       }
 
-      const dispatchOutcome = await this.dispatchSingleSignal(flow, signal, dedup, {
+      const dispatchOutcome = await this.dispatchWithReceipt(flow, signal, dedup, {
         projectOverride: aiProjectOverride,
         agentOverride: aiAgentOverride,
       });
-
       if (dispatchOutcome.kind === "unchanged") { skipped++; continue; }
       if (dispatchOutcome.kind === "updated_linked") {
         updatedLinked += 1;
@@ -1486,13 +1556,20 @@ export class SignalFlowEngine {
 
   private async flushBatchForFlow(flowId: string): Promise<void> {
     const flow = this.deps.store.getFlow(flowId);
+    if (!flow?.enabled || this.closed) return;
     const rows = this.deps.store.drainBatchForFlow(flowId);
-    if (!flow || !flow.enabled || rows.length === 0) return;
+    if (rows.length === 0) return;
 
     const signals: ExternalSignal[] = [];
     for (const row of rows) {
       try {
-        signals.push(JSON.parse(row.signalJson) as ExternalSignal);
+        const signal = JSON.parse(row.signalJson) as ExternalSignal;
+        const state = this.deps.store.getEntityState(flowId, row.entityKey);
+        if (state?.status === "ignored" || state?.status === "suppressed") {
+          this.recordDecision(flow, signal, "skipped", "已忽略此对象");
+          continue;
+        }
+        signals.push(signal);
       } catch {
         // Ignore malformed
       }
@@ -1525,7 +1602,7 @@ export class SignalFlowEngine {
       occurredAt: Date.now(),
     };
 
-    const outcome = await this.dispatchSingleSignal(flow, aggregated, { action: "new" });
+    const outcome = await this.dispatchWithReceipt(flow, aggregated, { action: "new" }, {}, signals);
     for (const sig of signals) {
       this.deps.store.upsertEntityState({
         sourceId: flow.id,
@@ -1549,6 +1626,27 @@ export class SignalFlowEngine {
       lastEventTitle: aggregated.title,
     });
     this.deps.onStateChanged?.();
+  }
+
+  private async dispatchWithReceipt(
+    flow: SignalFlowRule,
+    signal: ExternalSignal,
+    dedup: Extract<SignalDedupDecision, {action:"new"|"update_linked"}>,
+    overrides: {projectOverride?:string; agentOverride?:string},
+    batch?: ExternalSignal[],
+  ) {
+    try {
+      const result = await this.deps.store.dispatch(flow, () => this.dispatchSingleSignal(flow, signal, dedup, overrides));
+      const reason = result.kind === "unchanged" ? "内容未变"
+        : result.kind === "updated_linked" ? "内容变化，续接原任务"
+        : batch ? "合并处理本批事件" : "符合触发条件";
+      this.recordDecision(flow, signal, result.kind === "unchanged" ? "skipped" : result.kind,
+        reason, result.targetKind === "matter" ? result.targetId : undefined, batch);
+      return result;
+    } catch (err) {
+      this.recordDecision(flow, signal, "error", "未能完成派发", undefined, batch);
+      throw err;
+    }
   }
 
   private async dispatchSingleSignal(
