@@ -90,6 +90,18 @@ jobs:
             Install-KeylineTestPackage $setup
           }
           "DESKTOP=$dir" >> $env:GITHUB_ENV
+      - name: Rebuild and test the candidate runtime on the disposable VM
+        shell: pwsh
+        env:
+          KEYLINE_DISABLE_CLI_BRIDGE: '1'
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npm run prepare:runtime -- --runner-only
+          if ($LASTEXITCODE) { throw 'runner failed' }
+          node --experimental-transform-types --test --test-name-pattern="Windows Gemini|falls back cleanly if an ACP" packages/agent/runtime-approvals.test.mjs
+          if ($LASTEXITCODE) { throw 'test failed' }
+          Copy-Item -Force src-tauri/runtime-dist/agent-runner.mjs (Join-Path $env:DESKTOP 'raycast-runtime\agent-runner.mjs')
       - name: Install Gemini CLI in an isolated test prefix
         if: matrix.mode == 'wrappers'
         run: |

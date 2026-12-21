@@ -908,7 +908,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.0" } },
+        params: { clientInfo: { name: "keyline", version: "0.4.1" } },
       })}\n`);
     } catch {
       finish([]);
@@ -2372,7 +2372,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const systemDigest = digestSystemInstructions(systemInstructions);
     const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });
     const fullPrompt = composeCliPrompt(request);
-    const mcpEnvAdditions = prepareCliMcpInjectionEnv({
+    // Windows Gemini rejects system settings from a user-owned task directory.
+    // Pass tools via the session, even if a cold --help probe would time out.
+    const requireGeminiAcp = process.platform === "win32"
+      && request.provider.preset === "gemini"
+      && cfg.mcpInjectMode === "gemini_settings"
+      && (Boolean(request.mcpEndpoint) || extraMcpServers.length > 0)
+      && isUsingDefaultPresetTemplate(request.provider, cfg);
+    const mcpEnvAdditions = requireGeminiAcp ? {} : prepareCliMcpInjectionEnv({
       taskDir: request.taskDir,
       mcpInjectMode: cfg.mcpInjectMode,
       mcpEndpoint: request.mcpEndpoint,
@@ -2537,8 +2544,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     // 3. CLI engines with native ACP (`agy`, `gemini`, `qwen`, `cursor`, `codebuddy`) or Claude control protocol:
     // auto-upgrade interactive runs (and agy MCP runs, since agy print mode lacks --mcp-config)
     // so tool permissions and MCP servers route through Keyline's unified protocol.
-    if ((request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint))) && isUsingDefaultPresetTemplate(request.provider, cfg)) {
-      const detected = detectCliInteractiveProtocol(executable, request.provider.preset);
+    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
+      && isUsingDefaultPresetTemplate(request.provider, cfg);
+    if (requireGeminiAcp || autoDetect) {
+      const detected = requireGeminiAcp
+        ? { kind: "acp" as const, baseArgs: ["--acp"] }
+        : detectCliInteractiveProtocol(executable, request.provider.preset);
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
         if (isAgy) {
@@ -2569,7 +2580,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             },
           },
           (event) => {
-            if (event.type === "failed" && !emittedProgress && !request.signal.aborted) {
+            // Never retry a Gemini tool request through the incompatible settings file.
+            if (event.type === "failed" && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
               acpStartupFailed = true;
               return;
             }
@@ -4527,7 +4539,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.0" },
+            clientInfo: { name: "keyline", version: "0.4.1" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;

@@ -380,8 +380,8 @@ async function realLocalClients(trial,conversation) {
         'model = "gpt-5.4"','model_provider = "local_test"','[model_providers.local_test]','name = "Test fixture"',
         'base_url = "'+serverUrl+'/v1"','wire_api = "responses"','requires_openai_auth = false','supports_websockets = false',
       ].join("\n"));
-      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:"acp_local",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
-        config:{env,args:["--acp"],model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
+      const p=await rpc("runtime_provider_upsert",{id:"rt:"+name,name:label,kind:"cli_process",preset:name,command:join(process.env.ENGINE_BIN,name+".cmd"),
+        config:{env,model:({codex:"gpt-5.4",claude:"sonnet",gemini:"gemini-2.5-flash",opencode:"fixture/keyline"})[name]},available:true});
       assert.equal(p.id,"rt:"+name);
       try{
         console.log("ENGINE configured",p.kind);
