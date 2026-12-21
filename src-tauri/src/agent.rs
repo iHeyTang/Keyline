@@ -2587,6 +2587,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "feishu_doc_comment",
     "signal_flows_list",
     "signal_flow_upsert",
+    "signal_flow_delivery_save",
+    "signal_flow_delivery_inspect",
+    "signal_flow_delivery_retry",
     "signal_flow_set_enabled",
     "signal_flow_delete",
     "signal_flow_poll_now",
@@ -2764,6 +2767,9 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 }
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
+    if method.starts_with("signal_flow_delivery_") {
+        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
+    }
     if method.starts_with("proactive_") || method == "schedule_revision" {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             || (label == "settings" && method == "proactive_settings");
@@ -6987,6 +6993,9 @@ mod tests {
             "proactive_settings"
         ));
         for method in [
+            "signal_flow_delivery_save",
+            "signal_flow_delivery_inspect",
+            "signal_flow_delivery_retry",
             "proactive_tool",
             "proactive_revision",
             "schedule_revision",

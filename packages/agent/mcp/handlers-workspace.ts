@@ -1670,6 +1670,9 @@ export async function handleWorkspaceMcpTool(
         //   but cannot schedule shell commands or POST mutations.
         // - non-readonly command_poll auto-allows read-only probes and gates destructive / external-send commands with Keyline approval.
         if (rawKind === "command_poll") {
+          if (grant.piHostMode && grant.piHostMode !== "local") {
+            throw new Error("外部消息或自动触发任务不能注册命令轮询。");
+          }
           if (isReadOnlyAgent) {
             throw new Error("当前伙伴处于只读安全模式（readonly），禁止创建 command_poll 命令行轮询；请改用 http_poll（GET）、connector_event、file_event、webhook_signal 或 timer。");
           }

@@ -4,8 +4,8 @@ export const providerPins: readonly ProviderPin[] = [
     "id": "github",
     "slug": "keyline-provider-github",
     "filename": "keyline-provider-github.kplugin",
-    "sha256": "9697dc23d20d4b9320d391de628c5bdc90791ebf214d3af87ba9657ebdd38f2b",
-    "digest": "1ee8d3958cdda5f9d5e077ee7ede387b8c0a44cd271c5b4a2a257fedd7d1880b"
+    "sha256": "48d6888cb30edea70635f52fb43611b1cea00a3089b7b4f2d067f299065ab71d",
+    "digest": "53f2dff6975e53b8688a25cd9de8cbf764c7820685e9020485e5ac26555a3c94"
   },
   {
     "id": "feishu",
@@ -47,6 +47,14 @@ export const providerPins: readonly ProviderPin[] = [
 // Reviewed releases that may keep running in existing installations only.
 // New installs, automatic migrations and updates use providerPins above.
 export const historicalProviderPins: readonly ProviderPin[] = [
+  // GitHub 1.1.0
+  {
+    "id": "github",
+    "slug": "keyline-provider-github",
+    "filename": "keyline-provider-github.kplugin",
+    "sha256": "9697dc23d20d4b9320d391de628c5bdc90791ebf214d3af87ba9657ebdd38f2b",
+    "digest": "1ee8d3958cdda5f9d5e077ee7ede387b8c0a44cd271c5b4a2a257fedd7d1880b"
+  },
   {
     // GitHub 1.0.0
     id: "github",

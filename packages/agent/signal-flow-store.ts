@@ -332,7 +332,34 @@ export class SignalFlowStore {
     if (isPluginTarget(input.target) || input.id?.trim().startsWith("flow:plugin:")) {
       throw new Error("请使用本地插件设置管理自动化规则。");
     }
+    if (input.id && this.deliveryEntry("rule", input.id.trim())) throw new Error("此规则带有本机交付授权，请在自动化中编辑。");
     return this.saveFlow(input, now);
+  }
+
+  // Only the local workspace can create a delivery grant. These settings are never
+  // part of a portable flow, a template, an MCP tool argument or a sync payload.
+  saveDeliveryFlow(input: SignalFlowRuleInput) {
+    if (isPluginTarget(input.target) || input.id?.startsWith("flow:plugin:")) throw new Error("无效的交付目标。");
+    return this.saveFlow(input, Date.now());
+  }
+
+  deliveryEntry<T>(kind: "job"|"rule", id: string): T | undefined {
+    const row = this.db.prepare("SELECT value_json FROM signal_flow_settings WHERE key = ?")
+      .get("delivery:" + kind + ":" + id) as {value_json:string}|undefined;
+    return row ? JSON.parse(row.value_json) as T : undefined;
+  }
+
+  saveDeliveryEntry(kind: "job"|"rule", id: string, value: object | null) {
+    const key = "delivery:" + kind + ":" + id;
+    if (value === null) this.db.prepare("DELETE FROM signal_flow_settings WHERE key = ?").run(key);
+    else this.db.prepare("INSERT OR REPLACE INTO signal_flow_settings(key,value_json,updated_at) VALUES(?,?,?)")
+      .run(key,JSON.stringify(value),Date.now());
+  }
+
+  deliveryJobs<T>(flowId?:string) {
+    return this.db.prepare(`SELECT value_json FROM signal_flow_settings WHERE key GLOB 'delivery:job:*'
+      ${flowId ? "AND json_extract(value_json,'$.flowId') = ?" : "AND json_extract(value_json,'$.status') NOT IN ('done','blocked')"}
+      ORDER BY updated_at DESC`).all(...(flowId ? [flowId] : [])).map(row=>JSON.parse(String(row.value_json)) as T);
   }
 
   upsertPluginActionFlow(input: SignalFlowRuleInput, now = Date.now()): SignalFlowRule {
@@ -433,6 +460,7 @@ export class SignalFlowStore {
   setFlowEnabled(id: string, enabled: boolean, now = Date.now()): SignalFlowRule {
     const existing = this.getFlow(id);
     if (!existing) throw new Error(`未找到连线流规则：${id}`);
+    if (enabled && this.deliveryEntry("rule", id)) throw new Error("请在本机重新确认自动交付规则。");
     if (enabled) this.checkImportedFlow(existing, true);
     if (enabled && isPluginTarget(existing.target)) throw new Error("请使用本地插件设置重新授权自动化规则。");
     this.db.prepare(`
@@ -444,6 +472,8 @@ export class SignalFlowStore {
   }
 
   deleteFlow(id: string): { id: string } {
+    this.saveDeliveryEntry("rule",id,null);
+    this.db.prepare("DELETE FROM signal_flow_settings WHERE key GLOB 'delivery:job:*' AND json_extract(value_json,'$.flowId') = ?").run(id);
     this.db.prepare(`DELETE FROM signal_flow_pending_batches WHERE flow_id = ?`).run(id);
     this.db.prepare(`DELETE FROM signal_flow_runs WHERE flow_id = ?`).run(id);
     this.db.prepare(`DELETE FROM signal_entity_states WHERE flow_id = ?`).run(id);

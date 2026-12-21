@@ -50,6 +50,12 @@ async function rpc<T>(endpoint: RuntimeMcpEndpoint, signal: AbortSignal, method:
 // Native descriptions are English. Pick common Chinese intents locally instead
 // of paying for a separate model request to identify a tool.
 const INTENTS = new Map<string, RegExp>([
+  ["project_list_files", /文件|修复|代码|仓库|项目|issue/],
+  ["project_read_file", /文件|修复|代码|仓库|项目|issue/],
+  ["project_write_file", /修改|修复|代码|仓库|项目|issue/],
+  ["shell", /shell|命令|终端|脚本|编[译码]|构建|代码|运行|测试|仓库|修复|\b(?:cli|git|gh|node|npm|python3?|bash|pwd|ls)\b/],
+  ["external_mcp_list", /mcp|外部工具|已挂载/],
+  ["external_mcp_call", /mcp|外部工具|已挂载/],
   ["edit_document", /修改|更改|修订|替换|改成|改为|改一下|编辑文档|edit_document|replace/],
   ["create_document", /文档|工作簿|表格|纪要|简报|幻灯片|制作|汇报|报告|word|excel|ppt|docx|xlsx|pdf/],
   ["analyze_data", /分析|汇总|排序|筛选|统计|分组|清洗|订单|csv|xlsx|json/],
@@ -292,13 +298,17 @@ export class PiTools {
     const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
-    const decision = tool.annotations
+    // These built-ins apply the live grant and action-specific approvals in the host.
+    // Never authorize a plugin or external tool based on its name alone.
+    const hosted = tool.annotations && ["shell", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name);
+    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) return this.block(DENIED);
+    const decision = hosted ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
     if (decision?.decision === "reject") return this.block(DENIED);
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
-    if (count > 1 && !read && !scroll) return this.block("检测到相同的写入请求，已停止以避免重复执行。");
+    if (count > 1 && !read && !scroll && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
     if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
     this.timer.pause();
