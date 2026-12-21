@@ -2764,7 +2764,7 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 }
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
-    if method.starts_with("proactive_") {
+    if method.starts_with("proactive_") || method == "schedule_revision" {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
             || (label == "settings" && method == "proactive_settings");
     }
@@ -6998,7 +6998,15 @@ mod tests {
                 crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
                 method
             ));
-            for surface in ["launcher", "settings", "context", "pinned-tool-test"] {
+            for surface in [
+                "launcher",
+                "settings",
+                "context",
+                "pinned-tool-test",
+                crate::launcher::SCREENSHOT_WINDOW_LABEL,
+                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
+                crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
+            ] {
                 assert!(!is_allowed_workspace_rpc_window(surface, method));
             }
         }
