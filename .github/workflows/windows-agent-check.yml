@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [wrappers]
+        mode: [wrappers, original]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,8 +22,8 @@ jobs:
           node-version: '22'
       - uses: actions/download-artifact@v4
         with:
-          name: Keyline-Windows-Engine-fix
-          run-id: 50848255936
+          name: Keyline-v0.4.1-windows-x64
+          run-id: 50858100989
           github-token: ${{ github.token }}
           path: package
       - uses: actions/download-artifact@v4
@@ -41,8 +41,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
           $dir = Join-Path $env:RUNNER_TEMP '引擎 test\Keyline'
-          $setup = (Get-Item package\Keyline-Setup-0.4.0-win-x64-engine-fix.exe).FullName
-          if ((Get-FileHash $setup).Hash -ne 'd43c0ab045adf90fab08eaaea1790fde1a06ef0566b35fb9ad6767c74d14779a') { throw 'Unexpected test installer' }
+          $setup = (Get-Item package\Keyline-Setup-x86_64-pc-windows-msvc.exe).FullName
+          if ((Get-FileHash $setup).Hash -ne '7e32842b154d851ee95dff2e658c3ddd81072a624ff4a53fcbd5438b86850675') { throw 'Unexpected test installer' }
           function Install-KeylineTestPackage([string]$installer) {
             $process = Start-Process $installer -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
@@ -89,31 +89,19 @@ jobs:
           } else {
             Install-KeylineTestPackage $setup
           }
+          if ((Get-Item (Join-Path $dir 'keyline.exe')).VersionInfo.ProductVersion -ne '0.4.1') { throw 'Wrong installed version' }
           "DESKTOP=$dir" >> $env:GITHUB_ENV
-      - name: Rebuild and test the candidate runtime on the disposable VM
-        shell: pwsh
-        env:
-          KEYLINE_DISABLE_CLI_BRIDGE: '1'
-        run: |
-          npm ci --no-audit --no-fund
-          if ($LASTEXITCODE) { throw 'npm ci failed' }
-          npm run prepare:runtime -- --runner-only
-          if ($LASTEXITCODE) { throw 'runner failed' }
-          node --experimental-transform-types --test --test-name-pattern="Windows Gemini|falls back cleanly if an ACP" packages/agent/runtime-approvals.test.mjs
-          if ($LASTEXITCODE) { throw 'test failed' }
-          Copy-Item -Force src-tauri/runtime-dist/agent-runner.mjs (Join-Path $env:DESKTOP 'raycast-runtime\agent-runner.mjs')
-      - name: Install Gemini CLI in an isolated test prefix
+      - name: Add four real CLI packages in an isolated test prefix
         if: matrix.mode == 'wrappers'
         run: |
           $prefix = Join-Path $env:APPDATA 'dev.keyline.launcher\agent\cli-tools\npm'
-          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@google/gemini-cli@0.74.1'
+          npm install --prefix "$prefix" --no-audit --no-fund --fetch-retries=1 '@openai/codex@0.179.0' '@anthropic-ai/claude-code@2.1.353' '@google/gemini-cli@0.74.1' '@opencode/cli@2.6.6'
           if ($LASTEXITCODE) { throw 'npm failed' }
           "ENGINE_BIN=$prefix\node_modules\.bin" >> $env:GITHUB_ENV
       - name: Check official launchers through packaged Node
         if: matrix.mode == 'wrappers'
         run: |
-          & (Join-Path $env:ENGINE_BIN 'gemini.cmd') --version
-          Measure-Command { & (Join-Path $env:ENGINE_BIN 'gemini.cmd') --help | Select-String -Pattern 'acp' | Out-Host } | Select-Object TotalSeconds
+          & (Join-Path $env:DESKTOP 'keyline-node.exe') --experimental-transform-types scripts/check-cli-versions.mjs
       - name: Release workflow desktop sign-in and engine checks
         if: matrix.mode == 'release-check'
         run: node scripts/check-windows-installed-agent.mjs "$env:DESKTOP"

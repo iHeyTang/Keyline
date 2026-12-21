@@ -131,7 +131,7 @@ async function runChecks(worker) {
   }
   const discovery = async()=>{
     const list=await rpc("runtime_discover");
-    for(const p of ["keyline","gemini"]){
+    for(const p of ["keyline","codex","claude","opencode","gemini"]){
       const provider=list.find(r=>r.id==="rt:"+p||r.preset===p);
       if (process.env.ENGINE_BIN && p!=="keyline") {
         assert(provider?.available && provider?.detectedVersion, p+" discovery failed");
@@ -185,7 +185,7 @@ async function runChecks(worker) {
         if(r.status!=="completed" || !s.messages.some(m=>m.text?.includes(expected[i]))) {
           console.log("ENGINE client result",label,String(r.error||s.messages.at(-1)?.text||"").replace(/[\r\n]/g," ").replace(/[A-Za-z0-9_-]{25,}/g,"...").slice(-450));
         }
-        for(const log of (await rpc("run_logs",{runId:r.id})).slice(-15)) logTest(log.stream,log.line);
+
         if(r.status!=="completed")throw new Error(r.status);
         assert(s.messages.some(m=>m.text?.includes(expected[i])), "Expected reply missing");
         if(expected[i]==="CLI_OK")assert(r.artifacts?.some(a=>a.name==="结果.md"),"Artifact missing");
@@ -363,7 +363,7 @@ async function serveLocalModel(req,res) {
 }
 
 async function realLocalClients(trial,conversation) {
-  for(const name of ["gemini"]){
+  for(const name of ["gemini","opencode","codex","claude"]){
     const label="local-"+name;
     await trial(label,async()=>{
       const home=join(process.env.RUNNER_TEMP,"test-"+name);
@@ -386,9 +386,9 @@ async function realLocalClients(trial,conversation) {
       try{
         console.log("ENGINE configured",p.kind);
         await conversation(label,p.id,[name.toUpperCase()+"_REAL_CLIENT_OK"]);
-        assert(globalThis.keylineToolsSeen,"No Keyline tools in Gemini request");
+        if(name==="gemini")assert(globalThis.keylineToolsSeen,"No Keyline tools in Gemini request");
       }finally{
-        await trial("standalone",async()=>{
+        if(name==="gemini")await trial("standalone",async()=>{
           const main=join(process.env.ENGINE_BIN,"..","@google","gemini-cli","bundle","gemini.js");
           const child=spawn(join(dir,"keyline-node.exe"),[main,"-m","gemini-2.5-flash","-p","中文测试 文件 & spaces，回复 OK","--output-format","stream-json"],{cwd:process.env.EMPTY_PROJECT,env:{...process.env,...env},windowsHide:true,stdio:["ignore","pipe","pipe"],timeout:45000});
           let out="";
