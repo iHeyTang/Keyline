@@ -169,7 +169,7 @@ export { isDesktopWorkstationDevice };
 
 // Match the device-scoped offline reads and queued actions supported by Cloud.
 const OFFLINE_WORKSPACE_METHODS = new Set([
-  "channel_workspace_bundle", "snapshot", "matter_xray", "doc_get", "doc_list", "approvals_list",
+  "channel_workspace_bundle", "snapshot", "matter_xray", "run_trace", "doc_get", "doc_list", "approvals_list",
   "organizations_list", "agents_list", "channels_list", "matters_list", "projects_list", "background_snapshot",
   "matter_create", "send", "matter_instruct",
 ]);
@@ -1105,7 +1105,7 @@ export class CloudWebBridge {
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.0&protocolVersion=1`;
+    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.0&protocolVersion=1&conversationPage=1`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(wsUrl);

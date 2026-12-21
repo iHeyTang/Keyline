@@ -67,6 +67,7 @@ import {
   type ComposerSlashCommand,
 } from "../../packages/agent/composer-commands.ts";
 import { isActiveMatterPhase } from "../shared/matter-thread-order";
+import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../shared/matter-thread-page";
 import { withPendingApprovals } from "../shared/matter-attention";
 import {
   computeProjectNavActivityMap,
@@ -245,7 +246,7 @@ import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { useWindowsCategories, useWindowsNavigation } from "./windows-workspace";
 import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
-import { ConversationNavigator } from "./ConversationNavigator";
+import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
@@ -399,6 +400,7 @@ async function readReturnTask(taskId: string) {
 export function AgentWorkspaceWindow({
   computerMenu,
   workstationOffline,
+  cloudConversationPages = false,
   initialChannelId,
   initialAgentId,
   initialSettingsPage,
@@ -615,6 +617,7 @@ export function AgentWorkspaceWindow({
   const autoDiscoveredRef = useRef(false);
   const [logsByRun, setLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [xrayByMatter, setXrayByMatter] = useState<Record<string, MatterXray>>({});
+  const expandedMatterThreads = useRef(new Set<string>());
   const [failedXrayIds, setFailedXrayIds] = useState<ReadonlySet<string>>(() => new Set());
   const [chatPreviewArtifact, setChatPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [chatPreviewToolImage, setChatPreviewToolImage] = useState<ToolImageTarget | null>(null);
@@ -744,27 +747,33 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     historyRequest.current++;
     setChatHistory(undefined);
-  }, [bundle?.snapshot.channelId]);
+  }, [bundle?.snapshot.channelId, computerMenu?.activeId]);
   const chatPage = useMemo(
     () => bundle && withChatHistory(bundle.snapshot, chatHistory),
     [bundle?.snapshot, chatHistory],
   );
-  const loadEarlierTurns = async () => {
+  const loadEarlierTurns: LoadEarlierConversation = async (beforeCommit) => {
     const beforeRunId = chatPage?.runs[0]?.id;
     if (!chatPage?.channelId || !beforeRunId) return;
     const request = ++historyRequest.current;
     try {
-      const { snapshot: older } = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
-        channelId: chatPage.channelId, orgId: bundle?.activeOrgId, beforeRunId,
-      });
+      const older = cloudConversationPages
+        ? await workspaceRpc<Snapshot>("snapshot", { channelId: chatPage.channelId, beforeRunId, conversationPage: true })
+        : (await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
+            channelId: chatPage.channelId, orgId: bundle?.activeOrgId, beforeRunId,
+          })).snapshot;
       if (request !== historyRequest.current || older.channelId !== chatPage.channelId) return;
+      beforeCommit?.();
       setChatHistory({
         channelId: chatPage.channelId,
         runs: [...older.runs, ...chatPage.runs],
         messages: [...older.messages, ...chatPage.messages],
         hasEarlier: older.hasEarlier,
+        tasks: [...(older.tasks ?? []), ...(chatPage.tasks ?? [])],
+        historyLimited: older.historyLimited,
       });
     } catch (failure) {
+      if (cloudConversationPages) throw failure;
       if (request === historyRequest.current) setError(errorText(failure));
     }
   };
@@ -1163,6 +1172,7 @@ export function AgentWorkspaceWindow({
         const next = await workspaceRpc<WorkspaceBundle>("channel_workspace_bundle", {
           channelId: cid,
           ...(targetOrgId ? { orgId: targetOrgId } : {}),
+          ...(cloudConversationPages ? { conversationPage: true } : {}),
         });
         if (workspaceMountedRef.current && epoch === bundleSyncEpochRef.current) {
           silentBundleFailCountRef.current = 0;
@@ -1251,7 +1261,7 @@ export function AgentWorkspaceWindow({
     })();
     bundleInFlightRef.current = requestPromise;
     return requestPromise;
-  }, [channelId]);
+  }, [channelId, cloudConversationPages]);
 
   // Built-in 0-Token A2UI tools are seeded natively by WorkspaceStore on boot.
 
@@ -1330,6 +1340,9 @@ export function AgentWorkspaceWindow({
     let eventBundleTimer: number | null = null;
     let eventBundleTimerDueAt = 0;
     let lastEventBundleSyncAt = 0;
+    let conversationTimer: number | null = null;
+    let conversationInFlight = false;
+    let conversationDirty = false;
     lastSnapshotStructSigRef.current = "";
     let pendingSnapshot: Snapshot | null = null;
     let pendingDeltas: Map<string, { channelId?: string; runId: string; assistantId: string; text: string }> | null = null;
@@ -1427,6 +1440,38 @@ export function AgentWorkspaceWindow({
         void loadBundle(channelId, undefined, { silent: true });
       }, delay);
     };
+    const scheduleConversationSync = () => {
+      if (!mounted || sectionRef.current !== "chat" || partnerConfigOpenRef.current) return;
+      if (document.hidden) {
+        needsRefreshOnVisible = true;
+        return;
+      }
+      if (conversationInFlight) {
+        conversationDirty = true;
+        return;
+      }
+      if (conversationTimer !== null) return;
+      conversationTimer = window.setTimeout(async () => {
+        conversationTimer = null;
+        if (!mounted) return;
+        conversationInFlight = true;
+        try {
+          const next = await workspaceRpc<Snapshot>("snapshot", { channelId, conversationPage: true });
+          if (mounted && next.channelId === channelId) {
+            pendingSnapshot = next;
+            if (snapshotRafId === 0) snapshotRafId = requestAnimationFrame(flushPendingSnapshot);
+          }
+        } catch (failure) {
+          if (mounted) scheduleEventBundleSync(600);
+        } finally {
+          conversationInFlight = false;
+          if (conversationDirty) {
+            conversationDirty = false;
+            scheduleConversationSync();
+          }
+        }
+      }, 180);
+    };
 
     let wasHidden = document.hidden;
     const onVisibilityOrFocus = () => {
@@ -1469,6 +1514,10 @@ export function AgentWorkspaceWindow({
         }
         const incoming = event.payload;
         const isCurrentChannel = !incoming.channelId || incoming.channelId === channelId;
+        if (cloudConversationPages) {
+          if (isCurrentChannel) scheduleConversationSync();
+          return;
+        }
         if (isCurrentChannel) {
           pendingSnapshot = incoming;
           if (snapshotRafId === 0) {
@@ -1509,6 +1558,11 @@ export function AgentWorkspaceWindow({
         }
         scheduleEventBundleSync(220);
       }),
+      ...(cloudConversationPages ? [
+        listen<{ channelId?: string }>("conversation-updated", (event) => {
+          if (!event.payload?.channelId || event.payload.channelId === channelId) scheduleConversationSync();
+        }),
+      ] : []),
     ]).then((list) => {
       if (mounted) unlisteners.push(...list);
       else list.forEach((fn) => fn());
@@ -1525,9 +1579,10 @@ export function AgentWorkspaceWindow({
         window.clearTimeout(eventBundleTimer);
         eventBundleTimer = null;
       }
+      if (conversationTimer !== null) window.clearTimeout(conversationTimer);
       unlisteners.forEach((fn) => fn());
     };
-  }, [channelId, loadBundle]);
+  }, [channelId, cloudConversationPages, loadBundle]);
 
   const currentChannel = useMemo(
     () => resolveActiveDirectChannel(bundle?.channels ?? [], channelId, bundle?.agents ?? []),
@@ -2816,7 +2871,10 @@ export function AgentWorkspaceWindow({
     let requestPromise: Promise<MatterXray | null> | null = null;
     requestPromise = (async (): Promise<MatterXray | null> => {
       try {
-        const xray = await workspaceRpc<MatterXray>("matter_xray", { taskId: rootTaskId });
+        const xray = await workspaceRpc<MatterXray>("matter_xray", {
+          taskId: rootTaskId,
+          ...(cloudConversationPages ? { threadPage: {} } : {}),
+        });
         if (!workspaceMountedRef.current) return null;
         xraySilentFailCountRef.current.delete(rootTaskId);
         xraySilentFailCountRef.current.delete(xray.matter.task.id);
@@ -2828,7 +2886,9 @@ export function AgentWorkspaceWindow({
         setXrayByMatter((prev) => {
           const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
           if (existing?.matter.task.partnerCreation && newestPartnerTask(existing.matter, xray.matter) !== xray.matter.task) return prev;
-          const shared = existing ? reconcileValue(existing, xray) : xray;
+          const next = existing && expandedMatterThreads.current.has(rootTaskId)
+            ? mergeMatterThreadRefresh(existing, xray) : xray;
+          const shared = existing ? reconcileValue(existing, next) : next;
           if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
           return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
         });
@@ -2874,6 +2934,24 @@ export function AgentWorkspaceWindow({
 
     xrayInFlightRef.current.set(rootTaskId, requestPromise);
     return requestPromise;
+  }, [cloudConversationPages]);
+
+  const loadEarlierMatter = useCallback(async (current: MatterXray, beforeCommit?: () => void) => {
+    const taskId = current.matter.task.id;
+    const cursor = current.threadPage?.nextCursor;
+    if (!cursor) return;
+    const older = await workspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: { before: cursor } });
+    if (!workspaceMountedRef.current || older.matter.task.id !== taskId) return;
+    if (!older.threadPage || older.threadPage.nextCursor === cursor) throw new Error("Missing earlier task page");
+    beforeCommit?.();
+    expandedMatterThreads.current.add(taskId);
+    setXrayByMatter((prev) => {
+      const latest = prev[taskId];
+      if (!latest?.threadPage || latest.threadPage.nextCursor === older.threadPage?.nextCursor) return prev;
+      const contiguous = latest.threadPage.nextCursor === cursor ? latest : mergeMatterThreadRefresh(current, latest);
+      const next = mergeMatterThreadPage(older, contiguous);
+      return { ...prev, [taskId]: next };
+    });
   }, []);
 
   const focusCreatedMatter = useCallback(async (created: MatterSummary) => {
@@ -3284,6 +3362,11 @@ export function AgentWorkspaceWindow({
           scheduleMatterRefresh(300);
         }
       }),
+      ...(cloudConversationPages ? [
+        listen<{ channelId?: string }>("conversation-updated", (event) => {
+          if (!event.payload?.channelId || event.payload.channelId === matterChannelId) scheduleMatterRefresh(200);
+        }),
+      ] : []),
     ]);
     return () => {
       mounted = false;
@@ -3292,7 +3375,7 @@ export function AgentWorkspaceWindow({
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
       void unlistenPromises.then((fns) => fns.forEach((fn) => fn()));
     };
-  }, [viewedLiveMatterId, viewedLiveMatterChannelId, loadMatterXray]);
+  }, [viewedLiveMatterId, viewedLiveMatterChannelId, cloudConversationPages, loadMatterXray]);
 
   const handleOpenAgentById = useCallback((agentId: string) => {
     const target = agentsByIdRef.current.get(agentId);
@@ -6463,6 +6546,9 @@ export function AgentWorkspaceWindow({
           ? { ...detail, matter: activeMatterSummary } : detail}
         fallbackMatter={resolvedFallback}
         waitingForHistory={!detail && !failedXrayIds.has(matterId)}
+        onLoadEarlier={cloudConversationPages && detail?.threadPage?.nextCursor
+          ? (beforeCommit) => loadEarlierMatter(detail, beforeCommit)
+          : undefined}
         allMatters={matters}
         agents={bundle?.agents ?? []}
         projects={projects}
@@ -6563,14 +6649,14 @@ export function AgentWorkspaceWindow({
     || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
 
   const partnerCardActions = useMemo(() => ({
-    referenceTasks: bundle?.snapshot.tasks?.filter(task => task.orgId === activeOrgId && task.partnerCreation),
+    referenceTasks: chatPage?.tasks?.filter(task => task.orgId === activeOrgId && task.partnerCreation),
     providers: bundle?.providers ?? [],
     onAction: handlePartnerCreationAction,
     onStartChat: (agentId: string) => openChannelTarget({ agentId }),
     onOpenTask: focusMatterById,
     onOpenSettings: () => { setSettingsPage("runtimes"); setSection("settings"); },
     onDiscoverRuntimes: handleDiscoverCli,
-  }), [bundle?.providers, bundle?.snapshot.tasks, activeOrgId, handlePartnerCreationAction, openChannelTarget, focusMatterById, handleDiscoverCli]);
+  }), [bundle?.providers, chatPage?.tasks, activeOrgId, handlePartnerCreationAction, openChannelTarget, focusMatterById, handleDiscoverCli]);
   const markdownMatters = useMemo(() => {
     const active = mountedMatterId ? xrayByMatter[mountedMatterId]?.matter : undefined;
     if (!active?.task.partnerCreation || active.task.orgId !== activeOrgId) return matters;
@@ -8321,6 +8407,12 @@ export function AgentWorkspaceWindow({
                         key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
                         className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
                       >
+                        {cloudConversationPages && !awaitingChatHistory && <ConversationHistoryTop
+                          key={stageChannelId}
+                          scroll={chatScroll}
+                          loadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
+                          historyLimited={chatPage?.historyLimited}
+                        />}
                         {awaitingChatHistory ? (
                           error && error === bundleErrorRef.current ? (
                             <div className="agent-empty">
@@ -8542,7 +8634,7 @@ export function AgentWorkspaceWindow({
                       key={stageChannelId}
                       turns={chatTurns}
                       scroll={chatScroll}
-                      onLoadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
+                      onLoadEarlier={!cloudConversationPages && chatPage?.hasEarlier ? loadEarlierTurns : undefined}
                     />}
                     {!awaitingChatHistory && chatScroll.showLatest && hasRuns && (
                       <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />

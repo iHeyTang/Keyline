@@ -1,4 +1,5 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Button } from "../../packages/ui/index.js";
 import { formatDateTime, useI18n } from "../shared/i18n";
 import { currentTurnIndex, previewPrompt, previewText, type NavigationTurn } from "./conversation-navigation";
 import { distanceFromBottom, type ConversationStreamScrollController } from "./conversation-stream-scroll";
@@ -8,6 +9,85 @@ interface NavigatorProps {
   turns: readonly NavigationTurn[];
   scroll: ConversationStreamScrollController;
   onLoadEarlier?: () => Promise<void>;
+}
+
+export type LoadEarlierConversation = (beforeCommit?: () => void) => Promise<void>;
+
+export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: {
+  scroll: ConversationStreamScrollController;
+  loadEarlier?: LoadEarlierConversation;
+  historyLimited?: boolean;
+}) {
+  const { tr } = useI18n();
+  const { streamEl, contentEl, unpin, isPinned } = scroll;
+  const loadingRef = useRef(false);
+  const anchor = useRef<{ element: Element; top: number } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const load = useCallback(async () => {
+    if (!loadEarlier || !streamEl || !contentEl || loadingRef.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    setFailed(false);
+    unpin();
+    try {
+      await loadEarlier(() => {
+        if (isPinned()) return;
+        const viewportTop = streamEl.getBoundingClientRect().top;
+        const element = Array.from(contentEl.children).flatMap((child) => child.hasAttribute("data-nav-turn")
+          ? [child] : Array.from(child.querySelectorAll(":scope > [data-nav-turn]")))
+          .find((candidate) => candidate.getBoundingClientRect().bottom > viewportTop);
+        if (element) anchor.current = { element, top: element.getBoundingClientRect().top };
+      });
+    } catch {
+      setFailed(true);
+    } finally {
+      loadingRef.current = false;
+      setLoading(false);
+    }
+  }, [loadEarlier, streamEl, contentEl, unpin, isPinned]);
+
+  useLayoutEffect(() => {
+    if (!streamEl || loading || !anchor.current) return;
+    const { element, top } = anchor.current;
+    anchor.current = null;
+    if (!streamEl.contains(element) || isPinned()) return;
+    streamEl.scrollTop += element.getBoundingClientRect().top - top;
+  }, [loading, streamEl, isPinned]);
+
+  useEffect(() => {
+    if (!streamEl || !loadEarlier || failed) return;
+    let lastTop = streamEl.scrollTop;
+    const onScroll = () => {
+      const top = streamEl.scrollTop;
+      if (top < lastTop && top < 72) void load();
+      lastTop = top;
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0 && streamEl.scrollTop <= 0 && distanceFromBottom(streamEl) > 0) void load();
+    };
+    streamEl.addEventListener("scroll", onScroll, { passive: true });
+    streamEl.addEventListener("wheel", onWheel, { passive: true });
+    return () => {
+      streamEl.removeEventListener("scroll", onScroll);
+      streamEl.removeEventListener("wheel", onWheel);
+    };
+  }, [streamEl, loadEarlier, load, failed]);
+
+  if (!loadEarlier) return historyLimited ? (
+    <div className="conversation-history-earlier pp-trace-muted">
+      {tr("已显示云端保留的记录", "Showing history saved in the cloud")}
+    </div>
+  ) : null;
+  return (
+    <div className="conversation-history-earlier">
+      <Button size="small" variant="glass" disabled={loading} onClick={() => { void load(); }}>
+        {loading ? tr("正在加载更早的记录…", "Loading earlier messages…")
+          : failed ? tr("加载失败，点击重试", "Failed to load. Click to retry.")
+            : tr("加载更早的记录", "Load earlier messages")}
+      </Button>
+    </div>
+  );
 }
 
 export function ConversationNavigator(props: NavigatorProps) {

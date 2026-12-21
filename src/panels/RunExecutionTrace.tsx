@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { ApprovalRequest, Artifact, Run, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import type { ApprovalRequest, Artifact, Run, RunTrace, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
   buildRunExecutionTrace,
   formatCompactTokens,
@@ -50,6 +50,7 @@ export function CopyActionIcon({ copied }: { copied: boolean }) {
 
 export interface RunExecutionTraceProps {
   run: Run;
+  matterTaskId?: string;
   provider?: RuntimeProviderRecord;
   cliLogs?: CliLogEntry[];
   finalReplyText?: string;
@@ -621,6 +622,7 @@ function TraceStepItem({
 
 export const RunExecutionTrace = memo(function RunExecutionTrace({
   run,
+  matterTaskId,
   cliLogs,
   finalReplyText,
   hasVisibleReply,
@@ -642,6 +644,43 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const [localPreviewArtifact, setLocalPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [localPreviewToolImage, setLocalPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const requestedLogsRef = useRef(false);
+  const [deferred, setDeferred] = useState<{ key: string; detail: RunTrace | null }>();
+  const [traceRequest, retryTraceRequest] = useState(0);
+  const channelId = matterTaskId ? undefined : run.channelId;
+  const canLoadTrace = Boolean((run.traceCount ?? 0) > 0 && (matterTaskId || channelId));
+  const traceKey = `${matterTaskId ?? channelId}:${run.id}:${run.status}`;
+  const deferredDetail = deferred?.key === traceKey ? deferred.detail : undefined;
+  const loadedTraceRef = useRef(deferred);
+  loadedTraceRef.current = deferred;
+
+  useEffect(() => {
+    if (!manualOpen || !canLoadTrace) return;
+    const cached = loadedTraceRef.current;
+    if (!running && cached?.key === traceKey && cached.detail !== null) return;
+    let mounted = true;
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const detail = await invoke<RunTrace | null>("agent_workspace_rpc", {
+          method: "run_trace",
+          args: { runId: run.id, ...(matterTaskId ? { taskId: matterTaskId } : { channelId }) },
+        });
+        if (mounted) setDeferred({ key: traceKey, detail });
+      } catch {
+        if (mounted) setDeferred((previous) => previous?.key === traceKey ? previous : { key: traceKey, detail: null });
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const timer = running ? window.setInterval(() => { if (!document.hidden) void load(); }, 2_000) : undefined;
+    return () => {
+      mounted = false;
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+  }, [manualOpen, canLoadTrace, run.id, running, matterTaskId, channelId, traceKey, traceRequest]);
 
   useEffect(() => {
     setManualOpen(false);
@@ -672,10 +711,10 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
     return () => window.clearInterval(timer);
   }, [running]);
 
-  const trace = useMemo(
-    () => buildRunExecutionTrace(run, cliLogs, finalReplyText, { disableLogStepFallback, approvals, translate: tr }),
-    [run, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr],
-  );
+  const trace = useMemo(() => {
+    const tracedRun = deferredDetail ? { ...run, ...deferredDetail } : run;
+    return buildRunExecutionTrace(tracedRun, cliLogs, finalReplyText, { disableLogStepFallback, approvals, translate: tr });
+  }, [run, deferredDetail, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr]);
 
   const hasActiveStep = useMemo(
     () => trace.steps.some((step) => step.status === "running"),
@@ -696,6 +735,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   // recorded before structured DB persistence; if none exist, nothing renders.
   const shouldHydrateHistorical = Boolean(
     !running
+    && run.traceCount === undefined
     && !disableLogStepFallback
     && isExternalRuntime
     && cliLogs === undefined
@@ -731,9 +771,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   );
 
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
-  const canExpand = visibleSteps.length > 0 || trace.hasRawLogs;
+  const canExpand = canLoadTrace || visibleSteps.length > 0 || trace.hasRawLogs;
   const showTraceTrigger = showLiveWorking
-    || (canExpand && (showAnsweringPulse || (!running && (meaningful || trace.hasRawLogs))));
+    || (canExpand && (showAnsweringPulse || (!running && (canLoadTrace || meaningful || trace.hasRawLogs))));
   const usageLabel = useMemo(() => {
     const u = run.usage;
     if (!u) return "";
@@ -753,7 +793,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   // runs display their own ticking elapsed clock beside the disclosure button.
   const includeHeaderDuration = !headerLeading || showLiveWorking;
   const summaryText = showTraceTrigger
-    ? summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr })
+    ? (canLoadTrace && !running && !deferredDetail
+        ? tr("查看执行过程", "View execution trace")
+        : summarizeExecutionTrace(effectiveRunForSummary, trace, now, { includeDuration: includeHeaderDuration, translate: tr }))
     : "";
   const open = showTraceTrigger && canExpand ? manualOpen : false;
   const rawLogLines = cliLogs ?? [];
@@ -761,7 +803,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const handleToggleOpen = () => {
     const next = !open;
     setManualOpen(next);
-    if (next && showDiagnostics && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
+    const deferredLogsOnly = run.traceCount === 0 && visibleSteps.length === 0 && trace.hasRawLogs;
+    if (next && deferredLogsOnly) setShowRawLogs(true);
+    if (next && (showDiagnostics || deferredLogsOnly) && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
       requestedLogsRef.current = true;
       onLoadLogs(run.id);
     }
@@ -769,6 +813,17 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
 
   const railNode = open && canExpand ? (
     <div className="pp-trace-rail" role="region" aria-label={tr("运行记录", "Execution trace")} tabIndex={0}>
+      {canLoadTrace && deferredDetail === undefined && (
+        <div className="pp-trace-muted" role="status">{tr("正在读取执行过程…", "Loading execution trace…")}</div>
+      )}
+      {canLoadTrace && deferredDetail === null && (
+        <button type="button" className="pp-trace-more-btn" onClick={() => {
+          setDeferred(undefined);
+          retryTraceRequest((attempt) => attempt + 1);
+        }}>
+          {tr("执行记录读取失败，点击重试", "Could not load execution trace. Click to retry.")}
+        </button>
+      )}
       {visibleSteps.length > 0 && (
         <ol className="pp-trace-list" role="list" aria-label={tr("执行步骤", "Execution steps")}>
           {visibleSteps.map((step) => (

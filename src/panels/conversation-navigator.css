@@ -119,3 +119,8 @@
 @media (prefers-reduced-motion: reduce) {
   .conversation-nav-mark { transition: none; }
 }
+.conversation-history-earlier {
+  display: flex;
+  justify-content: center;
+  margin-block: 4px 16px;
+}

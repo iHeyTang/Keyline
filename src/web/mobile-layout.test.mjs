@@ -187,12 +187,16 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   const mobileAppSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileWorkbenchApp.tsx"), "utf8");
   const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
 
+  const historySrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-conversation-history.tsx"), "utf8");
+  assert.match(historySrc, /scroll\.streamRef\(element\)/);
+  assert.match(historySrc, /scroll\.handleScroll\(event\)/);
+
   // MobileMatterDetail uses the shared conversation stream auto-scroll controller
   assert.match(matterDetailSrc, /useConversationStreamScroll\(/);
   assert.match(matterDetailSrc, /resetKey:\s*`\$\{taskId\}:\$\{tab\}:\$\{isThreadReady \? "ready" : "loading"\}`/);
-  assert.match(matterDetailSrc, /ref=\{threadScroll\.streamRef\}/);
+  assert.match(matterDetailSrc, /ref=\{history\.setStream\}/);
   assert.match(matterDetailSrc, /ref=\{threadScroll\.contentRef\}/);
-  assert.match(matterDetailSrc, /onScroll=\{threadScroll\.handleScroll\}/);
+  assert.match(matterDetailSrc, /onScroll=\{history\.handleScroll\}/);
   assert.match(matterDetailSrc, /threadScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
   assert.match(matterDetailSrc, /threadScroll\.scrollToBottom\("instant"\)/);
 
@@ -204,9 +208,9 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   // MobilePartnerChat uses the same auto-scroll controller and keeps pending approvals at the bottom
   assert.match(partnerChatSrc, /useConversationStreamScroll\(/);
   assert.match(partnerChatSrc, /resetKey:\s*`\$\{target\.channelId\}:\$\{isChatReady \? "ready" : "loading"\}`/);
-  assert.match(partnerChatSrc, /ref=\{chatScroll\.streamRef\}/);
+  assert.match(partnerChatSrc, /ref=\{history\.setStream\}/);
   assert.match(partnerChatSrc, /ref=\{chatScroll\.contentRef\}/);
-  assert.match(partnerChatSrc, /onScroll=\{chatScroll\.handleScroll\}/);
+  assert.match(partnerChatSrc, /onScroll=\{history\.handleScroll\}/);
   assert.match(partnerChatSrc, /chatScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
   const activeRunsIdx = partnerChatSrc.indexOf("activeRuns.map((run) =>");
   const channelApprovalsIdx = partnerChatSrc.indexOf("channelApprovals.map((ap) =>");
@@ -267,6 +271,10 @@ test("filterMobileMatters partitions matters by interaction state, project, and 
   assert.equal(allRes.counts.in_progress, 1);
   assert.equal(allRes.counts.closed, 1);
   assert.equal(allRes.items[0].task.id, "m_appr");
+
+  const waiting = makeMatter({ id: "m_wait", title: "Shelved work", disposition: "waiting" });
+  const withWaiting = filterMobileMatters({ matters: [waiting, ...matters], filter: "all", projectId: "all", query: "", agentsById });
+  assert.deepEqual(withWaiting.items.map(({ task }) => task.id), ["m_appr", "m_run", "m_wait", "m_done"]);
 
   const projRes = filterMobileMatters({ matters, filter: "all", projectId: "p1", query: "", agentsById });
   assert.equal(projRes.items.length, 2);

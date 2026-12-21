@@ -234,8 +234,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return { taskId, queued };
   }, [queuedMessage, refreshWorkspace, showToast, tr]);
 
-  const fetchMatterXray = useCallback(async (taskId: string): Promise<MatterXray> => {
-    return cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_xray", { taskId });
+  const fetchMatterXray = useCallback(async (taskId: string, before?: string): Promise<MatterXray> => {
+    return cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: before ? { before } : {} });
   }, []);
 
   const instructMatter = useCallback(async (params: {
@@ -282,8 +282,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
   }, []);
 
-  const fetchChannelSnapshot = useCallback(async (channelId: string): Promise<Snapshot> => {
-    return cloudBridge.invokeCloudWorkspaceRpc<Snapshot>("snapshot", { channelId });
+  const fetchChannelSnapshot = useCallback(async (channelId: string, beforeRunId?: string): Promise<Snapshot> => {
+    return cloudBridge.invokeCloudWorkspaceRpc<Snapshot>("snapshot", { channelId, conversationPage: true, beforeRunId });
   }, []);
 
   const sendDirectMessage = useCallback(async (params: {

@@ -27,50 +27,34 @@ import {
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-function RunTraceCollapsible({ run }: { run?: Run }) {
-  const { tr } = useI18n();
-  const [open, setOpen] = useState(false);
-  if (!run) return null;
-  const tools = (run.tools ?? []).filter((t) => t.name !== "capability_overview");
-  const thinking = (run.thinking ?? []).filter((s) => Boolean(s.detail?.trim()));
-  const total = tools.length + thinking.length;
-  if (total === 0) return null;
+import { MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
+import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 
-  return (
-    <div>
-      <button
-        type="button"
-        className="m-trace-toggle"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <span>
-          {open
-            ? tr("收起思考与工具 ({n})", "Hide trace ({n})", { n: total })
-            : tr("查看思考与工具 ({n})", "View trace ({n})", { n: total })}
-        </span>
-      </button>
-      {open && (
-        <div className="m-trace-box">
-          {thinking.map((step) => (
-            <div key={`t-${step.id}`} className="m-trace-step">
-              <span>💭</span>
-              <span>{step.detail}</span>
-            </div>
-          ))}
-          {tools.map((tool) => (
-            <div key={tool.id} className="m-trace-step">
-              <span>{tool.status === "running" ? "⏳" : tool.status === "failed" ? "⚠️" : "✓"}</span>
-              <div>
-                <span className="m-trace-tool-name">{tool.label || tool.name}</span>
-                {tool.error && <div style={{ color: "var(--m-danger)" }}>{tool.error}</div>}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+function withEarlierSnapshot(earlier: Snapshot, latest: Snapshot): Snapshot {
+  const latestRunIds = new Set(latest.runs.map((run) => run.id));
+  const latestMessageIds = new Set(latest.messages.map((message) => message.id));
+  return {
+    ...latest,
+    hasEarlier: earlier.hasEarlier,
+    runs: [...earlier.runs.filter((run) => !latestRunIds.has(run.id)), ...latest.runs],
+    messages: [...earlier.messages.filter((message) =>
+      !latestRunIds.has(message.runId) && !latestMessageIds.has(message.id)), ...latest.messages],
+  };
+}
+
+function refreshSnapshot(previous: Snapshot | null, latest: Snapshot): Snapshot {
+  const firstRun = latest.runs[0];
+  if (!firstRun || !previous || previous.channelId !== latest.channelId
+    || Boolean(previous.historyLimited) !== Boolean(latest.historyLimited) || !latest.hasEarlier) return latest;
+  const firstIndex = previous.runs.findIndex((run) => run.id === firstRun.id);
+  if (firstIndex < 0) return latest;
+  const earlier = previous.runs.slice(0, firstIndex);
+  const earlierIds = new Set(earlier.map((run) => run.id));
+  return withEarlierSnapshot({
+    ...previous,
+    runs: earlier,
+    messages: previous.messages.filter((message) => earlierIds.has(message.runId)),
+  }, latest);
 }
 
 export function MobilePartnerChat({
@@ -95,15 +79,19 @@ export function MobilePartnerChat({
 
   const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
 
+  const { fetchChannelSnapshot, showToast } = store;
+  const mounted = useRef(true);
+  const refreshTimer = useRef<number | undefined>(undefined);
   const loadSnapshot = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
-      const next = await store.fetchChannelSnapshot(target.channelId);
-      setSnapshot(next);
+      const next = await fetchChannelSnapshot(target.channelId);
+      if (!mounted.current) return;
+      setSnapshot((previous) => refreshSnapshot(previous, next));
       setOptimisticMsgs([]);
     } catch (err) {
       if (!silent) {
-        store.showToast(
+        showToast(
           err instanceof Error ? err.message : tr("加载对话失败", "Failed to load conversation"),
           "error",
         );
@@ -112,44 +100,45 @@ export function MobilePartnerChat({
       setLoading(false);
       setRefreshing(false);
     }
-  }, [store, target.channelId, tr]);
+  }, [fetchChannelSnapshot, showToast, target.channelId, tr]);
 
-  const hasOpened = useRef(false);
-  const wasActive = useRef(false);
+  const scheduleRefresh = useCallback(() => {
+    if (refreshTimer.current !== undefined) return;
+    refreshTimer.current = window.setTimeout(() => {
+      refreshTimer.current = undefined;
+      void loadSnapshot(true);
+    }, 180);
+  }, [loadSnapshot]);
+
   useEffect(() => {
-    if (active && !wasActive.current) {
-      if (hasOpened.current) {
-        cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
-      } else {
-        hasOpened.current = true;
-        void loadSnapshot(true);
-      }
-    }
-    wasActive.current = active;
-  }, [active, loadSnapshot, target.channelId]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!active) return;
+    void loadSnapshot(true);
     const offAgent = cloudBridge.addEventListener("agent-event", (payload) => {
-      if (!payload || typeof payload !== "object") return;
-      const snap = payload as Snapshot;
-      if (snap.channelId && snap.channelId !== target.channelId) return;
-      if (Array.isArray(snap.messages)) {
-        setSnapshot(snap);
-        setOptimisticMsgs([]);
-      }
+      if ((payload as Snapshot | undefined)?.channelId === target.channelId) scheduleRefresh();
+    });
+    const offConversation = cloudBridge.addEventListener("conversation-updated", (payload) => {
+      const channelId = (payload as { channelId?: string } | undefined)?.channelId;
+      if (!channelId || channelId === target.channelId) scheduleRefresh();
     });
     const offWs = cloudBridge.addEventListener("cloud-workspace-updated", (payload) => {
-      const channelIds = (payload as { channelIds?: string[] } | undefined)?.channelIds;
-      if (!channelIds?.length || channelIds.includes(target.channelId)) {
-        cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
+      const update = payload as { channelIds?: string[]; matterIds?: string[] } | undefined;
+      if (update?.channelIds?.length ? update.channelIds.includes(target.channelId) : !update?.matterIds?.length) {
+        scheduleRefresh();
       }
     });
     return () => {
       offAgent();
+      offConversation();
       offWs();
+      window.clearTimeout(refreshTimer.current);
+      refreshTimer.current = undefined;
     };
-  }, [active, target.channelId]);
+  }, [active, loadSnapshot, scheduleRefresh, target.channelId]);
 
   const runsById = useMemo(() => {
     const map = new Map<string, Run>();
@@ -213,6 +202,25 @@ export function MobilePartnerChat({
     contentVersion: chatContentVersion,
   });
 
+  const history = useMobileConversationHistory({
+    cursor: snapshot?.hasEarlier ? snapshot.runs[0]?.id : undefined,
+    historyLimited: snapshot?.historyLimited,
+    identity: target.channelId,
+    active,
+    scroll: chatScroll,
+    async loadEarlier(cursor, beforePrepend) {
+      const page = await fetchChannelSnapshot(target.channelId, cursor);
+      if (!mounted.current || (page.channelId && page.channelId !== target.channelId)) return;
+      if (Boolean(page.historyLimited) !== Boolean(snapshot?.historyLimited)) {
+        await loadSnapshot(true);
+        return;
+      }
+      beforePrepend();
+      setSnapshot((current) => current?.runs[0]?.id === cursor
+        && Boolean(current.historyLimited) === Boolean(page.historyLimited) ? withEarlierSnapshot(page, current) : current);
+    },
+  });
+
   const handleSend = async (text: string, attachments: MobileUploadedAttachment[]) => {
     const tempId = `opt_${Date.now()}`;
     setOptimisticMsgs((prev) => [
@@ -242,7 +250,7 @@ export function MobilePartnerChat({
         text,
         attachments,
       });
-      cloudBridge.scheduleChannelSnapshotRefresh(target.channelId);
+      scheduleRefresh();
     } catch (err) {
       setOptimisticMsgs((prev) => prev.filter((m) => m.id !== tempId));
       throw err;
@@ -305,9 +313,9 @@ export function MobilePartnerChat({
 
       <div className="m-chat-stream-stage">
         <div
-          ref={chatScroll.streamRef}
+          ref={history.setStream}
           className="m-chat-stream"
-          onScroll={chatScroll.handleScroll}
+          onScroll={history.handleScroll}
         >
           <div ref={chatScroll.contentRef} className="m-chat-stream-inner">
             {loading ? (
@@ -344,6 +352,7 @@ export function MobilePartnerChat({
           </div>
         ) : (
           <MobileCardInteraction.Provider value={cardInteraction}>
+            {history.control}
             {messages.map((msg) => {
               const isUser = msg.role === "user";
               const run = msg.runId ? runsById.get(msg.runId) : undefined;
@@ -381,7 +390,17 @@ export function MobilePartnerChat({
                     </div>
                   ) : (
                     <div className="m-bubble-assistant">
-                      <RunTraceCollapsible run={run} />
+                      {run && (
+                        <MobileExecutionTrace
+                          key={run.id}
+                          runId={run.id}
+                          scope={{ channelId: target.channelId }}
+                          count={run.traceCount}
+                          cliLogCount={run.cliLogCount}
+                          tools={run.tools}
+                          thinking={run.thinking}
+                        />
+                      )}
                       <MobileMarkdown
                         text={msg.text}
                         streaming={run?.status === "running" && msg === lastMsg}
@@ -426,7 +445,15 @@ export function MobilePartnerChat({
                     </time>
                   </div>
                   <div className="m-bubble-assistant">
-                    <RunTraceCollapsible run={run} />
+                    <MobileExecutionTrace
+                      key={run.id}
+                      runId={run.id}
+                      scope={{ channelId: target.channelId }}
+                      count={run.traceCount}
+                      cliLogCount={run.cliLogCount}
+                      tools={run.tools}
+                      thinking={run.thinking}
+                    />
                     {run.draftText?.trim() ? (
                       <MobileMarkdown text={run.draftText} streaming />
                     ) : (

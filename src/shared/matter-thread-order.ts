@@ -144,8 +144,9 @@ export function buildMatterThreadModel(params: {
   timeline: MatterTimelineItem[];
   rootRunSummary?: MatterRunSummary;
   runsByTask?: Record<string, MatterRunSummary>;
+  includeRoot?: boolean;
 }): MatterThreadModel {
-  const { matter, timeline, rootRunSummary, runsByTask } = params;
+  const { matter, timeline, rootRunSummary, runsByTask, includeRoot = true } = params;
   const resolvedRunsByTask: Record<string, MatterRunSummary> = { ...(runsByTask ?? {}) };
   if (rootRunSummary && !resolvedRunsByTask[matter.task.id]) {
     resolvedRunsByTask[matter.task.id] = rootRunSummary;
@@ -225,7 +226,7 @@ export function buildMatterThreadModel(params: {
     ?? effectiveRootRun?.updatedAt
     ?? matter.task.updatedAt;
 
-  if (hasRootReport) {
+  if (includeRoot && hasRootReport) {
     baseEntries.push({
       kind: "root_report",
       id: "root-report",
@@ -233,7 +234,7 @@ export function buildMatterThreadModel(params: {
       orderGroup: 1,
       seq: seq++,
     });
-  } else if (isRootTerminalWithoutReport) {
+  } else if (includeRoot && isRootTerminalWithoutReport) {
     baseEntries.push({
       kind: "root_terminal",
       id: "root-terminal",
@@ -241,7 +242,7 @@ export function buildMatterThreadModel(params: {
       orderGroup: 1,
       seq: seq++,
     });
-  } else if (showInterimRootTurn) {
+  } else if (includeRoot && showInterimRootTurn) {
     const firstFollowupInstructionAt = filteredTimeline.find(isFollowupTriggerInstructionItem)?.at;
     let interimAt = Math.max(
       lastNonFollowupAt,

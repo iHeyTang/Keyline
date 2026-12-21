@@ -11,21 +11,25 @@ export interface NavigationTurn {
   at: number;
 }
 
-export type ChatPage = Pick<Snapshot, "channelId" | "runs" | "messages" | "hasEarlier">;
+export type ChatPage = Pick<Snapshot, "channelId" | "runs" | "messages" | "hasEarlier" | "tasks" | "historyLimited">;
 
 // Older pages are local to the reader. Only retain a contiguous prefix of the
 // same conversation, and always prefer the live page after a rewind or refresh.
 export function withChatHistory(live: ChatPage, history?: ChatPage): ChatPage {
-  if (!history || !live.hasEarlier || !live.channelId || history.channelId !== live.channelId) return live;
+  if (!history || !live.hasEarlier || !live.channelId || history.channelId !== live.channelId
+    || Boolean(history.historyLimited) !== Boolean(live.historyLimited)) return live;
   const boundary = history.runs.findIndex((run) => run.id === live.runs[0]?.id);
   if (boundary <= 0) return live;
   const prefix = history.runs.slice(0, boundary);
   const ids = new Set(prefix.map((run) => run.id));
+  const tasks = new Map([...(history.tasks ?? []), ...(live.tasks ?? [])].map((task) => [task.id, task]));
   return {
     channelId: live.channelId,
     runs: [...prefix, ...live.runs],
     messages: [...history.messages.filter((msg) => ids.has(msg.runId)), ...live.messages],
     hasEarlier: history.hasEarlier,
+    ...(tasks.size ? { tasks: [...tasks.values()] } : {}),
+    ...(live.historyLimited || history.historyLimited ? { historyLimited: true } : {}),
   };
 }
 

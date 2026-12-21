@@ -187,6 +187,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   const hasAssistantTurn = run.status === "running"
     || visibleReplies.length > 0
     || (run.thinking?.length ?? 0) > 0
+    || (run.traceCount ?? 0) > 0
     || run.tools.length > 0
     || runMatters.length > 0
     || runDocs.length > 0

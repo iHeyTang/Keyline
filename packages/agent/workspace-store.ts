@@ -2661,7 +2661,15 @@ export class WorkspaceStore {
     return mailFromRow(row);
   }
 
-  listMail(filter: { channelId?: string; toAgentId?: string; taskId?: string; rootTaskId?: string; unreadOnly?: boolean; limit?: number }): MailboxMessage[] {
+  listMail(filter: {
+    channelId?: string;
+    toAgentId?: string;
+    taskId?: string;
+    rootTaskId?: string;
+    unreadOnly?: boolean;
+    limit?: number;
+    threadWindow?: { since?: number; before?: number; followupIds: readonly string[] };
+  }): MailboxMessage[] {
     const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
     const conditions: string[] = [];
     const params: (string | number)[] = [];
@@ -2684,10 +2692,26 @@ export class WorkspaceStore {
     }
     if (filter.unreadOnly) conditions.push("read_at IS NULL");
     if (!conditions.length) throw new Error("请提供频道或任务筛选条件。");
+    const window = filter.threadWindow;
+    const linkedFollowup = "json_extract(metadata_json, '$.followupTaskId')";
+    const ids = window ? JSON.stringify(window.followupIds) : "[]";
+    if (window) {
+      conditions.push(`(CASE WHEN kind = 'boss_instruction' AND ${linkedFollowup} IS NOT NULL
+        THEN ${linkedFollowup} IN (SELECT value FROM json_each(?))
+        ELSE task_id IN (SELECT value FROM json_each(?)) OR (
+          created_at >= CASE WHEN kind = 'boss_instruction' THEN ? ELSE ? END AND created_at < ?
+        ) END)`);
+      params.push(ids, ids, (window.since ?? 0) - 2_000, window.since ?? 0, window.before ?? Number.MAX_SAFE_INTEGER);
+    }
+    const order = window
+      ? `(${linkedFollowup} IN (SELECT value FROM json_each(?))) DESC, created_at DESC, rowid DESC`
+      : "created_at ASC";
+    if (window) params.push(ids);
     params.push(limit);
     const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
-      ORDER BY created_at ASC LIMIT ?`).all(...params) as unknown as MailboxRow[];
-    return rows.map(mailFromRow);
+      ORDER BY ${order} LIMIT ?`).all(...params) as unknown as MailboxRow[];
+    const messages = rows.map(mailFromRow);
+    return window ? messages.sort((a, b) => a.createdAt - b.createdAt) : messages;
   }
 
   markMailRead(ids: string[], at = Date.now()): { updated: number } {
@@ -3551,6 +3575,7 @@ export class WorkspaceStore {
     kind?: MatterDocumentKind;
     status?: MatterDocumentStatus;
     limit?: number;
+    metadataOnly?: boolean;
   } = {}): MatterDocument[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
@@ -3579,12 +3604,13 @@ export class WorkspaceStore {
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const cap = Math.max(1, Math.min(filter.limit ?? 80, 200));
     const rows = this.db.prepare(
-      `SELECT id, org_id, channel_id, root_task_id, doc_key, title, kind, format, content, status,
+      `SELECT id, org_id, channel_id, root_task_id, doc_key, title, kind, format,
+              ${filter.metadataOnly ? "'' AS content" : "content"}, status,
               author_type, author_agent_id, source_run_id, current_revision, created_at, updated_at
        FROM matter_documents ${where}
        ORDER BY (kind = 'plan') DESC, updated_at DESC LIMIT ?`,
     ).all(...params, cap) as unknown as MatterDocumentRow[];
-    return rows.map(matterDocumentFromRow);
+    return rows.map((row) => ({ ...matterDocumentFromRow(row), ...(filter.metadataOnly ? { contentDeferred: true } : {}) }));
   }
 
   findDocument(id: string): MatterDocument | undefined {

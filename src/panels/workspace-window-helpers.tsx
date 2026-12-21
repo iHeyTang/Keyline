@@ -47,6 +47,7 @@ export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketpl
 export interface AgentWorkspaceProps {
   computerMenu?: WorkspaceComputerMenu;
   workstationOffline?: boolean;
+  cloudConversationPages?: boolean;
   embedded?: boolean;
   initialChannelId?: string;
   initialAgentId?: string;

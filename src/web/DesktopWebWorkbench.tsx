@@ -30,6 +30,7 @@ export function DesktopWebWorkbench({ userId, snapshot }: { userId: string; snap
       <WorkstationBar snapshot={snapshot} />
       <AgentWorkspaceWindow
         key={userId}
+        cloudConversationPages
         initialSettingsPage={initialPage}
         computerMenu={desktopComputerMenu(snapshot, allowAutoOpen)}
         workstationOffline={!snapshot.workstation?.online}

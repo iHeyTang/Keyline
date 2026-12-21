@@ -232,10 +232,31 @@ export function DocumentSidebar({
   pinnedDocIds?: readonly string[];
 }) {
   const { tr } = useI18n();
-  const activeDoc = useMemo(
+  const selectedDoc = useMemo(
     () => documents.find((d) => d.id === activeDocId) ?? documents[0] ?? null,
     [documents, activeDocId],
   );
+  const [loadedDoc, setLoadedDoc] = useState<{ key: string; document: MatterDocument | null }>();
+  const [docRequest, retryDocRequest] = useState(0);
+  const deferredDocId = selectedDoc?.contentDeferred ? selectedDoc.id : undefined;
+  const deferredRootId = selectedDoc?.rootTaskId ?? defaultRootTaskId;
+  const docKey = deferredDocId ? `${deferredDocId}:${selectedDoc?.currentRevision}` : undefined;
+  const hydratedDoc = docKey && loadedDoc?.key === docKey ? loadedDoc.document : undefined;
+  const activeDoc = hydratedDoc || selectedDoc;
+  const bodyUnavailable = Boolean(docKey && !hydratedDoc);
+
+  useEffect(() => {
+    if (!deferredDocId || !docKey) return;
+    let mounted = true;
+    void invoke<MatterDocument | null>("agent_workspace_rpc", {
+      method: "doc_get",
+      args: { id: deferredDocId, ...(deferredRootId ? { rootTaskId: deferredRootId } : {}) },
+    }).then(
+      (document) => { if (mounted) setLoadedDoc({ key: docKey, document: document?.id === deferredDocId ? document : null }); },
+      () => { if (mounted) setLoadedDoc({ key: docKey, document: null }); },
+    );
+    return () => { mounted = false; };
+  }, [deferredDocId, deferredRootId, docKey, docRequest]);
 
   const initialDraft = useMemo(
     () => (initialMode === "create" ? defaultNewDocDraft(documents) : null),
@@ -299,7 +320,7 @@ export function DocumentSidebar({
       setEditContent(activeDoc.content);
       setEditSummary("");
     }
-  }, [activeDoc?.id, activeDoc?.currentRevision]);
+  }, [activeDoc?.id, activeDoc?.currentRevision, bodyUnavailable]);
 
   useEffect(() => {
     if (mode !== "history" || !activeDoc) return;
@@ -489,7 +510,7 @@ export function DocumentSidebar({
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <SegmentedCapsule aria-label={tr("文档视图模式", "Document view mode")}>
                 <Button variant="capsule" aria-pressed={mode === "read"} onClick={() => setMode("read")}>{tr("阅读", "Read")}</Button>
-                <Button variant="capsule" aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>{tr("编辑", "Edit")}</Button>
+                <Button variant="capsule" disabled={bodyUnavailable} aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>{tr("编辑", "Edit")}</Button>
                 <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => setMode("history")}>{tr("历史", "History")}</Button>
               </SegmentedCapsule>
               {projectId && (
@@ -502,7 +523,7 @@ export function DocumentSidebar({
                   {isActiveDocPinned ? tr("更新到 Wiki", "Update Wiki") : tr("归档到 Wiki", "Archive to Wiki")}
                 </Button>
               )}
-              <Button variant="text" size="small" onClick={() => { void handleCopy(); }}>
+              <Button variant="text" size="small" disabled={bodyUnavailable} onClick={() => { void handleCopy(); }}>
                 {tr("复制", "Copy")}
               </Button>
             </div>
@@ -511,7 +532,18 @@ export function DocumentSidebar({
       </header>
 
       <div className="pp-doc-sidebar-body">
-        {mode === "create" || mode === "edit" ? (
+        {bodyUnavailable && (mode === "read" || mode === "edit") ? (
+          <div className="pp-ws-empty">
+            {hydratedDoc === null ? (
+              <Button variant="glass" size="small" onClick={() => {
+                setLoadedDoc(undefined);
+                retryDocRequest((attempt) => attempt + 1);
+              }}>
+                {tr("读取文档失败，点击重试", "Could not load the document. Click to retry.")}
+              </Button>
+            ) : <div role="status">{tr("正在读取文档…", "Loading document…")}</div>}
+          </div>
+        ) : mode === "create" || mode === "edit" ? (
           <div className="pp-doc-editor-form">
             <div className="pp-doc-editor-grid">
               <TextField
@@ -629,7 +661,7 @@ export function DocumentSidebar({
       </div>
 
       {/* Plan Approval Bar (Paperclip Plan Confirmation Gate) */}
-      {activeDoc && mode === "read" && activeDoc.kind === "plan" && (activeDoc.status === "proposed" || activeDoc.status === "draft") && (
+      {activeDoc && !bodyUnavailable && mode === "read" && activeDoc.kind === "plan" && (activeDoc.status === "proposed" || activeDoc.status === "draft") && (
         <footer className="pp-doc-approval-bar">
           <input
             type="text"

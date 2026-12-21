@@ -2897,3 +2897,17 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-services .service-meter meter { flex: 1; }
 .m-services .service-meter strong { text-align: right; }
 .m-services .keyline-button { min-height: 44px; padding-inline: 14px; background: var(--m-surface-control); border: 0; border-radius: 22px; color: var(--m-text); font: inherit; font-size: 14px; }
+
+.m-history-control {
+  display: flex;
+  justify-content: center;
+  margin: 0;
+  padding: 0 0 8px;
+  color: var(--m-text-2);
+  font-size: var(--m-font-meta);
+}
+
+.m-history-control > .m-trace-toggle {
+  min-height: 44px;
+  margin: 0;
+}

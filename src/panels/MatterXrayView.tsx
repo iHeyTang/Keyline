@@ -130,7 +130,7 @@ import {
   resolveSidebarTransitionOnMatterSwitch,
 } from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
-import { ConversationNavigator } from "./ConversationNavigator";
+import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { prepareMatterTurns } from "./matter-turn-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { AgentLoading } from "./AgentLoading";
@@ -199,6 +199,7 @@ function matterRunSummaryToRun(
       runtimeModel: summary.runtimeModel,
       usage: summary.usage,
       cliLogCount: summary.cliLogCount,
+      traceCount: summary.traceCount,
       ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
       tools: summary.tools,
       artifacts: [],
@@ -247,6 +248,7 @@ function matterRunSummaryToRun(
     runtimeModel: summary.runtimeModel,
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
+    traceCount: summary.traceCount,
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
     artifacts: [],
@@ -499,6 +501,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSidebarExtensionChange,
   onBack,
   onOpenFullPage,
+  onLoadEarlier,
   onRefresh,
   onResolveApproval,
   onInstructMatter,
@@ -577,6 +580,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSidebarExtensionChange?: (extensionId: string) => void;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
+  onLoadEarlier?: LoadEarlierConversation;
   onRefresh: (rootTaskId: string) => void;
   onResolveApproval: (
     id: string,
@@ -1389,12 +1393,13 @@ export const MatterXrayView = memo(function MatterXrayView({
     [timeline, xray?.runsByTask, inputArtifactsById, artifactsById, locale],
   );
   const visibleTimeline = queueDock.visibleTimeline;
+  const includeRootTurn = xray?.threadPage?.rootTurnIncluded !== false;
 
   const threadModel = useMemo(
     () => (matter
-      ? buildMatterThreadModel({ matter, timeline: visibleTimeline, rootRunSummary, runsByTask })
+      ? buildMatterThreadModel({ matter, timeline: visibleTimeline, rootRunSummary, runsByTask, includeRoot: includeRootTurn })
       : null),
-    [matter, visibleTimeline, rootRunSummary, runsByTask],
+    [matter, visibleTimeline, rootRunSummary, runsByTask, includeRootTurn],
   );
 
   const hasRenderedRootTurn = useMemo(
@@ -1463,9 +1468,9 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const matterTurns = useMemo(
     () => matter && threadModel
-      ? prepareMatterTurns(matter.task, threadModel.entries, presentationCtx, inputArtifactsById, artifactsById)
+      ? prepareMatterTurns(matter.task, threadModel.entries, presentationCtx, inputArtifactsById, artifactsById, includeRootTurn)
       : null,
-    [matter, threadModel, presentationCtx, inputArtifactsById, artifactsById],
+    [matter, threadModel, presentationCtx, inputArtifactsById, artifactsById, includeRootTurn],
   );
 
   const entryDocsById = useMemo(
@@ -2488,12 +2493,15 @@ export const MatterXrayView = memo(function MatterXrayView({
                   const subRunApprovals = subRunSummary
                     ? foldedApprovals.sidebarApprovalsByRunId.get(subRunSummary.runId)
                     : undefined;
-                  if (!subRun || (subRun.tools.length === 0 && (subRun.cliLogCount ?? 0) === 0 && !(subRunApprovals?.length))) {
+                  if (!subRun || (
+                    subRun.tools.length === 0 && !(subRun.traceCount || subRun.cliLogCount || subRunApprovals?.length)
+                  )) {
                     return null;
                   }
                   return (
                     <RunExecutionTrace
                       run={subRun}
+                      matterTaskId={matterId}
                       cliLogs={subLogs}
                       approvals={subRunApprovals}
                       showDiagnostics
@@ -2731,6 +2739,12 @@ export const MatterXrayView = memo(function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
+          {xray?.threadPage && <ConversationHistoryTop
+            key={matter.task.id}
+            scroll={threadScroll}
+            loadEarlier={onLoadEarlier}
+            historyLimited={xray.historyLimited}
+          />}
           {!matter.signalOrigin && matter.task.orgId && isTauri() && matter.task.automationSource && !matter.task.scheduleId &&
             <div className="sr-origin"><button type="button" className="pp-text-link" onClick={()=>{
               const source=matter.task.automationSource!;
@@ -2745,7 +2759,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             </button>
           </div>}
           {/* Initial User Prompt */}
-          {(() => {
+          {includeRootTurn && (() => {
             const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
             const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
             const showBrief = !!brief && !fullTriggerInput;
@@ -2833,6 +2847,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 >
                   <RunExecutionTrace
                     run={segRun}
+                    matterTaskId={matterId}
                     approvals={segApprovals}
                     hasVisibleReply
                     disableLogStepFallback
@@ -2866,6 +2881,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
                       hasVisibleReply={false}
@@ -2955,6 +2971,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
                       hasVisibleReply={false}
@@ -3044,6 +3061,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {segmentedRootRun ? (
                     <RunExecutionTrace
                       run={segmentedRootRun}
+                      matterTaskId={matterId}
                       cliLogs={rootLogs}
                       approvals={rootEntryApprovals}
                       finalReplyText={matter.task.result.text}
@@ -3331,6 +3349,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   {followupRun ? (
                     <RunExecutionTrace
                       run={followupRun}
+                      matterTaskId={matterId}
                       cliLogs={followupLogs}
                       approvals={followupEntryApprovals}
                       finalReplyText={followupBody || undefined}
@@ -3529,6 +3548,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 isTurnActive
                 || linkedRun.tools.length > 0
                 || (linkedRun.thinking?.length ?? 0) > 0
+                || (linkedRun.traceCount ?? 0) > 0
                 || (linkedRun.cliLogCount ?? 0) > 0
                 || (linkedApprovals?.length ?? 0) > 0
               ),
@@ -3576,6 +3596,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {showTrace && linkedRun ? (
                   <RunExecutionTrace
                     run={linkedRun}
+                    matterTaskId={matterId}
                     cliLogs={linkedLogs}
                     approvals={linkedApprovals}
                     finalReplyText={bodyText || undefined}

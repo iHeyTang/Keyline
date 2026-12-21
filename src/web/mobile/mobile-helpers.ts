@@ -199,7 +199,7 @@ export function filterMobileMatters(params: {
       break;
     case "all":
     default:
-      items = [...partitioned.openOrdered, ...partitioned.closed];
+      items = [...partitioned.activeOrdered, ...partitioned.waiting, ...partitioned.closed];
       break;
   }
 

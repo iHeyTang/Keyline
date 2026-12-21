@@ -2638,8 +2638,8 @@ export class AgentEngine {
     });
   }
 
-  private snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID) {
-    const snapshot = this.store.snapshot(beforeRunId, channelId);
+  private snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID, conversationPage = false) {
+    const snapshot = this.store.snapshot(beforeRunId, channelId, conversationPage);
     const active = this.foregroundRuns.get(channelId);
     const run = active && snapshot.runs.find(({ id }) => id === active.id);
     if (active && run) snapshot.messages = this.liveMessages(run, snapshot.messages, active);
@@ -3448,6 +3448,7 @@ export class AgentEngine {
         return this.snapshot(
           typeof args.beforeRunId === "string" ? args.beforeRunId : undefined,
           typeof args.channelId === "string" ? args.channelId : DEFAULT_CHANNEL_ID,
+          args.conversationPage === true,
         );
       case "runtime_providers_list":
         return this.listExternalProviders();
@@ -4196,6 +4197,11 @@ export class AgentEngine {
           validation(args.providerId, "执行器标识", 64),
           Boolean(args.refresh),
         );
+      case "run_trace":
+        return this.store.runTrace(validation(args.runId, "运行标识", 64), {
+          ...(args.taskId !== undefined ? { taskId: validation(args.taskId, "事项标识", 64) } : {}),
+          ...(args.channelId !== undefined ? { channelId: validation(args.channelId, "频道标识", 160) } : {}),
+        });
       case "run_logs":
         return this.store.runCliLogs(
           validation(args.runId, "运行标识", 64),
@@ -4262,7 +4268,10 @@ export class AgentEngine {
           activity: this.store.workspace.listActivityFeed(40, orgScope),
           tools: this.listAllRegisteredTools(),
           documents: hasActiveChannel
-            ? this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), channelId: activeChannel, limit: 60 })
+            ? this.store.workspace.listDocuments({
+                ...(orgScope ? { orgId: orgScope } : {}),
+                channelId: activeChannel, limit: 60, metadataOnly: args.conversationPage === true,
+              })
             : [],
           inbox: this.store.listInboxItems(false, orgScope, baseMatters),
           activeRunCounts: this.activeCounts(),
@@ -4271,9 +4280,9 @@ export class AgentEngine {
           activeWakeupWatches: this.asyncWakeups.listActiveSummaries(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
-          snapshot: hasActiveChannel
+          snapshot: hasActiveChannel && args.includeSnapshot !== false
             ? this.snapshot(hasRequestedChannel && typeof args.beforeRunId === "string" && args.beforeRunId.trim()
-              ? args.beforeRunId.trim() : undefined, activeChannel)
+              ? args.beforeRunId.trim() : undefined, activeChannel, args.conversationPage === true)
             : { channelId: activeChannel, messages: [], runs: [], memory: [], hasEarlier: false },
         };
       }
@@ -5106,8 +5115,17 @@ export class AgentEngine {
           };
         })();
       }
-      case "matter_xray":
-        return this.getMatterXrayWithLiveState(validation(args.taskId, "事项标识", 64));
+      case "matter_xray": {
+        const taskId = validation(args.taskId, "事项标识", 64);
+        const request = args.threadPage;
+        if (!request || typeof request !== "object" || Array.isArray(request)) {
+          return this.getMatterXrayWithLiveState(taskId);
+        }
+        const before = (request as { before?: unknown }).before;
+        return this.getMatterXrayWithLiveState(taskId, {
+          ...(before !== undefined ? { before: validation(before, "分页位置", 64) } : {}),
+        });
+      }
       case "async_command_status": {
         const jobId = validation(args.jobId, "后台命令标识", 64);
         const rawTail = typeof args.tailChars === "number" && Number.isFinite(args.tailChars)
@@ -12039,8 +12057,8 @@ export class AgentEngine {
     return matches;
   }
 
-  private getMatterXrayWithLiveState(taskOrRootId: string): MatterXray {
-    const xray = this.store.getMatterXray(taskOrRootId);
+  private getMatterXrayWithLiveState(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
+    const xray = this.store.getMatterXray(taskOrRootId, threadPage);
     const rootId = xray.matter.task.id;
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);

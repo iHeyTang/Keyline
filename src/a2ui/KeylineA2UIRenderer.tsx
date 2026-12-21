@@ -1228,8 +1228,9 @@ export function KeylineA2UIRenderer({
           comp.scroll ? "a2ui-scroll" : "",
         ].filter(Boolean).join(" ");
         const children = Array.isArray(comp.children) ? comp.children : [];
+        const actionGroup = children.length > 0 && children.every((id) => surface.components[id]?.type === "Button");
         return (
-          <div key={comp.id} className={cls}>
+          <div key={comp.id} className={cls} data-action-group={actionGroup || undefined}>
             {children.map((cid) => renderNode(cid, nextVisited))}
           </div>
         );
@@ -1245,8 +1246,9 @@ export function KeylineA2UIRenderer({
           comp.grow ? "a2ui-grow" : "",
         ].filter(Boolean).join(" ");
         const children = Array.isArray(comp.children) ? comp.children : [];
+        const actionGroup = children.length > 0 && children.every((id) => surface.components[id]?.type === "Button");
         return (
-          <div key={comp.id} className={cls} data-wrap={comp.wrap ? "true" : undefined}>
+          <div key={comp.id} className={cls} data-wrap={comp.wrap ? "true" : undefined} data-action-group={actionGroup || undefined}>
             {children.map((cid) => renderNode(cid, nextVisited))}
           </div>
         );
@@ -1505,6 +1507,8 @@ export function KeylineA2UIRenderer({
                     ? listPresentation.valueStyle
                     : "plain";
                   const usePill = itemValueStyle === "pill";
+                  const mobileStatus = hasTonedValue && resolveKeyValueListPresentation([item]).valueStyle === "pill";
+                  const groups = mobileStatus ? [item.value] : item.value.split(/(\s+[|｜]\s+)/);
                   const valueNode = item.value ? (
                     <span
                       className="a2ui-kv-value"
@@ -1512,8 +1516,11 @@ export function KeylineA2UIRenderer({
                       data-tone={item.tone}
                       data-pill={usePill ? "true" : undefined}
                       data-value-style={itemValueStyle}
+                      data-mobile-status={mobileStatus ? "short" : hasTonedValue ? "detail" : undefined}
                     >
-                      {item.value}
+                      {groups.length === 1 ? item.value : groups.map((part, i) => (
+                        <span key={i} className={i % 2 ? "a2ui-kv-value-separator" : "a2ui-kv-value-group"}>{part}</span>
+                      ))}
                     </span>
                   ) : null;
                   return (

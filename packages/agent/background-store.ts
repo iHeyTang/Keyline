@@ -986,13 +986,26 @@ export class BackgroundStore {
     return this.findTask(rootId);
   }
 
-  listSubtasksForMatter(rootTaskId: string, includeInternal = false): BackgroundTask[] {
+  listSubtasksForMatter(rootTaskId: string, includeInternal = false, window?: {
+    since?: number;
+    before?: number;
+    followupIds: readonly string[];
+  }): BackgroundTask[] {
     const kindFilter = includeInternal
       ? "task_kind IN ('subtask', 'review', 'recovery', 'followup')"
       : "task_kind IN ('subtask', 'review')";
+    const bounds = window ? `AND (
+        ((? IS NULL OR created_at >= ?) AND (? IS NULL OR created_at < ?))
+        OR parent_task_id IN (SELECT value FROM json_each(?))
+        OR (? IS NULL AND status IN ('queued', 'running'))
+      )` : "";
+    const params = window
+      ? [window.since ?? null, window.since ?? null, window.before ?? null, window.before ?? null,
+        JSON.stringify(window.followupIds), window.before ?? null]
+      : [];
     const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND ${kindFilter}
-      ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
+      WHERE root_task_id = ? AND id != ? AND ${kindFilter} ${bounds}
+      ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId, ...params) as unknown as TaskRow[];
     return rows.map(taskFromRow);
   }
 
@@ -1006,6 +1019,29 @@ export class BackgroundStore {
         AND (task_kind = 'followup' OR substr(request_id, 1, 14) = 'boss-instruct:')
       ORDER BY created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
     return rows.map(taskFromRow);
+  }
+
+  listFollowupPage(rootTaskId: string, before: string | undefined, limit: number) {
+    const followup = "(task_kind = 'followup' OR substr(request_id, 1, 14) = 'boss-instruct:')";
+    const cursor = before ? this.db.prepare(`SELECT created_at AS createdAt, rowid AS sequence
+      FROM background_tasks WHERE root_task_id = ? AND id = ? AND id != root_task_id AND ${followup}`)
+      .get(rootTaskId, before) as { createdAt: number; sequence: number } | undefined : undefined;
+    if (before && !cursor) throw new Error("找不到任务进展分页位置。");
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE root_task_id = ? AND id != ? AND ${followup}
+        AND (? IS NULL OR (created_at, rowid) < (?, ?))
+      ORDER BY created_at DESC, rowid DESC LIMIT ?`).all(
+        rootTaskId, rootTaskId, cursor?.createdAt ?? null, cursor?.createdAt ?? null, cursor?.sequence ?? null, limit,
+      ) as unknown as TaskRow[];
+    const hasRootTurn = rows.length < limit;
+    const oldest = rows.at(-1);
+    return {
+      followups: rows.reverse().map(taskFromRow),
+      rootTurnIncluded: hasRootTurn,
+      nextCursor: hasRootTurn ? undefined : oldest?.id,
+      since: hasRootTurn ? undefined : oldest?.createdAt,
+      beforeAt: cursor?.createdAt,
+    };
   }
 
   hasRunningFollowup(rootTaskId: string): boolean {

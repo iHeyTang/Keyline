@@ -16,6 +16,7 @@ export function prepareMatterTurns(
   context: MatterTimelinePresentationContext,
   inputArtifacts: ReadonlyMap<string, Artifact>,
   artifacts: ReadonlyMap<string, Artifact>,
+  includeRoot = true,
 ) {
   function preparePrompt(raw: string, ids?: readonly string[], emptyText?: boolean) {
     const attachments = (ids ?? [])
@@ -34,12 +35,12 @@ export function prepareMatterTurns(
   const initial = preparePrompt(task.text ?? "", task.attachmentIds);
   const rootReply = task.result?.text?.trim() || task.result?.artifacts?.map((a) => a.name).join(", ")
     || (task.status === "running" ? tr("正在回复…", "Replying…") : undefined);
-  const turns: NavigationTurn[] = [{
+  const turns: NavigationTurn[] = includeRoot ? [{
     id: task.id,
     prompt: initial.prompt || task.title,
     reply: rootReply,
     at: task.createdAt,
-  }];
+  }] : [];
   const presentations = new Map<string,
     | Exclude<MatterTimelinePresentation, { kind: "user_bubble" }>
     | ({ kind: "user_bubble"; at: number } & ReturnType<typeof preparePrompt>)

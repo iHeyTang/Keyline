@@ -898,6 +898,7 @@ export interface MatterDocument {
   kind: MatterDocumentKind;
   format: MatterDocumentFormat;
   content: string;
+  contentDeferred?: boolean;
   status: MatterDocumentStatus;
   authorType: "user" | "agent" | "system";
   authorAgentId?: string;
@@ -1979,6 +1980,7 @@ export interface Run {
   workspacePath?: string;
   parentRunId?: string;
   cliLogCount?: number;
+  traceCount?: number;
   usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
@@ -2160,6 +2162,8 @@ export interface Snapshot {
   runs: Run[];
   memory: Memory[];
   hasEarlier: boolean;
+  /** The cloud cache may hold only part of the conversation while its computer is offline. */
+  historyLimited?: boolean;
   tasks?: BackgroundTask[];
   schedules?: TaskSchedule[];
   hasEarlierTasks?: boolean;
@@ -2385,6 +2389,13 @@ export interface MatterRunSummary {
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
   cliLogCount: number;
+  traceCount?: number;
+}
+
+export interface RunTrace {
+  tools: ToolExecution[];
+  thinking?: ThinkingStep[];
+  cliLogCount?: number;
 }
 
 export type MatterInstructionDeliveryMode = "auto" | "steer" | "interrupt" | "queue";
@@ -2400,6 +2411,9 @@ export interface MatterXray {
   documents?: MatterDocument[];
   runsByTask?: Record<string, MatterRunSummary>;
   reviewsByTask?: Record<string, TaskReview[]>;
+  threadPage?: { nextCursor?: string; rootTurnIncluded: boolean };
+  /** The cloud cache may hold only part of the conversation while its computer is offline. */
+  historyLimited?: boolean;
   /** Live runtime hint: true when the active lead turn supports in-turn steering (e.g. Codex turn/steer). */
   canSteerActiveTurn?: boolean;
   /** Live runtime hint: true when a lead turn (root matter / followup / recovery) is currently executing. */
