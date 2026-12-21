@@ -100,6 +100,7 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 
 @interface KeylineTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (nonatomic, assign) BOOL preview;
+@property (nonatomic, copy, nullable) NSString *profileId;
 - (void)keepPreview;
 @property (nonatomic, copy) NSString *tabId;
 @property (nonatomic, weak) WKWebView *webView;
@@ -724,6 +725,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     }
 
     KeylineTabDelegate *delegate = [[KeylineTabDelegate alloc] initWithTabId:tabId webView:wv host:self];
+    delegate.profileId = profileId;
     if (preview) {
         delegate.preview = YES;
         // Observe only trusted edits, in an isolated world. No form values,
@@ -1081,6 +1083,34 @@ void keyline_browser_close_all_tabs(void) {
     } else {
         dispatch_async(dispatch_get_main_queue(), work);
     }
+}
+
+void keyline_browser_list_tabs(void *ctx, KeylineWkEvalCallback callback) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KeylineBrowserHost *host = [KeylineBrowserHost shared];
+        NSMutableArray *tabs = [NSMutableArray arrayWithCapacity:host.tabs.count];
+        for (NSString *tabId in [host.tabs.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            WKWebView *wv = host.tabs[tabId];
+            KeylineTabDelegate *delegate = host.delegates[tabId];
+            NSMutableDictionary *tab = [@{
+                @"tabId": tabId,
+                @"url": wv.URL.absoluteString ?: @"",
+                @"title": wv.title ?: @"",
+                @"isLoading": @(wv.isLoading),
+                @"progress": @(wv.estimatedProgress),
+                @"canGoBack": @(wv.canGoBack),
+                @"canGoForward": @(wv.canGoForward),
+            } mutableCopy];
+            if (delegate.profileId.length > 0) {
+                tab[@"profileId"] = delegate.profileId;
+            }
+            [tabs addObject:tab];
+        }
+        NSError *error = nil;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:tabs options:0 error:&error];
+        NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        callback(ctx, json.UTF8String, error.localizedDescription.UTF8String);
+    });
 }
 
 void keyline_browser_sync_viewport(

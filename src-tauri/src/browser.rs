@@ -49,6 +49,7 @@ extern "C" {
     );
     fn keyline_browser_close_tab(tab_id_utf8: *const c_char);
     fn keyline_browser_close_all_tabs();
+    fn keyline_browser_list_tabs(ctx: *mut c_void, cb: EvalCallback);
     fn keyline_browser_sync_viewport(
         host_wkwebview: *mut c_void,
         visible: c_int,
@@ -563,9 +564,14 @@ pub(crate) fn tab_create(
                 )
                 .to_owned()
             })?;
-        let (tx, rx) = bounded::<Result<(), String>>(1);
+        let (tx, rx) = bounded(1);
+        let timeout = Duration::from_secs(5);
+        let deadline = Instant::now() + timeout;
         workspace
             .with_webview(move |wv| {
+                if Instant::now() >= deadline {
+                    return;
+                }
                 unsafe {
                     keyline_browser_create_tab(
                         wv.inner(),
@@ -577,7 +583,7 @@ pub(crate) fn tab_create(
                         if preview { 1 } else { 0 },
                     );
                 }
-                let _ = tx.try_send(Ok(()));
+                let _ = tx.try_send(());
             })
             .map_err(|e| {
                 if crate::i18n::is_en() {
@@ -586,7 +592,9 @@ pub(crate) fn tab_create(
                     format!("无法访问 Keyline 主窗口 WebView：{e}")
                 }
             })?;
-        let _ = rx.recv_timeout(Duration::from_secs(5));
+        rx.recv_deadline(deadline).map_err(|_| {
+            crate::i18n::tr("等待原生浏览器创建页签超时。", "Timed out creating the native browser tab.").to_owned()
+        })?;
     }
 
     #[cfg(target_os = "windows")]
@@ -712,11 +720,10 @@ pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) -> Result<Value, String> 
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(c_tab_id) = CString::new(tab_id) {
-            unsafe {
-                keyline_browser_close_tab(c_tab_id.as_ptr());
-            }
-        }
+        let c_tab_id = CString::new(tab_id).map_err(|_| {
+            crate::i18n::tr("页签 ID 包含无效字符。", "Tab ID contains invalid characters.").to_owned()
+        })?;
+        wait_for_native_close(app, move || unsafe { keyline_browser_close_tab(c_tab_id.as_ptr()) })?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -728,14 +735,38 @@ pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) -> Result<Value, String> 
 pub(crate) fn tab_close_all(app: &AppHandle) -> Result<Value, String> {
     let _ = app;
     #[cfg(target_os = "macos")]
-    unsafe {
-        keyline_browser_close_all_tabs();
-    }
+    wait_for_native_close(app, || unsafe { keyline_browser_close_all_tabs() })?;
     #[cfg(target_os = "windows")]
     {
         crate::platform::webview_browser::tab_close_all(app);
     }
     Ok(json!({ "ok": true }))
+}
+
+#[cfg(target_os = "macos")]
+fn wait_for_native_close(app: &AppHandle, close: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    let (tx, rx) = bounded(1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    app.run_on_main_thread(move || {
+        if Instant::now() >= deadline {
+            return;
+        }
+        close();
+        let _ = tx.try_send(());
+    }).map_err(|err| err.to_string())?;
+    rx.recv_deadline(deadline).map_err(|_| {
+        crate::i18n::tr("等待原生浏览器关闭页签超时，请重试。", "Timed out closing native browser tabs. Please try again.").to_owned()
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn tab_list() -> Result<Value, String> {
+    let (tx, rx) = bounded::<Result<Value, String>>(1);
+    let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+    unsafe { keyline_browser_list_tabs(ctx, eval_trampoline) };
+    rx.recv_timeout(Duration::from_secs(5)).map_err(|_| {
+        crate::i18n::tr("读取原生浏览器页签超时。", "Timed out listing native browser tabs.").to_owned()
+    })?
 }
 
 pub(crate) fn reveal_tab(app: &AppHandle, payload: Value) -> Result<Value, String> {

@@ -1050,7 +1050,7 @@ fn connect_and_handshake_daemon(
     socket_path: &str,
     token: &str,
     client_role: &str,
-) -> Result<(UnixStream, Value), String> {
+) -> Result<BufReader<UnixStream>, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
@@ -1064,7 +1064,9 @@ fn connect_and_handshake_daemon(
     stream.write_all(&line).map_err(|e| e.to_string())?;
     let _ = stream.flush();
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    // The host may receive an RPC immediately after welcome. Keep any buffered
+    // bytes for the worker reader.
+    let mut reader = BufReader::new(stream);
     let mut response_line = String::new();
     let bytes = reader.read_line(&mut response_line).map_err(|e| e.to_string())?;
     if bytes == 0 {
@@ -1074,16 +1076,17 @@ fn connect_and_handshake_daemon(
     if welcome.get("type").and_then(Value::as_str) != Some("welcome") {
         return Err("Daemon handshake rejected.".into());
     }
-    let _ = stream.set_read_timeout(None);
-    let _ = stream.set_write_timeout(None);
-    Ok((stream, welcome))
+    let _ = reader.get_ref().set_read_timeout(None);
+    let _ = reader.get_ref().set_write_timeout(None);
+    Ok(reader)
 }
 
 #[cfg(unix)]
 fn shutdown_mismatched_daemon(manifest: &DaemonManifestFile) {
-    if let Ok((mut stream, _)) =
+    if let Ok(mut reader) =
         connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "control")
     {
+        let stream = reader.get_mut();
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
         let req = json!({
             "id": 1,
@@ -1126,10 +1129,10 @@ impl Worker {
             if manifest.protocol_version == DAEMON_PROTOCOL_VERSION && is_unix_pid_alive(manifest.pid)
             {
                 if manifest.runtime_hash == staged.runtime_hash {
-                    if let Ok((stream, _welcome)) =
+                    if let Ok(reader) =
                         connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
                     {
-                        return Self::from_unix_stream(app, manifest.pid, stream);
+                        return Self::from_unix_stream(app, manifest.pid, reader);
                     }
                 } else {
                     shutdown_mismatched_daemon(&manifest);
@@ -1187,7 +1190,7 @@ impl Worker {
         let spawned_pid = child.id();
 
         let deadline = Instant::now() + Duration::from_secs(8);
-        let mut connected: Option<UnixStream> = None;
+        let mut connected = None;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.try_wait() {
                 if let Some(detail) = read_daemon_startup_error(&data_dir) {
@@ -1199,10 +1202,10 @@ impl Worker {
                 if manifest.pid == spawned_pid
                     && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
                 {
-                    if let Ok((stream, _welcome)) =
+                    if let Ok(reader) =
                         connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
                     {
-                        connected = Some(stream);
+                        connected = Some(reader);
                         break;
                     }
                 }
@@ -1210,7 +1213,7 @@ impl Worker {
             thread::sleep(Duration::from_millis(30));
         }
 
-        let Some(stream) = connected else {
+        let Some(reader) = connected else {
             let _ = child.kill();
             let _ = child.wait();
             return Err(start_error().into());
@@ -1224,10 +1227,15 @@ impl Worker {
                 let _ = child.wait();
             });
 
-        Self::from_unix_stream(app, spawned_pid, stream)
+        Self::from_unix_stream(app, spawned_pid, reader)
     }
 
-    fn from_unix_stream(app: &AppHandle, daemon_pid: u32, stream: UnixStream) -> Result<Self, String> {
+    fn from_unix_stream(
+        app: &AppHandle,
+        daemon_pid: u32,
+        mut reader_buf: BufReader<UnixStream>,
+    ) -> Result<Self, String> {
+        let stream = reader_buf.get_ref();
         let mut write_stream = stream.try_clone().map_err(|_| start_error())?;
         let shutdown_handle = stream.try_clone().map_err(|_| start_error())?;
         let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
@@ -1270,7 +1278,6 @@ impl Worker {
         thread::Builder::new()
             .name("keyline-agent-read".into())
             .spawn(move || {
-                let mut reader_buf = BufReader::new(stream);
                 while reader.is_live() {
                     let mut line = Vec::new();
                     let valid_size = reader_buf
@@ -1855,6 +1862,7 @@ impl Client {
                 | "browser_tab_screenshot"
                 | "browser_tab_close"
                 | "browser_tab_close_all"
+                | "browser_tab_list"
                 | "browser_reveal_tab"
         ) {
             let client = self.clone();
@@ -1936,6 +1944,8 @@ impl Client {
                             crate::browser::tab_close(&client.app, tab_id)
                         }
                         "browser_tab_close_all" => crate::browser::tab_close_all(&client.app),
+                        #[cfg(target_os = "macos")]
+                        "browser_tab_list" => crate::browser::tab_list(),
                         "browser_reveal_tab" => crate::browser::reveal_tab(&client.app, args),
                         _ => Err(crate::i18n::tr(
                             "未知内置浏览器宿主操作。",
@@ -6976,6 +6986,30 @@ pub(crate) fn serve_artifact_protocol(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_handshake_preserves_the_first_browser_host_call() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut hello = String::new();
+            reader.read_line(&mut hello).unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&hello).unwrap()["type"], "hello");
+            reader.get_mut().write_all(
+                b"{\"type\":\"welcome\"}\n{\"hostCall\":\"inventory\",\"method\":\"browser_tab_list\"}\n",
+            ).unwrap();
+        });
+        let mut reader = connect_and_handshake_daemon(socket.to_str().unwrap(), "test-token", "host").unwrap();
+        let mut next = String::new();
+        reader.read_line(&mut next).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&next).unwrap()["method"], "browser_tab_list");
+        server.join().unwrap();
+    }
 
     #[test]
     fn context_menu_only_gets_project_routing_fields() {
