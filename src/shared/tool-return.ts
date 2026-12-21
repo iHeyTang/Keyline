@@ -11,6 +11,12 @@ export function toolReturnRoute(scope?: string, orgId?: string): WorkspaceOpenTa
   return { ...destination, toolReturn: true, ...(orgId ? { returnOrgId: orgId } : {}) };
 }
 
+/** A tool result can continue a task or prepare a reviewed draft for a new one. */
+export function toolPartnerDraftRoute(scope?: string, orgId?: string): WorkspaceOpenTarget {
+  const destination = toolReturnRoute(scope, orgId);
+  return destination?.taskId ? destination : { toolNewTask: {}, ...(orgId ? { returnOrgId: orgId } : {}) };
+}
+
 export function validToolReturn(target: WorkspaceOpenTarget, workspace: {
   activeOrgId?: string | null;
   channels: readonly { id: string }[];

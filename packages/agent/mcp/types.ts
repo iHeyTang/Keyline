@@ -161,6 +161,7 @@ export interface McpRunGrant {
   cwd: string;
   sharedDir?: string;
   externalTrustScope?: ConnectorTrustScope;
+  privateChatTaskRouting?: import("../protocol.ts").BrokerMcpGrantSnapshot["privateChatTaskRouting"];
   externalLink?: ExternalChannelLink;
   externalInboundMessageId?: string;
   externalInboundInThread?: boolean;

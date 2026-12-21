@@ -526,10 +526,11 @@ test("Pi exposes the granted desk handoff schema up front for reports only when 
   assert.equal(await available(opts), true);
   assert.equal(await available({ ...opts, piForegroundDesk: false, systemContext: "调用 matter_create" }), false);
   assert.equal(await available({ ...opts, prompt: "看图识别" }), false);
+  assert.equal(await available({ ...opts, privateChatTaskRouting: true, prompt: "把售后流程自动跑起来" }), true);
 });
 
 test("Pi ends a verified foreground handoff without duplicating work in the batch or a paid follow-up", async t => {
-  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "planning" };
+  const receipt = { matterId: "task-1", ownerAgentId: "agent-A", ownerName: "小舟", matterPhase: "planning", taskLink: "keyline://task/task-1" };
   const tools = ["matter_create", "create_document"].map(name => descriptor(name, { annotations: {readOnlyHint:false} }));
   const calls = mcp(t, tools, receipt);
   const opts = { mcpEndpoint: endpoint, prompt: "制作汇报.pptx", piForegroundDesk: true };
@@ -538,6 +539,7 @@ test("Pi ends a verified foreground handoff without duplicating work in the batc
   assert.deepEqual(calls.map(c => c.name), ["matter_create"]);
   assert.equal(draft.last.type, "completed");
   assert.match(draft.last.finalText, /已启动后台任务，由小舟负责/);
+  assert.match(draft.last.finalText, /\[打开任务\]\(keyline:\/\/task\/task-1\)/);
   assert.doesNotMatch(draft.last.finalText, /已生成|已交付/);
   const next = await run({ ...opts, resumeSessionId: draft.id, prompt: "刚才的任务" });
   const history = next.requests[0].messages.find(m => m.role === "assistant");

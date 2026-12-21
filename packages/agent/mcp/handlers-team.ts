@@ -61,7 +61,7 @@ import {
 } from "../skills.ts";
 import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
@@ -369,11 +369,38 @@ export async function handleTeamMcpTool(
 
       case "matter_create":
       case "secretary_create_matter": {
+        const routing = grant.privateChatTaskRouting;
+        const channel = routing ? ws.getChannel(grant.channelId) : undefined;
+        const source = routing ? ctx.store.getRunSubmissionMeta(grant.runId) : undefined;
+        if (routing && (!channel || channel.archived || channel.kind !== "direct" || !source
+          || source.channelId !== channel.id || source.agentId !== grant.agentId || source.backgroundTaskId)) {
+          throw new Error("当前伙伴私聊已无法发起任务，请回到原对话重试。");
+        }
+        const requestId = routing ? `chat-matter:${grant.runId}` : `matter:${grant.runId}:${randomBytes(6).toString("hex")}`;
+        const receipt = (matter: ReturnType<AgentStore["createBackgroundTask"]>, reused = false) => {
+          const owner = ws.getAgent(matter.ownerAgentId ?? matter.assigneeAgentId ?? grant.agentId);
+          return {
+            matterId: matter.id,
+            title: matter.title,
+            ownerAgentId: owner.id,
+            ownerName: owner.name,
+            collaboratorIds: matter.collaboratorIds ?? [],
+            matterPhase: matter.matterPhase,
+            taskLink: `keyline://task/${matter.id}`,
+            ownerChatLink: `keyline://agent/${owner.id}`,
+            ...(reused ? { reused: true } : {}),
+          };
+        };
+        if (routing) {
+          const existing = ctx.store.findBackgroundRequest(requestId);
+          if (existing) return receipt(existing, true);
+        }
         const title = String(args.title ?? "").trim();
         const brief = String(args.brief ?? "").trim();
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
         const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
-        const agents = ws.listAgents(false, grant.agent.orgId);
+        const orgId = channel?.orgId ?? grant.agent.orgId;
+        const agents = ws.listAgents(false, orgId);
         const requestedOwner = typeof args.ownerAgentId === "string" && args.ownerAgentId.trim()
           ? args.ownerAgentId.trim() : undefined;
         let ownerAgent: AgentProfile | undefined;
@@ -381,7 +408,7 @@ export async function handleTeamMcpTool(
           ownerAgent = grant.agent;
         } else if (requestedOwner) {
           ownerAgent = ws.getAgent(requestedOwner);
-        } else if (!grant.agent.isSecretary) {
+        } else if (routing || !grant.agent.isSecretary) {
           // A specialist chatting directly with the user owns the task by default unless explicitly delegating.
           ownerAgent = grant.agent;
         } else if (agents.length > 0) {
@@ -400,24 +427,37 @@ export async function handleTeamMcpTool(
           ? [...new Set(args.collaboratorAgentIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id !== ownerAgent!.id))]
           : [];
         for (const cid of collaboratorIds) ws.getAgent(cid);
+        if (routing && [ownerAgent.id, ...collaboratorIds].some(id => !agents.some(agent =>
+          agent.id === id && agent.orgId === orgId && !agent.archived))) {
+          throw new Error("任务负责人和协作者必须属于当前工作区且未归档。");
+        }
         const bossSummary = typeof args.bossSummary === "string" && args.bossSummary.trim()
           ? boundText(args.bossSummary.trim(), 180)
           : (ownerAgent.id === grant.agentId ? `已由 ${ownerAgent.name} 开启后台推进` : `已交由 ${ownerAgent.name} 牵头推进`);
         let resolvedProjectId: string | undefined;
         if (typeof args.projectId === "string" && args.projectId.trim()) {
           const foundProject = ws.findProject(args.projectId.trim());
-          if (foundProject && (!grant.agent.orgId || foundProject.orgId === grant.agent.orgId)) {
+          if (foundProject && (routing ? !foundProject.archived && foundProject.orgId === orgId
+            : !orgId || foundProject.orgId === orgId)) {
             resolvedProjectId = foundProject.id;
           }
         }
+        const sourceText = source?.text.trim();
+        const briefBudget = MAX_TEXT_BYTES - Buffer.byteLength(sourceText ?? "");
+        const text = sourceText
+          ? sourceText + (sourceText !== brief && briefBudget > 4 ? boundText(`\n\n【任务补充说明】\n${brief}`, briefBudget) : "")
+          : brief;
         const matter = ctx.store.createBackgroundTask({
-          ...(grant.agent.orgId ? { orgId: grant.agent.orgId } : {}),
+          ...(orgId ? { orgId } : {}),
           ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
-          requestId: `matter:${grant.runId}:${randomBytes(6).toString("hex")}`,
+          requestId,
           title: boundText(title, 240),
           titleSource: "explicit",
-          text: brief,
+          text,
           sourceRunId: grant.runId,
+          ...(source ? { sourceMessageId: source.userId, attachments: source.artifacts.map(({ id }) => ({ artifactId: id })) } : {}),
+          ...(routing?.executionSafetyMode ? { executionSafetyMode: routing.executionSafetyMode } : {}),
+          ...(routing?.runtimeProviderId && ownerAgent.id === grant.agentId ? { runtimeProviderId: routing.runtimeProviderId } : {}),
           channelId: grant.channelId,
           creatorAgentId: grant.agentId,
           assigneeAgentId: ownerAgent.id,
@@ -439,16 +479,7 @@ export async function handleTeamMcpTool(
           metadata: { collaboratorIds },
         });
         ctx.callbacks.onTaskCreated(matter.id, grant.channelId);
-        return {
-          matterId: matter.id,
-          title: matter.title,
-          ownerAgentId: ownerAgent.id,
-          ownerName: ownerAgent.name,
-          collaboratorIds,
-          matterPhase: matter.matterPhase,
-          taskLink: `keyline://task/${matter.id}`,
-          ownerChatLink: `keyline://agent/${ownerAgent.id}`,
-        };
+        return receipt(matter);
       }
 
       case "team_plan_subtasks": {

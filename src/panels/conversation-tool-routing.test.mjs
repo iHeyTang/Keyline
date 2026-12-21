@@ -107,7 +107,19 @@ test("resolveToolInternalLinkDestination opens enabled tools in sidebar when ins
     { kind: "matter_sidebar", toolId: "tool:git-panel" },
   );
 
-  // In Direct Partner Chat -> opens in chat right sidebar
+  // A direct partner chat opens the tool workspace. Other chat surfaces retain their sidebar behavior.
+  assert.deepEqual(
+    resolveToolInternalLinkDestination({
+      toolId: globalTool.id,
+      matchedTool: globalTool,
+      section: "chat",
+      partnerConfigOpen: false,
+      directPartnerChat: true,
+      mountedMatterId: null,
+    }),
+    { kind: "global_tools", toolId: globalTool.id },
+  );
+
   assert.deepEqual(
     resolveToolInternalLinkDestination({
       toolId: globalTool.id,

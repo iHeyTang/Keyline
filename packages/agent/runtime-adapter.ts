@@ -93,6 +93,7 @@ export interface RuntimeLaunchRequest {
   sessionTaskScope?: string;
   /** On the foreground desk a confirmed matter handoff ends Pi's current turn. */
   piForegroundDesk?: boolean;
+  privateChatTaskRouting?: boolean;
   runId: string;
   channelId: string;
   taskId?: string;
@@ -2619,10 +2620,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           safetyMode: request.executionSafetyMode ?? "workspace_write",
           protectSensitivePaths: request.osSandbox.protectSensitivePaths,
           allowedWriteDirs: [
-            request.cwd,
-            request.taskDir,
-            ...(request.orgSharedDir ? [request.orgSharedDir] : []),
-            ...request.osSandbox.extraAllowedWritePaths,
+            ...(request.privateChatTaskRouting ? [] : [
+              request.cwd,
+              request.taskDir,
+              ...(request.orgSharedDir ? [request.orgSharedDir] : []),
+              ...request.osSandbox.extraAllowedWritePaths,
+            ]),
             join(homedir(), ".codex"),
             join(homedir(), ".claude"),
             join(homedir(), ".gemini"),

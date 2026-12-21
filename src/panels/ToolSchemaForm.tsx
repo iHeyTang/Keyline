@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type Ref } from "react";
 import { Button, CapsuleSelect, Modal, SegmentedCapsule, Switch, TextField } from "../../packages/ui/index.js";
 import { applyA2UIMessages, type A2UIResponse } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
@@ -8,6 +8,7 @@ import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import {
   coerceFormValues, defaultFormValues, extractSchemaFields, formatToolOutput,
 } from "../shared/tool-schema-form";
+import { captureToolViewContext, cleanToolViewContext, type ToolContextCapture } from "../shared/tool-view-context";
 import { useI18n } from "../shared/i18n";
 import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
@@ -30,6 +31,7 @@ export function ToolSchemaForm({
   onRun,
   onScheduleResult,
   onOpenLink,
+  captureContextRef,
 }: {
   schema?: Record<string, unknown> | null;
   submitLabel?: string;
@@ -40,8 +42,19 @@ export function ToolSchemaForm({
   onRun: (args: Record<string, unknown>) => Promise<void> | void;
   onScheduleResult?: () => void;
   onOpenLink?: (url: string) => void;
+  captureContextRef?: Ref<ToolContextCapture>;
 }) {
   const { tr } = useI18n();
+  const contextRoot = useRef<HTMLDivElement>(null);
+  const frameContext = useRef<ToolContextCapture>(null);
+  useImperativeHandle(captureContextRef, () => async () => {
+    const parent = captureToolViewContext(contextRoot.current);
+    const frame = await frameContext.current?.();
+    return frame ? cleanToolViewContext({
+      selection: frame.selection ?? parent.selection,
+      visibleText: [frame.visibleText, parent.visibleText].filter(Boolean).join("\n"),
+    }) : parent;
+  }, []);
   const effectiveSubmitLabel = submitLabel ?? tr("运行工具", "Run Tool");
   const schemaSignature = useMemo(() => JSON.stringify(schema ?? {}), [schema]);
   // A successful run refreshes the catalog, often returning a fresh copy of the same schema.
@@ -132,7 +145,7 @@ export function ToolSchemaForm({
   const mac = navigator.platform.toLowerCase().includes("mac");
 
   return (
-    <div className="pp-schema-form-wrap" onKeyDown={handleKeyDown}>
+    <div ref={contextRoot} className="pp-schema-form-wrap" onKeyDown={handleKeyDown}>
       <div className="pp-schema-form-head">
         <span className="pp-insp-heading" style={{ margin: 0 }}>
           {fields.length > 0
@@ -320,6 +333,7 @@ export function ToolSchemaForm({
               <A2UIErrorBoundary resetKey={inlineA2UISurface} contextLabel="ToolSchemaForm">
                 <KeylineA2UIRenderer
                   surface={inlineA2UISurface}
+                  selectChartPoints={!!captureContextRef}
                   onDataChange={() => {}}
                   onUserAction={() => {}}
                 />
@@ -329,6 +343,7 @@ export function ToolSchemaForm({
             <SandboxedHtmlFrame
               mode="interactive"
               html={result.viewHtml}
+              captureContextRef={captureContextRef ? frameContext : undefined}
               title={tr("小工具视图预览", "Micro-Tool view preview")}
               style={{
                 width: "100%",

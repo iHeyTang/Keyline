@@ -1,3 +1,4 @@
+import { captureToolViewContext, cleanToolViewContext, type ToolViewContext } from "../shared/tool-view-context.ts";
 import { agentExternalUrl } from "./agent-links.ts";
 
 export type HtmlPreviewMode = "interactive" | "static";
@@ -16,6 +17,9 @@ export function htmlPreviewUrl(
 export function htmlPreviewSandbox(mode: HtmlPreviewMode): string {
   return mode === "interactive" ? "allow-scripts allow-forms" : "";
 }
+
+// Stop before its first element, preserving any document type declaration.
+const documentPrefix = /^\s*(?:<!--[^<>]*-->\s*)*(?:<!doctype\s+html\b[^<>]*>\s*)?/i;
 
 // Run before the file's own scripts and meta CSP. Keep the document's doctype
 // and remove the script (including its per-preview secret) before file code runs.
@@ -40,9 +44,7 @@ export function htmlPreviewWithLinks(html: string) {
       if (event.isTrusted && href.length <= 8192) send({ type: "keyline-preview-link", nonce: "${nonce}", href }, "*");
     });
   })();</script>`;
-  // Stop before the first element. A '>' inside a quoted attribute isn't a tag boundary.
-  const prefix = /^\s*(?:<!--[^<>]*-->\s*)*(?:<!doctype\s+html\b[^<>]*>\s*)?/i;
-  return { nonce, html: html.replace(prefix, (start) => start + script) };
+  return { nonce, html: html.replace(documentPrefix, (start) => start + script) };
 }
 
 export function htmlPreviewLink(
@@ -57,6 +59,49 @@ export function htmlPreviewLink(
   if (typeof href !== "string" || href.length > 8192 || /[\u0000-\u001f\u007f]/u.test(href)) return;
   const url = agentExternalUrl(href);
   if (url && url.href.length <= 8192) return url.href;
+}
+
+/** Only tool frames request a snapshot, in response to an explicit user action. */
+export function htmlPreviewWithToolContext(html: string) {
+  const nonce = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const script = `<script>(() => {
+    "use strict";
+    document.currentScript.remove();
+    const capture = (${captureToolViewContext.toString()});
+    const send = parent.postMessage.bind(parent);
+    window.addEventListener("message", event => {
+      const request = event.data;
+      if (event.source !== parent || request?.type !== "keyline-preview-tool-context-request"
+        || request.nonce !== "${nonce}" || typeof request.id !== "string") return;
+      event.stopImmediatePropagation();
+      send({ type: "keyline-preview-tool-context", nonce: "${nonce}", id: request.id, context: capture(document.body) }, "*");
+    }, true);
+  })();</script>`;
+  return { nonce, html: html.replace(documentPrefix, (start) => start + script) };
+}
+
+export function requestHtmlPreviewToolContext(frame: Window, nonce: string): Promise<ToolViewContext> {
+  return new Promise(resolve => {
+    const id = crypto.randomUUID();
+    const finish = (context: ToolViewContext) => {
+      clearTimeout(timer);
+      window.removeEventListener("message", receive);
+      resolve(context);
+    };
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== "null" || event.source !== frame) return;
+      const message = event.data;
+      if (message?.type !== "keyline-preview-tool-context" || message.nonce !== nonce || message.id !== id) return;
+      finish(cleanToolViewContext(message.context));
+    };
+    const timer = setTimeout(() => finish({}), 900);
+    window.addEventListener("message", receive);
+    try {
+      frame.postMessage({ type: "keyline-preview-tool-context-request", nonce, id }, "*");
+    } catch {
+      finish({});
+    }
+  });
 }
 
 export function exceedsHtmlPreviewLimit(html: string, maxBytes = HTML_PREVIEW_MAX_BYTES): boolean {

@@ -1,12 +1,16 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type CSSProperties, type Ref, type RefObject } from "react";
+import type { ToolContextCapture } from "../shared/tool-view-context";
 import { useI18n } from "../shared/i18n";
 import {
   exceedsHtmlPreviewLimit,
+  HTML_PREVIEW_MAX_BYTES,
   htmlPreviewLink,
   htmlPreviewSandbox,
   htmlPreviewUrl,
   htmlPreviewWithLinks,
+  htmlPreviewWithToolContext,
+  requestHtmlPreviewToolContext,
   type HtmlPreviewMode,
 } from "./html-preview-frame";
 
@@ -17,6 +21,7 @@ export interface SandboxedHtmlFrameProps {
   className?: string;
   style?: CSSProperties;
   iframeRef?: RefObject<HTMLIFrameElement | null>;
+  captureContextRef?: Ref<ToolContextCapture>;
   onOpenLink?: (href: string) => void;
 }
 
@@ -34,6 +39,7 @@ export function SandboxedHtmlFrame({
   className,
   style,
   iframeRef,
+  captureContextRef,
   onOpenLink,
 }: SandboxedHtmlFrameProps) {
   const { tr } = useI18n();
@@ -43,7 +49,18 @@ export function SandboxedHtmlFrame({
   const frameRef = iframeRef ?? localRef;
   const enableLinks = mode === "interactive" && !!onOpenLink;
   const preview = useMemo(() => enableLinks ? htmlPreviewWithLinks(html) : null, [enableLinks, html]);
-  const frameHtml = preview?.html ?? html;
+  const enableCapture = mode === "interactive" && !!captureContextRef;
+  const previewWithLinks = preview?.html ?? html;
+  const toolContext = useMemo(() => {
+    if (!enableCapture) return null;
+    const withContext = htmlPreviewWithToolContext(previewWithLinks);
+    return exceedsHtmlPreviewLimit(withContext.html, HTML_PREVIEW_MAX_BYTES + 1024) ? null : withContext;
+  }, [enableCapture, previewWithLinks]);
+  const frameHtml = toolContext?.html ?? previewWithLinks;
+  useImperativeHandle(captureContextRef, () => async () => {
+    const frame = frameRef.current?.contentWindow;
+    return frame && toolContext ? requestHtmlPreviewToolContext(frame, toolContext.nonce) : {};
+  }, [frameRef, toolContext]);
 
   useEffect(() => {
     if (!preview || !onOpenLink) return;

@@ -68,7 +68,7 @@ if (process.env.KEYLINE_OUTPUT_DIR) {
     workspacePolicy: "isolated_dir",
   });
   const channel = engine.handle("channel_create", {
-    kind: "direct",
+    kind: "team",
     title: "本地 PPT 频道",
     primaryAgentId: agent.id,
   });
@@ -107,7 +107,7 @@ if (process.env.KEYLINE_OUTPUT_DIR) {
   assert.equal(snap2.messages.at(-1).text, "已续聊:codex-thread-999");
 });
 
-test("runs AcpLocalAdapter over stdio JSON-RPC and routes permission requests through ApprovalGate", async (t) => {
+test("runs a task through AcpLocalAdapter and routes permission requests through ApprovalGate", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m2-");
   trackChildProcesses(t, dir, onCleanup);
   const acpScript = join(dir, "mock-acp.mjs");
@@ -168,9 +168,11 @@ rl.on("line", (line) => {
     primaryAgentId: agent.id,
   });
 
-  const run = engine.handle("send", {
+  const { task } = await engine.handle("matter_create", {
     requestId: "m2-acp-1",
     channelId: channel.id,
+    ownerAgentId: agent.id,
+    autoTitle: false,
     text: "请跑 ACP 测试",
   });
 
@@ -180,18 +182,102 @@ rl.on("line", (line) => {
     return list[0] ?? null;
   });
   assert.equal(pendingApproval.title, "执行敏感清理命令");
+  assert.equal(pendingApproval.taskId, task.id);
 
   // Approve it — ACP child process should immediately receive allow_1 and finish!
   engine.handle("approval_resolve", { approvalId: pendingApproval.id, status: "approved", note: "允许" });
 
-  const snap = await waitUntil(() => {
-    const s = engine.handle("snapshot", { channelId: channel.id });
-    const r = s.runs.find((x) => x.id === run.runId);
-    return r && r.status !== "running" ? s : null;
+  const completed = await waitUntil(() => {
+    const current = store.backgroundDetail(task.id).task;
+    return current.status !== "queued" && current.status !== "running" ? current : null;
   });
-  assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
-  assert.equal(snap.runs[0].externalSessionId, "acp-sess-77");
-  assert.equal(snap.messages.at(-1).text, "ACP开始...权限结果:allow_1");
+  assert.equal(completed.status, "completed", completed.error);
+  assert.equal(completed.result.text, "ACP开始...权限结果:allow_1");
+  assert.equal(store.workspace.getActiveSession(channel.id, agent.id, task.id)?.externalSessionId, "acp-sess-77");
+});
+
+test("private partner chat answers quick questions and routes actual work to one authorized task", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-private-chat-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  const org = store.workspace.upsertOrganization({ name: "设计工作室" });
+  const provider = store.workspace.upsertProvider({
+    id: "rt:private-chat-test", name: "Codex", preset: "codex", kind: "cli_process", command: process.execPath, available: true,
+  });
+  const partner = store.workspace.upsertAgent({ name: "看板搭档", orgId: org.id, runtimeProviderId: provider.id });
+  const channel = store.workspace.ensureAgentDirectChannel(partner);
+  const launches = [];
+  const question = "这类看板先核对什么？";
+  const work = "用附件整理本周库存看板，保存一份可交付的版本。";
+  let deniedWrite, handoff, repeatHandoff;
+
+  engine.adapterFor = () => ({
+    async run(launch, emit) {
+      launches.push(launch);
+      const post = async (name, args) => {
+        const response = await fetch(launch.mcpEndpoint.url, {
+          method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${launch.mcpEndpoint.token}` },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+        });
+        return response.json();
+      };
+      if (launch.taskId) {
+        writeFileSync(join(launch.outputsDir, "inventory-report.txt"), "库存看板交付");
+        emit({ type: "completed", finalText: "看板已整理。" });
+        return;
+      }
+      if (launch.prompt === question) {
+        emit({ type: "completed", finalText: "先核对数据来源和更新时间。" });
+        return;
+      }
+      const blocked = await post("artifact_publish", { outputPath: "outside-task.txt" });
+      deniedWrite = blocked.error?.message;
+      const args = { title: "整理库存看板", brief: "核对原始数据后保存库存报告。" };
+      handoff = JSON.parse((await post("matter_create", args)).result.content[0].text);
+      repeatHandoff = JSON.parse((await post("matter_create", args)).result.content[0].text);
+      writeFileSync(join(launch.outputsDir, "outside-task.txt"), "模拟自定义引擎直接写入");
+      emit({ type: "completed", finalText: `已创建[任务](${handoff.taskLink})。` });
+    },
+  });
+
+  const send = (requestId, text, attachments) => engine.handle("send", {
+    requestId, text, channelId: channel.id, attachments, executionSafetyMode: "workspace_write",
+  });
+  const finishChat = runId => waitUntil(() => {
+    const snapshot = engine.handle("snapshot", { channelId: channel.id });
+    const run = snapshot.runs.find(entry => entry.id === runId);
+    return run && run.status !== "running" ? { run, snapshot } : null;
+  });
+  const quick = await finishChat(send("quick", question).runId);
+  assert.equal(quick.run.status, "completed", quick.run.error);
+  assert.equal(quick.snapshot.messages.at(-1)?.text, "先核对数据来源和更新时间。");
+  assert.equal(launches.length, 1);
+  assert.equal(store.findBackgroundRequest(`chat-matter:${quick.run.id}`), undefined);
+  assert.equal(launches[0].executionSafetyMode, "readonly");
+  assert.match(launches[0].systemContext, /伙伴私聊/);
+
+  const requested = await finishChat(send("perform", work, [
+    { name: "source.csv", mimeType: "text/csv", base64: Buffer.from("商品,库存\nA,3").toString("base64") },
+  ]).runId);
+  assert.equal(requested.run.status, "completed", requested.run.error);
+  assert.match(deniedWrite, /无权调用/);
+  assert.equal(requested.run.artifacts.some(artifact => artifact.name === "outside-task.txt"), false);
+  assert.equal(handoff.ownerAgentId, partner.id);
+  assert.equal(handoff.matterId, repeatHandoff.matterId);
+  const task = await waitUntil(() => {
+    const current = store.backgroundDetail(handoff.matterId).task;
+    return current.status === "completed" ? current : null;
+  });
+  assert.equal(task.sourceRunId, requested.run.id);
+  assert.equal(task.executionSafetyMode, "workspace_write");
+  assert.deepEqual(task.attachmentIds, store.getRunSubmissionMeta(requested.run.id).artifacts.map(({ id }) => id));
+  const workLaunches = launches.filter(launch => launch.taskId);
+  assert.equal(workLaunches.length, 1);
+  assert.equal(workLaunches[0].taskId, task.id);
+  assert.equal(workLaunches[0].executionSafetyMode, "workspace_write");
+  assert.ok(store.getMatterXray(task.id).artifacts.some(artifact => artifact.name === "inventory-report.txt"));
 });
 
 test("auto-selects git worktree or isolated dir under isolated_dir policy and runs concurrent background local CLI tasks", async (t) => {

@@ -22,6 +22,7 @@ export function resolveToolInternalLinkDestination(options: {
   matchedTool?: ToolRegistryRecord;
   section: "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
   partnerConfigOpen: boolean;
+  directPartnerChat?: boolean;
   mountedMatterId: string | null;
 }): ToolInternalLinkDestination {
   const { toolId, matchedTool, section, partnerConfigOpen, mountedMatterId } = options;
@@ -31,7 +32,7 @@ export function resolveToolInternalLinkDestination(options: {
   }
 
   if (matchedTool?.enabled) {
-    if (section === "chat" && !partnerConfigOpen) {
+    if (section === "chat" && !partnerConfigOpen && !options.directPartnerChat) {
       return { kind: "partner_sidebar", toolId: matchedTool.id };
     }
     if ((section === "tasks" || section === "automations") && mountedMatterId) {

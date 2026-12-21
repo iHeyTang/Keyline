@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 
 export interface ChartHover { x: number; y: number; value: unknown }
 
-export function AgentChartTooltip({ hover }: { hover: ChartHover }) {
+export function AgentChartTooltip({ hover, selectionLabel }: { hover: ChartHover; selectionLabel?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const tip = ref.current;
@@ -21,7 +21,7 @@ export function AgentChartTooltip({ hover }: { hover: ChartHover }) {
   }, [hover]);
 
   const { value } = hover;
-  return <div ref={ref} className="keyline-tooltip agent-chart-tooltip" role="tooltip">
+  return <div ref={ref} className="keyline-tooltip agent-chart-tooltip" role="tooltip" data-tool-context-selection={selectionLabel}>
     {value !== null && typeof value === "object"
       ? <dl>{Object.entries(value).map(([label, entry]) => <div key={label}>
           <dt>{label}</dt><dd>{String(entry ?? "—")}</dd>

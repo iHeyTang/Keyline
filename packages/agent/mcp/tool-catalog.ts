@@ -29,6 +29,12 @@ import {
   MCP_TOOLSET_ORDER,
 } from "./toolset-registry.ts";
 
+const PRIVATE_CHAT_ROUTING_TOOLS = new Set([
+  "matter_create",
+  "boss_ask_decision",
+  "boss_request_capability",
+]);
+
 export interface ResolvedMcpCatalog {
   /** Tiered descriptors exposed in `tools/list` (Core + Hot-Context Auto-Mount + Gateway). */
   exposedTools: McpToolDescriptor[];
@@ -165,6 +171,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || providers.some(p => p.hiddenInReadOnly?.includes(raw.name)))) return;
     if (isReadonlyMode && opts.toolset === "browser" && browserToolAccess(raw.name) !== "read") return;
     const tool = annotateKeylineMcpTool(raw);
+    if (grant.privateChatTaskRouting && !isToolReadOnlyDescriptor(tool) && !PRIVATE_CHAT_ROUTING_TOOLS.has(tool.name)) return;
     if (!authorizedTools.has(tool.name)) {
       authorizedTools.set(tool.name, tool);
     }

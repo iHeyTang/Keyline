@@ -11,6 +11,8 @@ import {
   htmlPreviewSandbox,
   htmlPreviewUrl,
   htmlPreviewWithLinks,
+  htmlPreviewWithToolContext,
+  requestHtmlPreviewToolContext,
 } from "./html-preview-frame.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -139,4 +141,54 @@ test("all HTML preview surfaces use SandboxedHtmlFrame with appropriate modes an
   assert.match(csp, /style-src 'self';/);
   assert.match(csp, /frame-src [^;]*keyline-preview:/);
   assert.match(csp, /frame-src [^;]*http:\/\/keyline-preview\.localhost/);
+});
+
+test("tool HTML context runs before file code, responding only to the requesting parent", () => {
+  const start = "<!doctype html>";
+  const { html, nonce } = htmlPreviewWithToolContext(`${start}<html></html>`);
+  const source = html.slice(start.length + "<script>".length, html.indexOf("</script>"));
+  const messages = [];
+  const parent = { postMessage(message) { messages.push(message); } };
+  let receive;
+  const document = { currentScript: { remove() {} }, body: null };
+  runInNewContext(source, { document, parent, window: { addEventListener(_event, cb) { receive = cb; } } });
+  const data = { type: "keyline-preview-tool-context-request", id: "test-request", nonce };
+  const event = { data, source: parent, stopImmediatePropagation() {} };
+  receive({ ...event, source: {} });
+  receive({ ...event, data: { ...data, nonce: "foreign" } });
+  assert.equal(messages.length, 0);
+  receive(event);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].id, data.id);
+  assert.equal(messages[0].type, "keyline-preview-tool-context");
+  assert.equal(messages[0].nonce, nonce);
+});
+
+test("tool HTML context rejects unrelated frames and caps returned context", async () => {
+  const previousWindow = globalThis.window;
+  let receive;
+  let request;
+  const frame = { postMessage(message) { request = message; } };
+  globalThis.window = {
+    addEventListener(_event, callback) { receive = callback; },
+    removeEventListener(_event, callback) { if (callback === receive) receive = undefined; },
+  };
+  try {
+    const pending = requestHtmlPreviewToolContext(frame, "bound-tool-frame");
+    const data = { ...request, type: "keyline-preview-tool-context", context: { selection: "选".repeat(2000), visibleText: "A\u0000" + "B".repeat(4000) } };
+    const event = { source: frame, origin: "null", data };
+    receive({ ...event, source: {} });
+    receive({ ...event, origin: "https://unrelated.example" });
+    receive({ ...event, data: { ...data, id: "old-request" } });
+    assert.ok(receive);
+    receive(event);
+    const captured = await pending;
+    assert.equal(captured.selection.length, 1200);
+    assert.equal(captured.visibleText.length, 3599);
+    assert.doesNotMatch(captured.visibleText, /\u0000/);
+    assert.equal(receive, undefined);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
 });

@@ -1,7 +1,9 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type Ref } from "react";
 import type { PluginRuntimeEvent, WorkspaceContextSnapshot } from "../../packages/agent/plugins/types.ts";
+import { toolPartnerDraftRoute } from "../shared/tool-return";
+import type { ToolContextCapture } from "../shared/tool-view-context";
 import { toolExportError } from "../shared/tool-export.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { getLocale, subscribeLocale, tr as trCurrent, useI18n } from "../shared/i18n";
@@ -282,6 +284,9 @@ export interface PluginMicroToolWebviewHostProps {
   title?: string;
   initialInput?: Record<string, unknown>;
   className?: string;
+  captureContextRef?: Ref<ToolContextCapture>;
+  returnScope?: string;
+  returnOrgId?: string;
   onToast?: (text: string, tone?: "ok" | "info" | "warn" | "error") => void;
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
   onOpenLink?: (url: string) => void;
@@ -294,6 +299,9 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
   title,
   initialInput,
   className,
+  captureContextRef,
+  returnScope,
+  returnOrgId,
   onToast,
   onOpenTool,
   onOpenLink,
@@ -487,20 +495,20 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
             : undefined;
           void invoke("agent_workspace_open", {
             target: {
-              section: "chat",
+              toolHandoffId: crypto.randomUUID(),
+              ...toolPartnerDraftRoute(returnScope, returnOrgId),
               draftText: typeof msg.text === "string" ? msg.text : "",
               ...(attachments ? { attachments } : {}),
             },
           })
-            .then(() => onToastRef.current?.(trCurrent("已带入伙伴对话草稿", "Added to Partner chat draft"), "ok"))
-            .catch(() => {});
+            .catch(() => onToastRef.current?.(trCurrent("无法打开任务草稿", "Unable to open task draft"), "error"));
         }
       }
     };
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [loaded]);
+  }, [loaded, returnScope, returnOrgId]);
 
   if (error) {
     return (
@@ -520,6 +528,7 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
   return (
     <SandboxedHtmlFrame
       iframeRef={iframeRef}
+      captureContextRef={captureContextRef}
       mode="interactive"
       className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
       html={loaded.html}

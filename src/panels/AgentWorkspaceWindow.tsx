@@ -124,7 +124,7 @@ import {
 } from "./PaperclipViews";
 import type { SettingsLocation } from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
-import { MatterXrayView } from "./MatterXrayView";
+import { MatterXrayView, type MatterCompanionToolRequest } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { applyAgentOrder } from "./partner-reorder";
@@ -228,7 +228,8 @@ import {
   formatPlannedRestartResumeWhisper,
 } from "./StagedUpdateBanner";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
-import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
+import { ToolsWorkspaceView, type ToolQuestionSubmission, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
+import { formatToolTaskReference } from "../shared/tool-task-reference";
 import { MarketplaceWorkspaceView, teamResourceManager, useMarketplaceInventory } from "./MarketplaceWorkspaceView";
 import { sharingChanged } from "./PersonalResources";
 import { TeamHub, useTeamDirectory } from "./TeamHub";
@@ -443,13 +444,13 @@ export function AgentWorkspaceWindow({
   const [projectShortcutsActive, setProjectShortcutsActive] = useState(false);
   const [taskSidebarOpen, setTaskSidebarOpen] = useState(false);
   const [taskSidebarExtensionId, setTaskSidebarExtensionId] = useState("overview");
-  const [companionToolRequest, setCompanionToolRequest] = useState<{
+  const [companionToolRequest, setCompanionToolRequest] = useState<MatterCompanionToolRequest | null>(null);
+  const [toolQuestionTask, setToolQuestionTask] = useState<{
+    orgId: string;
     toolId: string;
-    returnScope?: string;
-    returnOrgId?: string;
-    initialInput?: Record<string, unknown>;
-    toggle?: boolean;
-    nonce: number;
+    toolTitle: string;
+    viewKey: string;
+    matter: MatterSummary;
   } | null>(null);
   const [mountedMatterId, setMountedMatterId] = useState<string | null>(null);
   const mountedMatterIdRef = useRef<string | null>(null);
@@ -1532,6 +1533,7 @@ export function AgentWorkspaceWindow({
     () => resolveActiveDirectChannel(bundle?.channels ?? [], channelId, bundle?.agents ?? []),
     [bundle?.channels, bundle?.agents, channelId],
   );
+  const directPartnerChat = currentChannel?.kind === "direct" && !isExternalChannel(currentChannel);
 
   useEffect(() => {
     if (bundle && currentChannel && currentChannel.id !== channelId) {
@@ -1852,6 +1854,11 @@ export function AgentWorkspaceWindow({
 
   const organizations = useMemo(() => bundle?.organizations?.filter(org => !org.archived) ?? [], [bundle?.organizations]);
   const activeOrgId = bundle?.activeOrgId ?? null;
+  const toolQuestionOrgRef = useRef(activeOrgId);
+  toolQuestionOrgRef.current = activeOrgId;
+  const activeToolQuestionTask = toolQuestionTask?.orgId === activeOrgId ? toolQuestionTask : null;
+  const activeToolQuestionTaskRef = useRef(activeToolQuestionTask);
+  activeToolQuestionTaskRef.current = activeToolQuestionTask;
   const activeOrg = useMemo(
     () => organizations.find((o) => o.id === activeOrgId) ?? organizations[0],
     [organizations, activeOrgId],
@@ -2295,7 +2302,9 @@ export function AgentWorkspaceWindow({
         const append = (draft: AgentDraft) => addAgentDraftInput(draft, draftText, incomingAttachments);
         if (target.taskId) {
           composerDraftCache.update(key, append, { immediate: true });
-          await focusMatterByIdRef.current(target.taskId);
+          if (sectionRef.current !== "tools" || activeToolQuestionTaskRef.current?.matter.task.id !== target.taskId) {
+            await focusMatterByIdRef.current(target.taskId);
+          }
         } else {
           updateChatDraftForChannel(target.channelId, append);
           setPartnerConfigMode(null);
@@ -2924,6 +2933,26 @@ export function AgentWorkspaceWindow({
   focusCreatedMatterRef.current = focusCreatedMatter;
   focusMatterByIdRef.current = focusMatterById;
 
+  const submitToolQuestion = async ({ toolId, toolTitle, viewKey, requestId, question, context }: ToolQuestionSubmission) => {
+    const orgId = activeOrgId;
+    if (!orgId) throw new Error(tr("当前工作区还未就绪，请稍后再试。", "This workspace is still loading. Try again shortly."));
+    const reference = formatToolTaskReference({ toolId, toolTitle, context, isEnglish: locale === "en-US" });
+    const matter = await workspaceRpc<MatterSummary>("matter_create", {
+      orgId,
+      requestId,
+      title: deriveTaskTitleFromText(`${toolTitle} · ${question}`),
+      autoTitle: true,
+      text: `${question}\n\n${reference}`,
+    });
+    if (!workspaceMountedRef.current || toolQuestionOrgRef.current !== orgId) return;
+    setBundle((prev) => prev?.activeOrgId === orgId
+      ? { ...prev, matters: upsertMatterSummary(prev.matters, matter) }
+      : prev);
+    setToolQuestionTask({ orgId, toolId, toolTitle, viewKey, matter });
+    void loadMatterXray(matter.task.id);
+    void loadBundle();
+  };
+
   const handlePartnerCreationAction = useCallback(async (action: PartnerCreationAction) => {
     try {
       const updated = await workspaceRpc<MatterSummary>("partner_creation_action", { ...action });
@@ -3166,7 +3195,7 @@ export function AgentWorkspaceWindow({
 
   const viewedLiveMatterId = (section === "tasks" || section === "automations")
     ? activeTasksMatterId
-    : sidebarTaskId;
+    : section === "tools" ? activeToolQuestionTask?.matter.task.id : sidebarTaskId;
   const viewedLiveMatter = viewedLiveMatterId
     ? (xrayByMatter[viewedLiveMatterId]?.matter ?? matters.find((m) => m.task.id === viewedLiveMatterId))
     : undefined;
@@ -3354,7 +3383,7 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "task") {
-        if (section === "chat" && !partnerConfigMode) {
+        if (section === "chat" && !partnerConfigMode && !directPartnerChat) {
           openMatterInSidebar(internal.id);
         } else {
           openMatterXray(internal.id);
@@ -3365,7 +3394,7 @@ export function AgentWorkspaceWindow({
         void workspaceRpc<MatterDocument>("doc_get", { id: internal.id })
           .then((doc) => {
             if (doc?.rootTaskId) {
-              if (sectionRef.current === "chat" && !partnerConfigOpenRef.current) {
+              if (sectionRef.current === "chat" && !partnerConfigOpenRef.current && !directPartnerChat) {
                 openMatterInSidebar(doc.rootTaskId);
               } else {
                 openMatterXray(doc.rootTaskId);
@@ -3514,7 +3543,10 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (destination.kind === "matter_sidebar") {
+        const matterId = mountedMatterIdRef.current;
+        if (!matterId) return;
         setCompanionToolRequest({
+          matterId,
           toolId: destination.toolId,
           returnScope: request.returnScope,
           returnOrgId: request.returnOrgId,
@@ -3546,6 +3578,7 @@ export function AgentWorkspaceWindow({
         matchedTool,
         section: sectionRef.current,
         partnerConfigOpen: partnerConfigOpenRef.current,
+        directPartnerChat,
         mountedMatterId: mountedMatterIdRef.current,
       }));
       return;
@@ -3560,6 +3593,7 @@ export function AgentWorkspaceWindow({
         matchedTool: refreshedTool,
         section: sectionRef.current,
         partnerConfigOpen: partnerConfigOpenRef.current,
+        directPartnerChat,
         mountedMatterId: mountedMatterIdRef.current,
       }));
     });
@@ -5812,7 +5846,7 @@ export function AgentWorkspaceWindow({
 
   const partnerToolsExt = useConversationToolsExtension({
     tools: bundle?.tools ?? [],
-    selectedToolId: partnerSidebarToolId,
+    selectedToolId: directPartnerChat ? null : partnerSidebarToolId,
     toolHandoff: partnerSidebarToolHandoff,
     reloadNonce: partnerSidebarToolReloadSeq,
     onSelectToolId: handleSelectPartnerSidebarTool,
@@ -6132,7 +6166,7 @@ export function AgentWorkspaceWindow({
     }
     if (destination.kind === "tool") {
       const launch = toolContinuationLaunch(request, destination, current.tools ?? []);
-      const chat = sectionRef.current === "chat" && !partnerConfigOpenRef.current && continuationChannel.current
+      const chat = sectionRef.current === "chat" && !partnerConfigOpenRef.current && !directPartnerChat && continuationChannel.current
         && request.returnScope === "channel:" + continuationChannel.current;
       const task = (sectionRef.current === "tasks" || sectionRef.current === "automations")
         && mountedMatterIdRef.current && request.returnScope === "task:" + mountedMatterIdRef.current;
@@ -6391,6 +6425,8 @@ export function AgentWorkspaceWindow({
       projectWikiActive: matterWikiActive,
       fallbackMatter,
       onBack,
+      embedded = false,
+      liveToolId,
     }: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
@@ -6398,6 +6434,8 @@ export function AgentWorkspaceWindow({
       projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
+      embedded?: boolean;
+      liveToolId?: string;
     },
   ) => {
     const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
@@ -6411,6 +6449,7 @@ export function AgentWorkspaceWindow({
     const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
     return (
       <MatterXrayView
+        embedded={embedded}
         headerLeading={sidebarToggle}
         headerExtraActions={headerActions}
         onToggleProjectWiki={onToggleProjectWiki}
@@ -6472,7 +6511,11 @@ export function AgentWorkspaceWindow({
         }}
         onDeleteTask={(matter) => setPendingDeleteMatter(matter)}
         onLoadLogs={(runId) => { void loadRunLogs(runId); }}
-        onOpenLink={openExternalLink}
+        onOpenLink={(url) => {
+          const link = liveToolId ? agentInternalLink(url) : null;
+          if (link?.kind === "tool" && link.id === liveToolId) return;
+          openExternalLink(url);
+        }}
         onMarkViewed={handleMarkMatterViewed}
         onSetDisposition={configuring ? undefined : handleSetMatterDisposition}
         onRequestWait={(m, preset) => setWaitModalRequest({ matter: m, initialReason: preset?.reason })}
@@ -6505,7 +6548,7 @@ export function AgentWorkspaceWindow({
         browserOccluded={browserOccluded}
         tools={bundle?.tools ?? []}
         companionToolRequest={companionToolRequest}
-        onConsumeCompanionToolRequest={() => setCompanionToolRequest(null)}
+        onConsumeCompanionToolRequest={(nonce) => setCompanionToolRequest((current) => current?.nonce === nonce ? null : current)}
         onMountedMatterChange={(mountedId) => {
           mountedMatterIdRef.current = mountedId;
           setMountedMatterId(mountedId);
@@ -6516,7 +6559,7 @@ export function AgentWorkspaceWindow({
     );
   };
 
-  const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode)
+  const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode && !directPartnerChat)
     || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
 
   const partnerCardActions = useMemo(() => ({
@@ -7295,6 +7338,28 @@ export function AgentWorkspaceWindow({
             onCreateMicroTool={() => openNewMicroToolTask()}
             onToolsChanged={() => { void loadBundle(); }}
             onOpenLink={openExternalLink}
+            onSubmitToolQuestion={activeAgents.length > 0 ? submitToolQuestion : undefined}
+            toolTask={activeToolQuestionTask ? {
+              matterId: activeToolQuestionTask.matter.task.id,
+              viewKey: activeToolQuestionTask.viewKey,
+              content: renderMatterDetailView(activeToolQuestionTask.matter.task.id, {
+                fallbackMatter: activeToolQuestionTask.matter,
+                embedded: true,
+                liveToolId: activeToolQuestionTask.toolId,
+              }),
+              onOpen: () => openMatterXray(activeToolQuestionTask.matter.task.id),
+              onClose: () => setToolQuestionTask(null),
+              onReference: (context) => {
+                const { orgId, toolId, toolTitle, matter } = activeToolQuestionTask;
+                if (toolQuestionOrgRef.current !== orgId) return;
+                const reference = formatToolTaskReference({ toolId, toolTitle, context, isEnglish: locale === "en-US" });
+                composerDraftCache.update(matterDraftKey(matter.task.id), (draft) => {
+                  const merged = mergePrefillIntoDraft(draft.text, reference);
+                  return !merged || merged.mode === "already_present" ? draft
+                    : { ...draft, text: merged.text, requestId: crypto.randomUUID() };
+                }, { immediate: true });
+              },
+            } : undefined}
             onCreatePlaybook={() => {
               setPlaybookEditorDraft({
                 projectId: null,
@@ -8407,7 +8472,7 @@ export function AgentWorkspaceWindow({
                             onPreviewArtifact={openChatArtifactPreview}
                             onPreviewToolImage={setChatPreviewToolImage}
                             onOpenDocumentInSidebar={openDocumentInSidebar}
-                            onOpenMatterInSidebar={openMatterInSidebar}
+                            onOpenMatterInSidebar={directPartnerChat ? openMatterXray : openMatterInSidebar}
                             onRequestExternalSend={handleRequestExternalSend}
                           />
                         );
@@ -8828,7 +8893,7 @@ export function AgentWorkspaceWindow({
                 onDismissNotice={() => setError("")}
                 showStop={Boolean(runningRun)}
                 onSubmit={handleComposerSubmit}
-                onOpenTask={(taskId) => openMatterInSidebar(taskId)}
+                onOpenTask={directPartnerChat ? openMatterXray : openMatterInSidebar}
                 onOpenMessage={() => {}}
                 runActions={runningRun ? (
                   <Tooltip
