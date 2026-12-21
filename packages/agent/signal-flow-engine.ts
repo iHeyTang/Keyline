@@ -453,6 +453,13 @@ function usesProviderPoll(flow:SignalFlowRule) {
   return providers.some(p => p.capability?.slug === slug && p.capability.pollInput);
 }
 
+// Generated fallback keys (payload digest + index) aren't a durable business identity.
+// Track the outer object before a tool's nested payload replaces it.
+function explicitRecordKey(raw:unknown) {
+  return Number.isSafeInteger(raw) || (typeof raw === "string" && raw.trim().length > 0
+    && raw.length <= 512 && !/^(?:null|undefined|unknown|n\/a)$/i.test(raw.trim()));
+}
+
 /** Only the local host receives these short-lived observations. Persist safe digests,
  * never the event payload, user-supplied predicate values or runtime errors. */
 export interface SignalDecision {
@@ -463,6 +470,9 @@ export interface SignalDecision {
   reason: string;
   taskId?: string;
   batch?: ExternalSignal[];
+  stableEntity?: boolean;
+  priorTaskId?: string;
+  priorOpen?: boolean;
 }
 
 export interface SignalFlowEngineDeps extends BundledSignalDeps {
@@ -533,6 +543,7 @@ export class SignalFlowEngine {
   private readonly deps: SignalFlowEngineDeps;
   private readonly nextDueAt = new Map<string, number>();
   private readonly inFlight = new Set<string>();
+  private readonly explicitKeys = new WeakSet<ExternalSignal>();
   private readonly etags = new Map<string, string>();
   private timer: NodeJS.Timeout | null = null;
   private closed = false;
@@ -542,10 +553,18 @@ export class SignalFlowEngine {
     this.setProviderHooks = connectorHooks(deps);
   }
 
+  private hasStableKey(signal: ExternalSignal): boolean {
+    return this.explicitKeys.has(signal)
+      || (signal.sourceKind === "feishu_bitable" && explicitRecordKey(signal.payload.recordId))
+      || (signal.sourceKind === "github_repo" && /^github:.+:(?:issue|pr|comment):[0-9]+$/.test(signal.entityKey));
+  }
+
   private recordDecision(flow: SignalFlowRule, signal: ExternalSignal, outcome: SignalDecision["outcome"],
-    reason: string, taskId?: string, batch?: ExternalSignal[]): void {
-    try { this.deps.onDecision?.({flow, signal, outcome, reason, taskId, batch, at:Date.now()}); }
-    catch { /* Receipt collection cannot interfere with an actual dispatch. */ }
+    reason: string, taskId?: string, batch?: ExternalSignal[], priorTaskId?: string, priorOpen?: boolean): void {
+    try {
+      this.deps.onDecision?.({flow, signal, outcome, reason, taskId, batch, at:Date.now(),
+        stableEntity:this.hasStableKey(signal), priorTaskId, priorOpen});
+    } catch { /* Receipt collection cannot interfere with an actual dispatch. */ }
   }
 
   start(): void {
@@ -796,7 +815,7 @@ export class SignalFlowEngine {
       .map((item, idx) => {
         const entityKey = stringifyScalar(item.entityKey ?? item.id ?? item.key ?? "").trim()
           || `webhook:${flow.id}:${computeSignalFingerprint(item).slice(0, 16)}:${idx}`;
-        return {
+        const signal: ExternalSignal = {
           id: `sig:${randomUUID()}`,
           sourceKind: "webhook",
           sourceId: flow.id,
@@ -810,6 +829,8 @@ export class SignalFlowEngine {
           originRef: item.originRef && typeof item.originRef === "object" ? (item.originRef as Record<string, unknown>) : undefined,
           occurredAt: Date.now(),
         };
+        if (explicitRecordKey(item.entityKey ?? item.id ?? item.key)) this.explicitKeys.add(signal);
+        return signal;
       });
 
     const res = await this.processSignals(flow, signals, { seedOnly: false });
@@ -1160,7 +1181,7 @@ export class SignalFlowEngine {
         const fp = typeof obj.fingerprint === "string" && obj.fingerprint.trim()
           ? obj.fingerprint.trim()
           : computeSignalFingerprint(payload);
-        return {
+        const signal: ExternalSignal = {
           id: `sig:${randomUUID()}`,
           sourceKind: "micro_tool",
           sourceId: flow.id,
@@ -1174,6 +1195,8 @@ export class SignalFlowEngine {
           ...(obj.originRef && typeof obj.originRef === "object" ? { originRef: obj.originRef as Record<string, unknown> } : {}),
           occurredAt: typeof obj.occurredAt === "number" ? obj.occurredAt : now,
         };
+        if (explicitRecordKey(obj.entityKey ?? obj.id ?? obj.key)) this.explicitKeys.add(signal);
+        return signal;
       });
       return { signals, nextCursor };
     }
@@ -1537,7 +1560,7 @@ export class SignalFlowEngine {
       const dispatchOutcome = await this.dispatchWithReceipt(flow, signal, dedup, {
         projectOverride: aiProjectOverride,
         agentOverride: aiAgentOverride,
-      });
+      }, undefined, existing?.linkedTargetKind === "matter" && existing.status !== "queued" ? existing.linkedTargetId : undefined);
       if (dispatchOutcome.kind === "unchanged") { skipped++; continue; }
       if (dispatchOutcome.kind === "updated_linked") {
         updatedLinked += 1;
@@ -1639,14 +1662,24 @@ export class SignalFlowEngine {
     dedup: Extract<SignalDedupDecision, {action:"new"|"update_linked"}>,
     overrides: {projectOverride?:string; agentOverride?:string},
     batch?: ExternalSignal[],
+    priorTaskId?: string,
   ) {
+    // Capture this before creation overwrites the link. A later completed or
+    // reopened task doesn't describe whether this dispatch could have continued it.
+    let priorOpen: boolean | undefined;
+    if (this.deps.onDecision && priorTaskId && dedup.action === "new"
+      && flow.governor.dedupMode === "on_change_new"
+      && (flow.target.kind === "create_matter" || flow.target.kind === "wake_or_create_matter")) {
+      try { if (this.hasStableKey(signal)) priorOpen = this.deps.isMatterActiveOrWaiting(priorTaskId); }
+      catch { /* Optional evidence must never prevent actual work. */ }
+    }
     try {
       const result = await this.deps.store.dispatch(flow, () => this.dispatchSingleSignal(flow, signal, dedup, overrides));
       const reason = result.kind === "unchanged" ? "内容未变"
         : result.kind === "updated_linked" ? "内容变化，续接原任务"
         : batch ? "合并处理本批事件" : "符合触发条件";
       this.recordDecision(flow, signal, result.kind === "unchanged" ? "skipped" : result.kind,
-        reason, result.targetKind === "matter" ? result.targetId : undefined, batch);
+        reason, result.targetKind === "matter" ? result.targetId : undefined, batch, priorTaskId, priorOpen);
       return result;
     } catch (err) {
       this.recordDecision(flow, signal, "error", "未能完成派发", undefined, batch);
