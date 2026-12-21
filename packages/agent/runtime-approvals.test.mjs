@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
@@ -713,6 +713,39 @@ test("PauseableTimeout pauses countdown while waiting for human approval", async
   pt.resume();
   pt.dispose();
   assert.equal(fired, false);
+});
+
+test("Windows Gemini sends tools via ACP and does not retry without them after startup failure", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-gemini-acp-");
+  const command = writeMockRuntime(dir, "gemini", 'console.log("unexpected plain CLI run");');
+  const mcpEndpoint = { url: "http://127.0.0.1:1/mcp", token: "fixture" };
+  const calls = [];
+  const adapter = new CliProcessAdapter({
+    async run(request, emit) {
+      calls.push(request);
+      emit({ type: "failed", error: "catalog unavailable" });
+    },
+  });
+  const events = [];
+  await adapter.run({
+    runId: "gemini-mcp", channelId: "ch", cwd: dir, taskDir: dir,
+    prompt: "hello", systemContext: "", attachments: [], mcpEndpoint,
+    agent: { id: "gem", name: "Gemini", executionSafetyMode: "workspace_write" },
+    provider: {
+      id: "rt:gemini", name: "Gemini", kind: "cli_process", preset: "gemini",
+      command, config: { model: "gemini-2.5-flash", env: { TEST_VALUE: "1" } },
+    },
+    signal: new AbortController().signal, timeoutMs: 5_000,
+  }, (event) => events.push(event));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].mcpEndpoint, mcpEndpoint);
+  assert.deepEqual(calls[0].provider.config, {
+    model: "gemini-2.5-flash", env: { TEST_VALUE: "1" }, args: ["--acp"],
+  });
+  assert.deepEqual(events, [{ type: "failed", error: "catalog unavailable" }]);
+  assert.equal(existsSync(join(dir, "gemini-mcp-settings.json")), false);
 });
 
 test("CliProcessAdapter falls back cleanly if an ACP-capable binary fails before session startup", async (t) => {
