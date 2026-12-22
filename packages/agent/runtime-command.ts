@@ -31,7 +31,8 @@ export function windowsExecutable(path: string, fileExists = isFile): string | u
 // Resolve the Node entry point behind standard global and node_modules/.bin
 // launchers. Complex prompts and JSON must stay argv data, never cmd syntax.
 export function nodeShimTarget(executable: string, shim: string): string | undefined {
-  const match = /(?:^|\s)"(?:%dp0%|%~dp0)[\\/]?([^"\r\n%]+?\.[cm]?js)"\s+%\*\s*$/im.exec(shim);
+  // The CodeBuddy npm package uses an extensionless Node entry point.
+  const match = /(?:^|\s)"(?:%dp0%|%~dp0)[\\/]?([^"\r\n%]+?(?:\.[cm]?js|@tencent-ai[\\/]codebuddy-code[\\/]bin[\\/]codebuddy))"\s+%\*\s*$/im.exec(shim);
   if (!match || !/\bnode(?:\.exe)?\b/i.test(shim)) return;
   return win32.resolve(win32.dirname(executable), match[1]);
 }

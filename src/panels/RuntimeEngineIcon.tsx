@@ -324,7 +324,7 @@ export function RuntimeEngineIcon({
     case "kimi":
       return <MonogramBadge label="K" color="#0f766e" size={size} monochrome={monochrome} className={className} />;
     case "codebuddy":
-      return <MonogramBadge label="CB" color="#0052d9" size={size} monochrome={monochrome} className={className} />;
+      return <MonogramBadge label="WB" color="#0052d9" size={size} monochrome={monochrome} className={className} />;
     case "doubao":
       return <MonogramBadge label="Db" color="#2563eb" size={size} monochrome={monochrome} className={className} />;
     case "trae":

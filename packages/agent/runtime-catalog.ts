@@ -138,7 +138,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     command: "codex",
     description: "OpenAI 官方终端编码引擎，支持 JSONL 流式、多轮续接与 MCP 注入。",
     installHint: "npm i -g @openai/codex",
-    packageSpec: { manager: "npm", packageName: "@openai/codex" },
+    packageSpec: { manager: "npm", packageName: "@openai/codex", scriptUrl: "https://chatgpt.com/codex/install.sh" },
     authSpec: {
       mode: "browser_oauth",
       statusArgs: ["login", "status"],
@@ -185,7 +185,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     command: "claude",
     description: "Anthropic 官方代理引擎，完整支持 stream-json、会话续接与 MCP 注入。",
     installHint: "npm i -g @anthropic-ai/claude-code",
-    packageSpec: { manager: "npm", packageName: "@anthropic-ai/claude-code" },
+    packageSpec: { manager: "npm", packageName: "@anthropic-ai/claude-code", scriptUrl: "https://claude.ai/install.sh" },
     authSpec: {
       mode: "browser_oauth",
       statusArgs: ["auth", "status"],
@@ -265,11 +265,18 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     kind: "cli_process",
     command: "agy",
     description: "Google Antigravity 命令行引擎，支持 stream-json、会话续接、动态模型目录与 MCP 注入。",
-    installHint: "Antigravity 应用内置 CLI（agy install）",
-    packageSpec: { manager: "app" },
+    installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    packageSpec: { manager: "script", scriptUrl: "https://antigravity.google/cli/install.sh" },
+    authSpec: {
+      mode: "browser_oauth",
+      statusArgs: ["login", "--status"],
+      loginArgs: ["login"],
+      hint: "在浏览器中登录 Google 账号，完成后回到 Keyline。",
+      terminalCommand: "agy login",
+    },
     multiSlotSpec: {
       supported: false,
-      unsupportedReason: "Antigravity CLI 复用本机 Antigravity 应用登录态，暂不支持多账号隔离。",
+      unsupportedReason: "Antigravity CLI 使用本机保存的登录状态，暂不支持多账号隔离。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -879,7 +886,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     id: "rt:codebuddy",
     preset: "codebuddy",
     name: "CodeBuddy / WorkBuddy CLI",
-    shortName: "CodeBuddy / WorkBuddy",
+    shortName: "WorkBuddy / CodeBuddy",
     vendor: "腾讯云",
     region: "china",
     kind: "cli_process",
@@ -887,10 +894,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     fallbackCommands: ["cbc", "codebuddy-code"],
     description: "腾讯 WorkBuddy 同源官方终端代理（CodeBuddy CLI），账号与积分互通，支持 stream-json、多轮续接与完整 MCP 注入。",
     installHint: "npm i -g @tencent-ai/codebuddy-code",
-    packageSpec: { manager: "npm", packageName: "@tencent-ai/codebuddy-code" },
+    packageSpec: { manager: "npm", packageName: "@tencent-ai/codebuddy-code", scriptUrl: "https://www.codebuddy.cn/cli/install.sh" },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "首次启动 CodeBuddy / WorkBuddy 需选择站点（国内站 / 国际站 / iOA）并扫码授权。",
+      mode: "browser_oauth",
+      hint: "使用 WorkBuddy 账号在浏览器中授权。已登录的 CodeBuddy CLI 会沿用本机账号。",
       terminalCommand: "codebuddy",
     },
     usagePageUrl: "https://copilot.tencent.com/",
@@ -900,9 +907,9 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     },
     supportsResume: true,
     supportsMcp: true,
-    modelPlaceholder: "例如：deepseek-v3、hunyuan-turbos、claude-sonnet（留空沿用默认）",
-    modelSuggestions: ["deepseek-v3", "hunyuan-turbos"],
-    modelHint: "运行时自动附加 --model <模型名> 与 --mcp-config。",
+    modelPlaceholder: "选择 WorkBuddy 模型或输入模型 ID（留空沿用默认）",
+    modelSuggestions: [],
+    modelHint: "从本机 CodeBuddy CLI 读取模型，留空沿用 WorkBuddy 默认模型。",
   },
   {
     id: "rt:doubao",
@@ -944,18 +951,25 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     region: "china",
     kind: "acp_local",
     command: "traecli",
+    fallbackCommands: ["traex"],
     description: "字节跳动 Trae 终端代理，通过 traecli acp serve 原生支持 ACP 会话与 MCP。",
-    installHint: "安装 Trae CLI（traecli）并完成登录",
-    packageSpec: { manager: "app" },
+    installHint: "curl -fsSL https://trae.cn/trae-cli/install.sh | sh -s -- --keep-existing-commands",
+    packageSpec: {
+      manager: "script",
+      scriptUrl: "https://trae.cn/trae-cli/install.sh",
+      installFlags: ["--keep-existing-commands"],
+    },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "请在终端或 Trae 应用中完成登录授权。",
-      terminalCommand: "traecli",
+      mode: "browser_oauth",
+      statusArgs: ["login", "status"],
+      loginArgs: ["login", "--personal"],
+      hint: "在浏览器中登录 TRAE 个人账号，完成后回到 Keyline。",
+      terminalCommand: "traecli login --personal",
     },
     usagePageUrl: "https://www.trae.ai/account-setting",
     multiSlotSpec: {
       supported: false,
-      unsupportedReason: "Trae CLI 复用桌面端登录态，不支持多账号隔离。",
+      unsupportedReason: "Trae CLI 使用本机保存的登录状态，暂不支持多账号隔离。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -1032,6 +1046,9 @@ export function canAutoInstallRuntime(entry: RuntimeCatalogEntry, windows: boole
 export const RUNTIME_CATALOG_BY_PRESET: ReadonlyMap<string, RuntimeCatalogEntry> = new Map(
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.preset, entry]),
 );
+
+export const FIRST_USE_TOOLS = ["codebuddy", "doubao", "codex", "claude", "agy", "trae"]
+  .map(preset => RUNTIME_CATALOG_BY_PRESET.get(preset)!);
 
 export const RUNTIME_CATALOG_BY_ID: ReadonlyMap<string, RuntimeCatalogEntry> = new Map(
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.id, entry]),

@@ -108,6 +108,19 @@ test("manages per-agent CLI model overrides and provider suggestions cleanly", (
   assert.equal(withAgentModelOverride({ model: "gpt-5.4" }, "  "), undefined);
 });
 
+test("WorkBuddy shows the CLI default name, accepts custom IDs and keeps the original model ID for execution", () => {
+  const provider = makeProvider("rt:codebuddy", { preset: "codebuddy", name: "WorkBuddy CLI" });
+  const cliModel = { id: "custom-local:my-model", displayName: "My Model" };
+  const catalog = { providerId: provider.id, configuredDefault: cliModel.id, models: [cliModel] };
+  assert.equal(runtimeModelChoice(provider, catalog, "").defaultHint, cliModel.displayName);
+  assert.equal(runtimeModelChoice(provider, catalog, cliModel.id).label, cliModel.displayName);
+  assert.equal(runtimeModelFromSearch(provider, catalog.models, "My Model"), cliModel.id);
+  assert.equal(runtimeModelFromSearch(provider, [], " manual-model "), "manual-model");
+  assert.equal(runtimeModelChoice(provider, catalog, "manual-model").invalid, false);
+  assert.equal(withAgentModelOverride({ model: cliModel.id }, ""), undefined);
+  assert.deepEqual(cliModelPresetsForProvider(provider).suggestions, []);
+});
+
 test("Keyline model choices follow the cloud default, allow pinning, and reject removed or foreign model IDs", () => {
   const provider = makeProvider("rt:keyline", { kind: "acp_local" });
   const other = makeProvider("rt:custom");

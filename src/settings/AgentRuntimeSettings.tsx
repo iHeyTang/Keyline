@@ -93,6 +93,7 @@ interface PathModalTarget {
 interface LoginModalTarget {
   entry: RuntimeCatalogEntry;
   provider?: RuntimeProviderRecord;
+  codeBuddySite?: "internal" | "external";
 }
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -262,7 +263,7 @@ export default function AgentRuntimeSettings({
   pendingLoginRequest,
   onConsumePendingLogin,
 }: AgentRuntimeSettingsProps = {}) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
   const windows = usePlatformCapabilities().platform === "windows";
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [failoverTargetKey, setFailoverTargetKey] = useState<string | null>(null);
@@ -546,7 +547,7 @@ export default function AgentRuntimeSettings({
         .then((latest) => {
           if (cancelled || !latest) return;
           setLoginJob(latest);
-          if (latest.authUrl && openedAuthUrlRef.current !== latest.authUrl) {
+          if (!latest.opensBrowser && latest.authUrl && openedAuthUrlRef.current !== latest.authUrl) {
             openedAuthUrlRef.current = latest.authUrl;
             void invoke("agent_runtime_open_url", { url: latest.authUrl }).catch(() => {});
           }
@@ -843,9 +844,10 @@ export default function AgentRuntimeSettings({
     }
   }
 
-  async function openLoginModal(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) {
+  async function openLoginModal(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord,
+    codeBuddySite: LoginModalTarget["codeBuddySite"] = locale === "en-US" ? "external" : "internal") {
     setOpenMenuKey(null);
-    setLoginTarget({ entry, provider });
+    setLoginTarget({ entry, provider, codeBuddySite });
     setLoginJob(null);
     setLoginTerminalCmd(null);
     setLoginError("");
@@ -857,10 +859,11 @@ export default function AgentRuntimeSettings({
       try {
         const started = await workspaceRpc<RuntimeLoginJob>("runtime_login_start", {
           preset: entry.preset,
+          ...(entry.preset === "codebuddy" ? { codeBuddySite } : {}),
           ...(provider?.id ? { providerId: provider.id } : {}),
         });
         setLoginJob(started);
-        if (started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
+        if (!started.opensBrowser && started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
           openedAuthUrlRef.current = started.authUrl;
           void invoke("agent_runtime_open_url", { url: started.authUrl }).catch(() => {});
         }
@@ -2770,15 +2773,21 @@ export default function AgentRuntimeSettings({
           }
           return (
             <>
-              <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
+              {loginTarget.entry.preset === "codebuddy" ? (
+                <Button variant="text" disabled={loginBusy} onClick={() => {
+                  void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite === "internal" ? "external" : "internal");
+                }}>
+                  {loginTarget.codeBuddySite === "internal" ? tr("切换到国际站", "Use international site") : tr("切换到国内站", "Use China site")}
+                </Button>
+              ) : <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
                 {tr("改用系统终端", "Use System Terminal Instead")}
-              </Button>
+              </Button>}
               <div className="rt-path-modal-spacer" />
               <Button variant="text" onClick={() => { void closeLoginModal(); }}>
                 {tr("关闭", "Close")}
               </Button>
               {loginJob?.status === "failed" && (
-                <Button variant="filled" onClick={() => { void openLoginModal(loginTarget.entry, loginTarget.provider); }}>
+                <Button variant="filled" onClick={() => { void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite); }}>
                   {tr("重试登录", "Retry Sign-In")}
                 </Button>
               )}

@@ -48,6 +48,7 @@ import {
 } from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
+import { inspectCodeBuddy } from "./codebuddy-control.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
 export type {
@@ -372,6 +373,15 @@ export function extraPathsForCommand(command: string, preset?: RuntimePreset): r
   const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
   if (preset === "doubao" || lower === "doubao") return DOUBAO_APP_CLI_PATHS;
+  if (lower === "agy" && process.platform === "win32" && process.env.LOCALAPPDATA) {
+    return [join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")];
+  }
+  if (lower === "traecli" || lower === "traex") {
+    const dir = process.env.TRAECLI_INSTALL_DIR || (process.platform === "win32"
+      ? process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs", "TraeCLI", "bin")
+      : process.env.XDG_BIN_HOME);
+    if (dir && isAbsolute(dir)) return [join(dir, "traex"), join(dir, "traecli")];
+  }
   return [];
 }
 
@@ -1184,6 +1194,32 @@ export async function discoverRuntimeModels(
     : undefined;
   const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
   const providerExtraEnv = readProviderExtraEnv(provider);
+
+  if (preset === "codebuddy" || idLower === "rt:codebuddy" || ["codebuddy", "cbc", "codebuddy-code"].includes(exeName)) {
+    const env = extendedEnv(providerExtraEnv);
+    // Initialization includes the user's model preferences, account restrictions
+    // and resolved custom IDs. The list printed by --help can differ from it.
+    const snapshot = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
+    if (snapshot?.models.length) {
+      return {
+        providerId: provider.id,
+        source: "live_cli",
+        models: snapshot.models,
+        ...(snapshot.currentModelId ? { configuredDefault: snapshot.currentModelId } : {}),
+        ...(!snapshot.authenticated ? { note: "当前为本机模型列表，登录 WorkBuddy 后请刷新以确认账号可用的模型。" } : {}),
+      };
+    }
+    const configDir = env.CODEBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), ".codebuddy");
+    const configuredDefault = snapshot?.currentModelId || env.CODEBUDDY_MODEL?.trim()
+      || readJsonSettingsModel(join(configDir, "settings.json"));
+    return {
+      providerId: provider.id,
+      source: configuredDefault ? "local_config" : "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models: [],
+      note: "暂时无法读取 WorkBuddy 模型列表，可刷新、沿用默认模型或输入模型 ID。",
+    };
+  }
 
   if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
     const configuredDefault = readCodexConfiguredDefault(providerExtraEnv);
@@ -2584,6 +2620,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         : detectCliInteractiveProtocol(executable, request.provider.preset);
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
+        // Start CodeBuddy with the requested model even when session/set_model
+        // isn't supported. Launch args also keep pooled workers separate by model.
+        if (isCodeBuddy && typeof cfg.model === "string" && cfg.model.trim()) {
+          acpArgs.push("--model", cfg.model.trim());
+        }
         if (isAgy) {
           for (const dir of [...extraWritableDirs, ...extraReadableDirs]) {
             if (!acpArgs.includes(dir)) acpArgs.push("--add-dir", dir);
