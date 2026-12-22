@@ -38,6 +38,7 @@ export interface ToolPanelHostProps {
   workBinding?: WorkBinding;
   returnScope?: string;
   returnOrgId?: string;
+  placement?: "tool" | "task";
   /** Rendering mode: full panel/pinned window (default) vs compact inline mini-window inside chat. */
   presentation?: "panel" | "inline";
   /** Called whenever the active A2UI surface changes (e.g. layout switches between compact and split). */
@@ -85,6 +86,7 @@ export function ToolPanelHost({
   workBinding,
   returnScope,
   returnOrgId,
+  placement,
   presentation = "panel",
   onSurfaceChange,
   captureContextRef,
@@ -135,8 +137,9 @@ export function ToolPanelHost({
   const sessionIdRef = useRef<string | null>(null);
   const surfaceRef = useRef<A2UISurfaceState | null>(null);
   surfaceRef.current = surface;
-  const returnScopeRef = useRef(returnScope);
-  returnScopeRef.current = returnScope;
+  // Changing the sidebar target or transferring the panel must keep its RPC session alive.
+  const returnTargetRef = useRef({ returnScope, placement });
+  returnTargetRef.current = { returnScope, placement };
   const onOpenToolRef = useRef(onOpenTool);
   onOpenToolRef.current = onOpenTool;
   const onOpenLinkRef = useRef(onOpenLink);
@@ -275,6 +278,7 @@ export function ToolPanelHost({
           const qs = params.toString();
           await handleOpenUrl(qs ? `keyline://task/new?${qs}` : "keyline://task/new");
         } else if (eff.type === "send_to_partner") {
+          const target = returnTargetRef.current;
           const attachments = eff.imageBase64
             ? [{
                 id: crypto.randomUUID(),
@@ -286,7 +290,7 @@ export function ToolPanelHost({
           await invoke("agent_workspace_open", {
             target: {
               toolHandoffId: crypto.randomUUID(),
-              ...toolPartnerDraftRoute(returnScopeRef.current, returnOrgId),
+              ...toolPartnerDraftRoute(target.returnScope, returnOrgId, target.placement),
               draftText: eff.text ?? "",
               ...(attachments ? { attachments } : {}),
             },
@@ -484,7 +488,7 @@ export function ToolPanelHost({
     const parsedInput = JSON.parse(inputSignature) as Record<string, unknown>;
     // A mounted tool can acquire a task when Ask succeeds. Update host routing
     // without throwing away the tool's current session and filters.
-    const bootOrigin = toolReturnRoute(returnScopeRef.current);
+    const bootOrigin = toolReturnRoute(returnTargetRef.current.returnScope);
     parsedInput.keylineReturnAvailable = bootOrigin ? true : undefined;
     parsedInput.keylineReturnKind = bootOrigin?.taskId ? "task" : bootOrigin?.channelId ? "channel" : undefined;
     delete parsedInput.keylineHistoryAvailable;
@@ -753,6 +757,7 @@ export function ToolPanelHost({
           captureContextRef={captureContextRef ? pluginContext : undefined}
           returnScope={returnScope}
           returnOrgId={returnOrgId}
+          placement={placement}
           onToast={(text, tone) => showToast(`${title || pluginSlug || tr("小工具", "Tool")} · ${text}`, tone)}
           onOpenTool={(nextToolId, nextInput, pinned) => {
             onOpenToolRef.current?.(nextToolId, nextInput, pinned);

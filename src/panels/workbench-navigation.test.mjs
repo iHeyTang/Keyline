@@ -6,7 +6,7 @@ const view = { toolId: "ga", toolTitle: "GA", viewKey: "ga:1", initialInput: { p
 const handoff = { toolId: view.toolId, returnOrgId: "org", returnScope: "task:a", initialInput: view.initialInput };
 const show = (state, next = view) => navigateWorkbench(state, { type: "view", view: next });
 const select = (state, matterId, expected = state.view) =>
-  navigateWorkbench(state, { type: "conversation", view: expected, matterId });
+  navigateWorkbench(state, { type: "task", view: expected, matterId });
 
 test("visiting a task makes it recent but opening Tools independently does not choose a conversation", () => {
   const state = show(navigateWorkbench(createWorkbenchNavigation("org"), { type: "visit", matterId: "a" }));
@@ -41,11 +41,12 @@ test("explicit promotion overrides the previous conversation and preserves the t
   assert.deepEqual(reset, createWorkbenchNavigation("other"));
 });
 
-test("a late creation cannot replace a newer choice, a new draft or the same view reopened later", () => {
+test("a late creation cannot replace a newer choice, a partner, a new draft or the same view reopened later", () => {
   const current = show(createWorkbenchNavigation("org"));
   assert.equal(show(current, { ...view }), current);
   for (const next of [
     select(current, "b"),
+    navigateWorkbench(current, { type: "partner", view: current.view, agentId: "abc" }),
     select(current, null),
     show(current, { ...view, viewKey: "ga:2" }),
     show(show(current, null), { ...view }),
@@ -54,4 +55,19 @@ test("a late creation cannot replace a newer choice, a new draft or the same vie
     assert.equal(select(next, "late", current.view), next);
   }
   assert.equal(select(current, "created").toolMatterIds.get("ga"), "created");
+});
+
+test("tasks and direct partners have independent back navigation per tool and workspace", () => {
+  const task = select(show(createWorkbenchNavigation("org")), "a");
+  const partner = navigateWorkbench(task, { type: "partner", view: task.view, agentId: "mobile" });
+  assert.equal(partner.toolMatterIds.get("ga"), "a");
+  const back = select(partner, null);
+  assert.equal(back.toolPartnerIds.get("ga"), "mobile");
+  const second = show(back, { toolId: "issues", viewKey: "issues:2", toolTitle: "Issues" });
+  assert.equal(second.toolPartnerIds.get("issues"), undefined);
+  assert.equal(navigateWorkbench(second, { type: "partner", view: partner.view, agentId: "stale" }), second);
+  const again = show(second);
+  const list = navigateWorkbench(again, { type: "partner", view: again.view, agentId: null });
+  assert.equal(list.toolPartnerIds.has("ga"), false);
+  assert.equal(navigateWorkbench(again, { type: "workspace", orgId: "other" }).toolPartnerIds.size, 0);
 });
