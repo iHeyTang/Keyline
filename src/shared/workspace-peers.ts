@@ -1,5 +1,6 @@
 import type { RtcFactory, RtcLink } from "./workspace-rtc.ts";
 import { packArtifactReply, unpackArtifactReply } from "./workspace-artifact.ts";
+import { packUpload, unpackUpload } from "./workspace-upload.ts";
 
 import {
   ICE_DIAGNOSTICS_CAPABILITY, METHOD_METRICS_CAPABILITY, METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure,
@@ -52,6 +53,7 @@ interface Peer {
   renewal?: ReturnType<typeof setInterval>;
   pending: Map<number, { method: string; binary?: Fields; finish(reply?: Reply): void }>;
   artifactBinary?: boolean;
+  attachmentBinary?: boolean;
   mobileViewer?: boolean;
   running: number;
   uploading: number;
@@ -295,7 +297,7 @@ export class WorkspacePeers {
         iceServers: this.ice, iceTcp,
         onOpen: () => {
           if (peer && this.active(peer) && peer.caller) this.send(peer, {
-            type: "hello", mobile: this.mobileViewer, ...(peer.link.sendBinary ? { artifactBinary: 1 } : {}),
+            type: "hello", mobile: this.mobileViewer, ...(peer.link.sendBinary ? { artifactBinary: 1, attachmentBinary: 1 } : {}),
           });
         },
         onMessage: data => { if (peer && this.active(peer)) this.receive(peer, data); },
@@ -366,9 +368,11 @@ export class WorkspacePeers {
   private send(peer: Peer, msg: Fields) {
     if (!this.active(peer)) return false;
     try {
-      const wire = JSON.stringify(msg);
-      if (peer.link.send(wire)) {
-        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes", wire, msg.method, true);
+      const packet = peer.attachmentBinary && peer.caller ? packUpload(msg) : undefined;
+      const wire = packet ?? JSON.stringify(msg);
+      if (typeof wire === "string" ? peer.link.send(wire) : peer.link.sendBinary?.(wire)) {
+        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes",
+          typeof wire === "string" ? wire : wire.byteLength, msg.method, true);
         return true;
       }
     } catch { /* The relay can still serve this request. */ }
@@ -398,6 +402,7 @@ export class WorkspacePeers {
       if (peer.caller && msg.type === "ready" && typeof msg.key === "string" && uuid.test(msg.key)) {
         peer.receiptKey = msg.key;
         peer.artifactBinary = msg.artifactBinary === 1 && !!peer.link.sendBinary;
+        peer.attachmentBinary = msg.attachmentBinary === 1 && !!peer.link.sendBinary;
         this.failures = 0;
         this.quality.connected(peer.started);
         peer.renewal = setInterval(() => {
@@ -408,8 +413,16 @@ export class WorkspacePeers {
         peer.receiptKey = crypto.randomUUID();
         peer.mobileViewer = msg.mobile === true;
         peer.artifactBinary = msg.artifactBinary === 1 && !!peer.link.sendBinary;
+        peer.attachmentBinary = msg.attachmentBinary === 1 && !!peer.link.acceptUploads;
+        if (peer.attachmentBinary) peer.link.acceptUploads?.(parts => {
+          if (!peer.ready || !this.active(peer)) return this.drop(peer);
+          const call = unpackUpload(parts);
+          if (!call) return this.drop(peer);
+          this.receiveCall(peer, call);
+        });
         this.journals.set(peer.receiptKey, { peerId: peer.id, lastWrite: 0, results: new Map() });
-        if (!this.send(peer, { type: "ready", key: peer.receiptKey, ...(peer.artifactBinary ? { artifactBinary: 1 } : {}) })) return;
+        if (!this.send(peer, { type: "ready", key: peer.receiptKey, ...(peer.artifactBinary ? { artifactBinary: 1 } : {}),
+          ...(peer.attachmentBinary ? { attachmentBinary: 1 } : {}) })) return;
       } else return;
       peer.ready = true;
       this.arm(peer, leaseMs);
@@ -435,6 +448,10 @@ export class WorkspacePeers {
       this.journals.get(peer.receiptKey)?.results.delete(msg.id);
       return;
     }
+    this.receiveCall(peer, msg);
+  }
+
+  private receiveCall(peer: Peer, msg: Fields) {
     if (msg.type !== "call" || typeof msg.id !== "number" || !Number.isSafeInteger(msg.id) || msg.id <= peer.sequence
         || !isObject(msg.args) || typeof msg.method !== "string" || !this.options.execute
         || (!reads.has(msg.method) && !writes.has(msg.method))) return;

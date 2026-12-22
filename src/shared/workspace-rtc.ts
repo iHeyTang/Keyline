@@ -1,4 +1,5 @@
 import { MAX_ARTIFACT_PACKET } from "./workspace-artifact.ts";
+import { MAX_UPLOAD_PACKET } from "./workspace-upload.ts";
 import { IceObservation, type IceCandidates } from "./workspace-quality.ts";
 
 export type RtcCloseReason = "ice_failed" | "channel_closed" | "heartbeat" | "negotiation";
@@ -11,6 +12,7 @@ export interface RtcLink {
   iceCandidates?(): IceCandidates;
   send(data: string): boolean;
   sendBinary?(data: Uint8Array): boolean;
+  acceptUploads?(receive: (parts: Uint8Array[]) => void): void;
   checkPath?(): void;
   setAwaitingReply?(waiting: boolean): void;
   close(): void;
@@ -127,6 +129,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[], ic
     let queuedBytes = 0;
     const incoming: string[] = [];
     const fragments: Uint8Array[] = [];
+    let receiveUpload: ((parts: Uint8Array[]) => void) | undefined;
     let incomingBytes = 0;
 
     function close(reason: RtcCloseReason = "channel_closed") {
@@ -141,6 +144,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[], ic
       clearInterval(probe);
       finishGathering?.();
       outgoing.length = incoming.length = fragments.length = 0;
+      receiveUpload = undefined;
       channel = undefined;
       if (peer) void Promise.resolve(peer.close()).catch(() => {});
       peer = undefined;
@@ -264,9 +268,13 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[], ic
         if (!onBinary || incoming.length || frame.length < 2 || frame.length > BINARY_CHUNK + 1 ||
             frame[0] > 1 || (frame[0] === 1 && frame.length !== BINARY_CHUNK + 1)) return close();
         incomingBytes += frame.length - 1;
-        if (incomingBytes > MAX_ARTIFACT_PACKET) return close();
+        if (incomingBytes > (receiveUpload ? MAX_UPLOAD_PACKET : MAX_ARTIFACT_PACKET)) return close();
         fragments.push(frame.subarray(1));
         if (frame[0] === 0) {
+          if (receiveUpload) {
+            incomingBytes = 0;
+            return receiveUpload(fragments.splice(0));
+          }
           const packet = new Uint8Array(incomingBytes);
           let offset = 0;
           for (const part of fragments) {
@@ -398,7 +406,8 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[], ic
         ? localIce.compare(remoteIce, gathered || (!!onCandidate && peer?.iceGatheringState === "complete"))
         : "unknown",
       send: text => typeof text === "string" && enqueue(text),
-      sendBinary: data => data instanceof Uint8Array && data.length > 0 && data.length <= MAX_ARTIFACT_PACKET && enqueue(data),
+      sendBinary: data => data instanceof Uint8Array && data.length > 0 && data.length <= MAX_UPLOAD_PACKET && enqueue(data),
+      acceptUploads: receive => { receiveUpload = receive; },
       checkPath,
       setAwaitingReply,
       close,
