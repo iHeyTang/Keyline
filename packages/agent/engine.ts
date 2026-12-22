@@ -248,6 +248,7 @@ import {
   mergeRuntimePoolPolicyPatch,
   normalizeEngineFailoverPolicy,
   isEngineBackupSlot,
+  isSameVendorOAuthFallbackBlocked,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
   resolveRuntimeAttempt,
@@ -285,7 +286,9 @@ import {
 } from "./workspace-undo.ts";
 import {
   BUDGET_ROUTING_SETTING_KEY,
+  assessBudget,
   evaluateBudgetAndRoute,
+  type BudgetRoutingInput,
   normalizeBudgetRoutingPolicy,
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
@@ -637,6 +640,16 @@ function matterReplyPage(args: Record<string, unknown>) {
   return page && typeof page === "object" && !Array.isArray(page) ? {} : undefined;
 }
 
+function ledgerCounters(usage?: RunUsage) {
+  return {
+    inputTokens: usage?.inputTokens,
+    cachedInputTokens: usage?.cachedInputTokens,
+    cacheWriteTokens: usage?.cacheWriteTokens,
+    outputTokens: usage?.outputTokens,
+    estimatedCostUsd: usage?.costUsd,
+  };
+}
+
 export class AgentEngine {
   private readonly builtinOnly: boolean;
   private readonly store: AgentStore;
@@ -647,7 +660,9 @@ export class AgentEngine {
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
-  private readonly runtimeModelCache = new Map<string, { expiresAt: number; catalog: RuntimeModelCatalog }>();
+  private readonly runtimeModelCache = new Map<string, {
+    revision: string; expiresAt: number; catalog: Promise<RuntimeModelCatalog>;
+  }>();
   private readonly keylineAI: KeylineAiAdapter;
   private readonly partnerCreation: PartnerCreationService;
   private readonly acpAdapter = new AcpLocalAdapter();
@@ -1132,7 +1147,7 @@ export class AgentEngine {
       onJudgeGroupReply: async (request) => {
         const agent = this.store.workspace.getAgent(request.agentId);
         return judgeGroupReplyWithCompleter(
-          (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, agent.id),
+          (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, agent.id, { usageToolId: "smart_judge" }),
           {
             agent: {
               id: agent.id,
@@ -8345,15 +8360,17 @@ export class AgentEngine {
         const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
         const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
         const agent = agentId ? (() => { try { return this.store.workspace.getAgent(agentId); } catch { return undefined; } })() : undefined;
-        const provider = agent ? this.store.workspace.findProvider(agent.runtimeProviderId) : this.store.workspace.listProviders().find((p) => p.available);
+        const bound = agent && this.store.workspace.findProvider(agent.runtimeProviderId);
+        const provider = agent ? (bound && this.resolveExternalProvider(agent)) : this.listExternalProviders().find(p => p.available);
         const project = projectId ? this.store.workspace.listProjects(true).find((p) => p.id === projectId) : undefined;
         const spend = this.store.workspace.getBudgetSpendSnapshot({ agentId: agent?.id, projectId });
-        return evaluateBudgetAndRoute({
+        return this.evaluateRuntimeBudget({
           policy,
           spend,
           prompt: promptText,
           provider,
-          availableProviders: this.store.workspace.listProviders(),
+          currentModel: agent && provider
+            ? resolveRuntimeAttempt(agent, provider, bound, this.readRuntimePoolSettings()).model : undefined,
           agentMonthlyBudgetUsd: agent?.monthlyBudgetUsd,
           agentName: agent?.name,
           projectId,
@@ -9806,7 +9823,7 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number; keylineOnly?: boolean },
+    opts?: { timeoutMs?: number; keylineOnly?: boolean; usageToolId?: string },
   ): Promise<{ text: string | null; providerName?: string; model?: string; allInCooldown?: boolean }> {
     // A user can explicitly choose Keyline for this single draft. Do not change global
     // system-assistant settings or retry this request through an unrequested provider.
@@ -9841,6 +9858,8 @@ export class AgentEngine {
 
       const tempDir = join(this.store.dataDir, "quick-runs", randomUUID().slice(0, 12));
       mkdirSync(tempDir, { recursive: true, mode: 0o700 });
+      const attemptStartedAt = Date.now();
+      let reportedUsage: RunUsage | undefined;
       try {
         const adapter = this.adapterFor(provider);
         let output = "";
@@ -9864,6 +9883,7 @@ export class AgentEngine {
           signal: attemptController.signal,
         }, (event) => {
           if (event.type === "text_delta" && event.text) output += event.text;
+          else if (event.type === "usage") reportedUsage = mergeUsage(reportedUsage, event.usage);
           else if (event.type === "completed") {
             completed = true;
             if (event.finalText) finalText = event.finalText;
@@ -9897,6 +9917,18 @@ export class AgentEngine {
       } finally {
         clearTimeout(attemptTimer);
         signal?.removeEventListener("abort", onParentAbort);
+        // An auxiliary call has no conversation run. Count each reporting
+        // attempt separately, even when the judge decides to remain silent.
+        if (opts?.usageToolId && reportedUsage
+          && Object.values(ledgerCounters(reportedUsage)).some(value => value !== undefined)) {
+          try {
+            this.store.workspace.recordUsageLedger({
+              toolId: opts.usageToolId, providerId: provider.id,
+              ...ledgerCounters(reportedUsage),
+              durationMs: Math.max(0, Date.now() - attemptStartedAt),
+            });
+          } catch { /* Accounting must not change the reply decision. */ }
+        }
         try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     }
@@ -9908,7 +9940,7 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; usageToolId?: string },
   ): Promise<string | null> {
     const res = await this.completeQuickExternalTextDetailed(systemPrompt, userPrompt, signal, preferredAgentId, opts);
     return res.text;
@@ -12091,6 +12123,49 @@ export class AgentEngine {
     return { scope, root: selected!, roots };
   }
 
+  private async evaluateRuntimeBudget(
+    input: BudgetRoutingInput & { provider?: RuntimeProviderRecord },
+    builtinOnly = this.builtinOnly,
+  ) {
+    const assessment = assessBudget(input);
+    const { provider, policy } = input;
+    // Keep ordinary runs, hard blocks and approvals free of CLI discovery.
+    if (!assessment.considerEconomy || !provider) return evaluateBudgetAndRoute(input, assessment);
+
+    const usable = (p: RuntimeProviderRecord) => {
+      if (!p.available || (builtinOnly && p.id !== KEYLINE_RUNTIME_ID) || getProviderSlotMeta(p).poolRole === "disabled") return false;
+      const { status } = this.runtimeQuota.getQuickHealth(p);
+      return status !== "rate_limited" && status !== "unavailable";
+    };
+    const alternate = policy.economyProviderId && policy.economyProviderId !== provider.id
+      ? this.store.workspace.findProvider(policy.economyProviderId) : undefined;
+    const candidates = alternate && isEngineBackupSlot(alternate) && !isSameVendorOAuthFallbackBlocked(provider, alternate)
+      && usable(alternate) ? [alternate] : [];
+    const primaryUsable = usable(provider);
+    const targets = [...candidates];
+    const preset = provider.preset;
+    const economy = preset && policy.economyModelByPreset[preset];
+    if (primaryUsable && (preset === "agy" || (economy && economy !== input.currentModel)
+      || (candidates.length && !input.currentModel))) targets.push(provider);
+    // A cold CLI probe can take 12 seconds. Keep the probe in the shared
+    // cache, but don't hold up short replies or waive a cap on a timeout.
+    const lookups = Promise.all(targets.map(target => this.listRuntimeModels(target.id)));
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      const results = await Promise.race([
+        lookups,
+        new Promise<undefined>(resolve => { deadline = setTimeout(() => resolve(undefined), 1_500); }),
+      ]).catch(() => undefined);
+      if (!results) return evaluateBudgetAndRoute(input, { ...assessment, considerEconomy: false });
+      return evaluateBudgetAndRoute({
+        ...input, provider: { ...provider, available: primaryUsable }, availableProviders: candidates,
+        catalogs: new Map(results.map(catalog => [catalog.providerId, catalog])),
+      }, assessment);
+    } finally {
+      clearTimeout(deadline);
+    }
+  }
+
   private async listRuntimeModels(
     providerId: string,
     refresh = false,
@@ -12107,15 +12182,19 @@ export class AgentEngine {
 
     // Cloud models and preferences are scoped to the authenticated device.
     if (provider.id === KEYLINE_RUNTIME_ID) return this.keylineAI.models(refresh);
-    const cacheKey = `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
-    const cached = this.runtimeModelCache.get(cacheKey);
-    if (!refresh && cached && cached.expiresAt > Date.now()) {
-      return cached.catalog;
+    // Slot edits invalidate by ID. Share the pending probe across concurrent
+    // routes without letting an old account's result repopulate a changed slot.
+    const revision = `${provider.updatedAt}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
+    const cached = this.runtimeModelCache.get(provider.id);
+    if (!refresh && cached?.revision === revision && cached.expiresAt > Date.now()) return cached.catalog;
+    const catalog = discoverRuntimeModels(provider, [...GEMINI_CLI_FALLBACK_MODELS]);
+    this.runtimeModelCache.set(provider.id, { revision, expiresAt: Date.now() + 60_000, catalog });
+    try {
+      return await catalog;
+    } catch (error) {
+      if (this.runtimeModelCache.get(provider.id)?.catalog === catalog) this.runtimeModelCache.delete(provider.id);
+      throw error;
     }
-
-    const catalog = await discoverRuntimeModels(provider, [...GEMINI_CLI_FALLBACK_MODELS]);
-    this.runtimeModelCache.set(cacheKey, { expiresAt: Date.now() + 60_000, catalog });
-    return catalog;
   }
 
   private invalidateMemory(scope: string, key: string) {
@@ -15561,12 +15640,14 @@ export class AgentEngine {
         agentId: agent.id,
         projectId: taskProjectId,
       });
-      const budgetRoute = evaluateBudgetAndRoute({
+      const generationPinned = replyRoot && task?.taskKind === "matter" && requestsKeylineGeneration(replyRoot.text);
+      const deliveryPinned = this.repositoryDelivery.requiresBuiltInRuntime(backgroundTaskId);
+      const budgetRoute = await this.evaluateRuntimeBudget({
         policy: budgetPolicy,
         spend: budgetSpend,
         prompt: request.text,
         provider,
-        availableProviders: this.store.workspace.listProviders(),
+        currentModel: configuredModel,
         agentMonthlyBudgetUsd: agent.monthlyBudgetUsd,
         agentName: agent.name,
         projectId: taskProjectId,
@@ -15574,7 +15655,7 @@ export class AgentEngine {
         isAutomation: Boolean(task?.scheduleId),
         attachmentCount: submission.artifacts.length,
         taskKind: task?.taskKind,
-      });
+      }, Boolean(generationPinned || deliveryPinned || this.builtinOnly));
 
       let routedModelOverride: string | undefined;
       let routedProviderOverride: RuntimeProviderRecord | undefined;
@@ -15644,6 +15725,7 @@ export class AgentEngine {
         routedModelOverride = budgetRoute.routedModelOverride;
         if (budgetRoute.routedProviderId) {
           routedProviderOverride = this.store.workspace.findProvider(budgetRoute.routedProviderId);
+          if (!routedProviderOverride?.available) throw new Error("经济档引擎已不可用，请重新检查预算设置。");
         }
         this.store.audit.record({
           category: "budget_guardrail",
@@ -15655,6 +15737,8 @@ export class AgentEngine {
           riskLevel: "low",
           outcome: "allowed",
           detail: {
+            stage: "requested",
+            providerId: routedProviderOverride?.id ?? provider.id,
             complexityTier: budgetRoute.complexity.tier,
             triggeredScope: budgetRoute.triggeredRule?.scope,
             reasons: budgetRoute.reasons,
@@ -15727,7 +15811,7 @@ export class AgentEngine {
       }
 
       const resumeSession = candidateResumeSession
-        && candidateResumeSession.runtimeProviderId === provider.id
+        && candidateResumeSession.runtimeProviderId === (routedProviderOverride ?? provider).id
         && (!backgroundTaskId || candidateResumeSession.cwd === executionWorkspace.cwd)
         ? candidateResumeSession
         : undefined;
@@ -15906,7 +15990,6 @@ export class AgentEngine {
       };
 
       const baseChain = providerChain.length > 0 ? providerChain : [provider];
-      const generationPinned = replyRoot && task?.taskKind === "matter" && requestsKeylineGeneration(replyRoot.text);
       if (generationPinned && (provider.id !== KEYLINE_RUNTIME_ID ||
         (routedProviderOverride && routedProviderOverride.id !== KEYLINE_RUNTIME_ID))) {
         throw new Error("本次指定由 Keyline AI 生成，请检查该引擎是否可用或调整预算设置。");
@@ -15914,10 +15997,12 @@ export class AgentEngine {
       const runtimeChain = generationPinned ? [provider] : routedProviderOverride
         ? [routedProviderOverride, ...baseChain.filter((p) => p.id !== routedProviderOverride!.id)]
         : baseChain;
-      const deliveryPinned = this.repositoryDelivery.requiresBuiltInRuntime(backgroundTaskId);
       const orderedChain = deliveryPinned ? runtimeChain.filter(p => p.id === KEYLINE_RUNTIME_ID) : runtimeChain;
       if (!orderedChain.length) throw new Error("常驻 Issue 维护仅允许 Keyline 内置 AI，请检查该引擎是否可用。");
-      const maxAttempts = Math.min(orderedChain.length, 6);
+      // An over-budget run was authorized only for the selected economy target.
+      // Ordinary tier routing may still fall back to the original provider.
+      const economyOnly = budgetRoute.decision === "downgrade" && budgetRoute.highestUtilization >= 1;
+      const maxAttempts = economyOnly ? 1 : Math.min(orderedChain.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
       let attemptRunCount = 0;
@@ -16266,6 +16351,7 @@ export class AgentEngine {
           taskId: backgroundTaskId,
           agent: attemptAgent,
           provider: currentProvider,
+          ...(attemptIdx === 0 && routedModelOverride ? { requireRoutedModel: true } : {}),
           cwd: executionWorkspace.cwd,
           ...(orgSharedDir ? { orgSharedDir } : {}),
           skillsDir: runtimeSkillsDir,
@@ -16778,9 +16864,7 @@ export class AgentEngine {
           rootTaskId: resolvedRootTaskId,
           agentId: agent.id,
           providerId: activeProvider.id,
-          inputTokens: externalUsage?.inputTokens ?? 0,
-          outputTokens: externalUsage?.outputTokens ?? 0,
-          estimatedCostUsd: externalUsage?.costUsd ?? 0,
+          ...ledgerCounters(externalUsage),
           durationMs: Math.max(0, Date.now() - runStartedAt),
         });
       } catch {
@@ -17816,12 +17900,11 @@ export class AgentEngine {
       }
       try {
         this.store.workspace.recordUsageLedger({
-          runId: `quick:${streamId}`,
+          // The streaming ID is not a foreign key into runs.
+          toolId: actionId,
           agentId: agent.id,
           providerId: provider.id,
-          inputTokens: quickUsage?.inputTokens ?? 0,
-          outputTokens: quickUsage?.outputTokens ?? 0,
-          estimatedCostUsd: quickUsage?.costUsd ?? 0,
+          ...ledgerCounters(quickUsage),
           durationMs: Math.max(0, Date.now() - quickStartedAt),
         });
       } catch {
@@ -20197,9 +20280,7 @@ export class AgentEngine {
           rootTaskId: resolvedRootTaskId,
           agentId: agent.id,
           providerId: provider.id,
-          inputTokens: externalUsage?.inputTokens ?? 0,
-          outputTokens: externalUsage?.outputTokens ?? 0,
-          estimatedCostUsd: externalUsage?.costUsd ?? 0,
+          ...ledgerCounters(externalUsage),
           durationMs: Math.max(0, Date.now() - record.startedAt),
         });
       } catch { /* non-fatal */ }

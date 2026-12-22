@@ -54,10 +54,26 @@ test("buildTurnDetails formats Codex-style usage with input, output, cache hit r
   assert.equal(details.tokens.outputLabel, "450");
   assert.equal(details.tokens.totalCompactLabel, "120.5k tok");
   assert.equal(details.tokens.cachedInputLabel, "100,000 (83%)");
+  assert.equal(details.tokens.uncachedInputLabel, "20,000");
   assert.equal(details.tokens.reasoningLabel, "120");
   assert.equal(details.tokens.cacheWriteLabel, undefined);
   assert.equal(details.tokens.costLabel, undefined);
   assert.ok(details.finishedAtLabel);
+});
+
+test("a reported zero is distinct from unknown cache usage and only inclusive counters yield uncached input", () => {
+  const show = (preset, cache) => buildTurnDetails({
+    status: "completed", provider: { id: "rt:custom", preset },
+    usage: { inputTokens: 100, ...cache },
+  }).tokens;
+  assert.equal(show("codex", {}).uncachedInputLabel, undefined);
+  assert.equal(show("codex", {}).cachedInputLabel, undefined);
+  assert.equal(show("codex", { cachedInputTokens: 0 }).cachedInputLabel, "0 (0%)");
+  assert.equal(show("codex", { cachedInputTokens: 0 }).uncachedInputLabel, "100");
+  assert.equal(show("codex", { cachedInputTokens: 100 }).uncachedInputLabel, "0");
+  assert.equal(show("agy", { cachedInputTokens: 30 }).uncachedInputLabel, undefined);
+  assert.equal(show("agy", { cachedInputTokens: 30 }).cachedInputLabel, "30");
+  assert.equal(show("claude", { cachedInputTokens: 20, cacheWriteTokens: 10 }).totalCompactLabel, "130 tok");
 });
 
 test("buildTurnDetails handles Anthropic separate cache accounting without inflated percentages", () => {

@@ -34,7 +34,8 @@ import {
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
+  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind,
+  type UsageLedgerRecord, type WorkspacePolicy,
 } from "./protocol.ts";
 import {
   RUNTIME_KINDS,
@@ -612,7 +613,9 @@ export class WorkspaceStore {
         output_tokens INTEGER NOT NULL DEFAULT 0,
         estimated_cost_usd REAL NOT NULL DEFAULT 0,
         duration_ms INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        cached_input_tokens INTEGER,
+        cache_write_tokens INTEGER
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS matter_documents (
@@ -3988,25 +3991,17 @@ export class WorkspaceStore {
      Usage Ledger & Monthly Budget Governance
      -------------------------------------------------------------------------- */
 
-  recordUsageLedger(input: {
-    runId?: string;
-    rootTaskId?: string;
-    agentId?: string;
-    toolId?: string;
-    providerId?: string;
-    inputTokens?: number;
-    outputTokens?: number;
-    estimatedCostUsd?: number;
-    durationMs?: number;
-  }, at = Date.now()): void {
+  recordUsageLedger(input: Partial<Omit<UsageLedgerRecord, "id" | "createdAt">>, at = Date.now()): void {
     const id = randomUUID();
+    const cacheCount = (value?: number) => value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
     const inputTokens = Math.max(0, Math.round(Number(input.inputTokens ?? 0) || 0));
     const outputTokens = Math.max(0, Math.round(Number(input.outputTokens ?? 0) || 0));
     const estimatedCostUsd = Math.max(0, Number(input.estimatedCostUsd ?? 0) || 0);
     const durationMs = Math.max(0, Math.round(Number(input.durationMs ?? 0) || 0));
     this.db.prepare(`INSERT INTO usage_ledger
-      (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens, estimated_cost_usd, duration_ms, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens,
+       estimated_cost_usd, duration_ms, created_at, cached_input_tokens, cache_write_tokens)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         id,
         input.runId ?? null,
@@ -4019,6 +4014,8 @@ export class WorkspaceStore {
         estimatedCostUsd,
         durationMs,
         at,
+        cacheCount(input.cachedInputTokens),
+        cacheCount(input.cacheWriteTokens),
       );
   }
 
@@ -4226,6 +4223,10 @@ export class WorkspaceStore {
     totals: {
       runs: number;
       inputTokens: number;
+      cachedInputTokens?: number;
+      cacheReadReportedRuns?: number;
+      cacheWriteTokens?: number;
+      cacheWriteReportedRuns?: number;
       outputTokens: number;
       estimatedCostUsd: number;
       totalDurationMs: number;
@@ -4276,11 +4277,17 @@ export class WorkspaceStore {
     const totalRow = this.db.prepare(`SELECT
       COUNT(*) AS runs,
       COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      SUM(cached_input_tokens) AS cachedInputTokens,
+      COUNT(cached_input_tokens) AS cacheReadReportedRuns,
+      SUM(cache_write_tokens) AS cacheWriteTokens,
+      COUNT(cache_write_tokens) AS cacheWriteReportedRuns,
       COALESCE(SUM(output_tokens), 0) AS outputTokens,
       COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
       COALESCE(SUM(duration_ms), 0) AS totalDurationMs
       FROM usage_ledger WHERE created_at >= ?`).get(since) as {
       runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
+      cachedInputTokens: number | null; cacheReadReportedRuns: number;
+      cacheWriteTokens: number | null; cacheWriteReportedRuns: number;
     } | undefined;
 
     let zeroTokenToolRuns = 0;
@@ -4398,6 +4405,14 @@ export class WorkspaceStore {
       totals: {
         runs: Number(totalRow?.runs ?? 0),
         inputTokens: Number(totalRow?.inputTokens ?? 0),
+        ...(totalRow?.cachedInputTokens != null ? {
+          cachedInputTokens: totalRow.cachedInputTokens,
+          cacheReadReportedRuns: totalRow.cacheReadReportedRuns,
+        } : {}),
+        ...(totalRow?.cacheWriteTokens != null ? {
+          cacheWriteTokens: totalRow.cacheWriteTokens,
+          cacheWriteReportedRuns: totalRow.cacheWriteReportedRuns,
+        } : {}),
         outputTokens: Number(totalRow?.outputTokens ?? 0),
         estimatedCostUsd: Number(totalRow?.estimatedCostUsd ?? 0),
         totalDurationMs: Number(totalRow?.totalDurationMs ?? 0),

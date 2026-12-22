@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   DatabaseSchemaTooNewError,
   LATEST_LOCAL_SCHEMA_VERSION,
+  LOCAL_MIGRATIONS,
   MAX_PRE_MIGRATION_BACKUPS,
   PRE_MIGRATION_BACKUP_DIR_NAME,
 } from "./migrations/index.ts";
@@ -203,12 +204,52 @@ test("v22 upgrades rules and older runs without inventing comparison evidence", 
   const upgraded = new AgentStore(dir);
   const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
   try {
-    assert.deepEqual(upgraded.migrationReport.appliedVersions, [22]);
+    assert.deepEqual(upgraded.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 22).map(m => m.version));
     assert.equal(upgraded.background.schedule(rule.id).lastResultHash, "legacy-result");
     assert.equal(upgraded.background.task(task.id).scheduleId, rule.id);
     assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 0);
     assert.equal(upgraded.materializeSchedules(at + 1), true);
     assert.equal(upgraded.db.prepare("SELECT COUNT(*) AS n FROM schedule_run_results").get().n, 1);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v23 preserves historical usage and distinguishes missing cache counters from reported zeroes", t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  before.db.exec(`
+    ALTER TABLE usage_ledger DROP COLUMN cached_input_tokens;
+    ALTER TABLE usage_ledger DROP COLUMN cache_write_tokens;
+    INSERT INTO usage_ledger(id, provider_id, input_tokens, output_tokens, created_at)
+      VALUES ('legacy', 'rt:codex', 1100, 120, 1);
+    DELETE FROM schema_migrations WHERE version > 22;
+    UPDATE schema_meta SET value = '22' WHERE key = 'schema_version';
+    PRAGMA user_version = 22;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(upgraded.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 23).map(m => m.version));
+    assert.ok(upgraded.migrationReport.backupPath);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 1000, outputTokens: 20, cachedInputTokens: 800, cacheWriteTokens: 0 }, 2);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 75 }, 3);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 50 }, 4);
+    upgraded.workspace.recordUsageLedger({ inputTokens: 25, cachedInputTokens: 10, cacheWriteTokens: -1 }, 5);
+    const rows = upgraded.db.prepare(`SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens
+      FROM usage_ledger ORDER BY created_at`).all();
+    assert.deepEqual(rows.map(row => Object.values(row)), [
+      [1100, 120, null, null],
+      [1000, 20, 800, 0],
+      [100, 0, 0, 75],
+      [50, 0, null, null],
+      [25, 0, 10, null],
+    ]);
   } finally {
     upgraded.close();
     unregisterUpgradedCleanup();

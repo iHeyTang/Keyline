@@ -17,7 +17,7 @@ import {
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
-import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
+import { extractCacheUsage, isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
   classifyKeylineNativeMcpPermission,
@@ -118,6 +118,8 @@ export interface RuntimeLaunchRequest {
   includePiDeliveries?: (ids: readonly string[]) => void;
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
+  /** A budget route requires the selected model to be applied before sending the prompt. */
+  requireRoutedModel?: boolean;
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
   resolvePluginToolRisk?: PluginToolRiskResolver;
@@ -1398,6 +1400,33 @@ function hasModelFlag(args: readonly string[]): boolean {
   return args.some((arg) => arg === "-m" || arg === "--model" || arg.startsWith("--model="));
 }
 
+// A custom template can pin a different model or omit model selection entirely.
+// Check the rendered arguments, including the distinct resume template.
+function cliUsesRoutedModel(
+  args: readonly string[], template: readonly string[], vars: Record<string, string>, dshPatchPath?: string,
+): boolean {
+  if (!vars.model) return false;
+  let selected = false;
+  const delimiter = args.indexOf("--");
+  const options = delimiter < 0 ? args : args.slice(0, delimiter);
+  for (let i = 0; i < options.length; i += 1) {
+    const arg = options[i]!;
+    if (arg === "--model" || arg === "-m") {
+      if (options[++i] !== vars.model) return false;
+      selected = true;
+    } else if (arg.startsWith("--model=") || arg.startsWith("-m=")) {
+      if (arg.slice(arg.indexOf("=") + 1) !== vars.model) return false;
+      selected = true;
+    } else if (dshPatchPath && arg === "--patch") {
+      if (options[++i] !== dshPatchPath) return false;
+      selected = true;
+    }
+  }
+  if (selected) return true;
+  const custom = template.filter(arg => arg.includes("{{model}}"));
+  return interpolateArgs(custom, vars).some(arg => options.includes(arg));
+}
+
 function unwrapCliErrorPayload(value: unknown, depth = 0): string {
   if (depth > 12 || value == null) return "";
   if (typeof value === "object") {
@@ -2502,6 +2531,12 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),
     });
+    if (request.requireRoutedModel && !cliUsesRoutedModel(
+      args, (useResume ? cfg.resumeArgsTemplate : cfg.argsTemplate) ?? [], vars, dshPatchPath,
+    )) {
+      emit({ type: "failed", error: "CLI 参数未应用经济档模型，本轮未发送。请检查引擎的模型参数和续跑模板。", recoverable: false });
+      return;
+    }
 
     // 2. Claude Code CLI: route through bidirectional stream-json control protocol (`--permission-prompt-tool stdio`)
     // when interactive approval popups are active (any non-full_auto mode).
@@ -2584,8 +2619,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             },
           },
           (event) => {
-            // Never retry a Gemini tool request through the incompatible settings file.
-            if (event.type === "failed" && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
+            // Only startup errors may fall back. Never retry a rejected budget
+            // route or a Gemini tool request through the incompatible settings file.
+            if (event.type === "failed" && event.recoverable !== false && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
               acpStartupFailed = true;
               return;
             }
@@ -3428,8 +3464,8 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   };
   const inputTokens = num("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
   const outputTokens = num("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
-  const cacheReadTokens = num("cacheReadTokens", "cache_read_tokens", "cachedInputTokens", "cached_input_tokens");
-  const cacheWriteTokens = num("cacheWriteTokens", "cache_write_tokens");
+  const cache = extractCacheUsage(u);
+  const reasoningTokens = num("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens", "thinking_tokens");
   const totalTokens = num("totalTokens", "total_tokens");
   let costUsd = num("costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
   if (costUsd === undefined) {
@@ -3451,8 +3487,9 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   if (
     inputTokens === undefined
     && outputTokens === undefined
-    && cacheReadTokens === undefined
-    && cacheWriteTokens === undefined
+    && cache.cachedInputTokens === undefined
+    && cache.cacheWriteTokens === undefined
+    && reasoningTokens === undefined
     && totalTokens === undefined
     && costUsd === undefined
     && !model
@@ -3462,8 +3499,8 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...cache,
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(costUsd !== undefined ? { costUsd } : {}),
     ...(model ? { model } : {}),
@@ -4660,14 +4697,25 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           throw new Error(request.signal.aborted ? "运行已停止。" : "Gemini 未完成 Keyline 工具加载，未提交本轮请求。请检查 MCP 连接后重试。");
         }
         const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
+        let appliedModel: string | undefined;
         if (acpModelOverride) {
           try {
-            await this.rpc(entry, "session/set_model", { sessionId: activeSessionId, modelId: acpModelOverride });
+            const selected = await this.rpc(entry, "session/set_model", {
+              sessionId: activeSessionId, modelId: acpModelOverride,
+            }) as { currentModelId?: string; modelId?: string; success?: boolean } | undefined;
+            // An empty successful response acknowledges the requested model.
+            if (selected && typeof selected === "object" && selected.success !== false) {
+              appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
+            }
           } catch {
-            // Best-effort: some ACP servers configure model exclusively via their own local settings.
+            // Ordinary sessions can use local settings. Do not claim the rejected model was selected.
           }
         }
-        emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
+        if (request.requireRoutedModel && appliedModel !== acpModelOverride) {
+          emit({ type: "failed", error: "ACP 未能应用经济档模型，本轮未发送。请检查引擎的可用模型和预算设置。", recoverable: false });
+          return;
+        }
+        emit({ type: "session_bound", externalSessionId: activeSessionId, ...(appliedModel ? { model: appliedModel } : {}) });
         if (request.resumeSessionId) {
           emit({
             type: "session_resume_status",
