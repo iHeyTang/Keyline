@@ -12,6 +12,7 @@ import { InlineA2UIToolWindow } from "../a2ui/InlineA2UIToolWindow";
 import {
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
+  parseStreamingA2UIBlock,
 } from "../../packages/agent/a2ui.ts";
 import {
   detectUnfencedCodeBlock,
@@ -189,11 +190,28 @@ const MarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const kind = languages.map(richFenceKind).find(Boolean);
   if (kind === "a2ui" || kind === "tool") {
     if (unclosed) {
-      return (
+      const pendingEl = (
         <p className="agent-visual-pending" role="status">
           {pendingInlineBlockLabel(kind, source)}
         </p>
       );
+      if (kind === "a2ui" && onOpenLink) {
+        const streamingSurface = parseStreamingA2UIBlock(source, `inline-stream-${node?.position?.start.line ?? 0}`);
+        if (streamingSurface) {
+          return (
+            <InlineA2UICard
+              surface={streamingSurface}
+              streaming
+              renderToolEmbed={(spec) => <InlineA2UIToolWindow spec={spec} onOpenLink={onOpenLink} />}
+              onOpenLink={onOpenLink}
+              superseded={superseded}
+              turnAttachments={turnAttachments}
+              fallback={pendingEl}
+            />
+          );
+        }
+      }
+      return pendingEl;
     }
     const toolEmbed = parseInlineA2UIToolEmbed(source);
     if (toolEmbed) {

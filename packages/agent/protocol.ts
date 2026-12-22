@@ -3141,10 +3141,12 @@ export interface VibeMicroToolDraft {
   slug: string;
   title: string;
   description: string;
+  ui?: "schema" | "a2ui";
   permissions: string[];
   inputSchema: Record<string, unknown>;
   code: string;
   usedAi: boolean;
+  repairedRounds?: number;
 }
 
 export interface ToolDefinition {
