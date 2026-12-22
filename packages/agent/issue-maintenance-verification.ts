@@ -30,7 +30,6 @@ const testPaths = [
   "/usr/bin/wc",
 ];
 const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-const publicRepository = "https://github.com/iHeyTang/Keyline.git";
 const regressionFailed = "KEYLINE_REGRESSION_FAILED";
 const sandboxReady = "KEYLINE_VERIFIER_STARTED";
 const maxSnapshotBytes = 64 * 1024 * 1024;
@@ -331,6 +330,7 @@ async function runRegression(
 
 export async function prepareIssueMaintenanceRebaseline(
   workspace: DeliveryWorkspace,
+  publicRepository: string,
   oldBaseSha: string,
   oldHeadSha: string,
   newBaseSha: string,
@@ -340,11 +340,11 @@ export async function prepareIssueMaintenanceRebaseline(
   signal: AbortSignal,
   checkedOutHeadSha = oldHeadSha,
 ): Promise<string> {
+  const baseRef = "refs/heads/" + workspace.baseBranch;
   check(
-    workspace.baseBranch === "main" &&
-      [oldBaseSha, oldHeadSha, newBaseSha, checkedOutHeadSha].every((sha) => shaPattern.test(sha)) &&
+    [oldBaseSha, oldHeadSha, newBaseSha, checkedOutHeadSha].every((sha) => shaPattern.test(sha)) &&
       newBaseSha !== oldBaseSha && oldHeadSha !== oldBaseSha,
-    "更新基线需要确切且不同的公开 main 和已验证修复提交。",
+    "更新基线需要确切且不同的公开基线和已验证修复提交。",
   );
   const scope = new Set(expectedFiles);
   check(scope.size && scope.size === expectedFiles.length && expectedFiles.every(isIssueMaintenanceDocumentPath),
@@ -357,6 +357,7 @@ export async function prepareIssueMaintenanceRebaseline(
   const retainedRef = (sha: string) => "refs/keyline/issue-maintenance/" + workspace.branch + "/" + sha;
   verifyInputs(testCommand, guard, signal);
   return withVerificationGit(workspace, checkedOutHeadSha, signal, async (git, repositoryGit, scratch, assertCheckout) => {
+    await git(["check-ref-format", baseRef]);
     if (checkedOutHeadSha === oldHeadSha) {
       await verifyOriginalHistory(git, oldBaseSha, oldHeadSha);
     } else {
@@ -372,20 +373,20 @@ export async function prepareIssueMaintenanceRebaseline(
     if (decoder.decode(await git(["cat-file", "--batch-check=%(objectname) %(objecttype)"], newBaseSha + "\n")).trim()
       !== newBaseSha + " commit") {
       guard();
-      const fetchedMain = "refs/keyline/public-main";
+      const fetchedBase = "refs/keyline/public-base";
       await git([
         "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false",
         "fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--no-recurse-submodules",
-        "--no-update-shallow", "--negotiation-tip=" + oldBaseSha, publicRepository, "refs/heads/main:" + fetchedMain,
+        "--no-update-shallow", "--negotiation-tip=" + oldBaseSha, publicRepository, baseRef + ":" + fetchedBase,
       ]);
-      check(await gitText(git, "rev-parse", "--verify", fetchedMain + "^{commit}") === newBaseSha,
-        "公开 main 在获取期间再次变化，需重新核对基线。");
+      check(await gitText(git, "rev-parse", "--verify", fetchedBase + "^{commit}") === newBaseSha,
+        "公开目标分支在获取期间再次变化，需重新核对基线。");
     }
     await git(["merge-base", "--is-ancestor", oldBaseSha, newBaseSha]);
     guard();
     const tree = await gitText(git, "merge-tree", "--write-tree", "--no-messages", oldHeadSha, newBaseSha).catch(() => {
       signal.throwIfAborted();
-      throw new Error("修复无法干净合并到最新公开 main，需人工核对。");
+      throw new Error("修复无法干净合并到最新公开基线，需人工核对。");
     });
     check(shaPattern.test(tree), "无法确认更新基线后的合并树。");
     await assertScope(git, newBaseSha, tree);
@@ -395,7 +396,7 @@ export async function prepareIssueMaintenanceRebaseline(
     const head = decoder.decode(await git([
       "-c", "user.name=Keyline Issue Maintenance", "-c", "user.email=keyline-maintenance@users.noreply.github.com",
       "commit-tree", tree, "-p", oldHeadSha, "-p", newBaseSha,
-      "-m", "Merge public main into the verified Issue fix",
+      "-m", "Merge public " + workspace.baseBranch + " into the verified Issue fix",
     ], undefined, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })).trim();
     check(shaPattern.test(head), "无法确认更新基线后的候选提交。");
     await runRegression(git, scratch, newBaseSha, head, testCommand, guard, signal);

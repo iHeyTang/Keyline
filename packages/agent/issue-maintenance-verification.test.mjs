@@ -14,6 +14,7 @@ const canEnterSandbox = sandboxAvailable && spawnSync("/usr/bin/sandbox-exec", [
   "-p", "(version 1) (allow default)", "/bin/sh", "-c", "exit 0",
 ], { stdio: "ignore" }).status === 0;
 const regression = "grep -q '^fixed$' README.md; case $? in 0) exit 0;; 1) echo KEYLINE_REGRESSION_FAILED; exit 1;; *) exit 2;; esac";
+const publicUrl = "https://github.example/owner/docs.git";
 
 function fixture(t, attributes) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "keyline-issue-verification-test-")));
@@ -51,7 +52,7 @@ function fixture(t, attributes) {
     return git(cwd, "rev-parse", "HEAD");
   };
   const prepare = (oldBase, oldHead, newBase, files = ["README.md"], command = regression, checkout = oldHead) =>
-    prepareIssueMaintenanceRebaseline(workspace, oldBase, oldHead, newBase, files, command, () => {},
+    prepareIssueMaintenanceRebaseline(workspace, publicUrl, oldBase, oldHead, newBase, files, command, () => {},
       new AbortController().signal, checkout);
   return { root, cwd, directory, workspace, base, git, commit, verify, publicCommit, prepare };
 }
@@ -170,12 +171,14 @@ test("rebaseline rejects conflicts even with union attributes or local merge dri
   assert.equal(git(cwd, "for-each-ref", "refs/keyline/issue-maintenance"), "");
 });
 
-test("fetching a missing public baseline rejects main moving beyond the pinned SHA", {
+test("fetches the policy's target branch and rejects it moving beyond the pinned SHA", {
   skip: !sandboxAvailable,
 }, async (t) => {
-  const { root, cwd, directory, base, git, commit, prepare } = fixture(t);
+  const { root, cwd, directory, workspace, base, git, commit, prepare } = fixture(t);
   const publicRepo = join(root, "public-repo");
   git(cwd, "clone", "--no-local", cwd, publicRepo);
+  workspace.baseBranch = "release/docs";
+  git(publicRepo, "branch", "-m", workspace.baseBranch);
   git(publicRepo, "config", "user.name", "Fixture");
   git(publicRepo, "config", "user.email", "fixture@example.invalid");
   writeFileSync(join(directory, "README.md"), "fixed\n");
@@ -188,13 +191,12 @@ test("fetching a missing public baseline rejects main moving beyond the pinned S
   const latest = git(publicRepo, "rev-parse", "HEAD");
   assert.throws(() => git(cwd, "cat-file", "-e", pinned));
 
-  const publicUrl = "https://github.com/iHeyTang/Keyline.git";
   const originalExec = childProcess.execFile;
   const transport = t.mock.method(childProcess, "execFile", (file, args, ...options) => {
     if (!args.includes(publicUrl)) return originalExec(file, args, ...options);
     assert.ok(args.includes("protocol.allow=never"));
     assert.ok(args.includes("protocol.https.allow=always"));
-    assert.ok(args.includes("refs/heads/main:refs/keyline/public-main"));
+    assert.ok(args.includes("refs/heads/release/docs:refs/keyline/public-base"));
     const localArgs = args.map((arg) => {
       if (arg === publicUrl) return publicRepo;
       if (arg === "protocol.https.allow=always") return "protocol.file.allow=always";
@@ -204,7 +206,7 @@ test("fetching a missing public baseline rejects main moving beyond the pinned S
   });
   syncBuiltinESMExports();
   try {
-    await assert.rejects(prepare(base, fix, pinned), /公开 main 在获取期间再次变化/);
+    await assert.rejects(prepare(base, fix, pinned), /公开目标分支在获取期间再次变化/);
     assert.equal(git(cwd, "show", latest + ":package.json"), '{"latest":2}');
     assert.equal(git(cwd, "rev-parse", "main"), base);
     assert.equal(git(cwd, "for-each-ref", "refs/keyline"), "");

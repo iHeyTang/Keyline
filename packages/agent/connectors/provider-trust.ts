@@ -4,8 +4,8 @@ export const providerPins: readonly ProviderPin[] = [
     "id": "github",
     "slug": "keyline-provider-github",
     "filename": "keyline-provider-github.kplugin",
-    "sha256": "85fd6bdd8168f3499d3bda4b3427a6717053131846018f96654ae56578c11d52",
-    "digest": "0bcda309f7f977f5e646fb49a3d817b8088aa1832c77c09cf395233b862872c8"
+    "sha256": "6717c3cacfc747c331658b8f2e7ed442ba29069c6da0de141cc99797e55a2d8c",
+    "digest": "970fc26784c661a6eda13b02ebe21da4d00be8ab39608bfcbcbce12400ea05cf"
   },
   {
     "id": "feishu",
@@ -47,6 +47,14 @@ export const providerPins: readonly ProviderPin[] = [
 // Reviewed releases that may keep running in existing installations only.
 // New installs, automatic migrations and updates use providerPins above.
 export const historicalProviderPins: readonly ProviderPin[] = [
+  // GitHub 1.3.0 before the plugin supplied its maintenance policy.
+  {
+    "id": "github",
+    "slug": "keyline-provider-github",
+    "filename": "keyline-provider-github.kplugin",
+    "sha256": "85fd6bdd8168f3499d3bda4b3427a6717053131846018f96654ae56578c11d52",
+    "digest": "0bcda309f7f977f5e646fb49a3d817b8088aa1832c77c09cf395233b862872c8"
+  },
   // GitHub 1.3.0 before maintenance branch revalidation.
   {
     "id": "github",
