@@ -5,6 +5,8 @@ import { availableListings, officialKitArchive } from "./recommendation-catalog.
 import { providers, providerUI } from "./connectors/provider-runtime.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { WorkbenchReferences } from "./workbench-references.ts";
+import { withoutWorkbenchReference, workbenchReferenceIds } from "./workbench-reference.ts";
 import { MobileWorkspaceBundleCache } from "../../src/shared/mobile-workspace-bundle.ts";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -535,6 +537,7 @@ import {
   buildMatterRelayChain,
   findPendingRelayReturn,
   findRelayInfoForTask,
+  findRelayUserInstruction,
   formatMatterRelayChain,
   isAsyncFollowupRequestId,
   isDirectMentionFanoutRequestId,
@@ -578,6 +581,7 @@ interface ActiveRun {
   interactiveOperation?: boolean;
   externalAbort?: AbortController;
   mcpToken?: string;
+  workbenchReferenceIds?: Set<string>;
   steer?: RuntimeSteerHandler;
   timeoutControl?: RuntimeTimeoutControl;
   pendingTimeoutPauses?: number;
@@ -716,6 +720,7 @@ export class AgentEngine {
   readonly microToolHostBridge: MicroToolHostApiBridge;
   readonly microToolTestHostBridge: MicroToolHostApiBridge;
   private readonly a2uiSessions: MicroToolA2UISessionManager;
+  private readonly workbenchReferences = new WorkbenchReferences();
   private readonly browser: ControlledBrowserManager;
   readonly asyncCommands: AsyncCommandManager;
   readonly asyncWakeups: AsyncWakeupManager;
@@ -1375,6 +1380,7 @@ export class AgentEngine {
       onChange:() => this.emitCustomEvent?.("plugin-capabilities-changed",{}),
     });
     this.mcp = new LocalMcpBridge(store, {
+      readWorkbenchContext: (grant, id) => this.workbenchReferences.read(grant, id),
       hostCall: host,
       onToolActivity: (runId) => this.touchRunTimeout(runId),
       browser: this.browser,
@@ -5391,7 +5397,9 @@ export class AgentEngine {
         const explicitTitle = typeof args.title === "string" && args.title.trim()
           ? validation(args.title, "事项标题", 240).trim()
           : "";
-        const title = explicitTitle || this.taskTitle(text, attachments[0]);
+        // The handle is for the executing turn. Panel titles must not route tasks or assign projects.
+        const intentText = withoutWorkbenchReference(text);
+        const title = explicitTitle || this.taskTitle(intentText, attachments[0]);
         const wantsAutoTitle = typeof args.autoTitle === "boolean"
           ? args.autoTitle
           : !explicitTitle;
@@ -5431,7 +5439,7 @@ export class AgentEngine {
             resolvedProject = matchTaskProjectLocally(
               this.store.workspace.listProjects(false, effectiveOrgId),
               title,
-              text,
+              intentText,
             );
           }
         } else if (requestedProjectRaw) {
@@ -5454,9 +5462,9 @@ export class AgentEngine {
         if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
         const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
         const mentionedCreateIds: string[] = [];
-        if (text.includes("@")) {
+        if (intentText.includes("@")) {
           const activeOrgAgents = agents.filter((a) => !a.archived);
-          for (const token of extractMentionTokens(text, activeOrgAgents)) {
+          for (const token of extractMentionTokens(intentText, activeOrgAgents)) {
             const matched = resolveMentionToken(activeOrgAgents, token);
             if (matched && !mentionedCreateIds.includes(matched.id)) {
               mentionedCreateIds.push(matched.id);
@@ -5482,7 +5490,7 @@ export class AgentEngine {
             title,
             titleSource,
             text,
-            ...(wantsPartnerCard && requestsKeylineGeneration(text) ? { runtimeProviderId: KEYLINE_RUNTIME_ID } : {}),
+            ...(wantsPartnerCard && requestsKeylineGeneration(intentText) ? { runtimeProviderId: KEYLINE_RUNTIME_ID } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
             channelId,
             assigneeAgentId: owner.id,
@@ -5496,6 +5504,7 @@ export class AgentEngine {
             ...(requestedSafetyMode ? { executionSafetyMode: requestedSafetyMode } : {}),
           });
           this.browser.bindNewTaskReferences(text, task.id);
+          this.workbenchReferences.bindNewTask(text, task);
           this.store.workspace.sendMail({
             channelId,
             taskId: task.id,
@@ -5589,14 +5598,14 @@ export class AgentEngine {
             (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig),
             agents,
             title,
-            text,
+            intentText,
             activeCounts,
             undefined,
             capabilities,
           ).then((decision) => finalizeMatter(decision));
         }
 
-        return finalizeMatter(selectBestOwnerLocally(agents, title, text, activeCounts, capabilities));
+        return finalizeMatter(selectBestOwnerLocally(agents, title, intentText, activeCounts, capabilities));
       }
       case "matter_instruct": {
         const creation = legacyPartnerCreation(this.store.background.findTask(String(args.taskId))?.partnerCreation);
@@ -8462,6 +8471,8 @@ export class AgentEngine {
       }
       case "browser_status":
         return this.browser.getConnectedStatus(process.platform === "darwin");
+      case "workbench_reference_create":
+        return this.workbenchReferences.create(this.store, args);
       case "browser_reference_create":
         return args.preferSelection === true ? this.browser.quoteCurrentSelection(args) : this.browser.createReference(args);
       case "browser_tab_keep":
@@ -10592,7 +10603,7 @@ export class AgentEngine {
     }
 
     const ctx: MatterTitleGeneratorContext = {
-      text: rootTask.text,
+      text: withoutWorkbenchReference(rootTask.text),
       placeholderTitle: rootTask.title,
       ...(attachmentNames.length > 0 ? { attachmentNames } : {}),
       ...(projectName ? { projectName } : {}),
@@ -12450,7 +12461,8 @@ export class AgentEngine {
     if (explicitAssigneeAgentId && matter.orgId && this.store.workspace.findAgent(explicitAssigneeAgentId)?.orgId !== matter.orgId) {
       throw new Error("请选择当前工作区的伙伴。");
     }
-    const instructNote = rawInstruction.trim() ? boundText(rawInstruction.trim(), 80) : undefined;
+    const intentText = withoutWorkbenchReference(rawInstruction);
+    const instructNote = intentText.trim() ? boundText(intentText.trim(), 80) : undefined;
     void this.connectors.notifyMatterHandoffHandled(rootId, {
       outcome: "followup",
       source: triggerMeta?.source === "mobile" ? "mobile" : "desktop",
@@ -12458,7 +12470,7 @@ export class AgentEngine {
     });
     const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = this.resolveMatterMentionedAgents(
       matter,
-      rawInstruction,
+      intentText,
       firstPartnerTurn ? matter.assigneeAgentId ?? creation.savedAgentId : explicitAssigneeAgentId,
     );
 
@@ -12471,7 +12483,7 @@ export class AgentEngine {
           matter.orgId,
           defaultOwnerId,
           matter.title,
-          reviewCmd.focusText || matter.text,
+          withoutWorkbenchReference(reviewCmd.focusText) || withoutWorkbenchReference(matter.text),
         )?.id
         ?? defaultOwnerId;
       this.orchestrator.dispatchMatterReview({
@@ -12637,6 +12649,7 @@ export class AgentEngine {
       ...(attachmentNames.length > 0 ? [`随本次插话附带的图片：${attachmentNames.join("、")}`] : []),
     ].join("\n");
 
+    for (const id of workbenchReferenceIds(cleanText)) steerRun.workbenchReferenceIds?.add(id);
     return steerRun.steer({
       text: steerPrompt,
       ...(inlineImages.length > 0 ? { inlineImages } : {}),
@@ -15665,12 +15678,13 @@ export class AgentEngine {
         agentId: agent.id,
         projectId: taskProjectId,
       });
-      const generationPinned = replyRoot && task?.taskKind === "matter" && requestsKeylineGeneration(replyRoot.text);
+      const intentText = withoutWorkbenchReference(request.text);
+      const generationPinned = replyRoot && task?.taskKind === "matter" && requestsKeylineGeneration(withoutWorkbenchReference(replyRoot.text));
       const deliveryPinned = this.repositoryDelivery.requiresBuiltInRuntime(backgroundTaskId);
       const budgetRoute = await this.evaluateRuntimeBudget({
         policy: budgetPolicy,
         spend: budgetSpend,
-        prompt: request.text,
+        prompt: intentText,
         provider,
         currentModel: configuredModel,
         agentMonthlyBudgetUsd: agent.monthlyBudgetUsd,
@@ -15850,7 +15864,7 @@ export class AgentEngine {
           return undefined;
         }
         const connectors = this.store.connectors.listPartnerConnectors();
-        if (!mentionsMessaging(request.text,connectors.map(r=>r.endpoint.platform))) return undefined;
+        if (!mentionsMessaging(intentText,connectors.map(r=>r.endpoint.platform))) return undefined;
         const allOrgAgents = this.store.workspace
           .listAgents(false, agent.orgId)
           .filter((a) => !a.archived && a.id !== agent.id);
@@ -15947,7 +15961,7 @@ export class AgentEngine {
           isMatterFollowup: true,
           isInterveningPartner,
           isExternalChannel: Boolean(externalLink),
-          userText: rawUserText,
+          userText: withoutWorkbenchReference(rawUserText),
           priorDisposition,
           allLedgerItemsDone,
           hasAttachments: (task.attachmentIds?.length ?? 0) > 0,
@@ -15995,15 +16009,13 @@ export class AgentEngine {
         turnHints: string[], connectorTurnGuidance: (string | undefined)[], turnRelevantMemoryHint?: string,
       ): string => {
         const nativeMcp = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider);
-        const secretTurnGuidance = nativeMcp && !privateChatTaskRouting ? buildSecretRequestTurnGuidance(request.text) : undefined;
+        const secretTurnGuidance = nativeMcp && !privateChatTaskRouting ? buildSecretRequestTurnGuidance(intentText) : undefined;
         const capTurnGuidance = nativeMcp
-          ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
+          ? buildCapabilityRequestTurnGuidance(intentText, targetAgent)
           : undefined;
-        const visiblePage = effectiveTrustScope === "owner" && !externalLink && !extMeta && providerSupportsKeylineMcp(targetProvider)
-          ? this.browser.visibleContext({ agentId: targetAgent.id, channelId: channel.id, taskId: backgroundTaskId, rootTaskId })
-          : undefined;
+        // The composer already resolved the single visible item at send time.
+        // Looking up the tab here would undo removal or add a page opened while queued.
         return [
-          ...(visiblePage ? [visiblePage] : []),
           ...(interruptedResumeTurnCue ? [interruptedResumeTurnCue] : []),
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
@@ -16171,7 +16183,7 @@ export class AgentEngine {
           memories: allMemories,
           compact: builtin,
           maxExtra: builtin ? 3 : undefined,
-          query: request.text,
+          query: intentText,
         });
         const proactive = !externalLink && !isMatterFanoutTurn && !isAutonomousBatonTurn
           && !task?.scheduleId && !task?.partnerCreation && effectiveTrustScope === "owner"
@@ -16191,7 +16203,7 @@ export class AgentEngine {
         }) : [];
         const v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId,
           channel.id, supportsMcp, Boolean(privateChatTaskRouting), {
-            query: request.text.trim() || task?.title,
+            query: intentText.trim() || task?.title,
             onTurnIndex: index => turnHints.push(index),
             trustScope: effectiveTrustScope,
           });
@@ -16246,13 +16258,13 @@ export class AgentEngine {
           currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp,
         );
         capabilityGuidance.push(...pluginGuidance);
-        const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, request.text, supportsMcp);
+        const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, intentText, supportsMcp);
         const connectorTurnGuidance = !peerChannelDelegationGuidance && owner && supportsMcp
-          ? legacy.guides.map(guide => guide.turnPrompt(this.store.connectors, currentAgent, request.text))
+          ? legacy.guides.map(guide => guide.turnPrompt(this.store.connectors, currentAgent, intentText))
           : [];
         const perTurnContext = buildPerTurnContext(currentAgent, currentProvider,
           [...turnHints, ...explicitSkillBlocks], connectorTurnGuidance, turnRelevantMemoryHint);
-        const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, request.text);
+        const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, intentText);
         const hotContext = detectMcpHotContext({
           promptText: request.text,
           // Only a new, standalone greeting can use the reduced tools/list.
@@ -16288,7 +16300,7 @@ export class AgentEngine {
           if (autoApproved) return autoApproved;
 
           const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
-          const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, request.text);
+          const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, intentText);
           const aiEval = await this.evaluateRuntimePermissionWithAi({
             perm,
             safetyMode,
@@ -16339,7 +16351,14 @@ export class AgentEngine {
         const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
           && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
         const interactivePi = builtin && localOwner && !readOnly && !deliveryTools && (!automated || userFollowup);
+        // Queued turns contain both the user's new instruction and a history digest.
+        // A previous view in that digest does not renew its grant for this turn.
+        const referenceSource = localOwner && task?.taskKind === "followup" && rootTaskId && request.text.includes("wref_")
+          ? findRelayUserInstruction(this.store.workspace.listMatterRelayMail(rootTaskId), task.id) ?? ""
+          : request.text;
+        active.workbenchReferenceIds = localOwner ? new Set(workbenchReferenceIds(referenceSource)) : undefined;
         const issued = supportsMcp ? await this.mcp.issueToken({
+          workbenchReferenceIds: active.workbenchReferenceIds,
           runId,
           channelId: channel.id,
           agentId: agent.id,

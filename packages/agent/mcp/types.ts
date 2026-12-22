@@ -190,11 +190,14 @@ export interface McpRunGrant {
     request: (permission: import("../runtime-permissions.ts").RuntimePermissionRequest,
       mode: ExecutionSafetyMode) => Promise<ApprovalDecisionResult>;
   };
+  /** Opaque references granted to the current turn, never their contents. */
+  workbenchReferenceIds?: ReadonlySet<string>;
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
 
 export interface McpBridgeCallbacks {
+  readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
@@ -641,6 +644,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "team_get_task",
   "team_read_mail",
   "artifact_list",
+  "workbench_context_read",
   "artifact_read",
   "view_image",
   "read_document",

@@ -81,6 +81,8 @@ type BrowserDrawerTab = "groups" | "bookmarks" | "history" | "actions";
 export interface EmbeddedBrowserViewProps {
   snapshot: BrowserWorkspaceSnapshot | null;
   onSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
+  /** The visible page can differ from the workspace's globally active tab. */
+  onDisplayedTabChange?: (tab: Pick<BrowserTabSnapshot, "tabId" | "url"> | null) => void;
   /** Conversation stream scope (task or partner) that hosts the built-in browser. */
   scope: BrowserConversationScope;
   /** True when the hosting conversation sidebar is expanded fullscreen. */
@@ -239,6 +241,7 @@ function hasVisibleModalOverlay(): boolean {
 export function EmbeddedBrowserView({
   snapshot: externalSnapshot,
   onSnapshotChange,
+  onDisplayedTabChange,
   scope,
   fullscreen = false,
   occluded = false,
@@ -711,6 +714,7 @@ export function EmbeddedBrowserView({
     const pushBounds = (force = false) => {
       const el = viewportRef.current;
       if (document.hidden || !shouldShowNativeWebView || !el || !activeTab) {
+        onDisplayedTabChange?.(null);
         syncBrowserViewport(owner, {
           visible: false,
           selectedAgentTab: document.hidden ? null : selectedAgentTab,
@@ -735,6 +739,7 @@ export function EmbeddedBrowserView({
         bookmarked: activeTabBookmarked,
         dispatchDisabled,
       }, force);
+      onDisplayedTabChange?.(visible && !activeTab.isLoading && ownsBrowserViewport(owner) ? activeTab : null);
     };
 
     pushBounds(true);
@@ -766,8 +771,11 @@ export function EmbeddedBrowserView({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("resize", scheduleBounds);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
+  }, [shouldShowNativeWebView, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
+    selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
     activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
+
+  useEffect(() => () => onDisplayedTabChange?.(null), [onDisplayedTabChange]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {

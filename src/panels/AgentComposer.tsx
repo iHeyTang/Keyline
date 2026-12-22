@@ -22,7 +22,7 @@ import { isBrowserReference } from "../../packages/agent/browser/references";
 import type { BrowserQuote } from "../shared/browser-collaboration";
 import { DesktopReferences } from "./DesktopReferences";
 import { ComposerMaterialTools } from "./ComposerMaterialTools";
-import { AgentTopicGlyph } from "./AgentGlyph";
+import { AgentBrainGlyph, AgentTopicGlyph } from "./AgentGlyph";
 import { artifactStreamUrl, draftAttachmentStreamUrl } from "./agent-image";
 import { DraftAttachmentPreviewModal, FileTypeIcon } from "./AgentArtifactPreview";
 import { ReviewQueueDock } from "./ReviewQueueDock";
@@ -285,6 +285,19 @@ function DocGlyph({ isPlan }: { isPlan: boolean }) {
   );
 }
 
+function WorkbenchContextGlyph({ kind }: { kind: string }) {
+  switch (kind) {
+    case "tools": return <WorkHistoryIcon kind="tool" />;
+    case "files": return <FileGlyph isDir={false} />;
+    case "browser": return <span>@</span>;
+    case "overview": return <DocGlyph isPlan />;
+    case "tasks": return <SlashCommandIcon id="task" />;
+    case "memory": return <AgentBrainGlyph />;
+    case "partners": return <WorkHistoryIcon kind="partner" />;
+    default: return <DocGlyph isPlan={false} />;
+  }
+}
+
 function SkillSparkleGlyph() {
   return (
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
@@ -326,6 +339,7 @@ export interface AgentComposerSubmitOptions {
 export const AgentComposer = memo(function AgentComposer({
   draft,
   onDraftChange,
+  workbenchContext,
   browserScopeId,
   currentAgentId,
   returnOrgId,
@@ -367,6 +381,8 @@ export const AgentComposer = memo(function AgentComposer({
 }: {
   draft: AgentDraft;
   onDraftChange: DraftUpdate;
+  /** Supplied by the workbench, independent of the saved draft and send eligibility. */
+  workbenchContext?: { label: string; kind: string; disabled?: boolean; onRemove: () => void };
   browserScopeId?: string;
   currentAgentId?: string;
   returnOrgId?: string;
@@ -474,7 +490,7 @@ export const AgentComposer = memo(function AgentComposer({
     || Boolean(onSearchWorkspaceFiles)
     || mentionDocuments.length > 0
     || availableSkills.length > 0;
-  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId));
+  const hasPlusResourcePicker = showCommandButtons && (hasCommandsEnabled || hasMentionsEnabled || Boolean(returnOrgId || workbenchContext));
 
   const canSend =
     available
@@ -1493,6 +1509,40 @@ export const AgentComposer = memo(function AgentComposer({
             </div>
 
             <div className="agent-cmd-list" ref={listRef}>
+              {workbenchContext && paletteMode === "plus" && !activeQuery && activeTab === "all" && (
+                <button
+                  type="button"
+                  className="agent-cmd-item"
+                  data-context-kind={workbenchContext.kind}
+                  title={workbenchContext.label}
+                  aria-label={workbenchContext.disabled
+                    ? tr("恢复上下文 {name}", "Restore context {name}", { name: workbenchContext.label })
+                    : tr("移除上下文 {name}", "Remove context {name}", { name: workbenchContext.label })}
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => {
+                    workbenchContext.onRemove();
+                    setPlusPickerOpen(false);
+                    composer.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <span className="agent-cmd-glyph" aria-hidden="true">
+                    <WorkbenchContextGlyph kind={workbenchContext.kind} />
+                  </span>
+                  <span className="agent-cmd-copy">
+                    <span className="agent-cmd-name">
+                      {tr("当前上下文 · {name}", "Current context · {name}", { name: workbenchContext.label })}
+                    </span>
+                    <span className="agent-cmd-sub">
+                      {workbenchContext.disabled
+                        ? tr("本次不附带引用", "Omitted from this message")
+                        : tr("AI 可按需读取，本次可移除", "AI can read on demand. Remove for this message.")}
+                    </span>
+                  </span>
+                  <span className="agent-cmd-tag">
+                    {workbenchContext.disabled ? tr("恢复", "Restore") : tr("移除", "Remove")}
+                  </span>
+                </button>
+              )}
               {paletteMode === "plus" && !activeQuery && (activeTab === "all" || activeTab === "file") && (
                 <DesktopReferences
                   key={JSON.stringify([returnOrgId, browserScopeId])}

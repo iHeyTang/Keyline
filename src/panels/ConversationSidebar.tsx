@@ -1,3 +1,4 @@
+import { usePublishSidebarSource, type WorkbenchSource } from "./workbench-context";
 import {
   memo,
   useCallback,
@@ -24,6 +25,8 @@ export interface ConversationSidebarExtensionContext {
 }
 
 export interface ConversationSidebarExtension {
+  /** Undefined uses the visible panel, null opts out (e.g. an empty browser). */
+  workbenchSource?: WorkbenchSource | null;
   id: string;
   label: string;
   badge?: number;
@@ -38,6 +41,7 @@ export interface ConversationSidebarExtension {
 }
 
 export interface ConversationSidebarProps {
+  onWorkbenchSourceChange?: (source: WorkbenchSource | null) => void;
   contextLabel: string;
   extensions: readonly ConversationSidebarExtension[];
   activeExtensionId?: string;
@@ -384,6 +388,7 @@ export function useConversationSidebar({
 }
 
 export const ConversationSidebar = memo(function ConversationSidebar({
+  onWorkbenchSourceChange,
   contextLabel,
   extensions,
   activeExtensionId: controlledExtensionId,
@@ -435,6 +440,10 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   }, [onActiveExtensionChange]);
 
   const asideRef = useRef<HTMLElement>(null);
+  usePublishSidebarSource(asideRef, !open || !activeExtension ? null
+    : activeExtension.workbenchSource === undefined ? {
+        key: activeExtension.id, label: activeExtension.label, kind: activeExtension.id.split(":")[0],
+      } : activeExtension.workbenchSource, onWorkbenchSourceChange);
   const dragStateRef = useRef<{
     pointerId: number;
     oldCursor: string;

@@ -11,6 +11,8 @@ const { outputFiles } = await build({
       'export { ToolsWorkspaceView } from "./ToolsWorkspaceView.tsx";',
       'export { useToolWorkbench } from "./ToolWorkbenchSidebar.tsx";',
       'export { useToolConversationActions } from "./ToolConversationContext.tsx";',
+      'export { IsolatedAgentComposer } from "./AgentComposer.tsx";',
+      'export { browserWorkbenchSource } from "./ConversationBrowserExtension.tsx";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
@@ -150,4 +152,44 @@ test("selecting a partner opens their chat, while only the new-task action reque
     ["partner", tool, task.viewKey, agents[1]],
     ["create", tool, task.viewKey, undefined],
   ]);
+});
+
+test("automatic workbench context stays silent in chat and task composers", () => {
+  const composer = (text, extra) => {
+    const draft = { text, attachments: [], requestId: "draft" };
+    return render(module.exports.IsolatedAgentComposer, {
+      composer: { current: null }, available: true, pending: false,
+      showCommandButtons: true, mentionAgents: [agents[1]],
+      draftStore: { getSnapshot: () => draft, subscribe: fail, update: fail },
+      onSubmit: fail, ...extra,
+    });
+  };
+  const workbenchContext = { kind: "tools", label: tool.title, onRemove: fail };
+  for (const submitLabel of [undefined, "派发任务"]) {
+    const empty = composer("", { workbenchContext, submitLabel });
+    assert.equal(empty, composer("", { submitLabel }));
+    assert.doesNotMatch(empty, /agent-composer-chip|Superun GA 日报/);
+    assert.match(empty, /<button(?=[^>]*type="submit")[^>]*disabled/);
+    const filled = composer("新增为什么下降了？", { workbenchContext, submitLabel });
+    assert.equal(filled, composer("新增为什么下降了？", { submitLabel }));
+    assert.match(filled, /<textarea[^>]*>新增为什么下降了？<\/textarea>/);
+    assert.doesNotMatch(filled, /<button(?=[^>]*type="submit")[^>]*disabled/);
+  }
+});
+
+test("browser context uses the displayed page identity, with only a bounded host as its label", () => {
+  const { browserWorkbenchSource } = module.exports;
+  const tab = { tabId: "one", url: "https://shop.example/dashboard?token=private#details", title: "Private page" };
+  const source = browserWorkbenchSource(tab);
+  assert.equal(source.kind, "browser");
+  assert.equal(source.label, "shop.example");
+  assert.deepEqual(source.browserTab, { tabId: tab.tabId, url: tab.url });
+  assert.notEqual(source.key, browserWorkbenchSource({ ...tab, tabId: "two" }).key);
+  assert.notEqual(source.key, browserWorkbenchSource({ ...tab, url: tab.url + "2" }).key);
+  assert.equal(browserWorkbenchSource(null), null);
+  for (const url of ["", "about:blank", "https://", "file:///notes", "data:text/plain,hi"]) {
+    assert.equal(browserWorkbenchSource({ ...tab, url }), null);
+  }
+  const long = "http://" + "abc.".repeat(25) + "example";
+  assert.equal(browserWorkbenchSource({ ...tab, url: long }).label.length, 80);
 });

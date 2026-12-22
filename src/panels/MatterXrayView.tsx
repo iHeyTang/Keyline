@@ -102,7 +102,8 @@ import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
 import { useToolConversationActions } from "./ToolConversationContext";
 import { formatToolTaskReference, parseToolTaskReference } from "../shared/tool-task-reference";
-import type { ToolViewContext } from "../shared/tool-view-context";
+import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
+import { MainWorkbenchSource, useWorkbenchContext, type WorkbenchSource } from "./workbench-context";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import {
@@ -892,6 +893,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const prevMatterIdRef = useRef<string | undefined>(matterId);
+  const mainSource = useContext(MainWorkbenchSource);
+  const [sidebarSource, setSidebarSource] = useState<WorkbenchSource | null>(null);
+  const pluginCapture = useRef<ToolContextCapture>(null);
+  const instructionContext = useWorkbenchContext(
+    embedded ? mainSource : taskSidebar.open ? sidebarSource : null, matterOrgId, matterScope,
+  );
   const taskSidebarOpenRef = useRef(taskSidebar.open);
   taskSidebarOpenRef.current = taskSidebar.open;
   const taskSidebarExtRef = useRef(taskSidebar.activeExtensionId);
@@ -2181,7 +2188,9 @@ export const MatterXrayView = memo(function MatterXrayView({
         }
         }
       }
-      await onInstructMatter(submittedMatterId, composedText, submission.attachments, deliveryMode);
+      const message = await instructionContext.prepare(composedText);
+      await onInstructMatter(submittedMatterId, message, submission.attachments, deliveryMode);
+      instructionContext.reset();
       lastAutoSummonTextRef.current = undefined;
       composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
       if (!willDockInQueue) {
@@ -4267,6 +4276,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           currentAgentId={owner?.id}
           composer={composerRef}
           draftStore={instructionDraftStore}
+          workbenchContext={instructionContext.menu}
           stateTone={composerStateTone}
           statusBanner={composerStatusBanner}
           leadingAction={onSelectSafetyMode ? (
@@ -4885,9 +4895,14 @@ export const MatterXrayView = memo(function MatterXrayView({
     ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
       id: `plugin:${panel.pluginSlug}:${panel.panelId}`,
       label: panel.title,
+      workbenchSource: {
+        kind: "plugin", label: panel.title, key: JSON.stringify([panel.pluginSlug, panel.panelId]),
+        capture: async () => await pluginCapture.current?.() ?? {},
+      },
       renderContent: ({ open, active }) => (
         open && active && workspacePlugins.context ? (
           <PluginWebviewHost
+            captureContextRef={pluginCapture}
             pluginSlug={panel.pluginSlug}
             panelId={panel.panelId}
             title={panel.title}
@@ -5493,6 +5508,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 open={taskSidebar.open}
                 contextLabel={matter.task.title}
                 extensions={taskSidebarExtensions}
+                onWorkbenchSourceChange={setSidebarSource}
                 activeExtensionId={taskSidebar.activeExtensionId}
                 onActiveExtensionChange={taskSidebar.setActiveExtensionId}
                 headerSlot={taskSidebar.headerSlotEl}

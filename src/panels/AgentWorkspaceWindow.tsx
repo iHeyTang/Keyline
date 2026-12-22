@@ -235,7 +235,8 @@ import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../pac
 import { createWorkbenchNavigation, defaultTaskSidebar, navigateWorkbench, type ToolView } from "./workbench-navigation";
 import { useToolWorkbenchSession } from "./ToolWorkbenchSidebar";
 import { ToolWorkbenchProvider } from "../a2ui/WorkbenchToolPanel";
-import type { ToolViewContext } from "../shared/tool-view-context";
+import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
+import { MainWorkbenchSource, toolSource, useWorkbenchContext, type WorkbenchSource } from "./workbench-context";
 import { ToolsWorkspaceView, type ToolsWorkspaceLaunchRequest } from "./ToolsWorkspaceView";
 import { formatToolTaskReference } from "../shared/tool-task-reference";
 import { MarketplaceWorkspaceView, teamResourceManager, useMarketplaceInventory } from "./MarketplaceWorkspaceView";
@@ -503,6 +504,9 @@ export function AgentWorkspaceWindow({
     if (section !== "tools") navigate({ type: "view", view: null });
   }, [section]);
   const toolView = section === "tools" ? workbench.view : null;
+  const toolCaptureRef = useRef<ToolContextCapture>(null);
+  const toolSurface = useMemo(() => toolView
+    ? toolSource(toolView.toolId, toolView.toolTitle, toolView.viewKey, toolCaptureRef) : null, [toolView]);
   const toolViewRef = useRef(toolView);
   toolViewRef.current = toolView;
   const toolSide = toolView ? toolWorkbenchSession.getSide(toolView.toolId) : undefined;
@@ -862,6 +866,10 @@ export function AgentWorkspaceWindow({
   const [watchProjectId, setWatchProjectId] = useState("");
   const [submittingTask, setSubmittingTask] = useState(false);
   const [taskModalClosing, setTaskModalClosing] = useState(false);
+  const newTaskContext = useWorkbenchContext(
+    modal === "task" && taskModalIntent === "task" ? toolSurface : null,
+    activeOrgId, "new",
+  );
 
   useEffect(() => {
     if (modal !== "task" || taskModalIntent !== "task") return;
@@ -2136,7 +2144,17 @@ export function AgentWorkspaceWindow({
     return () => { cancelled = true; };
   }, [activeOrgId, partnerInTool, embeddedChannel, createDirectChannel, toolChannelError]);
 
-  const sendPayload = useCallback(async (payload: AgentDraft, targetChannelId: string) => {
+  const [partnerPanel, setPartnerPanel] = useState<WorkbenchSource | null>(null);
+  const partnerSurface = toolChatId ? toolSurface
+    : section === "chat" && !partnerConfigMode && docSidebarOpen ? partnerPanel : null;
+  const chatContext = useWorkbenchContext(
+    currentChannel && !isExternalChannel(currentChannel) && !selectedWorkstationDeviceId ? partnerSurface : null,
+    activeOrgId, currentChannel ? "channel:" + currentChannel.id : undefined,
+  );
+
+  const sendPayload = useCallback(async (
+    payload: AgentDraft, targetChannelId: string, prepare?: (text: string) => Promise<string>,
+  ) => {
     const text = payload.text.trim();
     if (!text && payload.attachments.length === 0) return false;
     if (unavailableTarget) {
@@ -2159,7 +2177,11 @@ export function AgentWorkspaceWindow({
         ? singleTurnRuntimeOverride.providerId
         : undefined;
     try {
-      const attachments = await encodeDraftAttachments(payload.attachments);
+      const creatingPartner = shouldStartPartnerCreation(payload);
+      const [attachments, message] = await Promise.all([
+        encodeDraftAttachments(payload.attachments),
+        prepare && !creatingPartner ? prepare(text) : text,
+      ]);
       if (selectedWorkstationDeviceId) {
         await workspaceRpc("cloud_workstation_dispatch", {
           targetDeviceId: selectedWorkstationDeviceId,
@@ -2172,7 +2194,7 @@ export function AgentWorkspaceWindow({
         chatScroll.scrollToBottom("instant");
         return true;
       }
-      if (shouldStartPartnerCreation(payload)) {
+      if (creatingPartner) {
         const created = await workspaceRpc<MatterSummary>("matter_create", {
           text, orgId: activeOrgId, channelId: targetChannelId, replyFormat: "partner_creation",
           requestId: payload.requestId || crypto.randomUUID(),
@@ -2185,7 +2207,7 @@ export function AgentWorkspaceWindow({
       await invoke("agent_send", {
         request: {
           requestId: payload.requestId || crypto.randomUUID(),
-          text,
+          text: message,
           attachments,
           channelId: targetChannelId,
           mentions,
@@ -2910,8 +2932,11 @@ export function AgentWorkspaceWindow({
     });
     if (!composedText && submission.attachments.length === 0) return;
 
-    const ok = await sendPayload({ ...submission, text: composedText }, targetChannelId);
-    if (ok) clearChatDraftIfMatches(targetChannelId, submission);
+    const ok = await sendPayload({ ...submission, text: composedText }, targetChannelId, chatContext.prepare);
+    if (ok) {
+      chatContext.reset();
+      clearChatDraftIfMatches(targetChannelId, submission);
+    }
   };
 
   const handleStop = async (runId: string) => {
@@ -5411,7 +5436,9 @@ export function AgentWorkspaceWindow({
     const submittedDraftKey = newTaskDraftKey(submittedIntent);
     setSubmittingTask(true);
     try {
-      const attachments = await encodeDraftAttachments(submission.attachments);
+      const [attachments, message] = await Promise.all([
+        encodeDraftAttachments(submission.attachments), newTaskContext.prepare(finalText),
+      ]);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
@@ -5421,7 +5448,7 @@ export function AgentWorkspaceWindow({
         requestId: submission.requestId || crypto.randomUUID(),
         title: finalTitle,
         autoTitle: true,
-        text: finalText,
+        text: message,
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
         ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
@@ -5431,6 +5458,7 @@ export function AgentWorkspaceWindow({
         window.clearTimeout(taskModalCloseTimerRef.current);
         taskModalCloseTimerRef.current = null;
       }
+      newTaskContext.reset();
       taskModalToolView.current = null;
       const splitCleanup = pendingSplitCleanup;
       setTaskModalClosing(false);
@@ -6905,6 +6933,7 @@ export function AgentWorkspaceWindow({
 
   const renderToolsWorkspace = (partnerContent?: ReactNode) => (
     <ToolsWorkspaceView
+      toolCaptureRef={toolCaptureRef}
       key={activeOrgId}
       matters={toolMatters}
       workbenchSession={toolWorkbenchSession}
@@ -6952,11 +6981,15 @@ export function AgentWorkspaceWindow({
       toolTask={toolTaskDetail ? {
         matterId: toolTaskDetail.matter.task.id,
         viewKey: toolTaskDetail.viewKey,
-        content: renderMatterDetailView(toolTaskDetail.matter.task.id, {
-          fallbackMatter: toolTaskDetail.matter,
-          embedded: true,
-          liveToolId: toolTaskDetail.toolId,
-        }),
+        content: (
+          <MainWorkbenchSource.Provider value={toolSurface}>
+            {renderMatterDetailView(toolTaskDetail.matter.task.id, {
+              fallbackMatter: toolTaskDetail.matter,
+              embedded: true,
+              liveToolId: toolTaskDetail.toolId,
+            })}
+          </MainWorkbenchSource.Provider>
+        ),
         onOpen: () => {
           const { toolId, initialInput, orgId, matter } = toolTaskDetail;
           const matterId = matter.task.id;
@@ -8697,6 +8730,7 @@ export function AgentWorkspaceWindow({
                   open={docSidebarOpen}
                   contextLabel={primaryAgent?.name ?? currentChannel?.title ?? tr("工作区", "Workspace")}
                   extensions={partnerSidebarExtensions}
+                  onWorkbenchSourceChange={setPartnerPanel}
                   activeExtensionId={workspaceSidebarTab}
                   onActiveExtensionChange={setWorkspaceSidebarTab}
                   headerSlot={wsHeaderSlotEl}
@@ -9288,6 +9322,7 @@ export function AgentWorkspaceWindow({
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
+                workbenchContext={chatContext.menu}
                 returnOrgId={activeOrgId ?? undefined}
                 currentAgentId={primaryAgent?.id}
                 browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
@@ -9412,6 +9447,7 @@ export function AgentWorkspaceWindow({
             className="pp-task-composer"
             composer={taskComposerRef}
             draftStore={taskDraftStore}
+            workbenchContext={newTaskContext.menu}
             mentionAgents={activeAgents}
             mentionPartnerMap={agentsById}
             slashCommands={taskSlashCommands}
