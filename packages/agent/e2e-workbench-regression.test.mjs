@@ -36,6 +36,66 @@ function startJsonServer(handler) {
   });
 }
 
+test("App update checks use the official release and the appropriate installer by default", async (t) => {
+  const previousFeed = process.env.KEYLINE_UPDATE_FEED_URL;
+  t.after(() => {
+    if (previousFeed === undefined) delete process.env.KEYLINE_UPDATE_FEED_URL;
+    else process.env.KEYLINE_UPDATE_FEED_URL = previousFeed;
+  });
+  delete process.env.KEYLINE_UPDATE_FEED_URL;
+
+  const origin = "https://keyline.iheytang.com";
+  let officialVersion = "0.5.2";
+  let mirrorAvailable = true;
+  const fetchOfficial = async (url) => {
+    assert.equal(url, `${origin}/v1/meta/region`);
+    return Response.json({ ok: true, publicSite: {
+      releaseVersion: officialVersion,
+      ...(mirrorAvailable ? { downloadMirror: "oss" } : {}),
+    } });
+  };
+  const officialOptions = { currentVersion: "0.4.2", feedUrl: " ", fetchImpl: fetchOfficial };
+  const installs = [
+    ["darwin", "arm64", "/downloads/latest/Keyline-Setup-aarch64-apple-darwin.zip"],
+    ["darwin", "x64", "/downloads/latest/Keyline-Setup-x86_64-apple-darwin.zip"],
+    ["win32", "x64", "/downloads/latest/Keyline-Setup-x86_64-pc-windows-msvc.exe"],
+    ["win32", "arm64", "/#download"],
+  ];
+  for (const [platform, arch, downloadPath] of installs) {
+    const result = await checkForAppUpdate({ ...officialOptions, platform, arch });
+    assert.equal(result.status, "update_available");
+    assert.equal(result.latestVersion, "0.5.2");
+    assert.equal(result.downloadUrl, `${origin}${downloadPath}`);
+  }
+  const latest = await checkForAppUpdate({ ...officialOptions, currentVersion: officialVersion });
+  assert.equal(latest.status, "up_to_date");
+  assert.equal(latest.updateAvailable, false);
+
+  mirrorAvailable = false;
+  const fallback = await checkForAppUpdate({ ...officialOptions, platform: "darwin", arch: "arm64" });
+  assert.equal(fallback.status, "update_available");
+  assert.equal(fallback.downloadUrl, `${origin}/#download`);
+
+  officialVersion = "invalid";
+  assert.equal((await checkForAppUpdate(officialOptions)).status, "error");
+
+  const customOverride = "https://example.com/updates.json";
+  const envOverride = "https://example.org/updates.json";
+  process.env.KEYLINE_UPDATE_FEED_URL = envOverride;
+  for (const [feedUrl, expectedUrl] of [["", envOverride], [customOverride, customOverride]]) {
+    const result = await checkForAppUpdate({
+      feedUrl,
+      currentVersion: "0.4.2",
+      fetchImpl: async (url) => {
+        assert.equal(url, expectedUrl);
+        return Response.json({ version: "0.4.3", url });
+      },
+    });
+    assert.equal(result.status, "update_available");
+    assert.equal(result.downloadUrl, expectedUrl);
+  }
+});
+
 test("Updater semver check & sanitized diagnostic bundle export (zero secrets)", async () => {
   assert.ok(compareSemver("0.5.0", "0.4.0") > 0);
   assert.ok(compareSemver("0.4.0", "0.4.0-rc.1") > 0);
@@ -63,6 +123,7 @@ test("Updater semver check & sanitized diagnostic bundle export (zero secrets)",
       }));
     } else {
       res.end(JSON.stringify({
+        version: null,
         tag_name: `v${KEYLINE_APP_VERSION}`,
         body: "Current release",
         html_url: "https://github.com/example/keyline/releases/tag/v0.4.0",
@@ -73,9 +134,6 @@ test("Updater semver check & sanitized diagnostic bundle export (zero secrets)",
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "keyline-diag-"));
   const store = new AgentStore(tmpDir);
   try {
-    const unconfigured = await checkForAppUpdate({ currentVersion: "0.4.0", feedUrl: "" });
-    assert.equal(unconfigured.status, "unconfigured");
-
     const available = await checkForAppUpdate({
       currentVersion: "0.4.0",
       feedUrl: `${updateSrv.baseUrl}/latest.json`,
