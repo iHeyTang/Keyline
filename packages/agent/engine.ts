@@ -528,8 +528,10 @@ import {
 } from "./unified-memory.ts";
 import {
   buildMatterRelayChain,
+  findPendingRelayReturn,
   findRelayInfoForTask,
   formatMatterRelayChain,
+  isAsyncFollowupRequestId,
   isDirectMentionFanoutRequestId,
   usesTemporaryMatterSession,
   isRelayTaskRequestId,
@@ -15458,12 +15460,12 @@ export class AgentEngine {
           resolveAgentName: (aid) => (aid ? this.store.workspace.findAgent(aid)?.name : undefined),
         });
       }
-      const relayInfoEarly = rootTaskIdEarly && (task?.taskKind === "subtask" || task?.taskKind === "review")
-        ? findRelayInfoForTask(
-            this.store.workspace.listMail({ rootTaskId: rootTaskIdEarly, limit: 120 }),
-            task.id,
-          )
+      const resumedRelay = rootTaskIdEarly && task?.taskKind === "followup" && isAsyncFollowupRequestId(taskRequestId)
+        ? findPendingRelayReturn(this.store.workspace.listMatterRelayMail(rootTaskIdEarly), task.id, agent.id)
         : undefined;
+      const relayInfoEarly = rootTaskIdEarly && (task?.taskKind === "subtask" || task?.taskKind === "review")
+        ? findRelayInfoForTask(this.store.workspace.listMatterRelayMail(rootTaskIdEarly), task.id)
+        : resumedRelay;
       // Any autonomous baton-holding participant in a Matter relay (A, B, C, or reviewer without forced auto-return)
       // has equal authority to deliver directly to the user or hand off onward — never downgrade peers below the initial owner.
       const isAutonomousBatonTurn = (task?.taskKind === "subtask" || task?.taskKind === "review")
@@ -15473,7 +15475,7 @@ export class AgentEngine {
         ? "foreground_chat"
         : task?.taskKind === "matter"
           ? "matter_owner"
-          : task?.taskKind === "followup" || isAutonomousBatonTurn
+          : (task?.taskKind === "followup" && !resumedRelay) || isAutonomousBatonTurn
             ? "matter_followup"
             : task?.taskKind === "recovery"
               ? "matter_recovery"
@@ -15776,7 +15778,7 @@ export class AgentEngine {
         ? buildReplyPresentationTurnCue({
             isMatterFollowup: task?.taskKind === "followup",
             isMatterFanoutTurn,
-            isMatterRelayTurn: task?.taskKind === "subtask" || task?.taskKind === "review",
+            isMatterRelayTurn: task?.taskKind === "subtask" || task?.taskKind === "review" || Boolean(resumedRelay),
             hasAutoReturnToPeer: Boolean(relayInfoEarly?.returnToAgentId),
             returnToAgentName: relayReturnTargetName,
             isResumedDesktopTurn: Boolean(resumeSession) && !task?.taskKind && !externalLink,
@@ -15797,7 +15799,7 @@ export class AgentEngine {
           )
         : undefined;
       const scopeGuardTurnCue = (() => {
-        if (effectiveTrustScope !== "owner" || task?.taskKind !== "followup" || !rootTaskId) {
+        if (effectiveTrustScope !== "owner" || task?.taskKind !== "followup" || !rootTaskId || resumedRelay) {
           return undefined;
         }
         const rootOwnerId = rootTaskEarly?.ownerAgentId ?? rootTaskEarly?.assigneeAgentId;
@@ -16964,7 +16966,11 @@ export class AgentEngine {
 
     if (startedInBackground && backgroundTaskId) {
       const task = this.store.background.findTask(backgroundTaskId);
-      if (task?.taskKind === "matter" || task?.taskKind === "followup") {
+      const asyncMails = task?.taskKind === "followup" && task.rootTaskId
+        && isAsyncFollowupRequestId(this.store.background.getTaskRequestId(task.id))
+        ? this.store.workspace.listMatterRelayMail(task.rootTaskId) : undefined;
+      const resumedRelay = task && asyncMails ? findPendingRelayReturn(asyncMails, task.id, agentProfile.id) : undefined;
+      if (task?.taskKind === "matter" || (task?.taskKind === "followup" && !resumedRelay)) {
         const rootTask = task.taskKind === "followup" && task.rootTaskId
           ? this.store.background.findTask(task.rootTaskId)
           : task;
@@ -16996,7 +17002,7 @@ export class AgentEngine {
             : []),
         ];
       }
-      if (task?.taskKind === "subtask") {
+      if (task && (task.taskKind === "subtask" || resumedRelay)) {
         const rootTask = task.rootTaskId ? this.store.background.findTask(task.rootTaskId) : undefined;
         const rootOwnerId = rootTask?.ownerAgentId ?? rootTask?.assigneeAgentId;
         const rootOwnerName = rootOwnerId ? (this.store.workspace.findAgent(rootOwnerId)?.name ?? rootOwnerId) : "任务负责人";
@@ -17009,8 +17015,8 @@ export class AgentEngine {
             `同批伙伴已接到请求，不重复派单、不替对方作答。全部回复后，系统自动交给任务负责人「${rootOwnerName}」统一汇总。本轮无需手动交回，不发推进卡。`,
           ];
         }
-        const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
-        const relayInfo = findRelayInfoForTask(rootMails, task.id);
+        const rootMails = asyncMails ?? (rootTask ? this.store.workspace.listMatterRelayMail(rootTask.id) : []);
+        const relayInfo = resumedRelay ?? findRelayInfoForTask(rootMails, task.id);
         const isRelayTurn = Boolean(relayInfo) || isRelayTaskRequestId(taskReqId);
         const relayFromId = relayInfo?.fromAgentId ?? task.creatorAgentId;
         const relayFromName = relayFromId ? (this.store.workspace.findAgent(relayFromId)?.name ?? relayFromId) : undefined;
@@ -17064,7 +17070,7 @@ export class AgentEngine {
           readOnly: isStrictReadOnly,
           freshSession: usesTemporaryMatterSession(task.taskKind, this.store.background.getTaskRequestId(task.id)),
         });
-        const rootMails = rootTask ? this.store.workspace.listMail({ rootTaskId: rootTask.id, limit: 120 }) : [];
+        const rootMails = rootTask ? this.store.workspace.listMatterRelayMail(rootTask.id) : [];
         const relayInfo = findRelayInfoForTask(rootMails, task.id);
         const hasAutoReturn = Boolean(relayInfo?.returnToAgentId);
         const revisionTargetId = (relayInfo?.fromAgentId && relayInfo.fromAgentId !== agentProfile.id ? relayInfo.fromAgentId : undefined)
@@ -18975,6 +18981,7 @@ export class AgentEngine {
       try {
         this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
           assigneeAgentId: job.agentId,
+          asyncSourceTaskId: job.taskId,
           requestId: `async-cmd:${job.jobId}`,
           titlePrefix: job.status === "completed" ? "命令完成续跑" : "命令异常唤醒",
           promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的宿主后台异步命令已结束，Keyline 已自动唤醒你继续推进：`,
@@ -19074,6 +19081,7 @@ export class AgentEngine {
       try {
         this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
           assigneeAgentId: watch.targetAgentId || watch.agentId,
+          asyncSourceTaskId: watch.taskId,
           requestId: `async-wakeup:${watch.watchId}:${event.triggerSequence}:${event.triggeredAt}`,
           titlePrefix: event.triggerReason === "timeout"
             ? "监听超时唤醒"

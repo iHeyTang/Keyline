@@ -865,12 +865,12 @@ export class AsyncCommandManager {
     return false;
   }
 
-  listActiveForMatter(rootTaskId: string): Array<{ jobId: string; runId: string; label: string; startedAt: number }> {
-    const active: Array<{ jobId: string; runId: string; label: string; startedAt: number }> = [];
+  listActiveForMatter(rootTaskId: string) {
+    const active: Pick<AsyncCommandJobSnapshot, "jobId" | "runId" | "taskId" | "label" | "startedAt">[] = [];
     for (const job of this.jobs.values()) {
       if (job.status !== "running" || !job.wakeOnComplete) continue;
       if (job.rootTaskId === rootTaskId || job.taskId === rootTaskId) {
-        active.push({ jobId: job.jobId, runId: job.runId, label: job.label, startedAt: job.startedAt });
+        active.push({ jobId: job.jobId, runId: job.runId, taskId: job.taskId, label: job.label, startedAt: job.startedAt });
       }
     }
     return active.sort((a, b) => a.startedAt - b.startedAt);

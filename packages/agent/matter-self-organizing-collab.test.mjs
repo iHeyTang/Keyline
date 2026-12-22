@@ -708,6 +708,30 @@ test("Open peer-to-peer relay chain (A -> B and A -> B -> C): every baton holder
   assert.equal(m2Done.matterPhase, "completed");
   assert.match(m2Done.bossSummary ?? "", /已在发布群发出上线通知/);
   assert.equal(store.listSubtasksForMatter(matter2.task.id, false).length, 2, "C delivering directly completes without bouncing back to A or B");
+
+  // Independent handoffs must both come back, even while the caller is wrapping up.
+  const root = engine.handle("matter_create", {
+    orgId: org.id, title: "并行核验", text: "请两位伙伴各自核验并回传。", ownerAgentId: a.id,
+  }).task;
+  const caller = startRunForTask(store, root, a.id, root.channelId);
+  const steps = [b, c].map(agent => engine.orchestrator.dispatchMatterHandoff({
+    rootTaskId: root.id, sourceTaskId: root.id, fromAgentId: a.id, toAgentId: agent.id,
+    subject: "核验", summary: "请核验。", intent: "collaborate", returnToAgentId: a.id, deferTick: true,
+  }));
+  for (const step of steps) {
+    const task = store.background.task(step.wokenTaskId);
+    finishTaskWithReply(store, engine.orchestrator, task, task.assigneeAgentId, root.channelId, "已核验。");
+  }
+  const reports = store.listSubtasksForMatter(root.id).filter(s => s.assigneeAgentId === a.id);
+  assert.deepEqual(reports.map(s => s.creatorAgentId), [b.id, c.id]);
+  assert.deepEqual(engine.orchestrator.selectRunnableTasks(), []);
+  store.finish(caller.id, "completed");
+  engine.orchestrator.onTaskRunFinished(root.id, "completed", "已委托核验。");
+  for (const report of reports) {
+    assert.equal(engine.orchestrator.selectRunnableTasks().length, 1);
+    finishTaskWithReply(store, engine.orchestrator, report, a.id, root.channelId, "已收到核验结果。");
+  }
+  assert.equal(store.background.task(root.id).matterPhase, "completed");
 });
 
 test("Team handoff trace labels distinguish revision from collaboration", () => {

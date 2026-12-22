@@ -2662,6 +2662,21 @@ export class WorkspaceStore {
     return mailFromRow(row);
   }
 
+  // Scheduling needs the actual dispatch chain, even when it falls outside the
+  // first page of the conversation. Omit command logs and handoff payloads.
+  listMatterRelayMail(rootTaskId: string): MailboxMessage[] {
+    const root = assertId(rootTaskId, "顶层任务标识");
+    const rows = this.db.prepare(`SELECT id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, CASE WHEN kind = 'boss_instruction' AND
+        COALESCE(json_extract(metadata_json, '$.triggerKind'), '') NOT IN ('async_command_completed', 'async_wakeup_triggered')
+        THEN body ELSE '' END AS body, artifact_ids_json, metadata_json, read_at, hop_count, created_at
+      FROM agent_mailbox WHERE (root_task_id = ? OR task_id = ?)
+        AND (kind IN ('boss_instruction', 'handoff', 'review_request')
+          OR (kind = 'status' AND json_extract(metadata_json, '$.systemNotice') = 'finalizing'))
+      ORDER BY created_at, rowid`).all(root, root) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
+  }
+
   listMail(filter: {
     channelId?: string;
     toAgentId?: string;

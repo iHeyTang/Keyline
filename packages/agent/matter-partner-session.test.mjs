@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { extractMatterRelayInfoFromMail, findRelayUserInstruction, usesTemporaryMatterSession } from "./matter-relay.ts";
+import { computeMatterRelayWaveState, extractMatterRelayInfoFromMail, findPendingRelayReturn, findRelayUserInstruction, usesTemporaryMatterSession } from "./matter-relay.ts";
 
 test("A check keeps the originating instruction through handoffs, even when a later change is queued", () => {
   const mails = [
@@ -44,7 +44,7 @@ test("Only one-off checks and explicit fresh handoffs bypass the partner's norma
   assert.equal(usesTemporaryMatterSession("followup", "boss-instruct:t:1"), false);
 });
 
-test("Real dispatch to a simulated runtime keeps each partner's own session through fanout, review and follow-up", async (t) => {
+function simulatedPartners(t, onTurn) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-partner-session-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({}), () => {});
@@ -63,7 +63,8 @@ test("Real dispatch to a simulated runtime keeps each partner's own session thro
       // Exclude auxiliary model calls such as background overview updates.
       if (launch.taskId) calls.push({ agentId: launch.agent.id, id, resume: launch.resumeSessionId, taskId: launch.taskId });
       emit({ type: "session_bound", externalSessionId: id });
-      emit({ type: "completed", finalText: "已按本次要求检查。" });
+      const reply = launch.taskId && onTurn?.(launch);
+      emit({ type: "completed", finalText: reply || "已按本次要求检查。" });
     },
   };
   const provider = store.workspace.upsertProvider({
@@ -108,6 +109,11 @@ test("Real dispatch to a simulated runtime keeps each partner's own session thro
     assert.equal(calls.find(c => c.taskId === result.wokenTaskId)?.agentId, options.toAgentId ?? finance.id);
     return result;
   }
+  return { store, engine, calls, lead, finance, ops, editor, root, session, latest, create, waitForTurns, tell, handoff };
+}
+
+test("Real dispatch to a simulated runtime keeps each partner's own session through fanout, review and follow-up", async (t) => {
+  const { store, calls, lead, finance, ops, editor, root, session, latest, create, waitForTurns, tell, handoff } = simulatedPartners(t);
   await waitForTurns();
   assert.equal(store.background.task(root.id).status, "completed", store.background.task(root.id).error);
   await tell("@财务伙伴 @运营伙伴 请分别核对");
@@ -171,4 +177,88 @@ test("Real dispatch to a simulated runtime keeps each partner's own session thro
   assert.equal(latest(finance).resume, undefined);
   assert.equal(session(finance, other), latest(finance).id);
   assert.equal(session(finance), original);
+});
+
+test("A watch in a long conversation automatically starts the caller again in its own session", async (t) => {
+  let watch;
+  const launches = [];
+  const { engine, store, root, lead, ops, waitForTurns, tell, handoff, session } = simulatedPartners(t, launch => {
+    launches.push(launch);
+    if (launch.agent.id !== ops.id) return;
+    if (watch) return "两店数据均已确认。";
+    watch = engine.asyncWakeups.create({
+      kind: "webhook_signal", label: "确认数据", wakePrompt: "核验数据", config: {},
+      channelId: root.channelId, agentId: ops.id, rootTaskId: root.id, taskId: launch.taskId,
+      createdByRunId: launch.runId,
+    });
+    return "已挂载监听。";
+  });
+  await waitForTurns();
+  store.transaction(() => {
+    for (let i = 0; i < 225; i++) {
+      store.workspace.sendMail({
+        channelId: root.channelId, rootTaskId: root.id, taskId: root.id,
+        kind: "boss_instruction", subject: "历史指令", body: "旧要求 " + i,
+      });
+    }
+  });
+  await tell("核验两店数据后再报价");
+  const leadSession = session(lead);
+  const before = launches.length;
+  const other = engine.asyncWakeups.create({
+    kind: "webhook_signal", label: "其他待办", wakePrompt: "复查库存", config: {},
+    channelId: root.channelId, agentId: lead.id, taskId: root.id, rootTaskId: root.id,
+  });
+  const hop = await handoff({
+    intent: "collaborate", sourceTaskId: launches.at(-1).taskId, toAgentId: ops.id, returnToAgentId: lead.id,
+  });
+  assert.ok(watch);
+  assert.equal(launches.length, before + 1);
+  assert.match(launches.at(-1).systemContext, /系统会自动将结果交回「报价伙伴」/);
+  assert.equal(engine.asyncWakeups.signalByWatchId(watch.watchId, { ready: true }).ok, true);
+  await waitForTurns();
+  const turns = launches.slice(before);
+  assert.deepEqual(turns.map(l => l.agent.id), [ops.id, ops.id, lead.id]);
+  assert.match(turns[1].systemContext, /系统会自动将结果交回「报价伙伴」/);
+  assert.doesNotMatch(turns[1].systemContext, /被用户邀请在任务/);
+  assert.equal(turns[2].resumeSessionId, leadSession);
+  const report = store.background.task(turns[2].taskId);
+  assert.match(report.text, /本轮用户要求\n核验两店数据后再报价/);
+  assert.match(report.text, /两店数据均已确认/);
+  assert.equal(report.status, "completed");
+  const wave = engine.orchestrator.getMatterRelayWaveState(root.id);
+  assert.equal(wave.waveId, hop.mail.metadata.relayWaveId);
+  assert.equal(wave.usedHops, 2);
+  assert.equal(store.background.task(root.id).matterPhase, "running");
+  assert.equal(engine.asyncWakeups.signalByWatchId(other.watchId, { ready: true }).ok, true);
+  await waitForTurns();
+  assert.equal(store.background.task(root.id).matterPhase, "completed");
+  assert.equal(engine.orchestrator.getMatterRelayWaveState(root.id).usedHops, 2);
+});
+
+test("Host wakes preserve the hop limit and only the original delegate can use a pending return once", () => {
+  const relay = {
+    id: "handoff", kind: "handoff", createdAt: 1, toAgentId: "ops",
+    metadata: { matterRelay: true, wokenTaskId: "step", returnToAgentId: "dev", relayHop: 1 },
+  };
+  const wake = {
+    kind: "boss_instruction", createdAt: 2, toAgentId: "ops", body: "命令输出",
+    metadata: { triggerKind: "async_command_completed", asyncSourceTaskId: "step", followupTaskId: "wake" },
+  };
+  const pending = mails => findPendingRelayReturn(mails, "wake", "ops")?.returnToAgentId;
+  assert.equal(pending([relay, wake]), "dev");
+  assert.equal(pending([relay, { ...wake, toAgentId: "another" }]), undefined);
+  assert.equal(pending([{ ...relay, metadata: { ...relay.metadata, returnToAgentId: undefined } }, wake]), undefined);
+  assert.equal(pending([relay, { kind: "boss_instruction", body: "继续", metadata: { followupTaskId: "user" } }, wake]), undefined);
+  for (const metadata of [{ steeredTaskId: "step" }, { approvalId: "ok" }]) {
+    assert.equal(pending([relay, { kind: "boss_instruction", metadata }, wake]), "dev");
+  }
+  for (const sourceTaskId of ["step", "wake"]) {
+    const forwarded = { ...relay, id: "next", toAgentId: "other",
+      metadata: { matterRelay: true, wokenTaskId: "next", sourceTaskId } };
+    assert.equal(pending([relay, wake, forwarded]), undefined);
+  }
+  assert.equal(findRelayUserInstruction([relay, wake], "wake"), undefined);
+  const wave = computeMatterRelayWaveState({ matter: { id: "root", createdAt: 0 }, mails: [relay, wake], maxHops: 1 });
+  assert.equal(wave.remainingHops, 0);
 });

@@ -15,6 +15,9 @@ import { DEFAULT_SECRETARY_CHANNEL_ID } from "./protocol.ts";
 import { seedTestTeam } from "./test-team-fixture.mjs";
 import { AgentEngine } from "./engine.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
+import { handleTeamMcpTool } from "./mcp/handlers-team.ts";
+import { finishTaskWithReply, startRunForTask } from "./matter-self-organizing-collab-fixture.mjs";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 async function mcpRpc(url, token, method, params = {}) {
   const res = await fetch(url, {
@@ -479,6 +482,74 @@ test("AgentEngine + LocalMcpBridge: async_command_* MCP tools respect safety mod
   assert.match(afterCancelXray.matter.bossSummary, /已取消后台命令：发布等待脚本/);
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(store.listFollowupsForMatter(matter3.id, false).length, 0);
+});
+
+test("team_handoff returns once to the requesting partner after failed and successful async command wakeups", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acmd-relay-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  engine.tickBackground = () => {};
+  engine.scheduleMatterOverviewCuration = () => {};
+  engine.scheduleMatterTitleGeneration = () => {};
+  const org = engine.handle("organization_upsert", { name: "协作测试" });
+  const dev = engine.handle("agent_upsert", { orgId: org.id, name: "superun 开发工程师" });
+  const ops = engine.handle("agent_upsert", { orgId: org.id, name: "superun 运维工程师" });
+  const root = engine.handle("matter_create", {
+    orgId: org.id, ownerAgentId: dev.id, title: "双站验收", text: "先核验双站，再继续安装验收。",
+  }).task;
+  const { channelId } = root;
+  const finish = (task, run, reply) => {
+    store.saveAssistant(run.id, run.assistantId, reply);
+    store.finish(run.id, "completed");
+    engine.orchestrator.onTaskRunFinished(task.id, "completed", reply);
+  };
+  const devRun = startRunForTask(store, root, dev.id, channelId);
+  const handoff = await handleTeamMcpTool({
+    store, callbacks: { onMatterHandoff: input => engine.orchestrator.dispatchMatterHandoff(input) },
+  }, {
+    agent: dev, agentId: dev.id, runId: devRun.id, channelId, taskId: root.id, rootTaskId: root.id,
+  }, "team_handoff", {
+    toAgentId: ops.id, returnToAgentId: dev.id, subject: "双站核验", summary: "核验后交回开发继续安装验收。",
+  });
+  finish(root, devRun, "已请运维核验双站。");
+
+  const reports = () => store.listSubtasksForMatter(root.id).filter(task =>
+    store.background.getTaskRequestId(task.id)?.startsWith("relay:report_back:"));
+  async function runCommand(task, command, expectedStatus) {
+    assert.equal(task.assigneeAgentId, ops.id);
+    const run = startRunForTask(store, task, ops.id, channelId);
+    const job = engine.asyncCommands.start({
+      command, cwd: dir, runId: run.id, channelId, agentId: ops.id, taskId: task.id, rootTaskId: root.id,
+    });
+    finish(task, run, "后台核验中。");
+    const resumed = await waitUntil(() => store.listFollowupsForMatter(root.id).find(followup =>
+      store.background.getTaskRequestId(followup.id) === `async-cmd:${job.jobId}`));
+    assert.equal(engine.asyncCommands.getStatus(job.jobId).status, expectedStatus);
+    assert.equal(resumed.assigneeAgentId, ops.id);
+    assert.equal(reports().length, 0, "defer the report until the partner delivers the final result");
+    return resumed;
+  }
+
+  const relay = store.background.task(handoff.wokenTaskId);
+  const retry = await runCommand(relay, isWindows ? "exit /b 7" : "exit 7", "failed");
+  const verified = await runCommand(retry, "echo BOTH_READY", "completed");
+  assert.match(verified.text, /BOTH_READY/);
+  const reply = "@superun 开发工程师 双站核验通过，请继续安装验收。";
+  finishTaskWithReply(store, engine.orchestrator, verified, ops.id, channelId, reply);
+
+  assert.equal(reports().length, 1, "the final wakeup must enqueue exactly one return task without user intervention");
+  const [report] = reports();
+  assert.equal(report.assigneeAgentId, dev.id);
+  assert.equal(report.creatorAgentId, ops.id);
+  assert.ok(report.text.includes(reply));
+  assert.deepEqual(engine.orchestrator.selectRunnableTasks().map(({ task }) => task.id), [report.id]);
+  assert.equal(store.background.task(root.id).matterPhase, "running");
+  finishTaskWithReply(store, engine.orchestrator, report, dev.id, channelId, "安装验收已完成。");
+  assert.equal(store.background.task(root.id).matterPhase, "completed");
+  assert.equal(reports().length, 1);
+  assert.deepEqual(engine.orchestrator.selectRunnableTasks(), []);
 });
 
 test("Windows restart retains only a scoped, read-only status without replay, cancellation or auto-wakeup", (t) => {
