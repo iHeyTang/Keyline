@@ -10,8 +10,8 @@ const wire = value => JSON.parse(JSON.stringify(value));
 const sample = () => ({
   organizations: [{ id: "o", name: "Studio", workspaceDir: "/excluded" }],
   activeOrgId: "o",
-  projects: [{ id: "p", name: "Project", archived: true, path: "/excluded" }],
-  agents: [{ id: "a", name: "One", avatar: { icon: "star" }, systemPrompt: "excluded" }, { id: "b", name: "Two" }],
+  projects: [{ id: "p", name: "Project", color: "#abcdef", archived: true, path: "/excluded" }],
+  agents: [{ id: "a", name: "One", slug: "assistant", isSecretary: true, avatar: { icon: "star" }, systemPrompt: "excluded" }, { id: "b", name: "Two" }],
   secretaryAgentId: "a",
   channels: [{ id: "c", kind: "direct", primaryAgentId: "a", defaultCwd: "/excluded" }],
   matters: Array.from({ length: 80 }, (_, i) => ({
@@ -36,6 +36,9 @@ test("summary keeps mobile navigation, decisions and live badges without the des
   const original = sample();
   const summary = compactMobileBundle(original);
   assert.ok(!JSON.stringify(summary).includes("excluded"));
+  assert.equal(summary.projects[0].color, "#abcdef");
+  assert.equal(summary.agents[0].slug, "assistant");
+  assert.equal(summary.agents[0].isSecretary, true);
   assert.deepEqual(summary.approvals, original.approvals);
   assert.deepEqual(summary.liveRuns, original.liveRuns);
   assert.deepEqual(summary.matters[0].latestDeliverable, original.matters[0].latestDeliverable);
