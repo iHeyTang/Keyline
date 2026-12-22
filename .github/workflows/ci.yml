@@ -7,8 +7,12 @@ on:
     branches: [main, dev]
 
 concurrency:
-  group: keyline-ci-${{ github.ref }}
+  # A later docs push must not cancel a release being packaged on main.
+  group: keyline-ci-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -22,6 +26,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -29,13 +36,20 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Detect stable version bump on main
+        id: release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Windows'
+        run: node scripts/release-preflight.mjs --detect
+
+      - name: Use the pinned Rust toolchain
+        run: rustc --version
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            installer/windows -> target
 
       - name: Install Node dependencies
         run: npm ci
@@ -46,20 +60,24 @@ jobs:
       - name: Typecheck & build frontend + agent sidecar
         run: npm run build
 
+      - name: Record release build outputs
+        if: steps.release.outputs.tag != ''
+        run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
+
       - name: Run standalone Keyline regression suite
-        run: npm run test:core
+        run: node scripts/run-tests.mjs all
         timeout-minutes: 20
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
           KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
 
       - name: Rust check (zero warnings)
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        run: cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Verify macOS setup and disposable install transactions
         if: runner.os == 'macOS'
@@ -69,8 +87,31 @@ jobs:
 
       - name: Verify Windows setup
         if: runner.os == 'Windows'
-        run: |
-          npm run installer:windows -- --check
+        run: >-
+          npm run installer:windows -- --check &&
           cargo test --locked --manifest-path installer/windows/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
+
+      - name: Build the Windows x64 NSIS installer
+        if: steps.release.outputs.tag != ''
+        run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
+
+      - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall
+        if: steps.release.outputs.tag != ''
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+          KEYLINE_DISABLE_CLI_BRIDGE: "1"
+        run: ./scripts/verify-windows-installer.ps1
+
+      - name: Upload the verified installer as a workflow artifact
+        if: steps.release.outputs.tag != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Keyline-${{ steps.release.outputs.tag }}-windows-x64
+          path: Keyline-Setup-x86_64-pc-windows-msvc.exe
+          if-no-files-found: error
+          compression-level: 0

@@ -20,7 +20,9 @@
 
 首次下载选 Setup ZIP。发布时对 Apple Silicon 和 Intel 分别构建。Tauri 先生成未签名的本体。发行脚本单独给内嵌 Node 加上 V8 需要的 JIT 权限，再签本体并用临时数据目录验证 Agent 能返回会话快照。本体通过公证后嵌入助手的 `Contents/Helpers/Keyline.app`，助手再单独签名、公证、装订票据并通过 Gatekeeper 校验。
 
-仅在正式分发时执行以下命令。使用 Never Forget 团队 HXTY9H2826 的 Developer ID Application，配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID` 和钥匙串中的 `APPLE_NOTARY_PROFILE`，或沿用 CI 的 `APPLE_ID` 与 `APPLE_PASSWORD`。可通过 `KEYLINE_SIGNING_KEYCHAIN` 指定签名钥匙串。对 Intel 将目标换为 `x86_64-apple-darwin`。
+正式分发按[桌面发布流程](../RELEASE.md)执行 `npm run release:mac -- --commit "$SHA"`。使用 Never Forget 团队 HXTY9H2826 的 Developer ID Application，配置 `APPLE_SIGNING_IDENTITY`、`APPLE_TEAM_ID` 和钥匙串中的 `APPLE_NOTARY_PROFILE`，或沿用 CI 的 `APPLE_ID` 与 `APPLE_PASSWORD`。可通过 `KEYLINE_SIGNING_KEYCHAIN` 指定签名钥匙串。
+
+以下是单架构签发的底层步骤，正常发版无需另跑。对 Intel 将目标换为 `x86_64-apple-darwin`。
 
 ```sh
 target=aarch64-apple-darwin
@@ -41,7 +43,7 @@ npm run installer:mac -- --target="$target"
 
 ## 正式分发前的实机验收
 
-官网通过 [最新正式版](https://github.com/iHeyTang/Keyline/releases/latest) 的固定文件名下载。后续版本必须保留 `Keyline-Setup-aarch64-apple-darwin.zip`、`Keyline-Setup-x86_64-apple-darwin.zip` 和 `Keyline-Setup-x86_64-pc-windows-msvc.exe`。先将三份文件上传同一版本的草稿并核对摘要，再将其设为 Latest。手动运行 Release 的 `windows_only` 模式时，从工作流产物取出 EXE，上传解压后的原文件。
+按[桌面发布流程](../RELEASE.md)收取主分支 CI 已验收的 Windows EXE。将两份 Mac ZIP、Windows EXE 和 `SHA256SUMS.txt` 放入同一份 GitHub 草稿。本机直传 OSS 并回读校验通过后再公开为 [Latest](https://github.com/iHeyTang/Keyline/releases/latest)，随后核对官网下载实际返回的文件。
 
 - Mac 验证从下载目录启动公证后的助手、复制、已有版本替换、普通用户目录回退和首次启动。
 - Windows 验证干净用户、WebView2 缺失回退、中文和空格路径、快捷方式、不同缩放比例、深链、更新与卸载。交叉检查无法覆盖真实系统安装行为。
