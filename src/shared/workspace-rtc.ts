@@ -1,3 +1,6 @@
+import { MAX_ARTIFACT_PACKET } from "./workspace-artifact.ts";
+import { IceObservation, type IceCandidates } from "./workspace-quality.ts";
+
 export type RtcCloseReason = "ice_failed" | "channel_closed" | "heartbeat" | "negotiation";
 
 export interface RtcLink {
@@ -5,7 +8,9 @@ export interface RtcLink {
   answer(sdp: string): Promise<string>;
   accept(sdp: string): Promise<void>;
   addCandidate?(candidate: string): Promise<void>;
+  iceCandidates?(): IceCandidates;
   send(data: string): boolean;
+  sendBinary?(data: Uint8Array): boolean;
   checkPath?(): void;
   setAwaitingReply?(waiting: boolean): void;
   close(): void;
@@ -13,10 +18,12 @@ export interface RtcLink {
 
 export type RtcFactory = (options: {
   iceServers: string[];
+  iceTcp?: "active" | "passive";
   onCandidate?: (candidate: string) => void;
   onOpen: () => void;
   onClose: (reason?: RtcCloseReason) => void;
   onMessage: (data: string) => void;
+  onBinary?: (data: Uint8Array) => void;
 }) => RtcLink;
 
 // The W3C subset shared by browser WebRTC and werift. Both ends negotiate
@@ -25,7 +32,8 @@ interface Channel {
   readonly readyState: string;
   readonly bufferedAmount: number;
   bufferedAmountLowThreshold: number;
-  send(data: string): void;
+  binaryType: string;
+  send(data: string | Uint8Array): void;
   addEventListener(event: "message", listener: (event: { data: unknown }) => void): void;
   addEventListener(event: "open" | "close" | "error" | "bufferedamountlow", listener: () => void): void;
 }
@@ -48,6 +56,7 @@ const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 const MAX_QUEUE_BYTES = 48 * 1024 * 1024;
 const HIGH_WATER = 256 * 1024;
 const CHUNK_CHARS = 4096; // Even worst-case UTF-8 stays below 16 KiB.
+const BINARY_CHUNK = 16 * 1024 - 1; // First byte is 1 (more) or 0 (last).
 const encoder = new TextEncoder();
 
 function validateSdp(sdp: string, trickle: boolean) {
@@ -57,9 +66,25 @@ function validateSdp(sdp: string, trickle: boolean) {
   }
 }
 
+// Full-ICE fallback can add two TCP candidates per NIC. Limit the advertised
+// TCP routes without crowding UDP and STUN routes out on multi-homed hosts.
+function directDescription(sdp: string) {
+  if (typeof sdp !== "string" || sdp.length > 64 * 1024) throw new Error("Invalid workspace RTC description");
+  const seen = new Set<string>();
+  let passive = 0, active = 0;
+  return sdp.replace(/^a=candidate:[^\r\n]*\r?\n?/gmi, line => {
+    if (line.length > 1028 || seen.size >= 64 || seen.has(line) || / typ relay\b/i.test(line)) return "";
+    if (/ 1 tcp /i.test(line)) {
+      if (/ tcptype passive\b/i.test(line) ? ++passive > 8 : ++active > 8) return "";
+    }
+    seen.add(line);
+    return line;
+  });
+}
+
 function rememberCandidate(seen: Set<string>, candidate: unknown): candidate is string {
   if (typeof candidate !== "string" || candidate.length > 1024 || seen.size >= 64 || seen.has(candidate) ||
-      /[\r\n\0]/.test(candidate) || !/^candidate:\S+ 1 (udp|tcp) \d+ \S+ \d+ typ (host|srflx|prflx|relay)\b/i.test(candidate)) return false;
+      /[\r\n\0]/.test(candidate) || !/^candidate:\S+ 1 (udp|tcp) \d+ \S+ \d+ typ (host|srflx|prflx)\b/i.test(candidate)) return false;
   seen.add(candidate);
   return true;
 }
@@ -77,8 +102,8 @@ function stunServers(urls: string[]) {
   return Array.from(servers, urls => ({ urls }));
 }
 
-export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) => Promise<Peer>): RtcFactory {
-  return ({ iceServers, onOpen, onClose, onMessage, onCandidate }) => {
+export function createRtcFactory(createPeer: (iceServers: { urls: string }[], iceTcp?: "active" | "passive") => Promise<Peer>): RtcFactory {
+  return ({ iceServers, iceTcp, onOpen, onClose, onMessage, onBinary, onCandidate }) => {
     let peer: Peer | undefined;
     let channel: Channel | undefined;
     let started = false;
@@ -86,6 +111,9 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
     let closed = false;
     const localCandidates = new Set<string>();
     const remoteCandidates = new Set<string>();
+    const localIce = new IceObservation();
+    const remoteIce = new IceObservation();
+    let gathered = false;
     let localReady = false;
     let remoteReady = false;
     let candidateTimer: ReturnType<typeof setTimeout> | undefined;
@@ -95,14 +123,16 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
     let lastResponse = 0;
     let lastReceived = 0;
     let finishGathering: (() => void) | undefined;
-    const outgoing: { text: string; offset: number; bytes: number }[] = [];
+    const outgoing: { data: string | Uint8Array; offset: number; bytes: number }[] = [];
     let queuedBytes = 0;
     const incoming: string[] = [];
+    const fragments: Uint8Array[] = [];
     let incomingBytes = 0;
 
     function close(reason: RtcCloseReason = "channel_closed") {
       if (closed) return;
       closed = true;
+      if (onCandidate && peer?.iceGatheringState === "complete") gathered = true;
       clearTimeout(candidateTimer);
       clearTimeout(pathProbe);
       localCandidates.clear();
@@ -110,7 +140,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       clearInterval(heartbeat);
       clearInterval(probe);
       finishGathering?.();
-      outgoing.length = incoming.length = 0;
+      outgoing.length = incoming.length = fragments.length = 0;
       channel = undefined;
       if (peer) void Promise.resolve(peer.close()).catch(() => {});
       peer = undefined;
@@ -125,10 +155,12 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
 
     async function addCandidate(candidate: string) {
       if (closed || !onCandidate || !rememberCandidate(remoteCandidates, candidate)) return;
+      remoteIce.candidate(candidate);
       if (remoteReady) await applyCandidate(candidate);
     }
 
     function emitCandidate(candidate: string) {
+      localIce.candidate(candidate);
       try { onCandidate?.(candidate); } catch { /* Other routes may already be viable. */ }
     }
 
@@ -136,6 +168,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       await pc.setRemoteDescription({ type, sdp });
       if (closed) throw new Error("Workspace RTC link closed");
       remoteReady = true;
+      remoteIce.description(sdp);
       for (const candidate of remoteCandidates) void applyCandidate(candidate);
     }
 
@@ -145,11 +178,19 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       try {
         while (channel && outgoing.length && channel.bufferedAmount < HIGH_WATER) {
           const item = outgoing[0];
-          let end = Math.min(item.offset + CHUNK_CHARS, item.text.length);
+          const { data, offset } = item;
+          const text = typeof data === "string";
+          let end = Math.min(offset + (text ? CHUNK_CHARS : BINARY_CHUNK), data.length);
           // Sending a split surrogate pair would replace both halves with U+FFFD.
-          if (end < item.text.length && /[\uD800-\uDBFF]/.test(item.text[end - 1])) end--;
-          const done = end === item.text.length;
-          channel.send((done ? "=" : "+") + item.text.slice(item.offset, end));
+          if (text && end < data.length && /[\uD800-\uDBFF]/.test(data[end - 1])) end--;
+          const done = end === data.length;
+          if (text) channel.send((done ? "=" : "+") + data.slice(offset, end));
+          else {
+            const frame = new Uint8Array(1 + end - offset);
+            frame[0] = done ? 0 : 1;
+            frame.set(data.subarray(offset, end), 1);
+            channel.send(frame);
+          }
           item.offset = end;
           if (done) {
             queuedBytes -= item.bytes;
@@ -159,12 +200,11 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       } catch { close(); }
     }
 
-    function send(text: string) {
-      if (closed || channel?.readyState !== "open" || typeof text !== "string" ||
-          text.length > MAX_MESSAGE_BYTES || outgoing.length >= 1024) return false;
-      const bytes = encoder.encode(text).byteLength;
+    function enqueue(data: string | Uint8Array) {
+      if (closed || channel?.readyState !== "open" || data.length > MAX_MESSAGE_BYTES || outgoing.length >= 1024) return false;
+      const bytes = typeof data === "string" ? encoder.encode(data).byteLength : data.byteLength;
       if (bytes > MAX_MESSAGE_BYTES || queuedBytes + bytes > MAX_QUEUE_BYTES) return false;
-      outgoing.push({ text, offset: 0, bytes });
+      outgoing.push({ data, offset: 0, bytes });
       queuedBytes += bytes;
       flush();
       return !closed;
@@ -176,7 +216,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
     }
 
     function congested() {
-      return !channel || outgoing.length > 0 || incoming.length > 0 || channel.bufferedAmount > 64 * 1024;
+      return !channel || outgoing.length > 0 || incoming.length > 0 || fragments.length > 0 || channel.bufferedAmount > 64 * 1024;
     }
 
     // An OS network change can invalidate an idle route. Coalesce signals
@@ -219,7 +259,26 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       pathProbe = undefined;
       lastResponse = lastReceived;
       if (data === "!") return;
-      if (typeof data !== "string" || data.length > CHUNK_CHARS + 1 ||
+      if (data instanceof ArrayBuffer || data instanceof Uint8Array) {
+        const frame = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+        if (!onBinary || incoming.length || frame.length < 2 || frame.length > BINARY_CHUNK + 1 ||
+            frame[0] > 1 || (frame[0] === 1 && frame.length !== BINARY_CHUNK + 1)) return close();
+        incomingBytes += frame.length - 1;
+        if (incomingBytes > MAX_ARTIFACT_PACKET) return close();
+        fragments.push(frame.subarray(1));
+        if (frame[0] === 0) {
+          const packet = new Uint8Array(incomingBytes);
+          let offset = 0;
+          for (const part of fragments) {
+            packet.set(part, offset);
+            offset += part.length;
+          }
+          fragments.length = incomingBytes = 0;
+          onBinary(packet);
+        }
+        return;
+      }
+      if (fragments.length || typeof data !== "string" || data.length > CHUNK_CHARS + 1 ||
           !(data[0] === "=" || (data[0] === "+" && data.length >= CHUNK_CHARS))) return close();
       const part = data.slice(1);
       incomingBytes += encoder.encode(part).byteLength;
@@ -236,8 +295,11 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       if (started || closed) throw new Error("Workspace RTC link already used");
       started = true;
       try {
-        if (offer !== undefined) validateSdp(offer, !!onCandidate);
-        const pc = await createPeer(stunServers(iceServers));
+        if (offer !== undefined) {
+          offer = directDescription(offer);
+          validateSdp(offer, !!onCandidate);
+        }
+        const pc = await createPeer(stunServers(iceServers), iceTcp);
         if (closed) {
           await pc.close();
           throw new Error("Workspace RTC link closed");
@@ -260,6 +322,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
           });
         }
         channel = pc.createDataChannel("keyline-workspace-v1", { ordered: true, negotiated: true, id: 0 });
+        channel.binaryType = "arraybuffer";
         channel.bufferedAmountLowThreshold = HIGH_WATER / 2;
         channel.addEventListener("bufferedamountlow", flush);
         channel.addEventListener("error", () => close());
@@ -294,8 +357,9 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
           });
         }
         if (closed) throw new Error("Workspace RTC link closed");
-        const sdp = pc.localDescription?.sdp ?? "";
+        const sdp = directDescription(pc.localDescription?.sdp ?? "");
         validateSdp(sdp, !!onCandidate);
+        localIce.description(sdp, pc.iceGatheringState === "complete");
         awaitingAnswer = offer === undefined;
         if (onCandidate) {
           // Some engines emit candidates during setLocalDescription. Signal
@@ -321,6 +385,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
         if (!awaitingAnswer || !peer || closed) throw new Error("Unexpected workspace RTC answer");
         awaitingAnswer = false;
         try {
+          sdp = directDescription(sdp);
           validateSdp(sdp, !!onCandidate);
           await setRemote(peer, "answer", sdp);
         } catch (error) {
@@ -329,7 +394,11 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
         }
       },
       addCandidate,
-      send,
+      iceCandidates: () => remoteReady
+        ? localIce.compare(remoteIce, gathered || (!!onCandidate && peer?.iceGatheringState === "complete"))
+        : "unknown",
+      send: text => typeof text === "string" && enqueue(text),
+      sendBinary: data => data instanceof Uint8Array && data.length > 0 && data.length <= MAX_ARTIFACT_PACKET && enqueue(data),
       checkPath,
       setAwaitingReply,
       close,
