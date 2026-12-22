@@ -2,6 +2,7 @@ import {
   Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type RefObject,
 } from "react";
+import { matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
 import type { AgentProfile, MatterSummary, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
@@ -12,20 +13,15 @@ import {
 } from "../shared/matter-disposition";
 import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
 import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
-import { IsolatedAgentComposer, useIsolatedAgentDraft } from "./AgentComposer";
-import { addAgentDraftInput, type AgentDraft } from "./agent-draft";
 import {
   SidebarChevronRightGlyph, useConversationSidebar, type ConversationSidebarExtension,
 } from "./ConversationSidebar";
-import { composerDraftCache } from "./draft-cache";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { ToolConversationContext } from "./ToolConversationContext";
-import type { ToolQuestionSubmission } from "./ToolsWorkspaceView";
 import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import "./tool-workbench-sidebar.css";
 
-export interface ToolWorkbenchTask {
-  matterId: string;
+interface SidebarDetail {
   viewKey: string;
   content: ReactNode;
   onOpen: () => void;
@@ -33,13 +29,26 @@ export interface ToolWorkbenchTask {
   onReference: (context: ToolViewContext) => void;
 }
 
+export interface ToolWorkbenchTask extends SidebarDetail {
+  matterId: string;
+}
+
+export interface ToolWorkbenchPartner extends SidebarDetail {
+  agentId: string;
+  channelId?: string | null;
+}
+
+export interface ToolWorkbenchActions {
+  onSelectToolMatter?: (tool: ToolRegistryRecord, viewKey: string, matter: MatterSummary) => void;
+  onSelectToolPartner?: (tool: ToolRegistryRecord, viewKey: string, partner: AgentProfile) => void;
+  onCreateToolTask?: (tool: ToolRegistryRecord, viewKey: string, ownerAgentId?: string, context?: ToolViewContext) => void;
+}
+
 const glyphs = {
   expand: "M4 12 12 4M4.5 4H12v7.5",
-  down: "M4 6l4 4 4-4",
+  back: "m10 3-5 5 5 5",
   plus: "M3 8h10M8 3v10",
   quote: "M2 3h8M2 7v5M5 7h9M5 11h6",
-  compose: "M8 2H3a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8M6 10l.5-2.5 5.7-5.7 2 2-5.7 5.7Z",
-  check: "M2 8l4 4 8-8",
 };
 
 function Glyph({ name }: { name: keyof typeof glyphs }) {
@@ -51,19 +60,50 @@ function Glyph({ name }: { name: keyof typeof glyphs }) {
   );
 }
 
+function ListSearch({ label, query, onChange, onEnter, children }: {
+  label: string;
+  query: string;
+  onChange: (query: string) => void;
+  onEnter?: () => void;
+  children?: ReactNode;
+}) {
+  const { tr } = useI18n();
+  const ime = useImeCompositionGuard();
+  return (
+    <div className="pp-task-rail-search-row">
+      <label className="pp-chat-search">
+        <WorkHistoryIcon kind="search" />
+        <input type="text" value={query} aria-label={label} placeholder={label + "…"} onChange={e => onChange(e.target.value)}
+          onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onBlur={ime.onBlur}
+          onKeyDown={event => {
+            if (ime.shouldIgnoreKeyDown(event)) return;
+            if (event.key === "Escape") onChange("");
+            if (event.key === "Enter" && onEnter) {
+              event.preventDefault();
+              onEnter();
+            }
+          }} />
+        {query && (
+          <button type="button" className="pp-chat-search-clear" onClick={() => onChange("")}
+            aria-label={tr("清空搜索", "Clear search")}><WorkHistoryIcon kind="dismiss" /></button>
+        )}
+      </label>
+      {children}
+    </div>
+  );
+}
+
 function ToolTaskChooser({
-  matters, agents, currentId, recentId, onSelect, onCreate,
+  matters, agents, recentId, onSelect, onCreate,
 }: {
   matters: readonly MatterSummary[];
   agents: readonly AgentProfile[];
-  currentId?: string;
   recentId?: string | null;
   onSelect: (matter: MatterSummary) => void;
   onCreate: () => void;
 }) {
   const { tr } = useI18n();
   const [query, setQuery] = useState("");
-  const ime = useImeCompositionGuard();
   const owners = useMemo(() => new Map(agents.map(a => [a.id, a.name])), [agents]);
   const { openOrdered, closed } = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -77,30 +117,13 @@ function ToolTaskChooser({
 
   return (
     <div className="tools-side tools-side-list">
-      <div className="pp-task-rail-search-row">
-        <label className="pp-chat-search">
-          <WorkHistoryIcon kind="search" />
-          <input type="text" value={query} aria-label={tr("搜索任务", "Search tasks")}
-            placeholder={tr("搜索任务…", "Search tasks…")} onChange={e => setQuery(e.target.value)}
-            onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onBlur={ime.onBlur}
-            onKeyDown={event => {
-              if (ime.shouldIgnoreKeyDown(event)) return;
-              if (event.key === "Escape") setQuery("");
-              if (event.key === "Enter" && openOrdered.length + closed.length === 1) {
-                event.preventDefault();
-                onSelect(openOrdered[0] ?? closed[0]);
-              }
-            }} />
-          {query && (
-            <button type="button" className="pp-chat-search-clear" onClick={() => setQuery("")}
-              aria-label={tr("清空搜索", "Clear search")}><WorkHistoryIcon kind="dismiss" /></button>
-          )}
-        </label>
+      <ListSearch label={tr("搜索任务", "Search tasks")} query={query} onChange={setQuery}
+        onEnter={openOrdered.length + closed.length === 1 ? () => onSelect(openOrdered[0] ?? closed[0]) : undefined}>
         <button type="button" className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
           aria-label={tr("新建任务", "New task")} title={tr("新建任务", "New task")} onClick={onCreate}>
           <Glyph name="plus" />
         </button>
-      </div>
+      </ListSearch>
       {[
         { label: tr("最近任务", "Recent tasks"), items: openOrdered },
         { label: tr("已完成", "Completed"), items: closed },
@@ -108,17 +131,14 @@ function ToolTaskChooser({
         <Fragment key={label}>
           <div className="tools-side-caption">{label}</div>
           {items.map(m => {
-            const current = m.task.id === currentId;
             const detail = [owners.get(m.ownerAgentId), getMatterCurrentStateLine(m)].filter(Boolean).join(" · ");
             return (
-              <button type="button" className="tools-side-item" key={m.task.id}
-                aria-current={current || undefined} onClick={() => onSelect(m)}>
+              <button type="button" className="tools-side-item" key={m.task.id} onClick={() => onSelect(m)}>
                 <MatterStatusGlyph kind={resolveMatterStatusIconKind(m)} />
                 <span className="tools-side-copy">
                   <b title={m.task.title}>{m.task.title}</b><small title={detail}>{detail}</small>
                 </span>
-                {current ? <em>{tr("当前", "Current")}</em> : m.task.id === recentId
-                  ? <em>{tr("刚才", "Recent")}</em> : <SidebarChevronRightGlyph />}
+                {m.task.id === recentId ? <em>{tr("刚才", "Recent")}</em> : <SidebarChevronRightGlyph />}
               </button>
             );
           })}
@@ -133,19 +153,19 @@ function ToolTaskChooser({
   );
 }
 
-function ToolPartnerChooser({
-  agents, current, owner, onChoose,
-}: {
+function ToolPartnerChooser({ agents, onChoose }: {
   agents: readonly AgentProfile[];
-  current?: MatterSummary;
-  owner?: AgentProfile;
   onChoose: (agent: AgentProfile) => void;
 }) {
   const { tr } = useI18n();
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const visible = agents.filter(agent => !agent.archived && (!term || matchAgentMentionQuery(agent, term) < Infinity));
   return (
     <div className="tools-side tools-side-list">
-      <div className="tools-side-caption">{tr("选择伙伴，发起新任务", "Choose a partner for a new task")}</div>
-      {agents.filter(agent => !agent.archived).map(agent => (
+      <ListSearch label={tr("搜索伙伴", "Search partners")} query={query} onChange={setQuery}
+        onEnter={visible.length === 1 ? () => onChoose(visible[0]) : undefined} />
+      {visible.map(agent => (
         <button type="button" className="tools-side-item tools-side-partner" key={agent.id}
           onClick={() => onChoose(agent)}>
           <PartnerAvatar agent={agent} size="sm" />
@@ -153,129 +173,50 @@ function ToolPartnerChooser({
             <b>{agent.name}</b>
             <small>{agent.description || agent.roleTitle || tr("自定义伙伴", "Custom partner")}</small>
           </span>
-          {current?.ownerAgentId === agent.id ? <em>{tr("当前负责人", "Current lead")}</em>
-            : !current && agent.id === owner?.id ? <Glyph name="check" /> : <SidebarChevronRightGlyph />}
+          <SidebarChevronRightGlyph />
         </button>
       ))}
-      {current && (
-        <p className="tools-side-hint">
-          {tr("原任务负责人不会改变。发送第一条消息后，新任务会出现在「任务」里。",
-            "The original task keeps its lead. Your new task will appear in Tasks once you send a message.")}
-        </p>
+      {visible.length === 0 && (
+        <div className="tools-side-caption">
+          {term ? tr("未找到匹配的伙伴", "No matching partners") : tr("暂无伙伴", "No partners yet")}
+        </div>
       )}
     </div>
   );
 }
 
-function ToolDraft({
-  draftKey, owner, unavailable, context, pending, onSubmit, onQuote, onClearQuote,
-}: {
-  draftKey: string;
-  owner?: AgentProfile;
-  unavailable: boolean;
-  context?: ToolViewContext;
-  pending: boolean;
-  onSubmit: (draft: AgentDraft) => Promise<void>;
-  onQuote: () => void;
-  onClearQuote: () => void;
-}) {
-  const { tr } = useI18n();
-  const input = useRef<HTMLTextAreaElement>(null);
-  const { store, updateDraft, hasText } = useIsolatedAgentDraft(undefined, undefined, draftKey);
-  const example = tr("总结当前视图，列出需要关注的变化。", "Summarize this view and highlight changes worth a closer look.");
-  useLayoutEffect(() => {
-    if (context) input.current?.focus({ preventScroll: true });
-  }, [context]);
-  return (
-    <>
-      <div className="tools-side-scroll">
-        <div className="tools-side-start">
-          <PartnerAvatar agent={owner} size="lg" />
-          {unavailable ? (
-            <p role="status">{tr("这位伙伴已不可用。草稿已保留，请选择其他伙伴开始新任务。",
-              "This partner is unavailable. Your draft is saved. Choose another partner to start a new task.")}</p>
-          ) : (
-            <>
-              <strong>{owner ? tr("与{name}开始新任务", "Start a task with {name}", { name: owner.name })
-                : tr("开始新任务", "Start a task")}</strong>
-              <p>{owner?.description || owner?.roleTitle}</p>
-            </>
-          )}
-          {!unavailable && !hasText && (
-            <button className="tools-side-action tools-side-example" type="button" disabled={pending}
-              onMouseDown={event => event.preventDefault()}
-              onClick={() => {
-                if (!context) onQuote();
-                updateDraft(draft => addAgentDraftInput(draft, example, []));
-                input.current?.focus();
-              }}>
-              <span>{example}</span><Glyph name="expand" />
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="pp-task-thread-composer tools-side-composer">
-        {context ? (
-          <div className="tools-side-reference">
-            <details>
-              <summary>
-                {context.selection ? tr("已引用选中内容", "Selection included") : tr("已引用当前视图", "Current view included")}
-              </summary>
-              <pre>{[context.selection, context.visibleText].filter(Boolean).join("\n\n")}</pre>
-            </details>
-            <button type="button" className="pp-ws-icon-btn" disabled={pending} onClick={onClearQuote}
-              aria-label={tr("移除引用", "Remove reference")}><WorkHistoryIcon kind="dismiss" /></button>
-          </div>
-        ) : <ReferenceButton disabled={pending} onQuote={onQuote} />}
-        <IsolatedAgentComposer className="pp-matter-composer" composer={input} draftStore={store}
-          label={tr("工作台会话", "Workbench conversation")}
-          placeholder={tr("输入问题，发送后创建任务…", "Send a message to start a task…")}
-          pending={pending} available={!unavailable} showStop={false} onSubmit={onSubmit}
-          submitTooltip={tr("发送并创建任务", "Send and create task")}
-          onOpenTask={() => {}} onOpenMessage={() => {}} />
-      </div>
-    </>
-  );
-}
-
-function ReferenceButton({ disabled, onQuote }: { disabled: boolean; onQuote: () => void }) {
-  const { tr } = useI18n();
-  return (
-    <button type="button" className="tools-side-action" disabled={disabled}
-      onMouseDown={event => event.preventDefault()} onClick={onQuote}>
-      <Glyph name="quote" />{tr("引用当前视图", "Reference this view")}
-    </button>
-  );
-}
-
 interface ToolSideState {
   open?: boolean;
-  tab?: string;
-  ownerId?: string;
+  tab?: "tasks" | "partners";
 }
 
-// The workspace owns these per-tool choices so navigating away does not
-// discard a draft's selected partner or attach a quote to a different tool.
+// Only the selected tab and drawer visibility belong to the tool. Task and
+// direct-chat drafts live in their normal workspace composers.
 export function useToolWorkbenchSession(orgId?: string | null) {
   const [states, setStates] = useState<Record<string, ToolSideState>>({});
-  const [references, setReferences] = useState<Record<string, ToolViewContext | undefined>>({});
   const previousOrg = useRef(orgId);
   useLayoutEffect(() => {
     if (previousOrg.current === orgId) return;
     previousOrg.current = orgId;
     setStates({});
-    setReferences({});
   }, [orgId]);
-  return { states, setStates, references, setReferences };
+  const getSide = useCallback((toolId: string): ToolSideState | undefined =>
+    states[JSON.stringify([orgId, toolId])], [orgId, states]);
+  const patchSide = useCallback((toolId: string, patch: ToolSideState) => {
+    const key = JSON.stringify([orgId, toolId]);
+    setStates(all => ({ ...all, [key]: { ...all[key], ...patch } }));
+  }, [orgId]);
+  const showTask = useCallback((toolId: string) => patchSide(toolId, { open: true, tab: "tasks" }), [patchSide]);
+  return { getSide, patchSide, showTask };
 }
 
 export type ToolWorkbenchSession = ReturnType<typeof useToolWorkbenchSession>;
 export const TOOL_SIDEBAR_MIN = 285;
 
 export function useToolWorkbench({
-  tool, viewKey, orgId, agents, matters, recentMatterId, task, captureContext, defaultOpen,
-  onSelect, onSubmit, session,
-}: {
+  tool, viewKey, orgId, agents, matters, recentMatterId, task, partner, captureContext, defaultOpen,
+  onSelectToolMatter, onSelectToolPartner, onCreateToolTask, session,
+}: ToolWorkbenchActions & {
   session?: ToolWorkbenchSession;
   tool: ToolRegistryRecord | null;
   viewKey: string;
@@ -283,161 +224,143 @@ export function useToolWorkbench({
   agents: readonly AgentProfile[];
   matters: readonly MatterSummary[];
   recentMatterId?: string | null;
-  task: ToolWorkbenchTask | null;
+  task?: ToolWorkbenchTask;
+  partner?: ToolWorkbenchPartner;
   captureContext: RefObject<ToolContextCapture | null>;
   defaultOpen: boolean;
-  onSelect?: (tool: ToolRegistryRecord, viewKey: string, matter: MatterSummary | null) => void;
-  onSubmit?: (submission: ToolQuestionSubmission) => Promise<void>;
 }) {
   const { tr } = useI18n();
   const notice = useNotice();
   const localSession = useToolWorkbenchSession(orgId);
-  const { states, setStates, references, setReferences } = session ?? localSession;
-  const scope = JSON.stringify([orgId, tool?.id]);
-  const state = states[scope];
-  const patch = useCallback((values: ToolSideState) => {
-    setStates(all => ({ ...all, [scope]: { ...all[scope], ...values } }));
-  }, [scope, setStates]);
+  const { getSide, patchSide } = session ?? localSession;
+  const toolId = tool?.id;
+  const state = toolId ? getSide(toolId) : undefined;
   const sidebar = useConversationSidebar({
     widthStorageKey: "keyline.paperclip.toolWorkbenchWidth",
     minWidth: TOOL_SIDEBAR_MIN,
     defaultWidth: 368,
-    defaultExtensionId: "conversation",
+    defaultExtensionId: "tasks",
     open: Boolean(tool && (state?.open ?? defaultOpen)),
-    onOpenChange: useCallback((open: boolean) => patch({ open }), [patch]),
-    activeExtensionId: state?.tab ?? "conversation",
-    onActiveExtensionChange: useCallback((tab: string) => patch({ tab }), [patch]),
+    onOpenChange: useCallback((open: boolean) => {
+      if (toolId) patchSide(toolId, { open });
+    }, [toolId, patchSide]),
+    activeExtensionId: state?.tab ?? "tasks",
+    onActiveExtensionChange: useCallback((tab: string) => {
+      if (toolId && (tab === "tasks" || tab === "partners")) patchSide(toolId, { tab });
+    }, [toolId, patchSide]),
   });
-  const roster = useMemo(() => agents.filter(a => !orgId || !a.orgId || a.orgId === orgId), [orgId, agents]);
-  const workspaceTasks = useMemo(() => matters.filter(m => !orgId || !m.task.orgId || m.task.orgId === orgId), [orgId, matters]);
-  const current = task ? workspaceTasks.find(m => m.task.id === task.matterId) : undefined;
-  const closed = current && resolveMatterInteractionState(current) === "closed";
-  const ownerId = current?.ownerAgentId ?? state?.ownerId;
-  const owner = ownerId ? roster.find(a => a.id === ownerId)
-    : roster.find(a => a.isSecretary && !a.archived) ?? roster.find(a => !a.archived);
-  const unavailable = Boolean(ownerId && (!owner || owner.archived));
-  // Bind even an initially suggested partner to the draft. A roster refresh
-  // must never move text, attachments or a quote to the new default partner.
-  useLayoutEffect(() => {
-    if (tool && !task && !ownerId && owner) patch({ ownerId: owner.id });
-  }, [tool?.id, task?.matterId, ownerId, owner?.id, patch]);
-  const draftKey = "tool-workbench:" + JSON.stringify([orgId, tool?.id, ownerId ?? owner?.id]);
-  const context = references[draftKey];
-  const [capturing, setCapturing] = useState(false);
-  const [sending, setSending] = useState(false);
-  const pending = capturing || sending;
-  const target = JSON.stringify([viewKey, task?.matterId, draftKey]);
-  const liveTarget = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    liveTarget.current = target;
-    return () => { liveTarget.current = null; };
-  }, [target]);
   useLayoutEffect(() => sidebar.setFullscreen(false), [viewKey, sidebar.setFullscreen]);
 
-  const startNew = (partner = owner) => {
-    if (!tool) return;
-    patch({ tab: "conversation", open: true, ownerId: partner?.id ?? ownerId });
-    if (task) task.onClose();
-    else onSelect?.(tool, viewKey, null);
-  };
+  const roster = useMemo(() => agents.filter(a => !orgId || !a.orgId || a.orgId === orgId), [orgId, agents]);
+  const workspaceTasks = useMemo(() => matters.filter(m => !orgId || !m.task.orgId || m.task.orgId === orgId), [orgId, matters]);
+  const current = task?.viewKey === viewKey ? workspaceTasks.find(m => m.task.id === task.matterId) : undefined;
+  const agent = partner?.viewKey === viewKey ? roster.find(a => !a.archived && a.id === partner.agentId) : undefined;
+  const closed = current && resolveMatterInteractionState(current) === "closed";
+  const inPartners = sidebar.activeExtensionId === "partners";
+  const channelId = inPartners && agent ? partner?.channelId : undefined;
+  const matterId = !inPartners ? current?.task.id : undefined;
+  const returnScope = channelId ? "channel:" + channelId : matterId ? "task:" + matterId : undefined;
 
+  // The other tab may also have an open detail. An asynchronous capture must
+  // only go to the destination visible when the user clicked.
+  const [capturing, setCapturing] = useState(false);
+  const captureTarget = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    captureTarget.current = {};
+    return () => { captureTarget.current = null; };
+  }, [viewKey, inPartners, returnScope, closed, agent?.id]);
+
+  const quoteLabel = inPartners
+    ? agent ? tr("引用到伙伴对话", "Reference in partner chat") : undefined
+    : current && !closed ? tr("引用到任务", "Reference in task") : tr("引用并新建任务", "New task with reference");
+  const quoteDisabled = capturing || (inPartners && !channelId);
   const quoteView = async () => {
-    if (!tool || pending) return;
+    if (!tool || quoteDisabled) return;
+    const target = captureTarget.current;
     setCapturing(true);
     const result = await captureContext.current?.().catch(() => undefined);
     setCapturing(false);
-    if (liveTarget.current !== target) return;
-    sidebar.openExtension("conversation");
-    sidebar.setFullscreen(false);
+    if (!target || captureTarget.current !== target) return;
     if (!result?.selection && !result?.visibleText) {
       notice(tr("当前视图没有可引用的内容。", "There is no content to reference in this view."));
       return;
     }
-    if (task && !closed) task.onReference(result);
-    else {
-      if (task) startNew();
-      setReferences(all => ({ ...all, [draftKey]: result }));
+    if (!inPartners && (!current || closed)) {
+      onCreateToolTask?.(tool, viewKey, undefined, result);
+      return;
     }
+    sidebar.setOpen(true);
+    sidebar.setFullscreen(false);
+    if (inPartners) partner?.onReference(result);
+    else task?.onReference(result);
   };
 
-  const submit = async (draft: AgentDraft) => {
-    if (!tool || unavailable || pending || !onSubmit) return;
-    setSending(true);
-    try {
-      await onSubmit({
-        toolId: tool.id, toolTitle: tool.title, viewKey, requestId: draft.requestId,
-        question: draft.text.trim(), ownerAgentId: owner?.id, context, attachments: draft.attachments,
-      });
-      if (composerDraftCache.clearIfRequestMatches(draftKey, draft.requestId)) {
-        setReferences(all => ({ ...all, [draftKey]: undefined }));
-      }
-    } finally {
-      setSending(false);
-    }
+  const createTask = (ownerId?: string) => {
+    if (tool) onCreateToolTask?.(tool, viewKey, ownerId);
   };
-
+  const newTask = tr("新建任务", "New task");
+  const backToTasks = tr("返回任务列表", "Back to task list");
+  const backToPartners = tr("返回伙伴列表", "Back to partner list");
+  const openPartner = tr("在伙伴页打开", "Open in Partners");
   const extensions: ConversationSidebarExtension[] = [
     {
-      id: "conversation", label: tr("会话", "Conversation"),
-      renderContent: ({ open }) => open && (
+      id: "tasks", label: tr("任务", "Tasks"),
+      onReselect: current ? task?.onClose : undefined,
+      renderContent: ({ open }) => open && (task && current ? (
         <div className="tools-side">
           <div className="tools-side-top">
-            {task ? (
-              <>
-                <button type="button" className="tools-side-topic" title={tr("切换任务", "Switch tasks")}
-                  onClick={() => sidebar.openExtension("tasks")}>
-                  <span>{current?.task.title || tr("当前任务", "Current task")}</span><Glyph name="down" />
-                </button>
-                <button type="button" className="tools-side-action" onMouseDown={e => e.preventDefault()} onClick={task.onOpen}
-                  title={tr("在任务工作台打开，保留当前工具", "Open task workbench with this tool alongside")}>
-                  <Glyph name="expand" />{tr("在任务工作台打开", "Open task workbench")}
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="button" className="tools-side-topic" title={tr("选择伙伴", "Choose a partner")}
-                  onClick={() => sidebar.openExtension("partners")}>
-                  <PartnerAvatar agent={owner} size="xs" /><span>{owner?.name || tr("伙伴", "Partner")}</span><Glyph name="down" />
-                </button>
-                <button type="button" className="tools-side-action" onClick={() => sidebar.openExtension("tasks")}>
-                  <WorkHistoryIcon kind="history" />{tr("继续已有任务", "Continue a task")}
-                </button>
-              </>
-            )}
+            <button type="button" className="tools-side-topic" aria-label={backToTasks} title={backToTasks} onClick={task.onClose}>
+              <Glyph name="back" /><span>{current.task.title}</span>
+            </button>
+            <button type="button" className="tools-side-action" onMouseDown={e => e.preventDefault()} onClick={task.onOpen}
+              title={tr("在任务工作台打开，保留当前工具", "Open task workbench with this tool alongside")}>
+              <Glyph name="expand" />{tr("在任务工作台打开", "Open task workbench")}
+            </button>
           </div>
-          {task ? (
-            <ToolConversationContext.Provider value={(
-              <div className="tools-side-prefill">
-                {closed ? <span>{tr("已完成", "Completed")}</span> : <ReferenceButton disabled={pending} onQuote={quoteView} />}
-                <button type="button" className="tools-side-action" onClick={() => startNew()}>
-                  <Glyph name="compose" />{tr("新任务", "New task")}
+          <ToolConversationContext.Provider value={(
+            <div className="tools-side-prefill">
+              {closed ? <span>{tr("已完成", "Completed")}</span> : (
+                <button type="button" className="tools-side-action" disabled={quoteDisabled}
+                  onMouseDown={e => e.preventDefault()} onClick={quoteView}>
+                  <Glyph name="quote" />{tr("引用当前视图", "Reference this view")}
                 </button>
-              </div>
-            )}>
-              {task.content}
-            </ToolConversationContext.Provider>
-          ) : (
-            <ToolDraft key={draftKey} draftKey={draftKey} owner={owner} unavailable={unavailable} context={context}
-              pending={pending} onSubmit={submit} onQuote={quoteView}
-              onClearQuote={() => setReferences(all => ({ ...all, [draftKey]: undefined }))} />
-          )}
+              )}
+              <button type="button" className="tools-side-action" onClick={() => createTask()}>
+                <Glyph name="plus" />{newTask}
+              </button>
+            </div>
+          )}>
+            {task.content}
+          </ToolConversationContext.Provider>
         </div>
-      ),
-    },
-    {
-      id: "tasks", label: tr("任务", "Tasks"),
-      renderContent: ({ open }) => open && (
-        <ToolTaskChooser matters={workspaceTasks} agents={roster} currentId={task?.matterId} recentId={recentMatterId}
-          onSelect={matter => {
-            if (tool && task?.matterId !== matter.task.id) onSelect?.(tool, viewKey, matter);
-            sidebar.openExtension("conversation");
-          }} onCreate={() => startNew()} />
-      ),
+      ) : (
+        <ToolTaskChooser matters={workspaceTasks} agents={roster} recentId={recentMatterId}
+          onSelect={matter => { if (tool) onSelectToolMatter?.(tool, viewKey, matter); }} onCreate={() => createTask()} />
+      )),
     },
     {
       id: "partners", label: tr("伙伴", "Partners"),
-      renderContent: ({ open }) => open && <ToolPartnerChooser agents={roster} current={current} owner={owner} onChoose={startNew} />,
+      onReselect: agent ? partner?.onClose : undefined,
+      renderContent: ({ open }) => open && (partner && agent ? (
+        <div className="tools-side tools-side-chat">
+          <div className="tools-side-top">
+            <button type="button" className="tools-side-topic" aria-label={backToPartners} title={backToPartners} onClick={partner.onClose}>
+              <Glyph name="back" /><PartnerAvatar agent={agent} size="xs" /><span>{agent.name}</span>
+            </button>
+            <button type="button" className="tools-side-action" onClick={() => createTask(agent.id)}>
+              <Glyph name="plus" />{newTask}
+            </button>
+            <button type="button" className="tools-side-action tools-side-open" disabled={!partner.channelId}
+              onClick={partner.onOpen} aria-label={openPartner} title={openPartner}>
+              <Glyph name="expand" /><span>{openPartner}</span>
+            </button>
+          </div>
+          {partner.content}
+        </div>
+      ) : (
+        <ToolPartnerChooser agents={roster} onChoose={agent => { if (tool) onSelectToolPartner?.(tool, viewKey, agent); }} />
+      )),
     },
   ];
-  return { sidebar, extensions, pending, quoteView };
+  return { sidebar, extensions, quoteDisabled, quoteLabel, quoteView, returnScope };
 }

@@ -11,7 +11,7 @@ const screenshot = "用keyline自带的ai作为引擎吧，一个单独用来处
 const providers = [
   { id: "rt:codex", name: "Codex CLI", kind: "cli_process", preset: "codex", config: {}, available: true },
   { id: "rt:keyline", name: "Keyline AI", kind: "acp_local", preset: "keyline", config: {}, available: true },
-  { id: "rt:gemini", name: "Gemini CLI", kind: "cli_process", preset: "gemini", config: {}, available: true },
+  { id: "rt:agy", name: "Antigravity CLI", kind: "cli_process", preset: "agy", config: {}, available: true },
 ];
 const catalog = {
   providerId: "rt:keyline", source: "builtin_catalog",
@@ -67,12 +67,12 @@ test("runtime constraints survive disabled providers, excluded alternatives and 
   }
   assert.equal(resolvePartnerRuntime("别用 Codex，用 Keyline 的引擎", providers).providerId, "rt:keyline");
   assert.equal(resolvePartnerRuntime("不用 Codex", providers).providerId, "rt:keyline");
-  assert.equal(resolvePartnerRuntime("不要用内置 AI，指定 Gemini", providers).providerId, "rt:gemini");
+  assert.equal(resolvePartnerRuntime("不要用内置 AI，指定 Gemini", providers).providerId, "rt:agy");
   assert.ok(resolvePartnerRuntime("用 Keyline 或者 Codex", providers).error);
   assert.equal(resolvePartnerRuntime("在 Keyline 里创建一个追踪 Gemini 动态的伙伴", providers).explicit, false);
   assert.equal(resolvePartnerRuntime("用 Codex，改用 Keyline AI", providers).providerId, "rt:keyline");
-  const selected = resolvePartnerRuntime("用 Keyline AI 的 deepseek-flash 模型", providers, {providerId: "rt:gemini"});
-  assert.deepEqual(selected, {providerId: "rt:gemini", explicit: true});
+  const selected = resolvePartnerRuntime("用 Keyline AI 的 deepseek-flash 模型", providers, {providerId: "rt:agy"});
+  assert.deepEqual(selected, {providerId: "rt:agy", explicit: true});
 });
 
 test("the generator is selected independently of the partner's future runtime", () => {
@@ -81,7 +81,7 @@ test("the generator is selected independently of the partner's future runtime", 
   assert.equal(requestsKeylineGeneration("这次生成也用 Keyline"), true);
   assert.equal(requestsKeylineGeneration("不用 Keyline 生成草稿"), false);
   assert.equal(requestsKeylineGeneration("使用 Keyline AI 引擎帮我整理文章草稿"), false);
-  assert.equal(resolvePartnerRuntime(brief, providers).providerId, "rt:gemini");
+  assert.equal(resolvePartnerRuntime(brief, providers).providerId, "rt:agy");
   assert.equal(resolvePartnerRuntime("用 Keyline AI 写文章草稿", providers).providerId, "rt:keyline");
 });
 
@@ -126,7 +126,7 @@ test("follow-ups can change just a model, preserve the selected engine, or expli
   const old = {preferredProviderId:"rt:keyline", catalog};
   const selected = resolvePartnerRuntime("模型改成 deepseek-v4-pro", providers, old);
   assert.deepEqual(selected, {providerId: "rt:keyline", explicit: true, model: "deepseek-v4-pro"});
-  assert.equal(resolvePartnerRuntime("改用 Gemini", providers, {preferredProviderId:"rt:keyline"}).providerId, "rt:gemini");
+  assert.equal(resolvePartnerRuntime("改用 Gemini", providers, {preferredProviderId:"rt:keyline"}).providerId, "rt:agy");
   assert.equal(resolvePartnerRuntime("不用 Keyline", providers, {preferredProviderId:"rt:keyline"}).providerId, "rt:codex");
   assert.equal(resolvePartnerRuntime("名字换一个", providers, old).explicit, false);
   assert.ok(resolvePartnerRuntime("模型换成 deepseek-v4-pro", [], old).error);

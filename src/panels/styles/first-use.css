@@ -357,6 +357,11 @@
 .kl-cli-group small { color: var(--start-muted); font-size: 11px; }
 .kl-cli-group .kl-cli-grid { max-height: max(205px, 29vh); overflow: auto; }
 .kl-cli-group .kl-cli-grid button { flex-direction: column; min-height: 76px; padding: 10px 5px; }
+.kl-cli-group .kl-cli-directory { max-height: 328px; scroll-snap-type: y proximity; }
+.kl-cli-directory button { scroll-snap-align: start; }
+@media (max-height: 740px) {
+  .kl-cli-group .kl-cli-directory { max-height: 244px; }
+}
 .kl-cli-group input.kl-start-field { display: block; width: 100%; box-sizing: border-box; margin: 6px auto 10px; }
 .kl-cli-setup > svg { margin: 0 auto 12px; }
 .kl-cli-setup p { max-width: 330px; }

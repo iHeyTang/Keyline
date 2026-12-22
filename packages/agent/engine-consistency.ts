@@ -1,5 +1,6 @@
 import type { AgentProfile, RuntimePreset, RuntimeProviderRecord } from "./protocol.ts";
 import type { KeylineCloudDevice } from "./keyline-cloud.ts";
+import { ACTIVE_RUNTIME_CATALOG, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 
 export type PartnerEngineConsistencyStatus =
   | "ready"
@@ -39,12 +40,7 @@ export interface PartnerEngineConsistencyReport {
 
 function inferPresetFromProviderId(providerId: string): RuntimePreset | undefined {
   const lower = providerId.trim().toLowerCase();
-  const known: RuntimePreset[] = [
-    "keyline", "codex", "claude", "agy", "dsh", "cursor", "copilot", "opencode",
-    "hermes", "openclaw", "kiro", "goose", "cline", "auggie", "droid", "amp",
-    "pi", "crush", "aider", "qwen", "kimi", "codebuddy", "doubao", "trae", "qoder", "iflow",
-  ];
-  for (const preset of known) {
+  for (const { preset } of RUNTIME_ENGINE_CATALOG) {
     if (lower === preset || lower === `runtime:${preset}` || lower.startsWith(`${preset}:`) || lower.includes(`:${preset}`)) {
       return preset;
     }
@@ -59,7 +55,8 @@ function friendlyEngineLabel(providerId: string, provider?: RuntimeProviderRecor
   if (p === "claude") return "Claude Code";
   if (p === "codex") return "Codex CLI";
   if (p === "gemini") return "Gemini CLI";
-  if (p === "cursor") return "Cursor Agent";
+  if (p === "cursor") return "Cursor CLI";
+  if (p === "grok") return "Grok Build";
   if (p === "agy") return "Antigravity CLI";
   return p ? p.toUpperCase() : (providerId || "未指定引擎");
 }
@@ -152,7 +149,7 @@ export function evaluatePartnerEngineConsistency(params: {
       primaryProviderName: primaryName,
       ...(preset ? { primaryPreset: preset } : {}),
       silentDowngradeBlocked: true,
-      canInstallLocally: Boolean(preset && preset !== "keyline"),
+      canInstallLocally: ACTIVE_RUNTIME_CATALOG.some(e => e.preset === preset),
       matchingRemoteDevices,
       localAlternatives,
       message: preset === "keyline" ? `请登录 Keyline 并检查云端服务，也可在在线工位「${first.deviceName}」执行。` : `本机未安装「${primaryName}」，为保证伙伴水准不静默降级；可一键切到在线工位「${first.deviceName}」原装执行，或在本机补装/单次改用本机引擎。`,
@@ -167,7 +164,7 @@ export function evaluatePartnerEngineConsistency(params: {
     primaryProviderName: primaryName,
     ...(preset ? { primaryPreset: preset } : {}),
     silentDowngradeBlocked: true,
-    canInstallLocally: Boolean(preset && preset !== "keyline"),
+    canInstallLocally: ACTIVE_RUNTIME_CATALOG.some(e => e.preset === preset),
     matchingRemoteDevices: [],
     localAlternatives,
     message: preset === "keyline" ? "Keyline AI 暂不可用，请登录 Keyline 并检查云端服务。" : `本机未检测到「${primaryName}」（且暂无拥有该引擎的在线工位），已阻止静默降级；请先在本机安装/登录，或手动确认仅本次改用其他本机引擎。`,

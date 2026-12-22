@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
-import { FIRST_USE_TOOLS, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { FIRST_USE_TOOLS, findRuntimeCatalogEntry, isRemovedRuntime } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
 import type { WorkspaceComputerMenu } from "../shared/workstation-presentation";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -698,7 +698,7 @@ export function FirstAgentOnboardingStage({
     [locale],
   );
   const externalProviders = useMemo(
-    () => providers.filter(isExternalRuntimeProvider),
+    () => providers.filter(p => isExternalRuntimeProvider(p) && !isRemovedRuntime(p)),
     [providers],
   );
   const initialPreset = agentPresets[0]!;
@@ -799,7 +799,9 @@ export function FirstAgentOnboardingStage({
     try {
       const started = await invoke<RuntimeLoginJob>("agent_workspace_rpc", {
         method: "runtime_login_start",
-        args: { preset: entry.preset, providerId: provider.id, codeBuddySite: locale === "en-US" ? "external" : "internal" },
+        args: { preset: entry.preset, providerId: provider.id,
+          codeBuddySite: locale === "en-US" ? "external" : "internal",
+          kimiRegion: locale === "en-US" ? "global" : "mainland-cn" },
       });
       setLoginJob(started);
       if (!started.opensBrowser && started.authUrl && openedAuthUrlRef.current !== started.authUrl) {

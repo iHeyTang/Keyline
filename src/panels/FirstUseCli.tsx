@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { RuntimeAuthStateInfo, RuntimeInstallJob, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
-  canAutoInstallRuntime, findRuntimeCatalogEntry, FIRST_USE_TOOLS, RUNTIME_ENGINE_CATALOG,
+  ACTIVE_RUNTIME_CATALOG, canAutoInstallRuntime, findRuntimeCatalogEntry, FIRST_USE_TOOLS, runtimeCatalogMatches,
   type RuntimeCatalogEntry,
 } from "../../packages/agent/runtime-catalog.ts";
 import { useI18n } from "../shared/i18n";
@@ -17,6 +17,13 @@ function nameOf(entry: RuntimeCatalogEntry) {
 }
 
 const installGuides: Record<string, string> = {
+  dsh: "https://www.deepseek.com/en/download/",
+  droid: "https://docs.factory.com/droid-cli/quickstart",
+  goose: "https://goose-docs.ai/docs/getting-started/installation/",
+  hermes: "https://hermes-agent.nousresearch.com/",
+  kiro: "https://kiro.dev/docs/cli/installation/",
+  opencode: "https://opencode.ai/docs/",
+  grok: "https://docs.grok.com/build/overview",
   agy: "https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli",
   trae: "https://docs.trae.cn/cli_get-started-with-trae-cli",
 };
@@ -74,7 +81,7 @@ export function useFirstUseCli(
     setPhase("idle");
     setTarget(undefined);
   };
-  const connect = async (choice: Target, action: "check" | "connect" | "pick") => {
+  const connect = async (choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue") => {
     if (active.current) return;
     const operation = new AbortController();
     active.current = operation;
@@ -105,6 +112,16 @@ export function useFirstUseCli(
       }
       const detected = provider;
       const providerId = provider.id;
+      if (action === "configure" && entry?.authSpec?.mode === "tui_fallback") {
+        setPhase("checking");
+        const command = await rpc<{ executable: string; args: string[]; env?: Record<string, string> }>(
+          "runtime_terminal_login_command", { providerId, preset: entry.preset });
+        signal.throwIfAborted();
+        await invoke("agent_runtime_open_terminal_login", {
+          executable: command.executable, args: command.args, ...(command.env ? { env: command.env } : {}),
+        });
+        return;
+      }
       const check = async () => {
         setPhase("checking");
         const states = await rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId, force: true });
@@ -113,11 +130,15 @@ export function useFirstUseCli(
       };
       let status = await check();
       const canSignIn = entry?.authSpec?.mode === "browser_oauth" || entry?.authSpec?.mode === "device_or_qr";
-      if (status === "unauthenticated" && canSignIn && entry) {
+      const needsSetup = entry?.authSpec?.mode === "tui_fallback";
+      if (needsSetup && status !== "authenticated" && action !== "continue") return;
+      // A user can explicitly retry login if the initial status check was inconclusive.
+      if ((status === "unauthenticated" || (status === "unknown" && action === "connect")) && canSignIn && entry) {
         if (action !== "connect") return;
         setPhase("authorizing");
         const started = await rpc<RuntimeLoginJob>("runtime_login_start", {
           providerId, preset: entry.preset, ...(entry.preset === "codebuddy" ? { codeBuddySite: site } : {}),
+          ...(entry.preset === "kimi" ? { kimiRegion: site === "external" ? "global" : "mainland-cn" } : {}),
         });
         let opened = "";
         await waitForJob(rpc, "login", started, signal, job => {
@@ -170,6 +191,8 @@ export function useFirstUseCli(
   const autoInstall = entry && canAutoInstallRuntime(entry, windows);
   const guide = entry && !autoInstall && !provider && installGuides[entry.preset];
   const canLogin = entry?.authSpec?.mode === "browser_oauth" || entry?.authSpec?.mode === "device_or_qr";
+  const manualSetup = provider && entry?.authSpec?.mode === "tui_fallback";
+  const optionalSetup = manualSetup && entry.preset === "opencode";
   const description = provider
     ? tr("使用你在 {name} 的账号和额度，登录后即可继续。", "Sign in to use your own {name} account and allowance.", { name })
     : entry?.preset === "codebuddy"
@@ -181,8 +204,20 @@ export function useFirstUseCli(
     <RuntimeEngineIcon provider={(entry ?? provider)!} size={42} />
     <h1>{tr("连接 {name}", "Connect {name}", { name })}</h1>
     {phase === "idle" ? <>
-      <p>{description}</p>
-      {entry?.preset === "codebuddy" && <div className="kl-cli-site">
+      <p>{optionalSetup
+        ? tr("可以直接使用 OpenCode 提供的模型，也可以先连接自己的模型服务。", "Use the included OpenCode models or connect your own provider.")
+        : manualSetup
+        ? tr("请先在 {name} 里完成配置。已配置过的用户可以直接继续。", "Complete setup in {name}. If it’s already configured, continue below.", { name })
+        : description}</p>
+      {manualSetup && !optionalSetup && <p>{locale === "en-US" ? entry.authSpec?.terminalCommand : entry.authSpec?.hint}</p>}
+      {entry?.preset === "kimi" && <p>{tr("使用过旧版 Kimi CLI？首次使用 Kimi Code 需要重新登录。", "Previously used Kimi CLI? Sign in again for Kimi Code.")}</p>}
+      {entry?.preset === "kimi" && windows && <p>{tr("Windows 需要安装 Git for Windows 和 Node.js 24.15 或更高版本。", "On Windows, install Git for Windows and Node.js 24.15 or newer.")}</p>}
+      {entry?.preset === "dsh" && <p>{tr("请先在 DeepSeek Harness 桌面应用登录。", "Sign in to the DeepSeek Harness desktop app first.")}</p>}
+      {entry?.preset === "aider" && <p>{tr("Aider 使用你的模型服务密钥。请在连接前完成设置。", "Configure a model provider key before connecting Aider.")}{" "}
+        <button className="kl-start-link" type="button" onClick={() => void invoke("agent_runtime_open_url", { url: "https://aider.chat/docs/config/api-keys.html" }).catch(() => setError(tr("无法打开浏览器。", "Couldn’t open your browser.")))}>
+          {tr("查看设置方法", "Setup instructions")}
+        </button></p>}
+      {(entry?.preset === "codebuddy" || entry?.preset === "kimi") && <div className="kl-cli-site">
         {site === "internal" ? tr("国内站", "China") : tr("国际站", "International")}
         <button type="button" className="kl-start-link" onClick={() => { setSite(site === "internal" ? "external" : "internal"); setError(""); }}>
           {site === "internal" ? tr("切换到国际站", "Use international site") : tr("切换到国内站", "Use China site")}
@@ -192,9 +227,18 @@ export function useFirstUseCli(
         {guide && <button type="button" className="kl-start-primary" onClick={() => {
           void invoke("agent_runtime_open_url", { url: guide }).catch(() => setError(tr("无法打开浏览器。", "Couldn’t open your browser.")));
         }}>{tr("查看官方安装说明", "Open installation guide")}</button>}
-        {(provider || autoInstall) && <button className="kl-start-primary" type="button" onClick={() => void connect(target, "connect")}>
+        {optionalSetup && <button type="button" className="kl-start-primary" onClick={() => void connect(target, "continue")}>
+          {tr("直接使用", "Continue without signing in")}
+        </button>}
+        {manualSetup ? <button type="button" className={optionalSetup ? "kl-start-link" : "kl-start-primary"} onClick={() => void connect(target, "configure")}>
+          {tr("在终端打开 {name} 配置", "Open {name} setup in Terminal", { name })}
+        </button> : (provider || autoInstall) && <button className="kl-start-primary" type="button" onClick={() => void connect(target, "connect")}>
           {provider ? canLogin ? tr("登录 {name}", "Sign in to {name}", { name }) : tr("重新检查", "Check again")
-            : canLogin ? tr("安装并登录", "Install and sign in") : tr("安装并继续", "Install and continue")}
+            : canLogin ? tr("安装并登录", "Install and sign in") : entry?.authSpec?.mode === "tui_fallback"
+              ? tr("安装并配置", "Install and configure") : tr("安装并继续", "Install and continue")}
+        </button>}
+        {manualSetup && !optionalSetup && <button type="button" className="kl-start-link" onClick={() => void connect(target, "continue")}>
+          {tr("已配置，继续", "Already set up, continue")}
         </button>}
         {entry && !provider && <button type="button" className={autoInstall || guide ? "kl-start-link" : "kl-start-primary"} onClick={() => void connect(target, "pick")}>
           {tr("已安装，选择文件位置", "Already installed? Locate the file")}
@@ -229,21 +273,23 @@ export function FirstUseTools({ engines, scanning, choose, compact = false }: {
   const [query, setQuery] = useState("");
   const installed = (entry: RuntimeCatalogEntry) => engines.find(provider => findRuntimeCatalogEntry(provider)?.preset === entry.preset);
   const search = more ? query.trim().toLowerCase() : "";
-  const matches = more ? RUNTIME_ENGINE_CATALOG.filter(entry => entry.preset !== "keyline" &&
-    [entry.shortName, nameOf(entry), entry.name, entry.vendor, entry.command].join(" ").toLowerCase().includes(search)) : [];
+  const matches = more ? ACTIVE_RUNTIME_CATALOG.filter(entry =>
+    runtimeCatalogMatches(entry, search) || nameOf(entry).toLowerCase().includes(search)) : [];
   const accountLabels: Record<string, string> = {
     codebuddy: tr("WorkBuddy 账号", "WorkBuddy account"),
     doubao: tr("豆包扫码", "Scan with Doubao"),
     codex: tr("ChatGPT 账号", "ChatGPT"),
     claude: tr("Claude 订阅", "Claude plan"),
-    agy: tr("Google 账号", "Google"),
+    agy: more && search.includes("gemini") ? tr("接替 Gemini CLI", "Replaces Gemini CLI") : tr("Google 账号", "Google"),
+    grok: tr("原 Cursor CLI", "Formerly Cursor CLI"),
+    kimi: tr("Kimi 账号", "Kimi account"),
     trae: tr("TRAE 个人账号", "Personal account"),
   };
   const tile = (entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) => (
     <button key={entry.id} type="button" disabled={scanning} aria-label={nameOf(entry)} onClick={() => choose({ entry, provider })}>
       <RuntimeEngineIcon provider={entry} size={compact ? 18 : 22} />
       <span>{nameOf(entry)}</span>
-      {!compact && accountLabels[entry.preset] && <small>{accountLabels[entry.preset]}</small>}
+      {!compact && (!more || search) && accountLabels[entry.preset] && <small>{accountLabels[entry.preset]}</small>}
     </button>
   );
   if (compact) return <div className="kl-cli-popular">
@@ -273,7 +319,7 @@ export function FirstUseTools({ engines, scanning, choose, compact = false }: {
       {more && <>
         <input className="kl-start-field" type="search" value={query} onChange={e => setQuery(e.target.value)}
           placeholder={tr("搜索工具名称", "Search tools")} aria-label={tr("搜索工具名称", "Search tools")} />
-        <div className="kl-cli-grid">{matches.map(entry => tile(entry, installed(entry)))}</div>
+        <div className="kl-cli-grid kl-cli-directory">{matches.map(entry => tile(entry, installed(entry)))}</div>
         {!matches.length && <p>{tr("没有找到匹配的工具。", "No matching tools.")}</p>}
       </>}
     </div>

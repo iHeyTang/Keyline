@@ -13,14 +13,16 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import { WorkbenchToolPanel } from "../a2ui/WorkbenchToolPanel";
-import type { AgentDraft } from "./agent-draft";
 import { ConversationSidebar, ConversationSidebarDrawer, ConversationSidebarToggle } from "./ConversationSidebar";
-import { TOOL_SIDEBAR_MIN, useToolWorkbench, type ToolWorkbenchSession, type ToolWorkbenchTask } from "./ToolWorkbenchSidebar";
+import {
+  TOOL_SIDEBAR_MIN, useToolWorkbench, type ToolWorkbenchActions, type ToolWorkbenchPartner,
+  type ToolWorkbenchSession, type ToolWorkbenchTask,
+} from "./ToolWorkbenchSidebar";
 import { filterTools } from "./tool-search";
 import { useWindowsWorkspaceLayout } from "./windows-workspace";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
-import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
+import type { ToolContextCapture } from "../shared/tool-view-context";
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskListSidebar,
@@ -107,18 +109,7 @@ export interface ToolsWorkspaceLaunchRequest {
   initialInput?: Record<string, unknown>;
   nonce: number;
   intent?: "manage";
-  focusConversation?: boolean;
-}
-
-export interface ToolQuestionSubmission {
-  toolId: string;
-  toolTitle: string;
-  viewKey: string;
-  requestId: string;
-  question: string;
-  ownerAgentId?: string;
-  attachments?: AgentDraft["attachments"];
-  context?: ToolViewContext;
+  focusTask?: boolean;
 }
 
 export function ToolsWorkspaceView({
@@ -146,14 +137,16 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts,
   onShareTool,
   onSharePlaybook,
-  onSubmitToolQuestion,
+  onCreateToolTask,
+  onSelectToolPartner,
   matters = [],
   recentMatterId,
   onSelectToolMatter,
   onToolViewChange,
   workbenchSession,
   toolTask,
-}: {
+  toolPartner,
+}: ToolWorkbenchActions & {
   tools?: ToolRegistryRecord[];
   projects?: readonly TaskProject[];
   playbooks?: readonly QuickAction[];
@@ -178,13 +171,12 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
-  onSubmitToolQuestion?: (submission: ToolQuestionSubmission) => Promise<void>;
   matters?: readonly MatterSummary[];
   recentMatterId?: string | null;
-  onSelectToolMatter?: (tool: ToolRegistryRecord, viewKey: string, matter: MatterSummary | null) => void;
   onToolViewChange?: (tool: ToolRegistryRecord | null, viewKey: string, initialInput?: Record<string, unknown>) => void;
   workbenchSession?: ToolWorkbenchSession;
   toolTask?: ToolWorkbenchTask;
+  toolPartner?: ToolWorkbenchPartner;
 }) {
   const { tr } = useI18n();
   const rail = useDeskListSidebar({
@@ -632,15 +624,14 @@ export function ToolsWorkspaceView({
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
   const viewKey = `${activeHostKey}:${activeOrgId ?? ""}`;
   const activeTool = selectedTool?.enabled && !shortcutsActive && !manageRequest ? selectedTool : null;
-  const canAsk = Boolean(activeTool && onSubmitToolQuestion);
-  const openTask = canAsk && toolTask?.viewKey === viewKey ? toolTask : null;
+  const hasSidebar = Boolean(activeTool && onCreateToolTask);
   const captureContext = useRef<ToolContextCapture>(null);
   const single = useWindowsWorkspaceLayout() === "single" || isMobileWebViewport()
     || (layoutWidth > 0 && layoutWidth < 330 + TOOL_SIDEBAR_MIN);
-  const { sidebar, extensions, pending, quoteView } = useToolWorkbench({
-    tool: canAsk ? activeTool : null, viewKey, orgId: activeOrgId, agents, matters, recentMatterId,
-    task: openTask, captureContext, defaultOpen: !single,
-    onSelect: onSelectToolMatter, onSubmit: onSubmitToolQuestion, session: workbenchSession,
+  const { sidebar, extensions, quoteLabel, quoteDisabled, quoteView, returnScope } = useToolWorkbench({
+    tool: hasSidebar ? activeTool : null, viewKey, orgId: activeOrgId, agents, matters, recentMatterId,
+    task: toolTask, partner: toolPartner, captureContext, defaultOpen: !single,
+    onSelectToolMatter, onSelectToolPartner, onCreateToolTask, session: workbenchSession,
   });
 
   // A workspace refresh may replace both the callback and the tool record.
@@ -651,23 +642,23 @@ export function ToolsWorkspaceView({
     viewChange.current?.(activeTool, viewKey, activeTool ? activeInitialInput : undefined);
   }, [activeTool?.id, activeTool?.title, viewKey, activeInitialInput]);
 
-  const focusNonce = handoffState?.focusConversation && handoffState.toolId === activeTool?.id
+  const focusNonce = handoffState?.focusTask && handoffState.toolId === activeTool?.id
     ? handoffState.nonce : undefined;
   const focusedLaunch = useRef<number | undefined>(undefined);
   useLayoutEffect(() => {
     if (focusNonce === undefined || focusedLaunch.current === focusNonce) return;
     focusedLaunch.current = focusNonce;
-    sidebar.openExtension("conversation");
+    sidebar.openExtension("tasks");
   }, [focusNonce, sidebar.openExtension]);
 
   // In a narrow window the two sidebars share the same space. Preserve the
-  // saved tool list preference when temporarily making room for conversation.
+  // saved tool list preference when temporarily making room for the task or partner sidebar.
   const alternate = layoutWidth > 0 && layoutWidth < 210 + 330 + TOOL_SIDEBAR_MIN;
   const listOpen = rail.open && !(sidebar.open && alternate);
   const fullscreen = sidebar.open && (single || sidebar.fullscreen);
   const paneLayout = solveSplitPaneWidths({
     containerWidth: layoutWidth,
-    centerMin: canAsk ? 330 : 400,
+    centerMin: hasSidebar ? 330 : 400,
     left: { open: listOpen, desired: rail.width, min: 210, max: 380 },
     right: { open: sidebar.open, desired: sidebar.width, min: TOOL_SIDEBAR_MIN, max: 760 },
   });
@@ -700,12 +691,12 @@ export function ToolsWorkspaceView({
             label={tr("工具列表", "Tools List")}
           />
         )}
-        compact={canAsk && layoutWidth > 0 && layoutWidth - (sidebar.open ? paneLayout.rightWidth : 0) < 490}
-        sidePane={canAsk ? {
+        compact={hasSidebar && layoutWidth > 0 && layoutWidth - (sidebar.open ? paneLayout.rightWidth : 0) < 490}
+        sidePane={hasSidebar ? {
           open: sidebar.open, width: paneLayout.rightWidth, fullscreen,
           resizing: sidebar.resizing, onSlotChange: sidebar.setHeaderSlotEl,
         } : undefined}
-        pinnedActions={canAsk && (
+        pinnedActions={hasSidebar && (
           <ConversationSidebarToggle open={sidebar.open} onToggle={() => sidebar.setOpen(!sidebar.open)}
             ariaLabelOpen={tr("展开右侧栏", "Expand right sidebar")}
             ariaLabelClose={tr("收起右侧栏", "Collapse right sidebar")} />
@@ -728,11 +719,13 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group tools-ws-actions">
             <CapabilityBoundaryButton current="micro_tool" />
-            {canAsk ? (
-              <Button variant="glass" size="small" disabled={pending}
-                onMouseDown={event => event.preventDefault()} onClick={() => { void quoteView(); }}>
-                {tr("引用到会话", "Reference in chat")}
-              </Button>
+            {hasSidebar ? (
+              quoteLabel && (
+                <Button variant="glass" size="small" disabled={quoteDisabled}
+                  onMouseDown={event => event.preventDefault()} onClick={() => { void quoteView(); }}>
+                  {quoteLabel}
+                </Button>
+              )
             ) : (
               <>
                 {onDiscover && (
@@ -769,7 +762,7 @@ export function ToolsWorkspaceView({
 
               {menuOpen && (
                 <div className="tools-ws-menu" role="menu">
-                  {canAsk && (
+                  {hasSidebar && (
                     <>
                       <button type="button" role="menuitem" className="tools-ws-menu-item"
                         onClick={() => { setMenuOpen(false); onCreateMicroTool(); }}>
@@ -1127,7 +1120,7 @@ export function ToolsWorkspaceView({
                       version={selectedTool.version}
                       transferId={handoffState?.toolId === selectedTool.id ? handoffState.nonce : undefined}
                       key={activeHostKey + ":" + (activeOrgId ?? "")}
-                      returnScope={openTask ? `task:${openTask.matterId}` : undefined}
+                      returnScope={returnScope}
                       returnOrgId={activeOrgId}
                       toolId={selectedTool.id}
                       title={selectedTool.title}
@@ -1160,7 +1153,7 @@ export function ToolsWorkspaceView({
             </div>
           )}
         </section>
-        {canAsk && activeTool && (
+        {hasSidebar && activeTool && (
           <ConversationSidebarDrawer open={sidebar.open} fullscreen={fullscreen} resizing={sidebar.resizing}>
             <ConversationSidebar open={sidebar.open} contextLabel={activeTool.title} extensions={extensions}
               activeExtensionId={sidebar.activeExtensionId} onActiveExtensionChange={sidebar.setActiveExtensionId}
