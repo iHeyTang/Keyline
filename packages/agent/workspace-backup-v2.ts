@@ -1595,7 +1595,7 @@ async function restoreParsedWorkspaceBackupV2(
           const cleanId = agent.runtimeProviderId.trim();
           const lower = cleanId.toLowerCase();
           const presetGuess = (
-            ["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+            ["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
           ).find((p) => lower === p || lower.includes(p));
           const placeholder = store.workspace.upsertProvider({
             id: cleanId,

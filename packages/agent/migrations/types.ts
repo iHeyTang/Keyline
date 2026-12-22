@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
  * Every new schema change, table rebuild, or persisted data migration MUST add
  * a numbered entry in `packages/agent/migrations/registry.ts` and bump this constant.
  */
-export const LATEST_LOCAL_SCHEMA_VERSION = 22;
+export const LATEST_LOCAL_SCHEMA_VERSION = 23;
 
 export type LocalMigrationMode = "transactional" | "fk_off_rebuild";
 

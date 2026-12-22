@@ -19,7 +19,7 @@ const proposal = name => card({
   systemPrompt: "你是" + name + "，独立处理简单小任务，按要求精简回复。", skillIds: [],
 });
 const answers = ["请核对伙伴设定。\n\n" + proposal("闪豆") + "\n\n确认后保存。", plain, "已调整名字。\n\n" + proposal("豆丁")];
-const usage = { model: "test-model", inputTokens: 172, outputTokens: 94 };
+const usage = { model: "test-model", inputTokens: 172, cachedInputTokens: 150, cacheWriteTokens: 0, outputTokens: 94 };
 
 async function finished(store, id) {
   for (let i = 0; i < 500; i++) {
@@ -152,6 +152,8 @@ test("ordinary matter dispatches the screenshot request and followups through th
     assert.equal(ledger.root_task_id, root.id);
     assert.equal(ledger.agent_id, owner.id);
     assert.equal(ledger.input_tokens, usage.inputTokens);
+    assert.equal(ledger.cached_input_tokens, usage.cachedInputTokens);
+    assert.equal(ledger.cache_write_tokens, usage.cacheWriteTokens);
     assert.equal(ledger.output_tokens, usage.outputTokens);
   }
   assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM runs").get().n, 3);

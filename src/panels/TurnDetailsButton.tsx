@@ -248,6 +248,12 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                     </span>
                   </div>
                 )}
+                {details.tokens.uncachedInputLabel && (
+                  <div className="pp-turn-details-row">
+                    <span className="pp-turn-details-key">{tr("未命中缓存的输入", "Uncached input")}</span>
+                    <span className="pp-turn-details-val pp-mono">{details.tokens.uncachedInputLabel}</span>
+                  </div>
+                )}
                 {details.tokens.cacheWriteLabel && (
                   <div className="pp-turn-details-row">
                     <span className="pp-turn-details-key">{tr("缓存写入", "Cache Write")}</span>

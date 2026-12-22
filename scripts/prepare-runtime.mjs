@@ -18,10 +18,6 @@ const licenses = path.join(resources, "licenses");
 mkdirSync(binaries, { recursive: true });
 mkdirSync(licenses, { recursive: true });
 
-const explicitTarget = process.argv.find((arg) => arg.startsWith("--target="))?.slice(9);
-const target = explicitTarget || process.env.TAURI_ENV_TARGET_TRIPLE
-  || execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim();
-
 function downloadNode(triple) {
   if (!Object.hasOwn(releases, triple)) throw new Error(`Unsupported runtime target: ${triple}`);
   const [platform, checksum] = releases[triple];
@@ -57,7 +53,13 @@ function downloadNode(triple) {
 }
 
 if (!process.argv.includes("--runner-only")) {
-  if (target === "universal-apple-darwin") {
+  const explicitTarget = process.argv.find((arg) => arg.startsWith("--target="))?.slice(9);
+  const target = explicitTarget || process.env.TAURI_ENV_TARGET_TRIPLE
+    || execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim();
+  if (process.argv.includes("--macos-both")) {
+    downloadNode("aarch64-apple-darwin");
+    downloadNode("x86_64-apple-darwin");
+  } else if (target === "universal-apple-darwin") {
     const arm = downloadNode("aarch64-apple-darwin");
     const intel = downloadNode("x86_64-apple-darwin");
     execFileSync("lipo", ["-create", arm, intel, "-output", path.join(binaries, "keyline-node-universal-apple-darwin")]);

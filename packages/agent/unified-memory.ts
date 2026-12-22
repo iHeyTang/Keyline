@@ -156,6 +156,9 @@ export function buildUnifiedMemoryPrompt(options: {
   trustScope: ConnectorTrustScope;
   memories: readonly Memory[];
   memoryUpdatesPath: string;
+  /** Keep the run-scoped file name out of reusable CLI system instructions. */
+  onTurnFile?: (hint: string) => void;
+  privateChatTaskRouting?: boolean;
   query?: string;
   /**
    * When true, renders memories in deterministic scope/timestamp/key order independent of per-turn
@@ -168,7 +171,7 @@ export function buildUnifiedMemoryPrompt(options: {
   const { agent, provider, channelId, trustScope, memories, memoryUpdatesPath, query = "", stableOrder = false } = options;
   const budget = promptBudget(options.compact);
   const canRead = agent.mcpPolicy?.memoryRead !== false;
-  const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner";
+  const canWrite = Boolean(agent.mcpPolicy?.memoryWrite) && trustScope === "owner" && !options.privateChatTaskRouting;
   if (!canRead && !canWrite) return [];
 
   const supportsMcp = providerSupportsKeylineMcp(provider);
@@ -201,7 +204,6 @@ export function buildUnifiedMemoryPrompt(options: {
     }
 
     if (rendered.length > 0) {
-      lines.push("已加载的统一长期记忆（切换引擎、切换伙伴或跨飞书/钉钉/桌面渠道均共享）：");
       lines.push(...rendered);
       if (filtered.length > rendered.length && supportsMcp) {
         lines.push(`（另有 ${filtered.length - rendered.length} 条历史记忆，可按需调用 \`memory_search\` 检索。）`);
@@ -220,17 +222,17 @@ export function buildUnifiedMemoryPrompt(options: {
 
     if (supportsMcp) {
       lines.push(
-        "【记忆自主沉淀规则与三层边界】",
-        "- **只存跨项目通用的个人偏好、沟通风格、身份背景或岗位通用方法论**，由你在本轮顺手调用 `memory_write({ action: \"save\", scope, key, value })` 提炼写入 Keyline 统一记忆（不要只写入 `~/.codex/memories/`、`~/.claude/` 等单个 CLI 的本地私有文件）。",
-        "- **严禁将特定项目的仓库目录、接口路径、表结构、架构方案或业务决策写入跨项目记忆**：这类项目专属知识必须用 `project_wiki_write` 写入当前项目资料库。",
-        "- **冲突仲裁铁律**：若已加载的个人记忆与当前项目资料库（最新版）冲突，**无条件以项目资料库为准**，并调用 `memory_write({ action: \"forget\", scope, key })` 清理过期/错放条目。",
+        '- 仅用 memory_write({action:"save",scope,key,value}) 沉淀跨项目个人偏好、背景或通用方法。不可只存本地 CLI。禁止存密钥、Token、密码或临时闲聊。',
+        '- 项目路径、架构和业务决策归项目资料库 project_wiki_write。冲突以最新项目资料为准，用 memory_write({action:"forget",scope,key}) 清理过期或错放条目。',
         `- ${scopeHint}`,
-        "- 严禁将密钥、Token、密码或一次性临时闲聊写入长期记忆；写入记忆后保持回复自然，不必刻意汇报内部工具调用细节（除非用户明确要求「记住/忘记」）。",
       );
     } else {
+      const file = `本轮记忆变更文件：\`${memoryUpdatesPath}\``;
+      options.onTurnFile?.(file);
       lines.push(
         "【记忆自主沉淀规则（文件同步通道）】",
-        `- 当用户在对话中透露可长期复用的个人偏好、常用仓库/目录路径、固定工作流、身份背景，或纠正你之前的做法时，请将精炼后的记忆变更以 UTF-8 JSON 数组写入 \`${memoryUpdatesPath}\`（不要只保存在单个 CLI 私有目录中），本轮结束后 Keyline 会自动校验并同步至统一长期记忆库。`,
+        "- 有长期偏好、身份、常用路径、流程或纠正时，将变更以 UTF-8 JSON 数组写入本轮记忆变更文件，Keyline 会校验并同步。不要只存本地 CLI。",
+        ...(!options.onTurnFile ? [file] : []),
         '- JSON 格式示例：`[{"op":"save","scope":"agent","key":"简短标识","value":"精炼内容"},{"op":"forget","scope":"agent","key":"过时标识"}]`（仅在确实有新增、更新或遗忘时才创建该文件）。',
         `- ${scopeHint}`,
         "- 严禁将密钥、Token、密码或一次性临时闲聊写入长期记忆。",
@@ -240,7 +242,7 @@ export function buildUnifiedMemoryPrompt(options: {
     lines.push("- 当前为外部非本人信任域会话（含群聊与同事私聊），已自动隔离主人的全局个人记忆，仅加载当前伙伴私有记忆与当前频道记忆（只读），严禁泄露私密信息或写入/修改记忆。");
   }
 
-  return lines;
+  return lines.length > 1 ? lines : [];
 }
 
 /**

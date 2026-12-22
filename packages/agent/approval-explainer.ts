@@ -33,6 +33,7 @@ export interface GenerateApprovalExplanationResult {
 
 const MAX_COMMAND_HEAD_CHARS = 4_500;
 const MAX_COMMAND_TAIL_CHARS = 4_500;
+export const MAX_REVIEW_COMMAND_CHARS = MAX_COMMAND_HEAD_CHARS + MAX_COMMAND_TAIL_CHARS + 64;
 const MAX_FIELD_BYTES = 360;
 
 const REFUSAL_PREFIX_RE =
@@ -56,8 +57,7 @@ export const APPROVAL_EXPLAINER_SYSTEM_PROMPT = [
  */
 export function prepareCommandForExplanation(rawCommand: string): string {
   const scrubbed = scrubDiagnosticText(rawCommand.replace(/\r\n/g, "\n").trim());
-  const maxTotal = MAX_COMMAND_HEAD_CHARS + MAX_COMMAND_TAIL_CHARS + 64;
-  if (scrubbed.length <= maxTotal) return scrubbed;
+  if (scrubbed.length <= MAX_REVIEW_COMMAND_CHARS) return scrubbed;
   const head = scrubbed.slice(0, MAX_COMMAND_HEAD_CHARS).trimEnd();
   const tail = scrubbed.slice(scrubbed.length - MAX_COMMAND_TAIL_CHARS).trimStart();
   const omitted = scrubbed.length - head.length - tail.length;

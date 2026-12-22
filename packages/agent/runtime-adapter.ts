@@ -16,8 +16,8 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
-import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
+import { findRuntimeCatalogEntry, ACTIVE_RUNTIME_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
+import { extractCacheUsage, isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
   classifyKeylineNativeMcpPermission,
@@ -47,7 +47,9 @@ import {
   inspectRuntimePermissionRequest,
 } from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
-import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
+import { runClaudeStreamControl, trackClaudeContextUsage } from "./claude-stream-adapter.ts";
+import { inspectCodeBuddy } from "./codebuddy-control.ts";
+import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
 export type {
@@ -91,6 +93,12 @@ export type RuntimeSteerHandler = (input: {
 
 export type RuntimeBrokerDetachHook = () => BrokerAdapterAttachState | null;
 
+/** Latest model input or reported context occupancy, independent of turn billing. */
+export interface RuntimeContextUsage {
+  inputTokens: number;
+  windowTokens?: number;
+}
+
 export interface RuntimeLaunchRequest {
   externalTrustScope?: string;
   sessionTaskScope?: string;
@@ -107,17 +115,23 @@ export interface RuntimeLaunchRequest {
   /** Read-only Keyline-managed directory containing materialized skills for this partner. */
   skillsDir?: string;
   prompt: string;
+  /** Optional replacement for prompt only after the adapter verifies the exact saved session. */
+  resumedPrompt?: string;
   /** Session-stable system instructions (role prompt, L1 skill catalog, memory rules, team protocol). */
   systemContext: string;
   /** Per-turn dynamic context prepended only to this turn's user message (e.g. explicit $skill, external sender). */
   turnContext?: string;
   /** Rich fallback recovery context injected ONLY if `resumeSessionId` fails to resume and falls back to a fresh session. */
   resumeFallbackContext?: string;
+  /** Build history only after a requested resume falls back, unless a recovery cue already exists. */
+  loadResumeFallbackContext?: () => string | undefined;
   attachments: Artifact[];
   /** Host-only continuation of verified outputs from a matching in-memory Pi session. */
   includePiDeliveries?: (ids: readonly string[]) => void;
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
+  /** A budget route requires the selected model to be applied before sending the prompt. */
+  requireRoutedModel?: boolean;
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
   resolvePluginToolRisk?: PluginToolRiskResolver;
@@ -148,6 +162,8 @@ export interface RuntimeLaunchRequest {
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
   onTimeoutControlReady?: (control: RuntimeTimeoutControl | null) => void;
+  /** Sent once before completion when the engine supplied a current-turn sample. */
+  onContextUsage?: (usage: RuntimeContextUsage) => void;
   /** Registers a hook invoked during `preparePlannedRestart` to detach the live broker process without interrupting it. */
   onBrokerDetachReady?: (hook: RuntimeBrokerDetachHook | null) => void;
   /** Re-attaches an existing persisted pending approval waiter after a broker-backed engine restart. */
@@ -369,7 +385,24 @@ const DOUBAO_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
 export function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
   const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
+  if (preset === "kimi" || lower === "kimi") {
+    const installDir = process.env.KIMI_INSTALL_DIR?.trim();
+    return [join(installDir && isAbsolute(installDir) ? installDir : join(homedir(), ".kimi-code"), "bin", "kimi")];
+  }
+  if (preset === "grok" || lower === "grok") {
+    const home = process.env.GROK_HOME?.trim();
+    return [join(home && isAbsolute(home) ? home : join(homedir(), ".grok"), "bin", "grok")];
+  }
   if (preset === "doubao" || lower === "doubao") return DOUBAO_APP_CLI_PATHS;
+  if (lower === "agy" && process.platform === "win32" && process.env.LOCALAPPDATA) {
+    return [join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")];
+  }
+  if (lower === "traecli" || lower === "traex") {
+    const dir = process.env.TRAECLI_INSTALL_DIR || (process.platform === "win32"
+      ? process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs", "TraeCLI", "bin")
+      : process.env.XDG_BIN_HOME);
+    if (dir && isAbsolute(dir)) return [join(dir, "traex"), join(dir, "traecli")];
+  }
   return [];
 }
 
@@ -394,7 +427,9 @@ export function resolveExecutable(command: string, extraPaths: readonly string[]
 
 export function probeRuntimeCommand(executable: string, args = ["--version"]): Promise<{ launched: boolean; version?: string }> {
   return new Promise((resolve) => {
-    execRuntimeFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
+    // Kimi's self-contained binary can take several seconds on first launch.
+    const timeout = /^kimi(?:\.exe|\.cmd)?$/i.test(basename(executable)) ? 8_000 : 3_000;
+    execRuntimeFile(executable, args, { timeout, env: extendedEnv() }, (error, stdout, stderr) => {
       if (error) {
         // Some CLIs do not support --version. Distinguish a nonzero CLI exit
         // from an OS launch failure, e.g. an invalid Windows executable.
@@ -497,6 +532,12 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       outputMode: "jsonl",
       mcpInjectMode: "env_only",
     },
+  },
+  grok: {
+    name: "Grok Build",
+    kind: "acp_local",
+    command: "grok",
+    config: { args: ["--no-auto-update", "agent", "stdio"] },
   },
   cursor: {
     name: "Cursor Agent CLI",
@@ -707,6 +748,13 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
     return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
   }
   const { launched, version } = await probeRuntimeCommand(resolvedPath);
+  if ((provider.preset === "kimi" || provider.id === "rt:kimi") && !isKimiCodeVersion(version)) {
+    return {
+      available: false, resolvedPath, version, authState: "unknown",
+      message: isLegacyKimiVersion(version) ? "检测到已停用的 Python 版 Kimi CLI，请安装新版 Kimi Code。"
+        : "无法确认 Kimi Code 版本，请检查程序及其运行环境。",
+    };
+  }
   if (!launched && (process.platform === "win32" || provider.config.manualCommand === true)) {
     return { available: false, resolvedPath, authState: "unknown", message: "无法启动该引擎，请检查可执行文件及其依赖。" };
   }
@@ -725,7 +773,7 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   fallbackCommands?: readonly string[];
   name: string;
   extraPaths?: readonly string[];
-}[] = RUNTIME_ENGINE_CATALOG.filter((entry) => entry.id !== KEYLINE_RUNTIME_ID).map((entry) => ({
+}[] = ACTIVE_RUNTIME_CATALOG.map((entry) => ({
   id: entry.id,
   preset: entry.preset,
   command: entry.command,
@@ -751,8 +799,26 @@ export async function discoverKnownLocalProviders(excludedIds?: ReadonlySet<stri
       }
     }
     if (!resolvedPath) return null;
-    const { launched, version } = await probeRuntimeCommand(resolvedPath);
-    if (process.platform === "win32" && !launched) return null;
+    // Python's retired launcher has the same command name and can shadow both
+    // the managed package and a native installation. Never invoke it without args.
+    let version: string | undefined;
+    if (item.preset === "kimi") {
+      const paths = new Set([resolveManagedExecutable(item.command), resolvedPath,
+        ...(item.extraPaths ?? []).map(path => resolveExecutable(path))]);
+      for (const path of paths) {
+        if (!path) continue;
+        const candidate = await runVersionProbe(path);
+        if (!isKimiCodeVersion(candidate)) continue;
+        version = candidate;
+        resolvedPath = path;
+        break;
+      }
+      if (!version) return null;
+    } else {
+      const probe = await probeRuntimeCommand(resolvedPath);
+      if (process.platform === "win32" && !probe.launched) return null;
+      version = probe.version;
+    }
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
     return {
       id: item.id,
@@ -909,7 +975,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.2" } },
+        params: { clientInfo: { name: "keyline", version: "0.4.3" } },
       })}\n`);
     } catch {
       finish([]);
@@ -932,11 +998,12 @@ function readJsonSettingsModel(filePath: string): string | undefined {
 
 function probeOpenCodeModels(
   executable: string,
-  timeoutMs = 2_500,
+  standalone: boolean,
   extraEnv?: Record<string, string>,
 ): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execRuntimeFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv(extraEnv) }, (error, stdout) => {
+    const args = standalone ? ["--standalone", "models"] : ["models"];
+    execRuntimeFile(executable, args, { timeout: 8_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
       if (error || !stdout) {
         resolve([]);
         return;
@@ -957,6 +1024,71 @@ function probeOpenCodeModels(
 
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 const MODEL_ID_TOKEN_RE = /^[a-z0-9][a-z0-9._:/-]{1,127}$/i;
+
+function probeQoderModels(executable: string, extraEnv: Record<string, string>): Promise<RuntimeModelOption[]> {
+  return new Promise(resolve => {
+    execRuntimeFile(executable, ["--list-models"], { timeout: 12_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
+      if (error || !stdout) return resolve([]);
+      const rows = stripAnsi(stdout).split(/^MODEL[ \t]*\r?$/m, 2)[1];
+      if (!rows) return resolve([]);
+      const models = new Map<string, RuntimeModelOption>();
+      for (const row of rows.split(/\r?\n/)) {
+        // Built-ins use their name, custom models show "Name (modelID)".
+        // Qoder truncates long custom IDs with an ellipsis; never send a partial ID.
+        const label = row.trim();
+        const custom = /^(.+?) \(([^()]+)\)$/.exec(label);
+        const id = custom?.[2] ?? label;
+        if (!MODEL_ID_TOKEN_RE.test(id) || id.includes("://") || models.has(id)) continue;
+        models.set(id, { id, displayName: custom?.[1] || id });
+        if (models.size >= 80) break;
+      }
+      resolve([...models.values()]);
+    });
+  });
+}
+
+function readQwenModels(home: string): RuntimeModelOption[] {
+  try {
+    const settings = JSON.parse(readFileSync(join(home, ".qwen", "settings.json"), "utf8"));
+    const selectedType = settings.security?.auth?.selectedType;
+    const providers = settings.modelProviders?.[selectedType];
+    const selected = typeof settings.model === "string" ? settings.model : settings.model?.name;
+    const models = new Map<string, RuntimeModelOption>();
+    if (typeof selected === "string" && selected.trim() && selected.trim() !== "coder-model") {
+      models.set(selected.trim(), { id: selected.trim(), displayName: selected.trim(), isDefault: true });
+    }
+    // Only expose models configured for the active protocol, never keys or endpoints.
+    for (const model of Array.isArray(providers) ? providers : []) {
+      const id = typeof model?.id === "string" ? model.id.trim() : "";
+      if (!id || id === "coder-model") continue;
+      const displayName = typeof model.name === "string" ? model.name.trim() || id : id;
+      models.set(id, { ...models.get(id), id, displayName });
+    }
+    return [...models.values()];
+  } catch { return []; }
+}
+
+function probeGrokModels(executable: string, extraEnv: Record<string, string>): Promise<RuntimeModelOption[]> {
+  return new Promise((resolve) => {
+    execRuntimeFile(executable, ["--no-auto-update", "models"], { timeout: 5_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
+      if (error || !stdout) return resolve([]);
+      const text = stdout.replace(ANSI_ESCAPE_RE, "");
+      // A signed-out CLI can still list local models, or just a synthetic "* default (default)".
+      const signedOut = /^You are not authenticated\b/im.test(text);
+      const rows = text.split(/^Available models:[ \t]*\r?$/im, 2)[1];
+      if (!rows) return resolve([]);
+      const models = new Map<string, RuntimeModelOption>();
+      for (const row of rows.split(/\r?\n/)) {
+        const match = row.match(/^\s*([*-])\s+(\S+)(?:\s+\(default\))?\s*$/i);
+        const id = match?.[2];
+        if (!id || !MODEL_ID_TOKEN_RE.test(id) || id.includes("://") || models.has(id) || (signedOut && id === "default")) continue;
+        models.set(id, { id, displayName: id, ...(match[1] === "*" ? { isDefault: true } : {}) });
+        if (models.size >= 80) break;
+      }
+      resolve([...models.values()]);
+    });
+  });
+}
 
 export function probeAgyModels(executable: string, timeoutMs = 12_000): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
@@ -1183,6 +1315,45 @@ export async function discoverRuntimeModels(
   const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
   const providerExtraEnv = readProviderExtraEnv(provider);
 
+  if (preset === "grok" || idLower === "rt:grok" || exeName === "grok") {
+    const models = executable ? await probeGrokModels(executable, providerExtraEnv) : [];
+    const configuredDefault = models.find((model) => model.isDefault)?.id
+      || providerExtraEnv.GROK_DEFAULT_MODEL?.trim() || process.env.GROK_DEFAULT_MODEL?.trim();
+    return {
+      providerId: provider.id,
+      source: models.length ? "live_cli" : configuredDefault ? "local_config" : "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+      ...(!models.length ? { note: "暂未获取到 Grok Build 模型列表，可登录后刷新、沿用默认模型或输入模型 ID。" } : {}),
+    };
+  }
+
+  if (preset === "codebuddy" || idLower === "rt:codebuddy" || ["codebuddy", "cbc", "codebuddy-code"].includes(exeName)) {
+    const env = extendedEnv(providerExtraEnv);
+    // Initialization includes the user's model preferences, account restrictions
+    // and resolved custom IDs. The list printed by --help can differ from it.
+    const snapshot = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
+    if (snapshot?.models.length) {
+      return {
+        providerId: provider.id,
+        source: "live_cli",
+        models: snapshot.models,
+        ...(snapshot.currentModelId ? { configuredDefault: snapshot.currentModelId } : {}),
+        ...(!snapshot.authenticated ? { note: "当前为本机模型列表，登录 WorkBuddy 后请刷新以确认账号可用的模型。" } : {}),
+      };
+    }
+    const configDir = env.CODEBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), ".codebuddy");
+    const configuredDefault = snapshot?.currentModelId || env.CODEBUDDY_MODEL?.trim()
+      || readJsonSettingsModel(join(configDir, "settings.json"));
+    return {
+      providerId: provider.id,
+      source: configuredDefault ? "local_config" : "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models: [],
+      note: "暂时无法读取 WorkBuddy 模型列表，可刷新、沿用默认模型或输入模型 ID。",
+    };
+  }
+
   if (preset === "codex" || idLower.includes("codex") || exeName === "codex") {
     const configuredDefault = readCodexConfiguredDefault(providerExtraEnv);
     if (executable) {
@@ -1328,8 +1499,9 @@ export async function discoverRuntimeModels(
   }
 
   if (preset === "opencode" || preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
-    if (executable && exeName === "opencode") {
-      const liveModels = await probeOpenCodeModels(executable, 2_500, providerExtraEnv);
+    if (executable && (preset === "opencode" || exeName === "opencode")) {
+      const standalone = /^(?:opencode\s+)?v?2\./i.test(provider.detectedVersion ?? "");
+      const liveModels = await probeOpenCodeModels(executable, standalone, providerExtraEnv);
       if (liveModels.length > 0) {
         return {
           providerId: provider.id,
@@ -1346,26 +1518,23 @@ export async function discoverRuntimeModels(
     };
   }
 
+  if (preset === "qoder" || idLower === "rt:qoder" || exeName === "qodercli") {
+    const models = executable ? await probeQoderModels(executable, providerExtraEnv) : [];
+    return {
+      providerId: provider.id, source: models.length ? "live_cli" : "none", models,
+      ...(!models.length ? { note: "登录 Qoder 后可刷新模型列表，留空沿用账号默认模型。" } : {}),
+    };
+  }
+
   if (preset === "qwen" || idLower.includes("qwen") || exeName === "qwen") {
-    const configuredDefault = readJsonSettingsModel(join(homedir(), ".qwen", "settings.json"));
-    const models: RuntimeModelOption[] = [
-      { id: "qwen3-coder-plus", displayName: "Qwen3-Coder-Plus", description: "通义千问主力代码与工程模型", isDefault: true },
-      { id: "qwen3-coder-flash", displayName: "Qwen3-Coder-Flash", description: "快速轻量代码与问答模型" },
-      { id: "coder-model", displayName: "Qwen OAuth 默认模型", description: "Qwen OAuth 账号默认代码模型" },
-    ];
-    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
-      models.unshift({
-        id: configuredDefault,
-        displayName: configuredDefault,
-        description: "当前 ~/.qwen/settings.json 默认模型",
-        isDefault: true,
-      });
-    }
+    const models = readQwenModels(providerExtraEnv.HOME || homedir());
+    const configuredDefault = models.find(model => model.isDefault)?.id;
     return {
       providerId: provider.id,
-      source: configuredDefault ? "local_config" : "preset",
+      source: models.length ? "local_config" : "none",
       ...(configuredDefault ? { configuredDefault } : {}),
       models,
+      ...(!models.length ? { note: "在 Qwen Code 中输入 /model 可查看可用模型，留空沿用当前模型。" } : {}),
     };
   }
 
@@ -1396,6 +1565,33 @@ function interpolateArgs(template: string[], vars: Record<string, string>): stri
 
 function hasModelFlag(args: readonly string[]): boolean {
   return args.some((arg) => arg === "-m" || arg === "--model" || arg.startsWith("--model="));
+}
+
+// A custom template can pin a different model or omit model selection entirely.
+// Check the rendered arguments, including the distinct resume template.
+function cliUsesRoutedModel(
+  args: readonly string[], template: readonly string[], vars: Record<string, string>, dshPatchPath?: string,
+): boolean {
+  if (!vars.model) return false;
+  let selected = false;
+  const delimiter = args.indexOf("--");
+  const options = delimiter < 0 ? args : args.slice(0, delimiter);
+  for (let i = 0; i < options.length; i += 1) {
+    const arg = options[i]!;
+    if (arg === "--model" || arg === "-m") {
+      if (options[++i] !== vars.model) return false;
+      selected = true;
+    } else if (arg.startsWith("--model=") || arg.startsWith("-m=")) {
+      if (arg.slice(arg.indexOf("=") + 1) !== vars.model) return false;
+      selected = true;
+    } else if (dshPatchPath && arg === "--patch") {
+      if (options[++i] !== dshPatchPath) return false;
+      selected = true;
+    }
+  }
+  if (selected) return true;
+  const custom = template.filter(arg => arg.includes("{{model}}"));
+  return interpolateArgs(custom, vars).some(arg => options.includes(arg));
 }
 
 function unwrapCliErrorPayload(value: unknown, depth = 0): string {
@@ -1808,6 +2004,9 @@ export function buildCliProcessArgs(params: {
       provider.preset === "claude" || exeName === "claude"
       || provider.preset === "cursor" || exeName === "cursor-agent"
       || provider.preset === "codebuddy" || exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code"
+      || provider.preset === "qoder" || exeName === "qodercli"
+      || ((provider.preset === "amp" || exeName === "amp")
+        && !args.some(arg => arg === "--mode" || arg.startsWith("--mode=") || arg.startsWith("-m=")))
       || provider.preset === "pi" || exeName === "pi"
       || provider.preset === "aider" || exeName === "aider"
     ) {
@@ -2013,13 +2212,16 @@ function recordDeliveredSystemContext(
  */
 export const SHARED_EXECUTION_EFFICIENCY_GUIDANCE = [
   "【执行与上下文效率规范】",
-  "1. 禁止高频空轮询：严禁以 1 秒级间隔反复查询构建、测试、部署或工具状态只为确认“仍在运行”。",
-  "   - 短命令（预计 ≤20–30 秒）：直接同步执行到结束，不要后台化后再反复查状态。",
-  "   - 长耗时命令（构建、打包、测试、部署、批处理等预计 >30 秒）：若可用 Keyline 原生 `async_command_start` 工具，优先提交到宿主后台运行并立刻结束本轮——等待期间 0 Token，命令退出瞬间 Keyline 会自动唤醒你并带回退出码与日志；否则在单条脚本内等待完成。",
-  "   - 需轮询外部远端状态（如 CI / 审核 / 远端部署）时：把轮询循环写进单条脚本交给 `async_command_start`（或单次执行），脚本内用带封顶上限的间隔（如 5–15 秒，退避封顶 ≤30 秒），仅在完成、失败或状态变化时退出唤醒，禁止让模型逐轮退避或无上限等待。",
-  "   - 阻塞/耗时 Keyline MCP 工具（如 `boss_ask_decision`、`boss_request_secret`、`boss_request_capability`、`browser_request_takeover`、`keyline_run_tool` 等）：直接 await 或按提示立刻结束本轮等待自动唤醒，切勿外层短超时轮询。",
-  "2. 子代理默认轻量派生：仅在确有独立并行子任务时派生子代理；默认不复制完整父会话历史，只传精炼任务简报、目标路径与验收标准。",
+  "短命令直接等结果。超过 30 秒优先 async_command_start，提交后结束本轮，退出时自动唤醒并带回日志。不可用时在一条脚本内等完。",
+  "远程 CI、审批等用单条有时限脚本轮询，间隔 5–15 秒，退避封顶 ≤30 秒，状态变化、失败或完成时退出。严禁模型逐轮或每秒空查。",
+  "阻塞型 MCP 工具直接 await 或按提示结束本轮等唤醒。只为独立并行工作派生子代理，传目标、路径和验收标准，默认不复制父会话。",
 ].join("\n");
+
+// Plugin grants create a new mount per run. A changing mount path would
+// invalidate the entire system digest on every ACP / CLI follow-up.
+function usesPerRunSkills(request: RuntimeLaunchRequest): boolean {
+  return !!request.skillsDir && request.skillsDir === join(request.taskDir, "skills");
+}
 
 /**
  * Builds session-stable system/developer instructions (free of per-run IDs so prompt caches
@@ -2039,10 +2241,16 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   if (request.orgSharedDir) {
     parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
   }
-  if (request.skillsDir) {
+  if (request.skillsDir && !usesPerRunSkills(request)) {
     parts.push(`Managed skills directory (read-only): ${request.skillsDir}`);
   }
   return parts.join("\n\n");
+}
+
+function withResumeFallback(request: RuntimeLaunchRequest): RuntimeLaunchRequest {
+  const cue = request.resumeFallbackContext?.trim()
+    || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined);
+  return cue ? { ...request, turnContext: [cue, request.turnContext?.trim()].filter(Boolean).join("\n\n") } : request;
 }
 
 /**
@@ -2078,17 +2286,16 @@ export function composeTurnPrompt(
   }
   if (!request.privateChatTaskRouting) {
     parts.push(
-      `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
+      `Deliverable output directory (disk-backed streaming, no size cap): ${request.outputsDir ?? join(request.taskDir, "outputs")}. Files here or via artifact_publish appear as cards. Don't repeat keyline://artifact/ links or link to local paths or file://. Use inline code for local directories.`,
     );
+  }
+  if (usesPerRunSkills(request)) {
+    parts.push(`Managed skills directory (read-only, this turn): ${request.skillsDir}`);
   }
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
   return parts.join("\n\n");
-}
-
-function composeCliPrompt(request: RuntimeLaunchRequest): string {
-  return composeTurnPrompt(request, { includeSystemContext: true });
 }
 
 function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
@@ -2371,8 +2578,6 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     const systemInstructions = composeSystemInstructions(request);
     const systemDigest = digestSystemInstructions(systemInstructions);
-    const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });
-    const fullPrompt = composeCliPrompt(request);
     // Windows Gemini rejects system settings from a user-owned task directory.
     // Pass tools via the session, even if a cold --help probe would time out.
     const requireGeminiAcp = process.platform === "win32"
@@ -2415,8 +2620,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           cfg,
           request,
           systemInstructions,
-          turnPrompt: turnOnlyPrompt,
-          fullPrompt,
+          turnPrompt: composeTurnPrompt(request),
+          ...(request.resumeSessionId && request.resumedPrompt?.trim()
+            ? { resumedTurnPrompt: composeTurnPrompt({ ...request, prompt: request.resumedPrompt }) }
+            : {}),
+          fullPrompt: composeTurnPrompt(request, { includeSystemContext: true }),
           extraMcpServers,
           extraWritableDirs,
           env: extendedEnv(envExtra),
@@ -2432,53 +2640,46 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
-    if (request.resumeSessionId && !useResume) {
-      emit({
-        type: "session_resume_status",
-        resumed: false,
-        requestedSessionId: request.resumeSessionId,
-      });
-    }
+    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
+      && isUsingDefaultPresetTemplate(request.provider, cfg);
+    const detected = requireGeminiAcp
+      ? { kind: "acp" as const, baseArgs: ["--acp"] }
+      : autoDetect ? detectCliInteractiveProtocol(executable, request.provider.preset) : null;
     const useClaudeSystemFlag = isClaude
       && Boolean(systemInstructions)
       && systemInstructions.length <= MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS;
     const cliSysDecision = useClaudeSystemFlag
       ? { include: false, isUpdate: false }
       : shouldSendSystemContextOnTurn(request.provider.id, useResume ? request.resumeSessionId : undefined, systemDigest);
-    const effectiveCliRequest = (!useResume && request.resumeFallbackContext?.trim())
-      ? {
-          ...request,
-          turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
-        }
-      : request;
-    const activePrompt = useClaudeSystemFlag
-      ? (effectiveCliRequest.turnContext?.trim()
-          ? `${effectiveCliRequest.turnContext.trim()}\n\n${turnOnlyPrompt}`
-          : turnOnlyPrompt)
-      : composeTurnPrompt(effectiveCliRequest, {
-        includeSystemContext: cliSysDecision.include,
-        systemContextUpdateNotice: cliSysDecision.isUpdate,
-      });
-
     const effectivePromptMode: CliProcessConfig["promptMode"] = isAgy
       && (!cfg.argsTemplate?.length || isLegacyAgyArgsTemplate(cfg.argsTemplate))
       ? "arg"
       : cfg.promptMode;
-    const { promptValue: argSafePrompt, promptFilePath } = prepareSafeArgPrompt(
-      activePrompt,
-      request.taskDir,
-      effectivePromptMode,
-      request.quickMode ? 8_000 : undefined,
-    );
-    if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
-      extraReadableDirs.push(request.taskDir);
-    }
+    const preparePrompt = (fresh: boolean) => {
+      if (fresh && request.resumeSessionId) {
+        emit({ type: "session_resume_status", resumed: false, requestedSessionId: request.resumeSessionId });
+      }
+      const text = composeTurnPrompt(fresh ? withResumeFallback(request) : request, {
+        includeSystemContext: cliSysDecision.include,
+        systemContextUpdateNotice: cliSysDecision.isUpdate,
+      });
+      const { promptValue, promptFilePath } = prepareSafeArgPrompt(
+        text, request.taskDir, effectivePromptMode, request.quickMode ? 8_000 : undefined,
+      );
+      if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
+        extraReadableDirs.push(request.taskDir);
+      }
+      return { text, promptValue };
+    };
+    // ACP can resume even when the print-mode CLI has no resume arguments.
+    const deferFallback = !useResume && Boolean(request.resumeSessionId) && detected?.kind === "acp";
+    let activePrompt = preparePrompt(!useResume && !deferFallback);
     const briefFile = join(request.taskDir, "brief.md");
     const vars: Record<string, string> = {
       cwd: request.cwd,
       taskDir: request.taskDir,
       briefFile,
-      prompt: argSafePrompt,
+      prompt: activePrompt.promptValue,
       model: typeof cfg.model === "string" ? cfg.model.trim() : "",
       sessionId: request.resumeSessionId ?? "",
       runId: request.runId,
@@ -2486,7 +2687,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
-    const args = buildCliProcessArgs({
+    const buildArgs = () => buildCliProcessArgs({
       executable,
       provider: request.provider,
       cfg,
@@ -2502,6 +2703,13 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),
     });
+    let args = buildArgs();
+    if (request.requireRoutedModel && !cliUsesRoutedModel(
+      args, (useResume ? cfg.resumeArgsTemplate : cfg.argsTemplate) ?? [], vars, dshPatchPath,
+    )) {
+      emit({ type: "failed", error: "CLI 参数未应用经济档模型，本轮未发送。请检查引擎的模型参数和续跑模板。", recoverable: false });
+      return;
+    }
 
     // 2. Claude Code CLI: route through bidirectional stream-json control protocol (`--permission-prompt-tool stdio`)
     // when interactive approval popups are active (any non-full_auto mode).
@@ -2522,7 +2730,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           baseArgs: args,
           cfg,
           request,
-          fullPrompt: activePrompt,
+          fullPrompt: activePrompt.text,
           env: extendedEnv(envExtra),
           safetyMode,
           ...(claudeNativeAutoMode ? { upstreamAutoReviewed: true } : {}),
@@ -2545,14 +2753,14 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     // 3. CLI engines with native ACP (`agy`, `gemini`, `qwen`, `cursor`, `codebuddy`) or Claude control protocol:
     // auto-upgrade interactive runs (and agy MCP runs, since agy print mode lacks --mcp-config)
     // so tool permissions and MCP servers route through Keyline's unified protocol.
-    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
-      && isUsingDefaultPresetTemplate(request.provider, cfg);
-    if (requireGeminiAcp || autoDetect) {
-      const detected = requireGeminiAcp
-        ? { kind: "acp" as const, baseArgs: ["--acp"] }
-        : detectCliInteractiveProtocol(executable, request.provider.preset);
+    if (detected) {
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
+        // Start CodeBuddy with the requested model even when session/set_model
+        // isn't supported. Launch args also keep pooled workers separate by model.
+        if (isCodeBuddy && typeof cfg.model === "string" && cfg.model.trim()) {
+          acpArgs.push("--model", cfg.model.trim());
+        }
         if (isAgy) {
           for (const dir of [...extraWritableDirs, ...extraReadableDirs]) {
             if (!acpArgs.includes(dir)) acpArgs.push("--add-dir", dir);
@@ -2584,8 +2792,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             },
           },
           (event) => {
-            // Never retry a Gemini tool request through the incompatible settings file.
-            if (event.type === "failed" && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
+            // Only startup errors may fall back. Never retry a rejected budget
+            // route or a Gemini tool request through the incompatible settings file.
+            if (event.type === "failed" && event.recoverable !== false && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
               acpStartupFailed = true;
               return;
             }
@@ -2604,6 +2813,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         // Binary advertised ACP in --help but failed before session started; cache negative result & fall back cleanly.
         const fallbackPreset = request.provider.preset ?? exeName;
         cliInteractiveProtocolCache.set(`${fallbackPreset}:${executable}`, null);
+        if (deferFallback) {
+          activePrompt = preparePrompt(true);
+          vars.prompt = activePrompt.promptValue;
+          args = buildArgs();
+        }
       } else if (detected?.kind === "claude_stream_control" && safetyMode !== "full_auto") {
         const controlArgs = [...args];
         stripFlag(controlArgs, "--dangerously-skip-permissions");
@@ -2614,7 +2828,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             baseArgs: controlArgs,
             cfg,
             request,
-            fullPrompt: activePrompt,
+            fullPrompt: activePrompt.text,
             env: extendedEnv(envExtra),
             safetyMode,
             engineLabel: request.provider.name || "CodeBuddy",
@@ -2690,6 +2904,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
     let sessionBound = false;
     let boundSessionId: string | undefined = useResume ? request.resumeSessionId : undefined;
+    const claudeContext = isClaude ? trackClaudeContextUsage(request.onContextUsage) : undefined;
     let collectedText = "";
     let fallbackLastText = "";
     let finalJsonResult = "";
@@ -2787,6 +3002,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     };
 
     const parseJsonLine = (line: string): boolean => {
+      if (sessionBound) claudeContext?.observe(line, boundSessionId);
       const actions = parseStructuredCliLine(line);
       if (actions === null) return false;
       for (const action of actions) {
@@ -2934,7 +3150,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let stdinFailed = false;
     if (brokerHandle) {
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
-        brokerHandle.write(activePrompt + "\n", true);
+        brokerHandle.write(activePrompt.text + "\n", true);
       } else {
         brokerHandle.endStdin();
       }
@@ -2943,7 +3159,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       // from ChildProcess, so wait for close to preserve stderr and the exit code.
       child.stdin.once("error", () => { stdinFailed = true; });
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
-        child.stdin.write(activePrompt + "\n");
+        child.stdin.write(activePrompt.text + "\n");
       }
       child.stdin.end();
     }
@@ -3052,6 +3268,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           : join(request.taskDir, "outputs", "result.md");
         if (existsSync(fileTarget)) finalText = boundText(readFileSync(fileTarget, "utf8").trim(), MAX_OUTPUT_BYTES);
       }
+      claudeContext?.complete();
       emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
     } catch (error) {
       if (detachedForRestart) return;
@@ -3138,6 +3355,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       : undefined;
     let sessionBound = Boolean(state.externalSessionId);
     let boundSessionId = state.externalSessionId;
+    const claudeContext = request.provider.preset === "claude" ? trackClaudeContextUsage(request.onContextUsage) : undefined;
     let collectedText = state.collectedText ?? "";
     let fallbackLastText = state.fallbackLastText ?? "";
     let finalJsonResult = state.finalJsonResult ?? "";
@@ -3216,6 +3434,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       emit({ type: "thinking", detail: boundText(preText, 1_600) });
     };
     const parseJsonLine = (line: string): boolean => {
+      claudeContext?.observe(line, boundSessionId);
       const actions = parseStructuredCliLine(line);
       if (actions === null) return false;
       for (const action of actions) {
@@ -3374,6 +3593,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+      claudeContext?.complete();
       emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
     } catch (error) {
       if (detachedForRestart) return;
@@ -3394,19 +3614,18 @@ export function resolveAcpLaunchArgs(
   provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "name">,
   cfg: AcpLocalConfig,
 ): string[] {
-  if (Array.isArray(cfg.args) && cfg.args.length > 0) {
-    return [...cfg.args];
-  }
   const matchedPreset = provider.preset && provider.preset !== "acp" && provider.preset !== "custom"
     ? provider.preset
     : findRuntimeCatalogEntry(provider)?.preset;
-  if (matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset]?.kind === "acp_local") {
-    const presetArgs = (BUILTIN_CLI_PRESETS[matchedPreset].config as AcpLocalConfig).args;
-    if (Array.isArray(presetArgs) && presetArgs.length > 0) {
-      return [...presetArgs];
-    }
+  const defaults = matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset];
+  const presetArgs = defaults?.kind === "acp_local" ? (defaults.config as AcpLocalConfig).args : undefined;
+  const args = Array.isArray(cfg.args) && cfg.args.length ? cfg.args : presetArgs ?? [];
+  // Grok reads its initial model before session/new. Include it in the process pool key as well.
+  const model = typeof cfg.model === "string" ? cfg.model.trim() : "";
+  if (matchedPreset === "grok" && model && !hasModelFlag(args)) {
+    return ["--model", model, ...args];
   }
-  return [];
+  return [...args];
 }
 
 export function extractAcpUsage(payload: unknown): RunUsage | undefined {
@@ -3428,8 +3647,8 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   };
   const inputTokens = num("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
   const outputTokens = num("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
-  const cacheReadTokens = num("cacheReadTokens", "cache_read_tokens", "cachedInputTokens", "cached_input_tokens");
-  const cacheWriteTokens = num("cacheWriteTokens", "cache_write_tokens");
+  const cache = extractCacheUsage(u);
+  const reasoningTokens = num("thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens", "thinking_tokens");
   const totalTokens = num("totalTokens", "total_tokens");
   let costUsd = num("costUsd", "cost_usd", "totalCostUsd", "total_cost_usd");
   if (costUsd === undefined) {
@@ -3451,8 +3670,9 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   if (
     inputTokens === undefined
     && outputTokens === undefined
-    && cacheReadTokens === undefined
-    && cacheWriteTokens === undefined
+    && cache.cachedInputTokens === undefined
+    && cache.cacheWriteTokens === undefined
+    && reasoningTokens === undefined
     && totalTokens === undefined
     && costUsd === undefined
     && !model
@@ -3462,8 +3682,8 @@ export function extractAcpUsage(payload: unknown): RunUsage | undefined {
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...cache,
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(totalTokens !== undefined ? { totalTokens } : {}),
     ...(costUsd !== undefined ? { costUsd } : {}),
     ...(model ? { model } : {}),
@@ -3535,7 +3755,10 @@ interface AcpActiveTurn {
   fallbackLastText: string;
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
+  promptPending: () => boolean;
+  contextUsage?: RuntimeContextUsage;
   detachedForRestart: boolean;
+  seenToolCallIds: Set<string>;
   openToolCallIds: Set<string>;
   rejectedToolCallIds: Set<string>;
   rejectedWithoutFollowup: boolean;
@@ -3743,6 +3966,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const updateObj = (paramsObj.update && typeof paramsObj.update === "object" ? paramsObj.update : paramsObj) as Record<string, unknown>;
+        // session/prompt may have already resolved earlier in this stdout chunk.
+        // Only usage_update describes the window. The final RPC usage is a turn total.
+        if (turn.request.onContextUsage && updateObj.sessionUpdate === "usage_update"
+          && boundSid && paramsObj.sessionId === boundSid && turn.promptPending()) {
+          const { used, size } = updateObj;
+          if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0
+            && typeof size === "number" && Number.isSafeInteger(size) && size > 0 && used <= size) {
+            turn.contextUsage = { inputTokens: used, windowTokens: size };
+          }
+        }
         const usage = extractAcpUsage(updateObj) ?? extractAcpUsage(paramsObj);
         if (usage) turn.emit({ type: "usage", usage });
         const actions = parseStructuredCliLine(line) ?? [];
@@ -3758,6 +3991,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.thoughtBuffer = boundText(turn.thoughtBuffer + action.text, 2_400);
               break;
             case "tool_start":
+              if (action.id && turn.seenToolCallIds.has(action.id)) break;
+              turn.seenToolCallIds.add(action.id);
               if (turn.mixedQaRetry?.toolCallId !== action.id) turn.mixedQaRetry = undefined;
               turn.flushThought();
               turn.promotePreToolNarration();
@@ -3771,11 +4006,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               });
               break;
             case "tool_end":
+              // A terminal tool_call may be echoed as tool_call_update. Allow
+              // unseen late completions and every passive plan snapshot.
+              if (action.id && action.id !== "acp-plan") {
+                if (turn.seenToolCallIds.has(action.id) && !turn.openToolCallIds.has(action.id)) break;
+                turn.seenToolCallIds.add(action.id);
+              }
               turn.flushThought();
-              // ACP tool_call_update always completes a prior tool_call (including late-finishing
-              // background commands from earlier in the turn or session), and ACP plan updates are
-              // passive checklist snapshots — neither starts a new tool call, so neither may demote
-              // already-streamed answer text into thinking.
+              // Only tool_start may promote already-streamed narration to thinking.
               turn.openToolCallIds.delete(action.id);
               turn.emit({
                 type: "tool_end",
@@ -4226,7 +4464,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, request.provider.preset === "agy" ? withAgyCreditCheck(emit) : emit, reattachState);
+      await this.runUnlocked(request, emit, reattachState);
     } finally {
       releaseSessionLock?.();
     }
@@ -4234,9 +4472,18 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
   private async runUnlocked(
     request: RuntimeLaunchRequest,
-    emit: (event: RuntimeEvent) => void,
+    forward: (event: RuntimeEvent) => void,
     reattachState?: BrokerAdapterAttachState,
   ): Promise<void> {
+    let completedUsage: RuntimeContextUsage | undefined;
+    const deliver = (event: RuntimeEvent) => {
+      if (event.type === "completed" && completedUsage) {
+        try { request.onContextUsage?.(completedUsage); } catch { /* Optional telemetry. */ }
+      }
+      forward(event);
+    };
+    // An apparent completion may still be an AGY credit failure.
+    const emit = request.provider.preset === "agy" ? withAgyCreditCheck(deliver) : deliver;
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
       return;
@@ -4371,7 +4618,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       fallbackLastText: reattachState?.fallbackLastText ?? "",
       thoughtBuffer: reattachState?.thoughtBuffer ?? "",
       acceptingPromptUpdates: Boolean(reattachState),
+      promptPending: () => entry.pending.has(activePromptRpcId),
       detachedForRestart: false,
+      seenToolCallIds: new Set(reattachState?.seenToolCallIds ?? reattachState?.openToolCallIds ?? []),
       openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
       rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
@@ -4423,6 +4672,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           collectedText: turn.collectedText,
           fallbackLastText: turn.fallbackLastText,
           thoughtBuffer: turn.thoughtBuffer,
+          seenToolCallIds: [...turn.seenToolCallIds],
           openToolCallIds: [...turn.openToolCallIds],
           rejectedToolCallIds: [...turn.rejectedToolCallIds],
           ...(sessAllowed?.size ? { sessionAllowedKeys: [...sessAllowed] } : {}),
@@ -4432,6 +4682,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     };
 
     const promptActiveSession = async (prompt: Record<string, unknown>[]) => {
+      turn.contextUsage = undefined;
       turn.acceptingPromptUpdates = true;
       activePromptRpcId = entry.nextRpcId;
       registerBrokerDetach();
@@ -4543,7 +4794,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.2" },
+            clientInfo: { name: "keyline", version: "0.4.3" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
@@ -4602,8 +4853,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           || entry.sessionMcpTokens.get(request.resumeSessionId!) === currentMcpToken;
 
         let resumedSession = false;
+        // A warm worker can retain the session after an unsuccessful MCP reload.
+        // Keep that fallback's full instructions even when its ID is unchanged.
+        let confirmedSessionId: string | undefined;
         if (alreadyKnown && mcpTokenUnchanged) {
           activeSessionId = request.resumeSessionId!;
+          confirmedSessionId = activeSessionId;
           resumedSession = true;
         } else if (request.resumeSessionId) {
           if (entry.supportsSessionResume) {
@@ -4614,6 +4869,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 mcpServers,
               }) as { sessionId?: string } | undefined;
               activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
+              confirmedSessionId = resumed?.sessionId ?? request.resumeSessionId;
               resumedSession = true;
             } catch {
               // Fall through to `session/load` below.
@@ -4621,7 +4877,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }
           if (!resumedSession) {
             try {
-              await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
+              const loaded = await this.rpc(entry, "session/load", {
+                sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers,
+              }) as { sessionId?: string } | undefined;
+              confirmedSessionId = loaded?.sessionId ?? request.resumeSessionId;
               activeSessionId = request.resumeSessionId;
               resumedSession = true;
             } catch {
@@ -4652,14 +4911,25 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           throw new Error(request.signal.aborted ? "运行已停止。" : "Gemini 未完成 Keyline 工具加载，未提交本轮请求。请检查 MCP 连接后重试。");
         }
         const acpModelOverride = typeof cfg.model === "string" ? cfg.model.trim() : "";
+        let appliedModel: string | undefined;
         if (acpModelOverride) {
           try {
-            await this.rpc(entry, "session/set_model", { sessionId: activeSessionId, modelId: acpModelOverride });
+            const selected = await this.rpc(entry, "session/set_model", {
+              sessionId: activeSessionId, modelId: acpModelOverride,
+            }) as { currentModelId?: string; modelId?: string; success?: boolean } | undefined;
+            // An empty successful response acknowledges the requested model.
+            if (selected && typeof selected === "object" && selected.success !== false) {
+              appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
+            }
           } catch {
-            // Best-effort: some ACP servers configure model exclusively via their own local settings.
+            // Ordinary sessions can use local settings. Do not claim the rejected model was selected.
           }
         }
-        emit({ type: "session_bound", externalSessionId: activeSessionId, ...(acpModelOverride ? { model: acpModelOverride } : {}) });
+        if (request.requireRoutedModel && appliedModel !== acpModelOverride) {
+          emit({ type: "failed", error: "ACP 未能应用经济档模型，本轮未发送。请检查引擎的可用模型和预算设置。", recoverable: false });
+          return;
+        }
+        emit({ type: "session_bound", externalSessionId: activeSessionId, ...(appliedModel ? { model: appliedModel } : {}) });
         if (request.resumeSessionId) {
           emit({
             type: "session_resume_status",
@@ -4674,12 +4944,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           resumedSession ? activeSessionId : undefined,
           acpSystemDigest,
         );
-        const effectiveAcpRequest = (!resumedSession && request.resumeFallbackContext?.trim())
-          ? {
-              ...request,
-              turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
-            }
-          : request;
+        const effectiveAcpRequest = !resumedSession ? withResumeFallback(request)
+          : confirmedSessionId && confirmedSessionId === request.resumeSessionId && request.resumedPrompt?.trim()
+            ? { ...request, prompt: request.resumedPrompt }
+            : request;
         const promptBlocks: Record<string, unknown>[] = [
           {
             type: "text",
@@ -4815,6 +5083,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
 
+      // Cancellation can deliver partial text as a completed reply above.
+      if (stopReason === "end_turn" || stopReason === "max_tokens" || stopReason === "max_turn_requests") {
+        completedUsage = turn.contextUsage;
+      }
       if (directReplyText) {
         emit({ type: "completed", finalText: directReplyText });
         return;

@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installerHtml } from "./installer-ui.mjs";
-import { nodeEntitlements, verifyAgentRuntimes } from "./dev-macos.mjs";
+import { nodeEntitlements, verifyReleaseRuntimes } from "./dev-macos.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const sources = join(root, "installer/macos");
@@ -24,7 +24,8 @@ const arches = archs[target];
 const helperId = "dev.keyline.installer";
 const appId = "dev.keyline.launcher";
 const nodeId = appId + ".node";
-const signApp = process.argv.includes("--sign-app");
+const signAndPackage = process.argv.includes("--sign-and-package");
+const signApp = signAndPackage || process.argv.includes("--sign-app");
 const { APPLE_SIGNING_IDENTITY: identity, APPLE_TEAM_ID: teamId, APPLE_ID: appleId,
   APPLE_PASSWORD: password, APPLE_NOTARY_PROFILE: profile, KEYLINE_SIGNING_KEYCHAIN: keychain } = process.env;
 // Signing inputs are only needed by their respective tools.
@@ -50,7 +51,7 @@ function sign(path, flags = []) {
 }
 
 function notarize(path, work) {
-  const submission = join(work, "submit.zip");
+  const submission = join(work, path === app ? "submit-app.zip" : "submit-installer.zip");
   run("ditto", ["-c", "-k", "--keepParent", path, submission]);
   const auth = profile ? ["--keychain-profile", profile] : ["--apple-id", appleId, "--team-id", team, "--password", password];
   const call = (...args) => JSON.parse(run("xcrun", ["notarytool", ...args, "--output-format", "json", ...auth], true));
@@ -103,10 +104,10 @@ function bundle(work) {
   }
   checkSignature(node, nodeId);
   checkSignature(app, appId);
-  verifyAgentRuntimes(app, work);
+  verifyReleaseRuntimes(app, work, arches);
   if (signApp) notarize(app, work);
   verifyTicket(app);
-  if (signApp) return;
+  if (signApp && !signAndPackage) return;
   const helper = join(work, "Install Keyline.app");
   const contents = join(helper, "Contents");
   for (const dir of ["Resources", "MacOS", "Helpers"]) mkdirSync(join(contents, dir), { recursive: true });

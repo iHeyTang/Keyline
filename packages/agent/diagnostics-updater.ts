@@ -15,8 +15,15 @@ import {
 } from "./budget-router.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KEYLINE_APP_VERSION = "0.4.2";
+export const KEYLINE_APP_VERSION = "0.4.3";
 export const APP_UPDATE_FEED_SETTING_KEY = "app.update_feed_url";
+const OFFICIAL_UPDATE_ORIGIN = "https://keyline.iheytang.com";
+const OFFICIAL_UPDATE_FEED_URL = `${OFFICIAL_UPDATE_ORIGIN}/v1/meta/region`;
+const OFFICIAL_INSTALLERS: Record<string, string> = {
+  "darwin-aarch64": "Keyline-Setup-aarch64-apple-darwin.zip",
+  "darwin-x86_64": "Keyline-Setup-x86_64-apple-darwin.zip",
+  "windows-x86_64": "Keyline-Setup-x86_64-pc-windows-msvc.exe",
+};
 
 export interface AppUpdateCheckResult {
   currentVersion: string;
@@ -26,7 +33,7 @@ export interface AppUpdateCheckResult {
   publishedAt?: string;
   downloadUrl?: string;
   feedUrl?: string;
-  status: "up_to_date" | "update_available" | "unconfigured" | "error";
+  status: "up_to_date" | "update_available" | "error";
   message: string;
 }
 
@@ -119,15 +126,7 @@ export async function checkForAppUpdate(options: {
   fetchImpl?: typeof fetch;
 } = {}): Promise<AppUpdateCheckResult> {
   const currentVersion = (options.currentVersion || KEYLINE_APP_VERSION).trim();
-  const feedUrl = (options.feedUrl || process.env.KEYLINE_UPDATE_FEED_URL || "").trim();
-  if (!feedUrl) {
-    return {
-      currentVersion,
-      updateAvailable: false,
-      status: "unconfigured",
-      message: `当前版本 v${currentVersion}。未配置更新源地址（可在下方填入 GitHub Releases 或 latest.json 更新清单 URL）。`,
-    };
-  }
+  const feedUrl = options.feedUrl?.trim() || process.env.KEYLINE_UPDATE_FEED_URL?.trim() || OFFICIAL_UPDATE_FEED_URL;
   if (!/^https?:\/\/\S+$/i.test(feedUrl)) {
     return {
       currentVersion,
@@ -157,28 +156,33 @@ export async function checkForAppUpdate(options: {
       };
     }
     const payload = (await resp.json()) as Record<string, unknown>;
-    // Support both Tauri `latest.json` (`{ version, notes, pub_date, platforms }`) and GitHub Releases API (`{ tag_name, body, published_at, html_url }`)
-    const rawVersion = typeof payload.version === "string"
-      ? payload.version
-      : typeof payload.tag_name === "string"
-        ? payload.tag_name
-        : "";
-    const latestVersion = rawVersion.trim().replace(/^v/i, "");
-    if (!latestVersion) {
+    const officialFeed = feedUrl === OFFICIAL_UPDATE_FEED_URL;
+    // The official site reads the desktop release mirror version. Custom feeds
+    // continue to use the Tauri manifest or GitHub Releases API format.
+    const publicSite = payload.publicSite && typeof payload.publicSite === "object" ? payload.publicSite : {};
+    const officialVersion = "releaseVersion" in publicSite ? publicSite.releaseVersion : undefined;
+    const customVersion = typeof payload.version === "string" ? payload.version : payload.tag_name;
+    const rawVersion = officialFeed ? officialVersion : customVersion;
+    const latestVersion = typeof rawVersion === "string" ? rawVersion.trim().replace(/^v/i, "") : "";
+    if (!latestVersion || (officialFeed && (payload.ok !== true || !/^\d+\.\d+\.\d+$/.test(latestVersion)))) {
       return {
         currentVersion,
         updateAvailable: false,
         feedUrl,
         status: "error",
-        message: "更新清单缺少有效的版本号字段（version / tag_name）。",
+        message: "更新清单缺少有效的版本号。",
       };
     }
 
     const pKey = platformKey(options.platform ?? process.platform, options.arch ?? process.arch);
     const platforms = payload.platforms as Record<string, { url?: string }> | undefined;
-    let downloadUrl = platforms?.[pKey]?.url
-      || (typeof payload.html_url === "string" ? payload.html_url : undefined)
-      || (typeof payload.url === "string" ? payload.url : undefined);
+    const mirrorAvailable = "downloadMirror" in publicSite && publicSite.downloadMirror === "oss";
+    const installer = mirrorAvailable ? OFFICIAL_INSTALLERS[pKey] : undefined;
+    let downloadUrl = officialFeed
+      ? (installer ? `${OFFICIAL_UPDATE_ORIGIN}/downloads/latest/${installer}` : `${OFFICIAL_UPDATE_ORIGIN}/#download`)
+      : platforms?.[pKey]?.url
+        || (typeof payload.html_url === "string" ? payload.html_url : undefined)
+        || (typeof payload.url === "string" ? payload.url : undefined);
     if (downloadUrl && !/^https?:\/\/\S+$/i.test(downloadUrl)) {
       downloadUrl = undefined;
     }

@@ -1,3 +1,4 @@
+import { withoutWorkbenchReference } from "../../packages/agent/workbench-reference.ts";
 import type {
   Artifact,
   BackgroundTask,
@@ -20,6 +21,7 @@ export function stripLegacyAttachmentDisplayText(
   hasAttachments: boolean,
   emptyTextFlag?: boolean,
 ): string {
+  text = withoutWorkbenchReference(text);
   if (!hasAttachments) return text;
   if (emptyTextFlag) return "";
   const trimmed = text.trim();
@@ -225,7 +227,7 @@ export function extractMatterQueueDockState(params: {
     }
     const attachmentNames = readAttachmentNames(linkedMail);
     const hasAttachments = attachments.length > 0 || attachmentNames.length > 0;
-    const rawText = (linkedMail?.body || linkedMail?.title || followup.title || "").trim();
+    const rawText = withoutWorkbenchReference(linkedMail?.body || linkedMail?.title || followup.title || "").trim();
     const text = stripLegacyAttachmentDisplayText(
       rawText,
       hasAttachments,

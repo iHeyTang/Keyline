@@ -98,20 +98,36 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 
 @class KeylineBrowserHost;
 
+static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
+
 @interface KeylineTabDelegate : NSObject <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
 @property (nonatomic, assign) BOOL preview;
 @property (nonatomic, copy, nullable) NSString *profileId;
 - (void)keepPreview;
+- (void)keepAfterGesture;
+- (void)noteUserInteraction;
 @property (nonatomic, copy) NSString *tabId;
 @property (nonatomic, weak) WKWebView *webView;
 @property (nonatomic, weak) KeylineBrowserHost *host;
 @property (nonatomic, assign) BOOL observing;
+@property (nonatomic, strong, nullable) NSTimer *idleTimer;
+@property (nonatomic, assign) BOOL detached;
+@property (nonatomic, assign) BOOL documentLost;
+@property (nonatomic, assign) NSUInteger documentGeneration;
+@property (nonatomic, assign) NSTimeInterval lastAutoReload;
+@property (nonatomic, assign) NSTimeInterval lastUserInteractTime;
+@property (nonatomic, assign) BOOL sentGestureKeep;
 @property (nonatomic, copy, nullable) NSString *lastFaviconHintUrl;
 - (instancetype)initWithTabId:(NSString *)tabId webView:(WKWebView *)webView host:(KeylineBrowserHost *)host;
 - (void)startObserving;
 - (void)stopObserving;
 - (void)emitMeta;
 - (void)captureFaviconHints;
+- (void)cancelIdleTimer;
+- (void)scheduleIdleTimer;
+- (void)prepareForAccess;
+- (void)recoverDocumentIfNeeded;
+- (BOOL)prepareForDocumentAccess;
 @end
 
 @interface KeylineBrowserHost : NSObject
@@ -124,7 +140,6 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
 @property (nonatomic, assign) BOOL viewportVisible;
 @property (nonatomic, assign) NSRect viewportDomRect;
 @property (nonatomic, strong, nullable) id localEventMonitor;
-@property (nonatomic, assign) NSTimeInterval lastUserInteractTime;
 @property (nonatomic, assign) BOOL observingHostFrame;
 + (instancetype)shared;
 - (void)attachHostWebView:(NSView *)hostWv;
@@ -157,6 +172,29 @@ static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
 - (void)keepPreview {
     if (!_preview) return;
     _preview = NO;
+    _sentGestureKeep = YES;
+    keyline_emit_browser_event(@{@"type": @"user_interact", @"tabId": _tabId});
+}
+
+- (void)keepAfterGesture {
+    if (_preview) {
+        [self keepPreview];
+        return;
+    }
+    // Scrolling or navigating protects the tab without pausing the agent.
+    if (_sentGestureKeep) return;
+    _sentGestureKeep = YES;
+    keyline_emit_browser_event(@{@"type": @"user_edit", @"tabId": _tabId});
+}
+
+- (void)noteUserInteraction {
+    if (_preview) {
+        [self keepPreview];
+        return;
+    }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (_lastUserInteractTime && now - _lastUserInteractTime < 0.25) return;
+    _lastUserInteractTime = now;
     keyline_emit_browser_event(@{@"type": @"user_interact", @"tabId": _tabId});
 }
 
@@ -183,6 +221,7 @@ static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
 }
 
 - (void)stopObserving {
+    [self cancelIdleTimer];
     if (!_observing || _webView == nil) {
         _observing = NO;
         return;
@@ -201,6 +240,82 @@ static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
     [self stopObserving];
 }
 
+- (void)cancelIdleTimer {
+    [_idleTimer invalidate];
+    _idleTimer = nil;
+}
+
+// Keep the actual WKWebView (including navigation history and unsaved edits).
+// WebKit can suspend an idle view only after it leaves the window hierarchy.
+- (void)detachFromBackstage {
+    [self cancelIdleTimer];
+    _detached = YES;
+    [_webView removeFromSuperview];
+}
+
+- (void)checkIdle:(NSTimer *)timer {
+    WKWebView *wv = _webView;
+    if (_idleTimer != timer || !wv || wv.superview != _host.backstageView) return;
+    if (wv.isLoading) {
+        [self scheduleIdleTimer];
+        return;
+    }
+    if (_documentLost) {
+        [self detachFromBackstage];
+        return;
+    }
+    __weak KeylineTabDelegate *weakSelf = self;
+    [wv requestMediaPlaybackStateWithCompletionHandler:^(WKMediaPlaybackState state) {
+        KeylineTabDelegate *tab = weakSelf;
+        WKWebView *view = tab.webView;
+        // An eval, navigation, reveal or close supersedes this asynchronous check.
+        if (tab.idleTimer != timer || !view || view.superview != tab.host.backstageView) return;
+        if (view.isLoading || state == WKMediaPlaybackStatePlaying ||
+            view.cameraCaptureState != WKMediaCaptureStateNone ||
+            view.microphoneCaptureState != WKMediaCaptureStateNone) {
+            [tab scheduleIdleTimer];
+            return;
+        }
+        [tab detachFromBackstage];
+    }];
+}
+
+- (void)scheduleIdleTimer {
+    [self cancelIdleTimer];
+    if (_detached || !_webView || _webView.superview != _host.backstageView) return;
+    __weak KeylineTabDelegate *weakSelf = self;
+    _idleTimer = [NSTimer timerWithTimeInterval:kBackgroundTabIdleSeconds repeats:NO block:^(NSTimer *timer) {
+        [weakSelf checkIdle:timer];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_idleTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)prepareForAccess {
+    if (_detached) {
+        _detached = NO;
+        [_host layoutTabs];
+    }
+    [self scheduleIdleTimer];
+}
+
+- (void)recoverDocumentIfNeeded {
+    // A crashing page or a failed reload must not turn the host's readyState
+    // polling into a reload loop. Explicit user navigation still works.
+    if (!_documentLost || _webView.isLoading) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (_lastAutoReload && now - _lastAutoReload < kBackgroundTabIdleSeconds) return;
+    _lastAutoReload = now;
+    [_webView reload];
+}
+
+- (BOOL)prepareForDocumentAccess {
+    [self prepareForAccess];
+    if (!_documentLost) return YES;
+    // Never queue an action intended for the previous document on its replacement.
+    [self recoverDocumentIfNeeded];
+    return NO;
+}
+
 - (void)emitMeta {
     WKWebView *wv = _webView;
     if (wv == nil || _tabId.length == 0) {
@@ -213,6 +328,8 @@ static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
         @"tabId": _tabId,
         @"url": urlStr,
         @"title": titleStr,
+        @"documentLost": @(_documentLost),
+        @"documentGeneration": @(_documentGeneration),
         @"isLoading": @(wv.isLoading),
         @"progress": @(wv.estimatedProgress),
         @"canGoBack": @(wv.canGoBack),
@@ -349,6 +466,7 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
+    _documentLost = NO;
     [self emitMeta];
 }
 
@@ -361,7 +479,14 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
 }
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    [webView reload];
+    _documentGeneration++;
+    _documentLost = YES;
+    [self emitMeta];
+    if (![_host isTabVisibleInViewport:_tabId]) {
+        [self detachFromBackstage];
+        return;
+    }
+    [self recoverDocumentIfNeeded];
 }
 
 - (nullable WKWebView *)webView:(WKWebView *)webView
@@ -494,7 +619,6 @@ bool keyline_browser_press_hit(CGEventRef event) {
         _delegates = [NSMutableDictionary dictionary];
         _viewportVisible = NO;
         _viewportDomRect = NSZeroRect;
-        _lastUserInteractTime = 0;
         _observingHostFrame = NO;
     }
     return self;
@@ -532,7 +656,7 @@ bool keyline_browser_press_hit(CGEventRef event) {
                 if (targetsWebView && (event.type != NSEventTypeScrollWheel ||
                     (event.momentumPhase == NSEventPhaseNone &&
                     (event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0)))) {
-                    [delegate keepPreview];
+                    [delegate keepAfterGesture];
                 }
                 return event;
             }
@@ -554,16 +678,16 @@ bool keyline_browser_press_hit(CGEventRef event) {
                         || [chars isEqualToString:@"3"]
                         || [chars isEqualToString:@"4"]) {
                         if ([chars isEqualToString:@"r"]) {
-                            [delegate keepPreview];
+                            [delegate keepAfterGesture];
                             [activeWv reload];
                             return nil;
                         }
                         if ([chars isEqualToString:@"["]) {
-                            if (activeWv.canGoBack) { [delegate keepPreview]; [activeWv goBack]; }
+                            if (activeWv.canGoBack) { [delegate keepAfterGesture]; [activeWv goBack]; }
                             return nil;
                         }
                         if ([chars isEqualToString:@"]"]) {
-                            if (activeWv.canGoForward) { [delegate keepPreview]; [activeWv goForward]; }
+                            if (activeWv.canGoForward) { [delegate keepAfterGesture]; [activeWv goForward]; }
                             return nil;
                         }
                         if (strongSelf.hostWebView != nil && ([chars isEqualToString:@"l"] || [chars isEqualToString:@"k"])) {
@@ -580,23 +704,7 @@ bool keyline_browser_press_hit(CGEventRef event) {
                 targetsWebView = YES;
             }
         }
-        if (targetsWebView && delegate.preview) {
-            // Never drop the first interaction just because another tab was
-            // touched inside the shared 250 ms throttle window.
-            [delegate keepPreview];
-        } else if (targetsWebView) {
-            NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-            if (now - strongSelf.lastUserInteractTime >= 0.25) {
-                strongSelf.lastUserInteractTime = now;
-                NSString *tid = [strongSelf.activeTabId copy];
-                if (tid.length > 0) {
-                    keyline_emit_browser_event(@{
-                        @"type": @"user_interact",
-                        @"tabId": tid,
-                    });
-                }
-            }
-        }
+        if (targetsWebView) [delegate noteUserInteraction];
         return event;
     }];
 }
@@ -693,16 +801,14 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     }
     WKWebView *existing = _tabs[tabId];
     if (existing != nil) {
-        if (urlString.length > 0) {
-            NSURL *url = [NSURL URLWithString:urlString];
-            if (url != nil) {
-                [existing loadRequest:[NSURLRequest requestWithURL:url]];
-            }
-        }
+        [self navigateTab:tabId action:@"url" urlString:urlString];
         return existing;
     }
 
     WKWebViewConfiguration *config = [[WKWebViewConfiguration alloc] init];
+    if (@available(macOS 14.0, *)) {
+        config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicySuspend;
+    }
     config.websiteDataStore = keyline_data_store_for_profile(profileId);
     config.defaultWebpagePreferences.allowsContentJavaScript = YES;
     config.preferences.javaScriptCanOpenWindowsAutomatically = YES;
@@ -770,6 +876,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     if (wv == nil) {
         return NO;
     }
+    [_delegates[tabId] prepareForAccess];
     if ([action isEqualToString:@"url"]) {
         if (urlString.length == 0) {
             return NO;
@@ -870,12 +977,8 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
         [_backstageView removeFromSuperview];
         [superview addSubview:_backstageView positioned:NSWindowBelow relativeTo:hostWv];
     }
-    CGFloat backstageW = MAX(hostFrame.size.width, 1024.0);
-    CGFloat backstageH = MAX(hostFrame.size.height, 720.0);
-    NSRect desiredBackstage = NSMakeRect(-20000.0, -20000.0, backstageW, backstageH);
-    if (!NSEqualRects(_backstageView.frame, desiredBackstage)) {
-        _backstageView.frame = desiredBackstage;
-    }
+    // Keep the offscreen viewport at 1280 × 800. Resizing the workspace must
+    // neither resize every background document nor wake an idle tab.
 
     BOOL showActive = _viewportVisible
         && _activeTabId != nil
@@ -910,10 +1013,14 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
             continue;
         }
         BOOL isActiveVisible = showActive && [tid isEqualToString:_activeTabId];
+        KeylineTabDelegate *delegate = _delegates[tid];
         if (isActiveVisible) {
+            [delegate cancelIdleTimer];
+            delegate.detached = NO;
             if (wv.superview != superview) {
                 [wv removeFromSuperview];
                 [superview addSubview:wv positioned:NSWindowAbove relativeTo:hostWv];
+                [delegate recoverDocumentIfNeeded];
             } else {
                 NSArray<NSView *> *subs = superview.subviews;
                 NSUInteger hostIdx = [subs indexOfObject:hostWv];
@@ -929,6 +1036,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
             wv.hidden = NO;
             wv.alphaValue = 1.0;
         } else {
+            if (delegate.detached) continue;
             if (wv.superview != _backstageView) {
                 if (_hostWindow != nil) {
                     NSResponder *fr = _hostWindow.firstResponder;
@@ -939,6 +1047,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
                 [wv removeFromSuperview];
                 [_backstageView addSubview:wv];
             }
+            if (!delegate.idleTimer) [delegate scheduleIdleTimer];
             NSRect bgFrame = _backstageView.bounds;
             if (!NSEqualRects(wv.frame, bgFrame)) {
                 wv.frame = bgFrame;
@@ -1166,6 +1275,10 @@ void keyline_browser_eval_tab(
             cb(ctx, NULL, "Target browser tab does not exist");
             return;
         }
+        if (![[KeylineBrowserHost shared].delegates[tabId] prepareForDocumentAccess]) {
+            cb(ctx, NULL, KL_TR(@"网页进程已终止，恢复后请重新调用 browser_snapshot。", @"Page process terminated. Use browser_snapshot after recovery.").UTF8String);
+            return;
+        }
         [wv evaluateJavaScript:script completionHandler:^(id _Nullable result, NSError * _Nullable error) {
             @autoreleasepool {
                 if (error != nil) {
@@ -1208,6 +1321,10 @@ void keyline_browser_snapshot_tab(
         WKWebView *wv = [KeylineBrowserHost shared].tabs[tabId];
         if (wv == nil) {
             cb(ctx, NULL, 0, "Target browser tab does not exist");
+            return;
+        }
+        if (![[KeylineBrowserHost shared].delegates[tabId] prepareForDocumentAccess]) {
+            cb(ctx, NULL, 0, KL_TR(@"网页进程已终止，恢复后请重新调用 browser_snapshot。", @"Page process terminated. Use browser_snapshot after recovery.").UTF8String);
             return;
         }
         WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];

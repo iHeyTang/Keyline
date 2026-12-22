@@ -2,6 +2,7 @@ import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
   boundText,
   errorMessage,
@@ -16,7 +17,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
@@ -43,6 +44,7 @@ import {
 } from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeLaunchRequest,
   RuntimeSteerHandler,
@@ -93,14 +95,11 @@ function readTokenTotals(raw: Record<string, unknown> | undefined): CodexTokenTo
   const num = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
   const inputTokens = num(raw.inputTokens ?? raw.input_tokens);
-  const cachedInputTokens = num(raw.cachedInputTokens ?? raw.cached_input_tokens ?? raw.cacheReadTokens);
-  const cacheWriteTokens = num(raw.cacheWriteInputTokens ?? raw.cache_write_input_tokens ?? raw.cacheWriteTokens);
   const outputTokens = num(raw.outputTokens ?? raw.output_tokens);
   const reasoningTokens = num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens ?? raw.reasoningTokens);
   const out: CodexTokenTotals = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...extractCacheUsage(raw),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
@@ -207,7 +206,11 @@ export function computeCodexTurnUsageDelta(
         } else if (prevCached) {
           state.baseline = { ...prevCached };
         } else {
-          state.baseline = {};
+          // A cold resume with only a lifetime counter cannot tell us the first
+          // request's cost. Count only subsequent, measurable increments.
+          state.baseline = { ...total };
+          state.baselineLocked = true;
+          return undefined;
         }
       } else {
         state.baseline = {};
@@ -252,6 +255,8 @@ export interface CodexAppServerLaunchOptions {
   systemInstructions?: string;
   /** Per-turn user prompt sent in `turn/start` (without duplicating systemInstructions). */
   turnPrompt?: string;
+  /** Same per-turn context with the shorter request for an exact thread resume. */
+  resumedTurnPrompt?: string;
   /** Fallback full prompt used only if an older Codex binary rejects `developerInstructions`. */
   fullPrompt: string;
   extraMcpServers: readonly AgentMcpServerConfig[];
@@ -585,7 +590,17 @@ function extractCodexRateLimitEvent(
   };
 }
 
-function extractCodexItemToolInfo(item: Record<string, unknown>): {
+// Exit 1 is a normal empty result for a standalone search. Require agreement
+// with Codex's parsed action and exclude shell composition and redirection.
+function isEmptySearch(command: string, actions: unknown): boolean {
+  if (!Array.isArray(actions) || actions.length !== 1) return false;
+  const action = asRecord(actions[0]);
+  if (action?.type !== "search" || typeof action.query !== "string" || !action.query) return false;
+  const source = unwrapSingleOuterShellInvocation(command);
+  return /^(?:rg|grep)(?:[ \t]+(?:'[^'\r\n]*'|[^\s'"\\;&|()<>$`]+))+$/u.test(source);
+}
+
+export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   id: string;
   name: string;
   label?: string;
@@ -600,15 +615,18 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
     const command = typeof item.command === "string" ? item.command : "";
     const statusRaw = String(item.status ?? "");
     const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
-    const failed = statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0);
     const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+    const noMatches = exitCode === 1 && !output && (statusRaw === "failed" || statusRaw === "completed")
+      && isEmptySearch(command, item.commandActions);
+    const failed = !noMatches && (statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0));
     return {
       id,
       name: "command_execution",
       label: command ? boundText(command.replace(/\s+/g, " ").trim(), 96) : "执行命令",
       ...(command ? { input: boundText(command, 1_600) } : {}),
-      ...(output ? { output: boundText(output, 2_400) } : {}),
-      ...(failed && !output ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
+      ...(noMatches ? { output: "未找到匹配项（退出码 1）" } : output ? { output: boundText(output, 2_400) } : {}),
+      // Long CLI frames are clipped before the exit code reaches the event log.
+      ...(failed ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -632,10 +650,10 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
     const server = typeof item.server === "string" ? item.server : "mcp";
     const tool = typeof item.tool === "string" ? item.tool : "tool";
     const statusRaw = String(item.status ?? "");
-    const failed = statusRaw === "failed" || Boolean(item.error);
     const errObj = asRecord(item.error);
     const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
     const resultObj = asRecord(item.result);
+    const failed = statusRaw === "failed" || Boolean(item.error) || resultObj?.isError === true;
     const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
     return {
       id,
@@ -789,7 +807,7 @@ export async function runCodexViaAppServer(
   const stderrLines = child ? createInterface({ input: child.stderr, crlfDelay: Infinity }) : undefined;
 
   let nextRpcId = reattachState?.nextRpcId ?? 1;
-  const pendingRpc = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  const pendingRpc = new Map<number, { method: string; resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let alive = true;
   let timedOut = false;
   let detachedForRestart = false;
@@ -803,10 +821,15 @@ export async function runCodexViaAppServer(
   let stderrTail = reattachState?.stderrTail ?? "";
   let lastTurnError = "";
   let turnFinished = false;
+  // A current sample and a historical resume snapshot can both precede the
+  // turn/start reply. Match the server-confirmed turn only at completion.
+  const contextByTurn = request.onContextUsage ? new Map<string, RuntimeContextUsage>() : undefined;
   let turnStartedForUsage = Boolean(reattachState);
   const turnUsageState: CodexTurnUsageTrackerState = {
     resumedExistingThread: Boolean(reattachState?.turnUsageState?.resumedExistingThread),
     ...(reattachState?.turnUsageState?.baseline ? { baseline: { ...reattachState.turnUsageState.baseline } } : {}),
+    baselineLocked: reattachState?.turnUsageState?.baselineLocked ?? Boolean(reattachState?.turnUsageState?.baseline),
+    lastOnlyAccumulated: reattachState?.turnUsageState?.fallbackTurnDelta,
   };
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
@@ -841,7 +864,7 @@ export async function runCodexViaAppServer(
         return;
       }
       const id = nextRpcId++;
-      pendingRpc.set(id, { resolve, reject });
+      pendingRpc.set(id, { method, resolve, reject });
       sendFrame({ jsonrpc: "2.0", id, method, params });
     });
 
@@ -935,6 +958,27 @@ export async function runCodexViaAppServer(
     if (isSubAgentTurn(params)) return true;
     const turnId = extractNotificationTurnId(params);
     return Boolean(activeTurnId && turnId && turnId !== activeTurnId);
+  };
+
+  const reportUsage = (payload: Record<string, unknown>, beforeTurnStart: boolean) => {
+    const usage = computeCodexTurnUsageDelta(payload, turnUsageState, {
+      threadId: activeThreadId || request.resumeSessionId,
+      beforeTurnStart,
+    });
+    if (usage) emit({ type: "usage", usage });
+  };
+
+  // The resume snapshot can arrive *after* sending turn/start. Wait for a
+  // server-confirmed turn ID to distinguish it from early current-turn data.
+  const pendingUsage: { turnId: string; payload: Record<string, unknown> }[] = [];
+  const confirmTurn = (turn: Record<string, unknown> | undefined) => {
+    if (typeof turn?.id === "string" && turn.id.trim()) activeTurnId = turn.id.trim();
+    turnStartedForUsage = true;
+    for (const { turnId, payload } of pendingUsage) {
+      if (turnId === activeTurnId) reportUsage(payload, false);
+      else if (!turnUsageState.baselineLocked) reportUsage(payload, true);
+    }
+    pendingUsage.length = 0;
   };
 
   let timeoutReason: RuntimeTimeoutReason | null = null;
@@ -1460,6 +1504,9 @@ export async function runCodexViaAppServer(
         const errObj = frame.error as { message?: unknown };
         waiter.reject(new Error(String(errObj.message ?? JSON.stringify(frame.error))));
       } else {
+        // Process the acknowledgment synchronously. Several frames may share
+        // the same stdout chunk, and older servers omit turn/started.
+        if (waiter.method === "turn/start") confirmTurn(asRecord(asRecord(frame.result)?.turn));
         waiter.resolve(frame.result);
       }
       return;
@@ -1615,14 +1662,27 @@ export async function runCodexViaAppServer(
     }
 
     if (method === "thread/tokenUsage/updated") {
-      if (isForeignThread(params)) return;
+      if (isForeignNotification(params)) return;
       const tokenUsage = asRecord(params.tokenUsage);
-      const usage = computeCodexTurnUsageDelta(tokenUsage, turnUsageState, {
-        threadId: activeThreadId || request.resumeSessionId,
-        beforeTurnStart: !turnStartedForUsage,
-      });
-      if (usage && Object.keys(usage).length > 0) {
-        emit({ type: "usage", usage });
+      if (!tokenUsage) return;
+      const turnId = extractNotificationTurnId(params);
+      if (contextByTurn && !turnFinished && turnId && activeThreadId && extractNotificationThreadId(params) === activeThreadId) {
+        // Compaction can shrink the latest input even as billed totals rise.
+        const last = asRecord(tokenUsage.last);
+        const inputTokens = last?.inputTokens ?? last?.input_tokens;
+        const windowTokens = tokenUsage.modelContextWindow ?? tokenUsage.model_context_window;
+        if (typeof inputTokens === "number" && Number.isSafeInteger(inputTokens) && inputTokens > 0) {
+          contextByTurn.set(turnId, {
+            inputTokens,
+            ...(typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0
+              ? { windowTokens } : {}),
+          });
+        }
+      }
+      if (!turnStartedForUsage && turnUsageState.resumedExistingThread && turnId) {
+        pendingUsage.push({ turnId, payload: tokenUsage });
+      } else {
+        reportUsage(tokenUsage, !turnStartedForUsage);
       }
       return;
     }
@@ -1647,12 +1707,9 @@ export async function runCodexViaAppServer(
 
     if (method === "turn/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isSubAgentTurn(params)) return;
-      const turn = asRecord(params.turn);
-      if (typeof turn?.id === "string" && turn.id.trim()) {
-        activeTurnId = turn.id.trim();
-        publishSteerHandler();
-      }
+      if (isForeignNotification(params)) return;
+      confirmTurn(asRecord(params.turn));
+      publishSteerHandler();
       return;
     }
 
@@ -1745,6 +1802,8 @@ export async function runCodexViaAppServer(
         turnUsageState: {
           resumedExistingThread: turnUsageState.resumedExistingThread,
           ...(turnUsageState.baseline ? { baseline: { ...turnUsageState.baseline } } : {}),
+          baselineLocked: turnUsageState.baselineLocked,
+          ...(turnUsageState.lastOnlyAccumulated ? { fallbackTurnDelta: { ...turnUsageState.lastOnlyAccumulated } } : {}),
         },
       };
     });
@@ -1798,7 +1857,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.4.2" },
+        clientInfo: { name: "keyline", version: "0.4.3" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
@@ -1892,6 +1951,7 @@ export async function runCodexViaAppServer(
       }
       if (!threadResult) {
         turnUsageState.baseline = undefined;
+        turnUsageState.baselineLocked = false;
         threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
@@ -1912,6 +1972,9 @@ export async function runCodexViaAppServer(
       if (!activeThreadId) {
         throw new Error("Codex App Server 未返回有效的 threadId。");
       }
+      if (request.requireRoutedModel && (!modelOverride || resolvedModel !== modelOverride)) {
+        throw new Error("Codex 未启用指定的经济档模型，本次请求已停止。请检查预算设置中的模型。");
+      }
       emit({
         type: "session_bound",
         externalSessionId: activeThreadId,
@@ -1930,12 +1993,15 @@ export async function runCodexViaAppServer(
       }
 
       // 3. Start turn and wait for turn/completed notification.
-      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
-        ? turnPrompt
+      const turnText = resumedExistingThread && activeThreadId === request.resumeSessionId && options.resumedTurnPrompt
+        ? options.resumedTurnPrompt
+        : turnPrompt;
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnText
+        ? turnText
         : fullPrompt;
-      const effectiveTurnText = (!resumedExistingThread && request.resumeFallbackContext?.trim())
-        ? `${request.resumeFallbackContext.trim()}\n\n${baseTurnText}`
-        : baseTurnText;
+      const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
+        || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined));
+      const effectiveTurnText = fallback ? `${fallback}\n\n${baseTurnText}` : baseTurnText;
       const turnInputs: Record<string, unknown>[] = [
         { type: "text", text: effectiveTurnText, text_elements: [] },
       ];
@@ -1945,8 +2011,7 @@ export async function runCodexViaAppServer(
         }
       }
 
-      turnStartedForUsage = true;
-      const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
         threadId: activeThreadId,
         input: turnInputs,
         cwd: request.cwd,
@@ -1956,10 +2021,6 @@ export async function runCodexViaAppServer(
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         sandboxPolicy: policy.sandboxPolicy,
       }));
-      const startedTurn = asRecord(turnStartRes?.turn);
-      if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
-        activeTurnId = startedTurn.id.trim();
-      }
       registerBrokerDetach();
       publishSteerHandler();
     }
@@ -1997,6 +2058,10 @@ export async function runCodexViaAppServer(
     }
 
     const finalText = collectedText.trim() || fallbackLastText.trim();
+    const contextUsage = contextByTurn?.get(activeTurnId);
+    if (contextUsage && outcome.status === "completed") {
+      try { request.onContextUsage?.(contextUsage); } catch { /* Optional telemetry. */ }
+    }
     emit({ type: "completed", finalText: finalText || "Codex 已完成执行。" });
   } catch (error) {
     if (detachedForRestart) return;

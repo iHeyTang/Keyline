@@ -138,6 +138,8 @@ export interface BrowserTabRevealPayload {
 export type BrowserNativeEvent =
   | {
       type: "meta";
+      documentLost?: boolean;
+      documentGeneration?: number;
       tabId: string;
       url?: string;
       title?: string;

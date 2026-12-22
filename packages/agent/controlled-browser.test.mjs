@@ -1134,9 +1134,22 @@ test("detached browser_takeover resumes via continuation follow-up instead of fl
   assert.equal(followupsAfter.some((f) => f.id === continuation.id), true);
   assert.equal(continuation.status, "queued");
   assert.match(continuation.title, /^承接网页接管：/);
-  assert.match(continuation.text, /browser_snapshot/);
-  assert.match(continuation.text, new RegExp(opened.tabId));
+  assert.match(continuation.text, /browser_tabs.*browser_open.*browser_snapshot/s);
+  assert.doesNotMatch(continuation.text, new RegExp(opened.tabId));
+  assert.match(continuation.text, /不要重复提交/);
   assert.match(continuation.text, /已登录并上传兔子图/);
+
+  // Handback happened after the original task finished. The new task can use
+  // the same browser profile, but cannot access its sibling's live tab.
+  const context = {
+    actor: "agent", runId: "continuation-run", agentId: agent.id,
+    taskId: continuation.id, rootTaskId: matter.id, channelId: DEFAULT_CHANNEL_ID,
+  };
+  assert.deepEqual(manager.listTabs(context), []);
+  await assert.rejects(manager.snapshot({ tabId: opened.tabId, context }), /无权操作/);
+  const fresh = await manager.open({ url: opened.url, context });
+  assert.notEqual(fresh.tabId, opened.tabId);
+  assert.equal((await manager.snapshot({ tabId: fresh.tabId, context })).url, opened.url);
 
   const xrayAfter = store.getMatterXray(matter.id);
   assert.equal(xrayAfter.matter.matterPhase, "running");

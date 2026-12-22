@@ -33,8 +33,8 @@ import type {
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
-import { isIssueMaintenanceRepository, isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
-import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, type DeliveryReview } from "./IssueDelivery";
+import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueRepository, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
+import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, useIssueMaintenanceScope, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
 
@@ -715,6 +715,12 @@ export function SignalFlowEditorModal({
 
   // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
   const selectedEndpoint = sourceEditor?.active(pluginSource, endpoints);
+  const repo = sourceEditor && !sourceEditor.validate(pluginSource) ? issueRepository(pluginSource) : undefined;
+  const {scope: maintenanceScope, pending: maintenancePending} = useIssueMaintenanceScope(
+    open && mode === "manual" && localProcessing && delivery.draft.autoPr && !review,
+    orgId, selectedEndpoint?.id, repo,
+  );
+  const checkingMaintenance = maintenancePending && !!delivery.draft.maintenance;
   const sourceKey = JSON.stringify([sourceKind, pluginSource, selectedEndpoint?.id, folderPath, webUrl, sourceToolId]);
   const previewKey = JSON.stringify([sourceKey, localProcessing, seedExisting, fieldPredicates, textPattern, excludePattern, stagedTemplates,
     projectId, ownerAgentId, targetKind, targetToolId, dedupMode, promptTemplate, aiTriageEnabled, aiTriageInstruction,
@@ -799,7 +805,7 @@ export function SignalFlowEditorModal({
   };
 
   const handleManualSave = async () => {
-    if (dryRunning || saving || unavailable || pickingFolder || delivery.blocked || delivery.busy) return;
+    if (dryRunning || saving || unavailable || pickingFolder || delivery.blocked || delivery.busy || checkingMaintenance) return;
     const problem = sourceError();
     if (!localProcessing && delivery.inspection?.policy && initialFlow && (!sourceEditor || problem) && isIssueSource(sourceKind)) {
       // A missing connection or plugin must not prevent revocation. Keep the saved rule intact.
@@ -835,12 +841,12 @@ export function SignalFlowEditorModal({
         if (localProcessing && (!selectedAgent || !selectedProject || !selectedEndpoint)) {
           throw new Error(tr("请选择有效的账号、本机项目和负责伙伴。", "Select an active account, local project and partner."));
         }
-        const policy = localProcessing ? issuePolicy(delivery.draft) : null;
+        const policy = localProcessing ? issuePolicy(delivery.draft, maintenanceScope) : null;
         if (policy?.maintenance) {
           if (selectedAgent?.runtimeProviderId !== KEYLINE_RUNTIME_ID) {
             throw new Error(tr("请选择使用内置 AI 的负责伙伴。", "Select a partner using built-in AI."));
           }
-          input = { ...input, source: prepareIssueMaintenanceSource(input.source, selectedEndpoint) };
+          input = { ...input, source: prepareIssueMaintenanceSource(input.source, maintenanceScope) };
         }
         if (localProcessing && !selectedProject?.defaultCwd) {
           throw new Error(policy?.maintenance
@@ -850,6 +856,7 @@ export function SignalFlowEditorModal({
         setAcknowledged(false);
         setReview({
           flow: input, policy,
+          maintenanceScope: policy?.maintenance ? maintenanceScope ?? undefined : undefined,
           account: selectedEndpoint ? issueAccount(selectedEndpoint) : "", partner: selectedAgent?.name ?? "",
           project: selectedProject?.name ?? "", directory: selectedProject?.defaultCwd,
           maintenanceRevoked: !!(policy && !policy.maintenance && delivery.inspection?.policy?.maintenance),
@@ -875,6 +882,7 @@ export function SignalFlowEditorModal({
     try {
       const saved = await workspaceRpc<SignalFlowRule>("signal_flow_delivery_save", {
         flow: review.flow, policy: review.policy, orgId,
+        ...(review.maintenanceScope ? {maintenanceRevision: review.maintenanceScope.revision} : {}),
         ...(isEditingExisting ? { editingBase: initialFlow } : {}),
       });
       await Promise.resolve(onSaved(saved));
@@ -1089,7 +1097,7 @@ export function SignalFlowEditorModal({
         <button
           type="button"
           className="pp-onboard-primary-btn pp-org-save-btn"
-          disabled={saving || dryRunning || pickingFolder || delivery.blocked || delivery.busy}
+          disabled={saving || dryRunning || pickingFolder || delivery.blocked || delivery.busy || checkingMaintenance}
           onClick={() => { void (needsPreview ? handleManualDryRun() : handleManualSave()); }}
         >
           {needsPreview ? (dryRunning ? tr("预检中…", "Previewing…") : tr("只读预检", "Read-only preview")) :
@@ -1696,7 +1704,7 @@ export function SignalFlowEditorModal({
           {existingDeliveryFlow && <IssueDeliveryStatus control={delivery} site={issueSite(storedEndpoint)}
             onOpenMatter={onOpenMatter && (id => { onClose(); onOpenMatter(id); })} />}
           {showDelivery && !delivery.blocked && <IssueDeliveryFields control={delivery} project={selectedProject}
-            maintenanceAvailable={isIssueMaintenanceRepository(pluginSource, selectedEndpoint)}>
+            maintenanceScope={maintenanceScope} maintenancePending={maintenancePending}>
             {assignmentFields}
           </IssueDeliveryFields>}
           {!localProcessing && delivery.inspection?.policy && <div className="pp-auto-readonly-note">

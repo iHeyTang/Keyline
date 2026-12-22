@@ -2,9 +2,16 @@ import { projectFile, projectFileTools } from "./pi-project-files.ts";
 import { isDeepStrictEqual } from "node:util";
 import { realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { boundText, type AgentProfile, type ApprovalActionKind } from "./protocol.ts";
+import { boundText, type AgentProfile, type ApprovalActionKind, type ExecutionSafetyMode } from "./protocol.ts";
 import type { McpRunGrant, McpToolContext, McpToolDescriptor } from "./mcp/types.ts";
-import { isExternalSendShellCommand, isHighRiskDestructiveCommand, isStrictlySafeReadOnlyShellCommand } from "./runtime-permissions.ts";
+import {
+  classifyRuntimePermissionAction, isExternalSendShellCommand, isHighRiskDestructiveCommand,
+  isStrictlySafeReadOnlyShellCommand, isWorkspaceInspectionCommand,
+} from "./runtime-permissions.ts";
+import { buildInspectedPermissionOptions, buildInspectionDetailFields, inspectRuntimePermissionRequest } from "./approval-command-inspector.ts";
+import { MAX_REVIEW_COMMAND_CHARS } from "./approval-explainer.ts";
+import { inspectWorkspaceCommand } from "./workspace-inspection.ts";
+import { isMacOsSandboxAvailable, normalizeOsSandboxSettings, OS_SANDBOX_SETTING_KEY, type OsSandboxSettings } from "./os-sandbox.ts";
 import { isRecord } from "./plugins/capability-manifest.ts";
 import { validateDiscoveredInput, type McpDiscoveredTool } from "./plugins/capability-mcp-discovery.ts";
 import { PiMcpClient, type PiMcpBinding } from "./pi-mcp-client.ts";
@@ -59,9 +66,9 @@ function projectCwd(rootPath: string, path: string) {
   return dir;
 }
 
-function commandApproval(command: string, automation: boolean): ApprovalActionKind | undefined {
+function commandApproval(command: string, automation: boolean, cwd: string): ApprovalActionKind | undefined {
   if (isExternalSendShellCommand(command) || /\b(?:gh|glab)\s+(?!-?-version\b)|\bgit\b[^\n]*\bpush\b|\b(?:curl|wget)\s/i.test(command)) return "external_send";
-  if (isHighRiskDestructiveCommand(command)) return "destructive_command";
+  if (isHighRiskDestructiveCommand(command, { cwd })) return "destructive_command";
   // Shell is not an OS sandbox. Only simple inspection commands can skip
   // approval, and never when an automation supplied the turn's context.
   if (!automation && (/^(?:gh|glab|git|node|npm) --version$/.test(command)
@@ -108,6 +115,37 @@ export class PiHostTools {
     this.active();
   }
 
+  private async reviewCommand(
+    policy: NonNullable<McpRunGrant["piCommandPolicy"]>,
+    mode: ExecutionSafetyMode,
+    detail: { toolName: string; command: string; cwd: string },
+  ) {
+    const { command, cwd } = detail;
+    const { decision, actionKind } = classifyRuntimePermissionAction("Shell", "execute", { command }, mode, { cwd });
+    if (decision === "reject") throw denied();
+    if (mode === "full_auto" && decision === "allow") return;
+    const risk = commandApproval(command, false, cwd);
+    if (!risk && mode !== "approve_high_risk") return;
+    const title = "允许执行命令 " + boundText(command, 100);
+    // A single repository query can go to the reviewer. This never grants
+    // permission to run it, nor does it cover additional shell statements.
+    const query = /^(?:gh|glab) (?:issue|pr|mr) (?:view|list)\b[\w .,:/@=-]*(?:2>&1 *)?(?:\| *head +-([cn] +)?\d+)?$/.test(command);
+    if ((risk === "external_send" && !query) || risk === "destructive_command" || command.length > MAX_REVIEW_COMMAND_CHARS) {
+      return this.approve(risk ?? actionKind, title, detail);
+    }
+    // The host has no general-purpose OS sandbox. Deliberately omit static
+    // fallback approval if the reviewer is unavailable.
+    const inspection = inspectRuntimePermissionRequest({ ...detail, actionKind, engineLabel: "Keyline AI" });
+    const result = await policy.request({
+      actionKind, title: inspection.suggestedTitle ?? title, summary: inspection.instantSummary,
+      options: buildInspectedPermissionOptions(inspection, actionKind, {
+        allowSession: Boolean(inspection.grantRule?.canSession),
+      }),
+      detail: { ...detail, requestType: "command_execution", ...buildInspectionDetailFields(inspection) },
+    }, mode);
+    if (result?.status !== "approved") throw new Error(result?.note || "用户拒绝了本次操作。");
+  }
+
   private async command(name: string, args: Dict) {
     const { ctx, grant } = this;
     const manager = ctx.callbacks.asyncCommands;
@@ -116,11 +154,32 @@ export class PiHostTools {
     if (/\b(?:gh|glab)\s+auth\s+token\b|\bprintenv\b/i.test(command) || redactCommandOutput(command) !== command)
       throw new Error("请使用已授权的工具，不要读取或明文传递密钥。");
     const cwd = projectCwd(grant.cwd, text(args.cwd));
-    const risk = commandApproval(command, grant.piHostMode === "automation" || !!grant.piProjectEdit);
-    if (risk) {
-      await this.approve(risk, "允许执行命令 " + boundText(command, 100), { toolName: name, command, cwd });
-      if (cwd !== projectCwd(grant.cwd, text(args.cwd))) throw denied();
+    const policy = grant.piProjectEdit || grant.nativeToolAllowlist ? undefined : grant.piCommandPolicy;
+    const mode = policy?.mode();
+    if (mode === "readonly") throw denied();
+    const detail = { toolName: name, command, cwd };
+    // Only this dedicated runner enforces both workspace-scoped reads and
+    // no network. Never fall through to normal execution on sandbox failure.
+    if ((mode === "auto_approve" || mode === "workspace_write") && name === "shell" && args.waitMs !== 0
+        && isMacOsSandboxAvailable() && isWorkspaceInspectionCommand(command)) {
+      const settings = normalizeOsSandboxSettings(
+        ctx.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
+      );
+      const { exitCode, stdout, stderr } = await inspectWorkspaceCommand({
+        workspace: grant.cwd, command, cwd, extraDeniedPaths: settings.extraDeniedPaths, signal: this.signal,
+      });
+      this.active();
+      const ok = exitCode === 0;
+      return { ok, job: { command, cwd, status: ok ? "completed" : "failed", exitCode, tailOutput: stdout + stderr } };
     }
+    if (policy && mode) {
+      await this.reviewCommand(policy, mode, detail);
+    } else {
+      const risk = commandApproval(command, grant.piHostMode === "automation" || !!grant.piProjectEdit, cwd);
+      if (risk) await this.approve(risk, "允许执行命令 " + boundText(command, 100), detail);
+    }
+    this.active();
+    if (policy?.mode() !== mode || cwd !== projectCwd(grant.cwd, text(args.cwd))) throw denied();
     const wakeOnComplete = name === "shell" || args.wakeOnComplete !== false;
     const started = manager.start({
       command, cwd, restrictedEnv: true, extraEnv: ctx.callbacks.resolveWorkspaceEnv?.(grant.runId),

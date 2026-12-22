@@ -15,9 +15,9 @@ import {
 
 const codexEntry = RUNTIME_CATALOG_BY_PRESET.get("codex");
 const claudeEntry = RUNTIME_CATALOG_BY_PRESET.get("claude");
-const geminiEntry = RUNTIME_CATALOG_BY_PRESET.get("gemini");
+const grokEntry = RUNTIME_CATALOG_BY_PRESET.get("grok");
 
-assert.ok(codexEntry && claudeEntry && geminiEntry);
+assert.ok(codexEntry && claudeEntry && grokEntry);
 
 function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -182,7 +182,7 @@ test("enqueuing another engine while already updating in background appends to q
   // Enqueue Gemini while Codex is running in background (plus duplicate Codex ignored)
   await mgr.startOrEnqueue([
     { entry: codexEntry },
-    { entry: geminiEntry, action: "install" },
+    { entry: grokEntry, action: "install" },
   ]);
 
   const snap = mgr.getSnapshot();
@@ -191,7 +191,7 @@ test("enqueuing another engine while already updating in background appends to q
   assert.equal(snap.batchIndex, 1);
   assert.equal(snap.batchTotal, 2);
   assert.equal(isPresetRunning(snap, "codex"), true);
-  assert.equal(isPresetQueued(snap, "gemini"), true);
+  assert.equal(isPresetQueued(snap, "grok"), true);
 });
 
 test("batch partial failure preserves failed item for inspection and retryFailed re-runs only failed items", async (t) => {

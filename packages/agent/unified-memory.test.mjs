@@ -52,13 +52,16 @@ test("buildUnifiedMemoryPrompt adapts to MCP vs non-MCP engines, memoryMode, and
   ];
 
   const codexProvider = { id: "rt:codex", preset: "codex", kind: "cli_process", name: "Codex CLI", command: "codex" };
+  const agyProvider = { id: "rt:agy", preset: "agy", kind: "cli_process", name: "Antigravity CLI", command: "agy" };
   const geminiProvider = { id: "rt:gemini", preset: "gemini", kind: "cli_process", name: "Gemini CLI", command: "gemini" };
   const aiderProvider = { id: "rt:aider", preset: "aider", kind: "cli_process", name: "Aider CLI", command: "aider" };
   const acpProvider = { id: "rt:kimi", preset: "kimi", kind: "acp_local", name: "Kimi Code CLI", command: "kimi" };
 
   assert.equal(providerSupportsKeylineMcp(codexProvider), true);
   assert.equal(providerSupportsKeylineMcp(acpProvider), true);
-  assert.equal(providerSupportsKeylineMcp(geminiProvider), true);
+  assert.equal(providerSupportsKeylineMcp(agyProvider), true);
+  // The retired Gemini CLI entry is a search alias, not a registered MCP provider.
+  assert.equal(providerSupportsKeylineMcp(geminiProvider), false);
   assert.equal(providerSupportsKeylineMcp(aiderProvider), false);
 
   // 1. MCP-capable engine in owner session reads global + agent + channel, gets MCP instructions

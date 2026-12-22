@@ -67,7 +67,7 @@ import {
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
-  type ExternalChannelLink, type HostToolResult,
+  type ExecutionSafetyMode, type ExternalChannelLink, type HostToolResult,
   type KtoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
@@ -121,6 +121,7 @@ import {
 export const UNHANDLED_MCP_TOOL = Symbol("UNHANDLED_MCP_TOOL");
 
 export type McpToolsetId =
+  | "chat_tools"
   | "browser"
   | "feishu"
   | "github"
@@ -134,6 +135,8 @@ export type McpToolsetId =
   | "apple";
 
 export interface McpHotContextHints {
+  /** Only a standalone salutation, not a reply, continuation or attached request. */
+  standaloneGreeting?: boolean;
   /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */
@@ -181,11 +184,20 @@ export interface McpRunGrant {
   nativeToolAllowlist?: readonly string[];
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
+  piCommandPolicy?: {
+    mode: () => ExecutionSafetyMode;
+    request: (permission: import("../runtime-permissions.ts").RuntimePermissionRequest,
+      mode: ExecutionSafetyMode) => Promise<ApprovalDecisionResult>;
+  };
+  /** Opaque references granted to the current turn, never their contents. */
+  workbenchReferenceIds?: ReadonlySet<string>;
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
 
 export interface McpBridgeCallbacks {
+  readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
@@ -481,6 +493,7 @@ export interface McpBridgeCallbacks {
   onSignalFlowPollNow?: (flowId: string) => Promise<unknown>;
   onSignalFlowDryRun?: (params: { flowId?: string; flow?: Record<string, unknown>; limit?: number }) => Promise<unknown>;
   requestRepositoryMaintenanceApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
+  requestRepositoryRebaselineApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
   onStagedActionsChanged?: () => void;
   onFeishuOAuthBegin?: (params: {
     agentId?: string;
@@ -631,6 +644,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "team_get_task",
   "team_read_mail",
   "artifact_list",
+  "workbench_context_read",
   "artifact_read",
   "view_image",
   "read_document",

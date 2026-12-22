@@ -95,6 +95,7 @@ interface QueuedMcpRequest {
   headers: Record<string, string>;
   body: Buffer;
   res: ServerResponse;
+  disconnected: AbortController;
   settled: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -819,6 +820,7 @@ export class RuntimeBrokerServer {
       headers,
       body,
       res,
+      disconnected: new AbortController(),
       settled: false,
     };
     res.on("close", () => {
@@ -826,6 +828,9 @@ export class RuntimeBrokerServer {
         entry.settled = true;
         if (entry.timer) clearTimeout(entry.timer);
         this.queuedMcpRequests.delete(entry.id);
+        // Only this downstream call lost its client. Mark it settled first so
+        // aborting its upstream request cannot enqueue a retry on restart.
+        if (!res.writableEnded) entry.disconnected.abort();
       }
     });
 
@@ -888,6 +893,7 @@ export class RuntimeBrokerServer {
         port: Number(parsed.port),
         path: parsed.pathname,
         method: entry.method,
+        signal: entry.disconnected.signal,
         headers: {
           ...entry.headers,
           "content-length": String(entry.body.byteLength),

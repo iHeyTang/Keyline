@@ -1135,7 +1135,7 @@ test("groupMatterDocsByThreadEntry works for active root_interim and interrupted
   // Regression guard: neither MatterXrayView nor AgentWorkspaceWindow renders a doc strip above user messages
   const matterViewSrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
   const threadInnerIdx = matterViewSrc.indexOf('className="pp-task-thread-inner"');
-  const initialPromptIdx = matterViewSrc.indexOf("{/* Initial User Prompt */}");
+  const initialPromptIdx = matterViewSrc.indexOf("data-nav-turn={matter.task.id}");
   assert.ok(threadInnerIdx !== -1 && initialPromptIdx > threadInnerIdx);
   const betweenThreadStartAndUserPrompt = matterViewSrc.slice(threadInnerIdx, initialPromptIdx);
   assert.doesNotMatch(betweenThreadStartAndUserPrompt, /InlinePlanSidebarButton|InlineDocAttachmentCard|pp-inline-doc-stack/);

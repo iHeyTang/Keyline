@@ -53,7 +53,7 @@ function fixture(t) {
     return { approvalId: approval.id, result };
   }
 
-  return { engine, store, request, orgId: org.id, openApproval };
+  return { engine, store, request, orgId: org.id, grant, openApproval };
 }
 
 function draftFixture(t) {
@@ -106,9 +106,14 @@ function ruleFixture(t) {
   const readGrant = () => store.signalFlows.deliveryEntry("rule", rule.id);
   const before = readRule();
   let principal = "github-actor:original";
+  const maintenanceScope = {
+    repository: before.source.repo, baseBranch: "main", revision: "maintenance-scope-v1",
+    approvalSummary: "仅维护既有 Markdown 文档。",
+  };
+  t.mock.method(engine.repositoryDelivery, "maintenancePolicy", () => maintenanceScope);
   // Use the real preparation and save logic without a connected GitHub account or macOS sandbox.
   t.mock.method(engine.repositoryDelivery, "binding", ({ target }) => ({
-    principal, projectId: project.id, owner: target.ownerAgentId, login: "fixture-owner",
+    principal, maintenanceScope, projectId: project.id, owner: target.ownerAgentId, login: "fixture-owner",
     agent: store.workspace.findAgent(target.ownerAgentId),
   }));
   const replacePrincipal = () => { principal = "github-actor:replacement"; };
@@ -154,6 +159,30 @@ test("rejecting the desktop maintenance review leaves the rule and grant untouch
   assert.equal((await result).saved, false);
   assert.equal(store.workspace.getApproval(approvalId).status, "rejected");
   assert.equal(apply.mock.callCount(), 0);
+});
+
+test("only the local desktop can approve updating an existing PR after its regression passes", async (t) => {
+  const { engine, store, request, orgId, grant } = fixture(t);
+  const apply = t.mock.fn();
+  t.mock.method(engine.repositoryDelivery, "prepareRebaselineApproval", async (flowId, organization, issue, pr) => {
+    assert.deepEqual([flowId, organization, issue, pr], [request.flowId, orgId, 7, 9]);
+    return { summary: "原 Issue #7，原 PR #9", detail: { cwd: request.repositoryPath }, apply };
+  });
+  const input = { flowId: request.flowId, issueNumber: 7, prNumber: 9 };
+  const result = engine.requestRepositoryRebaselineApproval(grant, input);
+  result.catch(() => {});
+  await new Promise(resolve => setImmediate(resolve));
+  const [approval] = store.workspace.listApprovals({ channelId: grant.channelId, status: "pending" });
+  assert.equal(approval.detail.approvalScope, "repository_maintenance");
+  assert.equal(approval.title, "更新原 PR 的修复分支");
+  assert.equal(apply.mock.callCount(), 0);
+  const decision = { approvalId: approval.id, status: "approved", chosenOptionId: "confirm" };
+  await assert.rejects(engine.handleInboundCloudRpc({ method: "signal_flow_delivery_confirm_approval", args: decision }));
+  await assert.rejects(async () => engine.resolveApprovalWithSideEffects({ ...decision, source: "mobile" }));
+  assert.equal(apply.mock.callCount(), 0);
+  await engine.handleDesktopRpc("signal_flow_delivery_confirm_approval", decision);
+  assert.deepEqual(await result, { approved: true, approvalId: approval.id, ...input });
+  assert.equal(apply.mock.callCount(), 1);
 });
 
 test("maintenance preview leaves the rule untouched and the reviewed save preserves its scope and poll cursor", (t) => {

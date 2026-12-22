@@ -64,6 +64,7 @@ test("a normal run owns its reply and lifecycle, including after attaching, refi
     assert.equal(task.partnerCreation.replyRunId, run.id);
   }
   assert.ok(!store.getMatterXray(root.id).timeline.some(entry => entry.body === "不重复投影"));
+  assert.doesNotMatch(JSON.stringify(store.getMatterNavigation(root.id)), /不重复投影|内部配置/);
   const followup = store.createBackgroundTask({
     ...input, requestId: "regular-followup", taskKind: "followup", text: "换个名字",
     parentTaskId: root.id, rootTaskId: root.id, assigneeAgentId: owner.id,
@@ -180,6 +181,7 @@ test("legacy tasks keep one result and persisted local reply, and refinements ar
     ["mail:first", "mail", "boss_instruction", "加上整理待办"],
     ["mail:second", "mail", "boss_instruction", "换个名字"],
   ]);
+  assert.deepEqual(db.getMatterNavigation(task.id).timeline, timeline);
   assert.deepEqual(db.workspace.listMail({ rootTaskId: task.id }), []);
   assert.equal(db.nextBackgroundTask(), undefined);
 });

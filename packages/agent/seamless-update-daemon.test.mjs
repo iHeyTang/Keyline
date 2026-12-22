@@ -279,7 +279,10 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
   const cliScript = join(dir, "mock-resume-cli.mjs");
   writeFileSync(
     cliScript,
-    `process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "平滑重启后已自动续跑完成" } }) + "\\n");\n`,
+    // Read the complete prompt before exiting so a delayed writer cannot hit EPIPE.
+    `import { text } from "node:stream/consumers";
+    await text(process.stdin);
+    process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "平滑重启后已自动续跑完成" } }) + "\\n");\n`,
     "utf8",
   );
   store1.workspace.upsertProvider({
@@ -371,7 +374,7 @@ test("Planned restart checkpoint suppresses abnormal-exit crash modal and silent
   // Wait for both auto-resumed mock CLI runs to finish cleanly before closing store2.
   await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 5_000);
   const xray = store2.getMatterXray(matter.id);
-  assert.equal(xray.matter.task.status, "completed");
+  assert.equal(xray.matter.task.status, "completed", xray.matter.task.error);
   const resumeMail = xray.timeline.find(
     (ev) => ev.kind === "mail" && ev.subKind === "status" && ev.metadata?.systemNotice === "planned_restart_resumed",
   );
@@ -388,7 +391,10 @@ test("Planned restart interrupting a running subtask never triggers failure_repo
   const cliScript = join(dir, "mock-subtask-resume-cli.mjs");
   writeFileSync(
     cliScript,
-    `process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "子步骤更新续跑完成" } }) + "\\n");\n`,
+    // Read the complete prompt before exiting so a delayed writer cannot hit EPIPE.
+    `import { text } from "node:stream/consumers";
+    await text(process.stdin);
+    process.stdout.write(JSON.stringify({ type: "item.completed", item: { id: "m1", type: "agent_message", text: "子步骤更新续跑完成" } }) + "\\n");\n`,
     "utf8",
   );
   store1.workspace.upsertProvider({

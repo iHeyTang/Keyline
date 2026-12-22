@@ -1,4 +1,4 @@
-import type { RuntimePreset, RuntimeProviderRecord } from "./protocol.ts";
+import type { RuntimeModelCatalog, RuntimeProviderRecord } from "./protocol.ts";
 
 export type BudgetExceedAction = "ask_approval" | "downgrade_model" | "block";
 export type TaskComplexityTier = "simple" | "standard" | "complex";
@@ -185,12 +185,18 @@ export interface BudgetRoutingDecision {
   reasons: string[];
 }
 
-export function evaluateBudgetAndRoute(params: {
+type BudgetProvider = Pick<RuntimeProviderRecord, "id" | "preset">
+  & Partial<Pick<RuntimeProviderRecord, "name" | "available" | "config">>;
+
+export interface BudgetRoutingInput {
   policy: BudgetRoutingPolicy;
   spend: BudgetSpendSnapshot;
   prompt: string;
-  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "name">;
-  availableProviders?: readonly Pick<RuntimeProviderRecord, "id" | "preset" | "available">[];
+  provider?: BudgetProvider;
+  /** Effective model after partner and fallback-slot overrides. */
+  currentModel?: string;
+  availableProviders?: readonly BudgetProvider[];
+  catalogs?: ReadonlyMap<string, RuntimeModelCatalog>;
   agentMonthlyBudgetUsd?: number;
   agentName?: string;
   projectId?: string;
@@ -198,8 +204,10 @@ export function evaluateBudgetAndRoute(params: {
   isAutomation?: boolean;
   attachmentCount?: number;
   taskKind?: string;
-}): BudgetRoutingDecision {
-  const { policy, spend, provider, availableProviders = [] } = params;
+}
+
+export function assessBudget(params: BudgetRoutingInput) {
+  const { policy, spend } = params;
   const complexity = classifyTaskComplexity(params.prompt, {
     attachmentCount: params.attachmentCount,
     isAutomation: params.isAutomation,
@@ -251,66 +259,71 @@ export function evaluateBudgetAndRoute(params: {
   const top = checks[0];
   const highestUtilization = top?.ratio ?? 0;
 
-  const resolveEconomyTarget = (): { model?: string; providerId?: string } => {
-    if (policy.economyProviderId) {
-      const candidate = availableProviders.find((p) => p.id === policy.economyProviderId && p.available);
-      if (candidate && candidate.id !== provider?.id) {
-        const presetModel = candidate.preset ? policy.economyModelByPreset[candidate.preset] : undefined;
-        return { providerId: candidate.id, ...(presetModel ? { model: presetModel } : {}) };
-      }
-    }
-    const preset: RuntimePreset | string | undefined = provider?.preset;
-    const economyModel = preset ? policy.economyModelByPreset[preset] : undefined;
-    return economyModel ? { model: economyModel } : {};
-  };
+  const considerEconomy = highestUtilization >= 1
+    ? policy.onExceedAction === "downgrade_model"
+    : policy.tieredRoutingEnabled && complexity.tier === "simple";
+  return { complexity, highestUtilization, top, considerEconomy };
+}
 
-  if (top && top.ratio >= 1) {
-    if (policy.onExceedAction === "block") {
-      return {
-        decision: "block",
-        triggeredRule: top,
-        highestUtilization,
-        complexity,
-        reasons: [`已达${top.label}上限（$${top.spentUsd.toFixed(2)} / $${top.capUsd.toFixed(2)}），策略为硬拦截。`],
-      };
-    }
-    if (policy.onExceedAction === "downgrade_model") {
-      const target = resolveEconomyTarget();
-      if (target.providerId || target.model) {
-        return {
-          decision: "downgrade",
-          triggeredRule: top,
-          highestUtilization,
-          complexity,
-          ...(target.model ? { routedModelOverride: target.model } : {}),
-          ...(target.providerId ? { routedProviderId: target.providerId } : {}),
-          reasons: [
-            `已达${top.label}上限（$${top.spentUsd.toFixed(2)} / $${top.capUsd.toFixed(2)}），自动降级至经济档${target.model ? `（${target.model}）` : ""}继续执行。`,
-          ],
-        };
+function defaultModel(provider: BudgetProvider, catalog?: RuntimeModelCatalog) {
+  return (typeof provider.config?.model === "string" && provider.config.model.trim())
+    || catalog?.configuredDefault?.trim()
+    || catalog?.models.find(m => m.isDefault)?.id.trim();
+}
+
+function resolveEconomyTarget(
+  { provider, policy, currentModel, availableProviders, catalogs }: BudgetRoutingInput,
+  overBudget: boolean,
+): { model?: string; providerId?: string } {
+  if (!provider) return {};
+  const primary = currentModel?.trim() || defaultModel(provider, catalogs?.get(provider.id));
+  const alternate = availableProviders?.find(p => p.id === policy.economyProviderId && p.id !== provider.id && p.available);
+  for (const candidate of alternate ? [alternate, provider] : [provider]) {
+    if (candidate.available === false || candidate.config?.poolRole === "disabled") continue;
+    const switching = candidate.id !== provider.id;
+    const catalog = catalogs?.get(candidate.id);
+    if (!switching && catalog && !primary) continue;
+    const preset = candidate.preset;
+    let model = preset && policy.economyModelByPreset[preset]?.trim();
+    // Antigravity model families and effort variants vary by account. Never
+    // invent an ID or switch model families to approximate a lower effort.
+    if (!model && preset === "agy" && catalog?.source === "live_cli") {
+      const base = switching ? defaultModel(candidate, catalog) : primary;
+      if (base && /-(?:xhigh|high|medium)$/i.test(base)) {
+        const low = base.replace(/-(?:xhigh|high|medium)$/i, "-low");
+        model = catalog.models.find(m => m.id === low)?.id;
       }
-      // Fall back to asking approval if no economy target exists
-      return {
-        decision: "ask_approval",
-        triggeredRule: top,
-        highestUtilization,
-        complexity,
-        reasons: [`已达${top.label}上限且未找到可用经济档引擎，需老板审批放行。`],
-      };
     }
-    return {
-      decision: "ask_approval",
-      triggeredRule: top,
-      highestUtilization,
-      complexity,
-      reasons: [`已达${top.label}上限（$${top.spentUsd.toFixed(2)} / $${top.capUsd.toFixed(2)}），需老板审批放行。`],
-    };
+    if (!model && switching && preset !== provider.preset) {
+      // An explicitly selected economy provider can supply its own default.
+      model = defaultModel(candidate, catalog);
+      if (!model && !overBudget) return { providerId: candidate.id };
+    }
+    if (!model || /[\0\r\n]/.test(model) || model.length > 160) continue;
+    if (model.toLowerCase() === primary?.toLowerCase()) continue;
+    if (catalog?.models.length) {
+      if (!catalog.models.some(m => m.id === model)) continue;
+    } else if (catalog && (overBudget || (preset === "codex" && model === DEFAULT_ECONOMY_MODELS_BY_PRESET.codex))) {
+      // An empty catalog may still support a custom CLI ID. Don't use that
+      // exception to waive a budget approval or assume a stock Codex ID exists.
+      continue;
+    }
+    return { model, ...(switching ? { providerId: candidate.id } : {}) };
   }
+  return {};
+}
 
-  // Tiered routing for simple tasks when explicitly enabled
-  if (policy.tieredRoutingEnabled && complexity.tier === "simple") {
-    const target = resolveEconomyTarget();
+export function evaluateBudgetAndRoute(
+  params: BudgetRoutingInput,
+  assessment = assessBudget(params),
+): BudgetRoutingDecision {
+  const { policy } = params;
+  const { top, highestUtilization, complexity, considerEconomy } = assessment;
+  const overBudget = highestUtilization >= 1;
+  if (considerEconomy) {
+    const target = resolveEconomyTarget(params, overBudget);
     if (target.providerId || target.model) {
+      const model = target.model ? `（${target.model}）` : "";
       return {
         decision: "downgrade",
         ...(top && top.ratio >= policy.softWarningRatio ? { triggeredRule: top } : {}),
@@ -318,11 +331,23 @@ export function evaluateBudgetAndRoute(params: {
         complexity,
         ...(target.model ? { routedModelOverride: target.model } : {}),
         ...(target.providerId ? { routedProviderId: target.providerId } : {}),
-        reasons: [
-          `分层路由命中轻量任务（${complexity.reasons.join("、") || "低复杂度"}），自动使用经济档${target.model ? ` ${target.model}` : ""}节省成本。`,
-        ],
+        reasons: [overBudget
+          ? `已达${top.label}上限（$${top.spentUsd.toFixed(2)} / $${top.capUsd.toFixed(2)}），本次指定经济档${model}继续执行。`
+          : `分层路由命中轻量任务（${complexity.reasons.join("、") || "低复杂度"}），本次指定经济档${model}。`],
       };
     }
+  }
+  if (overBudget) {
+    const blocked = policy.onExceedAction === "block";
+    const reason = blocked ? "策略为硬拦截"
+      : considerEconomy ? "未找到可用经济档，需老板审批放行" : "需老板审批放行";
+    return {
+      decision: blocked ? "block" : "ask_approval",
+      triggeredRule: top,
+      highestUtilization,
+      complexity,
+      reasons: [`已达${top.label}上限（$${top.spentUsd.toFixed(2)} / $${top.capUsd.toFixed(2)}），${reason}。`],
+    };
   }
 
   if (top && top.ratio >= policy.softWarningRatio) {

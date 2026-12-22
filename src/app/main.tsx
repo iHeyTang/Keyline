@@ -10,6 +10,7 @@ import "../../packages/ui/segmented-capsule.css";
 import "../../packages/ui/menu.css";
 import "../../packages/ui/tooltip.css";
 import { LauncherFrame } from "./LauncherFrame";
+import { StartupUpdateNotice } from "./StartupUpdateNotice";
 import { WindowErrorBoundary } from "./WindowErrorBoundary";
 import { NoticeProvider } from "../shared/FloatingNotice";
 import { WorkspaceLoading } from "../shared/WorkspaceLoading";
@@ -161,6 +162,7 @@ if (isTauri()) {
 createRoot(root).render(
   <WindowErrorBoundary windowLabel={pinned ? "pinned-tool" : pinnedShot ? "pinned-shot" : label}>
     <NoticeProvider>
+      {isTauri() && label === "agent-workspace" && <StartupUpdateNotice />}
       <Suspense fallback={label === "agent-workspace" ? <WorkspaceLoading /> : null}>
         {pinned ? <PinnedToolWindow /> : pinnedShot ? <PinnedScreenshotWindow /> : label === "context" ? <ContextPanel /> : label === "screenshot" ? <ScreenshotOverlay /> : label === "settings" ? <Settings /> :
           label === "agent-workspace" ? <AgentWorkspaceWindow /> :

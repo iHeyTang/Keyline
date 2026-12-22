@@ -5,72 +5,262 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  # Warm the default branch with the ordinary checks, including after version bumps.
+  workflow_dispatch:
+  schedule:
+    - cron: "43 20 * * 1,4"
 
 concurrency:
-  group: keyline-ci-${{ github.ref }}
+  # A later docs push must not cancel a release being packaged on main.
+  group: keyline-ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
+# Keep debug assertions, but don't generate debug symbols for disposable CI builds.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
 jobs:
-  verify:
-    name: Verify (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Detect stable version bump on main
+        id: release
+        run: node scripts/release-preflight.mjs --detect
+
+  macos:
+    needs: plan
+    if: &run-checks ${{ !cancelled() && (needs.plan.result == 'success' || needs.plan.result == 'skipped') }}
+    # Use the Intel pool for CI while the hosted Apple Silicon pool is saturated.
+    # Keep the host on 26. Use 15 for regression and UI tests to avoid AppKit launch hangs.
+    # The installer still compiles both architectures. Release builds have their own runners.
+    runs-on: ${{ matrix.lane == 'native' && 'macos-26-intel' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        lane: [native, build, "1/3", "2/3", "3/3"]
+    steps: &checks
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: "22"
-          cache: npm
+          cache: ${{ matrix.lane != 'installer' && 'npm' || '' }}
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install dependencies and prepare the pinned Rust toolchain
+        if: matrix.lane != 'installer'
+        shell: bash
+        env:
+          NEED_RUST: ${{ matrix.lane == 'native' || matrix.lane == 'release' }}
+        run: |
+          if [[ "$NEED_RUST" == true ]]; then
+            rustc --version &
+            rust=$!
+          fi
+          result=0
+          npm ci --prefer-offline --no-audit --no-fund || result=1
+          if [[ -n "${rust:-}" ]]; then wait "$rust" || result=1; fi
+          exit "$result"
+
+      - name: Use the pinned Rust toolchain for the standalone installer
+        if: matrix.lane == 'installer'
+        run: rustc --version
 
       - name: Cache Cargo registry & build artifacts
+        id: cargo
+        if: matrix.lane == 'native' || matrix.lane == 'installer' || matrix.lane == 'release'
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          shared-key: verify-${{ matrix.lane }}
+          cache-bin: false
+          workspaces: |
+            ${{ matrix.lane != 'installer' && 'src-tauri -> target' || '' }}
+            ${{ matrix.lane != 'native' && 'installer/windows -> target' || '' }}
 
-      - name: Install Node dependencies
-        run: npm ci
+      # npm ci replaces node_modules. Restore only compiler state, never built outputs.
+      - name: Restore TypeScript build information
+        if: matrix.lane == 'build'
+        id: ts
+        uses: actions/cache/restore@v4
+        with:
+          path: node_modules/.cache/keyline-ts
+          key: ts-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'packages/agent/tsconfig.json') }}-${{ hashFiles('src/**', 'extensions/**', 'packages/**', 'vite.config.ts') }}
+          restore-keys: ts-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json', 'tsconfig.json', 'packages/agent/tsconfig.json') }}-
+
+      # Reuse V8's source-validated compilation cache. The test runner still runs every file.
+      - name: Cache Node compilation by version and shard
+        if: contains(matrix.lane, '/')
+        id: bytecode
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/keyline-node-cache
+          key: node-code-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.node.outputs.node-version }}-${{ strategy.job-index }}-${{ hashFiles('package-lock.json') }}
+
+      - name: >-
+          Cache npm=${{ matrix.lane != 'installer' && (steps.node.outputs.cache-hit || 'false') || '-' }}
+          cargo=${{ steps.cargo.outcome == 'success' && (steps.cargo.outputs.cache-hit || 'false') || '-' }}
+          ts=${{ steps.ts.outcome == 'success' && (steps.ts.outputs.cache-hit == 'true' && 'true' || steps.ts.outputs.cache-matched-key && 'partial' || 'false') || '-' }}
+          node=${{ steps.bytecode.outcome == 'success' && (steps.bytecode.outputs.cache-hit || 'false') || '-' }}
+        shell: bash
+        run: echo "Cache results for the CI summary"
 
       - name: Prepare the embedded Node executable for Tauri
+        if: matrix.lane == 'native' || matrix.lane == 'release'
         run: npm run prepare:runtime
 
       - name: Typecheck & build frontend + agent sidecar
+        if: runner.os == 'Windows' && matrix.lane == 'build'
+        run: npm run ci:build
+
+      - name: Clean build for release
+        if: matrix.lane == 'release'
         run: npm run build
 
+      - name: Record release build outputs
+        if: matrix.lane == 'release'
+        run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
+
+      - name: Prepare regression runtimes
+        if: contains(matrix.lane, '/')
+        run: node scripts/prepare-runtime.mjs --runner-only
+
       - name: Run standalone Keyline regression suite
-        run: npm run test:core
+        if: contains(matrix.lane, '/') || matrix.lane == 'release'
+        run: node scripts/run-tests.mjs all ${{ matrix.lane != 'release' && format('--test-shard={0}', matrix.lane) || '' }}
         timeout-minutes: 20
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
           KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/keyline-node-cache
 
       - name: Rust check (zero warnings)
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+        if: matrix.lane == 'native' || matrix.lane == 'release'
+        run: cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
 
       - name: Run Rust unit tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Verify macOS setup and disposable install transactions
-        if: runner.os == 'macOS'
-        run: |
-          npm run installer:mac -- --check --target=universal-apple-darwin
-          bash installer/macos/test-window.sh
-
-      - name: Verify Windows setup
-        if: runner.os == 'Windows'
-        run: |
-          npm run installer:windows -- --check
-          cargo test --locked --manifest-path installer/windows/Cargo.toml
+        if: matrix.lane == 'native' || matrix.lane == 'release'
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
         env:
           RUSTFLAGS: "-D warnings"
+
+      - name: Build frontend and verify macOS setup and disposable install transactions
+        if: runner.os == 'macOS' && matrix.lane == 'build'
+        shell: bash
+        run: |
+          # Swift and TypeScript have independent inputs. Wait for both, even on failure.
+          npm run ci:build &
+          build=$!
+          (npm run installer:mac -- --check --target=universal-apple-darwin &&
+            bash installer/macos/test-window.sh) &
+          installer=$!
+          result=0
+          wait "$build" || result=1
+          wait "$installer" || result=1
+          exit "$result"
+
+      - name: Save TypeScript build information
+        if: matrix.lane == 'build' && steps.ts.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: node_modules/.cache/keyline-ts
+          key: ${{ steps.ts.outputs.cache-primary-key }}
+
+      - name: Verify Windows setup
+        if: runner.os == 'Windows' && (matrix.lane == 'installer' || matrix.lane == 'release')
+        run: >-
+          npm run installer:windows -- --check &&
+          cargo test --locked --manifest-path installer/windows/Cargo.toml --target x86_64-pc-windows-msvc
+        env:
+          RUSTFLAGS: "-D warnings"
+
+      - name: Build the Windows x64 NSIS installer
+        if: matrix.lane == 'release'
+        run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
+
+      - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall
+        if: matrix.lane == 'release'
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+          KEYLINE_DISABLE_CLI_BRIDGE: "1"
+        run: ./scripts/verify-windows-installer.ps1
+
+      - name: Upload the verified installer as a workflow artifact
+        if: matrix.lane == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Keyline-${{ needs.plan.outputs.tag }}-windows-x64
+          path: Keyline-Setup-x86_64-pc-windows-msvc.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: plan
+    if: *run-checks
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # A release must seal, test and package the very same checkout and build.
+        lane: ${{ fromJSON(needs.plan.outputs.tag && '["release"]' || '["native","build","installer","1/3","2/3","3/3"]') }}
+    steps: *checks
+
+  # Required checks must fail even if a dependency was cancelled or skipped.
+  verify-macos:
+    name: Verify (macos-latest)
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: &timing-permissions
+      contents: read
+      actions: read
+    steps:
+      - run: test "${{ needs.macos.result }}" = success
+      - &timing-checkout
+        if: ${{ !cancelled() }}
+        id: timing
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci-timing.mjs
+          sparse-checkout-cone-mode: false
+      - &timing-summary
+        name: Summarize queue, execution and cache hits
+        if: ${{ !cancelled() && steps.timing.outcome == 'success' }}
+        timeout-minutes: 1
+        continue-on-error: true
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { reportTiming } = await import(process.env.GITHUB_WORKSPACE + '/scripts/ci-timing.mjs')
+            await reportTiming({ github, context, core, platform: process.env.GITHUB_JOB.slice('verify-'.length) })
+
+  verify-windows:
+    name: Verify (windows-latest)
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: *timing-permissions
+    steps:
+      - run: test "${{ needs.windows.result }}" = success
+      - *timing-checkout
+      - *timing-summary

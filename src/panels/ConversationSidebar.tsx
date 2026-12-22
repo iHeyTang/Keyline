@@ -1,7 +1,9 @@
+import { usePublishSidebarSource, type WorkbenchSource } from "./workbench-context";
 import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,6 +25,8 @@ export interface ConversationSidebarExtensionContext {
 }
 
 export interface ConversationSidebarExtension {
+  /** Undefined uses the visible panel, null opts out (e.g. an empty browser). */
+  workbenchSource?: WorkbenchSource | null;
   id: string;
   label: string;
   badge?: number;
@@ -37,6 +41,7 @@ export interface ConversationSidebarExtension {
 }
 
 export interface ConversationSidebarProps {
+  onWorkbenchSourceChange?: (source: WorkbenchSource | null) => void;
   contextLabel: string;
   extensions: readonly ConversationSidebarExtension[];
   activeExtensionId?: string;
@@ -383,6 +388,7 @@ export function useConversationSidebar({
 }
 
 export const ConversationSidebar = memo(function ConversationSidebar({
+  onWorkbenchSourceChange,
   contextLabel,
   extensions,
   activeExtensionId: controlledExtensionId,
@@ -407,6 +413,26 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     [extensions, requestedId],
   );
   const resolvedActiveId = activeExtension?.id ?? "";
+  const activeTabRef = useRef<HTMLButtonElement>(null);
+
+  // The action area can grow after a tool opens, narrowing the tabs even if
+  // the selected tab and sidebar width are unchanged. Only scroll this row.
+  useLayoutEffect(() => {
+    const tab = activeTabRef.current;
+    const row = tab?.parentElement;
+    if (!open || !tab || !row) return;
+    const revealTab = () => {
+      const bounds = row.getBoundingClientRect();
+      const selected = tab.getBoundingClientRect();
+      if (!bounds.width) return;
+      if (selected.left < bounds.left) row.scrollLeft -= Math.ceil(bounds.left - selected.left);
+      else if (selected.right > bounds.right) row.scrollLeft += Math.ceil(selected.right - bounds.right);
+    };
+    revealTab();
+    const observer = new ResizeObserver(revealTab);
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, [open, resolvedActiveId, headerSlot]);
 
   const selectExtension = useCallback((nextId: string) => {
     if (onActiveExtensionChange) onActiveExtensionChange(nextId);
@@ -414,6 +440,10 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   }, [onActiveExtensionChange]);
 
   const asideRef = useRef<HTMLElement>(null);
+  usePublishSidebarSource(asideRef, !open || !activeExtension ? null
+    : activeExtension.workbenchSource === undefined ? {
+        key: activeExtension.id, label: activeExtension.label, kind: activeExtension.id.split(":")[0],
+      } : activeExtension.workbenchSource, onWorkbenchSourceChange);
   const dragStateRef = useRef<{
     pointerId: number;
     oldCursor: string;
@@ -552,6 +582,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           return (
             <button
               key={ext.id}
+              ref={isSelected ? activeTabRef : undefined}
               type="button"
               role="tab"
               aria-selected={isSelected}

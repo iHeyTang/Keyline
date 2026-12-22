@@ -314,6 +314,19 @@ async function stopInstalledGracefully(running, mode) {
   }
 }
 
+// Let the signed sidecar start (including Rosetta translation) separately from
+// the Agent's 15s startup budget. Universal builds can launch either verified slice.
+export function verifyReleaseRuntimes(bundle, work, slices, { runNode = execFileSync, verifyAgent = verifyAgentRuntimes } = {}) {
+  const node = join(bundle, "Contents", "MacOS", "keyline-node");
+  const info = runNode(node, ["--permission", "-p", "process.platform + ' ' + process.arch + ' ' + process.versions.node"],
+    { env: {}, timeout: 30_000, encoding: "utf8" }).trim();
+  const arch = info.match(/^darwin (arm64|x64) 22\.\d+\.\d+$/)?.[1];
+  if (!arch || !slices.includes(arch === "x64" ? "x86_64" : "arm64")) {
+    throw new Error(`Expected macOS Node 22 (${slices.join(", ")}), got ${info}`);
+  }
+  verifyAgent(bundle, work);
+}
+
 export function verifyAgentRuntimes(bundle, work) {
   const node = join(bundle, "Contents", "MacOS", "keyline-node");
   const resources = realpathSync(join(bundle, "Contents", "Resources", "raycast-runtime"));
@@ -365,7 +378,7 @@ async function stageIncomingBundle(incoming, { newRuntimeHash, uiOnly, source, r
     stagedBundlePath: stagedBundle,
     targetBundlePath: installed,
     bundleId,
-    version: typeof pkg?.version === "string" ? pkg.version : "0.4.2",
+    version: typeof pkg?.version === "string" ? pkg.version : "0.4.3",
     revision: source.keyline.revision,
     agentRuntimeHash: newRuntimeHash,
     uiOnly,

@@ -1,0 +1,22 @@
+/* Follow Keyline's appearance even when it differs from the OS. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance]) {
+    --runtime-icon-ink: invert(1);
+    --runtime-icon-muted: contrast(.72) brightness(1.65);
+  }
+}
+
+:root[data-keyline-appearance="dark"] {
+  --runtime-icon-ink: invert(1);
+  --runtime-icon-muted: contrast(.72) brightness(1.65);
+}
+
+[data-runtime-ink] {
+  filter: var(--runtime-icon-ink, none);
+}
+
+/* Preserve the shapes of dark, saturated marks in monochrome picker rows. */
+[data-runtime-brand][filter]:not([data-runtime-ink]) > image,
+[data-runtime-brand="qwen"] > image {
+  filter: var(--runtime-icon-muted, none);
+}

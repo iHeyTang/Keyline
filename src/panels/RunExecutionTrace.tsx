@@ -649,14 +649,14 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const [traceRequest, retryTraceRequest] = useState(0);
   const channelId = matterTaskId ? undefined : run.channelId;
   const pages = useContext(ConversationPagesContext);
-  const canLoadTrace = Boolean(pages && (run.traceCount ?? 0) > 0 && (matterTaskId || channelId));
+  const canLoadTrace = Boolean((run.traceCount ?? 0) > 0 && (matterTaskId || (pages && channelId)));
   const traceKey = `${matterTaskId ?? channelId}:${run.id}:${run.status}`;
   const deferredDetail = deferred?.key === traceKey ? deferred.detail : undefined;
   const loadedTraceRef = useRef(deferred);
   loadedTraceRef.current = deferred;
 
   useEffect(() => {
-    if (!manualOpen || !canLoadTrace || !pages) return;
+    if (!manualOpen || !canLoadTrace) return;
     const scope = matterTaskId ? { taskId: matterTaskId } : channelId ? { channelId } : null;
     if (!scope) return;
     const cached = loadedTraceRef.current;
@@ -667,7 +667,11 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
       if (loading) return;
       loading = true;
       try {
-        const detail = await pages.readRunTrace(run.id, scope);
+        const detail = pages
+          ? await pages.readRunTrace(run.id, scope)
+          : await invoke<RunTrace | null>("agent_workspace_rpc", {
+              method: "run_trace", args: { runId: run.id, ...scope },
+            });
         if (mounted) setDeferred({ key: traceKey, detail });
       } catch {
         if (mounted) setDeferred((previous) => previous?.key === traceKey ? previous : { key: traceKey, detail: null });

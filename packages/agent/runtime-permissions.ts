@@ -627,7 +627,7 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|workbench_context_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
@@ -1001,33 +1001,52 @@ const WORKSPACE_INSPECTION_GIT_SUBCOMMANDS = new Set([
   "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base",
 ]);
 
+function isWorkspaceInspectionGit(args: readonly string[]): boolean {
+  let index = 0;
+  while (args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C") {
+    index += args[index] === "-C" ? 2 : 1;
+  }
+  const subcommand = args[index];
+  const rest = args.slice(index + 1);
+  if (subcommand === "worktree") {
+    return rest[0] === "list" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--porcelain"));
+  }
+  if (subcommand === "branch") {
+    if (rest[0] === "--show-current") return rest.length === 1;
+    // Positional arguments can create a branch unless --list is explicit.
+    const list = rest.indexOf("--list");
+    return rest.every((arg, i) => /^(?:--(?:list|all|remotes|verbose|no-abbrev)|-(?:[ar]v{0,2}|v{1,2}))$/.test(arg)
+      || (list >= 0 && i > list && /^[A-Za-z0-9_.*?/][A-Za-z0-9_.*?/-]*$/.test(arg)));
+  }
+  if (!subcommand || !WORKSPACE_INSPECTION_GIT_SUBCOMMANDS.has(subcommand)) return false;
+  return !rest.some((arg) => /^--(?:output|ext-diff|textconv|show-signature|recurse-submodules|submodule)(?:=|$)/.test(arg));
+}
+
 /** The host accepts this subset only inside its dedicated read-only sandbox. */
 export function isWorkspaceInspectionCommand(command: string): boolean {
-  if (/[\\$\u0000-\u0008\u000B-\u001F\u007F]/u.test(command) || !isStrictlySafeReadOnlyShellCommand(command)) {
+  if (/[\\$\u0000-\u0008\u000B-\u001F\u007F]/u.test(command) || !isReadOnlyShellCommand(command, isWorkspaceInspectionGit)) {
     return false;
   }
 
   return splitSafeShellSegments(command)?.every((segment) => {
     const [name, ...args] = tokenizeSimpleShellSegment(segment) ?? [];
     if (!name || args.some((arg) => SENSITIVE_READONLY_PATH_RE.test(arg))) return false;
-    if (WORKSPACE_INSPECTION_COMMANDS.has(name) || SAFE_AUXILIARY_SHELL_COMMANDS.has(name)) return true;
+    if (name === "git" || WORKSPACE_INSPECTION_COMMANDS.has(name) || SAFE_AUXILIARY_SHELL_COMMANDS.has(name)) return true;
     if (name === "rg") {
       // Only the search/reporting switches are permitted. In particular, no
       // preprocessors, hostname programs, arbitrary config or archive readers.
-      return args.every((arg) => !arg.startsWith("-") || /^(?:--|-[nHiwFSlscqU]+|-A|-B|-C|-e|-g|-t|-T|--files|--line-number|--no-heading|--color=never|--glob=.+|--max-count=\d+)$/.test(arg));
+      return args.every((arg, i) => {
+        const next = args[i + 1];
+        if (arg === "--glob") return Boolean(next && !next.startsWith("-"));
+        if (arg === "-m") return /^\d+$/.test(next ?? "");
+        return !arg.startsWith("-") || /^(?:--|-[nHiwFSlscqU]+|-A|-B|-C|-e|-g|-t|-T|--files|--line-number|--no-heading|--color=never|--glob=.+|--max-count=\d+)$/.test(arg);
+      });
     }
     if (name === "sed") {
-      return args.length >= 2 && args[0] === "-n" && /^\d+(?:,\d+)?p$/.test(args[1]!)
+      return args.length >= 2 && args[0] === "-n" && /^\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*$/.test(args[1]!)
         && args.slice(2).every((arg) => arg === "-" || !arg.startsWith("-"));
     }
-    if (name !== "git") return false;
-    let index = 0;
-    while (args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C") {
-      index += args[index] === "-C" ? 2 : 1;
-    }
-    if (args[index] === "branch") return args[index + 1] === "--show-current" && args.length === index + 2;
-    if (!WORKSPACE_INSPECTION_GIT_SUBCOMMANDS.has(args[index]!)) return false;
-    return !args.slice(index + 1).some((arg) => /^--(?:output|ext-diff|textconv|show-signature|recurse-submodules|submodule)(?:=|$)/.test(arg));
+    return false;
   }) === true;
 }
 
@@ -1273,6 +1292,10 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
  * so it still goes through AI safety review.
  */
 export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
+  return isReadOnlyShellCommand(command, isSafeReadOnlyGitTokens);
+}
+
+function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: readonly string[]) => boolean): boolean {
   const trimmed = command?.trim() ?? "";
   if (!trimmed || trimmed.length > 2_000) return false;
   if (SENSITIVE_READONLY_PATH_RE.test(trimmed)) return false;
@@ -1297,7 +1320,7 @@ export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
     const args = tokens.slice(cmdIdx + 1);
 
     if (baseCmd === "git") {
-      if (!isSafeReadOnlyGitTokens(args)) return false;
+      if (!checkGit(args)) return false;
       hasSubstantiveReadOnlyCmd = true;
       continue;
     }

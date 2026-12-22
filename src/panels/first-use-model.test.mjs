@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
+import { FIRST_USE_TOOLS, KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
 import { otherComputers } from "../shared/cloud-presentation.ts";
 import { localEngines, needsAccountChoice, readBackupFile } from "./first-use-model.ts";
 
@@ -45,7 +45,7 @@ test("desktop and web welcome keep setup and team management separate from team 
   const result = await build({
     entryPoints: [fileURLToPath(new URL("./FirstUseStage.tsx", import.meta.url))],
     bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
-    loader: { ".css": "empty", ".svg": "dataurl" },
+    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl" },
     plugins: [{
       name: "ssr-ui",
       setup(ctx) {
@@ -64,7 +64,13 @@ test("desktop and web welcome keep setup and team management separate from team 
       assert.match(html, signedIn ? /继续使用 Keyline|Continue with Keyline/ : /登录 Keyline|Sign in to Keyline/);
       assert.match(html, /使用内置 AI，或打开其他电脑的工作台|Use built-in AI or access another computer/);
       assert.doesNotMatch(html, /确认创建|Confirm creation/);
-      assert.match(html, /选择本机 CLI|Choose a local CLI/);
+      assert.match(html, /连接其他 AI 工具|Connect another AI tool/);
+      for (const tool of [/WorkBuddy/, /Codex/, /Antigravity/, /TRAE/, /Claude Code/, /豆包工作|Doubao Work/]) {
+        assert.match(html, tool);
+      }
+      const icons = [...html.matchAll(/data-runtime-brand="([^"]+)"[^>]*><image [^>]*href="(data:image\/[^"]+)"/g)];
+      assert.deepEqual(icons.map(match => match[1]), FIRST_USE_TOOLS.map(entry => entry.preset));
+      assert.equal(new Set(icons.map(match => match[2])).size, FIRST_USE_TOOLS.length);
       assert.doesNotMatch(html, invitation);
       assert.match(html, /导入备份|Import backup/);
       assert.doesNotMatch(html, /云同步|双向同步|workspace_sync_|创建组织|创建你的第一个组织|添加首位伙伴|Create organization/);
@@ -106,7 +112,7 @@ test("desktop and web welcome keep setup and team management separate from team 
     assert.match(noTeam, /权益与用量|Benefits &amp; Usage/);
     assert.doesNotMatch(noTeam, /团队管理|Manage teams/);
     assert.match(browser, /查看我的设备|My devices/);
-    assert.doesNotMatch(browser, /本机 CLI|local CLI|导入备份|Import backup/);
+    assert.doesNotMatch(browser, /WorkBuddy|连接其他 AI 工具|Connect another AI tool|导入备份|Import backup/);
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;

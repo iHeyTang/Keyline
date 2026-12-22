@@ -1,21 +1,28 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
-import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import { ToolGlyph } from "./ToolGlyph";
 import type {
   AgentProfile,
   KtoolImportPreview,
+  MatterSummary,
   QuickAction,
   TaskProject,
   ToolDataInfo,
   ToolExportResult,
   ToolRegistryRecord,
-  ToolRunResult,
 } from "../../packages/agent/protocol.ts";
 import { Button, Tooltip } from "../../packages/ui/index.js";
-import { ToolPanelHost } from "../a2ui/ToolPanelHost";
+import { WorkbenchToolPanel } from "../a2ui/WorkbenchToolPanel";
+import { ConversationSidebar, ConversationSidebarDrawer, ConversationSidebarToggle } from "./ConversationSidebar";
+import {
+  TOOL_SIDEBAR_MIN, useToolWorkbench, type ToolWorkbenchActions, type ToolWorkbenchPartner,
+  type ToolWorkbenchSession, type ToolWorkbenchTask,
+} from "./ToolWorkbenchSidebar";
+import { filterTools } from "./tool-search";
+import { useWindowsWorkspaceLayout } from "./windows-workspace";
 import { openPinnedToolWindow, toolSupportsA2UIPanel } from "../shared/tool-launcher";
 import { findToolForTrigger } from "../shared/tool-triggers";
-import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
+import type { ToolContextCapture } from "../shared/tool-view-context";
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskListSidebar,
@@ -33,13 +40,12 @@ import {
   KtoolInstallReviewModal,
   ToolDeleteConfirmModal,
 } from "./MicroToolModals";
-import { ToolSchemaForm, type ToolExecutionDisplayResult } from "./ToolSchemaForm";
+import type { SchemaRunStatus } from "./WorkbenchSchemaTool";
 import { ToolSettingsModal } from "./ToolSettingsModal";
 import { ShortcutsPanelView } from "./ShortcutsPanelView";
 import { CapabilityBoundaryButton } from "../shared/CapabilityBoundaryButton";
 import { useNotice } from "../shared/FloatingNotice";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
-import { useImeCompositionGuard } from "../shared/useImeGuard";
 import "./tools-workspace.css";
 
 const SELECTED_TOOL_STORAGE_KEY = "keyline.tools.selectedId.v1";
@@ -98,109 +104,12 @@ function PinGlyph({ filled }: { filled: boolean }) {
   );
 }
 
-function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
-  const builtin = findBuiltinTool(tool.id);
-  const triggers = tool.triggers ?? [];
-  const slugKey = tool.slug.toLowerCase();
-  const iconKind = builtin?.icon
-    ?? (triggers.includes("clipboard") || slugKey.includes("clipboard") ? "clipboard"
-      : triggers.includes("json") || slugKey.includes("json") ? "json"
-      : triggers.includes("qr_generate") || triggers.includes("qr_decode") || slugKey.includes("qr") ? "qr"
-      : triggers.includes("diff") || slugKey.includes("diff") ? "diff"
-      : triggers.includes("color") || slugKey.includes("color") ? "color"
-      : triggers.includes("calc") || slugKey.includes("calc") ? "calc"
-      : triggers.includes("image") || slugKey.includes("image") ? "image"
-      : triggers.includes("files") || slugKey.includes("files") ? "files"
-      : undefined);
-  if (iconKind === "clipboard") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="3.2" y="3" width="9.6" height="11" rx="2" />
-        <path d="M5.8 3V2.4a1 1 0 0 1 1-1h2.4a1 1 0 0 1 1 1V3" />
-        <path d="M5.8 7h4.4M5.8 10h3" />
-      </svg>
-    );
-  }
-  if (iconKind === "json") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M5.5 3.2c-1.2 0-1.6.6-1.6 1.6v1.6c0 .8-.4 1.3-1.1 1.6.7.3 1.1.8 1.1 1.6v1.6c0 1 .4 1.6 1.6 1.6" />
-        <path d="M10.5 3.2c1.2 0 1.6.6 1.6 1.6v1.6c0 .8.4 1.3 1.1 1.6-.7.3-1.1.8-1.1 1.6v1.6c0 1-.4 1.6-1.6 1.6" />
-      </svg>
-    );
-  }
-  if (iconKind === "qr") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
-        <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
-        <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
-        <path d="M9.6 9.6h1.6v1.6H9.6zM12.4 12.4h1.3v1.3h-1.3zM12.4 9.6h1.3M9.6 12.6h1.5" />
-      </svg>
-    );
-  }
-  if (iconKind === "diff") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2.2" y="2.5" width="11.6" height="11" rx="2" />
-        <path d="M8 2.5v11M4.4 6.5h1.8M5.3 5.6v1.8M9.8 9.5h2" />
-      </svg>
-    );
-  }
-  if (iconKind === "color") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="m10.8 2.8 2.4 2.4-6.4 6.4-3.1.8.8-3.1 6.3-6.5Z" />
-        <path d="m9 4.6 2.4 2.4" />
-      </svg>
-    );
-  }
-  if (iconKind === "calc") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2.8" y="2" width="10.4" height="12" rx="2" />
-        <path d="M5 4.8h6M5.2 8h1.5M9.3 8h1.5M5.2 10.8h1.5M9.3 10.8h1.5" />
-      </svg>
-    );
-  }
-  if (iconKind === "image") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2" />
-        <circle cx="5.8" cy="6.2" r="1.1" />
-        <path d="M3.2 11.4 6.4 8.5l2.3 2 1.8-1.6 2.3 2.5" />
-      </svg>
-    );
-  }
-  if (iconKind === "files") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="7.2" cy="7.2" r="4.5" />
-        <path d="m10.8 10.8 2.8 2.8" />
-      </svg>
-    );
-  }
-  return (
-    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
-    </svg>
-  );
-}
-
 export interface ToolsWorkspaceLaunchRequest {
   toolId: string;
   initialInput?: Record<string, unknown>;
   nonce: number;
   intent?: "manage";
-}
-
-export interface ToolQuestionSubmission {
-  toolId: string;
-  toolTitle: string;
-  viewKey: string;
-  requestId: string;
-  question: string;
-  context?: ToolViewContext;
+  focusTask?: boolean;
 }
 
 export function ToolsWorkspaceView({
@@ -228,9 +137,17 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts,
   onShareTool,
   onSharePlaybook,
-  onSubmitToolQuestion,
+  onCreateToolTask,
+  onSelectToolPartner,
+  matters = [],
+  recentMatterId,
+  onSelectToolMatter,
+  onToolViewChange,
+  toolCaptureRef,
+  workbenchSession,
   toolTask,
-}: {
+  toolPartner,
+}: ToolWorkbenchActions & {
   tools?: ToolRegistryRecord[];
   projects?: readonly TaskProject[];
   playbooks?: readonly QuickAction[];
@@ -255,46 +172,20 @@ export function ToolsWorkspaceView({
   onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
-  onSubmitToolQuestion?: (submission: ToolQuestionSubmission) => Promise<void>;
-  toolTask?: {
-    matterId: string;
-    viewKey: string;
-    content: ReactNode;
-    onOpen: () => void;
-    onClose: () => void;
-    onReference: (context: ToolViewContext) => void;
-  };
+  matters?: readonly MatterSummary[];
+  recentMatterId?: string | null;
+  onToolViewChange?: (tool: ToolRegistryRecord | null, viewKey: string, initialInput?: Record<string, unknown>) => void;
+  toolCaptureRef?: React.RefObject<ToolContextCapture | null>;
+  workbenchSession?: ToolWorkbenchSession;
+  toolTask?: ToolWorkbenchTask;
+  toolPartner?: ToolWorkbenchPartner;
 }) {
   const { tr } = useI18n();
   const rail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.toolsRailOpen",
     defaultWidth: 256,
   });
-  const prevRevealSeqRef = useRef(revealListSeq);
-  useEffect(() => {
-    if (revealListSeq !== prevRevealSeqRef.current) {
-      prevRevealSeqRef.current = revealListSeq;
-      if (!isMobileWebViewport()) {
-        rail.setOpen(true);
-      }
-    }
-  }, [revealListSeq, rail]);
-
   const [layoutRef, layoutWidth] = useContainerWidth<HTMLDivElement>();
-  const paneLayout = useMemo(
-    () => solveSplitPaneWidths({
-      containerWidth: layoutWidth,
-      centerMin: 400,
-      left: {
-        open: rail.open,
-        desired: rail.width,
-        min: 210,
-        max: 380,
-      },
-    }),
-    [layoutWidth, rail.open, rail.width],
-  );
-
   const [localTools, setLocalTools] = useState<ToolRegistryRecord[]>(() => externalTools ?? []);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -318,11 +209,7 @@ export function ToolsWorkspaceView({
   const [sessionResetNonce, setSessionResetNonce] = useState(0);
   const setError = useNotice("error");
   const showNotice = useNotice();
-  const [schemaRunning, setSchemaRunning] = useState(false);
-  const runGeneration = useRef(0);
-  const [schemaResult, setSchemaResult] = useState<ToolExecutionDisplayResult | null>(null);
-  const [lastRunInput, setLastRunInput] = useState<{ toolId: string; input: Record<string, unknown> } | null>(null);
-  const [schemaError, setSchemaError] = useState<string | null>(null);
+  const [schemaStatus, setSchemaStatus] = useState<SchemaRunStatus | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
 
@@ -356,8 +243,10 @@ export function ToolsWorkspaceView({
     onConsumeOpenShortcuts?.();
   }, [openShortcuts, onConsumeOpenShortcuts]);
 
-  useEffect(() => {
-    if (!launchRequest?.toolId) return;
+  const lastLaunch = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!launchRequest?.toolId || lastLaunch.current === launchRequest.nonce) return;
+    lastLaunch.current = launchRequest.nonce;
     setShortcutsActive(false);
     setSelectedId(launchRequest.toolId);
     setHandoffState(launchRequest);
@@ -391,14 +280,7 @@ export function ToolsWorkspaceView({
   const tools = localTools;
   const projectsById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
-  const filteredTools = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return tools;
-    return tools.filter((tool) => {
-      const keywords = [...(tool.keywords ?? []), ...(findBuiltinTool(tool.id)?.keywords ?? [])].join(" ");
-      return `${tool.title} ${tool.slug} ${tool.description} ${tool.id} ${keywords}`.toLowerCase().includes(q);
-    });
-  }, [query, tools]);
+  const filteredTools = useMemo(() => filterTools(tools, query), [query, tools]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -461,11 +343,6 @@ export function ToolsWorkspaceView({
     setMenuOpen(false);
     setSettingsModalOpen(Boolean(manageRequest && selectedTool));
     setToolDataInfo(null);
-    runGeneration.current++;
-    setSchemaRunning(false);
-    setSchemaResult(null);
-    setLastRunInput(null);
-    setSchemaError(null);
   }, [selectedTool?.id, manageRequest]);
 
   const loadToolDataInfo = useCallback(async (tool: ToolRegistryRecord | null) => {
@@ -726,40 +603,6 @@ export function ToolsWorkspaceView({
     }
   };
 
-  const handleSchemaRun = async (args: Record<string, unknown>) => {
-    if (!selectedTool || schemaRunning) return;
-    const generation = ++runGeneration.current;
-    setSchemaRunning(true);
-    setSchemaError(null);
-    try {
-      const res = await invoke<ToolRunResult>("agent_workspace_rpc", {
-        method: "tool_run",
-        args: {
-          toolId: selectedTool.id,
-          input: args,
-          actor: "human",
-        },
-      });
-      if (generation !== runGeneration.current) return;
-      setLastRunInput({ toolId: selectedTool.id, input: args });
-      setSchemaResult({
-        output: res.output,
-        artifacts: res.artifacts,
-        ...(res.a2ui ? { a2ui: res.a2ui } : {}),
-        ...(res.viewHtml ? { viewHtml: res.viewHtml } : {}),
-        durationMs: res.durationMs,
-      });
-      void loadTools();
-      onToolsChanged?.();
-    } catch (failure) {
-      if (generation !== runGeneration.current) return;
-      setLastRunInput(null);
-      setSchemaError(typeof failure === "string" ? failure : failure instanceof Error ? failure.message : tr("运行小工具失败。", "Failed to run Micro-Tool."));
-    } finally {
-      if (generation === runGeneration.current) setSchemaRunning(false);
-    }
-  };
-
   const handleOpenToolFromA2UI = useCallback((nextToolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => {
     const clean = nextToolId.trim();
     const target = tools.find((t) => t.id === clean || t.slug === clean)
@@ -782,73 +625,56 @@ export function ToolsWorkspaceView({
     : "none";
   const supportsA2UI = selectedTool ? toolSupportsA2UIPanel(selectedTool) : false;
   const viewKey = `${activeHostKey}:${activeOrgId ?? ""}`;
-  const currentViewKey = useRef(viewKey);
-  currentViewKey.current = viewKey;
-  const canAsk = Boolean(selectedTool?.enabled && !shortcutsActive && !manageRequest && onSubmitToolQuestion);
-  const captureContext = useRef<ToolContextCapture>(null);
-  const questionInput = useRef<HTMLTextAreaElement>(null);
-  const questionIme = useImeCompositionGuard();
-  const [questionDraft, setQuestionDraft] = useState<ToolQuestionSubmission | null>(null);
-  const [questionError, setQuestionError] = useState("");
-  const [questionCapturing, setQuestionCapturing] = useState(false);
-  const [questionSending, setQuestionSending] = useState(false);
-  const openTask = canAsk && toolTask?.viewKey === viewKey ? toolTask : null;
-  const activeQuestion = canAsk && questionDraft?.viewKey === viewKey ? questionDraft : null;
-  const questionRequestId = activeQuestion?.requestId;
+  const activeTool = selectedTool?.enabled && !shortcutsActive && !manageRequest ? selectedTool : null;
+  const hasSidebar = Boolean(activeTool && onCreateToolTask);
+  const localCaptureRef = useRef<ToolContextCapture>(null);
+  const captureContext = toolCaptureRef ?? localCaptureRef;
+  const single = useWindowsWorkspaceLayout() === "single" || isMobileWebViewport()
+    || (layoutWidth > 0 && layoutWidth < 330 + TOOL_SIDEBAR_MIN);
+  const { sidebar, extensions, quoteLabel, quoteDisabled, quoteView, returnScope } = useToolWorkbench({
+    tool: hasSidebar ? activeTool : null, viewKey, orgId: activeOrgId, agents, matters, recentMatterId,
+    task: toolTask, partner: toolPartner, captureContext, defaultOpen: !single,
+    onSelectToolMatter, onSelectToolPartner, onCreateToolTask, session: workbenchSession,
+  });
 
+  // A workspace refresh may replace both the callback and the tool record.
+  // Only a change of the mounted tool view should update the parent selection.
+  const viewChange = useRef(onToolViewChange);
+  viewChange.current = onToolViewChange;
+  useLayoutEffect(() => {
+    viewChange.current?.(activeTool, viewKey, activeTool ? activeInitialInput : undefined);
+  }, [activeTool?.id, activeTool?.title, viewKey, activeInitialInput]);
+
+  const focusNonce = handoffState?.focusTask && handoffState.toolId === activeTool?.id
+    ? handoffState.nonce : undefined;
+  const focusedLaunch = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (focusNonce === undefined || focusedLaunch.current === focusNonce) return;
+    focusedLaunch.current = focusNonce;
+    sidebar.openExtension("tasks");
+  }, [focusNonce, sidebar.openExtension]);
+
+  // In a narrow window the two sidebars share the same space. Preserve the
+  // saved tool list preference when temporarily making room for the task or partner sidebar.
+  const alternate = layoutWidth > 0 && layoutWidth < 210 + 330 + TOOL_SIDEBAR_MIN;
+  const listOpen = rail.open && !(sidebar.open && alternate);
+  const fullscreen = sidebar.open && (single || sidebar.fullscreen);
+  const paneLayout = solveSplitPaneWidths({
+    containerWidth: layoutWidth,
+    centerMin: hasSidebar ? 330 : 400,
+    left: { open: listOpen, desired: rail.width, min: 210, max: 380 },
+    right: { open: sidebar.open, desired: sidebar.width, min: TOOL_SIDEBAR_MIN, max: 760 },
+  });
+  const showList = () => {
+    if (alternate) sidebar.setOpen(false);
+    rail.setOpen(true);
+  };
+  const prevRevealSeqRef = useRef(revealListSeq);
   useEffect(() => {
-    if (questionRequestId) questionInput.current?.focus();
-  }, [questionRequestId]);
-
-  const startToolQuestion = async () => {
-    if (!canAsk || !selectedTool || questionCapturing || questionSending) return;
-    if (activeQuestion) {
-      questionInput.current?.focus();
-      return;
-    }
-    setQuestionCapturing(true);
-    setQuestionError("");
-    const context = await captureContext.current?.().catch(() => undefined);
-    setQuestionCapturing(false);
-    if (currentViewKey.current !== viewKey) return;
-    setQuestionDraft({
-      toolId: selectedTool.id,
-      toolTitle: selectedTool.title,
-      viewKey,
-      requestId: crypto.randomUUID(),
-      question: "",
-      context,
-    });
-    rail.setOpen(false);
-  };
-
-  const submitToolQuestion = async () => {
-    const question = activeQuestion?.question.trim();
-    if (!activeQuestion || !question || !onSubmitToolQuestion || questionSending) return;
-    setQuestionSending(true);
-    setQuestionError("");
-    try {
-      await onSubmitToolQuestion({ ...activeQuestion, question });
-      setQuestionDraft(null);
-    } catch (failure) {
-      setQuestionError(failure instanceof Error ? failure.message : String(failure));
-    } finally {
-      setQuestionSending(false);
-    }
-  };
-
-  const referenceToolView = async () => {
-    if (!openTask || questionCapturing) return;
-    setQuestionCapturing(true);
-    const context = await captureContext.current?.().catch(() => undefined);
-    setQuestionCapturing(false);
-    if (currentViewKey.current !== viewKey) return;
-    if (context?.selection || context?.visibleText) {
-      openTask.onReference(context);
-    } else {
-      showNotice(tr("当前视图没有可引用的内容。", "There is no content to reference in this view."));
-    }
-  };
+    if (revealListSeq === prevRevealSeqRef.current) return;
+    prevRevealSeqRef.current = revealListSeq;
+    if (!isMobileWebViewport()) showList();
+  }, [revealListSeq]);
 
   return (
     <div className="pp-view-shell">
@@ -863,10 +689,20 @@ export function ToolsWorkspaceView({
       <DeskHeader
         leading={(
           <DeskListSidebarToggle
-            open={rail.open}
-            onToggle={rail.toggle}
+            open={listOpen}
+            onToggle={listOpen ? rail.toggle : showList}
             label={tr("工具列表", "Tools List")}
           />
+        )}
+        compact={hasSidebar && layoutWidth > 0 && layoutWidth - (sidebar.open ? paneLayout.rightWidth : 0) < 490}
+        sidePane={hasSidebar ? {
+          open: sidebar.open, width: paneLayout.rightWidth, fullscreen,
+          resizing: sidebar.resizing, onSlotChange: sidebar.setHeaderSlotEl,
+        } : undefined}
+        pinnedActions={hasSidebar && (
+          <ConversationSidebarToggle open={sidebar.open} onToggle={() => sidebar.setOpen(!sidebar.open)}
+            ariaLabelOpen={tr("展开右侧栏", "Expand right sidebar")}
+            ariaLabelClose={tr("收起右侧栏", "Collapse right sidebar")} />
         )}
         title={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool ? selectedTool.title : tr("工具", "Tools"))}
         actions={shortcutsActive ? (
@@ -884,27 +720,27 @@ export function ToolsWorkspaceView({
             )}
           </div>
         ) : (
-          <div className="pp-header-action-group">
+          <div className="pp-header-action-group tools-ws-actions">
             <CapabilityBoundaryButton current="micro_tool" />
-            {canAsk && !openTask && (
-              <Button
-                variant="glass"
-                size="small"
-                disabled={questionCapturing || questionSending}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => { void startToolQuestion(); }}
-              >
-                {tr("提问", "Ask")}
-              </Button>
+            {hasSidebar ? (
+              quoteLabel && (
+                <Button variant="glass" size="small" disabled={quoteDisabled}
+                  onMouseDown={event => event.preventDefault()} onClick={() => { void quoteView(); }}>
+                  {quoteLabel}
+                </Button>
+              )
+            ) : (
+              <>
+                {onDiscover && (
+                  <Button variant="text" size="small" onClick={() => onDiscover("tool")}>
+                    {tr("去广场发现", "Browse Marketplace")}
+                  </Button>
+                )}
+                <Button variant="glass" size="small" onClick={onCreateMicroTool}>
+                  {tr("+ 新建小工具", "+ New Micro-Tool")}
+                </Button>
+              </>
             )}
-            {onDiscover && (
-              <Button variant="text" size="small" onClick={() => onDiscover("tool")}>
-                {tr("去广场发现", "Browse Marketplace")}
-              </Button>
-            )}
-            <Button variant="glass" size="small" onClick={onCreateMicroTool}>
-              {tr("+ 新建小工具", "+ New Micro-Tool")}
-            </Button>
             <div className="pp-header-more" ref={menuWrapRef}>
               <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
                 <button
@@ -929,6 +765,21 @@ export function ToolsWorkspaceView({
 
               {menuOpen && (
                 <div className="tools-ws-menu" role="menu">
+                  {hasSidebar && (
+                    <>
+                      <button type="button" role="menuitem" className="tools-ws-menu-item"
+                        onClick={() => { setMenuOpen(false); onCreateMicroTool(); }}>
+                        {tr("新建小工具", "New Micro-Tool")}
+                      </button>
+                      {onDiscover && (
+                        <button type="button" role="menuitem" className="tools-ws-menu-item"
+                          onClick={() => { setMenuOpen(false); onDiscover("tool"); }}>
+                          {tr("去广场发现", "Browse Marketplace")}
+                        </button>
+                      )}
+                      <div className="tools-ws-menu-sep" role="separator" />
+                    </>
+                  )}
                   {selectedTool && (
                     <>
                       <button
@@ -975,10 +826,10 @@ export function ToolsWorkspaceView({
                     </>
                   )}
                   {selectedTool?.enabled && selectedTool.sourceKind !== "builtin" && onToolToSchedule && (
-                    <button type="button" role="menuitem" className="tools-ws-menu-item" disabled={schemaRunning}
+                    <button type="button" role="menuitem" className="tools-ws-menu-item" disabled={schemaStatus?.running}
                       onClick={() => {
                         setMenuOpen(false);
-                        onToolToSchedule(selectedTool, lastRunInput?.toolId === selectedTool.id ? lastRunInput.input : undefined);
+                        onToolToSchedule(selectedTool, schemaStatus?.input);
                       }}>
                       <span>{tr("设为定时运行…", "Schedule…")}</span>
                     </button>
@@ -1033,7 +884,7 @@ export function ToolsWorkspaceView({
 
       <div ref={layoutRef} className="pp-tasks-split-layout">
         <DeskListSidebar
-          open={rail.open}
+          open={listOpen}
           width={paneLayout.leftWidth}
           minWidth={210}
           maxWidth={paneLayout.maxLeft}
@@ -1134,7 +985,7 @@ export function ToolsWorkspaceView({
                           active={active}
                           ariaCurrent={active ? "page" : undefined}
                           keepActionsVisible
-                          onClick={() => selectTool(tool.id)}
+                          onClick={() => { if (!active || manageRequest) selectTool(tool.id); }}
                           hoverActions={(
                             <Tooltip content={tr("取消置顶", "Unpin")} placement="down" renderAnchor={(props) => (
                               <button
@@ -1169,7 +1020,7 @@ export function ToolsWorkspaceView({
                           label={tool.title}
                           active={active}
                           ariaCurrent={active ? "page" : undefined}
-                          onClick={() => selectTool(tool.id)}
+                          onClick={() => { if (!active || manageRequest) selectTool(tool.id); }}
                           hoverActions={(
                             <Tooltip content={tr("置顶", "Pin")} placement="down" renderAnchor={(props) => (
                               <button
@@ -1208,7 +1059,7 @@ export function ToolsWorkspaceView({
                           active={active}
                           muted
                           ariaCurrent={active ? "page" : undefined}
-                          onClick={() => selectTool(tool.id)}
+                          onClick={() => { if (!active || manageRequest) selectTool(tool.id); }}
                         />
                       );
                     })}
@@ -1220,68 +1071,8 @@ export function ToolsWorkspaceView({
           )}
         </DeskListSidebar>
 
-        <div className="tools-ws-content" data-split={Boolean(openTask || activeQuestion) || undefined}>
-          {(openTask || activeQuestion) && (
-            <aside className="tools-ws-conversation" aria-label={tr("任务对话", "Task conversation")}>
-              {openTask ? (
-                <>
-                  <div className="tools-ws-conversation-actions">
-                    <Button variant="text" size="small" disabled={questionCapturing} onMouseDown={(event) => event.preventDefault()} onClick={() => { void referenceToolView(); }}>
-                      {tr("引用当前视图", "Reference This View")}
-                    </Button>
-                    <Button variant="text" size="small" onClick={openTask.onOpen}>{tr("在任务中打开", "Open in Tasks")}</Button>
-                    <Button variant="text" size="small" onClick={openTask.onClose}>{tr("关闭", "Close")}</Button>
-                  </div>
-                  <div className="tools-ws-conversation-body">{openTask.content}</div>
-                </>
-              ) : activeQuestion && (
-                <form className="tools-ws-question" onSubmit={(event) => { event.preventDefault(); void submitToolQuestion(); }}>
-                  <label htmlFor="tools-ws-question-text">{tr("就当前工具提问", "Ask about this tool")}</label>
-                  <textarea
-                    ref={questionInput}
-                    id="tools-ws-question-text"
-                    value={activeQuestion.question}
-                    maxLength={4000}
-                    disabled={questionSending}
-                    placeholder={tr("这里怎么回事？", "What’s happening here?")}
-                    onChange={(event) => {
-                      const question = event.currentTarget.value;
-                      setQuestionDraft((draft) => draft ? { ...draft, question } : draft);
-                    }}
-                    onCompositionStart={questionIme.onCompositionStart}
-                    onCompositionEnd={questionIme.onCompositionEnd}
-                    onBlur={questionIme.onBlur}
-                    onKeyDown={(event) => {
-                      if (questionIme.shouldIgnoreKeyDown(event, { stopPropagationOnGhost: true })) return;
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        void submitToolQuestion();
-                      }
-                    }}
-                  />
-                  {(activeQuestion.context?.selection || activeQuestion.context?.visibleText) && (
-                    <div className="tools-ws-question-context">
-                      <details>
-                        <summary>{activeQuestion.context.selection ? tr("已引用选中内容", "Selection included") : tr("已引用当前视图", "Current view included")}</summary>
-                        <pre>{[activeQuestion.context.selection, activeQuestion.context.visibleText].filter(Boolean).join("\n\n")}</pre>
-                      </details>
-                      <Button variant="text" size="small" disabled={questionSending} onClick={() => setQuestionDraft({ ...activeQuestion, context: undefined })}>
-                        {tr("移除", "Remove")}
-                      </Button>
-                    </div>
-                  )}
-                  {questionError && <div role="alert" className="tools-ws-question-error">{questionError}</div>}
-                  <div className="tools-ws-conversation-actions">
-                    <Button variant="text" size="small" disabled={questionSending} onClick={() => setQuestionDraft(null)}>{tr("取消", "Cancel")}</Button>
-                    <Button type="submit" variant="filled" size="small" disabled={questionSending || !activeQuestion.question.trim()}>
-                      {questionSending ? tr("正在创建…", "Creating…") : tr("创建任务", "Create Task")}
-                    </Button>
-                  </div>
-                </form>
-              )}
-            </aside>
-          )}
-        <section key="tool-stage" className="tools-ws-stage" aria-label={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool?.title || tr("工具舞台", "Tool Stage"))}>
+        <div className="tools-ws-content" style={{ "--pp-ws-sidebar-width": `${paneLayout.rightWidth}px` } as CSSProperties}>
+        <section key="tool-stage" className="tools-ws-stage" inert={fullscreen} aria-label={shortcutsActive ? tr("快捷指令", "Quick Actions") : (selectedTool?.title || tr("工具舞台", "Tool Stage"))}>
           {shortcutsActive ? (
             <ShortcutsPanelView
               playbooks={playbooks}
@@ -1319,11 +1110,20 @@ export function ToolsWorkspaceView({
                       {tr("打开小工具", "Open Micro-Tool")}
                     </Button>
                   </div>
-                ) : supportsA2UI ? (
-                  <div className="tools-ws-a2ui-frame">
-                    <ToolPanelHost
+                ) : (
+                  <div className={supportsA2UI ? "tools-ws-a2ui-frame" : "tools-ws-schema-scroll"}>
+                    <WorkbenchToolPanel
+                      form={supportsA2UI ? undefined : {
+                        schema: selectedTool.inputSchema,
+                        onStatus: setSchemaStatus,
+                        onSchedule: onToolToSchedule && selectedTool.sourceKind !== "builtin"
+                          ? input => onToolToSchedule(selectedTool, input) : undefined,
+                      }}
+                      placement="tool"
+                      version={selectedTool.version}
+                      transferId={handoffState?.toolId === selectedTool.id ? handoffState.nonce : undefined}
                       key={activeHostKey + ":" + (activeOrgId ?? "")}
-                      returnScope={openTask ? `task:${openTask.matterId}` : undefined}
+                      returnScope={returnScope}
                       returnOrgId={activeOrgId}
                       toolId={selectedTool.id}
                       title={selectedTool.title}
@@ -1339,26 +1139,6 @@ export function ToolsWorkspaceView({
                         onToolsChanged?.();
                       }}
                     />
-                  </div>
-                ) : (
-                  <div className="tools-ws-schema-scroll">
-                    <div className="tools-ws-schema-inner">
-                      <ToolSchemaForm
-                        key={selectedTool.id}
-                        schema={selectedTool.inputSchema}
-                        submitLabel={tr("运行", "Run")}
-                        running={schemaRunning}
-                        disabled={!selectedTool.enabled}
-                        result={schemaResult}
-                        error={schemaError}
-                        captureContextRef={captureContext}
-                        onRun={handleSchemaRun}
-                        onScheduleResult={onToolToSchedule && selectedTool.enabled && selectedTool.sourceKind !== "builtin" && lastRunInput?.toolId === selectedTool.id
-                          ? () => onToolToSchedule(selectedTool, lastRunInput.input)
-                          : undefined}
-                        onOpenLink={onOpenLink}
-                      />
-                    </div>
                   </div>
                 )}
               </div>
@@ -1376,6 +1156,18 @@ export function ToolsWorkspaceView({
             </div>
           )}
         </section>
+        {hasSidebar && activeTool && (
+          <ConversationSidebarDrawer open={sidebar.open} fullscreen={fullscreen} resizing={sidebar.resizing}>
+            <ConversationSidebar open={sidebar.open} contextLabel={activeTool.title} extensions={extensions}
+              activeExtensionId={sidebar.activeExtensionId} onActiveExtensionChange={sidebar.setActiveExtensionId}
+              headerSlot={sidebar.headerSlotEl} width={paneLayout.rightWidth}
+              minWidth={TOOL_SIDEBAR_MIN} maxWidth={paneLayout.maxRight}
+              onWidthChange={width => sidebar.persistWidth(width, paneLayout.maxRight)}
+              onResetWidth={() => sidebar.resetWidth(paneLayout.maxRight)}
+              onResizingChange={sidebar.setResizing}
+              fullscreen={fullscreen} onToggleFullscreen={single ? undefined : sidebar.toggleFullscreen} />
+          </ConversationSidebarDrawer>
+        )}
         </div>
       </div>
 

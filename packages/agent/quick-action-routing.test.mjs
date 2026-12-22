@@ -5,6 +5,45 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+
+test("quick actions and group reply judgments store cache counters once without a conversation run", async t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-quick-usage-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  const org = store.workspace.upsertOrganization({ name: "群聊" });
+  const provider = store.workspace.upsertProvider({
+    id: "rt:quick-test", name: "Local", kind: "cli_process", preset: "codex", command: process.execPath, available: true,
+  });
+  const agent = store.workspace.upsertAgent({ orgId: org.id, name: "伙伴", runtimeProviderId: provider.id });
+  engine.pickQuickExternalRuntime = () => ({ provider, agent });
+  engine.adapterFor = () => ({
+    async run(request, emit) {
+      assert.equal(request.quickMode, true);
+      emit({ type: "usage", usage: { inputTokens: 40, cachedInputTokens: 30 } });
+      emit({ type: "usage", usage: { inputTokens: 90, cachedInputTokens: 65, outputTokens: 10 } });
+      emit({ type: "completed", finalText: '{"reply":false,"reason":"旁听"}' });
+    },
+  });
+  await engine.handle("context_quick_run", { actionId: "polish", orgId: org.id, agentId: agent.id, text: "你好" });
+  const judge = text => engine.connectors.deps.onJudgeGroupReply({
+    agentId: agent.id, event: { text, mentions: [] }, triageLevel: "P2", recentEvents: [], sameGroupPeers: [],
+  });
+  assert.equal((await judge("谢谢")).method, "precheck");
+  assert.equal((await judge("今天怎么样？")).method, "llm");
+  const rows = store.db.prepare("SELECT * FROM usage_ledger ORDER BY rowid").all();
+  assert.deepEqual(rows.map(r => [r.tool_id, r.agent_id]), [["polish", agent.id], ["smart_judge", null]]);
+  for (const row of rows) {
+    assert.equal(row.run_id, null);
+    assert.equal(row.provider_id, provider.id);
+    assert.equal(row.input_tokens, 90);
+    assert.equal(row.cached_input_tokens, 65);
+    assert.equal(row.cache_write_tokens, null);
+    assert.equal(row.output_tokens, 10);
+  }
+});
 
 test("first agent in an organization auto-binds as default quick-action handler and supports per-action overrides", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-qa-routing-"));

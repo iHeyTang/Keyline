@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { isMacOsSandboxAvailable } from "./os-sandbox.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
-import { classifyRuntimePermissionAction, isWorkspaceInspectionCommand } from "./runtime-permissions.ts";
+import { classifyRuntimePermissionAction, isStrictlySafeReadOnlyShellCommand, isWorkspaceInspectionCommand } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { inspectWorkspaceCommand, linkedWorktreeMetadata } from "./workspace-inspection.ts";
@@ -14,21 +14,53 @@ import { inspectWorkspaceCommand, linkedWorktreeMetadata } from "./workspace-ins
 test("only the local workspace inspection grammar accepts read commands and sequences", () => {
   for (const command of [
     "git status --short && git log --oneline -5",
+    "git -C repository worktree list --porcelain && git branch -avv --list dev 'feat/*'",
+    "git worktree list | head -n 5",
+    "git branch && git branch -vv && git branch --list -v && git branch -rvv --no-abbrev",
     "cd 'workspace files'\ngit --no-pager diff --stat\ngit branch --show-current",
     "rg -n 'approval mode' src/ | head -n 10",
+    "rg -n --glob '*.ts' --glob '!*.test.ts' -m 10 'example' src",
     "sed -n '1,20p' README.md && wc -l README.md",
+    "sed -n '1,3p;5p; 8,10p' README.md",
   ]) assert.equal(isWorkspaceInspectionCommand(command), true, command);
 
   for (const command of [
     "git status && git checkout dev",
+    "git worktree add checkout",
+    "git worktree prune",
+    "git worktree list --porcelain --verbose",
+    "git worktree list && git branch -D dev",
+    "git branch fresh",
+    "git branch -avv fresh",
+    "git branch --list --delete dev",
+    "git branch --list -m old new",
+    "git branch --list -f dev",
+    "git branch --list --set-upstream-to=origin/dev",
+    "git branch --list --edit-description",
+    "git branch --show-current fresh",
+    "git -c alias.branch=status branch -avv",
     "git ls-remote origin",
     "git diff --output=report.txt",
     "rg --pre=example pattern src/",
+    "rg --glob --pre=example pattern src/",
+    "rg --glob '*.ts' --hidden pattern",
+    "rg --glob '.env' pattern",
+    "rg -m no pattern",
+    "rg -m",
+    "rg -m 3 'example\\(' src",
     "sed -n '1p' -f script.sed README.md",
+    "sed -n '1p;2w report' README.md",
+    "sed -n '1p;2e' README.md",
+    "sed -n '1p;2p' -i README.md",
     "cat README.md > report.txt",
     "cat .env",
     "node report.js",
   ]) assert.equal(isWorkspaceInspectionCommand(command), false, command);
+
+  // The dedicated sandbox and the normal approval classifier have different boundaries.
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -avv"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git remote -v"), true);
+  assert.equal(isWorkspaceInspectionCommand("git remote -v"), false);
 
   assert.equal(classifyRuntimePermissionAction("mcp__keyline__workspace_read_command", "mcp", {
     command: "git status --short",
@@ -76,6 +108,13 @@ test("linked worktree inspection requires reciprocal Git metadata", async (t) =>
     const result = await inspectWorkspaceCommand({ command: "git log -1 --format=%s", workspace: worktree });
     assert.equal(result.exitCode, 0, result.stderr);
     assert.equal(result.stdout.trim(), "Add fixture");
+    const list = await inspectWorkspaceCommand({
+      command: "git worktree list --porcelain && git branch -avv --list",
+      workspace: worktree,
+    });
+    assert.equal(list.exitCode, 0, list.stderr);
+    assert.match(list.stdout, /^worktree /m);
+    assert.match(list.stdout, /Add fixture/);
   }
 });
 
@@ -87,8 +126,10 @@ test("workspace inspection MCP grants allow only workspace reads and preserve th
   const outside = join(dir, "outside.txt");
   mkdirSync(workspace);
   writeFileSync(join(workspace, "README.md"), "visible first line\nsecond line\n");
+  writeFileSync(join(workspace, "large.txt"), "x".repeat(64 * 1024 + 1));
   writeFileSync(outside, "outside the authorized workspace\n");
   symlinkSync(outside, join(workspace, "linked.txt"));
+  symlinkSync(dir, join(workspace, "external-directory"));
   const store = new AgentStore(join(dir, "state"));
   const bridge = new LocalMcpBridge(store, {
     requestApproval: () => assert.fail("inspection must not create an approval"),
@@ -122,10 +163,24 @@ test("workspace inspection MCP grants allow only workspace reads and preserve th
   const visible = await call("sed -n '1p' README.md | head -n 1");
   assert.equal(visible.exitCode, 0, visible.stderr);
   assert.equal(visible.stdout, "visible first line\n");
+  const ranges = await call("sed -n '1p;2p' README.md");
+  assert.equal(ranges.exitCode, 0, ranges.stderr);
+  assert.equal(ranges.stdout, "visible first line\nsecond line\n");
+  if (existsSync("/opt/homebrew/bin/rg") || existsSync("/usr/local/bin/rg")) {
+    const search = await call("rg --glob '*.md' -m 1 line .");
+    assert.equal(search.exitCode, 0, search.stderr);
+    assert.match(search.stdout, /visible first line/);
+    assert.doesNotMatch(search.stdout, /second line/);
+  }
+  await assert.rejects(call("cat large.txt"), /输出超过 64 KiB/);
   const blocked = await call("cat linked.txt");
   assert.notEqual(blocked.exitCode, 0);
   assert.equal(blocked.stdout, "");
   await assert.rejects(call("git add README.md"), /正常执行和审批流程/);
+  await assert.rejects(call("rg --hidden pattern ."), /不支持 --hidden/);
+  await assert.rejects(call("rg 'example\\(' ."), /反斜杠/);
+  await assert.rejects(call("pwd", { cwd: "nonexistent" }), /cwd 不存在/);
+  await assert.rejects(call("pwd", { cwd: "external-directory" }), /工作区内/);
   await assert.rejects(call("cat outside.txt", { cwd: ".." }), /工作区内/);
   const unavailable = await bridge.issueToken({ ...grant, workspaceInspection: false });
   const denied = await rpc(unavailable, "tools/list");

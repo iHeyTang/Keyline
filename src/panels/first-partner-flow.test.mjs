@@ -17,9 +17,9 @@ const remote = { deviceId: "office", name: "Office Mac", platform: "darwin", onl
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise the stage and card callbacks together without a webview or real sign-in.
-function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [cli], available = true } = {}) {
+function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [cli], available = true, override } = {}) {
   let cursor = 0;
-  const slots = [], saved = [], opened = [], ready = [];
+  const slots = [], saved = [], opened = [], ready = [], calls = [];
   const hooks = {
     useRef(value) { return slots[cursor++] ??= { current: value }; },
     useState(value) {
@@ -34,10 +34,20 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
       if (!previous || deps.some((d, i) => d !== previous[i])) fn();
     },
   };
-  async function invoke(_, { method, args }) {
+  async function invoke(command, payload = {}) {
+    const { method, args } = command === "agent_workspace_rpc" ? payload : { method: command, args: payload };
+    calls.push({ method, args });
+    if (override && method in override) return override[method](args);
     switch (method) {
       case "runtime_discover": return [...runtimes];
-      case "runtime_probe": return [{ provider: { ...cli, available }, probe: { available } }];
+      case "runtime_install_start": {
+        const entry = catalog.RUNTIME_CATALOG_BY_PRESET.get(args.preset);
+        runtimes.push({ ...entry, available: true });
+        return { jobId: "install", providerId: entry.id, status: "succeeded" };
+      }
+      case "runtime_probe": return [{ provider: { ...runtimes.find(p => p.id === args.providerId), available }, probe: { available } }];
+      case "runtime_login_start": return { jobId: "login", status: "running", opensBrowser: true, authUrl: "https://example.com" };
+      case "runtime_login_status": auth = "authenticated"; return { jobId: "login", status: "succeeded" };
       case "first_use_account": return { userId: "me", deviceId: "here", devices, teamCount: 0 };
       case "cloud_entitlements_get": return { state: "ready", summary: { ai: { remainingPercent: quota } } };
       case "runtime_auth_status": return [{ providerId: args.providerId, status: auth }];
@@ -47,11 +57,7 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
   }
   const props = {
     providers: [...runtimes], cloudStatus: { signedIn: false },
-    onSettings(page, from) {
-      assert.equal(page, "runtimes");
-      assert.equal(from, "cli");
-      props.configuringCli = true;
-    },
+    onSettings() { assert.fail("Tool setup must stay inside the welcome flow"); },
     onOpenDevice: d => opened.push(d.deviceId), onReady: result => ready.push(result.agentId),
   };
   const stubs = {
@@ -70,9 +76,11 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
     const module = {};
-    runInNewContext(code, { module, require: id => stubs[id] });
+    runInNewContext(code, { module, AbortController, setTimeout: queueMicrotask, require: id => stubs[id] });
     return module.exports;
   }
+  stubs["./FirstUseCli"] = load("./FirstUseCli.tsx");
+  stubs["./RuntimeModelSelect"] = { RuntimeModelSelect: "select" };
   stubs["./FirstPartnerCard"] = load("./FirstPartnerCard.tsx");
   const { FirstUseStage } = load("./FirstUseStage.tsx");
   function find(label) {
@@ -95,14 +103,8 @@ function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [c
     button.onClick();
     await tick();
   }
-  async function closeSettings() {
-    assert.equal(props.configuringCli, true);
-    assert.equal(find("选择本机 CLI"), undefined);
-    props.configuringCli = false;
-    find("选择本机 CLI");
-    await tick();
-  }
-  return { find, click, saved, opened, ready, closeSettings };
+  return { find, click, saved, opened, ready, calls };
+
 }
 
 test("opening a remote computer does not create a local partner; only confirmed card edits are saved", async () => {
@@ -128,36 +130,33 @@ test("opening a remote computer does not create a local partner; only confirmed 
 });
 
 test("a local CLI can be used without signing in; blank names and Back never save", async () => {
-  const { click, find, saved } = mount({ auth: "unknown" });
-  await click("选择本机 CLI");
-  await click("用 Codex 继续");
+  const { click, find, saved } = mount({ auth: "unknown", runtimes: [{ ...cli, id: "local", name: "Local", preset: "custom" }] });
+  await click("连接其他 AI 工具");
+  await click("Local");
   find("first-partner-name").onChange({ target: { value: " " } });
   assert.equal(find("确认创建").disabled, true);
   find("first-partner-name").onChange({ target: { value: "小鹿" } });
   await click("返回");
-  await click("用 Codex 继续");
+  await click("Local");
   assert.equal(saved.length, 0);
   await click("确认创建");
-  assert.equal(saved[0].runtimeProviderId, cli.id);
+  assert.equal(saved[0].runtimeProviderId, "local");
   assert.equal(saved[0].partner.name, "小鹿");
 });
 
-test("setting up a missing CLI returns to selection and preserves the edited card on later visits", async () => {
+test("installing inside the welcome flow preserves the edited card on later visits", async () => {
   const runtimes = [];
-  const { find, click, saved, closeSettings } = mount({ runtimes });
-  await click("选择本机 CLI");
-  await click("配置本机 CLI");
-  runtimes.push(cli);
-  await closeSettings();
-  await click("用 Codex 继续");
+  const { find, click, saved } = mount({ runtimes });
+  await click("连接其他 AI 工具");
+  await click("Codex");
+  await click("安装并登录");
   find("first-partner-name").onChange({ target: { value: "小蓝" } });
   find("first-partner-help").onChange({ target: { value: "整理周报" } });
   await click("小天使");
   await click("更换引擎");
-  await click("执行引擎设置");
   runtimes.unshift({ ...cli, id: "rt:claude", name: "Claude Code", preset: "claude" });
-  await closeSettings();
-  await click("用 Codex 继续");
+  await click("重新检查");
+  await click("Codex");
   assert.equal(find("first-partner-name").value, "小蓝");
   assert.equal(find("first-partner-help").value, "整理周报");
   assert.equal(find("小天使")["aria-pressed"], true);
@@ -169,9 +168,9 @@ test("setting up a missing CLI returns to selection and preserves the edited car
 
 test("an unavailable executable is not an unverified but usable CLI", async () => {
   const { find, click, saved } = mount({ auth: "unknown", available: false });
-  await click("选择本机 CLI");
-  await click("用 Codex 继续");
-  assert.ok(find("配置本机 CLI"));
+  await click("连接其他 AI 工具");
+  await click("Codex");
+  assert.ok(find("安装并登录"));
   assert.equal(find("确认创建"), undefined);
   assert.equal(saved.length, 0);
 });
@@ -180,8 +179,8 @@ test("exhausted allowance and an unsigned CLI both stop before confirmation", as
   for (const options of [{ quota: 0 }, { auth: "unauthenticated" }]) {
     const { click, find, saved } = mount(options);
     if (options.auth) {
-      await click("选择本机 CLI");
-      await click("用 Codex 继续");
+      await click("连接其他 AI 工具");
+      await click("Codex");
       assert.ok(find("登录 Codex"));
     } else {
       await click("登录 Keyline");
@@ -197,8 +196,8 @@ test("a new account can switch from built-in AI to a CLI without losing edits or
   await click("登录 Keyline");
   await click("创作");
   find("first-partner-help").onChange({ target: { value: "陪我打磨每周的读书笔记。" } });
-  await click("改用本机 CLI");
-  await click("用 Codex 继续");
+  await click("改用其他 AI 工具");
+  await click("Codex");
   assert.equal(saved.length, 0);
   await click("确认创建");
   assert.equal(saved.length, 1);
@@ -243,8 +242,8 @@ test("suggested names follow the use case until the user types a name", async ()
   assert.equal(find("first-partner-help").value, "替我整理报价。");
   assert.equal(find("first-partner-name").value, "幕僚长");
   find("first-partner-name").onChange({ target: { value: "大管家" } });
-  await click("改用本机 CLI");
-  await click("用 Codex 继续");
+  await click("改用其他 AI 工具");
+  await click("Codex");
   await click("工作");
   assert.equal(find("first-partner-name").value, "大管家");
   await click("确认创建");
@@ -317,4 +316,132 @@ test("first partner presets keep a custom name and let users recover their own w
   assert.match(saved[0].partner.description, /会议记录/);
   assert.equal(saved[0].partner.name, "云朵");
   assert.equal(saved[0].partner.appearanceId, "wizard");
+});
+
+test("WorkBuddy installs, signs in once and offers a model before confirming creation", async () => {
+  for (const site of ["internal", "external"]) {
+    const { click, find, saved, calls } = mount({ runtimes: [], auth: "unauthenticated" });
+    await click("WorkBuddy");
+    assert.equal(calls.some(c => c.method === "runtime_install_start"), false);
+    if (site === "external") await click("切换到国际站");
+    await click("安装并登录");
+    assert.deepEqual(calls.filter(c => c.method === "runtime_login_start").map(c => c.args.codeBuddySite), [site]);
+    assert.equal(calls.some(c => c.method.includes("terminal") || c.method === "agent_runtime_open_url"), false);
+    assert.equal(calls.filter(c => c.method === "runtime_auth_status").length, 2);
+    assert.equal(saved.length, 0);
+    find(p => p.provider?.id === "rt:codebuddy" && p.onChange).onChange("fast-model");
+    await click("确认创建");
+    assert.equal(saved[0].runtimeProviderId, "rt:codebuddy");
+    assert.equal(saved[0].model, "fast-model");
+  }
+});
+
+test("each other recommended tool uses the in-wizard install and login path and reuses a signed-in installation", async () => {
+  for (const entry of catalog.FIRST_USE_TOOLS.filter(tool => tool.preset !== "codebuddy")) {
+    const label = picker.providerDisplayLabel(entry);
+    const fresh = mount({ runtimes: [], auth: "unauthenticated" });
+    await fresh.click(label);
+    await fresh.click("安装并登录");
+    assert.deepEqual(fresh.calls.filter(c => c.method === "runtime_install_start").map(c => c.args.preset), [entry.preset]);
+    assert.deepEqual(fresh.calls.filter(c => c.method === "runtime_login_start").map(c => c.args.providerId), [entry.id]);
+    assert.equal(fresh.calls.some(c => c.method.includes("terminal")), false);
+    assert.equal(fresh.saved.length, 0);
+    await fresh.click("确认创建");
+    assert.equal(fresh.saved[0].runtimeProviderId, entry.id);
+
+    const installed = mount({ runtimes: [{ ...entry, available: true }] });
+    await installed.click(label);
+    assert.ok(installed.find("确认创建"));
+    assert.equal(installed.calls.some(c => c.method.endsWith("_start")), false);
+  }
+});
+
+test("More tools resolves renamed products, signs in inline, and excludes removed entries even after a scan", async () => {
+  for (const [query, preset] of [["Cursor Agent", "grok"], ["Gemini CLI", "agy"], ["Kimi CLI", "kimi"],
+    ["Copilot", "copilot"], ["Kiro", "kiro"], ["Auggie", "auggie"], ["Qoder", "qoder"], ["Amp", "amp"]]) {
+    const entry = catalog.RUNTIME_CATALOG_BY_PRESET.get(preset);
+    const runtimes = ["cursor", "gemini", "iflow"].map(name => ({ ...cli, id: "rt:" + name, preset: name, name }));
+    const { find, click, saved, calls } = mount({ runtimes, auth: "unauthenticated" });
+    await click("连接其他 AI 工具");
+    for (const old of runtimes) assert.equal(find(old.name), undefined);
+    await click("更多工具");
+    const search = value => find("搜索工具名称").onChange({ target: { value } });
+    search("iFlow");
+    assert.ok(find("没有找到匹配的工具。"));
+    search(query);
+    await tick();
+    await click(picker.providerDisplayLabel(entry));
+    if (preset === "kimi") await click("切换到国际站");
+    await click("安装并登录");
+    const login = calls.find(c => c.method === "runtime_login_start");
+    assert.equal(login?.args.providerId, entry.id);
+    if (preset === "kimi") assert.equal(login.args.kimiRegion, "global");
+    assert.equal(calls.filter(c => c.method === "runtime_auth_status").length, 2);
+    assert.equal(calls.some(c => c.method.includes("terminal")), false);
+    await click("确认创建");
+    assert.equal(saved[0].runtimeProviderId, entry.id);
+  }
+});
+
+test("OpenCode allows continuing with the included models without opening a terminal", async () => {
+  const { click, find, calls } = mount({ runtimes: [], auth: "unknown" });
+  await click("连接其他 AI 工具");
+  await click("更多工具");
+  await click("OpenCode");
+  await click("安装并配置");
+  assert.ok(find("在终端打开 OpenCode 配置"));
+  assert.equal(find("确认创建"), undefined);
+  assert.equal(calls.some(c => c.method.includes("terminal")), false);
+  await click("直接使用");
+  assert.ok(find("确认创建"));
+});
+
+test("manual provider setup only launches on request and returns to the same wizard", async () => {
+  const { click, find, calls } = mount({
+    runtimes: [], auth: "unknown", override: {
+      runtime_terminal_login_command: () => ({ executable: "/example/qwen", args: [] }),
+      agent_runtime_open_terminal_login: () => {},
+    },
+  });
+  await click("连接其他 AI 工具");
+  await click("更多工具");
+  await click("Qwen Code");
+  await click("安装并配置");
+  assert.equal(calls.some(c => c.method.includes("terminal")), false);
+  await click("在终端打开 Qwen Code 配置");
+  assert.equal(calls.find(c => c.method === "agent_runtime_open_terminal_login").args.executable, "/example/qwen");
+  await click("已配置，继续");
+  assert.ok(find("确认创建"));
+});
+
+test("failed verification never silently creates an unverified WorkBuddy card", async () => {
+  const buddy = { ...catalog.RUNTIME_CATALOG_BY_PRESET.get("codebuddy"), available: true };
+  for (const auth of ["unknown", "unauthenticated"]) {
+    const { click, find, saved, calls } = mount({
+      runtimes: [buddy], auth,
+      override: { runtime_login_status: () => ({ jobId: "login", status: "succeeded" }) },
+    });
+    await click("WorkBuddy");
+    if (auth === "unauthenticated") await click("登录 WorkBuddy");
+    assert.ok(find(p => p.role === "alert"));
+    assert.equal(find("确认创建"), undefined);
+    assert.equal(calls.some(c => c.method === "runtime_install_start"), false);
+    assert.equal(saved.length, 0);
+  }
+});
+
+test("leaving the wizard cancels even a late install receipt and cannot launch a sign-in", async () => {
+  const start = Promise.withResolvers();
+  const { click, calls, find } = mount({ runtimes: [], override: {
+    runtime_install_start: () => start.promise,
+    runtime_install_cancel: () => null,
+  } });
+  await click("WorkBuddy");
+  await click("安装并登录");
+  await click("返回");
+  start.resolve({ jobId: "late", status: "running" });
+  await tick();
+  assert.equal(calls.find(c => c.method === "runtime_install_cancel")?.args.jobId, "late");
+  assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+  assert.ok(find("选择 AI 工具"));
 });

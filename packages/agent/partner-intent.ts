@@ -64,7 +64,7 @@ interface RuntimeChoice {
 const KEYLINE_KEY = "preset:keyline";
 const ENGINE_ALIASES = new Map<string, string>();
 for (const entry of RUNTIME_ENGINE_CATALOG) {
-  for (const label of [entry.shortName, entry.name, entry.preset, entry.id]) {
+  for (const label of [entry.shortName, entry.name, entry.preset, entry.id, ...(entry.searchAliases ?? [])]) {
     ENGINE_ALIASES.set(label.toLowerCase(), runtimeEngineKey(entry));
   }
 }

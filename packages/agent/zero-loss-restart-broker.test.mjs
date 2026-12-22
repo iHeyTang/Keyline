@@ -695,6 +695,13 @@ rl.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     send({ id: msg.id, result: { turn: { id: "turn-live-1" } } });
+    // A server reporting only "last" requires the accumulator to cross the restart.
+    const usage = (inputTokens, cachedInputTokens, outputTokens) => send({
+      method: "thread/tokenUsage/updated",
+      params: { threadId: "thr-live-1", turnId: "turn-live-1",
+        tokenUsage: { last: { inputTokens, cachedInputTokens, outputTokens } } },
+    });
+    usage(110, 80, 13);
     send({
       method: "item/agentMessage/delta",
       params: { threadId: "thr-live-1", turnId: "turn-live-1", itemId: "msg-1", delta: "CODEX_BEFORE " },
@@ -702,6 +709,7 @@ rl.on("line", (line) => {
     const poll = setInterval(() => {
       if (!existsSync(${JSON.stringify(gateFile)})) return;
       clearInterval(poll);
+      usage(130, 95, 25);
       send({
         method: "item/agentMessage/delta",
         params: { threadId: "thr-live-1", turnId: "turn-live-1", itemId: "msg-1", delta: "CODEX_PID=" + process.pid },
@@ -790,6 +798,9 @@ rl.on("line", (line) => {
     const msg = snap2.messages.find((m) => m.role === "assistant" && m.text.includes(`CODEX_PID=${codexPid}`));
     assert.ok(msg, `expected Codex run to finish on same PID ${codexPid}, got: ${JSON.stringify(snap2.messages.map((m) => m.text))}`);
     assert.match(msg.text, /CODEX_BEFORE/);
+    const entries = store2.db.prepare("SELECT input_tokens, cached_input_tokens, output_tokens FROM usage_ledger WHERE run_id = ?")
+      .all(prep.detachedLiveRunIds[0]);
+    assert.deepEqual(entries.map(entry => Object.values(entry)), [[240, 175, 38]]);
   }
 });
 
@@ -1018,13 +1029,15 @@ if (n === 1) {
       store2.close();
     });
 
-    const resumed = await waitUntil(() => events2.find((e) => e.ev === "agent-update-resumed"), 3_000).catch((err) => {
+    // Unlike live reattachment this also cold-starts a replacement broker and CLI.
+    // Use the same polling limits as the adjacent restart cases, with no fixed sleep.
+    const resumed = await waitUntil(() => events2.find((e) => e.ev === "agent-update-resumed"), 8_000).catch((err) => {
       throw new Error(`wait1: ${err.message} | events2=${JSON.stringify(events2)} | checkpoint=${JSON.stringify(store2.getPendingPlannedRestartCheckpoint())} | work=${JSON.stringify(engine2.handle("runtime_work_status", {}))}`);
     });
     assert.equal(resumed.payload.reattachedLiveRunsCount ?? 0, 0);
     assert.equal(resumed.payload.resumedCount, 1, "missing broker run must gracefully fall back to Phase 1 auto-resume");
 
-    await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 3_000).catch((err) => {
+    await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 8_000).catch((err) => {
       const snap = store2.snapshot(undefined, channel.id);
       const evs = store2.db.prepare("SELECT kind, payload FROM events ORDER BY seq ASC").all();
       throw new Error(`wait2: ${err.message} | work=${JSON.stringify(engine2.handle("runtime_work_status", {}))} | msgs=${JSON.stringify(snap.messages.map((m) => m.text))} | events=${JSON.stringify(evs.slice(-10))}`);

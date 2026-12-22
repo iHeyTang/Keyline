@@ -9,6 +9,9 @@ const mergeSha = "c".repeat(40);
 const snapshot = { headSha, baseSha };
 const verified = { ...snapshot, state: "ready", runId: 1, runAttempt: 2 };
 const merged = { ...snapshot, state: "merged", mergeSha };
+const newBaseSha = "d".repeat(40);
+const newHeadSha = "e".repeat(40);
+const drift = { ...snapshot, state: "baseline_changed", newBaseSha };
 
 function fixture(replies) {
   const calls = [];
@@ -55,6 +58,90 @@ test("checks cannot inherit a changed base or a merge that preceded the automati
     await assert.rejects(flow.advanceMaintenance(job));
     assert.deepEqual(calls, ["maintenance_check"]);
   }
+});
+
+test("an advanced main clears the old CI and leaves the original PR waiting for approval", async () => {
+  for (const step of ["maintenance_check", "maintenance_merge"]) {
+    const { flow, calls, job } = fixture({ [step]: [drift] });
+    Object.assign(job, { step, runId: 12, runAttempt: 1, prNumber: 9 });
+    await flow.advanceMaintenance(job);
+    assert.deepEqual(calls, [step]);
+    assert.equal(job.step, "maintenance_check");
+    assert.equal(job.prNumber, 9);
+    assert.equal(job.headSha, headSha);
+    assert.equal(job.startSha, baseSha);
+    assert.equal(job.nextCheck, undefined);
+    assert.equal(job.runId, undefined);
+    assert.equal(job.runAttempt, undefined);
+    assert.equal(job.approvedRebaseline, undefined);
+  }
+});
+
+test("rebaseline approval binds the locally verified candidate to the existing Issue and PR", async () => {
+  const { flow, calls, job } = fixture({ maintenance_check: [drift] });
+  Object.assign(job, {
+    id: "job-7", number: 7, status: "blocked", repo: "iHeyTang/Keyline", prNumber: 9,
+    prUrl: "https://github.com/iHeyTang/Keyline/pull/9", branch: "feat/issue-7-job",
+    verifiedFiles: ["README.md"],
+  });
+  let live = job;
+  flow.store.signalFlows = { deliveryJobs: () => [job], deliveryEntry: () => live };
+  flow.scope = () => {};
+  flow.life.lock = async (_, callback) => callback(new AbortController().signal);
+  flow.current = () => ({
+    workspace: {}, policy: { maintenance: true, testCommand: "fixture", baseBranch: "main" },
+    maintenanceScope: { actions: ["maintenance_rebaseline"] },
+    origin: "https://github.com", repo: job.repo, principal: "approved",
+  });
+  flow.prepareRebaselineCandidate = async (_, remote, base, head, latest, files, command) => {
+    assert.deepEqual([remote, base, head, latest, files, command],
+      ["https://github.com/iHeyTang/Keyline.git", baseSha, headSha, newBaseSha, ["README.md"], "fixture"]);
+    return newHeadSha;
+  };
+  const draft = await flow.prepareRebaselineApproval("flow", "org", 7, 9);
+  assert.match(draft.summary, /Issue #7 · 原 PR #9/);
+  assert.deepEqual(calls, ["maintenance_check"]);
+  assert.equal(job.approvedRebaseline, undefined);
+
+  live = { ...job, headSha: mergeSha };
+  assert.throws(draft.apply, /维护记录或 GitHub 插件已变化/);
+  live = job;
+  draft.apply();
+  assert.equal(job.step, "maintenance_rebaseline");
+  assert.deepEqual(job.approvedRebaseline, { newBaseSha, newHeadSha });
+  assert.deepEqual(calls, ["maintenance_check"]);
+});
+
+test("an approved rebaseline resumes the exact update after a lost receipt and waits for fresh CI", async () => {
+  const { flow, calls, saved, job } = fixture({
+    maintenance_rebaseline: [new Error("lost push receipt"), { state: "rebaselined", headSha: newHeadSha, baseSha: newBaseSha }],
+    maintenance_check: [{ state: "waiting", headSha: newHeadSha, baseSha: newBaseSha }],
+  });
+  Object.assign(job, { step: "maintenance_rebaseline", approvedRebaseline: { newBaseSha, newHeadSha }, runId: 12, runAttempt: 1 });
+  await flow.advanceMaintenance(job);
+  const afterInterruption = saved.at(-1);
+  assert.deepEqual(afterInterruption.approvedRebaseline, { newBaseSha, newHeadSha });
+  await flow.advanceMaintenance(afterInterruption);
+  const newSnapshot = saved.at(-1);
+  assert.equal(newSnapshot.startSha, newBaseSha);
+  assert.equal(newSnapshot.headSha, newHeadSha);
+  assert.equal(newSnapshot.runId, undefined);
+  assert.equal(newSnapshot.runAttempt, undefined);
+  assert.equal(newSnapshot.approvedRebaseline, undefined);
+  await flow.advanceMaintenance(newSnapshot);
+  assert.deepEqual(calls, ["maintenance_rebaseline", "maintenance_rebaseline", "maintenance_check"]);
+});
+
+test("a newer main supersedes a pending approved branch update", async () => {
+  const { flow, job, calls } = fixture({ maintenance_rebaseline: [{ ...snapshot, state: "superseded" }] });
+  Object.assign(job, { step: "maintenance_rebaseline", approvedRebaseline: { newBaseSha, newHeadSha } });
+  await flow.advanceMaintenance(job);
+  assert.deepEqual(calls, ["maintenance_rebaseline"]);
+  assert.equal(job.step, "maintenance_check");
+  assert.equal(job.approvedRebaseline, undefined);
+  assert.equal(job.startSha, baseSha);
+  assert.equal(job.headSha, headSha);
+  assert.equal(job.nextCheck, undefined);
 });
 
 test("revalidates the CI attempt when GitHub starts a new run before merge", async () => {
@@ -112,7 +199,8 @@ test("dispatch uses the stable Issue ID across grants and blocks pre-grant issue
   const flow = new RepositoryDeliveryFlow(store, () => {}, () => {});
   flow.rule = () => grant;
   flow.scope = () => sameRule;
-  flow.binding = () => ({ repo, orgId: sameRule.orgId, projectId: "project-1", agent: { id: "agent-1" }, principal: "a" });
+  flow.binding = () => ({ repo, orgId: sameRule.orgId, projectId: "project-1", agent: { id: "agent-1" },
+    principal: "a", maintenanceScope: { branchPrefix: "feat/issue-" } });
   flow.life.save = job => priorJobs.set(job.id, job);
   const signal = {
     sourceId: sameRule.id, sourceKind: "github_repo", entityKey: `github:${repo}:issue:900`,
@@ -146,7 +234,7 @@ test("recovers the original blocked label step only when the current authorizati
   await recovery.resume(job);
   flow.current = () => ({ policy: { autoPr: true } });
   await recovery.resume(job);
-  flow.current = () => ({ policy: { maintenance: true } });
+  flow.current = () => ({ policy: { maintenance: true }, maintenanceScope: { actions: ["label"], branchPrefix: "feat/issue-" } });
   await recovery.resume({ ...job, step: "prepare" });
   await recovery.resume({ ...job, branch: "feat/issue-8-0123456789ab" });
   await recovery.resume({ ...job, issueId: undefined });

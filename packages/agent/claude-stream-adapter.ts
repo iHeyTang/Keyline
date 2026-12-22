@@ -35,6 +35,7 @@ import {
 } from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeLaunchRequest,
 } from "./runtime-adapter.ts";
@@ -79,6 +80,55 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : undefined;
+}
+
+/** Shared by bidirectional Claude control and one-shot stream-json launches. */
+export function trackClaudeContextUsage(report: RuntimeLaunchRequest["onContextUsage"]) {
+  if (!report) return;
+  let last: { inputTokens: number; model?: string } | undefined;
+  let completed: RuntimeContextUsage | undefined;
+  return {
+    observe(raw: string | Record<string, unknown> | undefined, sessionId?: string) {
+      if (!sessionId || !raw || completed) return;
+      let frame: Record<string, unknown> | undefined;
+      if (typeof raw === "string") {
+        try { frame = asRecord(JSON.parse(raw)); } catch { return; }
+      } else {
+        frame = raw;
+      }
+      if (frame?.session_id !== sessionId || frame.parent_tool_use_id != null || frame.agent_id
+        || frame.isReplay || frame.isSynthetic || frame.error || frame.aborted) return;
+      if (frame.type === "assistant") {
+        const message = asRecord(frame.message);
+        const usage = asRecord(message?.usage);
+        if (!usage || message?.model === "<synthetic>") return;
+        // Anthropic's three input buckets are disjoint on each assistant message.
+        const input = usage.input_tokens;
+        const read = usage.cache_read_input_tokens ?? 0;
+        const write = usage.cache_creation_input_tokens ?? 0;
+        if (typeof input !== "number" || typeof read !== "number" || typeof write !== "number"
+          || ![input, read, write].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+        const inputTokens = input + read + write;
+        if (Number.isSafeInteger(inputTokens) && inputTokens > 0) {
+          last = { inputTokens, ...(typeof message?.model === "string" ? { model: message.model } : {}) };
+        }
+      } else if (frame.type === "result" && last && frame.subtype === "success" && !frame.is_error
+        && frame.stop_reason !== "cancelled" && frame.stop_reason !== "canceled") {
+        // result.usage and modelUsage contain aggregates. Only read the exact model's capacity.
+        const windowTokens = last.model ? asRecord(asRecord(frame.modelUsage)?.[last.model])?.contextWindow : undefined;
+        completed = {
+          inputTokens: last.inputTokens,
+          ...(typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0
+            ? { windowTokens } : {}),
+        };
+      }
+    },
+    complete() {
+      if (completed) {
+        try { report(completed); } catch { /* Optional telemetry. */ }
+      }
+    },
+  };
 }
 
 function describeClaudeToolRequest(
@@ -230,6 +280,7 @@ export async function runClaudeStreamControl(
   const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
   let sessionBound = Boolean(reattachState?.externalSessionId);
   let boundSessionId = reattachState?.externalSessionId;
+  const context = trackClaudeContextUsage(request.onContextUsage);
   let collectedText = reattachState?.collectedText ?? "";
   let fallbackLastText = reattachState?.fallbackLastText ?? "";
   let finalJsonResult = reattachState?.finalJsonResult ?? "";
@@ -572,6 +623,7 @@ export async function runClaudeStreamControl(
       return true;
     }
 
+    context?.observe(parsedFrame, boundSessionId);
     const actions = parseStructuredCliLine(line);
     if (actions === null) return false;
     for (const action of actions) {
@@ -870,6 +922,7 @@ export async function runClaudeStreamControl(
       return;
     }
     const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+    context?.complete();
     emit({ type: "completed", finalText: finalText || `${engineLabel} 已完成执行。` });
   } catch (error) {
     if (detachedForRestart) return;

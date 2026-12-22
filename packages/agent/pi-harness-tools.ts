@@ -75,6 +75,7 @@ const INTENTS = new Map<string, RegExp>([
   ["keyline_run_tool", /小工具|微工具/],
   ["team_list_agents", /伙伴|团队成员/],
   ["project_wiki_read", /资料库|项目文档/],
+  ["workbench_context_read", /wref_/],
   ["artifact_list", /附件|上传的文件/],
   ["artifact_read", /附件|上传的文件/],
 ]);
@@ -244,6 +245,11 @@ export class PiTools {
                   this.handoff += ` [打开任务](${receipt.taskLink})`;
                 }
               }
+            }
+            if (actual === "shell" || actual === "async_command_start" || actual === "external_mcp_call") {
+              // Host commands and mounted MCP calls carry their own outcome
+              // inside a successful local JSON-RPC response.
+              if (JSON.parse(text)?.ok === false) failed = true;
             }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
               const receipt = JSON.parse(text);

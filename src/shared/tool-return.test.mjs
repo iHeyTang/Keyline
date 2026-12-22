@@ -63,3 +63,19 @@ test("tool-authored handoffs continue the exact task or open a reviewed task dra
   assert.deepEqual(toolPartnerDraftRoute("channel:private", "shop"), { toolNewTask: {}, returnOrgId: "shop" });
   assert.deepEqual(toolPartnerDraftRoute(), { toolNewTask: {} });
 });
+
+test("only a main tool workbench can return a result to its selected partner draft", () => {
+  const scope = "channel:direct:analytics";
+  const target = toolPartnerDraftRoute(scope, "shop", "tool");
+  assert.deepEqual(target, { section: "chat", channelId: "direct:analytics", toolReturn: true, returnOrgId: "shop" });
+  assert.equal(validToolReturn(target, { activeOrgId: "shop", channels: [{ id: "direct:analytics" }] }), true);
+  assert.equal(validToolReturn(target, { activeOrgId: "shop", channels: [{ id: "other" }] }), false);
+  const newTask = { toolNewTask: {}, returnOrgId: "shop" };
+  for (const placement of [undefined, "task", "tool"]) {
+    if (placement !== "tool") assert.deepEqual(toolPartnerDraftRoute(scope, "shop", placement), newTask);
+    assert.deepEqual(toolPartnerDraftRoute("task:existing", "shop", placement), toolReturnRoute("task:existing", "shop"));
+    for (const missing of [undefined, "channel:", "channel:a\n"]) {
+      assert.deepEqual(toolPartnerDraftRoute(missing, "shop", placement), newTask);
+    }
+  }
+});

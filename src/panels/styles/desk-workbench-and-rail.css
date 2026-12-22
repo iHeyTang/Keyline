@@ -5454,23 +5454,129 @@
   border-top: 1px solid var(--pp-hairline);
 }
 
-.keyline-tooltip-anchor.pp-task-rail-preview {
+.pp-task-rail-item.keyline-tooltip-anchor {
   --keyline-tooltip-gap: 14px;
   --keyline-tooltip-max-width: 344px;
+  display: flex;
   min-width: 0;
 }
 
-.pp-task-rail-preview > .keyline-tooltip {
-  min-inline-size: min(220px, var(--keyline-tooltip-available-width, calc(100vw - 16px)));
-  padding: 13px 16px;
+.pp-task-rail-item > .pp-task-rail-preview[popover] {
+  width: 324px;
+  max-height: min(440px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+  cursor: default;
+  padding: 14px 16px;
   border-color: var(--keyline-surface-border);
   border-radius: var(--keyline-radius-overlay);
   background: var(--keyline-surface-dialog);
   box-shadow: var(--keyline-shadow-popover);
-  color: color-mix(in srgb, var(--keyline-text-primary) 72%, var(--keyline-text-secondary));
-  font-size: var(--keyline-font-size-body);
-  line-height: 1.6;
-  white-space: pre-wrap;
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pp-task-rail-preview .task-project-heading {
+  gap: 5px;
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-task-preview-title {
+  display: block;
+  color: var(--keyline-text-primary);
+  font-size: 14px;
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-task-preview-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin-top: 4px;
+  color: color-mix(in srgb, var(--keyline-text-primary) 65%, var(--keyline-text-secondary));
+}
+
+.pp-task-preview-subtitle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.pp-task-preview-usage {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pp-hairline);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-task-preview-totals {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pp-task-preview-totals > :last-child {
+  text-align: right;
+}
+
+.pp-task-preview-totals strong {
+  display: block;
+  margin-top: 2px;
+  color: var(--keyline-text-primary);
+  font-size: 15px;
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-task-preview-breakdown {
+  margin-top: 12px;
+}
+
+.pp-task-preview-breakdown .keyline-segmented-capsule {
+  margin-bottom: 8px;
+}
+
+.pp-task-preview-breakdown .keyline-button {
+  flex: 1;
+  justify-content: center;
+}
+
+.pp-task-preview-breakdown .keyline-button > span {
+  color: var(--keyline-text-secondary);
+  font-weight: var(--keyline-font-weight-regular);
+}
+
+.pp-task-preview-usage-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  color: var(--keyline-text-primary);
+}
+
+.pp-task-preview-usage-row > svg {
+  justify-self: center;
+}
+
+.pp-task-preview-tokens {
+  font-family: var(--keyline-font-mono);
+  white-space: nowrap;
+}
+
+.pp-task-preview-usage-row .pp-task-preview-tokens {
+  font-weight: var(--keyline-font-weight-medium);
+}
+
+.pp-task-preview-usage-row + .pp-task-preview-usage-row {
+  margin-top: 5px;
+}
+
+.pp-task-preview-note:not(:first-child) {
+  margin-top: 8px;
 }
 
 .pp-task-rail-sub {

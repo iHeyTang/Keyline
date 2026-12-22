@@ -1178,7 +1178,7 @@ function ensureConflictPlaceholderProvider(store: AgentStore, providerId?: strin
   const cleanId = providerId.trim();
   const lower = cleanId.toLowerCase();
   const presetGuess = (
-    ["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
+    ["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const
   ).find((p) => lower === p || lower.includes(p));
   try {
     const created = store.workspace.upsertProvider({

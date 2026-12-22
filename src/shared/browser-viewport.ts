@@ -7,12 +7,40 @@ export interface BrowserViewportSyncArgs {
   width: number;
   height: number;
   activeTabId: string | null;
+  selectedAgentTab?: { tabId: string; inConversation: boolean } | null;
   dispatchDisabled?: boolean;
   bookmarked?: boolean;
 }
 
+type AgentTabReport = { tabId: string | null; occluded: boolean };
+
 let activeOwner: symbol | null = null;
 let lastSentKey = "";
+let lastAgentTab: AgentTabReport | undefined;
+let reportingAgentTab = false;
+
+// A menu or capture can hide the native surface while the user still needs
+// that page. Keep it selected, but only expose an unobscured, in-scope page.
+async function reportAgentTab(selected: BrowserViewportSyncArgs["selectedAgentTab"], visible: boolean) {
+  const tabId = selected?.tabId ?? null;
+  const occluded = Boolean(selected && (!visible || !selected.inConversation));
+  if (lastAgentTab?.tabId === tabId && lastAgentTab.occluded === occluded) return;
+  lastAgentTab = { tabId, occluded };
+  // Workspace RPCs run concurrently. Send only the latest pending selection
+  // after each reply so a slow unmount cannot clear the next sidebar's tab.
+  if (reportingAgentTab) return;
+  reportingAgentTab = true;
+  while (lastAgentTab) {
+    const report: AgentTabReport = lastAgentTab;
+    try {
+      await invoke("agent_workspace_rpc", { method: "browser_visible_tab", args: report });
+    } catch {
+      if (report === lastAgentTab) lastAgentTab = undefined;
+    }
+    if (report === lastAgentTab) break;
+  }
+  reportingAgentTab = false;
+}
 
 function formatSyncKey(args: BrowserViewportSyncArgs): string {
   if (!args.visible) return "hidden";
@@ -40,6 +68,7 @@ export function syncBrowserViewport(owner: symbol, args: BrowserViewportSyncArgs
     return;
   }
   activeOwner = owner;
+  void reportAgentTab(args.selectedAgentTab, args.visible);
   const rounded: BrowserViewportSyncArgs = {
     visible: args.visible,
     x: Math.round(args.x),
@@ -71,22 +100,12 @@ export function releaseBrowserViewport(owner: symbol) {
   if (activeOwner !== owner) {
     return;
   }
-  activeOwner = null;
-  if (lastSentKey !== "hidden") {
-    lastSentKey = "hidden";
-    void invoke("browser_viewport_sync", {
-      visible: false,
-      x: 0,
-      y: 0,
-      width: 0,
-      height: 0,
-      activeTabId: null,
-    }).catch(() => {});
-  }
+  hideBrowserViewportNow();
 }
 
 export function hideBrowserViewportNow() {
   activeOwner = null;
+  void reportAgentTab(null, false);
   if (lastSentKey !== "hidden") {
     lastSentKey = "hidden";
     void invoke("browser_viewport_sync", {

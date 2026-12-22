@@ -1,0 +1,38 @@
+name: Keyline CI cache cleanup
+
+on:
+  schedule:
+    - cron: "17 20 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Preview unused cache IDs without deleting them
+        type: boolean
+        default: true
+
+concurrency:
+  group: keyline-ci-cache-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.repository == 'iHeyTang/Keyline' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-cache-cleanup.mjs
+          sparse-checkout-cone-mode: false
+      - name: Clean caches for deleted branches and closed PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          APPLY: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+        run: node scripts/ci-cache-cleanup.mjs

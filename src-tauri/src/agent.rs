@@ -707,6 +707,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
         // sit around 10–30s or perform multi-step disk/git/network I/O.
         "runtime_probe"
+        | "runtime_setup_path"
+        | "runtime_install_start"
         | "runtime_models"
         | "runtime_keyline_model_set"
         | "runtime_slot_create"
@@ -792,6 +794,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_restore"
         | "browser_tab_activate"
         | "browser_tab_keep"
+        | "workbench_reference_create"
         | "browser_reference_create"
         | "browser_tab_close"
         | "browser_tabs_close_scope"
@@ -840,6 +843,7 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         | "background_snapshot"
         | "matter_list"
         | "matter_xray"
+        | "matter_navigation"
         | "activity_feed"
         | "inbox_list" => {
             if crate::i18n::is_en() {
@@ -2186,6 +2190,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_pool_settings_get",
     "runtime_pool_settings_update",
     "runtime_probe",
+    "runtime_setup_path",
     "runtime_discover",
     "runtime_check_updates",
     "runtime_auth_status",
@@ -2330,6 +2335,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approval_resolve",
     "approvals_list",
     "run_logs",
+    "run_trace",
     "run_tool_image_resolve",
     "run_tool_image_read",
     "channel_workspace_bundle",
@@ -2345,6 +2351,8 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "secretary_topic_create",
     "matter_list",
     "matter_xray",
+    "matter_navigation",
+    "matter_usage",
     "async_command_status",
     "async_command_cancel",
     "wakeup_watch_list",
@@ -2617,6 +2625,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "signal_flow_delivery_save",
     "signal_flow_delivery_confirm_approval",
     "signal_flow_delivery_inspect",
+    "signal_flow_delivery_maintenance_policy",
     "signal_flow_delivery_retry",
     "signal_flow_set_enabled",
     "signal_flow_delete",
@@ -2638,6 +2647,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_tab_create",
     "browser_tab_activate",
     "browser_tab_keep",
+    "workbench_reference_create",
     "browser_reference_create",
     "browser_tab_navigate",
     "browser_tab_close",
@@ -2796,7 +2806,7 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
     if method.starts_with("signal_flow_delivery_")
-        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch")
+        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch" | "workbench_reference_create")
     {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
     }
@@ -7049,9 +7059,11 @@ mod tests {
         for method in [
             "cloud_remote_workspace",
             "cloud_remote_watch",
+            "workbench_reference_create",
             "signal_flow_delivery_save",
             "signal_flow_delivery_confirm_approval",
             "signal_flow_delivery_inspect",
+            "signal_flow_delivery_maintenance_policy",
             "signal_flow_delivery_retry",
             "proactive_tool",
             "proactive_revision",
@@ -7482,6 +7494,10 @@ mod tests {
         assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
+        for method in ["runtime_setup_path", "runtime_install_start"] {
+            assert!(WORKSPACE_RPC_METHODS.contains(&method));
+            assert_eq!(rpc_timeout_for_method(method), IO_RPC_TIMEOUT);
+        }
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
         assert!(rpc_timeout_for_method("proactive_revision") > LONG_RPC_TIMEOUT);

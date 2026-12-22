@@ -19,6 +19,7 @@ permissions:
   contents: read
 
 jobs:
+  # Recovery path only. A normal version bump already produces the tested EXE in main CI.
   windows-only:
     if: github.event_name == 'workflow_dispatch' && inputs.windows_only
     name: Verify Windows x64 installer
@@ -49,7 +50,8 @@ jobs:
       - run: npm ci
       - run: npm run prepare:runtime -- --target=x86_64-pc-windows-msvc
       - run: npm run build
-      - run: npm run test:core
+      - run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
+      - run: node scripts/run-tests.mjs all
         timeout-minutes: 20
         env:
           KEYLINE_TEST_FILE_TIMEOUT_MS: "180000"
@@ -62,56 +64,11 @@ jobs:
           npm run installer:windows -- --check &&
           cargo test --locked --manifest-path installer/windows/Cargo.toml
       - name: Build the Windows x64 NSIS installer
-        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis
+        run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
       - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall
         shell: pwsh
         timeout-minutes: 5
-        run: &verify-windows-installer |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub runner' }
-          $setup = @(Get-ChildItem -LiteralPath $env:NSIS_DIR -File -Filter '*-setup.exe')
-          if ($setup.Count -ne 1) { throw 'Expected a single NSIS installer' }
-          $registry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Keyline'
-          if ((Test-Path $registry) -or (Test-Path "$env:LOCALAPPDATA\Keyline")) {
-            throw 'Refusing to replace an existing installation'
-          }
-          $scratch = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "安装 test-$([guid]::NewGuid())")
-          $dir = Join-Path $scratch.FullName 'Keyline'
-          $data = (New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'agent-data')).FullName
-          $app = Join-Path $dir 'keyline.exe'
-          $node = Join-Path $dir 'keyline-node.exe'
-          $agent = Join-Path $dir 'raycast-runtime\agent-runner.mjs'
-          $uninstaller = Join-Path $dir 'uninstall.exe'
-          try {
-            # NSIS consumes the entire unquoted tail after /D=, including spaces.
-            $process = Start-Process $setup[0].FullName -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
-            if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
-            foreach ($path in @($app, $node, $agent, $uninstaller)) {
-              if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
-            }
-            $version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
-            if ("v$version" -cne $env:TAG) { throw "Unexpected installed version $version" }
-            $runtime = & $node -p "process.platform + ' ' + process.arch + ' ' + process.versions.node"
-            if ($LASTEXITCODE -ne 0 -or $runtime -notmatch '^win32 x64 22\.') { throw "Unexpected Node runtime $runtime" }
-            $output = '{"id":1,"method":"snapshot","args":{}}' | & $node $agent --data-dir $data
-            if ($LASTEXITCODE -ne 0) { throw 'Installed Agent failed to start' }
-            $reply = @($output | ForEach-Object { $_ | ConvertFrom-Json -AsHashtable } | Where-Object { $_.id -eq 1 })
-            if ($reply.Count -ne 1 -or $reply[0].ok -ne $true -or $reply[0].result.messages -isnot [array]) {
-              throw 'No valid Agent snapshot'
-            }
-            Write-Host "Verified Keyline $version and Agent snapshot with $runtime"
-            node scripts/check-windows-installed-agent.mjs $dir
-            if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Agent sign-in check failed' }
-          } finally {
-            if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
-              $process = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
-              if ($process.ExitCode -ne 0) { throw "Uninstall failed ($($process.ExitCode))" }
-            }
-          }
-          foreach ($path in @($app, $node, $agent, $uninstaller, $registry)) {
-            if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
-          }
-          Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe
+        run: ./scripts/verify-windows-installer.ps1
       - name: Upload the verified installer as a workflow artifact
         uses: actions/upload-artifact@v4
         with:
@@ -176,6 +133,11 @@ jobs:
           node-version: "22"
           cache: npm
 
+      - name: Match the draft tag to the checkout before building
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: node -e "if ('v' + require('./package.json').version !== process.env.TAG) throw Error('Release tag mismatch')"
+
       - name: Install the target for rust-toolchain.toml
         run: rustup target add ${{ matrix.target }}
 
@@ -191,7 +153,10 @@ jobs:
         run: node scripts/prepare-runtime.mjs --target=${{ matrix.target }}
 
       - name: Run pre-release build & test gates
-        run: npm run build && npm run test:core
+        run: >-
+          npm run build &&
+          node scripts/release-preflight.mjs --seal ${{ matrix.target }} &&
+          node scripts/run-tests.mjs all
         env:
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
 
@@ -230,7 +195,7 @@ jobs:
           releaseBody: "Download a Keyline Setup ZIP for your Mac architecture or the Windows x64 installer."
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config src-tauri/tauri.release-prebuilt.conf.json
 
       - name: Sign and notarize the macOS installation assistant
         if: runner.os == 'macOS'
@@ -258,7 +223,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
           NSIS_DIR: src-tauri/target/${{ matrix.target }}/release/bundle/nsis
           KEYLINE_DISABLE_CLI_BRIDGE: "1"
-        run: *verify-windows-installer
+        run: ./scripts/verify-windows-installer.ps1
 
       - name: Attach the Windows installer under the permanent website filename
         if: runner.os == 'Windows'

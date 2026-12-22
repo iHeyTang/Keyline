@@ -1,15 +1,19 @@
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 
-/** The sidebar is created only when a conversation explicitly opens a tool. */
+/** Tasks can browse enabled tools. Other conversations only expose an explicitly opened tool. */
 export function resolveConversationSidebarTools(options: {
   tools: readonly ToolRegistryRecord[];
   selectedToolId: string | null;
+  taskPicker?: boolean;
 }) {
   const id = options.selectedToolId?.trim();
   const activeTool = id
     ? options.tools.find((tool) => tool.enabled && (tool.id === id || tool.slug === id)) ?? null
     : null;
-  return { activeTool, enabledTools: activeTool ? [activeTool] : [] };
+  const enabledTools = options.taskPicker
+    ? options.tools.filter((tool) => tool.enabled)
+    : activeTool ? [activeTool] : [];
+  return { activeTool, enabledTools };
 }
 
 export type ToolInternalLinkDestination =

@@ -90,6 +90,23 @@ export function isRelayTaskRequestId(requestId?: string | null): boolean {
   return requestId.startsWith("relay:") || requestId.startsWith("mail:");
 }
 
+export function isAsyncFollowupRequestId(requestId?: string | null): boolean {
+  return Boolean(requestId?.startsWith("async-cmd:") || requestId?.startsWith("async-wakeup:"));
+}
+
+function isAsyncWakeup(mail: MailboxMessage): boolean {
+  const kind = mail.metadata?.triggerKind;
+  return mail.kind === "boss_instruction" && !mail.fromAgentId
+    && (kind === "async_command_completed" || kind === "async_wakeup_triggered");
+}
+
+function linkAsyncTurn(mail: MailboxMessage, byTask: Map<string, MatterRelayMailInfo>): void {
+  const sourceId = asTrimmed(mail.metadata?.asyncSourceTaskId);
+  const followupId = asTrimmed(mail.metadata?.followupTaskId);
+  const source = sourceId && byTask.get(sourceId);
+  if (source && followupId && source.toAgentId === mail.toAgentId) byTask.set(followupId, source);
+}
+
 export function isDirectMentionFanoutRequestId(requestId?: string | null): boolean {
   if (!requestId) return false;
   return requestId.startsWith("fanout:");
@@ -134,7 +151,7 @@ export function computeMatterRelayWaveState(params: {
 }): MatterRelayWaveState {
   let latestBoss: MailboxMessage | undefined;
   for (const mail of params.mails) {
-    if (mail.kind !== "boss_instruction") continue;
+    if (mail.kind !== "boss_instruction" || isAsyncWakeup(mail)) continue;
     if (!latestBoss || mail.createdAt >= latestBoss.createdAt) {
       latestBoss = mail;
     }
@@ -143,7 +160,8 @@ export function computeMatterRelayWaveState(params: {
   const waveId = latestBoss?.id ?? params.matter.id;
   const waveStartedAt = latestBoss?.createdAt ?? params.matter.createdAt;
   const waveRelayMails = params.mails.filter(
-    (mail) => mail.createdAt >= waveStartedAt && isMatterRelayMail(mail),
+    (mail) => mail.createdAt >= waveStartedAt && isMatterRelayMail(mail)
+      && (!mail.metadata?.relayWaveId || mail.metadata.relayWaveId === waveId),
   );
   const maxRecordedHop = waveRelayMails.reduce((acc, mail) => {
     const hopFromMeta = asPositiveInt(mail.metadata?.relayHop);
@@ -219,6 +237,37 @@ export function findRelayInfoForTask(
   return undefined;
 }
 
+/** A host wake continues the same partner's turn. Only an explicit dispatch
+ * can promise a return, and sending the work onward consumes that promise. */
+export function findPendingRelayReturn(
+  mails: readonly MailboxMessage[], taskId: string, agentId: string | undefined,
+) {
+  if (!agentId) return undefined;
+  const pending = new Map<string, MatterRelayMailInfo>();
+  const forwarded = new Set<string>();
+  for (const mail of mails) {
+    const meta = mail.metadata;
+    if (isAsyncWakeup(mail)) {
+      linkAsyncTurn(mail, pending);
+    } else if (mail.kind === "boss_instruction") {
+      // A new user turn supersedes the return. Steering and approvals
+      // within the current turn leave its caller intact.
+      if (meta?.followupTaskId || meta?.reviewTaskId || meta?.fanoutTaskIds) pending.clear();
+    } else {
+      const info = extractMatterRelayInfoFromMail(mail);
+      if (!info?.wokenTaskId) continue;
+      const previous = info.sourceTaskId && pending.get(info.sourceTaskId);
+      if (previous) forwarded.add(previous.mailId);
+      if (info.toAgentId === agentId && info.returnToAgentId && !info.autoReturn) {
+        pending.set(info.wokenTaskId, info);
+      }
+    }
+  }
+  const relay = pending.get(taskId);
+  if (!relay || forwarded.has(relay.mailId)) return undefined;
+  return { ...relay, includesTask: (id: string) => pending.get(id) === relay };
+}
+
 /** Follow the actual dispatch chain. A newer instruction may already be queued. */
 export function findRelayUserInstruction(mails: readonly MailboxMessage[], sourceTaskId?: string): string | undefined {
   const visited = new Set<string>();
@@ -231,6 +280,10 @@ export function findRelayUserInstruction(mails: readonly MailboxMessage[], sourc
         || (Array.isArray(metadata?.fanoutTaskIds) && metadata.fanoutTaskIds.includes(taskId))
       ),
     );
+    if (instruction && isAsyncWakeup(instruction)) {
+      taskId = asTrimmed(instruction.metadata?.asyncSourceTaskId);
+      continue;
+    }
     if (instruction) return instruction.body.trim();
     taskId = findRelayInfoForTask(mails, taskId)?.sourceTaskId;
   }
@@ -252,15 +305,16 @@ export function buildMatterRelayChain(params: {
   resolveAgentName: (agentId: string) => string;
 }): MatterRelayChainNode[] {
   const relayInfos: MatterRelayMailInfo[] = [];
+  const byWokenTaskId = new Map<string, MatterRelayMailInfo>();
   for (const mail of params.mails) {
+    if (isAsyncWakeup(mail)) {
+      linkAsyncTurn(mail, byWokenTaskId);
+      continue;
+    }
     const info = extractMatterRelayInfoFromMail(mail);
     if (!info) continue;
     if (params.waveId && info.waveId && info.waveId !== params.waveId) continue;
     relayInfos.push(info);
-  }
-
-  const byWokenTaskId = new Map<string, MatterRelayMailInfo>();
-  for (const info of relayInfos) {
     if (info.wokenTaskId) {
       byWokenTaskId.set(info.wokenTaskId, info);
     }

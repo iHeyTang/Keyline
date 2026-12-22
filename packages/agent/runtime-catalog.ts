@@ -49,6 +49,7 @@ export interface RuntimeMultiSlotSpec {
 
 export interface RuntimeCatalogEntry {
   id: string;
+  searchAliases?: readonly string[];
   preset: Exclude<RuntimePreset, "acp" | "custom">;
   name: string;
   shortName: string;
@@ -99,6 +100,7 @@ export const ALL_RUNTIME_PRESETS: readonly RuntimePreset[] = [
   "gemini",
   "agy",
   "dsh",
+  "grok",
   "cursor",
   "copilot",
   "opencode",
@@ -138,7 +140,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     command: "codex",
     description: "OpenAI 官方终端编码引擎，支持 JSONL 流式、多轮续接与 MCP 注入。",
     installHint: "npm i -g @openai/codex",
-    packageSpec: { manager: "npm", packageName: "@openai/codex" },
+    packageSpec: { manager: "npm", packageName: "@openai/codex", scriptUrl: "https://chatgpt.com/codex/install.sh" },
     authSpec: {
       mode: "browser_oauth",
       statusArgs: ["login", "status"],
@@ -185,7 +187,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     command: "claude",
     description: "Anthropic 官方代理引擎，完整支持 stream-json、会话续接与 MCP 注入。",
     installHint: "npm i -g @anthropic-ai/claude-code",
-    packageSpec: { manager: "npm", packageName: "@anthropic-ai/claude-code" },
+    packageSpec: { manager: "npm", packageName: "@anthropic-ai/claude-code", scriptUrl: "https://claude.ai/install.sh" },
     authSpec: {
       mode: "browser_oauth",
       statusArgs: ["auth", "status"],
@@ -222,41 +224,8 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     modelHint: "运行时自动附加 --model <模型名>，支持别名或完整模型 ID。",
   },
   {
-    id: "rt:gemini",
-    preset: "gemini",
-    name: "Gemini CLI",
-    shortName: "Gemini CLI",
-    vendor: "Google",
-    region: "global",
-    kind: "cli_process",
-    command: "gemini",
-    description: "Google 官方开源终端代理，支持 stream-json、多轮续接与 Keyline MCP 注入。",
-    installHint: "npm i -g @google/gemini-cli",
-    packageSpec: { manager: "npm", packageName: "@google/gemini-cli" },
-    authSpec: {
-      mode: "tui_fallback",
-      hint: "Gemini CLI 首次启动需在交互界面选择 Google 账号登录或填写 API Key。",
-      terminalCommand: "gemini",
-    },
-    usagePageUrl: "https://aistudio.google.com/usage",
-    multiSlotSpec: {
-      supported: true,
-      apiKeyPresets: [
-        {
-          label: "Gemini API Key",
-          apiKeyEnvVar: "GEMINI_API_KEY",
-        },
-      ],
-      oauthUnsupportedNote: "为避免触发 Google 同机多 OAuth 环境风控，Gemini CLI 仅保留本机默认登录；多槽位与限流兜底请使用 Gemini API Key（AI Studio / Vertex AI 按量计费）。",
-    },
-    supportsResume: true,
-    supportsMcp: true,
-    modelPlaceholder: "例如：gemini-2.5-pro、gemini-2.5-flash（留空沿用默认）",
-    modelSuggestions: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
-    modelHint: "运行时自动附加 -m <模型名> 覆盖默认模型。",
-  },
-  {
     id: "rt:agy",
+    searchAliases: ["Gemini", "Gemini CLI", "gemini-cli"],
     preset: "agy",
     name: "Antigravity CLI",
     shortName: "Antigravity",
@@ -264,12 +233,19 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     region: "global",
     kind: "cli_process",
     command: "agy",
-    description: "Google Antigravity 命令行引擎，支持 stream-json、会话续接、动态模型目录与 MCP 注入。",
-    installHint: "Antigravity 应用内置 CLI（agy install）",
-    packageSpec: { manager: "app" },
+    description: "Google 接替 Gemini CLI 的命令行引擎，支持会话续接、动态模型目录与 MCP 注入。",
+    installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    packageSpec: { manager: "script", scriptUrl: "https://antigravity.google/cli/install.sh" },
+    authSpec: {
+      mode: "browser_oauth",
+      statusArgs: ["login", "--status"],
+      loginArgs: ["login"],
+      hint: "在浏览器中登录 Google 账号，完成后回到 Keyline。",
+      terminalCommand: "agy login",
+    },
     multiSlotSpec: {
       supported: false,
-      unsupportedReason: "Antigravity CLI 复用本机 Antigravity 应用登录态，暂不支持多账号隔离。",
+      unsupportedReason: "Antigravity CLI 使用本机保存的登录状态，暂不支持多账号隔离。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -278,39 +254,34 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     modelHint: "运行时自动附加 --model <模型名> 覆盖默认模型。",
   },
   {
-    id: "rt:cursor",
-    preset: "cursor",
-    name: "Cursor Agent CLI",
-    shortName: "Cursor Agent",
-    vendor: "Cursor",
+    id: "rt:grok",
+    searchAliases: ["Cursor", "Cursor CLI", "Cursor Agent", "Cursor Agent CLI", "cursor-agent"],
+    preset: "grok",
+    name: "Grok Build",
+    shortName: "Grok Build",
+    vendor: "xAI",
     region: "global",
-    kind: "cli_process",
-    command: "cursor-agent",
-    description: "Cursor 官方终端代理，支持 stream-json 增量输出、会话续接、模型切换与 MCP 注入。",
-    installHint: "curl https://cursor.com/install -fsS | bash",
-    packageSpec: { manager: "script", scriptUrl: "https://cursor.com/install" },
+    kind: "acp_local",
+    command: "grok",
+    description: "原 Cursor CLI。Grok Build 通过 ACP 接入 Keyline，支持模型选择、多轮对话和 MCP 工具。",
+    installHint: "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+    packageSpec: { manager: "script", scriptUrl: "https://x.ai/cli/unified/install.sh" },
     authSpec: {
       mode: "browser_oauth",
-      loginArgs: ["login"],
-      hint: "将通过浏览器完成 Cursor 账号授权。",
-      terminalCommand: "cursor-agent login",
+      statusArgs: ["--no-auto-update", "whoami", "--format", "json"],
+      loginArgs: ["--no-auto-update", "login", "--oauth"],
+      hint: "在浏览器中登录 Grok，完成授权后回到 Keyline。",
+      terminalCommand: "grok --no-auto-update login --oauth",
     },
-    usagePageUrl: "https://cursor.com/dashboard?tab=usage",
     multiSlotSpec: {
-      supported: true,
-      apiKeyPresets: [
-        {
-          label: "Cursor API Key",
-          apiKeyEnvVar: "CURSOR_API_KEY",
-        },
-      ],
-      oauthUnsupportedNote: "Cursor 交互登录态绑定系统钥匙串，多账号轮换请为各槽位配置独立的 CURSOR_API_KEY。",
+      supported: false,
+      unsupportedReason: "Grok Build 使用本机默认登录，暂不支持多账号轮换。",
     },
     supportsResume: true,
     supportsMcp: true,
-    modelPlaceholder: "例如：sonnet-4.5、gpt-5、auto（留空沿用 Cursor 默认）",
-    modelSuggestions: ["auto", "sonnet-4.5", "gpt-5"],
-    modelHint: "运行时自动附加 --model <模型名> 覆盖默认模型。",
+    modelPlaceholder: "选择 Grok Build 模型或输入模型 ID（留空沿用默认）",
+    modelSuggestions: [],
+    modelHint: "读取本机 Grok Build 的模型列表，留空沿用默认模型。",
   },
   {
     id: "rt:copilot",
@@ -325,10 +296,11 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     installHint: "npm i -g @github/copilot",
     packageSpec: { manager: "npm", packageName: "@github/copilot" },
     authSpec: {
-      mode: "device_or_qr",
-      loginArgs: ["login"],
-      hint: "将获取 GitHub 设备授权码并在浏览器中完成确认。",
-      terminalCommand: "copilot login",
+      mode: "browser_oauth",
+      statusArgs: ["--headless", "--no-auto-update", "--stdio"],
+      loginArgs: ["login", "--web-flow"],
+      hint: "在浏览器中授权 GitHub Copilot，完成后回到 Keyline。",
+      terminalCommand: "copilot login --web-flow",
     },
     usagePageUrl: "https://github.com/settings/copilot",
     multiSlotSpec: {
@@ -361,8 +333,8 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     kind: "acp_local",
     command: "opencode",
     description: "热门开源多模型终端引擎，通过 opencode acp 原生接入 MCP 与实时模型列表。",
-    installHint: "brew install opencode",
-    packageSpec: { manager: "homebrew", packageName: "opencode" },
+    installHint: "npm i -g @opencode/cli",
+    packageSpec: { manager: "npm", packageName: "@opencode/cli" },
     authSpec: {
       mode: "tui_fallback",
       hint: "在 OpenCode 中通过 `opencode auth login` 配置你的模型提供商凭据。",
@@ -464,6 +436,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
   },
   {
     id: "rt:kiro",
+    searchAliases: ["Amazon Q Developer CLI"],
     preset: "kiro",
     name: "Kiro CLI",
     shortName: "Kiro",
@@ -477,7 +450,8 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     authSpec: {
       mode: "browser_oauth",
       loginArgs: ["login"],
-      hint: "将唤起浏览器完成 AWS / Kiro 账号授权。",
+      statusArgs: ["whoami"],
+      hint: "在浏览器中完成 Kiro 账号授权。",
       terminalCommand: "kiro-cli login",
     },
     usagePageUrl: "https://kiro.dev/pricing/",
@@ -546,7 +520,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     packageSpec: { manager: "npm", packageName: "cline" },
     authSpec: {
       mode: "tui_fallback",
-      hint: "运行 `cline auth` 配置账号或 API 凭据。",
+      hint: "Cline 已停止新账号注册。运行 `cline auth` 连接自己的模型服务或本地模型。",
       terminalCommand: "cline auth",
     },
     multiSlotSpec: {
@@ -587,9 +561,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     packageSpec: { manager: "npm", packageName: "@augmentcode/auggie" },
     authSpec: {
       mode: "browser_oauth",
-      loginArgs: ["login"],
-      hint: "将唤起浏览器完成 Augment Code 账号授权。",
-      terminalCommand: "auggie login",
+      statusArgs: ["auth", "status"],
+      loginArgs: ["auth", "login"],
+      hint: "在浏览器中完成 Auggie 账号授权。",
+      terminalCommand: "auggie auth login",
     },
     multiSlotSpec: {
       supported: true,
@@ -640,17 +615,19 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     preset: "amp",
     name: "Amp CLI",
     shortName: "Amp",
-    vendor: "Sourcegraph",
+    vendor: "Amp Frontier",
+    searchAliases: ["Sourcegraph"],
     region: "global",
     kind: "cli_process",
     command: "amp",
-    description: "Sourcegraph Amp 代理引擎，支持 --execute --stream-json 无头流式执行与 MCP 注入。",
-    installHint: "npm i -g @sourcegraph/amp",
-    packageSpec: { manager: "npm", packageName: "@sourcegraph/amp" },
+    description: "Amp 可以根据任务选择模型，也支持指定模型和连接外部工具。",
+    installHint: "npm i -g @ampcode/cli",
+    packageSpec: { manager: "npm", packageName: "@ampcode/cli", scriptUrl: "https://ampcode.com/install.sh" },
     authSpec: {
       mode: "browser_oauth",
       loginArgs: ["login"],
-      hint: "将唤起浏览器完成 Sourcegraph Amp 账号授权。",
+      statusArgs: ["account", "list", "--json"],
+      hint: "在浏览器中登录 Amp，授权后回到这里。",
       terminalCommand: "amp login",
     },
     usagePageUrl: "https://ampcode.com/settings",
@@ -668,20 +645,26 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     supportsMcp: true,
     modelPlaceholder: "留空沿用 Amp 默认模式与模型",
     modelSuggestions: [],
-    modelHint: "运行时通过 --execute --stream-json 执行任务。",
+    modelHint: "可填写“服务商/模型名”，留空让 Amp 自动选择。",
   },
   {
     id: "rt:pi",
     preset: "pi",
     name: "Pi Coding Agent",
     shortName: "Pi Agent",
-    vendor: "Pi",
+    vendor: "Earendil Works",
     region: "global",
     kind: "cli_process",
     command: "pi",
-    description: "轻量可扩展开源终端编码代理，支持 --mode json 严格 JSONL 事件流。",
-    installHint: "npm i -g @mariozechner/pi-coding-agent",
-    packageSpec: { manager: "npm", packageName: "@mariozechner/pi-coding-agent" },
+    description: "轻量开源的编程助手，可连接多家模型服务商。",
+    installHint: "npm i -g @earendil-works/pi-coding-agent",
+    packageSpec: { manager: "npm", packageName: "@earendil-works/pi-coding-agent" },
+    authSpec: {
+      // Both 'pi auth login' and 'pi auth check' require a provider or model.
+      mode: "tui_fallback",
+      hint: "在 Pi 中输入 /login，选择模型服务商，再登录账号或填写 API 密钥。",
+      terminalCommand: "pi",
+    },
     multiSlotSpec: {
       supported: true,
       apiKeyPresets: [
@@ -713,8 +696,13 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     kind: "cli_process",
     command: "crush",
     description: "Charmbracelet 出品的 Go 终端 AI 代理，支持 crush run --format json。",
-    installHint: "brew install charmbracelet/tap/crush",
-    packageSpec: { manager: "homebrew", packageName: "charmbracelet/tap/crush" },
+    installHint: "npm i -g @charmland/crush",
+    packageSpec: { manager: "npm", packageName: "@charmland/crush" },
+    authSpec: {
+      mode: "tui_fallback",
+      hint: "在 Crush 中选择模型服务商，按提示完成登录或填写 API 密钥。",
+      terminalCommand: "crush",
+    },
     multiSlotSpec: {
       supported: true,
       apiKeyPresets: [
@@ -812,7 +800,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     packageSpec: { manager: "npm", packageName: "@qwen-code/qwen-code" },
     authSpec: {
       mode: "tui_fallback",
-      hint: "首次启动 Qwen Code 需在交互界面选择 Qwen OAuth 登录或百炼 API Key。",
+      hint: "打开终端后，用方向键选择登录方式并按回车。已有 Plus 或 Pro 订阅可选 Qwen 账号，已有百炼密钥可选 Alibaba ModelStudio。若已进入对话，输入 /auth 打开菜单。",
       terminalCommand: "qwen",
     },
     usagePageUrl: "https://bailian.console.aliyun.com/",
@@ -830,30 +818,33 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
           baseUrlPlaceholder: "https://dashscope.aliyuncs.com/compatible-mode/v1",
         },
       ],
-      oauthUnsupportedNote: "Qwen OAuth 固定读写 ~/.qwen，多配置轮换请使用百炼 / DashScope 或 OpenAI 兼容 API Key。",
+      oauthUnsupportedNote: "Qwen 订阅账号共用本机配置。切换多个账号时可分别配置百炼或 OpenAI 兼容 API Key。",
     },
     supportsResume: true,
     supportsMcp: true,
-    modelPlaceholder: "例如：qwen3-coder-plus、coder-model（留空沿用 ~/.qwen 默认）",
-    modelSuggestions: ["qwen3-coder-plus", "qwen3-coder-flash", "coder-model"],
-    modelHint: "运行时自动附加 -m <模型名>，支持 Qwen OAuth 免费额度或百炼 API。",
+    modelPlaceholder: "留空沿用 Qwen Code 默认模型",
+    modelSuggestions: ["qwen3-coder-plus", "qwen3-coder-flash"],
+    modelHint: "可用模型取决于订阅或 API 服务。在 Qwen Code 中输入 /model 可查看当前账号的模型。",
   },
   {
     id: "rt:kimi",
+    searchAliases: ["Kimi CLI", "kimi-cli"],
     preset: "kimi",
     name: "Kimi Code CLI",
-    shortName: "Kimi CLI",
+    shortName: "Kimi Code",
     vendor: "月之暗面",
     region: "china",
     kind: "acp_local",
     command: "kimi",
     description: "月之暗面 Kimi 官方代码代理，通过 kimi acp 原生支持流式推理、会话与 MCP 注入。",
-    installHint: "uv tool install kimi-cli",
-    packageSpec: { manager: "pypi", packageName: "kimi-cli" },
+    installHint: "npm install -g @moonshot-ai/kimi-code",
+    packageSpec: { manager: "npm", packageName: "@moonshot-ai/kimi-code", scriptUrl: "https://code.kimi.com/kimi-code/install.sh" },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "启动 Kimi CLI 后执行 `/login` 完成账号授权或配置 API Key。",
-      terminalCommand: "kimi",
+      mode: "browser_oauth",
+      statusArgs: ["acp"],
+      loginArgs: ["login"],
+      hint: "在浏览器中登录 Kimi Code，完成授权后回到 Keyline。使用旧版 Kimi CLI 的用户需要重新登录。",
+      terminalCommand: "kimi login",
     },
     usagePageUrl: "https://platform.moonshot.cn/console/account",
     multiSlotSpec: {
@@ -871,15 +862,15 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     },
     supportsResume: true,
     supportsMcp: true,
-    modelPlaceholder: "例如：kimi-k2.5、kimi-k2-thinking（留空沿用默认）",
-    modelSuggestions: ["kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview"],
-    modelHint: "通过 kimi acp 协议运行并自动注入 Keyline 与外部 MCP 服务。",
+    modelPlaceholder: "留空沿用 Kimi Code 的默认模型",
+    modelSuggestions: [],
+    modelHint: "可填写 Kimi Code 本机配置中的模型别名。",
   },
   {
     id: "rt:codebuddy",
     preset: "codebuddy",
     name: "CodeBuddy / WorkBuddy CLI",
-    shortName: "CodeBuddy / WorkBuddy",
+    shortName: "WorkBuddy / CodeBuddy",
     vendor: "腾讯云",
     region: "china",
     kind: "cli_process",
@@ -887,10 +878,10 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     fallbackCommands: ["cbc", "codebuddy-code"],
     description: "腾讯 WorkBuddy 同源官方终端代理（CodeBuddy CLI），账号与积分互通，支持 stream-json、多轮续接与完整 MCP 注入。",
     installHint: "npm i -g @tencent-ai/codebuddy-code",
-    packageSpec: { manager: "npm", packageName: "@tencent-ai/codebuddy-code" },
+    packageSpec: { manager: "npm", packageName: "@tencent-ai/codebuddy-code", scriptUrl: "https://www.codebuddy.cn/cli/install.sh" },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "首次启动 CodeBuddy / WorkBuddy 需选择站点（国内站 / 国际站 / iOA）并扫码授权。",
+      mode: "browser_oauth",
+      hint: "使用 WorkBuddy 账号在浏览器中授权。已登录的 CodeBuddy CLI 会沿用本机账号。",
       terminalCommand: "codebuddy",
     },
     usagePageUrl: "https://copilot.tencent.com/",
@@ -900,9 +891,9 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     },
     supportsResume: true,
     supportsMcp: true,
-    modelPlaceholder: "例如：deepseek-v3、hunyuan-turbos、claude-sonnet（留空沿用默认）",
-    modelSuggestions: ["deepseek-v3", "hunyuan-turbos"],
-    modelHint: "运行时自动附加 --model <模型名> 与 --mcp-config。",
+    modelPlaceholder: "选择 WorkBuddy 模型或输入模型 ID（留空沿用默认）",
+    modelSuggestions: [],
+    modelHint: "从本机 CodeBuddy CLI 读取模型，留空沿用 WorkBuddy 默认模型。",
   },
   {
     id: "rt:doubao",
@@ -937,25 +928,33 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
   },
   {
     id: "rt:trae",
+    searchAliases: ["Trea"],
     preset: "trae",
-    name: "Trae CLI",
-    shortName: "Trae",
+    name: "TRAE CLI",
+    shortName: "TRAE",
     vendor: "字节跳动",
     region: "china",
     kind: "acp_local",
     command: "traecli",
+    fallbackCommands: ["traex"],
     description: "字节跳动 Trae 终端代理，通过 traecli acp serve 原生支持 ACP 会话与 MCP。",
-    installHint: "安装 Trae CLI（traecli）并完成登录",
-    packageSpec: { manager: "app" },
+    installHint: "curl -fsSL https://trae.cn/trae-cli/install.sh | sh -s -- --keep-existing-commands",
+    packageSpec: {
+      manager: "script",
+      scriptUrl: "https://trae.cn/trae-cli/install.sh",
+      installFlags: ["--keep-existing-commands"],
+    },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "请在终端或 Trae 应用中完成登录授权。",
-      terminalCommand: "traecli",
+      mode: "browser_oauth",
+      statusArgs: ["login", "status"],
+      loginArgs: ["login", "--personal"],
+      hint: "在浏览器中登录 TRAE 个人账号，完成后回到 Keyline。",
+      terminalCommand: "traecli login --personal",
     },
     usagePageUrl: "https://www.trae.ai/account-setting",
     multiSlotSpec: {
       supported: false,
-      unsupportedReason: "Trae CLI 复用桌面端登录态，不支持多账号隔离。",
+      unsupportedReason: "Trae CLI 使用本机保存的登录状态，暂不支持多账号隔离。",
     },
     supportsResume: true,
     supportsMcp: true,
@@ -976,51 +975,45 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
     installHint: "npm i -g @qoder-ai/qodercli",
     packageSpec: { manager: "npm", packageName: "@qoder-ai/qodercli" },
     authSpec: {
-      mode: "tui_fallback",
-      hint: "首次运行 `qodercli` 完成账号授权。",
-      terminalCommand: "qodercli",
+      mode: "browser_oauth",
+      loginArgs: ["login"],
+      statusArgs: ["status", "--output", "json"],
+      hint: "在浏览器中登录 Qoder 账号并授权，完成后回到 Keyline。",
+      terminalCommand: "qodercli login",
     },
     multiSlotSpec: {
       supported: true,
-      oauthUnsupportedNote: "Qoder CLI 交互登录暂不支持目录隔离，可通过自定义环境变量配置额外槽位。",
+      oauthUnsupportedNote: "多个 Qoder 账号可分别配置个人访问令牌环境变量 QODER_PERSONAL_ACCESS_TOKEN。",
     },
     supportsResume: true,
     supportsMcp: false,
     modelPlaceholder: "留空沿用 Qoder 默认模型",
     modelSuggestions: [],
-    modelHint: "运行时通过 qodercli -p --output-format json --yolo 执行。",
-  },
-  {
-    id: "rt:iflow",
-    preset: "iflow",
-    name: "iFlow CLI",
-    shortName: "iFlow 心流",
-    vendor: "心流",
-    region: "china",
-    kind: "acp_local",
-    command: "iflow",
-    description: "心流 iFlow 开源终端代理，通过 iflow --experimental-acp 原生支持 ACP 与 MCP。",
-    installHint: "npm i -g @iflow-ai/iflow-cli",
-    packageSpec: { manager: "npm", packageName: "@iflow-ai/iflow-cli" },
-    authSpec: {
-      mode: "tui_fallback",
-      hint: "首次运行 `iflow` 完成心流账号授权。",
-      terminalCommand: "iflow",
-    },
-    multiSlotSpec: {
-      supported: true,
-      oauthUnsupportedNote: "iFlow CLI 交互登录暂不支持目录隔离，可通过自定义环境变量配置额外槽位。",
-    },
-    supportsResume: true,
-    supportsMcp: true,
-    modelPlaceholder: "例如：Qwen3-Coder、DeepSeek-V3、Kimi-K2（留空沿用默认）",
-    modelSuggestions: ["Qwen3-Coder", "DeepSeek-V3", "Kimi-K2"],
-    modelHint: "通过 iflow --experimental-acp 协议运行并自动注入 MCP 服务。",
+    modelHint: "可用模型取决于 Qoder 账号，留空会使用账号默认模型。",
   },
 ];
 
+// Keep retired IDs out of discovery, setup and restored provider lists.
+export function isRemovedRuntime(provider: { id?: string; preset?: string }): boolean {
+  return /^(gemini|cursor|iflow)$/.test(provider.preset ?? "")
+    || /^rt:(gemini|cursor|iflow)(:|$)/.test(provider.id ?? "");
+}
+
+export const ACTIVE_RUNTIME_CATALOG = RUNTIME_ENGINE_CATALOG.filter(
+  entry => entry.id !== KEYLINE_RUNTIME_ID,
+);
+
+/** Historical labels are search terms only. Never resolve an existing ID to its successor. */
+export function runtimeCatalogMatches(entry: RuntimeCatalogEntry, query: string): boolean {
+  return [entry.shortName, entry.name, entry.vendor, entry.command, entry.preset,
+    ...(entry.fallbackCommands ?? []), ...(entry.searchAliases ?? [])]
+    .join(" ").toLowerCase().includes(query.trim().toLowerCase());
+}
+
 /** Shared by the runtime service and settings so they offer the same install channels. */
 export function canAutoInstallRuntime(entry: RuntimeCatalogEntry, windows: boolean): boolean {
+  // OpenCode 2 distributes standalone binaries on Windows.
+  if (windows && entry.preset === "opencode") return false;
   const spec = entry.packageSpec;
   if (!spec) return false;
   if (spec.manager === "npm" || spec.manager === "pypi") return true;
@@ -1033,6 +1026,9 @@ export const RUNTIME_CATALOG_BY_PRESET: ReadonlyMap<string, RuntimeCatalogEntry>
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.preset, entry]),
 );
 
+export const FIRST_USE_TOOLS = ["codebuddy", "doubao", "codex", "claude", "agy", "trae"]
+  .map(preset => RUNTIME_CATALOG_BY_PRESET.get(preset)!);
+
 export const RUNTIME_CATALOG_BY_ID: ReadonlyMap<string, RuntimeCatalogEntry> = new Map(
   RUNTIME_ENGINE_CATALOG.map((entry) => [entry.id, entry]),
 );
@@ -1042,6 +1038,9 @@ export function getRuntimeMultiSlotSpec(
 ): RuntimeMultiSlotSpec {
   if (!target) {
     return { supported: true };
+  }
+  if (isRemovedRuntime(typeof target === "string" ? { preset: target } : target)) {
+    return { supported: false, unsupportedReason: "此工具已下架，请选择当前支持的引擎。" };
   }
   const entry = typeof target === "string"
     ? RUNTIME_CATALOG_BY_PRESET.get(target.trim().toLowerCase())
@@ -1058,7 +1057,7 @@ export function findRuntimeCatalogEntry(provider?: {
   name?: string;
   command?: string;
 } | null): RuntimeCatalogEntry | undefined {
-  if (!provider) return undefined;
+  if (!provider || isRemovedRuntime(provider)) return undefined;
   const preset = provider.preset?.trim().toLowerCase();
   if (preset && RUNTIME_CATALOG_BY_PRESET.has(preset)) {
     return RUNTIME_CATALOG_BY_PRESET.get(preset);

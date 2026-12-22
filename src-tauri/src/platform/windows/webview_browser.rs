@@ -3,9 +3,9 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicIsize, Ordering},
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -56,6 +56,7 @@ pub(crate) fn dispatch_press_hit(point: POINT) -> bool {
 }
 
 static WIN_TABS: OnceLock<Mutex<HashMap<String, WinTabRecord>>> = OnceLock::new();
+static TAB_DESTROYED: Condvar = Condvar::new();
 
 fn tabs_map() -> &'static Mutex<HashMap<String, WinTabRecord>> {
     WIN_TABS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -83,23 +84,19 @@ fn attach_owner_to_workspace(app: &AppHandle, child: &tauri::WebviewWindow) {
     }
 }
 
-// The callback is bound to this WebView2 instance. Page messages never
-// supply a tab ID or invoke a workspace command.
-fn observe_preview(win: &tauri::WebviewWindow, tab_id: String) {
+// Only accept the marker installed for this WebView2 instance. The page
+// cannot choose another tab or dispatch a workspace command.
+fn observe_interaction(win: &tauri::WebviewWindow, tab_id: String, marker: String) {
     let _ = win.with_webview(move |view| unsafe {
         let Ok(webview) = view.controller().CoreWebView2() else {
             return;
         };
-        let kept = std::cell::Cell::new(false);
+        let expected = json!({ "keylineKeepTab": marker }).to_string();
         let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-            if kept.get() {
-                return Ok(());
-            }
             let Some(args) = args else { return Ok(()) };
             let mut raw = Default::default();
             args.WebMessageAsJson(&mut raw)?;
-            if take_pwstr(raw) == r#"{"keylineKeepTab":true}"# {
-                kept.set(true);
+            if take_pwstr(raw) == expected {
                 crate::browser::emit_native_event(
                     json!({"type": "user_interact", "tabId": tab_id}).to_string(),
                 );
@@ -231,15 +228,18 @@ pub(crate) fn tab_create(
 
     let tab_id_owned = tab_id.to_owned();
     let app_clone = app.clone();
-    let label_clone = label.clone();
 
     let (tx, rx) = bounded::<Result<(), String>>(1);
+    let deadline = Instant::now() + Duration::from_secs(8);
     app.run_on_main_thread(move || {
+        if Instant::now() >= deadline {
+            return;
+        }
         let tab_for_load = tab_id_owned.clone();
         let tab_for_popup = tab_id_owned.clone();
         let loading = Arc::new(AtomicBool::new(true));
         let load_state = loading.clone();
-        let mut builder = WebviewWindowBuilder::new(&app_clone, &label_clone, WebviewUrl::External(url))
+        let mut builder = WebviewWindowBuilder::new(&app_clone, &label, WebviewUrl::External(url))
             .title("Keyline Browser Tab")
             .decorations(false)
             .shadow(false)
@@ -267,26 +267,35 @@ pub(crate) fn tab_create(
                 });
             });
 
-        if preview {
-            // Notify once. Keep a local flag as a fallback if a click and a
-            // replacement race while the host is processing the message.
-            builder = builder.initialization_script(r#"
+        // Keep the preview flag for reuse races. Ordinary tabs must also
+        // report fresh gestures after the user hands control back. A scripted
+        // click can fire trusted input/change events on form controls.
+        let marker = uuid::Uuid::new_v4().to_string();
+        builder = builder.initialization_script(r#"
                 (() => {
+                    const preview = __PREVIEW__;
+                    const post = window.chrome.webview.postMessage.bind(window.chrome.webview);
                     let used = false;
-                    Object.defineProperty(window, "__keylinePreviewUsed", { get: () => used });
+                    let lastWheel = -Infinity;
+                    if (preview) Object.defineProperty(window, "__keylinePreviewUsed", { get: () => used });
                     const keep = event => {
-                        if (used || !event.isTrusted) return;
+                        if ((preview && used) || !event.isTrusted) return;
                         if (event.type === "keydown" && ["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
+                        if (event.type === "wheel") {
+                            if (event.timeStamp - lastWheel < 300) return;
+                            lastWheel = event.timeStamp;
+                        }
                         used = true;
-                        window.chrome.webview.postMessage({ keylineKeepTab: true });
+                        post({ keylineKeepTab: "__MARKER__" });
                     };
-                    for (const type of ["pointerdown", "wheel", "keydown", "beforeinput", "input",
-                                        "change", "compositionstart", "drop"]) {
+                    const types = ["pointerdown", "wheel", "keydown", "compositionstart", "drop"];
+                    if (preview) types.push("beforeinput", "input", "change");
+                    for (const type of types) {
                         window.addEventListener(type, keep, { capture: true, passive: true });
                     }
                 })();
-            "#);
-        }
+            "#.replace("__PREVIEW__", if preview { "true" } else { "false" })
+              .replace("__MARKER__", &marker));
         if is_ephemeral {
             builder = builder.incognito(true);
         } else if let Some(dir) = data_dir {
@@ -297,20 +306,28 @@ pub(crate) fn tab_create(
             .build()
             .map(|win| {
                 observe_navigation(&win, tab_id_owned.clone(), loading);
-                if preview {
-                    observe_preview(&win, tab_id_owned.clone());
-                }
+                observe_interaction(&win, tab_id_owned.clone(), marker);
                 attach_owner_to_workspace(&app_clone, &win);
-                if let Ok(mut map) = tabs_map().lock() {
-                    map.insert(
-                        tab_id_owned.clone(),
-                        WinTabRecord {
-                            tab_id: tab_id_owned,
-                            window_label: label_clone,
-                        },
-                    );
-                }
+                let hwnd = win.hwnd().ok().map(|handle| handle.0 as isize);
+                let destroyed_tab = tab_id_owned.clone();
+                win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(hwnd) = hwnd {
+                            let _ = VISIBLE_HWND.compare_exchange(hwnd, 0, Ordering::Relaxed, Ordering::Relaxed);
+                        }
+                        tabs_map().lock().unwrap_or_else(|e| e.into_inner()).remove(&destroyed_tab);
+                        TAB_DESTROYED.notify_all();
+                    }
+                });
+                tabs_map().lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    tab_id_owned.clone(),
+                    WinTabRecord {
+                        tab_id: tab_id_owned,
+                        window_label: label,
+                    },
+                );
                 refresh_viewport(&app_clone);
+                win
             })
             .map_err(|err| {
                 if crate::i18n::is_en() {
@@ -319,7 +336,17 @@ pub(crate) fn tab_create(
                     format!("创建 Windows WebView2 页签失败：{err}")
                 }
             });
-        let _ = tx.try_send(outcome);
+        // A slow WebView2 build can finish after the host worker timed out
+        // and already tried to close the then-missing tab.
+        match outcome {
+            Ok(win) if tx.try_send(Ok(())).is_err() => {
+                let _ = win.close();
+            }
+            Ok(_) => {}
+            Err(err) => {
+                let _ = tx.try_send(Err(err));
+            }
+        }
     })
     .map_err(|err| {
         if crate::i18n::is_en() {
@@ -329,7 +356,7 @@ pub(crate) fn tab_create(
         }
     })?;
 
-    rx.recv_timeout(Duration::from_secs(8)).map_err(|_| {
+    rx.recv_deadline(deadline).map_err(|_| {
         crate::i18n::tr(
             "创建 Windows WebView2 页签超时。",
             "Timed out creating Windows WebView2 tab.",
@@ -402,40 +429,40 @@ pub(crate) fn tab_navigate(
     Ok(())
 }
 
-pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) {
-    let record = tabs_map()
-        .lock()
-        .ok()
-        .and_then(|mut map| map.remove(tab_id));
-    let label = record
-        .map(|r| r.window_label)
-        .unwrap_or_else(|| browser_tab_window_label(tab_id));
-    if let Some(win) = app.get_webview_window(&label) {
-        if let Ok(hwnd) = win.hwnd() {
-            let _ = VISIBLE_HWND.compare_exchange(
-                hwnd.0 as isize,
-                0,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-        }
-        let _ = win.close();
-    }
-}
-
-pub(crate) fn tab_close_all(app: &AppHandle) {
-    VISIBLE_HWND.store(0, Ordering::Relaxed);
-    VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()).take();
+// Called on the browser host worker. close() only queues a cancellable
+// request. Wait off the UI thread and keep failed tabs available for retry.
+pub(crate) fn close_tabs(app: &AppHandle, tab_id: Option<&str>) -> Result<(), String> {
     let records: Vec<WinTabRecord> = tabs_map()
         .lock()
-        .ok()
-        .map(|mut map| map.drain().map(|(_, v)| v).collect())
-        .unwrap_or_default();
-    for rec in records {
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .filter(|rec| tab_id.is_none_or(|id| id == rec.tab_id))
+        .cloned()
+        .collect();
+    for rec in &records {
         if let Some(win) = app.get_webview_window(&rec.window_label) {
-            let _ = win.close();
+            win.close().map_err(|err| err.to_string())?;
         }
     }
+    let pending = |tabs: &HashMap<String, WinTabRecord>| {
+        records.iter().any(|rec| tabs.contains_key(&rec.tab_id))
+    };
+    let tabs = tabs_map().lock().unwrap_or_else(|e| e.into_inner());
+    let (tabs, _) = TAB_DESTROYED
+        .wait_timeout_while(tabs, Duration::from_secs(5), |tabs| pending(tabs))
+        .unwrap_or_else(|e| e.into_inner());
+    if pending(&tabs) {
+        return Err(crate::i18n::tr(
+            "等待原生浏览器关闭页签超时，请重试。",
+            "Timed out closing native browser tabs. Please try again.",
+        )
+        .to_owned());
+    }
+    drop(tabs);
+    if tab_id.is_none() {
+        VIEWPORT.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+    Ok(())
 }
 
 pub(crate) fn tab_eval(

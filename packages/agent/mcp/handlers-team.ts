@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutWorkbenchReference } from "../workbench-reference.ts";
 import { normalizeApprovalExternalUrl } from "../approval-links.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import {
@@ -84,6 +85,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { normalizeMatterContextMode, normalizeMatterRelayIntent, resolveMatterRelayContextMode } from "../matter-relay.ts";
+import { currentHandoffMail, handoffReceipt } from "../handoff-brief.ts";
 import { capabilityToUnlockedToolsets } from "./toolset-registry.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
@@ -134,6 +136,13 @@ function mailAttachments(store: AgentStore, grant: McpRunGrant, input: {
     channelId: grant.channelId, sourceTaskId: input.taskId, fromAgentId: grant.agentId, toAgentId: input.toAgentId,
     artifactIds: input.artifactIds, autoWake: input.autoWake && Boolean(input.toAgentId),
   });
+}
+
+/** Refresh capabilities without replacing the turn's selected mode. A new read-only restriction always wins. */
+export function agentForCapabilityRefresh(current: AgentProfile, saved: AgentProfile): AgentProfile {
+  const mode = saved.executionSafetyMode === "readonly"
+    ? "readonly" : current.executionSafetyMode ?? saved.executionSafetyMode;
+  return mode === saved.executionSafetyMode ? saved : { ...saved, executionSafetyMode: mode };
 }
 
 export async function handleTeamMcpTool(
@@ -345,6 +354,24 @@ export async function handleTeamMcpTool(
       }
 
       case "team_read_mail": {
+        if (args.currentHandoff !== undefined && typeof args.currentHandoff !== "boolean") {
+          throw new Error("currentHandoff 必须为布尔值。");
+        }
+        if (args.currentHandoff === true) {
+          const mail = currentHandoffMail(ws, grant);
+          if (!mail) throw new Error("当前步骤没有可读取的交接原文。");
+          // Limit a page even with escaped control characters in a 10 KiB tool result.
+          const pages = mail.body.match(/[\s\S]{1,1400}/gu) ?? [];
+          const page = args.page ?? 1;
+          if (typeof page !== "number" || !Number.isInteger(page) || page < 1 || page > pages.length) {
+            throw new Error("交接原文页码无效。");
+          }
+          return {
+            messages: [{ id: mail.id, body: pages[page - 1] }], page, pages: pages.length,
+            ...(page < pages.length ? { nextPage: page + 1 } : {}),
+          };
+        }
+        if (args.page !== undefined) throw new Error("仅支持按页读取当前交接原文，请传 currentHandoff: true。");
         const messages = ws.listMail({
           channelId: grant.channelId,
           toAgentId: grant.agentId,
@@ -395,8 +422,10 @@ export async function handleTeamMcpTool(
           const existing = ctx.store.findBackgroundRequest(requestId);
           if (existing) return receipt(existing, true);
         }
-        const title = String(args.title ?? "").trim();
-        const brief = String(args.brief ?? "").trim();
+        // A private chat reference is scoped to that turn. Do not copy it into a new task,
+        // even when the model repeats the original message in its brief.
+        const title = withoutWorkbenchReference(String(args.title ?? "").trim());
+        const brief = withoutWorkbenchReference(String(args.brief ?? "").trim());
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
         const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
         const orgId = channel?.orgId ?? grant.agent.orgId;
@@ -442,7 +471,7 @@ export async function handleTeamMcpTool(
             resolvedProjectId = foundProject.id;
           }
         }
-        const sourceText = source?.text.trim();
+        const sourceText = source && withoutWorkbenchReference(source.text.trim());
         const briefBudget = MAX_TEXT_BYTES - Buffer.byteLength(sourceText ?? "");
         const text = sourceText
           ? sourceText + (sourceText !== brief && briefBudget > 4 ? boundText(`\n\n【任务补充说明】\n${brief}`, briefBudget) : "")
@@ -622,7 +651,7 @@ export async function handleTeamMcpTool(
 
         if (rootTaskId && ctx.callbacks.onMatterHandoff) {
           if (artifactIds.length) assertAttachmentGrant(ctx.store, grant, rootTaskId);
-          return ctx.callbacks.onMatterHandoff({
+          const result = await ctx.callbacks.onMatterHandoff({
             channelId: grant.channelId,
             rootTaskId,
             ...(taskId ? { sourceTaskId: taskId } : {}),
@@ -640,6 +669,7 @@ export async function handleTeamMcpTool(
             ...(artifactIds.length > 0 ? { artifactIds } : {}),
             autoWake,
           });
+          return handoffReceipt(result);
         }
 
         const mail = ws.sendMail({
@@ -1365,16 +1395,23 @@ export async function handleTeamMcpTool(
           };
         }
 
+        // The approval card can outlive changes to the partner or the run.
+        ctx.assertActiveGrant(grant);
+        const current = ws.findAgent(grant.agentId);
+        if (!current || current.archived || current.orgId !== latestAgent.orgId) {
+          throw new Error("伙伴已不可用，本次权限申请已失效。");
+        }
         const nextPolicy: AgentMcpPolicy = {
-          ...latestAgent.mcpPolicy,
+          ...current.mcpPolicy,
           ...(capability === "extensions" ? { extensions: true } : {}),
           ...(capability === "partner_admin" ? { partnerAdmin: true } : {}),
           ...(capability === "team" ? { team: true } : {}),
           ...(capability === "memory_write" ? { memoryWrite: true } : {}),
         };
-        let nextExtensionIds = [...latestAgent.extensionIds];
+        let nextExtensionIds = [...current.extensionIds];
         if (capability === "extensions") {
           if (isSpecificToolWhitelistUpgrade && requestedToolRef) {
+            if (current.mcpPolicy.extensions === false) throw new Error("扩展权限已关闭，请重新申请。");
             const addId = resolvedTool?.id ?? requestedToolRef;
             if (!nextExtensionIds.includes("*") && !nextExtensionIds.includes(addId)) {
               nextExtensionIds = [...nextExtensionIds, addId];
@@ -1385,34 +1422,13 @@ export async function handleTeamMcpTool(
         }
 
         const persistedAgent = ws.upsertAgent({
-          id: latestAgent.id,
-          orgId: latestAgent.orgId,
-          slug: latestAgent.slug,
-          name: latestAgent.name,
-          roleTitle: latestAgent.roleTitle,
-          description: latestAgent.description,
-          avatar: latestAgent.avatar,
-          runtimeProviderId: latestAgent.runtimeProviderId,
-          runtimeOverride: latestAgent.runtimeOverride,
-          systemPrompt: latestAgent.systemPrompt,
-          workspacePolicy: latestAgent.workspacePolicy,
-          defaultCwd: latestAgent.defaultCwd,
-          executionSafetyMode: latestAgent.executionSafetyMode,
-          skillIds: latestAgent.skillIds,
+          ...current,
           extensionIds: nextExtensionIds,
           mcpPolicy: nextPolicy,
-          contextRules: latestAgent.contextRules,
-          memoryMode: latestAgent.memoryMode,
-          maxConcurrency: latestAgent.maxConcurrency,
-          isSecretary: latestAgent.isSecretary,
-          monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
-          sortOrder: latestAgent.sortOrder,
         });
         ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
         // Direct handler callers may not have an entry in the live token map.
-        grant.agent = grant.agent.executionSafetyMode === "readonly"
-          ? { ...persistedAgent, executionSafetyMode: "readonly" }
-          : persistedAgent;
+        grant.agent = agentForCapabilityRefresh(grant.agent, persistedAgent);
         const autoUnlockSets = capabilityToUnlockedToolsets(capability);
         if (autoUnlockSets.length > 0) {
           grant.unlockedToolsets ??= new Set();

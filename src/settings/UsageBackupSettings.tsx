@@ -41,6 +41,10 @@ interface UsageAnalyticsSummary {
   totals: {
     runs: number;
     inputTokens: number;
+    cachedInputTokens?: number;
+    cacheReadReportedRuns?: number;
+    cacheWriteTokens?: number;
+    cacheWriteReportedRuns?: number;
     outputTokens: number;
     estimatedCostUsd: number;
     totalDurationMs: number;
@@ -197,7 +201,7 @@ export function UsageAnalyticsPreferences() {
                 </span>
               </div>
               <div className="usage-kpi-item">
-                <span className="usage-kpi-label">{tr("模型调用次数", "Model Runs")}</span>
+                <span className="usage-kpi-label">{tr("运行次数", "Runs")}</span>
                 <span className="usage-kpi-value">{data.totals.runs}</span>
                 <span className="usage-kpi-sub">
                   {avgTokensPerRun > 0
@@ -215,6 +219,22 @@ export function UsageAnalyticsPreferences() {
                   <span className="usage-kpi-label">{tr("API 上报费用", "Reported API Cost")}</span>
                   <span className="usage-kpi-value">{formatCost(data.totals.estimatedCostUsd)}</span>
                   <span className="usage-kpi-sub">{tr("仅含返回金额的引擎", "Runtimes reporting cost only")}</span>
+                </div>
+              )}
+              {(data.totals.cachedInputTokens !== undefined || data.totals.cacheWriteTokens !== undefined) && (
+                <div className="usage-cache-totals usage-kpi-sub">
+                  {data.totals.cachedInputTokens !== undefined && (
+                    <span>{tr("缓存读取 {tokens}（{reported}/{runs} 次上报）", "Cache read {tokens} ({reported}/{runs} runs reporting)", {
+                      tokens: formatTokens(data.totals.cachedInputTokens),
+                      reported: data.totals.cacheReadReportedRuns ?? 0, runs: data.totals.runs,
+                    })}</span>
+                  )}
+                  {data.totals.cacheWriteTokens !== undefined && (
+                    <span>{tr("缓存写入 {tokens}（{reported}/{runs} 次上报）", "Cache write {tokens} ({reported}/{runs} runs reporting)", {
+                      tokens: formatTokens(data.totals.cacheWriteTokens),
+                      reported: data.totals.cacheWriteReportedRuns ?? 0, runs: data.totals.runs,
+                    })}</span>
+                  )}
                 </div>
               )}
             </div>

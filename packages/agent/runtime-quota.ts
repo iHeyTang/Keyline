@@ -856,13 +856,15 @@ function probeGenericRuntimePlan(
       };
     }
     const settings = readJsonFileSafe(join(homeDir, ".qwen", "settings.json"));
-    const authType = String(settings?.authType ?? asRecord(settings?.security)?.authType ?? "").toLowerCase();
-    if (authType.includes("qwen-oauth") || authType.includes("oauth") || existsSync(join(homeDir, ".qwen", "oauth_creds.json"))) {
+    const security = asRecord(settings?.security);
+    const authType = String(asRecord(security?.auth)?.selectedType ?? settings?.authType ?? security?.authType ?? "").toLowerCase();
+    // Legacy OAuth files can remain after the free allowance was discontinued.
+    if (authType === "qwen-subscription") {
       return {
         coverage: "official_plan",
         source: "本机配置检测",
-        billingMode: "free",
-        planLabel: "Qwen OAuth 免费额度",
+        billingMode: "subscription",
+        planLabel: "Qwen 订阅",
       };
     }
     if (authType.includes("openai")) {
@@ -936,8 +938,7 @@ function probeGenericRuntimePlan(
     if (env.MOONSHOT_API_KEY?.trim() || env.KIMI_API_KEY?.trim()) {
       return { coverage: "official_plan", source: "环境变量检测", billingMode: "api_key", planLabel: "Moonshot API 按量" };
     }
-    const kimiHome = env.KIMI_CODE_HOME?.trim() || join(homeDir, ".kimi");
-    if (existsSync(kimiHome)) {
+    if (authInfo?.status === "authenticated") {
       return { coverage: "official_plan", source: "本机配置检测", billingMode: "subscription", planLabel: "Kimi 账号 / API" };
     }
   }
@@ -1137,7 +1138,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.4.2" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.4.3" }, capabilities: null },
     });
   });
 }

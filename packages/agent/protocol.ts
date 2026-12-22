@@ -27,6 +27,7 @@ export type RuntimePreset =
   | "gemini"
   | "agy"
   | "dsh"
+  | "grok"
   | "cursor"
   | "copilot"
   | "opencode"
@@ -1016,6 +1017,8 @@ export interface UsageLedgerRecord {
   toolId?: string;
   providerId?: string;
   inputTokens: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
   estimatedCostUsd: number;
   durationMs: number;
@@ -1256,6 +1259,8 @@ export interface RuntimeLoginJob {
   commandLine: string;
   status: "running" | "succeeded" | "failed" | "cancelled";
   authUrl?: string;
+  /** This CLI launches the browser itself. The URL is for manual reopening only. */
+  opensBrowser?: boolean;
   deviceCode?: string;
   qrDataUrl?: string;
   logs: string[];
@@ -2378,6 +2383,22 @@ export interface MatterTimelineItem {
   metadata?: Record<string, unknown>;
 }
 
+export interface MatterTokenBreakdown {
+  id?: string;
+  name?: string;
+  tokens: number;
+}
+
+/** All execution attempts in one task tree, independent of conversation pagination. */
+export interface MatterUsage {
+  durationMs: number;
+  running: boolean;
+  totalTokens: number;
+  unreportedRuns: number;
+  byProvider: MatterTokenBreakdown[];
+  byAgent: MatterTokenBreakdown[];
+}
+
 export interface MatterRunSummary {
   runId: string;
   taskId: string;
@@ -2405,6 +2426,18 @@ export interface RunTrace {
 }
 
 export type MatterInstructionDeliveryMode = "auto" | "steer" | "interrupt" | "queue";
+
+/** Bounded previews for navigation, separate from hydrated conversation pages. */
+export interface MatterNavigation {
+  task: BackgroundTask;
+  /** Every follow-up in ascending (created_at, rowid) cursor order, including automated and cancelled turns. */
+  timeline: MatterTimelineItem[];
+  /** Only active runs and queue/cancellation evidence are needed to determine visible user turns. */
+  runsByTask: Record<string, MatterRunSummary>;
+  inputArtifacts: Artifact[];
+  artifacts: Artifact[];
+  pageSize: number;
+}
 
 export interface MatterXray {
   matter: MatterSummary;
@@ -3333,6 +3366,7 @@ export interface BrokerAdapterAttachState {
   pendingPermissions?: BrokerPendingPermissionBinding[];
   turnUsageState?: {
     resumedExistingThread?: boolean;
+    baselineLocked?: boolean;
     baseline?: Record<string, number | undefined>;
     lastCumulative?: Record<string, number | undefined>;
     fallbackTurnDelta?: Record<string, number | undefined>;
@@ -3362,6 +3396,7 @@ export interface BrokerMcpGrantSnapshot {
 
 export interface DetachedBrokerRunState {
   runId: string;
+  groupContext?: import("./group-context.ts").GroupContextAttempt;
   privateChatTaskRouting?: boolean;
   assistantId: string;
   channelId: string;

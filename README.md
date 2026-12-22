@@ -85,11 +85,15 @@ npm run test:agent
 # 运行前端/工具模型测试
 npm run test:ui
 
-# 运行本体 CI 使用的独立测试
+# 运行本体 CI 使用的全量 JS/TS 回归
 npm run test:core
 
-# 运行本体全部 JS/TS 测试
+# 运行同一套完整测试
 npm run test:all
+
+# 单独复现 CI 第 2 组回归，其他组可换成 1/3 或 3/3
+node scripts/prepare-runtime.mjs --runner-only
+node scripts/run-tests.mjs all --test-shard=2/3
 
 # 运行 Rust 原生宿主测试
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -99,6 +103,8 @@ npm run dev:tauri
 ```
 
 本体的构建、CI 和发布前检查可从单独检出的 Keyline 仓库运行。宿主插件接口使用仓内的通用测试夹具，各插件仓负责各自的测试。
+
+常规 CI 在 macOS 和 Windows 上分别执行完整构建、三组回归、Rust 检查与单测、安装器验证。每个平台的 `Verify` 只在该平台所有任务成功后通过。macOS 使用 Intel 主机，安装助手仍编译 Apple Silicon 和 Intel 两种架构。`main` 升版本时，Windows 在同一台机器上执行全量回归、打包和安装验收，确保上传的是经过验证的构建。
 
 ### macOS 原生签名开发版（推荐日常调试）
 
@@ -129,6 +135,8 @@ node scripts/keyline-cli.mjs open tasks
 macOS 使用独立原生安装助手，Windows 在首次交互安装时启动 WebView2 引导。两端共用 `installer/ui/`，安装进度由各自的宿主报告。构建、测试及分发入口见[安装引导说明](installer/README.md)。
 
 ### 正式打包
+
+正式发布请按[桌面发布流程](RELEASE.md)操作，复用主分支 CI 的 Windows 安装包，并在 Mac 上用一条命令构建、验收两种架构。以下单平台命令用于本地检查。
 
 ```sh
 # macOS 本体 .app（本地临时签名，不作为正式安装助手的输入）

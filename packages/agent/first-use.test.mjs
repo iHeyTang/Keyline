@@ -270,3 +270,25 @@ test("logout also disables legacy Keyline sync when initiated outside account se
   await engine.handle("cloud_auth_logout", {});
   assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "none");
 });
+
+test("first-use location checks before saving and only the confirmed partner receives the WorkBuddy model", async t => {
+  const { engine, store } = temporaryEngine(t);
+  const locate = command => engine.handle("runtime_setup_path", { preset: "codebuddy", command });
+  await assert.rejects(locate("not-a-file"));
+  await assert.rejects(locate(join(tmpdir(), "keyline-missing-cli")));
+  assert.ok(!store.workspace.findProvider("rt:codebuddy"));
+  const provider = await locate(process.execPath);
+  assert.equal(provider.available, true);
+  assert.equal(provider.config.manualCommand, true);
+  await assert.rejects(locate(join(tmpdir(), "keyline-missing-cli")));
+  assert.equal(store.workspace.getProvider(provider.id).command, process.execPath);
+  assert.throws(() => engine.handle("runtime_install_start", { preset: "codebuddy", installOnly: true }), /已安装/);
+  const begin = model => engine.handle("first_use_begin", { runtimeProviderId: provider.id, model });
+  assert.throws(() => begin("bad\nmodel"), /模型/);
+  assert.equal(store.workspace.listOrganizations().length, 0);
+  const { agentId } = begin("fast-model");
+  assert.equal(store.workspace.getAgent(agentId).runtimeOverride.model, "fast-model");
+  assert.equal(store.workspace.getProvider(provider.id).config.model, undefined);
+  begin("deep-model");
+  assert.equal(store.workspace.getAgent(agentId).runtimeOverride.model, "fast-model");
+});

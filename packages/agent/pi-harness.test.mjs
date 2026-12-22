@@ -24,12 +24,12 @@ function answer(text = "完成") {
   return sse([{ role: "assistant" }, { content: text }]);
 }
 
-function useTools(calls) {
+function useTools(calls, prefix = "call_") {
   return sse([
     { role: "assistant", reasoning_content: "synthetic-replay", reasoning: "synthetic-replay",
       reasoning_details: [{ index: 0, type: "reasoning.text", text: "synthetic-replay" }] },
     { tool_calls: calls.map(([name, args = {}], index) => ({
-      index, type: "function", id: "call_" + index, function: { name, arguments: JSON.stringify(args) },
+      index, type: "function", id: prefix + index, function: { name, arguments: JSON.stringify(args) },
     })) },
   ], "tool_calls");
 }
@@ -357,9 +357,31 @@ test("Pi bounds even unrecognized or invalid tool calls without executing them",
   const executed = mcp(t, [descriptor("demo")]);
   const result = await run({ mcpEndpoint: endpoint }, () => useTools([["invented_shell_exec"]]));
   assert.equal(executed.length, 0);
+  assert.match(result.events.find(e => e.type === "tool_end").error, /未提供此工具/);
   assert.equal(result.last.type, "failed");
   assert.match(result.last.error, /请求上限/);
   assert.equal(result.requests.length, 10);
+});
+
+test("Pi reports validation failures without storing the rejected arguments", async t => {
+  const executed = mcp(t, [descriptor("project_write_file", {
+    inputSchema: { type: "object", required: ["path"], properties: { path: { type: "string" } } },
+    annotations: { readOnlyHint: false },
+  })]);
+  const { events } = await run({ mcpEndpoint: endpoint }, n => n === 1
+    ? useTools([["project_write_file", { content: "private-rejected-file" }]]) : answer());
+  assert.equal(executed.length, 0);
+  assert.match(events.find(e => e.type === "tool_end").error, /参数校验未通过/);
+  assert.doesNotMatch(JSON.stringify(events), /private-rejected-file|Received arguments/);
+});
+
+test("Pi keeps host command and mounted MCP errors distinct from transport success", async t => {
+  const tools = ["shell", "external_mcp_call"].map(name => descriptor(name, { annotations: { readOnlyHint: false } }));
+  mcp(t, tools, { ok: false, result: "private-tool-output" });
+  const { events } = await run({ mcpEndpoint: endpoint }, n => n === 1
+    ? useTools([["shell"], ["external_mcp_call"]]) : answer());
+  assert.deepEqual(events.filter(e => e.type === "tool_end").map(e => e.status), ["failed", "failed"]);
+  assert.doesNotMatch(JSON.stringify(events), /private-tool-output/);
 });
 
 test("Pi never sends a run grant to a remote MCP endpoint", async t => {
@@ -689,4 +711,99 @@ test("Pi reaches a real host command and scoped code-edit tools from model tool 
   assert.equal(approvals.length, 1);
   assert.match(requests.at(-1).messages.at(-1).content, /host-verified/);
   assert.ok(!JSON.stringify(requests).includes(grant.token));
+});
+
+test("Issue follow-up goes through the Pi harness and runtime reviewer while automatic wakeups stay gated", async t => {
+  const { AgentEngine } = await import("./engine.ts");
+  const { AgentStore } = await import("./store.ts");
+  const { keylineProvider } = await import("./keyline-ai.ts");
+  const { SYSTEM_ASSISTANT_SETTING_KEY } = await import("./system-assistant.ts");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-pi-followup-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  t.after(() => { engine.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const ws = store.workspace;
+  const orgId = ws.upsertOrganization({ name: "Issue tests" }).id;
+  ws.setActiveOrganizationId(orgId);
+  ws.setWorkspaceSettingJson(SYSTEM_ASSISTANT_SETTING_KEY, { autoGenerateTitle: false, autoCurateOverview: false });
+  const provider = ws.upsertProvider(keylineProvider(true));
+  const owner = ws.upsertAgent({ orgId, name: "Issue owner", runtimeProviderId: provider.id, executionSafetyMode: "auto_approve" });
+  const approvals = [], reviews = [], outputs = [];
+  const candidates = [{ provider, agent: owner }];
+  let available = true;
+  engine.getHealthyQuickExternalRuntimes = () => ({ candidates, healthy: available ? candidates : [] });
+  engine.completeQuickExternalTextDetailed = async (system, prompt) => {
+    reviews.push(prompt);
+    return { text: JSON.stringify({
+      decision: "allow", riskLevel: "low", reason: "只打印本机测试标识。",
+      whatItDoes: "运行本地 Node 命令。", impact: "仅输出文本。", checkFocus: "无写入。",
+    }) };
+  };
+  engine.orchestrator.requestApprovalDecision = async input => {
+    approvals.push(input);
+    return { status: "rejected", chosenOptionId: "decline" };
+  };
+  let command = "pwd", switchToManual = false;
+  engine.keylineAI.run = async (launch, emit) => {
+    let attempt = 0;
+    await runPiHarness(launch, emit, { accountId: "pi-followup", fetch: async (input, init) => {
+      const request = await new Request(input, init).json();
+      if (!attempt && !request.tools?.some(t => t.function.name === "shell")) {
+        return useTools([["keyline_find_tools", { query: "shell" }]], "discover_");
+      }
+      if (!attempt++) return useTools([["shell", { command }]]);
+      outputs.push(request.messages.at(-1).content);
+      if (switchToManual && attempt === 2) {
+        await engine.handleDesktopRpc("matter_set_safety_mode", { taskId: task.id, executionSafetyMode: "approve_high_risk" });
+        return useTools([["shell", { command: "pwd" }]], "manual_");
+      }
+      return answer();
+    } });
+  };
+  async function finished(id) {
+    for (let i = 0; i < 500; i++) {
+      const task = store.background.task(id);
+      if (task.status !== "running" && task.status !== "queued") return task;
+      await delay(10);
+    }
+    assert.fail("Pi turn did not finish: " + store.background.task(id).status);
+  }
+  const { task } = await engine.handle("matter_create", {
+    orgId, requestId: "sflow:flow:issue:10", text: "核对代码目录", title: "Issue 10", ownerAgentId: owner.id,
+  });
+  await finished(task.id);
+  assert.equal(approvals.length, 1, "no automatic approval of a machine-initiated shell");
+  assert.equal(reviews.length, 0);
+  async function followup(instruction) {
+    await engine.handleDesktopRpc("matter_instruct", { taskId: task.id, instruction });
+    return finished(store.background.listFollowupsForMatter(task.id).at(-1).id);
+  }
+  command = 'node -e "console.log(123456)"';
+  const next = await followup("运行命令验证本地输出");
+  assert.equal(next.status, "completed", next.error);
+  assert.equal(approvals.length, 1);
+  assert.equal(reviews.length, 1);
+  assert.match(reviews[0], /运行命令验证本地输出/);
+  assert.match(outputs.at(-1), /123456/);
+  assert.ok(store.audit.list({ category: "approval" }).some(event =>
+    event.action === "auto_approve_ai_review" && event.outcome === "allowed" && event.runId === next.runId));
+  available = false;
+  command = 'node -e "console.log(654321)"';
+  await followup("运行另一条命令");
+  assert.equal(approvals.length, 2, "an unavailable reviewer cannot approve arbitrary unsandboxed commands");
+  assert.equal(approvals.at(-1).detail.source, "runtime_permission");
+  assert.equal(approvals.at(-1).detail.command, command);
+  assert.equal(reviews.length, 1);
+  available = true;
+  switchToManual = true;
+  command = 'node -e "console.log(789012)"';
+  await followup("再次运行命令");
+  assert.equal(reviews.length, 2);
+  assert.equal(approvals.length, 3);
+  assert.equal(approvals.at(-1).detail.command, "pwd", "the next command must honor the in-turn picker change");
+  assert.equal(ws.getAgent(owner.id).executionSafetyMode, "auto_approve", "task override leaves partner default intact");
 });

@@ -120,7 +120,7 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
         <RuntimeEngineIcon provider={engine.provider} size={20} />
         <strong>{providerDisplayLabel(engine.provider)}</strong>
         <button type="button" onClick={onChangeEngine}>
-          {builtin ? tr("改用本机 CLI", "Use a local CLI") : tr("更换引擎", "Change runtime")}
+          {builtin ? tr("改用其他 AI 工具", "Use another AI tool") : tr("更换引擎", "Change runtime")}
         </button>
       </div>
       {engineInfo && <div className="kl-partner-info">{engineInfo}</div>}

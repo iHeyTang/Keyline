@@ -9,6 +9,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { AsyncCommandManager } from "./async-command-manager.ts";
+import { isMacOsSandboxAvailable } from "./os-sandbox.ts";
 
 function setup(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "keyline-pi-host-")));
@@ -83,6 +84,88 @@ test("Pi bridge limits tools to local non-readonly runs, enforces task approval 
   callbacks.requestApproval = async () => { bridge.revokeRun(automated.runId); return "approved"; };
   await assert.rejects(automated.call("shell", { command: "echo NO > refused" }));
   assert.throws(() => readFileSync(join(dir, "refused")));
+});
+
+test("interactive Pi commands respect the live mode and never reuse a stale approval", async t => {
+  const { issue, approvals, dir, bridge } = setup(t);
+  let mode = "approve_high_risk";
+  const decisions = [];
+  let result = { status: "rejected" };
+  const policy = {
+    mode: () => mode,
+    request: async (permission, selected) => {
+      decisions.push({ permission, selected });
+      return result;
+    },
+  };
+  const { call, runId } = await issue({ piCommandPolicy: policy });
+  await assert.rejects(call("shell", { command: "pwd" }), /拒绝/);
+  assert.equal(decisions[0].selected, "approve_high_risk");
+  mode = "workspace_write";
+  assert.equal((await call("shell", { command: "pwd" })).job.exitCode, 0);
+  assert.equal(decisions.length, 1);
+  mode = "auto_approve";
+  await assert.rejects(call("async_command_start", { command: "node -v" }), /拒绝/);
+  assert.equal(decisions.at(-1).selected, "auto_approve");
+  assert.equal(decisions.at(-1).permission.detail.toolName, "async_command_start");
+  assert.equal(decisions.at(-1).permission.detail.staticAutoApproveDecision, undefined);
+  const write = "echo stale > stale.txt";
+  result = undefined;
+  await assert.rejects(call("shell", { command: write }), /拒绝/);
+  mode = "full_auto";
+  assert.equal((await call("shell", { command: "node -v" })).job.exitCode, 0);
+  assert.equal(decisions.length, 3);
+  mode = "readonly";
+  await assert.rejects(call("shell", { command: write }), /未授权/);
+  mode = "auto_approve";
+  policy.request = async () => { mode = "readonly"; return { status: "approved" }; };
+  await assert.rejects(call("shell", { command: write }), /未授权/);
+  mode = "auto_approve";
+  policy.request = async () => { bridge.revokeRun(runId); return { status: "approved" }; };
+  await assert.rejects(call("shell", { command: write }));
+  assert.throws(() => readFileSync(join(dir, "stale.txt")));
+  assert.equal(approvals.length, 0);
+});
+
+test("Pi interactive inspection of Issue #10 uses the workspace sandbox, including after a manual follow-up", {
+  skip: !isMacOsSandboxAvailable(),
+}, async t => {
+  const { issue, dir, approvals } = setup(t);
+  mkdirSync(join(dir, "Keyline"));
+  writeFileSync(join(dir, "Keyline", "readme.txt"), "hello");
+  writeFileSync(join(dir, "..", "private.txt"), "out of scope");
+  symlinkSync(join(dir, "..", "private.txt"), join(dir, "outside"));
+  for (const mode of ["workspace_write", "auto_approve"]) {
+    const { call } = await issue({
+      piHostMode: "automation",
+      piCommandPolicy: { mode: () => mode, request: async () => assert.fail("unexpected permission prompt") },
+    });
+    const result = await call("shell", { command: "pwd; ls; ls Keyline 2>/dev/null | head -50" });
+    assert.equal(result.job.exitCode, 0);
+    assert.match(result.job.tailOutput, /readme.txt/);
+    const outside = await call("shell", { command: "cat outside" });
+    assert.equal(outside.ok, false);
+    assert.doesNotMatch(outside.job.tailOutput, /out of scope/);
+  }
+  assert.equal(approvals.length, 0);
+});
+
+test("Pi still requests consent before high-risk commands or external writes in auto review", async t => {
+  const { issue, callbacks, approvals } = setup(t);
+  callbacks.requestApproval = async input => { approvals.push(input.actionKind); return "rejected"; };
+  const reviewed = [];
+  const { call } = await issue({
+    piCommandPolicy: { mode: () => "auto_approve", request: async input => {
+      reviewed.push(input.detail.command);
+      return { status: "rejected" };
+    } },
+  });
+  const query = "gh issue view 10 --repo example/Keyline --json number,title 2>&1 | head -c 20000";
+  for (const command of [query, query + "; git push origin example", "gh issue comment 10 --body test", "rm -rf src"]) {
+    await assert.rejects(call("shell", { command }), /拒绝/);
+  }
+  assert.deepEqual(reviewed, [query]);
+  assert.deepEqual(approvals, ["external_send", "external_send", "destructive_command"]);
 });
 
 test("Pi shell returns exit/output from project cwd, hands off slow jobs once, cancels on timeout", async t => {

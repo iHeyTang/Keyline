@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CODEX_EXECUTION_EFFICIENCY_GUIDANCE,
@@ -9,6 +10,7 @@ import {
   clearCodexThreadUsageBaselineCache,
   composeCodexDeveloperInstructions,
   computeCodexTurnUsageDelta,
+  extractCodexItemToolInfo,
   mapSafetyModeToCodexAppServerPolicy,
   parseCodexMcpElicitationParams,
   runCodexViaAppServer,
@@ -16,6 +18,36 @@ import {
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 import { SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } from "./runtime-permissions.ts";
+import { CliProcessAdapter } from "./runtime-adapter.ts";
+
+test("Codex preserves command failures and recognizes standalone searches with no matches", () => {
+  const search = { type: "search", query: "term|other" };
+  const command = (overrides = {}) => extractCodexItemToolInfo({
+    id: "cmd", type: "commandExecution", command: "/bin/zsh -lc \"rg -n 'term|other' src\"",
+    commandActions: [search], status: "failed", exitCode: 1, aggregatedOutput: null, ...overrides,
+  });
+  assert.equal(command().status, "completed");
+  assert.equal(command().error, undefined);
+  assert.match(command().output, /未找到匹配项.*退出码 1/);
+  assert.equal(command({ command: "grep -i term file" }).status, "completed");
+  for (const overrides of [
+    { commandActions: [] }, { commandActions: [search, search] }, { commandActions: [{ type: "unknown" }] },
+    { command: "npm test" }, { command: "rg term | other" }, { command: "rg term && npm test" },
+    { command: "rg term\nfalse" }, { command: "rg term 2>/dev/null" }, { status: "declined" },
+    { aggregatedOutput: "unexpected output" }, { exitCode: 2 }, { exitCode: -1 },
+  ]) assert.equal(command(overrides).status, "failed", JSON.stringify(overrides));
+  const error = command({ exitCode: 2, aggregatedOutput: "rg: missing file" });
+  assert.equal(error.output, "rg: missing file");
+  assert.equal(error.error, "退出码 2");
+  assert.equal(command({ status: "declined", aggregatedOutput: "declined" }).error, "命令审批被拒绝");
+  assert.equal(command({ status: "completed", exitCode: 0 }).error, undefined);
+});
+
+test("Codex honors a reported MCP tool error even when the transport completed", () => {
+  const item = { type: "mcpToolCall", id: "mcp", status: "completed", server: "demo", tool: "read" };
+  assert.equal(extractCodexItemToolInfo({ ...item, result: { isError: true } }).status, "failed");
+  assert.equal(extractCodexItemToolInfo({ ...item, result: { isError: false } }).status, "completed");
+});
 
 function makeBaseOptions(dir, executable, overrides = {}) {
   const controller = new AbortController();
@@ -836,6 +868,182 @@ test("computeCodexTurnUsageDelta reports per-turn deltas on resumed threads and 
     cachedInputTokens: 19_000,
     outputTokens: 150,
   });
+});
+
+test("cold total-only resumes never charge the lifetime total or lose later measurable deltas", () => {
+  const state = { resumedExistingThread: true };
+  assert.equal(computeCodexTurnUsageDelta({ total: { inputTokens: 25_000_000 } }, state), undefined);
+  assert.deepEqual(computeCodexTurnUsageDelta({ total: { inputTokens: 25_100_000 } }, state), { inputTokens: 100_000 });
+});
+
+// Dispatch RPC replies and notifications synchronously, as when they arrive
+// together in one stdout chunk before the awaiting promise resumes.
+async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false, fresh = false, simulate, recovery, cliDir }) {
+  clearCodexThreadUsageBaselineCache();
+  const threadId = "replay", turn = { id: "new" };
+  const totals = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
+  const old = { total: totals(1_000_000, 900_000, 2000), last: totals(96_054, 95_896, 25) };
+  if (warm) computeCodexTurnUsageDelta(old, { resumedExistingThread: false }, { threadId });
+  let send;
+  const usage = (turnId, tokenUsage) => send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage } });
+  const events = [];
+  const context = [];
+  const commands = [];
+  let turnText;
+  const handle = {
+    isAlive: () => true, endStdin() {}, kill() {}, release() {},
+    setListeners({ onStdoutLine }) { send = obj => onStdoutLine(JSON.stringify(obj)); },
+    writeLine(line) {
+      const { id, method, params } = JSON.parse(line);
+      commands.push(method);
+      if (method === "initialize") send({ id, result: {} });
+      if (method === "thread/resume") {
+        if (timing === "early" || timing === "fallback") usage("previous", old);
+        if (timing === "fallback") send({ id, error: { message: "missing session" } });
+        else send({ id, result: { thread: { id: threadId }, model: "main" } });
+      }
+      if (method === "thread/start") send({ id, result: { thread: { id: threadId } } });
+      if (method !== "turn/start") return;
+      turnText = params.input[0].text;
+      if (timing === "late") usage("previous", old);
+      if (timing === "untagged") usage(undefined, old);
+      const previous = timing === "fallback" ? totals(0, 0, 0) : old.total;
+      const first = totals(98_043, 0, 69);
+      const add = delta => totals(previous.inputTokens + delta.inputTokens,
+        previous.cachedInputTokens + delta.cachedInputTokens, previous.outputTokens + delta.outputTokens);
+      const firstStep = { total: add(first), last: first };
+      if (timing === "beforeAck") usage(turn.id, firstStep);
+      send({ id, result: { turn } });
+      if (timing !== "ackOnly") send({ method: "turn/started", params: { threadId, turn } });
+      const finish = (status = "completed") => send({ method: "turn/completed", params: { threadId, turn: { ...turn, status } } });
+      if (simulate) return simulate({ usage, send, finish });
+      if (timing !== "beforeAck") usage(turn.id, firstStep);
+      usage("previous", old);
+      usage(turn.id, { total: add(totals(196_256, 98_040, 213)), last: totals(98_213, 98_040, 144), modelContextWindow: 258_400 });
+      finish();
+    },
+  };
+  const brokerClient = { isConnected: () => true, spawnProcess: async () => handle };
+  const { options } = makeBaseOptions(cliDir ?? tmpdir(), "codex", {
+    request: {
+      brokerClient, resumeSessionId: fresh ? undefined : threadId, requireRoutedModel,
+      onContextUsage: sample => context.push(sample), ...recovery,
+    },
+  });
+  if (requireRoutedModel) options.cfg.model = "economy";
+  let delivered = 0;
+  const emit = event => {
+    if (event.type === "completed") delivered = context.length;
+    events.push(event);
+  };
+  if (cliDir) {
+    const adapter = new CliProcessAdapter();
+    try {
+      await adapter.run({
+        ...options.request, taskDir: cliDir, channelId: "c", agent: { id: "a" },
+        provider: { id: "rt:codex", kind: "cli_process", preset: "codex", command: process.execPath },
+        systemContext: "SYS", attachments: [],
+      }, emit);
+    } finally {
+      adapter.dispose();
+    }
+  } else await runCodexViaAppServer(options, emit);
+  assert.equal(delivered, context.length, "context must be delivered before completion");
+  return { commands, events, context, turnText };
+}
+
+test("Codex replaces only the request on an exact resume and keeps the full prompt on fallback", async (t) => {
+  const { dir: cliDir } = createTemporaryDirectory(t, "keyline-codex-resumed-prompt-");
+  const recovery = { prompt: "FULL_REQUEST", resumedPrompt: "SHORT_REQUEST", turnContext: "CURRENT_HINT" };
+  const resumed = await replayUsageTurn({ cliDir, recovery });
+  assert.match(resumed.turnText, /CURRENT_HINT\n\nUser request:\nSHORT_REQUEST$/);
+  assert.doesNotMatch(resumed.turnText, /FULL_REQUEST/);
+  for (const flags of [
+    { fresh: true },
+    { timing: "fallback" },
+    { recovery: { ...recovery, resumeSessionId: "different" } },
+    { recovery: { ...recovery, resumedPrompt: "  " } },
+  ]) {
+    const turn = await replayUsageTurn({ cliDir, recovery, ...flags });
+    assert.match(turn.turnText, /CURRENT_HINT\n\nUser request:\nFULL_REQUEST$/);
+    assert.doesNotMatch(turn.turnText, /SHORT_REQUEST/);
+  }
+});
+
+test("Codex loads history only when thread/resume falls back and sends it once in turn/start", async () => {
+  let loads = 0;
+  const recovery = { loadResumeFallbackContext() { loads++; return "GROUP_EXCERPT"; } };
+  const fresh = await replayUsageTurn({ fresh: true, recovery });
+  const resumed = await replayUsageTurn({ recovery });
+  const explicit = await replayUsageTurn({ timing: "fallback", recovery: { ...recovery, resumeFallbackContext: "RESTORE" } });
+  assert.equal(loads, 0);
+  for (const turn of [fresh, resumed, explicit]) assert.doesNotMatch(turn.turnText, /GROUP_EXCERPT/);
+  assert.equal(explicit.turnText, "RESTORE\n\n排查移动端下载问题");
+  const fallback = await replayUsageTurn({ timing: "fallback", recovery });
+  assert.deepEqual(fallback.commands.filter(m => m.startsWith("thread/")), ["thread/resume", "thread/start"]);
+  assert.equal(loads, 1);
+  assert.equal(fallback.turnText, "GROUP_EXCERPT\n\n排查移动端下载问题");
+});
+
+test("Codex only attributes current turn usage across resume snapshot orderings and fresh fallback", async () => {
+  for (const warm of [false, true]) {
+    for (const timing of ["none", "early", "late", "untagged", "beforeAck", "ackOnly", "fallback"]) {
+      const { events, context } = await replayUsageTurn({ warm, timing });
+      assert.equal(events.at(-1).type, "completed");
+      assert.deepEqual(context, [{ inputTokens: 98_213, windowTokens: 258_400 }]);
+      const usage = events.filter(e => e.type === "usage" && e.usage.inputTokens !== undefined).map(e => e.usage);
+      assert.deepEqual(usage, [
+        { inputTokens: 98_043, cachedInputTokens: 0, outputTokens: 69 },
+        { inputTokens: 196_256, cachedInputTokens: 98_040, outputTokens: 213 },
+      ], JSON.stringify({ warm, timing }));
+    }
+  }
+});
+
+test("Codex uses the latest main-turn input after compaction, skipping stale and malformed snapshots", async () => {
+  const high = { last: { inputTokens: 171_000 }, modelContextWindow: 200_000 };
+  const { context } = await replayUsageTurn({
+    timing: "beforeAck",
+    simulate({ usage, send, finish }) {
+      usage("new", high);
+      usage("new", { last: { input_tokens: 21_000, cached_input_tokens: 20_000 }, model_context_window: 200_000 });
+      usage("previous", high);
+      usage(undefined, high);
+      send({ method: "thread/tokenUsage/updated", params: { turnId: "new", tokenUsage: high } });
+      send({ method: "thread/tokenUsage/updated", params: { threadId: "child", turnId: "new", tokenUsage: high } });
+      usage("new", { total: { inputTokens: 8_000_000 } });
+      usage("new", { last: { inputTokens: -1 } });
+      finish();
+      usage("new", high);
+    },
+  });
+  assert.deepEqual(context, [{ inputTokens: 21_000, windowTokens: 200_000 }]);
+  for (const fresh of [false, true]) {
+    const early = await replayUsageTurn({ timing: "beforeAck", fresh, simulate: ({ finish }) => finish() });
+    assert.deepEqual(early.context, [{ inputTokens: 98_043 }]);
+  }
+});
+
+test("Codex suppresses context samples for replay-only, total-only or interrupted turns", async () => {
+  for (const status of ["completed", "failed", "interrupted"]) {
+    const { context, events } = await replayUsageTurn({
+      timing: "late",
+      simulate({ usage, finish }) {
+        usage("new", { total: { inputTokens: 9_000_000 } });
+        if (status !== "completed") usage("new", { last: { inputTokens: 90_000 } });
+        finish(status);
+      },
+    });
+    assert.equal(events.at(-1).type, status === "completed" ? "completed" : "failed");
+    assert.deepEqual(context, []);
+  }
+});
+
+test("Codex does not start a turn if the server selected a different model for a budget route", async () => {
+  const { commands, events } = await replayUsageTurn({ requireRoutedModel: true });
+  assert.ok(!commands.includes("turn/start"));
+  assert.equal(events.at(-1).type, "failed");
+  assert.match(events.at(-1).error, /经济档/);
 });
 
 test("Codex App Server applies low effort in quickMode (with fallback), appends efficiency guidance in normal mode, and sorts writableRoots", async (t) => {

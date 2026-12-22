@@ -28,6 +28,8 @@ test("npm global and local Windows shims resolve to a direct Node entry", () => 
   assert.equal(nodeShimTarget(win32.join(root, "cli.cmd"), global), expected);
   assert.equal(nodeShimTarget(win32.join(root, "node_modules", ".bin", "cli.cmd"), local), expected);
   assert.equal(nodeShimTarget(win32.join(root, "other.cmd"), "echo hello %*"), undefined);
+  const buddy = String.raw`@tencent-ai\codebuddy-code\bin\codebuddy`;
+  assert.equal(nodeShimTarget(win32.join(root, "codebuddy.cmd"), global.replace(target, buddy)), win32.join(root, "node_modules", buddy));
 });
 
 test("Only ordinary Win32 drive paths lose the verbatim prefix", () => {
@@ -73,10 +75,10 @@ test("Windows batch fallback keeps literal paths and rejects cmd expansions and 
 });
 
 test("Windows offers npm and PyPI and excludes Unix script and Homebrew installation", () => {
-  for (const name of ["codex", "claude", "kimi", "qwen"]) {
+  for (const name of ["codex", "claude", "kimi", "qwen", "crush", "aider"]) {
     assert.equal(canAutoInstallRuntime(RUNTIME_CATALOG_BY_PRESET.get(name), true), true);
   }
-  for (const name of ["cursor", "droid", "opencode", "goose", "crush"]) {
+  for (const name of ["grok", "droid", "goose", "opencode"]) {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(name);
     assert.equal(canAutoInstallRuntime(entry, true), false);
     assert.equal(canAutoInstallRuntime(entry, false), true);

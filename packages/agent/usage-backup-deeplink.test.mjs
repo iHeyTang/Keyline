@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { buildKeylineDeepLink } from "../../scripts/keyline-cli.mjs";
 
 test("usage_analytics_summary aggregates tokens, costs, providers, agents, and projects", async () => {
@@ -77,6 +78,39 @@ test("usage_analytics_summary aggregates tokens, costs, providers, agents, and p
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("usage_analytics_summary counts reported cache reads and writes independently, including zero", async t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-usage-cache-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  onCleanup(() => engine.close());
+  const summary = days => engine.handle("usage_analytics_summary", { days });
+  const now = Date.now();
+  store.workspace.recordUsageLedger({ inputTokens: 400, cachedInputTokens: 300, cacheWriteTokens: 20 }, now - 48 * 3600_000);
+  store.workspace.recordUsageLedger({ inputTokens: 100 }, now);
+  const unknown = (await summary(1)).totals;
+  assert.equal(unknown.runs, 1);
+  for (const field of ["cachedInputTokens", "cacheReadReportedRuns", "cacheWriteTokens", "cacheWriteReportedRuns"]) {
+    assert.equal(Object.hasOwn(unknown, field), false, field);
+  }
+
+  store.workspace.recordUsageLedger({ inputTokens: 200, cachedInputTokens: 0 }, now);
+  const zero = (await summary(1)).totals;
+  assert.equal(zero.cachedInputTokens, 0);
+  assert.equal(zero.cacheReadReportedRuns, 1);
+  assert.equal(zero.cacheWriteTokens, undefined);
+  assert.equal(zero.cacheWriteReportedRuns, undefined);
+
+  store.workspace.recordUsageLedger({ inputTokens: 300, cachedInputTokens: 250, cacheWriteTokens: 30 }, now);
+  const mixed = (await summary(30)).totals;
+  assert.equal(mixed.runs, 4);
+  assert.equal(mixed.inputTokens, 1000);
+  assert.equal(mixed.cachedInputTokens, 550);
+  assert.equal(mixed.cacheReadReportedRuns, 3);
+  assert.equal(mixed.cacheWriteTokens, 50);
+  assert.equal(mixed.cacheWriteReportedRuns, 2);
 });
 
 test("workspace backup exports sanitized bundle (strips secrets) and restores cleanly into a fresh workspace", async () => {

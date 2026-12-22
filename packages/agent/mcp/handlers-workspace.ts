@@ -154,6 +154,11 @@ export async function handleWorkspaceMcpTool(
   const ws = ctx.store.workspace;
   if (workspaceTools.some(tool => tool.name === name)) return handlePiWorkspace(ctx, grant, name, args);
   switch (name) {
+      case "workbench_context_read": {
+        ctx.assertActiveGrant(grant);
+        if (!ctx.callbacks.readWorkbenchContext || typeof args.id !== "string") throw new Error("工作台引用不可用。");
+        return ctx.callbacks.readWorkbenchContext(grant, args.id);
+      }
       case "artifact_list": {
         if (typeof args.taskId === "string" && args.taskId.trim()) {
           const detail = ctx.store.backgroundDetail(args.taskId.trim(), false);

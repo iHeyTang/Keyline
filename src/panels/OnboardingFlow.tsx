@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
-import { RUNTIME_CATALOG_BY_PRESET, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { FIRST_USE_TOOLS, findRuntimeCatalogEntry, isRemovedRuntime } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
 import type { WorkspaceComputerMenu } from "../shared/workstation-presentation";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -32,8 +32,6 @@ import type {
   RuntimePreset,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
-
-const STARTER_RECOMMENDED_PRESETS: readonly RuntimePreset[] = ["codex", "claude", "qwen", "doubao"];
 
 export const ORG_COLORS = [
   { hex: "#18191c", label: "墨黑", labelEn: "Ink Black" },
@@ -678,7 +676,6 @@ export function FirstAgentOnboardingStage({
   error,
   onSelectOrg,
   onEditCurrentOrg,
-  onOpenSettings,
   onDiscoverRuntimes,
   onCreateAgent,
 }: {
@@ -692,7 +689,6 @@ export function FirstAgentOnboardingStage({
   error?: string;
   onSelectOrg?: (orgId: string) => void;
   onEditCurrentOrg?: (org: Organization) => void;
-  onOpenSettings?: () => void;
   onDiscoverRuntimes: () => Promise<void> | void;
   onCreateAgent: (payload: FirstAgentPayload) => Promise<void> | void;
 }) {
@@ -702,7 +698,7 @@ export function FirstAgentOnboardingStage({
     [locale],
   );
   const externalProviders = useMemo(
-    () => providers.filter(isExternalRuntimeProvider),
+    () => providers.filter(p => isExternalRuntimeProvider(p) && !isRemovedRuntime(p)),
     [providers],
   );
   const initialPreset = agentPresets[0]!;
@@ -725,13 +721,6 @@ export function FirstAgentOnboardingStage({
   const openedAuthUrlRef = useRef("");
   const orgMenuRef = useRef<HTMLDivElement | null>(null);
   const nameRef = useRef<HTMLInputElement | null>(null);
-
-  const recommendedStarters = useMemo(
-    () => STARTER_RECOMMENDED_PRESETS
-      .map((preset) => RUNTIME_CATALOG_BY_PRESET.get(preset))
-      .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry)),
-    [],
-  );
 
   useEffect(() => {
     if (!installJob || installJob.status !== "running") return;
@@ -765,7 +754,7 @@ export function FirstAgentOnboardingStage({
       }).then((next) => {
         if (!active || !next) return;
         setLoginJob(next);
-        if (next.authUrl && openedAuthUrlRef.current !== next.authUrl) {
+        if (!next.opensBrowser && next.authUrl && openedAuthUrlRef.current !== next.authUrl) {
           openedAuthUrlRef.current = next.authUrl;
           void invoke("agent_runtime_open_url", { url: next.authUrl }).catch(() => {});
         }
@@ -804,22 +793,18 @@ export function FirstAgentOnboardingStage({
     openedAuthUrlRef.current = "";
     const mode = entry.authSpec?.mode;
     if (mode !== "browser_oauth" && mode !== "device_or_qr") {
-      if (onOpenSettings) {
-        onOpenSettings();
-      } else {
-        setLifecycleError(
-          entry.authSpec?.hint || tr("请前往设置 → 执行引擎完成账号或 API Key 配置。", "Please go to Settings → Runtimes to complete account or API key setup."),
-        );
-      }
+      setLifecycleError(entry.authSpec?.hint || tr("这个工具需要先在本机登录，也可以改选其他工具。", "Sign in to this tool on your computer or select another tool."));
       return;
     }
     try {
       const started = await invoke<RuntimeLoginJob>("agent_workspace_rpc", {
         method: "runtime_login_start",
-        args: { preset: entry.preset },
+        args: { preset: entry.preset, providerId: provider.id,
+          codeBuddySite: locale === "en-US" ? "external" : "internal",
+          kimiRegion: locale === "en-US" ? "global" : "mainland-cn" },
       });
       setLoginJob(started);
-      if (started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
+      if (!started.opensBrowser && started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
         openedAuthUrlRef.current = started.authUrl;
         void invoke("agent_runtime_open_url", { url: started.authUrl }).catch(() => {});
       }
@@ -1320,7 +1305,7 @@ export function FirstAgentOnboardingStage({
                 <details className="kl-ai-other-engines" open={externalProviders.length === 0}>
                   <summary>{tr("安装其他引擎", "Install other runtimes")}</summary>
                   <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 8 }}>
-                    {recommendedStarters.map((entry) => {
+                    {FIRST_USE_TOOLS.map((entry) => {
                       const installingThis = installJob?.status === "running" && installJob.preset === entry.preset;
                       return (
                         <div
@@ -1366,7 +1351,7 @@ export function FirstAgentOnboardingStage({
                           version: installJob.detectedVersion ? ` (${installJob.detectedVersion})` : "",
                         })
                       : tr("安装失败：{error}", "Installation failed: {error}", {
-                          error: installJob.error || tr("请检查网络或前往设置 → 执行引擎", "Check your network or go to Settings → Runtimes"),
+                          error: installJob.error || tr("请检查网络后重试", "Check your connection and try again"),
                         })}
                 </div>
               )}
@@ -1391,11 +1376,7 @@ export function FirstAgentOnboardingStage({
 
             <div className="pp-onboard-actions">
               <span className="pp-onboard-footer-note">
-                {onOpenSettings ? (
-                  <button type="button" className="pp-onboard-link-btn" onClick={onOpenSettings}>
-                    {tr("管理引擎与系统权限", "Manage runtimes & permissions")}
-                  </button>
-                ) : tr("创建后可随时添加更多伙伴协作", "You can add more Partners to collaborate anytime")}
+                {tr("创建后可随时添加更多伙伴协作", "You can add more Partners to collaborate anytime")}
               </span>
               <button
                 type="submit"

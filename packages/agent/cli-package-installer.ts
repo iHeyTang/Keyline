@@ -23,6 +23,8 @@ export interface CliInstallPlan {
   installScope?: "global" | "managed";
   commandLine: string;
   cleanupPath?: string;
+  env?: Record<string, string>;
+  installedExecutable?: string;
 }
 
 export interface BaseCliInstallJob {
@@ -91,7 +93,7 @@ export async function resolveCliPackageInstallPlan(
   if (options.manager === "npm") {
     const npmBin = resolveExecutable("npm");
     if (!npmBin) {
-      throw new Error("未检测到本机 npm，请先安装 Node.js 18+ 后重试。");
+      throw new Error("未检测到本机 npm，请安装最新版 Node.js 和 npm 后重试。");
     }
 
     let useManaged = options.npmMode === "isolated_prefix";
@@ -245,12 +247,14 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
   };
 
   child = spawnRuntime(plan.executable, plan.args, {
-    env: extendedEnv({
+    env: {
+      ...extendedEnv(),
       CI: "1",
       NO_COLOR: "1",
       NPM_CONFIG_UPDATE_NOTIFIER: "false",
       HOMEBREW_NO_AUTO_UPDATE: "1",
-    }),
+      ...plan.env,
+    },
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -17,6 +17,7 @@ import {
   composeTurnPrompt,
   detectCliInteractiveProtocol,
   discoverRuntimeModels,
+  extractAcpUsage,
   extractCliErrorMessage,
   formatCliFailureMessage,
   prepareSafeArgPrompt,
@@ -25,10 +26,11 @@ import {
   resolveAcpLaunchArgs,
 } from "./runtime-adapter.ts";
 import { RUNTIME_ENGINE_CATALOG, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
-import { parseStructuredCliLine } from "./execution-trace.ts";
+import { mergeUsage, parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 
 const SAMPLE_VARS = {
@@ -185,6 +187,41 @@ test("model override injects -m / --model cleanly for codex, claude, and gemini 
   assert.deepEqual(geminiArgs.slice(0, 2), ["-m", "gemini-2.5-pro"]);
 });
 
+test("budget-routed CLI checks the selected model in the actual start or resume arguments", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-model-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = join(dir, "cli.mjs");
+  writeFileSync(command, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync("sent", "1");
+console.log(process.argv.slice(2).join(" "));
+`, { mode: 0o755 });
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
+  const launch = async (argsTemplate, resumeArgsTemplate) => {
+    const events = [];
+    await adapter.run({
+      runId: "r", channelId: "c", cwd: dir, taskDir: dir, prompt: "test", systemContext: "",
+      attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
+      provider: { id: "rt:mock", kind: "cli_process", preset: "custom", command,
+        config: { argsTemplate, resumeArgsTemplate, promptMode: "stdin", outputMode: "plain_text" } },
+      agent: { id: "a", runtimeOverride: { model: "fast" } },
+      requireRoutedModel: true, resumeSessionId: resumeArgsTemplate ? "s" : undefined,
+    }, event => events.push(event));
+    return events.at(-1);
+  };
+  assert.equal((await launch(["--model", "fast"])).type, "completed");
+  assert.equal((await launch(["--model={{model}}"])).type, "completed");
+  assert.equal((await launch(["--custom={{model}}"])).type, "completed");
+  assert.equal((await launch(["-m", "other"], ["-m", "fast"])).type, "completed");
+  assert.match((await launch([])).error, /未应用经济档/);
+  assert.match((await launch(["--model", "other"])).error, /未应用经济档/);
+  assert.match((await launch(["-m", "fast"], ["--model=other"])).error, /未应用经济档/);
+  assert.match((await launch(["--model", "fast", "--model=other"])).error, /未应用经济档/);
+  assert.match((await launch(["--", "--model={{model}}"])).error, /未应用经济档/);
+  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "1111");
+});
+
 test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON errors and strip noisy boilerplate", () => {
   const nestedCodex = JSON.stringify({
     type: "turn.failed",
@@ -297,6 +334,68 @@ rl.on("line", (line) => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("WorkBuddy discovers the actual CLI model IDs and default without sending a prompt", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-buddy-models-");
+  const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_request" || frame.request.subtype !== "initialize") process.exit(2);
+  const response = {
+    account: process.env.SIGNED_IN ? { email: "test@example.com" } : null,
+    currentModelId: "custom-local:fast",
+    models: [{ id: "default-model", name: "Auto" }, { id: "custom-local:fast", name: "My Fast" }],
+  };
+  console.log(JSON.stringify({ type: "control_response", response: {
+    subtype: "success", request_id: frame.request_id, response,
+  }}));
+});
+`);
+  const provider = {
+    id: "rt:codebuddy", name: "WorkBuddy CLI", preset: "codebuddy", kind: "cli_process",
+    command, available: true, config: { env: { SIGNED_IN: "1" } },
+  };
+  const catalog = await discoverRuntimeModels(provider);
+  assert.equal(catalog.source, "live_cli");
+  assert.equal(catalog.configuredDefault, "custom-local:fast");
+  assert.deepEqual(catalog.models.map(m => [m.id, m.displayName]), [
+    ["default-model", "Auto"], ["custom-local:fast", "My Fast"],
+  ]);
+  assert.equal(catalog.note, undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /test@example/);
+  const guest = await discoverRuntimeModels({ ...provider, config: { env: { SIGNED_IN: "" } } });
+  assert.match(guest.note, /登录 WorkBuddy/);
+
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ model: "my-local-default" }));
+  const unavailable = await discoverRuntimeModels({
+    ...provider, command: join(dir, "missing"),
+    config: { env: { CODEBUDDY_CONFIG_DIR: dir, CODEBUDDY_MODEL: "" } },
+  });
+  assert.equal(unavailable.source, "local_config");
+  assert.equal(unavailable.configuredDefault, "my-local-default");
+  assert.deepEqual(unavailable.models, [], "do not present stale preset IDs as available");
+});
+
+test("WorkBuddy preserves the selected model when switching to interactive ACP and omits it for default", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-buddy-acp-");
+  const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
+if (process.argv.includes("--help")) console.log("--acp");
+`);
+  const launches = [];
+  const adapter = new CliProcessAdapter({
+    async run(request) { launches.push(request.provider.config.args); },
+  });
+  for (const model of ["custom-local:fast", ""]) {
+    await adapter.run({
+      agent: { id: "partner", runtimeOverride: { model } },
+      provider: { id: "rt:codebuddy", name: "WorkBuddy CLI", preset: "codebuddy", command, config: {} },
+      cwd: dir, taskDir: dir, prompt: "fixture", systemContext: "", attachments: [],
+      signal: new AbortController().signal, onPermissionRequest: async () => "rejected",
+    }, () => {});
+  }
+  assert.deepEqual(launches, [["--acp", "--model", "custom-local:fast"], ["--acp"]]);
 });
 
 test("dsh preset injects headless patch, extra writable dirs, session resume, and model override yaml cleanly", () => {
@@ -495,8 +594,11 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.equal(findRuntimeCatalogEntry({ name: "豆包工作" })?.preset, "doubao");
   assert.equal(findRuntimeCatalogEntry({ command: "doubao" })?.preset, "doubao");
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qoder"));
-  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "iflow"));
-  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "cursor"));
+  for (const preset of ["iflow", "cursor", "gemini"]) {
+    assert.equal(RUNTIME_ENGINE_CATALOG.some(e => e.preset === preset), false);
+    assert.equal(findRuntimeCatalogEntry({ preset }), undefined);
+  }
+  assert.ok(RUNTIME_ENGINE_CATALOG.some(e => e.preset === "grok"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "copilot"));
   const hermesEntry = RUNTIME_ENGINE_CATALOG.find((e) => e.preset === "hermes");
   assert.ok(hermesEntry);
@@ -582,7 +684,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
       conversation_id: "conv-agy-1",
       status: "OK",
       response: "已完成检查",
-      usage: { input_tokens: 120, output_tokens: 45, thinking_tokens: 30, cache_read_tokens: 80 },
+      usage: { input_tokens: 120, output_tokens: 45, thinking_tokens: 30, cache_read_tokens: 80, cache_write_tokens: 15 },
     },
   }));
   assert.ok(agyOkActions);
@@ -591,6 +693,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.deepEqual(agyOkActions.find((a) => a.type === "usage")?.usage, {
     inputTokens: 120,
     cachedInputTokens: 80,
+    cacheWriteTokens: 15,
     outputTokens: 45,
     reasoningTokens: 30,
   });
@@ -1004,6 +1107,16 @@ test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemi
 });
 
 test("classifyAcpPermissionRequest classifies actions accurately and enforces ExecutionSafetyMode", () => {
+  // AGY's trace name is not a permission grant. Keep the original request
+  // classified as an execute operation without trusted permission metadata.
+  const agyCall = {
+    kind: "execute", name: "call_mcp_tool",
+    rawInput: { Arguments: { command: "git status" }, ServerName: "keyline", ToolName: "workspace_read_command" },
+  };
+  assert.deepEqual(
+    classifyAcpPermissionRequest("MCP Tool workspace_read_command", { toolCall: agyCall }, "workspace_write"),
+    { decision: "ask", actionKind: "destructive_command" },
+  );
   assert.deepEqual(
     classifyAcpPermissionRequest("Read package.json", { toolCall: { kind: "read" } }, "readonly"),
     { decision: "allow", actionKind: "destructive_command" },
@@ -1092,6 +1205,84 @@ test("classifyAcpPermissionRequest classifies actions accurately and enforces Ex
   );
 });
 
+test("ACP usage preserves cache values through merging and never reconstructs input from cache or context limits", () => {
+  for (const cache of [
+    { cachedReadTokens: 95_000, cachedWriteTokens: 500 },
+    { cacheReadTokens: 95_000, cacheWriteTokens: 500 },
+    { cachedInputTokens: 95_000, cacheWriteInputTokens: 500 },
+    { cache_read_tokens: 95_000, cache_write_tokens: 500 },
+    { cache_read_input_tokens: 95_000, cache_creation_input_tokens: 500 },
+  ]) {
+    for (const inputTokens of [100_000, 100]) {
+      const usage = extractAcpUsage({ usage: { inputTokens, outputTokens: 10, thoughtTokens: 5, ...cache } });
+      assert.deepEqual(mergeUsage({ model: "mock" }, usage), {
+        model: "mock", inputTokens, outputTokens: 10, reasoningTokens: 5,
+        cachedInputTokens: 95_000, cacheWriteTokens: 500,
+      });
+    }
+  }
+  assert.deepEqual(extractAcpUsage({ tokenUsage: { cachedReadTokens: 0, cache_write_tokens: 0 } }),
+    { cachedInputTokens: 0, cacheWriteTokens: 0 });
+  assert.deepEqual(extractAcpUsage({ tokens: { input_tokens: 100, cachedReadTokens: -1, cache_write_tokens: Infinity } }),
+    { inputTokens: 100 });
+  assert.equal(extractAcpUsage({ sessionUpdate: "usage_update", used: 400, size: 8000 }), undefined);
+  assert.equal(extractAcpUsage({ totalTokens: 125, outputTokens: 10 })?.inputTokens, undefined);
+});
+
+test("AGY ACP never submits a rejected economy model via session/prompt or print fallback", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agy-routed-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = join(dir, "agy.mjs");
+  writeFileSync(command, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--help")) { console.log("  acp  stdio"); process.exit(0); }
+if (!process.argv.includes("acp")) { appendFileSync("sent", "print"); process.exit(0); }
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  const reply = payload => console.log(JSON.stringify({ jsonrpc: "2.0", id, ...payload }));
+  if (method === "initialize") reply({ result: { protocolVersion: 1 } });
+  if (method === "session/new") reply({ result: { sessionId: "s" } });
+  if (method === "session/set_model") {
+    if (params.modelId === "reject") reply({ error: { code: -32602, message: "model not found" } });
+    else if (params.modelId === "mismatch") reply({ result: { currentModelId: "other" } });
+    else if (params.modelId === "decline") reply({ result: { success: false } });
+    else reply({ result: {} });
+  }
+  if (method === "session/prompt") {
+    appendFileSync("sent", "1");
+    reply({ result: { stopReason: "end_turn", text: "ok" } });
+  }
+}
+`, { mode: 0o755 });
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => { adapter.dispose(); clearCliInteractiveProtocolCache(); });
+  const launch = async (model, requireRoutedModel) => {
+    const events = [];
+    await adapter.run({
+      runId: "r", channelId: "c", cwd: dir, taskDir: dir, prompt: "test", systemContext: "",
+      attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
+      provider: { id: "rt:agy", name: "AGY", kind: "cli_process", preset: "agy", command, config: {} },
+      agent: { id: "a", runtimeOverride: { model } }, requireRoutedModel,
+      onPermissionRequest: async () => "rejected",
+    }, e => events.push(e));
+    return events;
+  };
+  for (const model of ["reject", "mismatch", "decline"]) {
+    const events = await launch(model, true);
+    assert.equal(events.some(e => e.type === "session_bound"), false);
+    assert.equal(events.at(-1).recoverable, false);
+    assert.match(events.at(-1).error, /ACP 未能应用经济档/);
+  }
+  const ordinary = await launch("reject", false);
+  assert.equal(ordinary.find(e => e.type === "session_bound").model, undefined);
+  assert.equal(ordinary.at(-1).type, "completed");
+  const routed = await launch("fast", true);
+  assert.equal(routed.find(e => e.type === "session_bound").model, "fast");
+  assert.equal(routed.at(-1).type, "completed");
+  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "11");
+});
+
 test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-pool-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1119,7 +1310,7 @@ rl.on("line", (line) => {
     console.log(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
-      result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, costUsd: 0.002 } },
+      result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 80, cachedWriteTokens: 2, costUsd: 0.002 } },
     }));
   }
 });
@@ -1179,6 +1370,8 @@ rl.on("line", (line) => {
     assert.ok(done1?.finalText.includes("INIT=1,TURN=1"));
     assert.equal(usage1?.usage.inputTokens, 120);
     assert.equal(usage1?.usage.outputTokens, 45);
+    assert.equal(usage1.usage.cachedInputTokens, 80);
+    assert.equal(usage1.usage.cacheWriteTokens, 2);
     assert.equal(adapter.warmProcessCount(), 1);
 
     // Second turn with resumeSessionId reuses the SAME warm ACP process without re-initializing
@@ -1479,6 +1672,72 @@ rl.on("line", (line) => {
   assert.ok(t4.includes("hello 4"));
 });
 
+test("ACP and print mode load fallback history once, only after a requested resume fails", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-fallback-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = writeMockRuntime(dir, "gemini-fallback", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+if (process.argv.includes("--help")) { console.log("--acp"); process.exit(0); }
+if (!process.argv.includes("--acp")) {
+  console.log(JSON.stringify({ type: "result", result: "PRINT " + process.argv[process.argv.indexOf("-p") + 1] }));
+  process.exit(0);
+}
+let lastLoad;
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id,
+    ...(result ? { result } : { error: { code: -32000, message: "missing" } }) }));
+  if (method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+  if (method === "session/resume") reply(["known", "mismatch"].includes(params.sessionId) && { sessionId: "known" });
+  if (method === "session/load") {
+    lastLoad = params.sessionId;
+    reply(lastLoad === "mismatch-load" ? { sessionId: "different" } : lastLoad === "loadable" && {});
+  }
+  if (method === "session/new") reply(lastLoad !== "force-print" && { sessionId: "fresh" });
+  if (method === "session/prompt") reply({ stopReason: "end_turn", text: params.sessionId + " " + params.prompt[0].text });
+}
+`);
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => { adapter.dispose(); clearCliInteractiveProtocolCache(); });
+  const launch = async (resumeSessionId, resumeFallbackContext) => {
+    const events = [];
+    let loads = 0;
+    await adapter.run({
+      runId: resumeSessionId ?? "initial", channelId: "c", cwd: dir, taskDir: dir, agent: { id: "a" },
+      provider: { id: "gemini-test", name: "test", kind: "cli_process", preset: "gemini",
+        command, config: { resumeArgsTemplate: [] } },
+      prompt: "FULL_CURRENT_REQUEST", resumedPrompt: "SHORT_CURRENT_REQUEST",
+      turnContext: "CURRENT_HINT", systemContext: "SYS", attachments: [],
+      resumeSessionId, resumeFallbackContext,
+      loadResumeFallbackContext() { loads++; return "GROUP_EXCERPT"; },
+      timeoutMs: 5_000, signal: new AbortController().signal, onPermissionRequest: async () => "rejected",
+    }, e => events.push(e));
+    assert.equal(events.at(-1).type, "completed", JSON.stringify(events.at(-1)));
+    const text = events.at(-1).finalText;
+    const confirmed = ["known", "loadable", "fresh"].includes(resumeSessionId);
+    assert.match(text, confirmed ? /CURRENT_HINT[\s\S]*SHORT_CURRENT_REQUEST/ : /CURRENT_HINT[\s\S]*FULL_CURRENT_REQUEST/);
+    assert.doesNotMatch(text, confirmed ? /FULL_CURRENT_REQUEST/ : /SHORT_CURRENT_REQUEST/);
+    assert.equal((text.match(/GROUP_EXCERPT/g) ?? []).length, loads);
+    return { text, loads, statuses: events.filter(e => e.type === "session_resume_status").map(e => e.resumed) };
+  };
+  for (const sid of [undefined, "known", "loadable", "fresh"]) {
+    const ok = await launch(sid);
+    assert.equal(ok.loads, 0);
+    assert.deepEqual(ok.statuses, sid ? [true] : []);
+  }
+  for (const sid of ["mismatch", "mismatch-load"]) await launch(sid);
+  const explicit = await launch("absent", "RESTORE");
+  assert.equal(explicit.loads, 0);
+  assert.match(explicit.text, /RESTORE\n\nCURRENT_HINT/);
+  for (const [sid, prefix] of [["absent", "fresh"], ["force-print", "PRINT"], ["plain", "PRINT"]]) {
+    const fallback = await launch(sid);
+    assert.equal(fallback.loads, 1);
+    assert.deepEqual(fallback.statuses, [false]);
+    assert.ok(fallback.text.startsWith(prefix), fallback.text);
+    assert.match(fallback.text, /GROUP_EXCERPT\n\nCURRENT_HINT/);
+  }
+});
+
 test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-syssep-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1551,6 +1810,7 @@ rl.on("line", (line) => {
     prompt: "actual user request",
     systemContext: "CLAUDE_SYSTEM_L1_CATALOG",
     turnContext: "CLAUDE_PER_TURN_EXPLICIT",
+    resumeFallbackContext: "CLAUDE_RESUME_RECOVERY",
     attachments: [],
     taskDir: join(dir, "task-1"),
     timeoutMs: 10_000,
@@ -1563,8 +1823,62 @@ rl.on("line", (line) => {
   assert.ok(payload.systemArg?.includes("CLAUDE_SYSTEM_L1_CATALOG"));
   assert.ok(payload.addDirs.includes(skillsDir));
   assert.equal(payload.userContent.includes("CLAUDE_SYSTEM_L1_CATALOG"), false, "Claude user message must not duplicate systemContext");
-  assert.ok(payload.userContent.includes("CLAUDE_PER_TURN_EXPLICIT"));
+  assert.equal(payload.userContent.match(/CLAUDE_PER_TURN_EXPLICIT/g)?.length, 1);
+  assert.equal(payload.userContent.match(/CLAUDE_RESUME_RECOVERY/g)?.length, 1);
   assert.ok(payload.userContent.includes("actual user request"));
+});
+
+test("Claude stream-json reports only the latest root request with disjoint cache inputs and matching capacity", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-context-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = writeMockRuntime(dir, "claude-context", `#!/usr/bin/env node
+process.stdin.once("data", () => {
+  const run = process.env.KEYLINE_RUN_ID;
+  const send = frame => console.log(JSON.stringify({ session_id: "active", ...frame }));
+  const assistant = (usage, extra = {}) => send({
+    type: "assistant", parent_tool_use_id: null,
+    message: { role: "assistant", model: "main", usage, content: [] }, ...extra,
+  });
+  send({ type: "system", subtype: "init" });
+  const high = { input_tokens: 180000 };
+  if (run !== "aggregate-only") {
+    assistant(high);
+    assistant({ input_tokens: 100, cache_read_input_tokens: 18000, cache_creation_input_tokens: 2000, output_tokens: 1000 });
+  }
+  assistant(high, { session_id: "other" });
+  assistant(high, { parent_tool_use_id: "tool" });
+  assistant(high, { agent_id: "child" });
+  assistant(high, { isReplay: true });
+  assistant(high, { isSynthetic: true });
+  assistant(high, { aborted: true });
+  assistant({ input_tokens: "190000" });
+  send({
+    type: "result", subtype: "success", result: "reply", is_error: run === "failed",
+    usage: { input_tokens: 700000 },
+    modelUsage: { child: { contextWindow: 128000 }, main: { inputTokens: 900000, contextWindow: 200000 } },
+  });
+  assistant(high);
+});
+`);
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
+  for (const runId of ["interactive", "plain", "aggregate-only", "failed"]) {
+    const events = [], context = [];
+    await adapter.run({
+      runId, channelId: "claude-context", agent: { id: "agent:claude" },
+      provider: { id: "rt:claude", name: "Claude", kind: "cli_process", preset: "claude",
+        command, config: BUILTIN_CLI_PRESETS.claude.config },
+      cwd: dir, taskDir: join(dir, runId), resumeSessionId: "active",
+      prompt: "continue", systemContext: "sys", attachments: [], timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      onPermissionRequest: runId === "plain" ? undefined : async () => ({ decision: "allow" }),
+      onContextUsage: sample => context.push(sample),
+    }, e => events.push(e));
+    assert.equal(events.at(-1).type, runId === "failed" ? "failed" : "completed", runId);
+    assert.ok(events.some(e => e.type === "usage" && e.usage.inputTokens === 700_000));
+    assert.deepEqual(context, ["aggregate-only", "failed"].includes(runId) ? []
+      : [{ inputTokens: 20_100, windowTokens: 200_000 }], runId);
+  }
 });
 
 test("AcpLocalAdapter suppresses historical session/load replay updates and prefers session/resume when advertised", async (t) => {
@@ -1588,7 +1902,7 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "old-tc-1", title: "OLD_TOOL", kind: "read" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "old-tc-1", status: "completed", content: "old output" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD_ASSISTANT_REPLY_SHOULD_NOT_LEAK" } } } });
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", usage: { inputTokens: 99999, outputTokens: 8888 } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 99999, size: 100000, usage: { inputTokens: 99999, outputTokens: 8888 } } } });
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
   } else if (msg.method === "session/prompt") {
     const sid = msg.params.sessionId;
@@ -1618,8 +1932,22 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/load") {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "should not call session/load when session/resume succeeds" } });
   } else if (msg.method === "session/prompt") {
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(seenMethods) } } } });
-    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    const sid = msg.params.sessionId;
+    const usage = (used, size, sessionId = sid, sessionUpdate = "usage_update") =>
+      ({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate, used, size } } });
+    send(usage(150000, 200000));
+    send(usage(18000, 200000));
+    send(usage(-1, 200000));
+    send(usage(50000, 0));
+    send(usage(180000, 200000, "other-session"));
+    send(usage(180000, 200000, ""));
+    send(usage(180000, 200000, sid, "other"));
+    const prompt = JSON.stringify(msg.params.prompt);
+    const text = prompt.includes("over quota") ? "Your AI credits balance is too low to continue." : JSON.stringify(seenMethods);
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    const stopReason = prompt.includes("cancel next") ? "cancelled" : "end_turn";
+    const reply = { jsonrpc: "2.0", id: msg.id, result: { stopReason, usage: { inputTokens: 440000 } } };
+    process.stdout.write(JSON.stringify(reply) + "\\n" + JSON.stringify(usage(190000, 200000)) + "\\n");
   }
 });
 `, { mode: 0o755 });
@@ -1648,8 +1976,10 @@ rl.on("line", (line) => {
 
   // 1. session/load replay must be completely stripped from text, thinking, tools, and usage
   const loadEvents = [];
+  const context = [];
   await adapter.run({
     runId: "r-load-1",
+    onContextUsage: sample => context.push(sample),
     channelId: "ch-load",
     agent: baseAgent,
     provider: {
@@ -1680,11 +2010,13 @@ rl.on("line", (line) => {
   assert.ok(loadEvents.some((e) => e.type === "thinking" && e.detail.includes("FRESH_THOUGHT")));
   assert.deepEqual(loadEvents.filter((e) => e.type === "tool_start").map((e) => e.id), ["new-tc-1"]);
   assert.deepEqual(loadEvents.filter((e) => e.type === "usage").map((e) => e.usage.inputTokens), [120]);
+  assert.deepEqual(context, [], "historical occupancy and prompt totals are not current usage");
 
   // 2. When server advertises sessionCapabilities.resume (like agy acp), use session/resume directly
   const resumeEvents = [];
-  await adapter.run({
+  const resumeRequest = {
     runId: "r-resume-1",
+    onContextUsage: sample => context.push(sample),
     channelId: "ch-resume",
     agent: { ...baseAgent, runtimeProviderId: "rt:acp-resume" },
     provider: {
@@ -1706,10 +2038,28 @@ rl.on("line", (line) => {
     taskDir: join(dir, "task-resume"),
     timeoutMs: 10_000,
     signal: new AbortController().signal,
-  }, (e) => resumeEvents.push(e));
+  };
+  await adapter.run(resumeRequest, (e) => resumeEvents.push(e));
 
   const completedResume = resumeEvents.find((e) => e.type === "completed");
   assert.deepEqual(JSON.parse(completedResume.finalText), ["initialize", "session/resume", "session/prompt"]);
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
+  assert.deepEqual(resumeEvents.filter(e => e.type === "usage").map(e => e.usage.inputTokens), [440_000]);
+
+  // ACP may end a cancelled prompt with partial reply text, yielding a completed event.
+  const cancelled = [];
+  await adapter.run({ ...resumeRequest, runId: "r-resume-2", prompt: "cancel next" }, e => cancelled.push(e));
+  assert.equal(cancelled.at(-1).type, "completed");
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
+
+  const overQuota = [];
+  await adapter.run({
+    ...resumeRequest, runId: "r-resume-3", prompt: "over quota",
+    provider: { ...resumeRequest.provider, preset: "agy" },
+  }, e => overQuota.push(e));
+  assert.equal(overQuota.at(-1).type, "failed");
+  assert.match(overQuota.at(-1).error, /积分不足/);
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
 });
 
 test("AcpLocalAdapter promotes pre-tool progress narration to thinking instead of concatenating it into finalText", async (t) => {
@@ -1813,14 +2163,16 @@ rl.on("line", (line) => {
     // 1. Pre-tool narration + slow background scan started early and kept open
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先扫描本地凭据目录。" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-bg-find", title: "find ~/ -name '*ga*.json'", kind: "execute" } } });
-    // 2. Fast direct verification finishes first
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-ga4", title: "verify ga4 credentials", kind: "execute" } } });
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-ga4", status: "completed", content: "Property 503302887 OK" } } });
+    // 2. AGY can send a terminal tool_call without any subsequent update.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-ga4", title: "verify ga4 credentials", kind: "execute", status: "completed", content: "Property 503302887 OK" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-steps", title: "Run update_steps", kind: "other", status: "completed" } } });
     // 3. Model streams complete final answer with A2UI card
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "可以，我已用本地 JSON 凭据连上 GA4（Property 503302887）实查完毕，拥有 Data API 只读权限。" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n\`\`\`a2ui\\n{\\"type\\":\\"KeyValue\\",\\"items\\":[{\\"label\\":\\"Property\\",\\"value\\":\\"503302887\\"}]}\\n\`\`\`" } } } });
-    // 4. Earlier background find finishes AFTER final answer has streamed, plus a trailing plan snapshot
+    // 4. Duplicate terminal update, late background result and repeated plan snapshots.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-ga4", status: "completed" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-bg-find", status: "completed", content: "scan finished" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "核验 GA4 凭据", status: "in_progress" }] } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "核验 GA4 凭据", status: "completed" }] } } });
     // 5. Agent acknowledges late background completion with a brief incremental addendum
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n已收到后台扫描结束通知，无新增变更；等待你确认下一步。" } } } });
@@ -1879,6 +2231,10 @@ rl.on("line", (line) => {
   assert.ok(completed.finalText.includes("Property 503302887"), `final answer was wiped: ${completed.finalText}`);
   assert.ok(completed.finalText.includes("```a2ui"), `a2ui block was wiped: ${completed.finalText}`);
   assert.ok(completed.finalText.includes("已收到后台扫描结束通知"), `addendum missing: ${completed.finalText}`);
+  const ends = events.filter((e) => e.type === "tool_end");
+  assert.deepEqual(ends.map((e) => e.id), ["tc-ga4", "tc-steps", "tc-bg-find", "acp-plan", "acp-plan"]);
+  assert.equal(ends[0].output, "Property 503302887 OK");
+  assert.equal(ends[1].status, "completed");
 
   const thoughts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
   assert.ok(thoughts.some((d) => d.includes("我先扫描本地凭据目录")), "pre-tool narration should still be promoted");
@@ -2116,11 +2472,17 @@ rl.on("line", (line) => {
     lastMcpServers = msg.params?.mcpServers ?? [];
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-http-sess-1" } });
   } else if (msg.method === "session/resume") {
+    if (lastMethod === "session/resume") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "reload failed" } });
+      return;
+    }
     lastMethod = "session/resume";
     lastMcpServers = msg.params?.mcpServers ?? [];
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId } });
+  } else if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "load failed" } });
   } else if (msg.method === "session/prompt") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMethod, lastMcpServers }) } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMethod, lastMcpServers, prompt: msg.params.prompt[0].text }) } });
   }
 });
 `, { mode: 0o755 });
@@ -2188,6 +2550,7 @@ rl.on("line", (line) => {
       provider: httpProvider,
       cwd: dir,
       prompt: `turn ${runId}`,
+      resumedPrompt: "SHORT_REQUEST",
       systemContext: "",
       attachments: [],
       ...(resumeSessionId ? { resumeSessionId } : {}),
@@ -2218,9 +2581,15 @@ rl.on("line", (line) => {
   // Turn 2: Resuming the SAME warm process with a rotated per-run token MUST call session/resume with the new Bearer token
   const t2 = await runHttpTurn("r2", "tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb", "acp-http-sess-1");
   assert.equal(t2.lastMethod, "session/resume");
+  assert.match(t2.prompt, /SHORT_REQUEST$/);
   assert.deepEqual(t2.lastMcpServers[0].headers, [
     { name: "Authorization", value: "Bearer tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb" },
   ]);
+
+  // A failed reload can reuse a worker but must not shorten that request.
+  const t3 = await runHttpTurn("r3", "tok_run_3", "acp-http-sess-1");
+  assert.match(t3.prompt, /turn r3$/);
+  assert.doesNotMatch(t3.prompt, /SHORT_REQUEST/);
 
   // Stdio fallback when ACP does not advertise mcpCapabilities.http
   const stdioProvider = {
@@ -2285,7 +2654,7 @@ function isRuntimeMarker(event, marker) {
 
 test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-activity-timeout-");
-  trackChildProcesses(t, dir, onCleanup);
+  const children = trackChildProcesses(t, dir, onCleanup);
 
   const mockAcp = join(dir, "mock-acp-timeout.mjs");
   const resumeGate = join(dir, "resume-allowed");
@@ -2379,6 +2748,7 @@ rl.on("line", (line) => {
   // 1. Active streaming (~770ms across 8 ticks) exceeds idleTimeoutMs (500ms) but succeeds cleanly!
   const ev1 = [];
   const active = startTimeoutOnOutput(ev1);
+  let fixture;
   await adapter.run({
     runId: "acp-active-1",
     channelId: "ch-1",
@@ -2393,10 +2763,17 @@ rl.on("line", (line) => {
     idleTimeoutMs: 500,
     timeoutMinFloorMs: 20,
     signal: AbortSignal.timeout(15_000),
-    onTimeoutControlReady: active.onTimeoutControlReady,
+    onTimeoutControlReady(control) {
+      if (control) fixture = children()[0];
+      active.onTimeoutControlReady(control);
+    },
   }, active.onEvent);
   const completed1 = ev1.find((e) => e.type === "completed");
-  assert.ok(completed1, `expected active stream to finish without timing out, events=${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
+  assert.ok(completed1, `expected active stream to finish without timing out, diagnostics=${JSON.stringify({
+    pid: fixture?.pid, exitCode: fixture?.exitCode, signal: fixture?.signalCode,
+    updates: ev1.filter((e) => e.type === "text_delta").length,
+    errors: ev1.filter((e) => e.type === "failed" || (e.type === "cli_log" && e.stream === "stderr")).slice(-4),
+  })}`);
   assert.match(completed1.finalText, /step8/);
 
   // 2. Truly silent hang hits idleTimeoutMs (400ms) well before hard total cap (5_000ms)

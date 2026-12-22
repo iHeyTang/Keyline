@@ -1,7 +1,7 @@
 import type { RepositoryWatcher } from "../plugins/watcher.ts";
 import { repositoryWatcherTitle } from "./automation-view-model";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Button, Menu, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
@@ -63,7 +63,8 @@ import {
 } from "./task-rail-split-model";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { TaskProjectHeading, TaskProjectLabel } from "./TaskProjectLabel";
+import { TaskProjectLabel } from "./TaskProjectLabel";
+import { TaskRailPreview } from "./TaskRailPreview";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock, ApprovalMessageDraft, ApprovalReviewReason } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -490,6 +491,7 @@ type TaskRailPopup = {
 
 export const TasksView = memo(function TasksView({
   matters,
+  providersById,
   recentBackgroundTasks,
   projects = [],
   playbooks = [],
@@ -569,6 +571,7 @@ export const TasksView = memo(function TasksView({
   emptyGuide,
 }: {
   matters: MatterSummary[];
+  providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
   recentBackgroundTasks: readonly BackgroundTask[];
   projects?: TaskProject[];
   playbooks?: QuickAction[];
@@ -1470,11 +1473,11 @@ export const TasksView = memo(function TasksView({
     return { canMove, canComplete, canShelve, canResume, canReopen, canChangeOwner, hasLeading };
   };
 
+  const previewIdPrefix = useId();
   const renderSidebarMatterItem = (matter: MatterSummary) => {
     const owner = agentsById.get(matter.ownerAgentId);
-    const rowProject = effectiveProjectFilter === "all" && matter.task.projectId
-      ? projectsById.get(matter.task.projectId)
-      : undefined;
+    const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
+    const rowProject = effectiveProjectFilter === "all" ? project : undefined;
     const state = resolveMatterInteractionState(matter);
     const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
@@ -1519,13 +1522,14 @@ export const TasksView = memo(function TasksView({
     })();
 
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
+    const previewId = railPopup || draggingMatterId || isRenamingRow ? undefined : `${previewIdPrefix}-${matter.task.id}`;
     const timestamp = <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>;
 
     return (
       <div
         key={matter.task.id}
-        className="pp-task-rail-item"
-        data-tooltip-reference=""
+        className="pp-task-rail-item keyline-tooltip-anchor"
+        data-placement="right"
         role="group"
         aria-label={matter.task.title}
         data-selected={isSelected || undefined}
@@ -1599,6 +1603,7 @@ export const TasksView = memo(function TasksView({
                 className="pp-task-rail-title"
                 role="button"
                 tabIndex={0}
+                aria-describedby={previewId}
                 aria-current={isSelected || undefined}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" || e.key === " ") {
@@ -1634,26 +1639,24 @@ export const TasksView = memo(function TasksView({
               </button>
             ) : timestamp)}
           </div>
-          <Tooltip
-            className="pp-task-rail-preview"
-            placement="right"
-            content={isMenuOpen || isDraggingRow || isRenamingRow ? null : (
-              <>
-                {rowProject && <TaskProjectHeading project={rowProject} />}
-                {subtitleText}
-              </>
+          <span className="pp-task-rail-sub">
+            {rowProject && <TaskProjectLabel project={rowProject} />}
+            {statusTag && (
+              <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
             )}
-            renderAnchor={(props) => (
-              <span className="pp-task-rail-sub" {...props}>
-                {rowProject && <TaskProjectLabel project={rowProject} />}
-                {statusTag && (
-                  <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>
-                )}
-                <span className="pp-task-rail-meta-text">{subtitleText}</span>
-              </span>
-            )}
-          />
+            <span className="pp-task-rail-meta-text">{subtitleText}</span>
+          </span>
         </div>
+        {previewId && (
+          <TaskRailPreview
+            id={previewId}
+            matter={matter}
+            project={project}
+            subtitle={subtitleText}
+            agentsById={agentsById}
+            providersById={providersById}
+          />
+        )}
       </div>
     );
   };

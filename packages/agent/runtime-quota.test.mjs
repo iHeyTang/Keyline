@@ -312,9 +312,6 @@ test("WorkspaceStore.listUsageSummaryByProvider aggregates today and current mon
 test("RuntimeQuotaService merges passive Claude stream windows, persists, expires old windows, and clears alerts on recovery", async () => {
   const fakeHome = mkdtempSync(join(tmpdir(), "keyline-quota-home-"));
   try {
-    mkdirSync(join(fakeHome, ".gemini"), { recursive: true });
-    writeFileSync(join(fakeHome, ".gemini", "oauth_creds.json"), JSON.stringify({ ok: true }));
-
     let now = 1_797_000_000_000;
     let persisted = null;
 
@@ -329,14 +326,14 @@ test("RuntimeQuotaService merges passive Claude stream windows, persists, expire
       createdAt: now,
       updatedAt: now,
     };
-    const geminiProvider = {
-      id: "rt:gemini",
-      name: "Gemini CLI",
-      kind: "cli_process",
-      preset: "gemini",
-      command: "gemini",
+    const kimiProvider = {
+      id: "rt:kimi",
+      name: "Kimi Code CLI",
+      kind: "acp_local",
+      preset: "kimi",
+      command: "kimi",
       available: true,
-      config: {},
+      config: { env: { KIMI_API_KEY: "example" } },
       createdAt: now,
       updatedAt: now,
     };
@@ -375,14 +372,14 @@ test("RuntimeQuotaService merges passive Claude stream windows, persists, expire
     });
 
     // Before first stream event: Claude shows plan + helpful hint
-    const initial = await service.getQuotaStatuses([claudeProvider, geminiProvider]);
+    const initial = await service.getQuotaStatuses([claudeProvider, kimiProvider]);
     const claudeInit = initial.find((s) => s.providerId === "rt:claude");
-    const geminiInit = initial.find((s) => s.providerId === "rt:gemini");
+    const kimiInit = initial.find((s) => s.providerId === "rt:kimi");
     assert.equal(claudeInit?.planLabel, "Claude Pro");
     assert.equal(claudeInit?.coverage, "official_plan");
     assert.equal(claudeInit?.localUsage.monthRuns, 12);
-    assert.equal(geminiInit?.planLabel, "Google 账号登录");
-    assert.equal(geminiInit?.usagePageUrl, "https://aistudio.google.com/usage");
+    assert.equal(kimiInit?.planLabel, "Moonshot API 按量");
+    assert.equal(kimiInit?.usagePageUrl, "https://platform.moonshot.cn/console/account");
 
     // Passive stream capture updates windows & persists state
     service.recordStreamQuota("rt:claude", {

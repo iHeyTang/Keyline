@@ -59,7 +59,7 @@ function createHarness(t, opts = {}) {
       if (opts.onTrigger) return opts.onTrigger(payload);
       return { replyText: `收到：${payload.event.text}` };
     },
-    onRequestExternalSendApproval: () => {},
+    onRequestExternalSendApproval: opts.onApproval ?? (() => {}),
   });
   onCleanup(() => manager.close());
   const registry = new KeylinePluginRegistry({
@@ -71,6 +71,79 @@ function createHarness(t, opts = {}) {
   onCleanup(() => registry.stopAll({ preserveDetachedSidecars: false }));
   return { dir, store, agent, manager, registry, triggers, logs, liveChildren };
 }
+
+function groupReplyHarness(t, outboundPolicy) {
+  const approvals = [];
+  const actions = [];
+  const { store, agent, manager } = createHarness(t, {
+    onApproval: (approval) => approvals.push(approval),
+    onTrigger: ({ event }) => ({
+      replyText: event.text === "attachment" ? " " : event.text,
+      ...(event.text === "attachment" ? { attachments: [{ kind: "file", name: "file", base64: "YQ==" }] } : {}),
+      alreadySentExternally: event.text === "handled",
+      groupReplyRunId: event.text === "legacy" ? undefined : `run-${event.text}`,
+      onGroupReplySent() {
+        actions.push(`marked-${event.text}`);
+        if (event.text === "marker-error") throw Error("history unavailable");
+      },
+    }),
+  });
+  const platform = "ext:group-reply-test";
+  manager.registerPlugin({
+    platform,
+    capabilities: { outbound: { canReply: true, supportsThreads: true } },
+    async send(_ctx, _target, message) {
+      if (message.text === "failure") throw Error("send failed");
+      actions.push(`sent-${message.text}`);
+      return { externalMessageId: "receipt", chunksSent: message.text === "empty" ? 0 : 1 };
+    },
+  });
+  const { endpoint } = store.connectors.upsertPartnerConnector({
+    agentId: agent.id, platform, label: "Test", modes: ["interactive"], outboundPolicy,
+    scope: { allowDm: true, dmPolicy: "open", groupPolicy: "mention_only", typingReaction: false },
+  });
+  const receive = (text, sourceKind = "group") => manager.handleInboundEvent({
+    platform, endpointId: endpoint.id, sourceKind, externalChatId: sourceKind,
+    externalEventId: text, externalMessageId: text, senderOpenId: "peer", text,
+    mentions: [], mentionsBotSelf: sourceKind === "group", mentionsAll: false, timestamp: Date.now(),
+  });
+  return { receive, approvals, actions };
+}
+
+test("group replies are marked only after successful automatic text delivery", async (t) => {
+  const { receive, actions } = groupReplyHarness(t, "auto_in_allowlist");
+  await receive("hello");
+  await receive("marker-error");
+  await receive("marker-error"); // A duplicate event cannot retry delivery if marking failed.
+  await receive("handled");
+  await receive("attachment");
+  await receive("private", "peer_dm");
+  await receive("empty");
+  await assert.rejects(receive("failure"), /send failed/);
+  assert.deepEqual(actions, ["sent-hello", "marked-hello", "sent-marker-error", "marked-marker-error",
+    "sent-", "sent-private", "sent-empty"]);
+});
+
+test("only group text drafts carry their originating run into approval", async (t) => {
+  const { receive, actions, approvals } = groupReplyHarness(t, "require_approval");
+  await receive("hello");
+  await receive("attachment");
+  await receive("private", "peer_dm");
+  await receive("legacy");
+  assert.deepEqual(actions, []);
+  assert.equal(approvals.length, 4);
+  assert.equal(approvals[0].detail.groupReplyRunId, "run-hello");
+  for (const approval of approvals.slice(1)) {
+    assert.equal("groupReplyRunId" in approval.detail, false);
+  }
+});
+
+test("read-only groups cannot mark generated replies as delivered", async (t) => {
+  const { receive, actions, approvals } = groupReplyHarness(t, "read_only");
+  await receive("hello");
+  assert.deepEqual(actions, []);
+  assert.deepEqual(approvals, []);
+});
 
 function packPersonalConnectorFixture(t) {
   const srcDir = makeTempDir("keyline-personal-connector-");

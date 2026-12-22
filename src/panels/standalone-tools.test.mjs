@@ -10,6 +10,7 @@ async function loadViews() {
     stdin: {
       contents: [
         'export { TasksView } from "./PaperclipViews.tsx";',
+        'export { TaskUsageSummary } from "./TaskRailPreview.tsx";',
         'export { ToolsWorkspaceView } from "./ToolsWorkspaceView.tsx";',
         'export { ToolSettingsModal } from "./ToolSettingsModal.tsx";',
       ].join("\n"),
@@ -21,7 +22,7 @@ async function loadViews() {
     platform: "node",
     jsx: "automatic",
     external: ["react", "react-dom", "vega*"],
-    loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".woff2": "empty" },
+    loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".woff2": "empty" },
     logLevel: "silent",
     define: { "import.meta.env.DEV": "false" },
   });
@@ -81,23 +82,22 @@ test("task rail descriptions stay plain text for files, documents, approvals and
     ["图册.html", "报告 · v3", "确认发送报告", "详见 https://example.org"].sort());
 });
 
-test("all-project task rows lead with one noninteractive project label and keep their own summary", async () => {
+test("the entire task row anchors a preview and the subtitle stays noninteractive", async () => {
   const { TasksView } = await views;
-  const project = { ...projects[0], color: "#a34c87" };
+  const project = { ...projects[0], color: "#a34c87", description: "本月品牌推广", summary: "项目简介" };
   const subtitle = (overrides, projectId = project.id, projectFilter = "all") => {
     const html = render(TasksView, {
       projects: [project], projectFilter, onProjectFilterChange() {}, agents: [], schedules: [],
       approvals: overrides.pendingDecisionCount
         ? [{ id: "approval", rootTaskId: "task", status: "pending", title: "确认发布" }] : [],
       matters: [{
-        task: { id: "task", title: "制作图册", text: "", status: "completed", updatedAt: 10, projectId },
+        task: { id: "task", title: "制作图册", text: "整理并排版定帧图", status: "completed", updatedAt: 10, projectId },
         matterPhase: "completed", disposition: "needs_action", pendingDecisionCount: 0, ...overrides,
       }],
     });
-    assert.match(html, /class="pp-task-rail-item"[^>]*data-tooltip-reference/);
-    assert.match(html, /class="keyline-tooltip-anchor pp-task-rail-preview"[^>]*data-placement="right"/);
-    const row = html.match(/<span class="pp-task-rail-sub" aria-describedby="([^"]+)">(.*?)<\/span><span id="\1" class="keyline-tooltip" role="tooltip"[^>]*>(.*?)<\/span>/);
-    assert.ok(row, "the whole subtitle shares one tooltip");
+    assert.match(html, /class="pp-task-rail-item keyline-tooltip-anchor"[^>]*data-placement="right"/);
+    const row = html.match(/class="pp-task-rail-title"[^>]*aria-describedby="([^"]+)"[\s\S]*?<span class="pp-task-rail-sub">(.*?)<\/span><\/div><div id="\1" class="keyline-tooltip pp-task-rail-preview" role="group"[^>]*>(.*?)<\/div><\/div><\/div>/);
+    assert.ok(row, "the keyboard target describes the same preview as the row");
     assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"/);
     return { sub: row[2], preview: row[3] };
   };
@@ -110,14 +110,58 @@ test("all-project task rows lead with one noninteractive project label and keep 
     const { sub, preview } = subtitle(overrides);
     assert.match(sub, /^<span class="task-project-label"/);
     assert.ok(sub.includes(`--task-project-color:${project.color}`));
-    assert.match(preview, /^<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
-    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + expected);
+    assert.match(preview, /<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
+    assert.doesNotMatch(preview, /本月品牌推广|项目简介/);
+    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + "制作图册整理并排版定帧图" + expected);
     assert.equal(sub.replace(/<[^>]+>/g, "").match(/三月活动/g)?.length, 1);
     assert.doesNotMatch(sub, /<(?:button|a)\b|role="(?:button|link)"/);
     assert.equal(sub.match(/class="pp-task-rail-meta-text"[^>]*>([^<]*)</)?.[1], expected);
   }
-  for (const { sub, preview } of [subtitle({}, project.id, project.id), subtitle({}, null)]) {
-    assert.doesNotMatch(sub + preview, /task-project-label|三月活动/);
+  const scoped = subtitle({}, project.id, project.id);
+  assert.doesNotMatch(scoped.sub, /task-project-label|三月活动/);
+  assert.match(scoped.preview, /三月活动/);
+  const unassigned = subtitle({}, null);
+  assert.doesNotMatch(unassigned.sub + unassigned.preview, /task-project-label|三月活动/);
+});
+
+test("usage defaults to engine logos, keeps partner names in their own view and flags missing reports", async () => {
+  const { TaskUsageSummary } = await views;
+  const usage = { durationMs: 0, totalTokens: 0, byProvider: [], byAgent: [], unreportedRuns: 0 };
+  const summary = overrides => render(TaskUsageSummary, {
+    usage: { ...usage, ...overrides },
+    agentsById: new Map([["a", { id: "a", name: "主程" }]]),
+    providersById: new Map([["p", { id: "p", name: "本地命令行", preset: "codex" }]]),
+  });
+  assert.match(summary({}), /0 秒.*Token 总计.*>0<\/span>/);
+  assert.match(summary({ unreportedRuns: 1 }), /Token 总计.*未上报/);
+  assert.doesNotMatch(summary({ unreportedRuns: 1 }), /keyline-segmented-capsule/);
+  const byAgent = [{ id: "a", tokens: 13000 }, { id: "b", name: "验收", tokens: 567 }];
+  const partial = summary({
+    durationMs: 151000, totalTokens: 13567, unreportedRuns: 2,
+    byProvider: [{ id: "p", tokens: 13567 }], byAgent,
+  });
+  assert.match(partial, /2 分 31 秒.*Token 总计.*title="13,567".*>13\.6K</);
+  assert.match(partial, /aria-pressed="true"[^>]*>引擎.*aria-pressed="false"[^>]*>伙伴/);
+  assert.match(partial, /<svg[^>]*data-runtime-brand="codex"[^>]*><image href="data:image\/svg.*本地命令行.*>13\.6K<.*2 次运行未上报/);
+  assert.doesNotMatch(partial, /主程|验收|pp-mofli-avatar/);
+  const partners = summary({ totalTokens: 13567, byAgent });
+  assert.match(partners, /pp-mofli-avatar.*主程.*>13K<.*验收.*>567</);
+});
+
+test("task token labels use compact K/M units and retain precise amounts on hover", async () => {
+  const { TaskUsageSummary } = await views;
+  for (const [totalTokens, label] of [
+    [400, "400"], [25000, "25K"], [999999, "1M"], [25000000, "25M"], [200692561, "200.7M"],
+  ]) {
+    const html = render(TaskUsageSummary, {
+      usage: { totalTokens, byAgent: [], byProvider: [{ name: "Antigravity CLI", tokens: totalTokens }] },
+      agentsById: new Map(),
+    });
+    assert.equal(html.split(`>${label}</span>`).length - 1, 2);
+    assert.equal(html.match(/class="pp-task-preview-tokens"/g)?.length, 2);
+    if (totalTokens >= 1000) {
+      assert.equal(html.split(`title="${totalTokens.toLocaleString("en-US")}"`).length - 1, 2);
+    }
   }
 });
 
@@ -133,7 +177,7 @@ test("each task rail row exposes only one More menu when actions are available",
     };
     const rowActions = (callbacks) => {
       const html = render(TasksView, { projects, agents: [], schedules: [], approvals: [], matters: [matter], ...callbacks });
-      const row = html.match(/class="pp-task-rail-item"([\s\S]*?)<\/aside>/)?.[1];
+      const row = html.match(/class="pp-task-rail-item keyline-tooltip-anchor"([\s\S]*?)<\/aside>/)?.[1];
       assert.ok(row, title);
       assert.match(row, /class="pp-task-rail-time"/);
       if (Object.keys(callbacks).length) {

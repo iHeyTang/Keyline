@@ -34,7 +34,8 @@ import {
   type TaskProject, type TaskProjectInput,
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
-  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind, type WorkspacePolicy,
+  type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind,
+  type UsageLedgerRecord, type WorkspacePolicy,
 } from "./protocol.ts";
 import {
   RUNTIME_KINDS,
@@ -612,7 +613,9 @@ export class WorkspaceStore {
         output_tokens INTEGER NOT NULL DEFAULT 0,
         estimated_cost_usd REAL NOT NULL DEFAULT 0,
         duration_ms INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        cached_input_tokens INTEGER,
+        cache_write_tokens INTEGER
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS matter_documents (
@@ -2662,6 +2665,29 @@ export class WorkspaceStore {
     return mailFromRow(row);
   }
 
+  // Scheduling needs the actual dispatch chain, even when it falls outside the
+  // first page of the conversation. Omit command logs and handoff payloads.
+  listMatterRelayMail(rootTaskId: string): MailboxMessage[] {
+    const root = assertId(rootTaskId, "顶层任务标识");
+    const rows = this.db.prepare(`SELECT id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, CASE WHEN kind = 'boss_instruction' AND
+        COALESCE(json_extract(metadata_json, '$.triggerKind'), '') NOT IN ('async_command_completed', 'async_wakeup_triggered')
+        THEN body ELSE '' END AS body, artifact_ids_json, metadata_json, read_at, hop_count, created_at
+      FROM agent_mailbox WHERE (root_task_id = ? OR task_id = ?)
+        AND (kind IN ('boss_instruction', 'handoff', 'review_request')
+          OR (kind = 'status' AND json_extract(metadata_json, '$.systemNotice') = 'finalizing'))
+      ORDER BY created_at, rowid`).all(root, root) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
+  }
+
+  /** Do not page out a fresh instruction behind older status updates. */
+  recentMatterInstructions(rootTaskId: string): MailboxMessage[] {
+    const root = assertId(rootTaskId, "顶层任务标识");
+    const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE root_task_id = ?
+      AND kind = 'boss_instruction' ORDER BY created_at DESC, rowid DESC LIMIT 40`).all(root) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
+  }
+
   listMail(filter: {
     channelId?: string;
     toAgentId?: string;
@@ -2694,25 +2720,30 @@ export class WorkspaceStore {
     if (filter.unreadOnly) conditions.push("read_at IS NULL");
     if (!conditions.length) throw new Error("请提供频道或任务筛选条件。");
     const window = filter.threadWindow;
-    const linkedFollowup = "json_extract(metadata_json, '$.followupTaskId')";
-    const ids = window ? JSON.stringify(window.followupIds) : "[]";
     if (window) {
+      const linkedFollowup = "json_extract(metadata_json, '$.followupTaskId')";
+      const ids = JSON.stringify(window.followupIds);
       conditions.push(`(CASE WHEN kind = 'boss_instruction' AND ${linkedFollowup} IS NOT NULL
         THEN ${linkedFollowup} IN (SELECT value FROM json_each(?))
         ELSE task_id IN (SELECT value FROM json_each(?)) OR (
           created_at >= CASE WHEN kind = 'boss_instruction' THEN ? ELSE ? END AND created_at < ?
         ) END)`);
       params.push(ids, ids, (window.since ?? 0) - 2_000, window.since ?? 0, window.before ?? Number.MAX_SAFE_INTEGER);
+      // Live steering and older instructions may have no followupTaskId. Keep every
+      // instruction in the selected turns even when status updates fill the page.
+      const rows = this.db.prepare(`WITH ranked AS (
+        SELECT rowid AS seq, kind, ROW_NUMBER() OVER (
+          ORDER BY (kind = 'boss_instruction') DESC, created_at DESC, rowid DESC
+        ) AS position FROM agent_mailbox WHERE ${conditions.join(" AND ")}
+      )
+      SELECT * FROM agent_mailbox WHERE rowid IN (
+        SELECT seq FROM ranked WHERE kind = 'boss_instruction' OR position <= ?
+      ) ORDER BY created_at, rowid`).all(...params, limit) as unknown as MailboxRow[];
+      return rows.map(mailFromRow);
     }
-    const order = window
-      ? `(${linkedFollowup} IN (SELECT value FROM json_each(?))) DESC, created_at DESC, rowid DESC`
-      : "created_at ASC";
-    if (window) params.push(ids);
-    params.push(limit);
     const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
-      ORDER BY ${order} LIMIT ?`).all(...params) as unknown as MailboxRow[];
-    const messages = rows.map(mailFromRow);
-    return window ? messages.sort((a, b) => a.createdAt - b.createdAt) : messages;
+      ORDER BY created_at ASC LIMIT ?`).all(...params, limit) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
   }
 
   markMailRead(ids: string[], at = Date.now()): { updated: number } {
@@ -3968,25 +3999,17 @@ export class WorkspaceStore {
      Usage Ledger & Monthly Budget Governance
      -------------------------------------------------------------------------- */
 
-  recordUsageLedger(input: {
-    runId?: string;
-    rootTaskId?: string;
-    agentId?: string;
-    toolId?: string;
-    providerId?: string;
-    inputTokens?: number;
-    outputTokens?: number;
-    estimatedCostUsd?: number;
-    durationMs?: number;
-  }, at = Date.now()): void {
+  recordUsageLedger(input: Partial<Omit<UsageLedgerRecord, "id" | "createdAt">>, at = Date.now()): void {
     const id = randomUUID();
+    const cacheCount = (value?: number) => value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : null;
     const inputTokens = Math.max(0, Math.round(Number(input.inputTokens ?? 0) || 0));
     const outputTokens = Math.max(0, Math.round(Number(input.outputTokens ?? 0) || 0));
     const estimatedCostUsd = Math.max(0, Number(input.estimatedCostUsd ?? 0) || 0);
     const durationMs = Math.max(0, Math.round(Number(input.durationMs ?? 0) || 0));
     this.db.prepare(`INSERT INTO usage_ledger
-      (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens, estimated_cost_usd, duration_ms, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      (id, run_id, root_task_id, agent_id, tool_id, provider_id, input_tokens, output_tokens,
+       estimated_cost_usd, duration_ms, created_at, cached_input_tokens, cache_write_tokens)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         id,
         input.runId ?? null,
@@ -3999,6 +4022,8 @@ export class WorkspaceStore {
         estimatedCostUsd,
         durationMs,
         at,
+        cacheCount(input.cachedInputTokens),
+        cacheCount(input.cacheWriteTokens),
       );
   }
 
@@ -4206,6 +4231,10 @@ export class WorkspaceStore {
     totals: {
       runs: number;
       inputTokens: number;
+      cachedInputTokens?: number;
+      cacheReadReportedRuns?: number;
+      cacheWriteTokens?: number;
+      cacheWriteReportedRuns?: number;
       outputTokens: number;
       estimatedCostUsd: number;
       totalDurationMs: number;
@@ -4256,11 +4285,17 @@ export class WorkspaceStore {
     const totalRow = this.db.prepare(`SELECT
       COUNT(*) AS runs,
       COALESCE(SUM(input_tokens), 0) AS inputTokens,
+      SUM(cached_input_tokens) AS cachedInputTokens,
+      COUNT(cached_input_tokens) AS cacheReadReportedRuns,
+      SUM(cache_write_tokens) AS cacheWriteTokens,
+      COUNT(cache_write_tokens) AS cacheWriteReportedRuns,
       COALESCE(SUM(output_tokens), 0) AS outputTokens,
       COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
       COALESCE(SUM(duration_ms), 0) AS totalDurationMs
       FROM usage_ledger WHERE created_at >= ?`).get(since) as {
       runs: number; inputTokens: number; outputTokens: number; estimatedCostUsd: number; totalDurationMs: number;
+      cachedInputTokens: number | null; cacheReadReportedRuns: number;
+      cacheWriteTokens: number | null; cacheWriteReportedRuns: number;
     } | undefined;
 
     let zeroTokenToolRuns = 0;
@@ -4378,6 +4413,14 @@ export class WorkspaceStore {
       totals: {
         runs: Number(totalRow?.runs ?? 0),
         inputTokens: Number(totalRow?.inputTokens ?? 0),
+        ...(totalRow?.cachedInputTokens != null ? {
+          cachedInputTokens: totalRow.cachedInputTokens,
+          cacheReadReportedRuns: totalRow.cacheReadReportedRuns,
+        } : {}),
+        ...(totalRow?.cacheWriteTokens != null ? {
+          cacheWriteTokens: totalRow.cacheWriteTokens,
+          cacheWriteReportedRuns: totalRow.cacheWriteReportedRuns,
+        } : {}),
         outputTokens: Number(totalRow?.outputTokens ?? 0),
         estimatedCostUsd: Number(totalRow?.estimatedCostUsd ?? 0),
         totalDurationMs: Number(totalRow?.totalDurationMs ?? 0),

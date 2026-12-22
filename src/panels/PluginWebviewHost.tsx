@@ -29,6 +29,7 @@ function detectAppearance(): "light" | "dark" {
 }
 
 export interface PluginWebviewHostProps {
+  captureContextRef?: Ref<ToolContextCapture>;
   pluginSlug: string;
   panelId: string;
   title: string;
@@ -43,6 +44,7 @@ export interface PluginWebviewHostProps {
 }
 
 export const PluginWebviewHost = memo(function PluginWebviewHost({
+  captureContextRef,
   pluginSlug,
   panelId,
   title,
@@ -269,6 +271,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   return (
     <SandboxedHtmlFrame
       iframeRef={iframeRef}
+      captureContextRef={captureContextRef}
       mode="interactive"
       className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
       html={html}
@@ -287,6 +290,7 @@ export interface PluginMicroToolWebviewHostProps {
   captureContextRef?: Ref<ToolContextCapture>;
   returnScope?: string;
   returnOrgId?: string;
+  placement?: "tool" | "task";
   onToast?: (text: string, tone?: "ok" | "info" | "warn" | "error") => void;
   onOpenTool?: (toolId: string, initialInput?: Record<string, unknown>, pinned?: boolean) => void;
   onOpenLink?: (url: string) => void;
@@ -302,6 +306,7 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
   captureContextRef,
   returnScope,
   returnOrgId,
+  placement,
   onToast,
   onOpenTool,
   onOpenLink,
@@ -485,6 +490,7 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
         } else if (msg.action === "insert_composer_text" && typeof msg.text === "string" && msg.text.trim()) {
           dispatchComposerTextInsert(msg.text);
         } else if (msg.action === "send_to_partner" && isTauri()) {
+          const route = toolPartnerDraftRoute(returnScope, returnOrgId, placement);
           const attachments = typeof msg.imageBase64 === "string" && msg.imageBase64
             ? [{
                 id: crypto.randomUUID(),
@@ -496,19 +502,21 @@ export const PluginMicroToolWebviewHost = memo(function PluginMicroToolWebviewHo
           void invoke("agent_workspace_open", {
             target: {
               toolHandoffId: crypto.randomUUID(),
-              ...toolPartnerDraftRoute(returnScope, returnOrgId),
+              ...route,
               draftText: typeof msg.text === "string" ? msg.text : "",
               ...(attachments ? { attachments } : {}),
             },
           })
-            .catch(() => onToastRef.current?.(trCurrent("无法打开任务草稿", "Unable to open task draft"), "error"));
+            .catch(() => onToastRef.current?.(route.channelId
+              ? trCurrent("无法打开伙伴对话草稿", "Unable to open partner chat draft")
+              : trCurrent("无法打开任务草稿", "Unable to open task draft"), "error"));
         }
       }
     };
 
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [loaded, returnScope, returnOrgId]);
+  }, [loaded, returnScope, returnOrgId, placement]);
 
   if (error) {
     return (

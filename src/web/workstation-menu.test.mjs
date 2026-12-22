@@ -20,7 +20,7 @@ const result = await build({
                export { OrgSwitcher } from "../panels/OnboardingFlow";`,
   },
   bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
-  loader: { ".css": "empty", ".svg": "dataurl" },
+  loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl" },
   plugins: [{
     name: "ssr-ui",
     setup(ctx) {

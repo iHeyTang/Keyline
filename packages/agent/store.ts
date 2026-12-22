@@ -1,3 +1,7 @@
+import { groupRotationReason, type GroupContextAttempt, type GroupContextState } from "./group-context.ts";
+import { buildGroupContextSummary } from "./group-context-summary.ts";
+import type { MatterSessionTurn } from "./group-matter-context.ts";
+import { groupMatterEvidence } from "./group-matter-evidence.ts";
 import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
@@ -29,17 +33,18 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
-  type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MailboxMessage, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
-import { assertStringArray } from "./workspace-store-mappers.ts";
+import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
+import { readMatterUsage } from "./matter-usage.ts";
 import { isRelayTaskRequestId, usesTemporaryMatterSession } from "./matter-relay.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary, stripProactiveHints } from "./text-sanitize.ts";
@@ -195,6 +200,7 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const INLINE_SEARCH_OUTPUT_BYTES = 6_144;
 const CONVERSATION_PAGE_SIZE = 24;
 const REMOTE_CONVERSATION_PAGE_SIZE = 8;
+const NAVIGATION_PREVIEW_CHARS = 240;
 
 type MessageRow = Omit<ConversationMessage, "attachments" | "replyTo" | "channelId" | "senderType" | "senderAgentId" | "mentions" | "externalOrigin"> & {
   attachments: string;
@@ -286,6 +292,12 @@ interface ActivityEvent {
   kind: "started" | "runtime_failover" | "run_usage" | "model_request" | "model_finished" | "thinking_finished" | "tool_started" | "tool_finished";
   createdAt: number;
   payload: string;
+}
+
+function runActivityKinds(deferTrace: boolean) {
+  return deferTrace
+    ? "'started', 'runtime_failover', 'run_usage'"
+    : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
 }
 
 function timeline(events: ActivityEvent[]) {
@@ -921,6 +933,12 @@ export class AgentStore {
     return `${childTasks.length} 个步骤执行中中断（${names.join("、")}${suffix}）`;
   }
 
+  /** External group messages must re-enter through a validated connector, never an owner send. */
+  isExternalGroupRun(runId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM runs r JOIN messages u ON u.id = r.user_id
+      WHERE r.id = ? AND u.external_origin_json ->> 'sourceKind' = 'group'`).get(runId));
+  }
+
   private buildAbnormalExitRecoveryItems(
     recoveredRuns: readonly {
       runId: string;
@@ -1025,6 +1043,7 @@ export class AgentStore {
     }
 
     for (const chat of directChatGroups.values()) {
+      if (this.isExternalGroupRun(chat.runId)) continue;
       const channel = this.safeFindChannel(chat.channelId);
       if (!channel || channel.archived) continue;
       const agentId = chat.agentId ?? channel.primaryAgentId;
@@ -1354,6 +1373,7 @@ export class AgentStore {
     const resumeBriefByTaskId: Record<string, InterruptedRunResumeBrief> = {};
     const resumeBriefByRunId: Record<string, InterruptedRunResumeBrief> = {};
     for (const r of nonDetachedRunning) {
+      if (!r.backgroundTaskId && this.isExternalGroupRun(r.id)) continue;
       const brief = this.collectInterruptedRunResumeBrief(r.id, "planned_restart");
       if (!brief) continue;
       resumeBriefByRunId[r.id] = brief;
@@ -1515,7 +1535,7 @@ export class AgentStore {
         }
         const runRow = this.db.prepare("SELECT rowid, status FROM runs WHERE id = ?")
           .get(runId) as { rowid: number; status: string } | undefined;
-        if (!runRow || runRow.status !== "interrupted") {
+        if (!runRow || runRow.status !== "interrupted" || this.isExternalGroupRun(runId)) {
           mutated = true;
           continue;
         }
@@ -2796,6 +2816,117 @@ export class AgentStore {
     return this.background.applyAutoGeneratedMatterTitle(rootId, cleanTitle);
   }
 
+  /** Read the entire turn index without fetching earlier pages, execution prompts or traces. */
+  getMatterNavigation(taskOrRootId: string): MatterNavigation {
+    const target = this.db.prepare(`SELECT CASE WHEN task_kind = 'matter' THEN id ELSE root_task_id END AS rootId
+      FROM background_tasks WHERE id = ?`).get(taskOrRootId);
+    if (typeof target?.rootId !== "string") throw new Error("找不到这项任务。");
+    const rootId = target.rootId;
+    const root = this.background.task(rootId);
+    if (root.taskKind !== "matter") throw new Error("找不到这项任务。");
+
+    // Only the original instruction belongs in a preview. A follow-up's task text
+    // is an execution prompt and can include the entire previous conversation.
+    const rows = this.db.prepare(`SELECT t.id, t.status, t.created_at AS createdAt, t.updated_at AS updatedAt,
+      t.finished_at AS finishedAt, t.attachments, t.error = '已取消排队' AS cancelled,
+      r.id AS runId, r.status AS runStatus, r.created_at AS startedAt, r.updated_at AS runUpdatedAt,
+      r.error AS runError, substr(a.text, 1, ?) AS reply
+      FROM background_tasks t LEFT JOIN runs r ON r.id = t.run_id LEFT JOIN messages a ON a.id = r.assistant_id
+      WHERE t.id = ? OR (t.root_task_id = ? AND (t.task_kind = 'followup' OR substr(t.request_id, 1, 14) = 'boss-instruct:'))
+      ORDER BY t.created_at, t.rowid`).all(NAVIGATION_PREVIEW_CHARS, rootId, rootId) as unknown as Array<{
+        id: string; status: BackgroundTask["status"]; createdAt: number; updatedAt: number;
+        finishedAt: number | null; attachments: string; cancelled: number | null;
+        runId: string | null; runStatus: RunStatus | null; startedAt: number | null; runUpdatedAt: number | null;
+        runError: string | null; reply: string | null;
+      }>;
+    const mailRows = this.db.prepare(`SELECT id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, substr(body, 1, ?) AS body, artifact_ids_json, metadata_json, read_at, hop_count, created_at
+      FROM agent_mailbox WHERE (root_task_id = ? OR task_id = ?) AND kind = 'boss_instruction'
+      ORDER BY created_at, rowid`).all(NAVIGATION_PREVIEW_CHARS, rootId, rootId) as unknown as MailboxRow[];
+    const mailItems = this.matterMailItems(mailRows.map(mailFromRow));
+    for (const item of mailItems.values()) {
+      // Leave classification to the same renderer as a hydrated page. Do not
+      // copy arbitrary action payloads or internal context into the index.
+      const meta: Record<string, unknown> = { createdAt: item.at };
+      for (const key of ["followupTaskId", "deliveryMode", "steeredTaskId", "reviewTaskId", "approvalId",
+        "actionId", "triggerKind", "retryRuntimeProviderId", "retryRuntimeName", "emptyText", "displayAt"]) {
+        const value = item.metadata?.[key];
+        if (typeof value === "string") meta[key] = value.slice(0, 160);
+        else if (typeof value === "boolean" || typeof value === "number") meta[key] = value;
+      }
+      item.metadata = meta;
+      // These system turns carry host wake-up prompts instead of user text.
+      // The trigger and task IDs alone preserve their place in the thread.
+      if (meta.triggerKind === "async_command_completed" || meta.triggerKind === "async_wakeup_triggered") {
+        item.body = "";
+      }
+    }
+
+    const outputRows = this.db.prepare(`SELECT f.run_id AS runId, f.id, f.name, f.mime_type AS mimeType, f.size, f.created_at AS createdAt
+      FROM artifacts f JOIN runs r ON r.id = f.run_id JOIN messages u ON u.id = r.user_id
+      WHERE f.run_id IN (SELECT value FROM json_each(?))
+        AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = f.id)
+      ORDER BY f.rowid`).all(JSON.stringify(rows.flatMap(row => row.runId ? [row.runId] : []))) as unknown as ArtifactRecord[];
+    const outputs = new Map<string, Artifact[]>();
+    for (const { runId, ...file } of outputRows) {
+      if (!runId) continue;
+      const files = outputs.get(runId) ?? [];
+      files.push(file);
+      outputs.set(runId, files);
+    }
+    const task: BackgroundTask = {
+      id: root.id, title: root.title, text: root.text.slice(0, NAVIGATION_PREVIEW_CHARS),
+      status: root.status, createdAt: root.createdAt, updatedAt: root.updatedAt,
+      ...(root.attachmentIds ? { attachmentIds: root.attachmentIds } : {}),
+      ...(root.finishedAt !== undefined ? { finishedAt: root.finishedAt } : {}),
+      ...(root.result ? { result: root.result } : {}),
+    };
+    const runsByTask: Record<string, MatterRunSummary> = {};
+    const followups: BackgroundTask[] = [];
+    for (const row of rows) {
+      const turn: BackgroundTask = row.id === rootId ? task : {
+        id: row.id, status: row.status, createdAt: row.createdAt, updatedAt: row.updatedAt, title: "", text: "",
+        attachmentIds: parseJson<string[]>(row.attachments, []),
+        ...(row.finishedAt !== null ? { finishedAt: row.finishedAt } : {}),
+        ...(row.cancelled ? { error: "已取消排队" } : {}),
+      };
+      if (turn !== task) followups.push(turn);
+      if (!row.runId || !row.runStatus || row.startedAt === null || row.runUpdatedAt === null) continue;
+      runsByTask[turn.id] = {
+        runId: row.runId, taskId: turn.id, status: row.runStatus, startedAt: row.startedAt, updatedAt: row.runUpdatedAt,
+        durationMs: Math.max(0, (row.finishedAt ?? row.runUpdatedAt) - row.startedAt), tools: [], cliLogCount: 0,
+      };
+      if (row.finishedAt !== null || (turn !== task && row.status === "running")) {
+        const text = hasFilteredReply(row.runStatus, row.runError) ? "" : row.reply ?? "";
+        const artifacts = outputs.get(row.runId) ?? [];
+        if (text || artifacts.length) turn.result = { text, artifacts };
+      }
+    }
+    const legacy = partnerCreationTimeline(root).map(item => ({ ...item, body: item.body.slice(0, NAVIGATION_PREVIEW_CHARS) }));
+    // projectMatterTurns advances the sort time after every follow-up. This preserves
+    // the SQL cursor order even when many turns share a millisecond or finish out of order.
+    const timeline = this.projectMatterTurns({ task }, followups, runsByTask, [...legacy, ...mailItems.values()], mailItems, { page: {} });
+    // Sorting needs the start/end of every run, but the rail only needs run
+    // presence for queued, cancelled and live items. Completed traces stay on their pages.
+    for (const row of rows) {
+      if (row.status !== "queued" && row.status !== "stopped" && row.status !== "running") delete runsByTask[row.id];
+    }
+    const inputIds = new Set(task.attachmentIds ?? []);
+    for (const item of mailItems.values()) for (const id of item.artifactIds ?? []) inputIds.add(id);
+    const inputArtifacts = this.db.prepare(`SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
+      FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+      .all(JSON.stringify([...inputIds])) as unknown as Artifact[];
+    return { task, timeline, runsByTask, inputArtifacts, artifacts: [...outputs.values()].flat(), pageSize: REMOTE_CONVERSATION_PAGE_SIZE };
+  }
+
+  getMatterUsage(taskId: string, now = Date.now()) {
+    const task = this.background.task(taskId);
+    const activity = this.db.prepare(`SELECT seq, kind, created_at AS createdAt, payload FROM events
+      WHERE run_id = ? AND kind IN (${runActivityKinds(true)}) ORDER BY seq`);
+    return readMatterUsage(this.db, task.rootTaskId ?? task.id, now,
+      (id) => timeline(activity.all(id) as unknown as ActivityEvent[]));
+  }
+
   getMatterXray(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -2815,7 +2946,7 @@ export class AgentStore {
     const subtasks = this.background.listSubtasksForMatter(rootId, false, window)
       .map((subtask) => this.withTaskResults(subtask, false, Boolean(page)));
     const followups = (page?.followups ?? this.background.listFollowupsForMatter(rootId)).map((f) => {
-      const result = f.runId && f.finishedAt !== undefined ? this.taskResult(f.runId) : undefined;
+      const result = f.runId && (f.finishedAt !== undefined || f.status === "running") ? this.taskResult(f.runId) : undefined;
       return result ? { ...f, result } : f;
     });
     const headPage = Boolean(page?.nextCursor && !threadPage?.before);
@@ -2866,8 +2997,7 @@ export class AgentStore {
       const runningRunIds: string[] = [];
       for (const r of runRows) {
         if (r.status === "running") runningRunIds.push(r.id);
-        if (page) continue;
-        if (r.status === "running") {
+        if (page || r.status === "running") {
           uncachedRunIds.push(r.id);
           continue;
         }
@@ -2889,7 +3019,7 @@ export class AgentStore {
 
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
-        const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+        const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
           CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
           CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
@@ -2902,7 +3032,7 @@ export class AgentStore {
           created_at AS createdAt, payload
           FROM events
           WHERE run_id IN (SELECT value FROM json_each(?))
-            AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+            AND kind IN (${runActivityKinds(Boolean(page))})
           ORDER BY seq ASC`)
           .all(uncachedJson) as unknown as (ActivityEvent & { runId: string })[];
 
@@ -2936,12 +3066,10 @@ export class AgentStore {
           });
           toolsByRun.set(tr.runId, list);
         }
-      }
-      const cliCountIds = page ? runIds : uncachedRunIds;
-      if (cliCountIds.length > 0) {
+
         const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
           FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-          .all(JSON.stringify(cliCountIds)) as { runId: string; count: number }[];
+          .all(uncachedJson) as { runId: string; count: number }[];
         for (const row of cliCounts) cliCountByRun.set(row.runId, row.count);
       }
 
@@ -3027,25 +3155,8 @@ export class AgentStore {
       }
     }
 
-    let matterTimeline: MatterTimelineItem[] = rootTurnIncluded ? partnerCreationTimeline(rootTask) : [];
-    const mailTimelineItemById = new Map<string, MatterTimelineItem>();
-    for (const m of mails) {
-      const item: MatterTimelineItem = {
-        id: `mail:${m.id}`,
-        kind: "mail",
-        at: m.createdAt,
-        ...(m.taskId ? { taskId: m.taskId } : {}),
-        ...(m.fromAgentId ? { fromAgentId: m.fromAgentId } : {}),
-        ...(m.toAgentId ? { toAgentId: m.toAgentId } : {}),
-        subKind: m.kind,
-        title: m.subject,
-        body: m.body,
-        ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
-        ...(m.metadata ? { metadata: m.metadata } : {}),
-      };
-      matterTimeline.push(item);
-      mailTimelineItemById.set(m.id, item);
-    }
+    const mailTimelineItemById = this.matterMailItems(mails);
+    const matterTimeline = [...(rootTurnIncluded ? partnerCreationTimeline(rootTask) : []), ...mailTimelineItemById.values()];
     const reviewsByTask: Record<string, TaskReview[]> = {};
     for (const r of reviews) {
       (reviewsByTask[r.taskId] ??= []).push(r);
@@ -3390,63 +3501,6 @@ export class AgentStore {
       }
     }
 
-    // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
-    const instructionMails = mails
-      .filter((m) => (
-        m.kind === "boss_instruction"
-        && !m.metadata?.approvalId
-        && !m.metadata?.reviewTaskId
-        && m.metadata?.deliveryMode !== "steer"
-      ))
-      .sort((a, b) => a.createdAt - b.createdAt);
-    const instructionMailByFollowup = new Map<string, (typeof instructionMails)[number]>();
-    const claimedMailIds = new Set<string>();
-    for (const m of instructionMails) {
-      const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
-      if (linkedId) {
-        instructionMailByFollowup.set(linkedId, m);
-        claimedMailIds.add(m.id);
-      }
-    }
-    for (const f of followups) {
-      if (instructionMailByFollowup.has(f.id)) continue;
-      // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
-      let bestMail: (typeof instructionMails)[number] | undefined;
-      for (const m of instructionMails) {
-        if (claimedMailIds.has(m.id)) continue;
-        if (m.createdAt <= f.createdAt + 2_000) {
-          if (!bestMail || Math.abs(f.createdAt - m.createdAt) <= Math.abs(f.createdAt - bestMail.createdAt)) {
-            bestMail = m;
-          }
-        }
-      }
-      if (bestMail) {
-        instructionMailByFollowup.set(f.id, bestMail);
-        claimedMailIds.add(bestMail.id);
-        const item = page && mailTimelineItemById.get(bestMail.id);
-        if (item) item.metadata = { ...item.metadata, followupTaskId: f.id };
-      }
-    }
-    if (page) {
-      const outsidePage = new Set(instructionMails.filter((mail) => !claimedMailIds.has(mail.id)
-        && (mail.createdAt < (page.since ?? 0) || mail.createdAt >= (page.beforeAt ?? Infinity) - 2_000))
-        .map((mail) => `mail:${mail.id}`));
-      matterTimeline = matterTimeline.filter(({ id }) => !outsidePage.has(id));
-    }
-
-    // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
-    // Exclude currently-active child subtasks/reviews and their relay invites so a running lead turn
-    // does not get pushed below the async children it just dispatched.
-    const inTurnEvents = matterTimeline.filter((item) => !(
-      (item.kind === "mail"
-        && item.subKind === "boss_instruction"
-        && !item.metadata?.approvalId
-        && !item.metadata?.reviewTaskId
-        && item.metadata?.deliveryMode !== "steer")
-      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds.has(item.taskId))
-      || activeRelayMailIds.has(item.id)
-    ));
-
     const anchorActiveChildrenAfterLead = (leadTaskId: string, leadSortAt: number): number => {
       let maxAnchoredAt = leadSortAt;
       const activeBranchSortAt = new Map<string, number>([[leadTaskId, leadSortAt]]);
@@ -3480,6 +3534,150 @@ export class AgentStore {
       return maxAnchoredAt;
     };
 
+    const projectedTimeline = this.projectMatterTurns(matter, followups, runsByTask, matterTimeline, mailTimelineItemById, {
+      page, activeSubtaskIds, activeRelayMailIds, latestLifecycleMailAtByTaskId, anchorActiveChildrenAfterLead,
+    });
+    for (const f of followups) {
+      for (const art of f.result?.artifacts ?? []) artifactMap.set(art.id, art);
+      for (const artId of f.attachmentIds ?? []) rememberInputArtifact(artId);
+    }
+    for (const m of mails) {
+      if (m.kind === "boss_instruction") {
+        for (const artId of m.artifactIds) rememberInputArtifact(artId);
+      }
+    }
+    for (const m of mails) {
+      if (m.kind === "boss_instruction") continue;
+      for (const artId of m.artifactIds) {
+        if (m.fromAgentId && inputArtifactMap.has(artId)) continue;
+        if (artifactMap.has(artId)) continue;
+        try {
+          artifactMap.set(artId, this.artifact(artId));
+        } catch { /* ignore dangling artifact reference */ }
+      }
+    }
+
+    const documents = this.workspace.listDocuments({ rootTaskId: rootId, metadataOnly: Boolean(page) });
+    if (page && !threadPage.before) {
+      // Keep older deliverables available from the summary without reading earlier reply bodies.
+      const artifactRows = this.db.prepare(`SELECT a.id, a.name, a.mime_type AS mimeType, a.size, a.created_at AS createdAt
+        FROM artifacts a JOIN runs r ON r.id = a.run_id JOIN messages u ON u.id = r.user_id
+        WHERE a.run_id IN (SELECT run_id FROM background_tasks WHERE id = ? OR root_task_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = a.id)
+        ORDER BY a.created_at ASC, a.rowid ASC`).all(rootId, rootId) as unknown as Artifact[];
+      for (const artifact of artifactRows) {
+        if (!inputArtifactMap.has(artifact.id)) artifactMap.set(artifact.id, artifact);
+      }
+    }
+    const artifacts = [...artifactMap.values()];
+
+    return {
+      matter,
+      subtasks: overviewSubtasks,
+      edges,
+      timeline: projectedTimeline,
+      decisions,
+      artifacts,
+      inputArtifacts: [...inputArtifactMap.values()],
+      documents,
+      runsByTask,
+      reviewsByTask,
+      ...(page ? { threadPage: {
+        rootTurnIncluded,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      } } : {}),
+      ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
+      ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
+    };
+  }
+
+  private matterMailItems(mails: MailboxMessage[]) {
+    const mailTimelineItemById = new Map<string, MatterTimelineItem>();
+    for (const m of mails) {
+      const item: MatterTimelineItem = {
+        id: `mail:${m.id}`,
+        kind: "mail",
+        at: m.createdAt,
+        ...(m.taskId ? { taskId: m.taskId } : {}),
+        ...(m.fromAgentId ? { fromAgentId: m.fromAgentId } : {}),
+        ...(m.toAgentId ? { toAgentId: m.toAgentId } : {}),
+        subKind: m.kind,
+        title: m.subject,
+        body: m.body,
+        ...(m.artifactIds.length ? { artifactIds: m.artifactIds } : {}),
+        ...(m.metadata ? { metadata: m.metadata } : {}),
+      };
+      mailTimelineItemById.set(m.id, item);
+    }
+    return mailTimelineItemById;
+  }
+
+  /** A lightweight navigation index and a hydrated page must link and order the same turns. */
+  private projectMatterTurns(
+    matter: { task: BackgroundTask; ownerAgentId?: string },
+    followups: BackgroundTask[],
+    runsByTask: Record<string, MatterRunSummary>,
+    matterTimeline: MatterTimelineItem[],
+    mailTimelineItemById: Map<string, MatterTimelineItem>,
+    {
+      page, activeSubtaskIds, activeRelayMailIds, latestLifecycleMailAtByTaskId,
+      anchorActiveChildrenAfterLead = (_taskId, at) => at,
+    }: {
+      page?: { since?: number; beforeAt?: number };
+      activeSubtaskIds?: Set<string>;
+      activeRelayMailIds?: Set<string>;
+      latestLifecycleMailAtByTaskId?: Map<string, number>;
+      anchorActiveChildrenAfterLead?: (taskId: string, at: number) => number;
+    },
+  ) {
+    // Link each follow-up task to its triggering boss_instruction mail so turns stay paired and never jump below later messages.
+    const isTrigger = (item: MatterTimelineItem) => item.kind === "mail" && item.subKind === "boss_instruction"
+      && !item.metadata?.approvalId && !item.metadata?.reviewTaskId && item.metadata?.deliveryMode !== "steer";
+    const instructionMails = [...mailTimelineItemById.values()].filter(isTrigger).sort((a, b) => a.at - b.at);
+    const instructionMailByFollowup = new Map<string, MatterTimelineItem>();
+    const claimedMailIds = new Set<string>();
+    for (const m of instructionMails) {
+      const linkedId = typeof m.metadata?.followupTaskId === "string" ? m.metadata.followupTaskId : undefined;
+      if (linkedId) {
+        instructionMailByFollowup.set(linkedId, m);
+        claimedMailIds.add(m.id);
+      }
+    }
+    for (const f of followups) {
+      if (claimedMailIds.size === instructionMails.length) break;
+      if (instructionMailByFollowup.has(f.id)) continue;
+      // Legacy records without metadata.followupTaskId: match nearest unclaimed boss_instruction created at or just before f.
+      let bestMail: MatterTimelineItem | undefined;
+      for (const m of instructionMails) {
+        if (claimedMailIds.has(m.id)) continue;
+        if (m.at <= f.createdAt + 2_000) {
+          if (!bestMail || Math.abs(f.createdAt - m.at) <= Math.abs(f.createdAt - bestMail.at)) {
+            bestMail = m;
+          }
+        }
+      }
+      if (bestMail) {
+        instructionMailByFollowup.set(f.id, bestMail);
+        claimedMailIds.add(bestMail.id);
+        if (page) bestMail.metadata = { ...bestMail.metadata, followupTaskId: f.id };
+      }
+    }
+    if (page) {
+      const outsidePage = new Set(instructionMails.filter((mail) => !claimedMailIds.has(mail.id)
+        && (mail.at < (page.since ?? 0) || mail.at >= (page.beforeAt ?? Infinity) - 2_000))
+        .map((mail) => mail.id));
+      matterTimeline = matterTimeline.filter(({ id }) => !outsidePage.has(id));
+    }
+
+    // Collaboration / steer / review / decision events that can happen mid-turn during a lead run.
+    // Exclude currently-active child subtasks/reviews and their relay invites so a running lead turn
+    // does not get pushed below the async children it just dispatched.
+    const inTurnEvents = matterTimeline.filter((item) => !(
+      isTrigger(item)
+      || (item.kind === "subtask_event" && item.taskId && activeSubtaskIds?.has(item.taskId))
+      || activeRelayMailIds?.has(item.id)
+    ));
+
     const rootRun = runsByTask[matter.task.id];
     const rootIsActive = matter.task.status === "queued" || matter.task.status === "running";
     const firstFollowupRunStartAt = followups
@@ -3510,36 +3708,21 @@ export class AgentStore {
       const f = followups[i]!;
       const nextF = followups[i + 1];
       const fRun = runsByTask[f.id];
-      const liveResult = f.result ?? (f.status === "running" && f.runId ? this.taskResult(f.runId) : undefined);
-      for (const art of liveResult?.artifacts ?? []) artifactMap.set(art.id, art);
+      const liveResult = f.result;
       const fArts = (liveResult?.artifacts ?? []).map((a) => a.id);
 
       const linkedMail = instructionMailByFollowup.get(f.id);
-      if (f.attachmentIds?.length) {
-        for (const artId of f.attachmentIds) rememberInputArtifact(artId);
-        if (linkedMail) {
-          const linkedMailItem = mailTimelineItemById.get(linkedMail.id);
-          if (linkedMailItem && !(linkedMailItem.artifactIds?.length)) {
-            linkedMailItem.artifactIds = [...f.attachmentIds];
-          }
-        }
+      if (linkedMail && !linkedMail.artifactIds?.length && f.attachmentIds?.length) {
+        linkedMail.artifactIds = [...f.attachmentIds];
       }
       const minFollowupStartAt = prevLeadNeedsStrictAfter ? prevLeadEndAt + 1 : prevLeadEndAt;
-      let linkedMailSortAt = linkedMail?.createdAt;
-      if (linkedMail && linkedMailSortAt !== undefined && linkedMailSortAt < minFollowupStartAt) {
-        const mailItem = mailTimelineItemById.get(linkedMail.id);
-        if (mailItem) {
-          mailItem.at = minFollowupStartAt;
-          mailItem.metadata = {
-            ...(mailItem.metadata ?? {}),
-            displayAt: linkedMail.createdAt,
-          };
-        }
-        linkedMailSortAt = minFollowupStartAt;
+      const rawAnchorAt = Math.max(f.createdAt, linkedMail?.at ?? f.createdAt);
+      if (linkedMail && linkedMail.at < minFollowupStartAt) {
+        linkedMail.metadata = { ...linkedMail.metadata, displayAt: linkedMail.at };
+        linkedMail.at = minFollowupStartAt;
       }
 
-      const anchorAt = Math.max(f.createdAt, linkedMailSortAt ?? f.createdAt, minFollowupStartAt);
-      const rawAnchorAt = Math.max(f.createdAt, linkedMail?.createdAt ?? f.createdAt);
+      const anchorAt = Math.max(rawAnchorAt, minFollowupStartAt);
       const displayAt = f.finishedAt ?? fRun?.updatedAt ?? fRun?.startedAt ?? rawAnchorAt;
 
       const nextRunStartAt = nextF ? runsByTask[nextF.id]?.startedAt : undefined;
@@ -3553,7 +3736,7 @@ export class AgentStore {
         }
       }
 
-      const latestFollowupLifecycleAt = latestLifecycleMailAtByTaskId.get(f.id) ?? 0;
+      const latestFollowupLifecycleAt = latestLifecycleMailAtByTaskId?.get(f.id) ?? 0;
       const naturalEndAt = f.status === "running"
         ? Math.max(anchorAt, fRun?.updatedAt ?? anchorAt, latestInTurnCollabAt, latestFollowupLifecycleAt)
         : Math.max(anchorAt, displayAt, latestFollowupLifecycleAt);
@@ -3607,54 +3790,7 @@ export class AgentStore {
     };
     matterTimeline.sort((a, b) => (a.at - b.at) || (timelineTieGroup(a) - timelineTieGroup(b)));
 
-    for (const m of mails) {
-      if (m.kind === "boss_instruction") {
-        for (const artId of m.artifactIds) rememberInputArtifact(artId);
-      }
-    }
-    for (const m of mails) {
-      if (m.kind === "boss_instruction") continue;
-      for (const artId of m.artifactIds) {
-        if (m.fromAgentId && inputArtifactMap.has(artId)) continue;
-        if (artifactMap.has(artId)) continue;
-        try {
-          artifactMap.set(artId, this.artifact(artId));
-        } catch { /* ignore dangling artifact reference */ }
-      }
-    }
-
-    const documents = this.workspace.listDocuments({ rootTaskId: rootId, metadataOnly: Boolean(page) });
-    if (page && !threadPage.before) {
-      // Keep older deliverables available from the summary without reading earlier reply bodies.
-      const artifactRows = this.db.prepare(`SELECT a.id, a.name, a.mime_type AS mimeType, a.size, a.created_at AS createdAt
-        FROM artifacts a JOIN runs r ON r.id = a.run_id JOIN messages u ON u.id = r.user_id
-        WHERE a.run_id IN (SELECT run_id FROM background_tasks WHERE id = ? OR root_task_id = ?)
-          AND NOT EXISTS (SELECT 1 FROM json_each(u.attachments) input WHERE input.value ->> 'id' = a.id)
-        ORDER BY a.created_at ASC, a.rowid ASC`).all(rootId, rootId) as unknown as Artifact[];
-      for (const artifact of artifactRows) {
-        if (!inputArtifactMap.has(artifact.id)) artifactMap.set(artifact.id, artifact);
-      }
-    }
-    const artifacts = [...artifactMap.values()];
-
-    return {
-      matter,
-      subtasks: overviewSubtasks,
-      edges,
-      timeline: matterTimeline,
-      decisions,
-      artifacts,
-      inputArtifacts: [...inputArtifactMap.values()],
-      documents,
-      runsByTask,
-      reviewsByTask,
-      ...(page ? { threadPage: {
-        rootTurnIncluded,
-        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-      } } : {}),
-      ...(matter.activeAsyncCommands?.length ? { activeAsyncCommands: matter.activeAsyncCommands } : {}),
-      ...(matter.activeWakeupWatches?.length ? { activeWakeupWatches: matter.activeWakeupWatches } : {}),
-    };
+    return matterTimeline;
   }
 
   getEffectiveMatterWorkingLedger(taskOrRootId: string): MatterWorkingLedger | undefined {
@@ -5328,15 +5464,176 @@ export class AgentStore {
     return { output: row.output };
   }
 
-  finish(runId: string, status: Exclude<RunStatus, "running">, error?: string) {
+  /** Only use this owner's matter binding. Stopped turns can carry restrictions, never a reply. */
+  groupMatterTurns(runId: string, session: ChannelSession): MatterSessionTurn[] {
+    if (!session.taskId) return [];
+    const { taskId, channelId, agentId, externalSessionId } = session;
+    const source = this.db.prepare(`SELECT 1 FROM background_tasks root
+      JOIN runs r ON r.id = root.source_run_id JOIN messages u ON u.id = r.user_id
+      JOIN external_channel_links link ON link.channel_id = r.channel_id AND link.agent_id = r.agent_id
+        AND link.source_kind = 'group' AND link.platform = u.external_origin_json ->> 'platform'
+      WHERE root.id = ? AND root.task_kind = 'matter' AND root.channel_id = ? AND r.channel_id = root.channel_id
+        AND coalesce(root.owner_agent_id,root.assignee_agent_id) = ?
+        AND r.background_task_id IS NULL AND r.request_id LIKE 'ext:%'
+        AND ${REINJECTABLE_RUN} AND history_safe(u.text) AND u.external_origin_json ->> 'sourceKind' = 'group'
+        AND coalesce(u.external_origin_json ->> 'externalChatId',link.external_chat_id) = link.external_chat_id`)
+      .get(taskId, channelId, agentId, Date.now());
+    if (!source) return [];
+    const rows = this.db.prepare(`SELECT t.id AS taskId, r.id AS runId, t.task_kind AS kind, t.request_id AS requestId,
+        u.text AS user, CASE WHEN r.status = 'completed' THEN a.text ELSE '' END AS reply,
+        r.status, u.attachments, e.payload ->> 'inputTokens' AS tokens,
+        (${REINJECTABLE_RUN} AND r.status IN ('completed','stopped')
+          AND history_safe(u.text) AND history_safe(a.text) AND l.provider_id = ?
+          AND (e.run_id IS NULL OR (e.payload ->> 'bindingId' = ? AND e.payload ->> 'scope' = ?))
+          AND r.id = t.run_id AND r.workspace_path = ? AND r.agent_id = t.assignee_agent_id) AS safe
+      FROM runs r JOIN background_tasks t ON t.id = r.background_task_id
+      JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      LEFT JOIN usage_ledger l ON l.run_id = r.id
+      LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'group_matter_context'
+      WHERE r.background_task_id IN (SELECT ? UNION SELECT id FROM background_tasks WHERE root_task_id = ?)
+        AND r.channel_id = ? AND r.agent_id = ? AND r.external_session_id = ?
+        AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND t.channel_id = r.channel_id
+      ORDER BY r.rowid DESC LIMIT 16`)
+      .all(Date.now(), session.runtimeProviderId, session.id, taskId, session.cwd, taskId, taskId,
+        channelId, agentId, externalSessionId, runId);
+    // A superseded attempt or revoked turn cuts off all older evidence, even across a retry.
+    const barrier = rows.findIndex(row => !row.safe);
+    return rows.slice(0, barrier < 0 ? rows.length : barrier).reverse().map(row => ({
+      taskId: String(row.taskId), runId: String(row.runId), user: String(row.user), reply: String(row.reply ?? "").trim(),
+      stopped: row.status === "stopped",
+      root: row.status === "completed" && row.taskId === taskId && row.kind === "matter" && row.attachments === "[]",
+      ordinary: row.kind === "followup" && String(row.requestId).startsWith("boss-instruct:" + taskId + ":")
+        && row.attachments === "[]",
+      inputTokens: Number(row.tokens ?? 0),
+    }));
+  }
+
+  groupMatterEvidence(session: ChannelSession, turns: readonly MatterSessionTurn[]) {
+    return groupMatterEvidence(this.db, session, turns);
+  }
+
+  prepareGroupContext(input: {
+    runId: string; channelId: string; agentId: string; providerId: string; cwd: string;
+    scope: string; candidate?: ChannelSession; canResume: boolean; relay: boolean; retry?: boolean;
+    deferRotation: () => boolean;
+  }): { attempt: GroupContextAttempt; summary?: string; loadFallback?: () => string | undefined } {
+    const { runId, channelId, agentId, providerId, cwd, scope, candidate } = input;
+    const attempt: GroupContextAttempt = {
+      scope, providerId, cwd, anchorRunId: runId, turns: 1,
+      ...(input.relay ? { excludeHistory: true } : {}),
+      ...(candidate ? { prior: { id: candidate.id, externalSessionId: candidate.externalSessionId, updatedAt: candidate.updatedAt } } : {}),
+    };
+    if (!candidate || (!input.retry && (!input.canResume || candidate.runtimeProviderId !== providerId))) return { attempt };
+
+    // Inspect the actual last user of the binding before filtering by scope.
+    // A local desktop turn, different principal or different thread starts clean.
+    const boundary = this.contextStart(runId);
+    const last = this.db.prepare(`
+      SELECT e.payload
+      FROM runs r LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.channel_id = ? AND r.agent_id = ? AND r.external_session_id = ?
+        AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND r.background_task_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM events f WHERE f.run_id = r.id AND f.kind = 'group_resume_failed'
+            AND f.payload ->> 'scope' = ? AND f.payload ->> 'bindingId' = ?
+        )
+      ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
+    `).get(channelId, agentId, candidate.externalSessionId, boundary, runId, scope, candidate.id);
+    // An unmarked legacy session cannot prove its connector identity or thread.
+    if (!last?.payload) return { attempt };
+    const previous = unpack<GroupContextState & { bindingId: string }>(String(last.payload));
+    if (previous.scope !== scope || previous.bindingId !== candidate.id) return { attempt };
+    attempt.anchorRunId = previous.anchorRunId;
+    const loadFallback = input.relay ? undefined : () =>
+      this.groupContextSummary(runId, channelId, agentId, candidate.id, scope, previous.anchorRunId);
+    // Capability refresh / failover already starts a fresh session; never resume a failed attempt.
+    if (input.retry) return { attempt, summary: loadFallback?.() };
+    attempt.turns = previous.turns + 1;
+    attempt.resumeSessionId = candidate.externalSessionId;
+    const reason = groupRotationReason(previous);
+    if (!reason || !loadFallback || input.deferRotation()) return { attempt, loadFallback };
+    const summary = loadFallback();
+    if (!summary) return { attempt };
+    attempt.turns = 1;
+    attempt.rotated = reason;
+    attempt.resumeSessionId = undefined;
+    return { attempt, summary };
+  }
+
+  // Rebuild only on rotation or failed resume. Keep the original objective and a bounded tail.
+  private groupContextSummary(runId: string, channelId: string, agentId: string, bindingId: string, scope: string, anchorRunId: string) {
+    if (this.workspace.getActiveSession(channelId, agentId)?.id !== bindingId) return;
+    const eligible = `
+      SELECT r.id, u.text AS user, u.attachments, u.external_origin_json ->> 'senderName' AS sender,
+        CASE WHEN EXISTS (SELECT 1 FROM events sent WHERE sent.run_id = r.id AND sent.kind = 'group_reply_sent')
+          THEN a.text ELSE '' END AS assistant
+      FROM runs r JOIN messages u ON u.id = r.user_id JOIN messages a ON a.id = r.assistant_id
+      JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.channel_id = ? AND r.agent_id = ? AND r.background_task_id IS NULL AND ${MAIN_DISPLAY_RUN}
+        AND r.rowid > ? AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND r.status = 'completed' AND ${REINJECTABLE_RUN}
+        AND e.payload ->> 'scope' = ? AND e.payload ->> 'bindingId' = ? AND e.payload ->> 'anchorRunId' = ?
+        AND NOT COALESCE(e.payload ->> 'excludeHistory', 0)
+        AND u.external_origin_json ->> 'sourceKind' = 'group' AND history_safe(u.text) AND history_safe(a.text)`;
+    const params = [channelId, agentId, this.contextStart(runId), runId, Date.now(), scope, bindingId, anchorRunId];
+    const rows = this.db.prepare(eligible + " ORDER BY r.created_at DESC, r.rowid DESC LIMIT 30").all(...params);
+    if (rows.length === 30 && !rows.some(row => row.id === anchorRunId)) {
+      const anchor = this.db.prepare(eligible + " AND r.id = ?").get(...params, anchorRunId);
+      if (anchor) rows.push(anchor);
+    }
+    return buildGroupContextSummary(rows.reverse().map(row => ({
+      user: String(row.user), assistant: String(row.assistant), sender: row.sender ? String(row.sender) : undefined,
+      attachments: unpack<Artifact[]>(String(row.attachments)).map(file => file.name),
+    })));
+  }
+
+  /** Commit the new binding and its counters with the completed run, never on session_bound alone. */
+  private commitGroupContext(runId: string, channelId: string, agentId: string, attempt: GroupContextAttempt) {
+    const { prior, resumeSessionId, externalSessionId = resumeSessionId, cwd, providerId, matterId, ...state } = attempt;
+    if (!externalSessionId?.trim() || Buffer.byteLength(externalSessionId) > 512 || !cwd?.trim()
+      || Buffer.byteLength(cwd) > 2048 || !this.workspace.findProvider(providerId)) return;
+    const current = this.workspace.getActiveSession(channelId, agentId, matterId);
+    if (current?.id !== prior?.id || current?.externalSessionId !== prior?.externalSessionId
+      || current?.updatedAt !== prior?.updatedAt) return;
+    if (resumeSessionId && externalSessionId !== resumeSessionId) state.turns = 1;
+    const binding = this.workspace.upsertSession({ channelId, agentId, taskId: matterId, runtimeProviderId: providerId, externalSessionId, cwd });
+    this.setRunExternalSession(runId, binding.externalSessionId);
+    this.event(runId, matterId ? "group_matter_context" : "group_context", { ...state, bindingId: binding.id });
+  }
+
+  markGroupReplySent(runId: string, channelId: string, agentId: string, text: string) {
+    if (!text.trim()) return;
+    const row = this.db.prepare(`SELECT a.text FROM runs r JOIN messages a ON a.id = r.assistant_id
+      JOIN events e ON e.run_id = r.id AND e.kind = 'group_context'
+      WHERE r.id = ? AND r.channel_id = ? AND r.agent_id = ? AND r.status = 'completed'
+        AND NOT EXISTS (SELECT 1 FROM events WHERE run_id = r.id AND kind = 'group_reply_sent')`)
+      .get(runId, channelId, agentId);
+    if (row && String(row.text).trim() === text.trim()) this.event(runId, "group_reply_sent");
+  }
+
+  finish(runId: string, status: Exclude<RunStatus, "running">, error?: string, groupContext?: GroupContextAttempt) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const at = Date.now();
       const run = this.db.prepare(`UPDATE runs SET status = ?, error = ?, updated_at = ?
-        WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id`).get(status, error ?? null, at, runId);
+        WHERE id = ? AND status = 'running' RETURNING background_task_id, topic_id, channel_id, agent_id`).get(status, error ?? null, at, runId);
       if (!run) return;
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
+      if (groupContext?.matterId && run.background_task_id && status === "completed") {
+        const task = this.background.findTask(String(run.background_task_id));
+        if (task?.rootTaskId === groupContext.matterId && task.runId === runId && task.taskKind === "followup") {
+          this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
+        }
+      } else if (groupContext && !groupContext.matterId && !run.background_task_id && !run.topic_id) {
+        if (status === "completed") {
+          this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
+        } else if (groupContext.resumeSessionId && groupContext.prior) {
+          // Skip only failed attempts known to be from this very same group, never failed desktop turns.
+          this.event(runId, "group_resume_failed", { scope: groupContext.scope, bindingId: groupContext.prior.id });
+        }
+      }
       this.event(runId, status, { error });
       this.background.finishRun(runId, status, at, error);
       if (!run.background_task_id && !run.topic_id) this.memory.enqueue(runId);
@@ -5841,14 +6138,11 @@ export class AgentStore {
         const detailPlaceholders = detailIds.map(() => "?").join(", ");
 
         // Batch 2: activity events
-        const activityKinds = conversationPage
-          ? "'started', 'runtime_failover', 'run_usage'"
-          : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
         const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
           CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
           created_at AS createdAt, payload FROM events
           WHERE run_id IN (${detailPlaceholders})
-            AND kind IN (${activityKinds})
+            AND kind IN (${runActivityKinds(conversationPage)})
           ORDER BY seq`).all(...detailIds) as unknown as (ActivityEvent & { runId: string })[];
         for (const ev of activityRows) {
           const bucket = activitiesByRun.get(ev.runId);

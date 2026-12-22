@@ -1207,8 +1207,22 @@ export function useConversationFilesExtension({
     );
   };
 
+  // The preview wins over the directory in split mode. A closed preview
+  // must not retain its file ID when the user returns to the list.
+  const local = fileFilter === "local" && (isSplitView || inlineFileOpen) ? selectedFileTarget : null;
+  const shared = fileFilter !== "local" && (isSplitView || inlineSharedOpen) && !inlineDocCreate ? activeSharedEntry : null;
+  const file = local ? {
+    label: local.name, locator: JSON.stringify({ root: local.rootKey, relativePath: local.relativePath }),
+  } : shared?.kind === "doc" ? {
+    label: shared.doc.title, locator: "docId: " + shared.doc.id,
+  } : shared?.kind === "artifact" ? {
+    label: shared.item.artifact.name, locator: "artifactId: " + shared.item.artifact.id,
+  } : null;
   return {
     id: "files",
+    workbenchSource: inlineDocCreate ? null : file ? { kind: "files", key: file.locator, ...file } : {
+      kind: "files", key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]), label: tr("文件", "Files"),
+    },
     label: tr("文件", "Files"),
     badge: sharedEntries.length,
     onReselect: () => {

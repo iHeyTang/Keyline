@@ -26,6 +26,7 @@ test("Rust workspace RPC allowlist covers frontend calls and critical host metho
   );
 
   for (const required of [
+    "matter_navigation",
     "project_bootstrap_task",
     "projects_reorder",
     "project_wiki_tree",

@@ -40,7 +40,10 @@ import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts
 
 const MAX_ACTIONS_PER_TAB = 50;
 const GROUP_COLOR_PALETTE_SIZE = 8;
-const COMPLETED_TAB_GRACE_MS = 5 * 60_000;
+// Allow a follow-up to reuse one recent page without keeping entire research sessions alive.
+const COMPLETED_TAB_GRACE_MS = 60_000;
+const MAX_RECENT_TEMPORARY_TABS = 3;
+const MAX_TEMPORARY_TABS_PER_RUN = 16;
 const MAX_FORM_DRAFT_FIELDS = 24;
 const MAX_FORM_DRAFT_TEXT = 32_000;
 const FORM_DRAFT_CHANGED = "网页或表单草稿已变化，请重新读取页面并核对输入内容。";
@@ -162,6 +165,10 @@ interface InternalBrowserTab {
   previewScope?: string;
   keepAfterRun?: boolean;
   idleCloseTimer?: ReturnType<typeof setTimeout>;
+  agentSelection?: number;
+  diagnosticsRequested?: boolean;
+  documentGeneration?: number;
+  opening?: Promise<BrowserPageLocation>;
   creation?: Promise<BrowserPageLocation>;
   closing?: Promise<void>;
   profileId?: string;
@@ -276,11 +283,13 @@ export class ControlledBrowserManager {
   private activeTabId: string | null = null;
   // A selected tab can be hidden. Only report an actually visible, agent-owned tab.
   private visibleTabId: string | null = null;
+  private visibleTabOccluded = false;
 
   createReference(args: Record<string, unknown>) {
     const tabId = String(args.tabId ?? "");
     const reference = this.references.create(this.tabs.get(tabId), args);
-    this.keepTab(tabId);
+    // A passive workbench association must not pin a temporary tab.
+    if (args.ambient !== true) this.keepTab(tabId);
     return reference;
   }
 
@@ -325,18 +334,20 @@ export class ControlledBrowserManager {
     tab.formRevision = (tab.formRevision ?? 0) + 1;
   }
 
-  setVisibleTab(tabId: string | null) {
-    this.visibleTabId = tabId && this.tabs.has(tabId) ? tabId : null;
-    const tab = tabId && this.tabs.get(tabId);
-    if (tab) {
-      tab.awaitingPresentation = false;
-      tab.keepAfterRun = true;
-    }
+  setVisibleTab(tabId: string | null, occluded = false) {
+    const previous = this.visibleTabId;
+    const tab = tabId ? this.tabs.get(tabId) : undefined;
+    this.visibleTabId = tab?.tabId ?? null;
+    this.visibleTabOccluded = occluded;
+    // A fallback selection in the sidebar protects the page only while on screen.
+    // Deliberate selections, edits, references and presentations keep it permanently.
+    if (tab && !occluded) tab.awaitingPresentation = false;
+    if (previous !== this.visibleTabId) this.scheduleCompletedTabs();
   }
 
   visibleContext(ctx: BrowserActionContext): string | undefined {
     const tab = this.visibleTabId && this.tabs.get(this.visibleTabId);
-    if (!tab || !tab.bindingKey || tab.bindingKey !== buildAgentBindingKey(ctx)
+    if (this.visibleTabOccluded || !tab || !tab.bindingKey || tab.bindingKey !== buildAgentBindingKey(ctx)
       || tab.owner.kind !== "agent" || !/^https?:\/\//i.test(tab.url)) return;
     let origin: string;
     try { origin = new URL(tab.url).origin; } catch { return; }
@@ -361,7 +372,7 @@ export class ControlledBrowserManager {
     });
   }
 
-  private readonly bindingActiveTab = new Map<string, string>();
+  private agentSelection = 0;
   private readonly previewOpens = new Map<string, Promise<unknown>>();
   private hostConnectionVersion = 0;
   private hostReconciliation?: Promise<void>;
@@ -458,12 +469,7 @@ export class ControlledBrowserManager {
       let changed = missing.length > 0;
       for (const native of nativeTabs) {
         const { tabId, url, title, profileId } = native;
-        const existing = this.tabs.get(tabId);
-        if (existing) {
-          this.scheduleCompletedTabClose(existing);
-          continue;
-        }
-        if (known.has(tabId)) continue;
+        if (this.tabs.has(tabId) || known.has(tabId)) continue;
         const now = Date.now();
         // A WebView cannot prove the old run's ownership or approvals.
         const tab: InternalBrowserTab = {
@@ -479,6 +485,7 @@ export class ControlledBrowserManager {
         this.insertTabIntoOrder(tab);
         changed = true;
       }
+      this.scheduleCompletedTabs();
       if (changed) this.emitState();
       await Promise.all(cleanup);
     })().catch(() => { /* Keep existing tabs if the host cannot provide an inventory. */ }).finally(() => {
@@ -544,6 +551,7 @@ export class ControlledBrowserManager {
     if (!this.recording) return null;
     this.recording.active = false;
     this.recording.stoppedAt = Date.now();
+    this.scheduleCompletedTabs();
     return { ...this.recording, steps: [...this.recording.steps] };
   }
 
@@ -666,28 +674,41 @@ export class ControlledBrowserManager {
     this.tabOrder.push(tab.tabId);
   }
 
-  private findAgentDefaultTab(bindingKey?: string, profile?: string): InternalBrowserTab | undefined {
-    if (!bindingKey) return undefined;
-    const matches = (tab: InternalBrowserTab) => !tab.closing && tab.bindingKey === bindingKey
-      && (profile === undefined || (tab.profileId ?? "default") === profile);
-    const pinnedId = this.bindingActiveTab.get(bindingKey);
-    if (pinnedId) {
-      const tab = this.tabs.get(pinnedId);
-      if (tab && matches(tab)) return tab;
-      if (!tab || tab.bindingKey !== bindingKey) this.bindingActiveTab.delete(bindingKey);
-    }
+  private availableToRun(tab: InternalBrowserTab, ctx?: BrowserActionContext) {
+    return !tab.closing && (!ctx?.runId || !tab.owner.runId || ctx.runId === tab.owner.runId);
+  }
+
+  // Keep independent defaults for concurrent runs of the same partner. A selection
+  // is more meaningful than a timestamp changed by a background title update.
+  private findAgentDefaultTab(ctx?: BrowserActionContext, accept?: (tab: InternalBrowserTab) => boolean) {
+    const bindingKey = buildAgentBindingKey(ctx);
+    if (!bindingKey) return;
     let best: InternalBrowserTab | undefined;
     for (const tab of this.tabs.values()) {
-      if (matches(tab)) {
-        if (!best || tab.updatedAt > best.updatedAt) {
-          best = tab;
-        }
+      if (tab.bindingKey !== bindingKey || !this.availableToRun(tab, ctx) || (accept && !accept(tab))) continue;
+      const current = !!ctx?.runId && tab.owner.runId === ctx.runId;
+      const bestCurrent = !!ctx?.runId && best?.owner.runId === ctx.runId;
+      if (!best || (current !== bestCurrent ? current : (tab.agentSelection ?? 0) > (best.agentSelection ?? 0))) {
+        best = tab;
       }
     }
-    if (best) {
-      this.bindingActiveTab.set(bindingKey, best.tabId);
-    }
     return best;
+  }
+
+  private isTemporary(tab: InternalBrowserTab) {
+    return tab.owner.kind === "agent" && !tab.keepAfterRun && !tab.manualGate && !tab.pendingApprovalId
+      && tab.tabId !== this.visibleTabId && !tab.formDraft && !tab.closing
+      && !(this.recording?.active && (!this.recording.tabId || this.recording.tabId === tab.tabId));
+  }
+
+  private temporaryTabsFull(runId?: string) {
+    if (!runId) return false;
+    let count = 0;
+    for (const tab of this.tabs.values()) {
+      if (tab.owner.runId === runId && tab.owner.kind === "agent" && !tab.keepAfterRun && !tab.closing
+        && ++count >= MAX_TEMPORARY_TABS_PER_RUN) return true;
+    }
+    return false;
   }
 
   private resolveTargetTab(
@@ -711,21 +732,21 @@ export class ControlledBrowserManager {
     if (cleanTabId) {
       const tab = this.tabs.get(cleanTabId);
       if (!tab) {
-        throw new Error(`页签 ${cleanTabId} 不存在或已关闭，请先调用 browser_open 或 browser_list_tabs。`);
+        throw new Error(`页签 ${cleanTabId} 不存在或已关闭，请先调用 browser_open 或 browser_tabs。`);
       }
       if (tab.owner.kind !== "agent" || (bindingKey && tab.bindingKey !== bindingKey)) {
         throw new Error("无权操作其他任务、伙伴或用户手动打开的页签，请操作当前任务归属的页签或调用 browser_open 打开新页签。");
       }
+      if (!this.availableToRun(tab, ctx)) {
+        throw new Error("页签正在关闭或由其他运行使用，请通过 browser_tabs 查看当前可用页签。");
+      }
       if (requestedProfile && (tab.profileId ?? "default") !== requestedProfile) {
         throw new Error("指定的页签与浏览器配置不一致，请使用对应配置的页签或新建页签。");
-      }
-      if (bindingKey) {
-        this.bindingActiveTab.set(bindingKey, tab.tabId);
       }
       return tab;
     }
 
-    const bound = this.findAgentDefaultTab(bindingKey);
+    const bound = this.findAgentDefaultTab(ctx);
     if (!bound) {
       throw new Error("当前任务尚未打开浏览器页签，请先调用 browser_open 打开网页。");
     }
@@ -793,10 +814,10 @@ export class ControlledBrowserManager {
       this.assertNotStopped(tab, ctx);
       if (queued) tab.checkAccess?.();
       if (this.tabs.get(tab.tabId) !== tab) throw new Error("当前浏览器页签已被用户关闭。");
-      if (tab.closing) throw new Error("当前浏览器页签正在关闭。");
+      if (!this.availableToRun(tab, ctx)) throw new Error("页签正在关闭或由其他运行使用。");
       if (tab.manualGate) throw new Error("用户已重新接管当前页签。");
       if (mutates && (queued || tab.needsSnapshot)) {
-        throw new Error("接管后原操作已失效，请先用 browser_snapshot 重新读取网页，再决定下一步。");
+        throw new Error("网页状态已变化，原操作已失效，请先用 browser_snapshot 重新读取网页，再决定下一步。");
       }
       this.markAgentOperating(tab, ctx);
     }};
@@ -806,6 +827,7 @@ export class ControlledBrowserManager {
     if (ctx?.actor === "human") return;
     clearTimeout(tab.idleCloseTimer);
     tab.idleCloseTimer = undefined;
+    tab.agentSelection = ++this.agentSelection;
     if (ctx?.runId) { tab.owner.runId = ctx.runId; tab.detached = false; }
     const labels = this.options.resolveOwnerLabels?.({
       taskId: tab.owner.taskId ?? ctx?.taskId,
@@ -878,7 +900,6 @@ export class ControlledBrowserManager {
       : assertSafeHttpUrl(rawUrl, true);
 
     const cleanTabId = params.tabId?.trim() || undefined;
-    const bindingKey = actor === "agent" ? buildAgentBindingKey(params.context) : undefined;
 
     const profileId = params.profileId?.trim() || undefined;
     // Without an explicit tab, opening a link must not inherit the last task's
@@ -891,25 +912,28 @@ export class ControlledBrowserManager {
     if (cleanTabId) {
       targetTab = this.resolveTargetTab(cleanTabId, params.context, profileId);
     } else if (!params.newTab && actor === "agent") {
-      // A presentation should not navigate an unrelated working tab away.
-      targetTab = reveal
-          ? Array.from(this.tabs.values()).find((tab) => !tab.closing && bindingKey && tab.bindingKey === bindingKey
-          && tab.owner.kind === "agent" && tab.url === safeUrl && (tab.profileId ?? "default") === profile)
-        : this.findAgentDefaultTab(bindingKey, profile);
-      if (!reveal && targetTab && targetTab.tabId === this.visibleTabId && targetTab.url !== safeUrl) {
-        // A background lookup must not replace the work the user is reviewing.
-        targetTab = undefined;
+      const matchesProfile = (tab: InternalBrowserTab) => (tab.profileId ?? "default") === profile;
+      targetTab = this.findAgentDefaultTab(params.context, tab => matchesProfile(tab) && tab.url === safeUrl);
+      if (!targetTab && !reveal) {
+        // The most recently selected tab can be a work product. Search the
+        // whole binding for a disposable page instead of opening another one.
+        targetTab = this.findAgentDefaultTab(params.context, tab => matchesProfile(tab)
+          && this.isTemporary(tab) && !tab.creation && !tab.opening && !tab.isLoading && !tab.needsSnapshot);
       }
     }
 
     if (targetTab) {
       if (actor === "human") targetTab.keepAfterRun = true;
-      if (reveal && targetTab.url === safeUrl) {
+      if (actor === "agent" && (reveal || !cleanTabId) && targetTab.url === safeUrl) {
+        const pending = targetTab.creation ?? targetTab.opening;
+        if (pending) await pending;
+        signal?.throwIfAborted();
         return { ...await this.switchTab({ tabId: targetTab.tabId, context: params.context, reveal }), isNewTab: false };
       }
       const action = this.prepareAction(targetTab, params.context, true);
       if (action.wait) await action.wait;
       action.begin();
+      const previousUrl = targetTab.url;
       this.invalidateFormDraft(targetTab);
       this.updateTabUrl(targetTab, safeUrl);
       targetTab.isLoading = safeUrl !== "about:blank";
@@ -919,9 +943,26 @@ export class ControlledBrowserManager {
       }
       this.emitState();
 
-      const loc = await this.driver.navigate(targetTab.tabId, "url", safeUrl, {
+      const opening = targetTab.opening = this.driver.navigate(targetTab.tabId, "url", safeUrl, {
         waitForSettle: actor === "agent",
       });
+      let loc: BrowserPageLocation;
+      try {
+        loc = await opening;
+      } catch (error) {
+        // A failed navigation must not become a reusable hit at the requested URL.
+        if (targetTab.opening === opening && targetTab.url === safeUrl) {
+          this.updateTabUrl(targetTab, previousUrl);
+          targetTab.isLoading = false;
+          targetTab.progress = 1;
+          this.emitState();
+        }
+        throw error;
+      } finally {
+        if (targetTab.opening === opening) targetTab.opening = undefined;
+      }
+      signal?.throwIfAborted();
+      if (targetTab.closing || !this.tabs.has(targetTab.tabId)) throw new Error("当前浏览器页签已关闭。");
       this.updateTabUrl(targetTab, loc.url);
       if (loc.title) targetTab.title = loc.title;
       if (actor === "agent") {
@@ -941,6 +982,9 @@ export class ControlledBrowserManager {
       return { tabId: targetTab.tabId, url: targetTab.url, title: targetTab.title, isNewTab: false };
     }
 
+    if (actor === "agent" && !reveal && this.temporaryTabsFull(params.context?.runId)) {
+      throw new Error("临时页签已满，请用 browser_tabs 列出并关闭不再需要的 temporary 页签，或复用已有页签。");
+    }
     // Create a brand new tab
     isNewTab = true;
     const tabId = `tab_${randomUUID().slice(0, 8)}`;
@@ -968,9 +1012,7 @@ export class ControlledBrowserManager {
 
     this.tabs.set(tabId, tab);
     this.insertTabIntoOrder(tab);
-    if (ownerBindingKey) {
-      this.bindingActiveTab.set(ownerBindingKey, tabId);
-    }
+    if (ownerBindingKey) tab.agentSelection = ++this.agentSelection;
     // Never steal focus from user's currently selected tab when a background agent opens a tab,
     // unless no tab was active yet or human explicitly opened/activated it.
     if (actor === "human" || params.activate === true || !this.activeTabId || !this.tabs.has(this.activeTabId)) {
@@ -1007,7 +1049,8 @@ export class ControlledBrowserManager {
       signal?.throwIfAborted();
       return { tabId, url: tab.url, title: tab.title, isNewTab };
     } catch (err) {
-      await this.closeFailedCreation(tab);
+      // A user may have taken over the new page while the host was settling it.
+      if (!signal?.aborted || this.isTemporary(tab)) await this.closeFailedCreation(tab);
       throw err;
     }
   }
@@ -1040,12 +1083,13 @@ export class ControlledBrowserManager {
     isActive: boolean;
     controlState: BrowserControlState;
     ownerKind: BrowserTabOwner["kind"];
+    temporary: boolean;
     taskTitle?: string;
     agentName?: string;
   }> {
     const actor = ctx?.actor ?? "agent";
     const bindingKey = actor === "agent" ? buildAgentBindingKey(ctx) : undefined;
-    const defaultAgentTabId = bindingKey ? this.bindingActiveTab.get(bindingKey) : undefined;
+    const defaultAgentTabId = bindingKey ? this.findAgentDefaultTab(ctx)?.tabId : undefined;
     const results: Array<{
       tabId: string;
       url: string;
@@ -1053,6 +1097,7 @@ export class ControlledBrowserManager {
       isActive: boolean;
       controlState: BrowserControlState;
       ownerKind: BrowserTabOwner["kind"];
+      temporary: boolean;
       taskTitle?: string;
       agentName?: string;
     }> = [];
@@ -1060,7 +1105,8 @@ export class ControlledBrowserManager {
     for (const tabId of this.tabOrder) {
       const tab = this.tabs.get(tabId);
       if (!tab) continue;
-      if (actor === "agent" && ctx && (tab.owner.kind !== "agent" || (bindingKey && tab.bindingKey !== bindingKey))) {
+      if (actor === "agent" && ctx && (tab.owner.kind !== "agent" || (bindingKey && tab.bindingKey !== bindingKey)
+        || !this.availableToRun(tab, ctx))) {
         continue;
       }
       results.push({
@@ -1070,6 +1116,7 @@ export class ControlledBrowserManager {
         isActive: actor === "agent" ? tab.tabId === defaultAgentTabId : tab.tabId === this.activeTabId,
         controlState: tab.controlState,
         ownerKind: tab.owner.kind,
+        temporary: this.isTemporary(tab),
         ...(tab.owner.taskTitle ? { taskTitle: tab.owner.taskTitle } : {}),
         ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
       });
@@ -1083,13 +1130,14 @@ export class ControlledBrowserManager {
     if (actor === "human") {
       tab.keepAfterRun = true;
       this.activeTabId = tab.tabId;
-    } else if (tab.bindingKey) {
+    } else {
+      this.assertNotStopped(tab, params.context);
       tab.checkAccess?.();
-      this.bindingActiveTab.set(tab.bindingKey, tab.tabId);
+      if (tab.manualGate) tab.agentSelection = ++this.agentSelection;
+      else this.markAgentOperating(tab, params.context);
     }
     this.emitState();
     if (actor === "agent" && params.reveal) {
-      this.assertNotStopped(tab, params.context);
       const signal = this.runSignal(params.context?.runId);
       await this.requestPresentation(tab);
       signal?.throwIfAborted();
@@ -1123,7 +1171,7 @@ export class ControlledBrowserManager {
         const opened = await this.open({ url: params.url ?? "", newTab: true, context: params.context });
         return { tabId: opened.tabId, url: opened.url, title: opened.title };
       }
-      if (actor === "agent" && !this.findAgentDefaultTab(buildAgentBindingKey(params.context))) {
+      if (actor === "agent" && !this.findAgentDefaultTab(params.context)) {
         const opened = await this.open({ url: params.url ?? "", context: params.context });
         return { tabId: opened.tabId, url: opened.url, title: opened.title };
       }
@@ -1741,7 +1789,7 @@ export class ControlledBrowserManager {
     if (runId) {
       this.assertNotStopped(tab, { runId });
       if (!tab.manualGate) { tab.owner.runId = runId; tab.detached = false; }
-      tab.awaitingPresentation = this.visibleTabId !== tabId;
+      tab.awaitingPresentation = this.visibleTabId !== tabId || this.visibleTabOccluded;
     }
     this.pauseTabForHuman(tab, false);
   }
@@ -2004,25 +2052,44 @@ export class ControlledBrowserManager {
       tab.detached = true;
       delete tab.owner.runId;
       if (tab.controlState === "agent") tab.controlState = "idle";
-      this.scheduleCompletedTabClose(tab);
       changed = true;
     }
-    if (changed) this.emitState();
+    if (changed) {
+      this.scheduleCompletedTabs();
+      this.emitState();
+    }
   }
 
-  private canReclaimTab(tab: InternalBrowserTab): boolean {
-    return tab.detached === true && tab.owner.kind === "agent" && tab.controlState === "idle"
-      && !tab.keepAfterRun && !tab.owner.runId && !tab.manualGate && !tab.pendingApprovalId;
+  private canReclaimTab(tab: InternalBrowserTab) {
+    return tab.detached && !tab.owner.runId && tab.controlState === "idle" && this.isTemporary(tab);
   }
 
-  private scheduleCompletedTabClose(tab: InternalBrowserTab) {
-    if (!this.options.reclaimCompletedTabs || tab.idleCloseTimer || !this.canReclaimTab(tab)) return;
+  private scheduleCompletedTabs() {
+    if (!this.options.reclaimCompletedTabs) return;
+    const recent = new Set<string | undefined>();
+    const candidates = [...this.tabs.values()].filter(tab => this.canReclaimTab(tab))
+      .sort((a, b) => (b.agentSelection ?? 0) - (a.agentSelection ?? 0));
+    for (const tab of candidates) {
+      // Keep at most one warm page per binding, and only a few across tasks.
+      const keepWarm = !recent.has(tab.bindingKey) && recent.size < MAX_RECENT_TEMPORARY_TABS;
+      if (keepWarm) recent.add(tab.bindingKey);
+      if (keepWarm && tab.idleCloseTimer) continue;
+      this.scheduleCompletedTabClose(tab, keepWarm ? COMPLETED_TAB_GRACE_MS : 0);
+    }
+  }
+
+  private scheduleCompletedTabClose(tab: InternalBrowserTab, delay: number) {
+    clearTimeout(tab.idleCloseTimer);
     tab.idleCloseTimer = setTimeout(() => {
       tab.idleCloseTimer = undefined;
-      if (this.tabs.get(tab.tabId) !== tab || !this.canReclaimTab(tab)
-        || (this.recording?.active && (!this.recording.tabId || this.recording.tabId === tab.tabId))) return;
-      void this.closeTrackedTab(tab).catch(() => { /* Retry on reconnect or let the user close it. */ });
-    }, COMPLETED_TAB_GRACE_MS);
+      if (this.tabs.get(tab.tabId) !== tab || !this.canReclaimTab(tab)) return;
+      void this.closeTrackedTab(tab).catch(() => {
+        // The host can temporarily disconnect. Keep tracking until it confirms.
+        if (this.tabs.get(tab.tabId) === tab && this.canReclaimTab(tab)) {
+          this.scheduleCompletedTabClose(tab, COMPLETED_TAB_GRACE_MS);
+        }
+      });
+    }, delay);
     tab.idleCloseTimer.unref?.();
   }
 
@@ -2039,18 +2106,6 @@ export class ControlledBrowserManager {
     this.tabs.delete(tabId);
     if (idx >= 0) {
       this.tabOrder.splice(idx, 1);
-    }
-
-    if (tab.bindingKey && this.bindingActiveTab.get(tab.bindingKey) === tabId) {
-      this.bindingActiveTab.delete(tab.bindingKey);
-      // Pick another tab from the same binding if any
-      for (let i = this.tabOrder.length - 1; i >= 0; i -= 1) {
-        const candidate = this.tabs.get(this.tabOrder[i]!);
-        if (candidate?.bindingKey === tab.bindingKey) {
-          this.bindingActiveTab.set(tab.bindingKey, candidate.tabId);
-          break;
-        }
-      }
     }
 
     if (this.activeTabId === tabId) {
@@ -2100,17 +2155,20 @@ export class ControlledBrowserManager {
     const tabId = tab.tabId;
     if (actor === "agent") this.assertNotStopped(tab, params?.context);
     if (actor === "agent" && tab.manualGate) throw new Error("用户正在接管当前页签，无法关闭。");
+    if (actor === "agent" && !this.isTemporary(tab)) {
+      throw new Error("该页签已展示、已保留或正在使用，请保留它，只关闭 temporary 为 true 的临时页签。");
+    }
     await this.closeTrackedTab(tab);
     return { ok: true, closedTabId: tabId };
   }
 
-  async closeScopeTabs(scopeKey: string): Promise<BrowserWorkspaceSnapshot> {
+  async closeScopeTabs(scopeKey: string, agentOnly = false): Promise<BrowserWorkspaceSnapshot> {
     const targets: string[] = [];
     for (const tabId of this.tabOrder) {
       const tab = this.tabs.get(tabId);
-      if (tab?.owner.scopeKey === scopeKey) {
-        targets.push(tabId);
-      }
+      if (!tab || (agentOnly && tab.owner.kind !== "agent")) continue;
+      const group = tab.owner.scopeKey ?? (agentOnly ? `agent:${tab.owner.agentId || "default"}` : undefined);
+      if (group === scopeKey) targets.push(tabId);
     }
     for (const tabId of targets) {
       await this.closeTab({ tabId, context: { actor: "human" } });
@@ -2145,6 +2203,17 @@ export class ControlledBrowserManager {
       const tab = this.tabs.get(event.tabId);
       if (!tab) return;
       let changed = false;
+      if (event.documentGeneration !== undefined && event.documentGeneration > (tab.documentGeneration ?? 0)) {
+        // Native metadata can be coalesced across a renderer termination/reload.
+        tab.documentGeneration = event.documentGeneration;
+        tab.needsSnapshot = true;
+        this.references.forget(tab.tabId);
+        this.invalidateFormDraft(tab);
+        tab.pageRevision = (tab.pageRevision ?? 0) + 1;
+        tab.diagnosticsRequested = false;
+        changed = true;
+      }
+      if (event.isLoading) tab.diagnosticsRequested = false;
       if (typeof event.url === "string" && event.url && event.url !== tab.url) {
         this.updateTabUrl(tab, event.url);
         changed = true;
@@ -2177,7 +2246,8 @@ export class ControlledBrowserManager {
         tab.updatedAt = Date.now();
         this.emitState();
       }
-      if (event.isLoading === false && /^https?:\/\//i.test(tab.url)) {
+      if (!event.documentLost && !tab.diagnosticsRequested && event.isLoading === false && /^https?:\/\//i.test(tab.url)) {
+        tab.diagnosticsRequested = true;
         void this.driver.installDiagnosticsHook?.(tab.tabId).catch(() => {});
       }
       return;
@@ -2210,7 +2280,19 @@ export class ControlledBrowserManager {
       const now = Date.now();
       // A popup opened during manual control belongs to the human. It keeps
       // the profile and conversation but cannot become an agent default.
-      const userOwned = !!parent?.manualGate || !!parent?.stoppedRuns?.size;
+      const userOwned = parent.owner.kind === "user" || !!parent.manualGate || !!parent.stoppedRuns?.size
+        || (parent.detached && parent.tabId === this.visibleTabId);
+      if (!userOwned) {
+        // A delayed background popup cannot outlive its run or change UI focus.
+        if (parent.detached || this.temporaryTabsFull(parent.owner.runId)) return;
+        const duplicate = [...this.tabs.values()].find(tab => tab.bindingKey === parent.bindingKey
+          && tab.owner.runId === parent.owner.runId && tab.profileId === parent.profileId
+          && tab.url === safeUrl && this.isTemporary(tab));
+        if (duplicate) {
+          duplicate.agentSelection = ++this.agentSelection;
+          return;
+        }
+      }
       const owner = userOwned ? this.buildOwner({ ...parent.owner, actor: "human" }).owner : { ...parent.owner };
       const tab: InternalBrowserTab = {
         tabId,
@@ -2224,7 +2306,7 @@ export class ControlledBrowserManager {
         owner,
         bindingKey: userOwned ? undefined : parent.bindingKey,
         checkAccess: userOwned ? undefined : parent.checkAccess,
-        controlState: parent.controlState === "agent" ? "agent" : "idle",
+        controlState: !userOwned && parent.controlState === "agent" ? "agent" : "idle",
         manualGate: null,
         actions: [],
         createdAt: now,
@@ -2232,12 +2314,10 @@ export class ControlledBrowserManager {
       };
       this.tabs.set(tabId, tab);
       this.insertTabIntoOrder(tab, parent.tabId);
-      if (parent.owner.kind === "user" || this.activeTabId === parent.tabId) {
+      if (userOwned && (this.activeTabId === parent.tabId || this.visibleTabId === parent.tabId)) {
         this.activeTabId = tabId;
       }
-      if (tab.bindingKey) {
-        this.bindingActiveTab.set(tab.bindingKey, tabId);
-      }
+      if (tab.bindingKey) tab.agentSelection = ++this.agentSelection;
       try {
         await this.createNativeTab(tab, safeUrl, {
           waitForSettle: false,

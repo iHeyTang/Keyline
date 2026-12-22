@@ -409,9 +409,9 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
       assigneeAgentId: "agent:lead",
       ownerAgentId: "agent:lead",
       taskKind: "matter",
-      status: "running",
       matterPhase: "running",
     });
+    store.updateMatterMeta(matter.id, { status: "running" });
 
     // Fire 3 rapid mid-task events in a burst while Matter is STILL RUNNING:
     // 1) A plan doc written via doc_upsert
@@ -551,7 +551,7 @@ test("AgentEngine auto-curates Project Wiki near-real-time mid-task, coalesces b
   }
 });
 
-test("Subtask completion triggers mid-task Wiki curation before matter completion, and agent self-write suppresses duplicate curation", async () => {
+test("Subtask completion triggers mid-task Wiki curation before matter completion, and agent self-write suppresses duplicate curation", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-wiki-subtask-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
@@ -615,7 +615,6 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
       assigneeAgentId: "agent:lead",
       ownerAgentId: "agent:lead",
       taskKind: "matter",
-      status: "running",
       matterPhase: "running",
     });
     const sub1 = store.createBackgroundTask({
@@ -629,10 +628,8 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
       rootTaskId: matter.id,
       assigneeAgentId: "agent:lead",
       taskKind: "subtask",
-      status: "running",
     });
-    // Keep a second subtask running so the Matter itself is still NOT delivered/completed
-    store.createBackgroundTask({
+    const sub2 = store.createBackgroundTask({
       orgId: org.id,
       projectId: project.id,
       requestId: "req-sub-2",
@@ -643,8 +640,11 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
       rootTaskId: matter.id,
       assigneeAgentId: "agent:lead",
       taskKind: "subtask",
-      status: "running",
     });
+    // createBackgroundTask always enqueues. Keep these fixtures running so the
+    // scheduler woken by sub1 cannot launch an external CLI during this test.
+    store.updateMatterMeta(matter.id, { status: "running" });
+    store.updateMatterMeta(sub2.id, { status: "running" });
 
     const sub1Result = [
       "# 支付回调幂等策略结论",
@@ -666,16 +666,21 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
     ).run(sub1Result, now);
     store.db.prepare("UPDATE background_tasks SET run_id = 'run-sub1' WHERE id = ?").run(sub1.id);
 
+    // Advance the debounce clock and await the full Wiki write before teardown.
+    const curate = t.mock.method(engine, "runProjectWikiCuration");
+    const { maxBatchWaitMs, cooldownMs } = engine.wikiCurationTiming;
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
     engine.orchestrator.onTaskRunFinished(sub1.id, "completed", sub1Result);
-
-    const curatedMidTask = await waitFor(() => calls.length >= 1, 1_500);
-    assert.equal(curatedMidTask, true, "Subtask completion must curate Wiki mid-task while sibling subtask is still running");
-    await sleep(40);
+    t.mock.timers.tick(maxBatchWaitMs);
+    assert.equal(curate.mock.callCount(), 1, "Subtask completion must curate Wiki mid-task while sibling subtask is still running");
+    await curate.mock.calls[0].result;
+    assert.equal(calls.length, 1);
+    assert.equal(store.background.task(sub2.id).status, "running");
     const archDoc = readProjectWikiFile(store.orgWorkspaceRoot(project.orgId), project, "wiki", "wiki/architecture.md");
     assert.match(archDoc.content, /provider_event_id/);
 
     // Now test agent self-write suppression: if agent wrote Wiki directly during a turn, delivery does not re-invoke LLM
-    await sleep(100);
+    t.mock.timers.tick(cooldownMs);
     const matter2 = store.createBackgroundTask({
       orgId: org.id,
       projectId: project.id,
@@ -686,7 +691,6 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
       assigneeAgentId: "agent:lead",
       ownerAgentId: "agent:lead",
       taskKind: "matter",
-      status: "completed",
       matterPhase: "completed",
     });
     const t2 = Date.now();
@@ -699,14 +703,16 @@ test("Subtask completion triggers mid-task Wiki curation before matter completio
     store.db.prepare(
       "INSERT INTO messages (id, run_id, role, text, attachments, created_at) VALUES ('a-m2', 'run-m2', 'assistant', ?, '[]', ?)",
     ).run("# 部署手册已更新\n\n- 我已经通过 `project_wiki_write` 更新了 `wiki/runbook.md` 中的构建、签名、发布和回滚步骤。\n".repeat(4), t2);
-    store.db.prepare("UPDATE background_tasks SET run_id = 'run-m2', finished_at = ?, updated_at = ? WHERE id = ?").run(t2, t2, matter2.id);
+    store.db.prepare("UPDATE background_tasks SET status = 'completed', run_id = 'run-m2', finished_at = ?, updated_at = ? WHERE id = ?").run(t2, t2, matter2.id);
 
     engine.recordAgentWikiWrite([matter2.id]);
     engine.scheduleProjectWikiSignalForDeliveredMatter(matter2.id);
-    await sleep(100);
+    t.mock.timers.tick(maxBatchWaitMs);
+    assert.equal(curate.mock.callCount(), 1, "Agent self-write must not schedule another curation");
     assert.equal(calls.length, 1, "Turn where agent already called project_wiki_write must not redundantly invoke curator LLM");
   } finally {
     await engine.close();
+    t.mock.timers.reset();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
