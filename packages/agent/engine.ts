@@ -9142,9 +9142,8 @@ export class AgentEngine {
     const baseProvider = siblings.find((p) => isPrimaryCatalogProvider(p)) ?? siblings[0];
     const defaults = BUILTIN_CLI_PRESETS[preset];
     const kind = baseProvider?.kind ?? entry?.kind ?? defaults?.kind ?? "cli_process";
-    const command = typeof args.command === "string" && args.command.trim()
-      ? args.command.trim()
-      : (baseProvider?.command?.trim() || entry?.command || "");
+    const requestedCommand = typeof args.command === "string" ? args.command.trim() : "";
+    const command = requestedCommand || baseProvider?.command?.trim() || entry?.command || "";
     if (!command) {
       throw new Error("请先接入该引擎或填写可执行文件路径。");
     }
@@ -9198,6 +9197,7 @@ export class AgentEngine {
 
     const nextConfig: Record<string, unknown> = {
       ...baseConfig,
+      ...(requestedCommand && requestedCommand !== entry?.command ? { manualCommand: true } : {}),
       slotLabel,
       authMode,
       poolRole,
@@ -9331,6 +9331,8 @@ export class AgentEngine {
     let shouldReprobe = false;
     if (typeof args.command === "string" && args.command.trim() && args.command.trim() !== existing.command) {
       nextCommand = args.command.trim();
+      if (nextCommand === entry?.command) delete nextConfig.manualCommand;
+      else nextConfig.manualCommand = true;
       shouldReprobe = true;
     }
 
@@ -11550,8 +11552,13 @@ export class AgentEngine {
 
   private async discoverRuntimes() {
     this.runtimeModelCache.clear();
+    // Resolved auto-detected commands are absolute paths too. Only an explicit
+    // choice in settings should suppress discovery of a same-named executable.
+    const manualIds = new Set(this.store.workspace.listProviders()
+      .filter((provider) => provider.config.manualCommand === true)
+      .map((provider) => provider.id));
     const [discovered, builtin] = await Promise.all([
-      discoverKnownLocalProviders(), this.keylineAI.auth(true),
+      discoverKnownLocalProviders(manualIds), this.keylineAI.auth(true),
     ]);
     this.saveAiAvailability(builtin.status === "authenticated");
     const now = Date.now();
@@ -11560,6 +11567,7 @@ export class AgentEngine {
     const discoveredByPreset = new Map<string, RuntimeProviderRecord>();
     for (const entry of discovered) {
       const prior = entry.id ? existingById.get(entry.id) : undefined;
+      if (prior?.config.manualCommand === true) continue; // Saved while discovery was running.
       const mergedConfig = mergePreservedProviderConfig(entry.config ?? {}, prior?.config);
       const saved = this.store.workspace.upsertProvider({
         ...entry,
@@ -11576,7 +11584,9 @@ export class AgentEngine {
     const existingProviders = this.store.workspace.listProviders();
     for (const provider of existingProviders) {
       if (provider.id === KEYLINE_RUNTIME_ID || discoveredIds.has(provider.id)) continue;
-      if (KNOWN_LOCAL_PROVIDER_IDS.has(provider.id)) {
+      const manual = provider.config.manualCommand === true;
+      if (!manual && manualIds.has(provider.id)) continue; // Reset to automatic after this scan started.
+      if (!manual && KNOWN_LOCAL_PROVIDER_IDS.has(provider.id)) {
         if (!this.store.workspace.isProviderReferenced(provider.id)) {
           try {
             this.store.workspace.deleteProvider(provider.id);
@@ -11609,7 +11619,8 @@ export class AgentEngine {
         }
       } else {
         const probe = await probeLocalProvider(provider);
-        const siblingDiscovered = provider.preset ? discoveredByPreset.get(provider.preset) : undefined;
+        if (this.store.workspace.findProvider(provider.id)?.updatedAt !== provider.updatedAt) continue;
+        const siblingDiscovered = !manual && provider.preset ? discoveredByPreset.get(provider.preset) : undefined;
         const nextAvailable = probe.available || Boolean(siblingDiscovered?.available && !provider.command);
         this.store.workspace.upsertProvider({
           id: provider.id,

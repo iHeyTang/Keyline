@@ -9,6 +9,7 @@ import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline"
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
+import { probeRuntimeProvider } from "../shared/runtime-probe";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { FirstPartnerCard, type FirstPartnerEngine } from "./FirstPartnerCard";
@@ -33,7 +34,8 @@ interface FirstUseProps {
     edit: (workspace: Organization) => void;
   };
   onOpenDevice: (device: CloudDeviceView) => void;
-  onSettings: (page: "general" | "runtimes" | "account" | "services") => void;
+  configuringCli?: boolean;
+  onSettings: (page: "general" | "runtimes" | "account" | "services", from?: "cli") => void;
   onReady: (result: { orgId?: string; agentId?: string }) => void | Promise<void>;
 }
 
@@ -63,7 +65,7 @@ function Choice({ label, detail, icon, hint, online, selected, onClick }: {
 }
 
 /** Sign-in and local CLI setup share the same welcome screen. */
-export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queuedTitles, onOpenDevice, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
+export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queuedTitles, onOpenDevice, onSettings, configuringCli = false, onReady, legacy, onResumeCreation }: FirstUseProps) {
   const { tr, locale } = useI18n();
   const web = typeof document !== "undefined" && document.documentElement.dataset.webShell === "true";
   const [step, setStep] = useState<Step>("home");
@@ -125,21 +127,34 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   };
   const scan = useCallback(async () => {
     setScanning(true);
+    const request = scanInFlight.current ?? rpc<RuntimeProviderRecord[]>("runtime_discover");
+    scanInFlight.current = request;
     try {
-      scanInFlight.current ??= rpc<RuntimeProviderRecord[]>("runtime_discover");
-      const next = await scanInFlight.current;
-      if (mounted.current) setDetected(next);
+      const next = await request;
+      if (scanInFlight.current === request) setDetected(next);
     } finally {
-      scanInFlight.current = null;
-      if (mounted.current) setScanning(false);
+      if (scanInFlight.current === request) {
+        scanInFlight.current = null;
+        setScanning(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     mounted.current = true;
-    if (!web) void scan().catch(() => {});
-    return () => { mounted.current = false; };
-  }, [scan, web]);
+    return () => { mounted.current = false; scanInFlight.current = null; };
+  }, []);
+  useEffect(() => {
+    if (web) return;
+    if (configuringCli) {
+      // A scan started before installation must not replace the fresh result on return.
+      scanInFlight.current = null;
+      setDetected([]);
+      setScanning(true);
+      return;
+    }
+    void scan().catch(() => {});
+  }, [scan, web, configuringCli]);
   useEffect(() => {
     if (page.current) page.current.scrollTop = 0;
   }, [step]);
@@ -153,18 +168,24 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
       void invoke("agent_runtime_open_url", { url: login.authUrl }).catch(() => {});
     }
     if (login.status !== "running") {
-      if (login.status === "succeeded") setNeedsAuth("");
-      else if (login.error) setError(login.error);
+      // Recheck before launching another login, even if polling lost the result.
+      setNeedsAuth("");
+      if (login.status !== "succeeded" && login.error) setError(login.error);
       setLogin(undefined);
       return;
     }
     const timer = window.setTimeout(() => {
+      const update = (next: RuntimeLoginJob | null) => {
+        setLogin((active) => active !== login ? active : next ?? {
+          ...login, status: "failed",
+          error: tr("没能确认登录结果，请重新检查。", "Couldn’t verify sign-in. Check again."),
+        });
+      };
       void rpc<RuntimeLoginJob | null>("runtime_login_status", { jobId: login.jobId })
-        .then((next) => setLogin((active) => active === login ? next ?? undefined : active))
-        .catch(() => setLogin(undefined));
+        .then(update, () => update(null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [login]);
+  }, [login, tr]);
 
   const confirmPartner = () => run(tr("正在创建伙伴…", "Creating partner…"), async () => {
     if (step !== "partner" || !engine || firstPartnerValidationError(draft, locale)) return;
@@ -239,13 +260,18 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
       onSuccess: () => { void inspectAccount(); },
     });
   };
+  const openCliSettings = () => {
+    setNeedsAuth("");
+    setError("");
+    onSettings("runtimes", "cli");
+  };
   const continueCli = () => run(tr("正在检查本机 CLI…", "Checking your CLI…"), async () => {
     if (!selected) return;
     const scope = session.current;
     if (needsAuth === selected.id) {
       const entry = findRuntimeCatalogEntry(selected);
       if (entry?.authSpec?.mode !== "browser_oauth" && entry?.authSpec?.mode !== "device_or_qr") {
-        onSettings("runtimes");
+        openCliSettings();
         return;
       }
       openedLogin.current = "";
@@ -257,12 +283,19 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
     const auth = await rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: selected.id, force: true });
     if (scope !== session.current || !mounted.current) return;
     const state = auth.find((item) => item.providerId === selected.id);
-    if (!state) throw new Error(tr("找不到所选 CLI，请重新检查。", "Selected CLI no longer available. Check again."));
+    // Some tools cannot report sign-in status. Verify the executable itself before
+    // offering a card, since a missing command also reports "unknown".
+    const provider = state?.status === "unknown" ? await probeRuntimeProvider(rpc, selected.id) : selected;
+    if (scope !== session.current || !mounted.current) return;
+    if (!state || !provider?.available) {
+      setDetected(engines.filter(engine => engine.id !== selected.id));
+      throw new Error(tr("找不到所选 CLI，请重新检查。", "Selected CLI no longer available. Check again."));
+    }
     if (state.status === "unauthenticated") {
       setNeedsAuth(selected.id);
       return;
     }
-    setEngine({ provider: selected, unverified: state.status === "unknown" });
+    setEngine({ provider, unverified: state.status === "unknown" });
     go("partner");
   });
   const reviewBackup = (picked: File) => run(tr("正在检查备份…", "Inspecting backup…"), async () => {
@@ -399,8 +432,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
           {selected ? button(login ? tr("等待登录…", "Waiting for sign-in…")
             : needsAuth === selected.id ? tr("登录 {name}", "Sign in to {name}", { name: providerDisplayLabel(selected) })
             : tr("用 {name} 继续", "Continue with {name}", { name: providerDisplayLabel(selected) }),
-          continueCli, "primary", Boolean(login))
-            : button(tr("配置本机 CLI", "Configure a CLI"), () => onSettings("runtimes"), "primary")}
+          continueCli, "primary", Boolean(login) || scanning)
+            : button(tr("配置本机 CLI", "Configure a CLI"), openCliSettings, "primary", scanning)}
           {login?.deviceCode && <p>{login.deviceCode}</p>}
           {login?.qrDataUrl && <img className="kl-start-qr" src={login.qrDataUrl} alt={tr("扫码登录 CLI", "Scan to sign in to the CLI")} />}
           {login?.authUrl && button(tr("重新打开登录页", "Reopen sign-in page"), () => {
@@ -410,7 +443,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
         </div>
         <div className="kl-start-links">
           {button(retry, () => { setNeedsAuth(""); void run(tr("正在检测…", "Detecting…"), scan); }, "link", scanning || Boolean(login))}
-          {selected && button(tr("执行引擎设置", "Runtime settings"), () => onSettings("runtimes"), "link", Boolean(login))}
+          {selected && button(tr("执行引擎设置", "Runtime settings"), openCliSettings, "link", Boolean(login))}
           {button(aiLabel, account ? useAI : startLogin, "link", Boolean(login))}
         </div>
       </>;
@@ -513,6 +546,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
     }
   };
 
+  // Keep the selection, back stack and edited card in memory during runtime setup.
+  if (configuringCli) return null;
   return (
     <section ref={page} className="kl-first-use" data-step={step}>
       <fieldset disabled={Boolean(busy)} aria-busy={Boolean(busy)}>

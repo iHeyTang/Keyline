@@ -7,16 +7,17 @@ import * as jsx from "react/jsx-runtime";
 import * as catalog from "../../packages/agent/runtime-catalog.ts";
 import * as partner from "../../packages/agent/first-partner.ts";
 import * as cloud from "../shared/cloud-presentation.ts";
+import * as runtimeProbe from "../shared/runtime-probe.ts";
 import { trFor } from "../shared/i18n.ts";
 import * as model from "./first-use-model.ts";
 import * as picker from "./runtime-provider-picker.ts";
 
-const cli = { id: "rt:codex", kind: "cli_process", name: "Codex", available: true };
+const cli = { id: "rt:codex", kind: "cli_process", name: "Codex CLI", preset: "codex", available: true };
 const remote = { deviceId: "office", name: "Office Mac", platform: "darwin", online: true };
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise the stage and card callbacks together without a webview or real sign-in.
-function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
+function mount({ devices = [], quota = 50, auth = "authenticated", runtimes = [cli], available = true } = {}) {
   let cursor = 0;
   const slots = [], saved = [], opened = [], ready = [];
   const hooks = {
@@ -35,7 +36,8 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
   };
   async function invoke(_, { method, args }) {
     switch (method) {
-      case "runtime_discover": return [cli];
+      case "runtime_discover": return [...runtimes];
+      case "runtime_probe": return [{ provider: { ...cli, available }, probe: { available } }];
       case "first_use_account": return { userId: "me", deviceId: "here", devices, teamCount: 0 };
       case "cloud_entitlements_get": return { state: "ready", summary: { ai: { remainingPercent: quota } } };
       case "runtime_auth_status": return [{ providerId: args.providerId, status: auth }];
@@ -44,13 +46,19 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
     }
   }
   const props = {
-    providers: [cli], cloudStatus: { signedIn: false },
+    providers: [...runtimes], cloudStatus: { signedIn: false },
+    onSettings(page, from) {
+      assert.equal(page, "runtimes");
+      assert.equal(from, "cli");
+      props.configuringCli = true;
+    },
     onOpenDevice: d => opened.push(d.deviceId), onReady: result => ready.push(result.agentId),
   };
   const stubs = {
     react: hooks, "react/jsx-runtime": jsx, "@tauri-apps/api/core": { invoke },
     "../../packages/agent/runtime-catalog.ts": catalog, "../../packages/agent/first-partner.ts": partner,
     "./first-use-model": model, "./runtime-provider-picker": picker, "../shared/cloud-presentation": cloud,
+    "../shared/runtime-probe": runtimeProbe,
     "../shared/i18n": { useI18n: () => ({ locale: "zh-CN", tr: trFor.bind(null, "zh-CN") }) },
     "./PartnerAvatar": { PartnerAvatar: "img" }, "./RuntimeEngineIcon": { RuntimeEngineIcon: "svg" },
     "../shared/AccountAuthModal": { openKeylineAccountAuthModal({ onSuccess }) {
@@ -87,7 +95,14 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
     button.onClick();
     await tick();
   }
-  return { find, click, saved, opened, ready };
+  async function closeSettings() {
+    assert.equal(props.configuringCli, true);
+    assert.equal(find("选择本机 CLI"), undefined);
+    props.configuringCli = false;
+    find("选择本机 CLI");
+    await tick();
+  }
+  return { find, click, saved, opened, ready, closeSettings };
 }
 
 test("opening a remote computer does not create a local partner; only confirmed card edits are saved", async () => {
@@ -125,6 +140,40 @@ test("a local CLI can be used without signing in; blank names and Back never sav
   await click("确认创建");
   assert.equal(saved[0].runtimeProviderId, cli.id);
   assert.equal(saved[0].partner.name, "小鹿");
+});
+
+test("setting up a missing CLI returns to selection and preserves the edited card on later visits", async () => {
+  const runtimes = [];
+  const { find, click, saved, closeSettings } = mount({ runtimes });
+  await click("选择本机 CLI");
+  await click("配置本机 CLI");
+  runtimes.push(cli);
+  await closeSettings();
+  await click("用 Codex 继续");
+  find("first-partner-name").onChange({ target: { value: "小蓝" } });
+  find("first-partner-help").onChange({ target: { value: "整理周报" } });
+  await click("小天使");
+  await click("更换引擎");
+  await click("执行引擎设置");
+  runtimes.unshift({ ...cli, id: "rt:claude", name: "Claude Code", preset: "claude" });
+  await closeSettings();
+  await click("用 Codex 继续");
+  assert.equal(find("first-partner-name").value, "小蓝");
+  assert.equal(find("first-partner-help").value, "整理周报");
+  assert.equal(find("小天使")["aria-pressed"], true);
+  assert.equal(saved.length, 0);
+  await click("确认创建");
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].runtimeProviderId, cli.id);
+});
+
+test("an unavailable executable is not an unverified but usable CLI", async () => {
+  const { find, click, saved } = mount({ auth: "unknown", available: false });
+  await click("选择本机 CLI");
+  await click("用 Codex 继续");
+  assert.ok(find("配置本机 CLI"));
+  assert.equal(find("确认创建"), undefined);
+  assert.equal(saved.length, 0);
 });
 
 test("exhausted allowance and an unsigned CLI both stop before confirmation", async () => {
