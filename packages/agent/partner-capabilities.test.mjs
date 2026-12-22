@@ -359,6 +359,51 @@ test("syncAgentSkillsToWorkspace writes managed SKILL.md, prunes removed managed
   assert.equal(parsedMcp.mcpServers.remote.url, "https://example.com/mcp");
 });
 
+test("capability approval preserves the current turn's mode and any partner edits made while waiting", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-refresh-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const ws = store.workspace;
+  const bridge = new LocalMcpBridge(store, {
+    requestCapabilityGrant: async ({ agentId }) => {
+      const profile = ws.getAgent(agentId);
+      ws.upsertAgent({
+        ...profile, description: "Edited while approval was open",
+        executionSafetyMode: profile.name === "locked" ? "readonly" : "auto_approve",
+        mcpPolicy: { ...profile.mcpPolicy, memoryWrite: true },
+      });
+      return { status: "approved" };
+    },
+  });
+  onCleanup(() => bridge.close());
+  for (const [name, turnMode, expected] of [
+    ["auto", "auto_approve", "auto_approve"],
+    ["manual", "approve_high_risk", "approve_high_risk"],
+    ["locked", "auto_approve", "readonly"],
+  ]) {
+    const profile = ws.upsertAgent({
+      name, executionSafetyMode: "workspace_write", mcpPolicy: { extensions: false, memoryWrite: false },
+    });
+    const { token } = await bridge.issueToken({
+      runId: name, channelId: DEFAULT_CHANNEL_ID, agentId: profile.id, role: "worker",
+      agent: { ...profile, executionSafetyMode: turnMode }, piHostMode: "local", taskDir: dir, cwd: dir,
+    });
+    const grant = bridge.grants.get(token);
+    const response = await bridge.handleRpc(grant, "tools/call", {
+      name: "boss_request_capability", arguments: { capability: "extensions", reason: "Enable tools" },
+    });
+    assert.equal(JSON.parse(response.content[0].text).granted, true);
+    const saved = ws.getAgent(profile.id);
+    assert.equal(saved.executionSafetyMode, name === "locked" ? "readonly" : "auto_approve");
+    assert.equal(saved.description, "Edited while approval was open");
+    assert.equal(saved.mcpPolicy.memoryWrite, true);
+    assert.equal(grant.agent.mcpPolicy.extensions, true);
+    assert.equal(grant.agent.executionSafetyMode, expected);
+    bridge.refreshRunGrantAgent(name, { ...saved, executionSafetyMode: "full_auto" });
+    assert.equal(grant.agent.executionSafetyMode, expected, "a later refresh must not loosen the turn");
+  }
+});
+
 test("LocalMcpBridge gates partner provisioning on partnerAdmin and safely provisions skills, shared MCP, and seedFiles", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cap-");
   const store = new AgentStore(dir);

@@ -67,7 +67,7 @@ import {
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
-  type ExternalChannelLink, type HostToolResult,
+  type ExecutionSafetyMode, type ExternalChannelLink, type HostToolResult,
   type KtoolImportPreview, type MatterDocument, type MatterDocumentFormat, type MatterDocumentKind, type MatterDocumentStatus, type MatterWorkingLedger,
   type McpServerTransport, type PartnerCapabilityKey, type QuickActionAcceptsInput, type QuickActionKind, type QuickActionRunMode,
   type QuickActionTransform, type RelayRuntimeContext, type ReviewVerdict, type RuntimeModelCatalog,
@@ -181,6 +181,12 @@ export interface McpRunGrant {
   nativeToolAllowlist?: readonly string[];
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
+  piCommandPolicy?: {
+    mode: () => ExecutionSafetyMode;
+    request: (permission: import("../runtime-permissions.ts").RuntimePermissionRequest,
+      mode: ExecutionSafetyMode) => Promise<ApprovalDecisionResult>;
+  };
   hotContext?: McpHotContextHints;
   unlockedToolsets?: Set<McpToolsetId>;
 }
