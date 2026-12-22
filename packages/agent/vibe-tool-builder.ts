@@ -217,7 +217,7 @@ export async function draftVibeMicroTool(options: {
       "2. code 必须是标准 ESM，导出 `export default async function run(input, ctx)`（或 A2UI 交互工具导出**同步** `export function init(input, ctx)` 与 `export async function onAction(action, state, ctx)`），仅可使用 Node 内置模块（如 node:fs、node:path、node:os、node:crypto、node:sqlite），禁止任何第三方 npm 包或 shell exec。",
       "3. 如需本地持久化数据，优先使用宿主托管的同步 `ctx.storage`（`ctx.storage.get/set/delete/keys/getAll/clear`，也兼容 `await`）或在专属目录 `ctx.dataDir` 内自由读写文件/SQLite，绝不往宿主任意路径写数据。",
       "4. A2UI 体验规范：`init(input, ctx)` 强制为同步函数（禁止 `async` 或返回 Promise，禁止顶层 `await` 做网络/命令请求）；必须立即同步返回本地缓存（`ctx.storage.get(...)`）或清晰加载占位；若有网络请求/耗时任务，由插件自己在后台异步执行，完成后写入缓存并调用 `ctx.update(nextSurface)` 推送最新界面。",
-      "5. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。若需要定制交互展示，可在 `output.__a2ui` 返回 Keyline A2UI 声明 `{ rootId, components, dataModel }`（组件类型支持 Column/Row/SplitPane/Card/Toolbar/Tabs/Text/Badge/KeyValue/CodeBlock/JsonTree/DiffView/ImageView/List/Callout/EmptyState/TextField/TextArea/Select/Switch/Button），禁止返回原始 HTML。",
+      "5. 返回 `{ output: ... }`（可选 `artifacts: [{ name, mimeType, text }]`）。若需要定制交互展示，可在 `output.__a2ui` 返回 Keyline A2UI 声明 `{ rootId, components, dataModel }`（组件类型支持 Column/Row/Grid/SplitPane/Drawer/Card/Collapsible/Toolbar/Tabs/Divider/Text/Badge/KeyValue/CodeBlock/JsonTree/DiffView/ImageView/List/Callout/EmptyState/Table/Chart/Markdown/Progress/Timeline/TextField/TextArea/Select/Switch/CheckboxGroup/RadioGroup/Slider/Button/FileDrop），禁止返回原始 HTML。",
       "6. inputSchema 的 properties 每项都提供清晰的中文 title 和 description，便于自动生成易用表单。",
     ].join("\n");
 

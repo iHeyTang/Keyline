@@ -13,6 +13,7 @@ import {
   type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -46,7 +47,9 @@ import {
   type A2UIKeyValueItem,
   type A2UIKeyValueListValueStyle,
   type A2UIListItem,
+  type A2UIOption,
   type A2UISurfaceState,
+  type A2UITableCellAction,
   type A2UITableColumn,
   type A2UITimelineItem,
   type A2UITone,
@@ -67,6 +70,7 @@ import { normalizeChartHeight, visualKind } from "../panels/agent-visual-source"
 import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
 import { renderHighlightedCode } from "../shared/code-highlight";
 import { useI18n } from "../shared/i18n";
+import "../../packages/ui/checkbox.css";
 import "../../packages/ui/tooltip.css";
 import "../panels/agent-visual.css";
 import "./a2ui.css";
@@ -261,6 +265,40 @@ function renderGlyph(kind?: string): ReactNode {
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
           <circle cx="7.2" cy="7.2" r="4.5" />
           <path d="m10.8 10.8 2.8 2.8" />
+        </svg>
+      );
+    case "file":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 2.3h5.1L12.5 5.7v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.3a1 1 0 0 1 1-1Z" />
+          <path d="M9 2.4v3.4h3.4" />
+        </svg>
+      );
+    case "note":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.6" y="2.4" width="10.8" height="11.2" rx="1.8" />
+          <path d="M5.2 5.8h5.6M5.2 8.4h5.6M5.2 11h3.4" />
+        </svg>
+      );
+    case "link":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.7 9.3 9.3 6.7" />
+          <path d="M8.5 10.9 7.2 12.2a2.4 2.4 0 0 1-3.4-3.4l1.3-1.3" />
+          <path d="M7.5 5.1 8.8 3.8a2.4 2.4 0 0 1 3.4 3.4l-1.3 1.3" />
+        </svg>
+      );
+    case "spark":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6 8 2.2Z" />
+        </svg>
+      );
+    case "tool":
+      return (
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10.4 2.8a3.1 3.1 0 0 0-3.8 4.2L3 10.6a1.4 1.4 0 0 0 2 2l3.6-3.6a3.1 3.1 0 0 0 4.2-3.8l-1.7 1.7-1.6-1.6 1.7-1.7a3.2 3.2 0 0 0-.8-.8Z" />
         </svg>
       );
     case "text":
@@ -904,6 +942,17 @@ const A2UI_REMARK_PLUGINS: NonNullable<ComponentProps<typeof ReactMarkdown>["rem
   [remarkGfm, { singleTilde: false }],
 ];
 
+const a2uiMarkdownUrlTransform = (url: string, key: string): string => {
+  if (key === "href") {
+    return isSafeA2UIHref(url) ?? "";
+  }
+  const trimmed = url.trim();
+  if (/^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|svg\+xml);base64,)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+};
+
 const A2UIMarkdownContext = createContext<{
   onOpenLink?: (href: string) => void;
 }>({});
@@ -1011,6 +1060,7 @@ function A2UIMarkdownView({
               <ReactMarkdown
                 key={`md-seg-${idx}`}
                 skipHtml
+                urlTransform={a2uiMarkdownUrlTransform}
                 remarkPlugins={A2UI_REMARK_PLUGINS}
                 components={A2UI_MARKDOWN_COMPONENTS}
               >
@@ -1021,6 +1071,7 @@ function A2UIMarkdownView({
         ) : (
           <ReactMarkdown
             skipHtml
+            urlTransform={a2uiMarkdownUrlTransform}
             remarkPlugins={A2UI_REMARK_PLUGINS}
             components={A2UI_MARKDOWN_COMPONENTS}
           >
@@ -1134,6 +1185,222 @@ function A2UICollapsibleView({
           {children}
         </div>
       )}
+    </div>
+  );
+}
+
+function A2UISplitPaneView({
+  left,
+  right,
+  ratio,
+  direction = "horizontal",
+  minLeftPx,
+  minRightPx,
+  resizable = false,
+}: {
+  left: ReactNode;
+  right: ReactNode;
+  ratio?: number;
+  direction?: "horizontal" | "vertical";
+  minLeftPx?: number;
+  minRightPx?: number;
+  resizable?: boolean;
+}) {
+  const { tr } = useI18n();
+  const baseRatio = Math.max(0.2, Math.min(0.8, typeof ratio === "number" && Number.isFinite(ratio) ? ratio : 0.5));
+  const [currentRatio, setCurrentRatio] = useState(baseRatio);
+  const [dragging, setDragging] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCurrentRatio(baseRatio);
+  }, [baseRatio]);
+
+  const cleanMinLeft = typeof minLeftPx === "number" && Number.isFinite(minLeftPx) && minLeftPx > 0
+    ? Math.round(minLeftPx)
+    : undefined;
+  const cleanMinRight = typeof minRightPx === "number" && Number.isFinite(minRightPx) && minRightPx > 0
+    ? Math.round(minRightPx)
+    : undefined;
+
+  const clampRatio = useCallback((next: number, containerSize?: number) => {
+    let minR = 0.15;
+    let maxR = 0.85;
+    if (containerSize && containerSize > 0) {
+      if (cleanMinLeft) minR = Math.max(minR, Math.min(0.8, cleanMinLeft / containerSize));
+      if (cleanMinRight) maxR = Math.min(maxR, Math.max(0.2, 1 - cleanMinRight / containerSize));
+      if (minR > maxR) {
+        const mid = (minR + maxR) / 2;
+        minR = mid;
+        maxR = mid;
+      }
+    }
+    return Math.max(minR, Math.min(maxR, next));
+  }, [cleanMinLeft, cleanMinRight]);
+
+  const updateFromPointer = useCallback((clientX: number, clientY: number) => {
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const size = direction === "vertical" ? rect.height : rect.width;
+    if (size <= 0) return;
+    const offset = direction === "vertical" ? (clientY - rect.top) : (clientX - rect.left);
+    setCurrentRatio(clampRatio(offset / size, size));
+  }, [clampRatio, direction]);
+
+  const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!resizable) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setDragging(true);
+    updateFromPointer(e.clientX, e.clientY);
+  };
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    updateFromPointer(e.clientX, e.clientY);
+  };
+
+  const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    setDragging(false);
+  };
+
+  const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!resizable) return;
+    const decKey = direction === "vertical" ? "ArrowUp" : "ArrowLeft";
+    const incKey = direction === "vertical" ? "ArrowDown" : "ArrowRight";
+    const el = containerRef.current;
+    const rect = el?.getBoundingClientRect();
+    const size = rect ? (direction === "vertical" ? rect.height : rect.width) : undefined;
+    if (e.key === decKey) {
+      e.preventDefault();
+      setCurrentRatio((prev) => clampRatio(prev - 0.05, size));
+    } else if (e.key === incKey) {
+      e.preventDefault();
+      setCurrentRatio((prev) => clampRatio(prev + 0.05, size));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setCurrentRatio(clampRatio(0.15, size));
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setCurrentRatio(clampRatio(0.85, size));
+    }
+  };
+
+  const activeRatio = resizable ? currentRatio : baseRatio;
+  const style = {
+    "--a2ui-split-left": `${activeRatio}fr`,
+    "--a2ui-split-right": `${1 - activeRatio}fr`,
+    ...(cleanMinLeft !== undefined ? { "--a2ui-split-min-left": `${cleanMinLeft}px` } : {}),
+    ...(cleanMinRight !== undefined ? { "--a2ui-split-min-right": `${cleanMinRight}px` } : {}),
+  } as CSSProperties;
+
+  return (
+    <div
+      ref={containerRef}
+      className="a2ui-split"
+      data-dir={direction}
+      data-resizable={resizable ? "true" : undefined}
+      data-dragging={dragging ? "true" : undefined}
+      style={style}
+    >
+      <div className="a2ui-split-pane">{left}</div>
+      {resizable && (
+        <div
+          role="separator"
+          tabIndex={0}
+          className="a2ui-split-handle"
+          aria-label={tr("拖动调整分栏比例", "Drag to resize split panes")}
+          aria-orientation={direction === "vertical" ? "horizontal" : "vertical"}
+          aria-valuemin={15}
+          aria-valuemax={85}
+          aria-valuenow={Math.round(activeRatio * 100)}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onDoubleClick={() => setCurrentRatio(baseRatio)}
+          onKeyDown={handleKeyDown}
+        />
+      )}
+      <div className="a2ui-split-pane">{right}</div>
+    </div>
+  );
+}
+
+function A2UIDrawerView({
+  open,
+  title,
+  subtitle,
+  side = "right",
+  width,
+  onClose,
+  footer,
+  children,
+}: {
+  open: boolean;
+  title?: string;
+  subtitle?: string;
+  side?: "right" | "bottom";
+  width?: number;
+  onClose: () => void;
+  footer?: ReactNode;
+  children?: ReactNode;
+}) {
+  const { tr } = useI18n();
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  const effectiveSide = side === "bottom" ? "bottom" : "right";
+  const clampedWidth = typeof width === "number" && Number.isFinite(width) && width > 0
+    ? Math.max(240, Math.min(720, Math.round(width)))
+    : undefined;
+  const panelStyle = effectiveSide === "right" && clampedWidth
+    ? ({ "--a2ui-drawer-width": `${clampedWidth}px` } as CSSProperties)
+    : undefined;
+
+  return (
+    <div
+      className="a2ui-drawer-backdrop"
+      data-side={effectiveSide}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || tr("详情面板", "Details drawer")}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <aside className="a2ui-drawer-panel" data-side={effectiveSide} style={panelStyle}>
+        <header className="a2ui-drawer-head">
+          <div className="a2ui-drawer-head-copy">
+            {title && <div className="a2ui-drawer-title">{title}</div>}
+            {subtitle && <div className="a2ui-drawer-sub">{subtitle}</div>}
+          </div>
+          <Button
+            variant="text"
+            size="small"
+            aria-label={tr("关闭抽屉", "Close drawer")}
+            onClick={onClose}
+          >
+            ×
+          </Button>
+        </header>
+        <div className="a2ui-drawer-body">{children}</div>
+        {footer && <footer className="a2ui-drawer-footer">{footer}</footer>}
+      </aside>
     </div>
   );
 }
@@ -1255,22 +1522,89 @@ export function KeylineA2UIRenderer({
         );
       }
 
-      case "SplitPane": {
-        const ratio = Math.max(0.2, Math.min(0.8, comp.ratio ?? 0.5));
+      case "Grid": {
+        const cols = typeof comp.columns === "number" && Number.isFinite(comp.columns)
+          ? Math.max(1, Math.min(6, Math.floor(comp.columns)))
+          : "auto";
+        const minW = typeof comp.minItemWidth === "number" && Number.isFinite(comp.minItemWidth) && comp.minItemWidth > 0
+          ? Math.max(80, Math.min(600, Math.round(comp.minItemWidth)))
+          : undefined;
+        const cls = [
+          "a2ui-grid",
+          `a2ui-gap-${comp.gap ?? "sm"}`,
+          `a2ui-pad-${comp.padding ?? "none"}`,
+          comp.align ? `a2ui-align-${comp.align}` : "",
+          comp.grow ? "a2ui-grow" : "",
+        ].filter(Boolean).join(" ");
         const style = {
-          "--a2ui-split-left": `${ratio}fr`,
-          "--a2ui-split-right": `${1 - ratio}fr`,
-        } as React.CSSProperties;
+          ...(typeof cols === "number" ? { "--a2ui-grid-cols": String(cols) } : {}),
+          ...(minW !== undefined ? { "--a2ui-grid-min": `${minW}px` } : {}),
+        } as CSSProperties;
+        const children = Array.isArray(comp.children) ? comp.children : [];
         return (
           <div
             key={comp.id}
-            className="a2ui-split"
-            data-dir={comp.direction ?? "horizontal"}
+            className={cls}
+            data-cols={typeof cols === "number" ? String(cols) : "auto"}
+            data-has-min={minW !== undefined ? "true" : undefined}
             style={style}
           >
-            <div className="a2ui-split-pane">{renderNode(comp.leftId, nextVisited)}</div>
-            <div className="a2ui-split-pane">{renderNode(comp.rightId, nextVisited)}</div>
+            {children.map((cid) => renderNode(cid, nextVisited))}
           </div>
+        );
+      }
+
+      case "SplitPane": {
+        return (
+          <A2UISplitPaneView
+            key={comp.id}
+            left={renderNode(comp.leftId, nextVisited)}
+            right={renderNode(comp.rightId, nextVisited)}
+            ratio={comp.ratio}
+            direction={comp.direction ?? "horizontal"}
+            minLeftPx={comp.minLeftPx}
+            minRightPx={comp.minRightPx}
+            resizable={comp.resizable === true}
+          />
+        );
+      }
+
+      case "Drawer": {
+        const isOpen = Boolean(resolveA2UIValue<boolean>(comp.open, dm));
+        const boundOpen = isPathBinding(comp.open) ? comp.open.path : undefined;
+        const title = resolveA2UIText(comp.title, dm);
+        const subtitle = resolveA2UIText(comp.subtitle, dm);
+        const handleClose = () => {
+          const nextDm = boundOpen ? setDataAtPath(latestDataRef.current, boundOpen, false) : latestDataRef.current;
+          if (boundOpen) {
+            latestDataRef.current = nextDm;
+            onDataChange(nextDm);
+          }
+          if (comp.closeAction) {
+            triggerAction(comp.id, comp.closeAction, nextDm, { open: false });
+          }
+        };
+        const childNodes = isOpen
+          ? (Array.isArray(comp.children) ? comp.children : []).map((cid) => renderNode(cid, nextVisited))
+          : null;
+        const footerNodes = isOpen
+          ? (Array.isArray(comp.footerIds) ? comp.footerIds : [])
+              .map((cid) => renderNode(cid, nextVisited))
+              .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node))
+          : [];
+        return (
+          <A2UIDrawerView
+            key={comp.id}
+            open={isOpen}
+            title={title}
+            subtitle={subtitle}
+            side={comp.side}
+            width={comp.width}
+            onClose={handleClose}
+            footer={footerNodes.length > 0 ? footerNodes : undefined}
+          >
+            {childNodes}
+          </A2UIDrawerView>
         );
       }
 
@@ -1378,7 +1712,8 @@ export function KeylineA2UIRenderer({
       case "Tabs": {
         const activeVal = resolveA2UIText(comp.value, dm) ?? "";
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
-        const options = Array.isArray(comp.options) ? comp.options : [];
+        const rawOptions = resolveA2UIValue<A2UIOption[]>(comp.options, dm);
+        const options = Array.isArray(rawOptions) ? rawOptions : [];
         return (
           <div key={comp.id} className="a2ui-tabs-wrap">
             <SegmentedCapsule>
@@ -1611,8 +1946,8 @@ export function KeylineA2UIRenderer({
             maxHeight={comp.maxHeight}
             grow={comp.grow}
             emptyText={coerceA2UIText(comp.emptyText)}
-            autoFormat={inline}
-            showHeaderBar={inline}
+            autoFormat={comp.autoFormat ?? inline}
+            showHeaderBar={comp.showHeaderBar ?? inline}
           />
         );
       }
@@ -1686,7 +2021,11 @@ export function KeylineA2UIRenderer({
                   className="a2ui-image-img"
                   src={src}
                   alt={coerceA2UIText(comp.alt) || tr("预览图片", "Preview image")}
-                  style={comp.maxHeight ? { maxHeight: comp.maxHeight } : undefined}
+                  data-fit={comp.fit ?? "contain"}
+                  style={{
+                    ...(comp.maxHeight ? { maxHeight: comp.maxHeight } : {}),
+                    ...(comp.fit ? { objectFit: comp.fit } : {}),
+                  }}
                 />
               )
             ) : (
@@ -1906,8 +2245,10 @@ export function KeylineA2UIRenderer({
 
       case "TextField": {
         const val = resolveA2UIText(comp.value, dm) ?? "";
-        const fieldLabel = coerceA2UIText(comp.label);
+        const fieldLabel = resolveA2UIText(comp.label, dm);
         const placeholder = coerceA2UIText(comp.placeholder);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
         const isSearch = comp.inputType === "search";
         const isPassword = comp.inputType === "password";
@@ -1927,6 +2268,8 @@ export function KeylineA2UIRenderer({
           <TextField
             type={isSearch ? "text" : (comp.inputType ?? "text")}
             value={val}
+            disabled={disabled}
+            aria-invalid={errorMsg ? true : undefined}
             autoFocus={comp.autoFocus}
             autoComplete={isPassword ? "new-password" : undefined}
             placeholder={placeholder}
@@ -1934,7 +2277,7 @@ export function KeylineA2UIRenderer({
             style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}
             onChange={(e) => updateVal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && comp.submitAction) {
+              if (e.key === "Enter" && comp.submitAction && !disabled) {
                 e.preventDefault();
                 triggerAction(comp.id, comp.submitAction, latestDataRef.current, { value: val });
               }
@@ -1943,11 +2286,11 @@ export function KeylineA2UIRenderer({
         );
 
         if (isSearch) {
-          return (
-            <div key={comp.id} className="a2ui-search-box">
+          const searchBox = (
+            <div key={fieldLabel || errorMsg || comp.grow ? undefined : comp.id} className="a2ui-search-box" data-invalid={errorMsg ? "true" : undefined}>
               <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
               {inputNode}
-              {comp.clearable && val && (
+              {comp.clearable && val && !disabled && (
                 <Tooltip className="a2ui-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
@@ -1962,12 +2305,40 @@ export function KeylineA2UIRenderer({
               )}
             </div>
           );
+          if (!fieldLabel && !errorMsg && !comp.grow) {
+            return searchBox;
+          }
+          return (
+            <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`} data-invalid={errorMsg ? "true" : undefined}>
+              {fieldLabel && <label className="a2ui-field-label">{fieldLabel}</label>}
+              {searchBox}
+              {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
+            </div>
+          );
         }
 
-        return (
-          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`}>
-            {fieldLabel && <label className="a2ui-field-label">{fieldLabel}</label>}
+        const fieldInput = comp.clearable && val && !disabled ? (
+          <div className="a2ui-input-clearable-wrap">
             {inputNode}
+            <Tooltip className="a2ui-search-clear-anchor" content={tr("清空输入", "Clear input")} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="a2ui-search-clear"
+                aria-label={tr("清空输入", "Clear input")}
+                onClick={() => updateVal("")}
+              >
+                ×
+              </button>
+            )} />
+          </div>
+        ) : inputNode;
+
+        return (
+          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`} data-invalid={errorMsg ? "true" : undefined}>
+            {fieldLabel && <label className="a2ui-field-label">{fieldLabel}</label>}
+            {fieldInput}
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
           </div>
         );
       }
@@ -1977,10 +2348,12 @@ export function KeylineA2UIRenderer({
         const label = resolveA2UIText(comp.label, dm);
         const meta = resolveA2UIText(comp.meta, dm);
         const placeholder = coerceA2UIText(comp.placeholder);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
 
         return (
-          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`}>
+          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`} data-invalid={errorMsg ? "true" : undefined}>
             {(label || meta) && (
               <div className="a2ui-field-header">
                 {label && <label className="a2ui-field-label">{label}</label>}
@@ -1991,6 +2364,8 @@ export function KeylineA2UIRenderer({
               className="a2ui-textarea"
               rows={comp.rows ?? 5}
               readOnly={comp.readOnly}
+              disabled={disabled}
+              aria-invalid={errorMsg ? true : undefined}
               spellCheck={false}
               data-mono={comp.mono ? "true" : undefined}
               data-grow={comp.grow ? "true" : undefined}
@@ -2008,22 +2383,30 @@ export function KeylineA2UIRenderer({
                 }
               }}
             />
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
           </div>
         );
       }
 
       case "Select": {
         const val = resolveA2UIText(comp.value, dm) ?? "";
+        const fieldLabel = resolveA2UIText(comp.label, dm);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
         const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
-        const options = Array.isArray(comp.options) ? comp.options : [];
+        const rawOptions = resolveA2UIValue<A2UIOption[]>(comp.options, dm);
+        const options = Array.isArray(rawOptions) ? rawOptions : [];
         const selectedLabel = coerceA2UIText(options.find((o) => o?.value === val)?.label) ?? val;
-        return (
+        const wrapField = Boolean(comp.showLabel || errorMsg || comp.grow);
+        const selectNode = (
           <CapsuleSelect
-            key={comp.id}
+            key={wrapField ? undefined : comp.id}
             variant="compact"
             value={val}
+            disabled={disabled}
+            aria-invalid={errorMsg ? true : undefined}
             selectedLabel={selectedLabel}
-            aria-label={coerceA2UIText(comp.label) || tr("选择", "Select")}
+            aria-label={fieldLabel || tr("选择", "Select")}
             onChange={(e) => {
               const nextVal = e.target.value;
               const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
@@ -2043,16 +2426,28 @@ export function KeylineA2UIRenderer({
             })}
           </CapsuleSelect>
         );
+        if (!wrapField) return selectNode;
+        return (
+          <div key={comp.id} className={`a2ui-field-wrap${comp.grow ? " a2ui-grow" : ""}`} data-invalid={errorMsg ? "true" : undefined}>
+            {comp.showLabel && fieldLabel && <label className="a2ui-field-label">{fieldLabel}</label>}
+            {selectNode}
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
+          </div>
+        );
       }
 
       case "Switch": {
         const checked = Boolean(resolveA2UIValue<boolean>(comp.checked, dm));
         const label = resolveA2UIText(comp.label, dm);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
         const boundPath = isPathBinding(comp.checked) ? comp.checked.path : undefined;
-        return (
-          <label key={comp.id} className="a2ui-switch-label">
+        const switchNode = (
+          <label key={errorMsg ? undefined : comp.id} className="a2ui-switch-label" data-disabled={disabled ? "true" : undefined}>
             <Switch
               checked={checked}
+              disabled={disabled}
+              aria-invalid={errorMsg ? true : undefined}
               aria-label={label || tr("开关", "Toggle")}
               onChange={(e) => {
                 const nextVal = e.target.checked;
@@ -2068,6 +2463,183 @@ export function KeylineA2UIRenderer({
             />
             {label && <span>{label}</span>}
           </label>
+        );
+        if (!errorMsg) return switchNode;
+        return (
+          <div key={comp.id} className="a2ui-field-wrap" data-invalid="true">
+            {switchNode}
+            <div className="a2ui-field-error" role="alert">{errorMsg}</div>
+          </div>
+        );
+      }
+
+      case "CheckboxGroup": {
+        const rawVals = resolveA2UIValue<string[]>(comp.values, dm);
+        const selected = Array.isArray(rawVals) ? rawVals.map((v) => String(v)) : [];
+        const selectedSet = new Set(selected);
+        const rawOptions = resolveA2UIValue<A2UIOption[]>(comp.options, dm);
+        const options = Array.isArray(rawOptions) ? rawOptions : [];
+        const label = resolveA2UIText(comp.label, dm);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
+        const boundPath = isPathBinding(comp.values) ? comp.values.path : undefined;
+
+        return (
+          <div
+            key={comp.id}
+            className="a2ui-field-wrap"
+            role="group"
+            aria-label={label || undefined}
+            data-invalid={errorMsg ? "true" : undefined}
+          >
+            {label && <span className="a2ui-field-label">{label}</span>}
+            <div className="a2ui-choice-group" data-dir={comp.direction ?? "vertical"}>
+              {options.map((opt, idx) => {
+                const optValue = coerceA2UIText(opt?.value) ?? String(idx);
+                const optLabel = coerceA2UIText(opt?.label) ?? optValue;
+                const isChecked = selectedSet.has(optValue);
+                return (
+                  <label key={optValue} className="a2ui-choice-item" data-disabled={disabled ? "true" : undefined}>
+                    <input
+                      type="checkbox"
+                      className="keyline-checkbox"
+                      checked={isChecked}
+                      disabled={disabled}
+                      onChange={(e) => {
+                        const nowChecked = e.target.checked;
+                        const nextValues = nowChecked
+                          ? (selectedSet.has(optValue) ? selected : [...selected, optValue])
+                          : selected.filter((v) => v !== optValue);
+                        const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextValues) : dm;
+                        if (boundPath) {
+                          latestDataRef.current = nextDm;
+                          onDataChange(nextDm);
+                        }
+                        if (comp.changeAction) {
+                          triggerAction(comp.id, comp.changeAction, nextDm, {
+                            values: nextValues,
+                            toggled: optValue,
+                            checked: nowChecked,
+                          });
+                        }
+                      }}
+                    />
+                    <span className="a2ui-choice-label">{optLabel}</span>
+                    {typeof opt?.count === "number" && (
+                      <span className="a2ui-tab-count">{opt.count}</span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
+          </div>
+        );
+      }
+
+      case "RadioGroup": {
+        const currentVal = resolveA2UIText(comp.value, dm) ?? "";
+        const rawOptions = resolveA2UIValue<A2UIOption[]>(comp.options, dm);
+        const options = Array.isArray(rawOptions) ? rawOptions : [];
+        const label = resolveA2UIText(comp.label, dm);
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+        const radioName = `${surface.surfaceId}-${comp.id}`;
+
+        return (
+          <div
+            key={comp.id}
+            className="a2ui-field-wrap"
+            role="radiogroup"
+            aria-label={label || undefined}
+            data-invalid={errorMsg ? "true" : undefined}
+          >
+            {label && <span className="a2ui-field-label">{label}</span>}
+            <div className="a2ui-choice-group" data-dir={comp.direction ?? "vertical"}>
+              {options.map((opt, idx) => {
+                const optValue = coerceA2UIText(opt?.value) ?? String(idx);
+                const optLabel = coerceA2UIText(opt?.label) ?? optValue;
+                return (
+                  <label key={optValue} className="a2ui-choice-item" data-disabled={disabled ? "true" : undefined}>
+                    <input
+                      type="radio"
+                      className="a2ui-radio"
+                      name={radioName}
+                      value={optValue}
+                      checked={currentVal === optValue}
+                      disabled={disabled}
+                      onChange={() => {
+                        const nextDm = boundPath ? setDataAtPath(dm, boundPath, optValue) : dm;
+                        if (boundPath) {
+                          latestDataRef.current = nextDm;
+                          onDataChange(nextDm);
+                        }
+                        if (comp.changeAction) {
+                          triggerAction(comp.id, comp.changeAction, nextDm, { value: optValue });
+                        }
+                      }}
+                    />
+                    <span className="a2ui-choice-label">{optLabel}</span>
+                    {typeof opt?.count === "number" && (
+                      <span className="a2ui-tab-count">{opt.count}</span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
+          </div>
+        );
+      }
+
+      case "Slider": {
+        const min = typeof comp.min === "number" && Number.isFinite(comp.min) ? comp.min : 0;
+        const rawMax = typeof comp.max === "number" && Number.isFinite(comp.max) ? comp.max : 100;
+        const max = rawMax > min ? rawMax : min + 100;
+        const step = typeof comp.step === "number" && Number.isFinite(comp.step) && comp.step > 0 ? comp.step : 1;
+        const rawVal = Number(resolveA2UIValue<number>(comp.value, dm));
+        const val = Number.isFinite(rawVal) ? Math.max(min, Math.min(max, rawVal)) : min;
+        const label = resolveA2UIText(comp.label, dm);
+        const unit = coerceA2UIText(comp.unit) ?? "";
+        const disabled = Boolean(resolveA2UIValue<boolean>(comp.disabled, dm));
+        const errorMsg = resolveA2UIText(comp.error, dm);
+        const showValue = comp.showValue !== false;
+        const boundPath = isPathBinding(comp.value) ? comp.value.path : undefined;
+
+        return (
+          <div key={comp.id} className="a2ui-field-wrap" data-invalid={errorMsg ? "true" : undefined}>
+            {(label || showValue) && (
+              <div className="a2ui-field-header">
+                {label ? <label className="a2ui-field-label">{label}</label> : <span />}
+                {showValue && <span className="a2ui-field-meta">{val}{unit}</span>}
+              </div>
+            )}
+            <input
+              type="range"
+              className="a2ui-slider-input"
+              min={min}
+              max={max}
+              step={step}
+              value={val}
+              disabled={disabled}
+              aria-label={label || tr("滑动调节", "Slider")}
+              aria-invalid={errorMsg ? true : undefined}
+              onChange={(e) => {
+                const nextNum = Number(e.target.value);
+                if (!Number.isFinite(nextNum)) return;
+                const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextNum) : dm;
+                if (boundPath) {
+                  latestDataRef.current = nextDm;
+                  onDataChange(nextDm);
+                }
+                if (comp.changeAction) {
+                  scheduleAction(comp.id, comp.changeAction, nextDm, comp.debounceMs ?? 60, { value: nextNum });
+                }
+              }}
+            />
+            {errorMsg && <div className="a2ui-field-error" role="alert">{errorMsg}</div>}
+          </div>
         );
       }
 
@@ -2146,17 +2718,32 @@ export function KeylineA2UIRenderer({
       }
 
       case "Table": {
-        const columns = Array.isArray(comp.columns) ? comp.columns : [];
+        const rawColumns = resolveA2UIValue<A2UITableColumn[]>(comp.columns, dm);
+        const columns = Array.isArray(rawColumns)
+          ? rawColumns.filter((c): c is A2UITableColumn => Boolean(c && typeof c === "object" && typeof c.key === "string"))
+          : [];
         const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
         const rows = Array.isArray(rawRows)
           ? rawRows.filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object" && !Array.isArray(r)))
           : [];
+        const boundSelectedId = isPathBinding(comp.selectedId) ? comp.selectedId.path : undefined;
+        const selectable = comp.selectable === true || comp.selectedIds !== undefined;
+        const rawSelectedIds = resolveA2UIValue<string[]>(comp.selectedIds, dm);
+        const selectedIds = Array.isArray(rawSelectedIds) ? rawSelectedIds.map((v) => String(v)) : [];
+        const boundSelectedIds = isPathBinding(comp.selectedIds) ? comp.selectedIds.path : undefined;
+        const pageSize = typeof comp.pageSize === "number" && Number.isFinite(comp.pageSize) && comp.pageSize >= 1
+          ? Math.floor(comp.pageSize)
+          : undefined;
+
         return (
           <A2UITableView
             key={comp.id}
             columns={columns}
             rows={rows}
             selectedId={resolveA2UIText(comp.selectedId, dm)}
+            selectable={selectable}
+            selectedIds={selectedIds}
+            pageSize={pageSize}
             rowHeight={typeof comp.rowHeight === "number" && Number.isFinite(comp.rowHeight) && comp.rowHeight >= 1
               ? comp.rowHeight
               : undefined}
@@ -2166,8 +2753,30 @@ export function KeylineA2UIRenderer({
             emptyText={coerceA2UIText(comp.emptyText)}
             maxHeight={comp.maxHeight}
             grow={comp.grow}
+            busy={busy}
             onOpenLink={onOpenLink}
-            onRowClick={comp.rowAction ? (row, index) => triggerAction(comp.id, comp.rowAction!, dm, { row, index }) : undefined}
+            onRowClick={comp.rowAction ? (row, index) => {
+              const rowId = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : undefined;
+              const nextDm = boundSelectedId && rowId !== undefined ? setDataAtPath(dm, boundSelectedId, rowId) : dm;
+              if (boundSelectedId && rowId !== undefined) {
+                latestDataRef.current = nextDm;
+                onDataChange(nextDm);
+              }
+              triggerAction(comp.id, comp.rowAction!, nextDm, { row, index });
+            } : undefined}
+            onSelectionChange={selectable ? (nextIds, selectedRows) => {
+              const nextDm = boundSelectedIds ? setDataAtPath(dm, boundSelectedIds, nextIds) : dm;
+              if (boundSelectedIds) {
+                latestDataRef.current = nextDm;
+                onDataChange(nextDm);
+              }
+              if (comp.selectAction) {
+                triggerAction(comp.id, comp.selectAction, nextDm, { selectedIds: nextIds, selectedRows });
+              }
+            } : undefined}
+            onCellAction={(spec, row, index, column) => {
+              triggerAction(comp.id, spec, dm, { row, index, column });
+            }}
           />
         );
       }
@@ -2292,14 +2901,63 @@ export function KeylineA2UIRenderer({
   );
 }
 
+function parseTableCellActions(cellObj: Record<string, unknown> | null): A2UITableCellAction[] {
+  if (!cellObj) return [];
+  if (Array.isArray(cellObj.actions)) {
+    const out: A2UITableCellAction[] = [];
+    for (const item of cellObj.actions) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const rec = item as Record<string, unknown>;
+      const act = rec.action as A2UIActionSpec | undefined;
+      if (!act || typeof act !== "object" || typeof act.name !== "string" || !act.name.trim()) continue;
+      out.push({
+        label: coerceA2UIText(rec.label ?? rec.text ?? rec.title) ?? act.name,
+        action: act,
+        variant: rec.variant === "filled" || rec.variant === "capsule" || rec.variant === "glass" || rec.variant === "text"
+          ? rec.variant
+          : "text",
+        tone: rec.tone === "danger" ? "danger" : "default",
+        disabled: Boolean(rec.disabled),
+      });
+    }
+    return out;
+  }
+  const singleAct = cellObj.action as A2UIActionSpec | undefined;
+  if (singleAct && typeof singleAct === "object" && typeof singleAct.name === "string" && singleAct.name.trim()) {
+    return [{
+      label: coerceA2UIText(cellObj.label ?? cellObj.text ?? cellObj.title) ?? singleAct.name,
+      action: singleAct,
+      variant: cellObj.variant === "filled" || cellObj.variant === "capsule" || cellObj.variant === "glass" || cellObj.variant === "text"
+        ? cellObj.variant
+        : "text",
+      tone: cellObj.tone === "danger" ? "danger" : "default",
+      disabled: Boolean(cellObj.disabled),
+    }];
+  }
+  return [];
+}
+
 function extractA2UITableCellText(raw: unknown): string {
-  return coerceA2UIText(raw) ?? "";
+  const direct = coerceA2UIText(raw);
+  if (direct !== undefined) return direct;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const acts = parseTableCellActions(raw as Record<string, unknown>);
+    if (acts.length > 0) return acts.map((a) => a.label).join(" ");
+  }
+  return "";
+}
+
+function getTableRowId(row: Record<string, unknown>, idx: number): string {
+  return typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : String(idx);
 }
 
 function A2UITableView({
   columns,
   rows,
   selectedId,
+  selectable = false,
+  selectedIds = [],
+  pageSize,
   rowHeight,
   searchable,
   sortable,
@@ -2307,12 +2965,18 @@ function A2UITableView({
   emptyText,
   maxHeight,
   grow,
+  busy = false,
   onOpenLink,
   onRowClick,
+  onSelectionChange,
+  onCellAction,
 }: {
   columns: A2UITableColumn[];
   rows: Record<string, unknown>[];
   selectedId?: string;
+  selectable?: boolean;
+  selectedIds?: string[];
+  pageSize?: number;
   rowHeight?: number;
   searchable?: boolean;
   sortable?: boolean;
@@ -2320,18 +2984,23 @@ function A2UITableView({
   emptyText?: string;
   maxHeight?: number;
   grow?: boolean;
+  busy?: boolean;
   onOpenLink?: (href: string) => void;
   onRowClick?: (row: Record<string, unknown>, index: number) => void;
+  onSelectionChange?: (nextSelectedIds: string[], selectedRows: Record<string, unknown>[]) => void;
+  onCellAction?: (spec: A2UIActionSpec, row: Record<string, unknown>, index: number, column: string) => void;
 }) {
   const { tr } = useI18n();
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
+  const [page, setPage] = useState(0);
+  const selectAllRef = useRef<HTMLInputElement>(null);
   const fixedRows = rowHeight !== undefined;
 
   const visibleRows = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    let list = rows.map((row, idx) => ({ row, idx }));
+    let list = rows.map((row, idx) => ({ row, idx, rowId: getTableRowId(row, idx) }));
     if (q) {
       list = list.filter(({ row }) =>
         columns.some((col) => extractA2UITableCellText(row[col.key]).toLowerCase().includes(q)),
@@ -2354,6 +3023,58 @@ function A2UITableView({
     }
     return list;
   }, [rows, columns, filter, sortKey, sortAsc]);
+
+  const totalPages = pageSize ? Math.max(1, Math.ceil(visibleRows.length / pageSize)) : 1;
+  const clampedPage = Math.min(page, totalPages - 1);
+  useEffect(() => {
+    if (page !== clampedPage) setPage(clampedPage);
+  }, [page, clampedPage]);
+
+  const displayedRows = useMemo(() => {
+    if (!pageSize) return visibleRows;
+    const start = clampedPage * pageSize;
+    return visibleRows.slice(start, start + pageSize);
+  }, [visibleRows, pageSize, clampedPage]);
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const visibleRowIds = useMemo(() => visibleRows.map((entry) => entry.rowId), [visibleRows]);
+  const selectedVisibleCount = useMemo(
+    () => visibleRowIds.filter((id) => selectedSet.has(id)).length,
+    [visibleRowIds, selectedSet],
+  );
+  const allVisibleSelected = visibleRowIds.length > 0 && selectedVisibleCount === visibleRowIds.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const emitSelection = (nextIds: string[]) => {
+    if (!onSelectionChange) return;
+    const nextSet = new Set(nextIds);
+    const nextRows = rows.filter((row, idx) => nextSet.has(getTableRowId(row, idx)));
+    onSelectionChange(nextIds, nextRows);
+  };
+
+  const toggleAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleRowIds);
+      emitSelection(selectedIds.filter((id) => !visibleSet.has(id)));
+    } else {
+      const merged = new Set(selectedIds);
+      for (const id of visibleRowIds) merged.add(id);
+      emitSelection([...merged]);
+    }
+  };
+
+  const toggleRowSelection = (rowId: string) => {
+    const nextIds = selectedSet.has(rowId)
+      ? selectedIds.filter((id) => id !== rowId)
+      : [...selectedIds, rowId];
+    emitSelection(nextIds);
+  };
 
   const toggleSort = (key: string) => {
     if (sortKey === key) {
@@ -2379,12 +3100,15 @@ function A2UITableView({
                 { count: rows.length },
               )
             }
-            onChange={(e) => setFilter(e.target.value)}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              setPage(0);
+            }}
           />
         </div>
       )}
       <div className="a2ui-table-scroll" style={maxHeight ? { maxHeight } : undefined}>
-        {visibleRows.length === 0 ? (
+        {displayedRows.length === 0 ? (
           <div className="a2ui-empty" style={{ padding: "24px 12px" }}>
             <span className="a2ui-empty-desc">{emptyText || tr("暂无数据", "No data")}</span>
           </div>
@@ -2392,10 +3116,23 @@ function A2UITableView({
           <table
             className="a2ui-table"
             data-fixed-rows={fixedRows ? "true" : undefined}
+            data-selectable={selectable ? "true" : undefined}
             style={fixedRows ? { "--a2ui-table-row-height": `${rowHeight}px` } as CSSProperties : undefined}
           >
             <thead>
               <tr>
+                {selectable && (
+                  <th className="a2ui-table-check-col">
+                    <input
+                      ref={selectAllRef}
+                      type="checkbox"
+                      className="keyline-checkbox"
+                      checked={allVisibleSelected}
+                      aria-label={tr("全选当前结果", "Select all visible rows")}
+                      onChange={toggleAllVisible}
+                    />
+                  </th>
+                )}
                 {columns.map((col) => {
                   const canSort = col.sortable ?? sortable;
                   return (
@@ -2415,20 +3152,35 @@ function A2UITableView({
               </tr>
             </thead>
             <tbody>
-              {visibleRows.map(({ row, idx }) => (
+              {displayedRows.map(({ row, idx, rowId }) => {
+                const isChecked = selectable && selectedSet.has(rowId);
+                return (
                 <tr
-                  key={typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : idx}
+                  key={rowId}
                   data-clickable={onRowClick ? "true" : undefined}
                   data-selected={(typeof row.id === "string" || typeof row.id === "number") && String(row.id) === selectedId
                     ? "true"
                     : undefined}
+                  data-checked={isChecked ? "true" : undefined}
                   onClick={onRowClick ? () => onRowClick(row, idx) : undefined}
                 >
+                  {selectable && (
+                    <td className="a2ui-table-check-col" onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        className="keyline-checkbox"
+                        checked={isChecked}
+                        aria-label={tr("选择第 {n} 行", "Select row {n}", { n: idx + 1 })}
+                        onChange={() => toggleRowSelection(rowId)}
+                      />
+                    </td>
+                  )}
                   {columns.map((col) => {
                     const cellRaw = row[col.key];
                     const cellObj = cellRaw && typeof cellRaw === "object" && !Array.isArray(cellRaw)
                       ? (cellRaw as Record<string, unknown>)
                       : null;
+                    const cellActions = parseTableCellActions(cellObj);
                     const cellText = extractA2UITableCellText(cellRaw);
                     const cellHref = cellObj ? isSafeA2UIHref(cellObj.href ?? cellObj.url) : undefined;
                     const rawTone = cellObj && typeof (cellObj.tone ?? cellObj.status) === "string"
@@ -2445,7 +3197,25 @@ function A2UITableView({
                             : rawTone === "neutral" || rawTone === "muted"
                               ? "neutral"
                               : undefined;
-                    const content = cellHref && onOpenLink ? (
+                    const content = cellActions.length > 0 && onCellAction ? (
+                      <span className="a2ui-table-cell-actions" onClick={(e) => e.stopPropagation()}>
+                        {cellActions.map((act, aIdx) => (
+                          <Button
+                            key={`${act.action.name}-${aIdx}`}
+                            variant={act.variant ?? "text"}
+                            size="small"
+                            disabled={busy || Boolean(act.disabled)}
+                            className={act.tone === "danger" ? "a2ui-btn-danger" : undefined}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCellAction(act.action, row, idx, col.key);
+                            }}
+                          >
+                            {act.label}
+                          </Button>
+                        ))}
+                      </span>
+                    ) : cellHref && onOpenLink ? (
                       <a
                         href={cellHref}
                         className="a2ui-table-link"
@@ -2474,11 +3244,44 @@ function A2UITableView({
                     );
                   })}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
+      {pageSize && totalPages > 1 && (
+        <div className="a2ui-table-pager">
+          <span className="a2ui-table-pager-info">
+            {tr("共 {total} 条 · 第 {page}/{pages} 页", "{total} rows · Page {page}/{pages}", {
+              total: visibleRows.length,
+              page: clampedPage + 1,
+              pages: totalPages,
+            })}
+            {selectable && selectedIds.length > 0
+              ? tr(" · 已选 {n} 项", " · {n} selected", { n: selectedIds.length })
+              : ""}
+          </span>
+          <div className="a2ui-table-pager-actions">
+            <Button
+              variant="text"
+              size="small"
+              disabled={clampedPage <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+            >
+              {tr("上一页", "Previous")}
+            </Button>
+            <Button
+              variant="text"
+              size="small"
+              disabled={clampedPage >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            >
+              {tr("下一页", "Next")}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

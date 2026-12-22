@@ -64,6 +64,14 @@ export interface A2UITableColumn {
   sortable?: boolean;
 }
 
+export interface A2UITableCellAction {
+  label: string;
+  action: A2UIActionSpec;
+  variant?: "filled" | "capsule" | "glass" | "text";
+  tone?: "default" | "danger";
+  disabled?: boolean;
+}
+
 export interface A2UITimelineItem {
   id: string;
   title: string;
@@ -94,6 +102,16 @@ export type A2UIComponentProps =
       grow?: boolean;
     }
   | {
+      type: "Grid";
+      children: string[];
+      columns?: number | "auto";
+      minItemWidth?: number;
+      gap?: A2UIGap;
+      padding?: A2UIPadding;
+      align?: A2UIAlign;
+      grow?: boolean;
+    }
+  | {
       type: "SplitPane";
       leftId: string;
       rightId: string;
@@ -101,6 +119,18 @@ export type A2UIComponentProps =
       direction?: "horizontal" | "vertical";
       minLeftPx?: number;
       minRightPx?: number;
+      resizable?: boolean;
+    }
+  | {
+      type: "Drawer";
+      open: A2UIValue<boolean>;
+      title?: A2UIValue<string>;
+      subtitle?: A2UIValue<string>;
+      side?: "right" | "bottom";
+      width?: number;
+      children: string[];
+      footerIds?: string[];
+      closeAction?: A2UIActionSpec;
     }
   | {
       type: "Card";
@@ -137,7 +167,7 @@ export type A2UIComponentProps =
   | {
       type: "Tabs";
       value: A2UIValue<string>;
-      options: A2UIOption[];
+      options: A2UIValue<A2UIOption[]>;
       action?: A2UIActionSpec;
     }
   | {
@@ -170,6 +200,8 @@ export type A2UIComponentProps =
       title?: A2UIValue<string>;
       meta?: A2UIValue<string>;
       copyable?: boolean;
+      autoFormat?: boolean;
+      showHeaderBar?: boolean;
       maxHeight?: number;
       grow?: boolean;
       emptyText?: string;
@@ -230,13 +262,15 @@ export type A2UIComponentProps =
   | {
       type: "TextField";
       value: A2UIValue<string>;
-      label?: string;
+      label?: A2UIValue<string>;
       placeholder?: string;
-      inputType?: "text" | "search" | "number" | "password";
+      inputType?: "text" | "search" | "number" | "password" | "date" | "datetime-local";
       mono?: boolean;
       autoFocus?: boolean;
       clearable?: boolean;
       grow?: boolean;
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
       changeAction?: A2UIActionSpec;
       submitAction?: A2UIActionSpec;
       debounceMs?: number;
@@ -251,21 +285,63 @@ export type A2UIComponentProps =
       mono?: boolean;
       grow?: boolean;
       readOnly?: boolean;
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
       changeAction?: A2UIActionSpec;
       debounceMs?: number;
     }
   | {
       type: "Select";
       value: A2UIValue<string>;
-      label?: string;
-      options: A2UIOption[];
+      label?: A2UIValue<string>;
+      showLabel?: boolean;
+      options: A2UIValue<A2UIOption[]>;
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
+      grow?: boolean;
       changeAction?: A2UIActionSpec;
     }
   | {
       type: "Switch";
       checked: A2UIValue<boolean>;
       label?: A2UIValue<string>;
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
       changeAction?: A2UIActionSpec;
+    }
+  | {
+      type: "CheckboxGroup";
+      values: A2UIValue<string[]>;
+      label?: A2UIValue<string>;
+      options: A2UIValue<A2UIOption[]>;
+      direction?: "vertical" | "horizontal";
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
+      changeAction?: A2UIActionSpec;
+    }
+  | {
+      type: "RadioGroup";
+      value: A2UIValue<string>;
+      label?: A2UIValue<string>;
+      options: A2UIValue<A2UIOption[]>;
+      direction?: "vertical" | "horizontal";
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
+      changeAction?: A2UIActionSpec;
+    }
+  | {
+      type: "Slider";
+      value: A2UIValue<number>;
+      min?: number;
+      max?: number;
+      step?: number;
+      label?: A2UIValue<string>;
+      unit?: string;
+      showValue?: boolean;
+      disabled?: A2UIValue<boolean>;
+      error?: A2UIValue<string>;
+      changeAction?: A2UIActionSpec;
+      debounceMs?: number;
     }
   | {
       type: "Button";
@@ -297,10 +373,16 @@ export type A2UIComponentProps =
     }
   | {
       type: "Table";
-      columns: A2UITableColumn[];
+      columns: A2UIValue<A2UITableColumn[]>;
       rows: A2UIValue<Record<string, unknown>[]>;
       /** Highlights the first column of the row with this id. */
       selectedId?: A2UIValue<string>;
+      /** Enables leading multi-select checkboxes when true or when selectedIds is provided. */
+      selectable?: boolean;
+      selectedIds?: A2UIValue<string[]>;
+      selectAction?: A2UIActionSpec;
+      /** Built-in client-side pagination size (finite integer >= 1). */
+      pageSize?: number;
       /** Fixed, single-line body row height in CSS pixels (finite and at least 1). */
       rowHeight?: number;
       searchable?: boolean;
@@ -420,8 +502,21 @@ export interface SaveWorkEffect {
   }[];
 }
 
+export interface ConfirmEffect {
+  type: "confirm";
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: "default" | "danger";
+  afterAction: string;
+  cancelAction?: string;
+  context?: Record<string, unknown>;
+}
+
 export type A2UIEffect =
   | SaveWorkEffect
+  | ConfirmEffect
   | { type: "toast"; tone?: "ok" | "info" | "warn" | "error"; text: string }
   | { type: "copy_text"; text: string }
   | { type: "copy_image"; base64: string }
@@ -963,7 +1058,9 @@ export function isSafeA2UIHref(raw: unknown): string | undefined {
 const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
   "Column",
   "Row",
+  "Grid",
   "SplitPane",
+  "Drawer",
   "Card",
   "Collapsible",
   "Toolbar",
@@ -983,6 +1080,9 @@ const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
   "TextArea",
   "Select",
   "Switch",
+  "CheckboxGroup",
+  "RadioGroup",
+  "Slider",
   "Button",
   "FileDrop",
   "Table",
@@ -1124,6 +1224,12 @@ const INLINE_A2UI_TYPE_ALIASES: Record<string, A2UIComponentProps["type"]> = {
   disclosure: "Collapsible",
   accordion: "Collapsible",
   collapsible: "Collapsible",
+  grid: "Grid",
+  drawer: "Drawer",
+  sheet: "Drawer",
+  checkboxgroup: "CheckboxGroup",
+  radiogroup: "RadioGroup",
+  slider: "Slider",
   tool: "ToolEmbed",
   toolwindow: "ToolEmbed",
   toolpanel: "ToolEmbed",
@@ -1480,6 +1586,15 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       next.children = normalizeStringIdList(next.children);
       if (next.wrap === undefined) next.wrap = true;
       break;
+    case "Grid":
+      next.children = normalizeStringIdList(next.children);
+      break;
+    case "Drawer":
+      next.children = normalizeStringIdList(next.children);
+      if (next.footerIds !== undefined) next.footerIds = normalizeStringIdList(next.footerIds);
+      normalizeOptionalTextField(next, "title");
+      normalizeOptionalTextField(next, "subtitle");
+      break;
     case "SplitPane":
       if (typeof next.leftId !== "string" || !next.leftId.trim() || typeof next.rightId !== "string" || !next.rightId.trim()) {
         return null;
@@ -1724,21 +1839,23 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       normalizeOptionalTextField(next, "emptyDescription");
       break;
     case "Table":
-      if (Array.isArray(next.columns)) {
-        next.columns = next.columns
-          .map((col) => {
-            if (typeof col === "string") return { key: col, label: col };
-            if (col && typeof col === "object" && !Array.isArray(col)) {
-              const c = col as Record<string, unknown>;
-              const key = typeof c.key === "string" ? c.key : "";
-              if (!key) return null;
-              return { ...c, key, label: coerceA2UIText(c.label) ?? key };
-            }
-            return null;
-          })
-          .filter(Boolean);
-      } else {
-        next.columns = [];
+      if (!isPathBinding(next.columns)) {
+        if (Array.isArray(next.columns)) {
+          next.columns = next.columns
+            .map((col) => {
+              if (typeof col === "string") return { key: col, label: col };
+              if (col && typeof col === "object" && !Array.isArray(col)) {
+                const c = col as Record<string, unknown>;
+                const key = typeof c.key === "string" ? c.key : "";
+                if (!key) return null;
+                return { ...c, key, label: coerceA2UIText(c.label) ?? key };
+              }
+              return null;
+            })
+            .filter(Boolean);
+        } else {
+          next.columns = [];
+        }
       }
       if (!Array.isArray(next.rows) && !isPathBinding(next.rows)) {
         next.rows = [];
@@ -1784,23 +1901,44 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       }
       break;
     case "Tabs":
-      next.options = normalizeOptionsList(next.options);
+      if (!isPathBinding(next.options)) {
+        next.options = normalizeOptionsList(next.options);
+      }
       break;
     case "Select":
-      next.options = normalizeOptionsList(next.options);
+      if (!isPathBinding(next.options)) {
+        next.options = normalizeOptionsList(next.options);
+      }
       normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "error");
       break;
     case "Switch":
       normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "error");
+      break;
+    case "CheckboxGroup":
+    case "RadioGroup":
+      if (!isPathBinding(next.options)) {
+        next.options = normalizeOptionsList(next.options);
+      }
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "error");
+      break;
+    case "Slider":
+      normalizeOptionalTextField(next, "label");
+      normalizeOptionalTextField(next, "error");
+      normalizeOptionalTextField(next, "unit");
       break;
     case "TextField":
       normalizeOptionalTextField(next, "label");
       normalizeOptionalTextField(next, "placeholder");
+      normalizeOptionalTextField(next, "error");
       break;
     case "TextArea":
       normalizeOptionalTextField(next, "label");
       normalizeOptionalTextField(next, "meta");
       normalizeOptionalTextField(next, "placeholder");
+      normalizeOptionalTextField(next, "error");
       break;
     case "CodeBlock":
       if (next.code !== undefined && !isPathBinding(next.code) && typeof next.code !== "string") {
@@ -1916,7 +2054,7 @@ function compileNestedTreeToComponents(
       return ids;
     };
 
-    if (canonicalType === "Column" || canonicalType === "Row" || canonicalType === "Card") {
+    if (canonicalType === "Column" || canonicalType === "Row" || canonicalType === "Grid" || canonicalType === "Card") {
       const childIds = resolveList(rec.children);
       // Ergonomic shorthand: allow `Card.actions` / `Card.buttons` array to compile directly into a trailing action Row
       if (canonicalType === "Card") {
@@ -1963,6 +2101,12 @@ function compileNestedTreeToComponents(
       if (rec.right !== undefined || rec.rightIds !== undefined) {
         rec.rightIds = resolveList(rec.right ?? rec.rightIds);
         delete rec.right;
+      }
+    } else if (canonicalType === "Drawer") {
+      rec.children = resolveList(rec.children);
+      if (rec.footer !== undefined || rec.footerIds !== undefined) {
+        rec.footerIds = resolveList(rec.footer ?? rec.footerIds);
+        delete rec.footer;
       }
     } else if (canonicalType === "ImageView" || canonicalType === "FileDrop") {
       if (rec.footer !== undefined || rec.footerIds !== undefined) {
