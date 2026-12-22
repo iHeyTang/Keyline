@@ -20,6 +20,8 @@ import type {
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import {
   canAutoInstallRuntime,
+  ACTIVE_RUNTIME_CATALOG,
+  runtimeCatalogMatches,
   KEYLINE_RUNTIME_ID,
   RUNTIME_CATALOG_BY_PRESET,
   RUNTIME_ENGINE_CATALOG,
@@ -622,8 +624,7 @@ export default function AgentRuntimeSettings({
 
   // Section 2 strictly shows engines NOT yet installed & available in Section 1
   const availableToAddCatalog = useMemo(() => (
-    RUNTIME_ENGINE_CATALOG.filter((entry) => {
-      if (isKeylineRuntime(entry)) return false;
+    ACTIVE_RUNTIME_CATALOG.filter((entry) => {
       const installed = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
       return !installed?.available;
     })
@@ -643,15 +644,7 @@ export default function AgentRuntimeSettings({
     return availableToAddCatalog.filter((entry) => {
       if (catalogKind !== "all" && entry.kind !== catalogKind) return false;
       if (!q) return true;
-      return [
-        entry.name,
-        entry.shortName,
-        entry.vendor,
-        entry.command,
-        ...(entry.fallbackCommands ?? []),
-        entry.preset,
-        entry.description,
-      ].join(" ").toLowerCase().includes(q);
+      return runtimeCatalogMatches(entry, q) || entry.description.toLowerCase().includes(q);
     });
   }, [availableToAddCatalog, catalogKind, catalogQuery]);
 
@@ -860,6 +853,7 @@ export default function AgentRuntimeSettings({
         const started = await workspaceRpc<RuntimeLoginJob>("runtime_login_start", {
           preset: entry.preset,
           ...(entry.preset === "codebuddy" ? { codeBuddySite } : {}),
+          ...(entry.preset === "kimi" ? { kimiRegion: codeBuddySite === "external" ? "global" : "mainland-cn" } : {}),
           ...(provider?.id ? { providerId: provider.id } : {}),
         });
         setLoginJob(started);
@@ -2773,7 +2767,7 @@ export default function AgentRuntimeSettings({
           }
           return (
             <>
-              {loginTarget.entry.preset === "codebuddy" ? (
+              {loginTarget.entry.preset === "codebuddy" || loginTarget.entry.preset === "kimi" ? (
                 <Button variant="text" disabled={loginBusy} onClick={() => {
                   void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite === "internal" ? "external" : "internal");
                 }}>

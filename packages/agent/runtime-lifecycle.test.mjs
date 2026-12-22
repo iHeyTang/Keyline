@@ -12,6 +12,8 @@ import {
   parseLoginLineSignals,
   stripAnsi,
 } from "./runtime-lifecycle.ts";
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
+import { discoverRuntimeModels } from "./runtime-adapter.ts";
 
 function makeTempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -79,10 +81,13 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
     if (href.includes("registry.npmjs.org") && href.includes("codex")) {
       return new Response(JSON.stringify({ version: codexRemote }), { status: 200 });
     }
-    if (href.includes("pypi.org/pypi/kimi-cli")) {
+    if (href.includes("registry.npmjs.org/@moonshot-ai%2Fkimi-code/latest")) {
+      return new Response(JSON.stringify({ version: "2.10.2" }), { status: 200 });
+    }
+    if (href.includes("pypi.org/pypi/aider-chat")) {
       return new Response(JSON.stringify({ info: { version: "1.2.0" } }), { status: 200 });
     }
-    if (href.includes("formulae.brew.sh/api/formula/opencode")) {
+    if (href.includes("formulae.brew.sh/api/formula/block-goose-cli")) {
       return new Response(JSON.stringify({ versions: { stable: "0.9.5" } }), { status: 200 });
     }
     return new Response("{}", { status: 404 });
@@ -104,8 +109,9 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
 
   const providers = [
     { id: "rt:codex", name: "Codex CLI", kind: "cli_process", preset: "codex", command: "/bin/codex", config: {}, available: true, detectedVersion: "codex-cli 0.174.0", createdAt: 1, updatedAt: 1 },
-    { id: "rt:kimi", name: "Kimi Code CLI", kind: "acp_local", preset: "kimi", command: "/bin/kimi", config: {}, available: true, detectedVersion: "kimi 1.2.0", createdAt: 1, updatedAt: 1 },
-    { id: "rt:opencode", name: "OpenCode (ACP)", kind: "acp_local", preset: "opencode", command: "/bin/opencode", config: {}, available: true, detectedVersion: "0.9.0", createdAt: 1, updatedAt: 1 },
+    { id: "rt:kimi", name: "Kimi Code CLI", kind: "acp_local", preset: "kimi", command: "/bin/kimi", config: {}, available: true, detectedVersion: "2.10.2", createdAt: 1, updatedAt: 1 },
+    { id: "rt:aider", name: "Aider CLI", kind: "cli_process", preset: "aider", command: "/bin/aider", config: {}, available: true, detectedVersion: "aider 1.2.0", createdAt: 1, updatedAt: 1 },
+    { id: "rt:goose", name: "Goose Agent", kind: "acp_local", preset: "goose", command: "/bin/goose", config: {}, available: true, detectedVersion: "0.9.0", createdAt: 1, updatedAt: 1 },
     { id: "rt:dsh", name: "DeepSeek Harness", kind: "cli_process", preset: "dsh", command: "/bin/dsh", config: {}, available: true, detectedVersion: "1.0.0", createdAt: 1, updatedAt: 1 },
   ];
 
@@ -113,23 +119,25 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
   const byId = new Map(first.map((r) => [r.providerId, r]));
   assert.equal(byId.get("rt:codex")?.updateAvailable, true);
   assert.equal(byId.get("rt:codex")?.latestVersion, "0.180.0");
+  assert.equal(byId.get("rt:kimi")?.latestVersion, "2.10.2");
   assert.equal(byId.get("rt:kimi")?.updateAvailable, false);
+  assert.equal(byId.get("rt:aider")?.latestVersion, "1.2.0");
   const useBrew = process.platform !== "win32";
-  assert.equal(byId.get("rt:opencode")?.updateAvailable, useBrew);
-  assert.equal(byId.get("rt:opencode")?.canAutoUpgrade, useBrew);
+  assert.equal(byId.get("rt:goose")?.updateAvailable, useBrew);
+  assert.equal(byId.get("rt:goose")?.canAutoUpgrade, useBrew);
   assert.equal(byId.get("rt:dsh")?.canAutoUpgrade, false);
-  assert.equal(requestedUrls.length, useBrew ? 3 : 2);
+  assert.equal(requestedUrls.length, useBrew ? 4 : 3);
 
   // Cached second call makes zero extra HTTP requests
   await svc.checkUpdates(providers);
-  assert.equal(requestedUrls.length, useBrew ? 3 : 2);
+  assert.equal(requestedUrls.length, useBrew ? 4 : 3);
 
   // force: true refreshes remote version
   codexRemote = "0.181.0";
   const forced = await svc.checkUpdates(providers, { force: true, providerId: "rt:codex" });
   assert.equal(forced.length, 1);
   assert.equal(forced[0].latestVersion, "0.181.0");
-  assert.equal(requestedUrls.length, useBrew ? 4 : 3);
+  assert.equal(requestedUrls.length, useBrew ? 5 : 4);
 });
 
 test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {
@@ -202,24 +210,46 @@ console.log("QR saved to " + ${JSON.stringify(qrPath)});
   assert.equal(postStatus.status, "authenticated");
 });
 
-test("RuntimeLifecycleService supports one-click HTTPS script installation for script-based CLIs (Cursor Agent)", async (t) => {
+test("OpenCode 2 can list included models before any provider is connected", async t => {
+  const dir = makeTempDir(t, "keyline-opencode-");
+  const command = writeMockRuntime(dir, "opencode", `#!/usr/bin/env node
+const args = process.argv.slice(2).join(" ");
+if (args === "--standalone auth list --format json") console.log(process.env.TEST_ACCOUNTS);
+else if (args === "--standalone models") console.log("opencode/example");
+else process.exit(1);
+`);
+  const service = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: input => input });
+  t.after(() => service.shutdown());
+  const provider = {
+    id: "rt:opencode", preset: "opencode", name: "OpenCode", kind: "acp_local", command,
+    available: true, detectedVersion: "2.6.7", config: { env: { TEST_ACCOUNTS: "[]" } },
+  };
+  assert.equal((await service.checkAuthStatus(provider, true)).status, "unknown");
+  assert.equal((await discoverRuntimeModels(provider)).models[0]?.id, "opencode/example");
+  provider.config.env.TEST_ACCOUNTS = '[{"id":"example"}]';
+  assert.equal((await service.checkAuthStatus(provider, true)).status, "authenticated");
+});
+
+test("RuntimeLifecycleService confines the Grok installer and its aliases to the managed home", async (t) => {
   const dir = makeTempDir(t, "keyline-rt-script-");
-  const binDir = managedNpmBinDir(dir);
-  mkdirSync(binDir, { recursive: true });
-  const targetBin = join(binDir, "cursor-agent");
+  const home = join(dir, "runtimes", "grok");
+  const targetBin = join(home, ".local", "bin", "grok");
   const upserted = [];
 
   const mockFetch = async (url) => {
-    assert.equal(String(url), "https://cursor.com/install");
+    assert.equal(String(url), "https://x.ai/cli/unified/install.sh");
     const script = `#!/usr/bin/env bash
 set -euo pipefail
-echo "Downloading Cursor Agent..."
+[ "$HOME" = "${home}" ]
+[ "$GROK_HOME" = "$HOME/.grok" ]
+mkdir -p "$HOME/.local/bin"
 cat <<'EOF' > "${targetBin}"
 #!/bin/sh
-echo "cursor-agent 1.4.2"
+echo "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]"
 EOF
 chmod +x "${targetBin}"
-echo "Installed cursor-agent successfully"
+ln -s grok "$HOME/.local/bin/cursor-agent"
+echo "Grok 2.0.25 installed."
 `;
     return new Response(script, { status: 200 });
   };
@@ -231,7 +261,7 @@ echo "Installed cursor-agent successfully"
       upserted.push(input);
       return {
         ...input,
-        id: input.id ?? "rt:cursor",
+        id: input.id ?? "rt:grok",
         config: input.config ?? {},
         available: Boolean(input.available),
         createdAt: 1,
@@ -242,12 +272,13 @@ echo "Installed cursor-agent successfully"
   t.after(() => svc.shutdown());
 
   if (process.platform === "win32") {
-    await assert.rejects(svc.startInstallOrUpgrade("cursor"), /Windows/);
+    await assert.rejects(svc.startInstallOrUpgrade("grok"), /Windows/);
     assert.equal(svc.listInstallJobs().length, 0);
     return;
   }
-  const started = await svc.startInstallOrUpgrade("cursor");
+  const started = await svc.startInstallOrUpgrade("grok");
   assert.equal(started.manager, "script");
+  assert.equal(started.installScope, "managed");
   assert.equal(started.status, "running");
 
   const activeJobs = svc.listInstallJobs({ activeOnly: true });
@@ -266,8 +297,84 @@ echo "Installed cursor-agent successfully"
   assert.equal(allJobs.length, 1);
   assert.equal(allJobs[0].status, "succeeded");
   assert.equal(existsSync(targetBin), true);
-  assert.equal(latest.detectedVersion, "cursor-agent 1.4.2");
+  assert.equal(existsSync(join(home, ".local", "bin", "cursor-agent")), true);
+  assert.equal(latest.installedPath, targetBin);
+  assert.equal(extractSemver(latest.detectedVersion), "2.0.25");
   assert.equal(upserted.length, 1);
-  assert.equal(upserted[0].preset, "cursor");
-  assert.ok(latest.logs.some((line) => line.includes("Installed cursor-agent successfully")));
+  assert.equal(upserted[0].preset, "grok");
+  assert.equal(upserted[0].command, targetBin);
+  assert.equal(upserted[0].kind, "acp_local");
+  assert.equal(upserted[0].config.manualCommand, true);
+  assert.ok(latest.logs.some((line) => line.includes("Grok 2.0.25 installed.")));
+});
+
+test("A missing managed Grok executable cannot pass verification using a different install", {
+  skip: process.platform === "win32",
+}, async (t) => {
+  const dir = makeTempDir(t, "keyline-grok-missing-");
+  const other = managedNpmBinDir(dir);
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "grok"), "#!/bin/sh\necho 'grok 1.0.0'\n", { mode: 0o755 });
+  const saved = [];
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    fetchImpl: async () => new Response("#!/bin/bash\nexit 0\n"),
+    onProviderUpsert: (input) => saved.push(input),
+  });
+  t.after(() => svc.shutdown());
+  let job = await svc.startInstallOrUpgrade("grok");
+  for (let i = 0; i < 60 && job.status === "running"; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    job = svc.getInstallJob(job.jobId);
+  }
+  assert.equal(job.status, "failed");
+  assert.equal(job.installedPath, undefined);
+  assert.equal(saved.length, 0);
+});
+
+test("Grok browser login uses OAuth and checks whoami JSON without exposing account details", async (t) => {
+  const dir = makeTempDir(t, "keyline-grok-login-");
+  const marker = join(dir, "signed-in");
+  const command = writeMockRuntime(dir, "grok", `#!/usr/bin/env node
+import { existsSync, writeFileSync } from "node:fs";
+const marker = ${JSON.stringify(marker)};
+const args = process.argv.slice(2).join(" ");
+if (args === "--no-auto-update whoami --format json") {
+  if (process.env.MALFORMED === "1") {
+    console.log(JSON.stringify({ isAuthenticated: "false", email: "private@example.test" }));
+  } else {
+    const signedIn = existsSync(marker);
+    console.log(JSON.stringify({
+      status: signedIn ? "authenticated" : "unauthenticated",
+      isAuthenticated: signedIn, hasAccessToken: signedIn, hasRefreshToken: signedIn,
+      message: signedIn ? "private@example.test" : "Not logged in", email: "private@example.test"
+    }, null, 2));
+  }
+} else if (args === "--no-auto-update login --oauth") {
+  writeFileSync(marker, "ok");
+} else process.exit(1);
+`);
+  const svc = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: (input) => input });
+  t.after(() => svc.shutdown());
+  const provider = {
+    id: "rt:grok", preset: "grok", name: "Grok Build", kind: "acp_local",
+    available: true, command, config: {}, createdAt: 1, updatedAt: 1,
+  };
+  const pre = await svc.checkAuthStatus(provider, true);
+  assert.equal(pre.status, "unauthenticated");
+  assert.equal(pre.detail, undefined);
+  let job = svc.startLogin("grok", provider);
+  assert.equal(job.mode, "browser_oauth");
+  assert.equal(job.opensBrowser, true);
+  for (let i = 0; i < 60 && job.status === "running"; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    job = svc.getLoginJob(job.jobId);
+  }
+  assert.equal(job.status, "succeeded", job.error);
+  const post = await svc.checkAuthStatus(provider, true);
+  assert.equal(post.status, "authenticated");
+  assert.equal(post.detail, undefined);
+  const malformed = await svc.checkAuthStatus({ ...provider, config: { env: { MALFORMED: "1" } } }, true);
+  assert.equal(malformed.status, "unknown");
+  assert.doesNotMatch(JSON.stringify([pre, job, post, malformed]), /private@example\.test|hasAccessToken/);
 });

@@ -16,7 +16,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { findRuntimeCatalogEntry, RUNTIME_ENGINE_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, ACTIVE_RUNTIME_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
 import { extractCacheUsage, isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
 import {
   classifyRuntimePermissionAction,
@@ -49,6 +49,7 @@ import {
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl, trackClaudeContextUsage } from "./claude-stream-adapter.ts";
 import { inspectCodeBuddy } from "./codebuddy-control.ts";
+import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
 export type {
@@ -382,6 +383,14 @@ const DOUBAO_APP_CLI_PATHS: readonly string[] = process.platform === "darwin"
 export function extraPathsForCommand(command: string, preset?: RuntimePreset): readonly string[] {
   const lower = basename(command.trim()).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
   if (preset === "dsh" || lower === "dsh") return DSH_APP_CLI_PATHS;
+  if (preset === "kimi" || lower === "kimi") {
+    const installDir = process.env.KIMI_INSTALL_DIR?.trim();
+    return [join(installDir && isAbsolute(installDir) ? installDir : join(homedir(), ".kimi-code"), "bin", "kimi")];
+  }
+  if (preset === "grok" || lower === "grok") {
+    const home = process.env.GROK_HOME?.trim();
+    return [join(home && isAbsolute(home) ? home : join(homedir(), ".grok"), "bin", "grok")];
+  }
   if (preset === "doubao" || lower === "doubao") return DOUBAO_APP_CLI_PATHS;
   if (lower === "agy" && process.platform === "win32" && process.env.LOCALAPPDATA) {
     return [join(process.env.LOCALAPPDATA, "agy", "bin", "agy.exe")];
@@ -416,7 +425,9 @@ export function resolveExecutable(command: string, extraPaths: readonly string[]
 
 export function probeRuntimeCommand(executable: string, args = ["--version"]): Promise<{ launched: boolean; version?: string }> {
   return new Promise((resolve) => {
-    execRuntimeFile(executable, args, { timeout: 3_000, env: extendedEnv() }, (error, stdout, stderr) => {
+    // Kimi's self-contained binary can take several seconds on first launch.
+    const timeout = /^kimi(?:\.exe|\.cmd)?$/i.test(basename(executable)) ? 8_000 : 3_000;
+    execRuntimeFile(executable, args, { timeout, env: extendedEnv() }, (error, stdout, stderr) => {
       if (error) {
         // Some CLIs do not support --version. Distinguish a nonzero CLI exit
         // from an OS launch failure, e.g. an invalid Windows executable.
@@ -519,6 +530,12 @@ export const BUILTIN_CLI_PRESETS: Record<RuntimePreset, {
       outputMode: "jsonl",
       mcpInjectMode: "env_only",
     },
+  },
+  grok: {
+    name: "Grok Build",
+    kind: "acp_local",
+    command: "grok",
+    config: { args: ["--no-auto-update", "agent", "stdio"] },
   },
   cursor: {
     name: "Cursor Agent CLI",
@@ -729,6 +746,13 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
     return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
   }
   const { launched, version } = await probeRuntimeCommand(resolvedPath);
+  if ((provider.preset === "kimi" || provider.id === "rt:kimi") && !isKimiCodeVersion(version)) {
+    return {
+      available: false, resolvedPath, version, authState: "unknown",
+      message: isLegacyKimiVersion(version) ? "检测到已停用的 Python 版 Kimi CLI，请安装新版 Kimi Code。"
+        : "无法确认 Kimi Code 版本，请检查程序及其运行环境。",
+    };
+  }
   if (!launched && (process.platform === "win32" || provider.config.manualCommand === true)) {
     return { available: false, resolvedPath, authState: "unknown", message: "无法启动该引擎，请检查可执行文件及其依赖。" };
   }
@@ -747,7 +771,7 @@ const KNOWN_LOCAL_PROVIDER_CANDIDATES: readonly {
   fallbackCommands?: readonly string[];
   name: string;
   extraPaths?: readonly string[];
-}[] = RUNTIME_ENGINE_CATALOG.filter((entry) => entry.id !== KEYLINE_RUNTIME_ID).map((entry) => ({
+}[] = ACTIVE_RUNTIME_CATALOG.map((entry) => ({
   id: entry.id,
   preset: entry.preset,
   command: entry.command,
@@ -773,8 +797,26 @@ export async function discoverKnownLocalProviders(excludedIds?: ReadonlySet<stri
       }
     }
     if (!resolvedPath) return null;
-    const { launched, version } = await probeRuntimeCommand(resolvedPath);
-    if (process.platform === "win32" && !launched) return null;
+    // Python's retired launcher has the same command name and can shadow both
+    // the managed package and a native installation. Never invoke it without args.
+    let version: string | undefined;
+    if (item.preset === "kimi") {
+      const paths = new Set([resolveManagedExecutable(item.command), resolvedPath,
+        ...(item.extraPaths ?? []).map(path => resolveExecutable(path))]);
+      for (const path of paths) {
+        if (!path) continue;
+        const candidate = await runVersionProbe(path);
+        if (!isKimiCodeVersion(candidate)) continue;
+        version = candidate;
+        resolvedPath = path;
+        break;
+      }
+      if (!version) return null;
+    } else {
+      const probe = await probeRuntimeCommand(resolvedPath);
+      if (process.platform === "win32" && !probe.launched) return null;
+      version = probe.version;
+    }
     const defaults = BUILTIN_CLI_PRESETS[item.preset];
     return {
       id: item.id,
@@ -954,11 +996,12 @@ function readJsonSettingsModel(filePath: string): string | undefined {
 
 function probeOpenCodeModels(
   executable: string,
-  timeoutMs = 2_500,
+  standalone: boolean,
   extraEnv?: Record<string, string>,
 ): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
-    execRuntimeFile(executable, ["models"], { timeout: timeoutMs, env: extendedEnv(extraEnv) }, (error, stdout) => {
+    const args = standalone ? ["--standalone", "models"] : ["models"];
+    execRuntimeFile(executable, args, { timeout: 8_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
       if (error || !stdout) {
         resolve([]);
         return;
@@ -979,6 +1022,71 @@ function probeOpenCodeModels(
 
 const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
 const MODEL_ID_TOKEN_RE = /^[a-z0-9][a-z0-9._:/-]{1,127}$/i;
+
+function probeQoderModels(executable: string, extraEnv: Record<string, string>): Promise<RuntimeModelOption[]> {
+  return new Promise(resolve => {
+    execRuntimeFile(executable, ["--list-models"], { timeout: 12_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
+      if (error || !stdout) return resolve([]);
+      const rows = stripAnsi(stdout).split(/^MODEL[ \t]*\r?$/m, 2)[1];
+      if (!rows) return resolve([]);
+      const models = new Map<string, RuntimeModelOption>();
+      for (const row of rows.split(/\r?\n/)) {
+        // Built-ins use their name, custom models show "Name (modelID)".
+        // Qoder truncates long custom IDs with an ellipsis; never send a partial ID.
+        const label = row.trim();
+        const custom = /^(.+?) \(([^()]+)\)$/.exec(label);
+        const id = custom?.[2] ?? label;
+        if (!MODEL_ID_TOKEN_RE.test(id) || id.includes("://") || models.has(id)) continue;
+        models.set(id, { id, displayName: custom?.[1] || id });
+        if (models.size >= 80) break;
+      }
+      resolve([...models.values()]);
+    });
+  });
+}
+
+function readQwenModels(home: string): RuntimeModelOption[] {
+  try {
+    const settings = JSON.parse(readFileSync(join(home, ".qwen", "settings.json"), "utf8"));
+    const selectedType = settings.security?.auth?.selectedType;
+    const providers = settings.modelProviders?.[selectedType];
+    const selected = typeof settings.model === "string" ? settings.model : settings.model?.name;
+    const models = new Map<string, RuntimeModelOption>();
+    if (typeof selected === "string" && selected.trim() && selected.trim() !== "coder-model") {
+      models.set(selected.trim(), { id: selected.trim(), displayName: selected.trim(), isDefault: true });
+    }
+    // Only expose models configured for the active protocol, never keys or endpoints.
+    for (const model of Array.isArray(providers) ? providers : []) {
+      const id = typeof model?.id === "string" ? model.id.trim() : "";
+      if (!id || id === "coder-model") continue;
+      const displayName = typeof model.name === "string" ? model.name.trim() || id : id;
+      models.set(id, { ...models.get(id), id, displayName });
+    }
+    return [...models.values()];
+  } catch { return []; }
+}
+
+function probeGrokModels(executable: string, extraEnv: Record<string, string>): Promise<RuntimeModelOption[]> {
+  return new Promise((resolve) => {
+    execRuntimeFile(executable, ["--no-auto-update", "models"], { timeout: 5_000, env: extendedEnv(extraEnv) }, (error, stdout) => {
+      if (error || !stdout) return resolve([]);
+      const text = stdout.replace(ANSI_ESCAPE_RE, "");
+      // A signed-out CLI can still list local models, or just a synthetic "* default (default)".
+      const signedOut = /^You are not authenticated\b/im.test(text);
+      const rows = text.split(/^Available models:[ \t]*\r?$/im, 2)[1];
+      if (!rows) return resolve([]);
+      const models = new Map<string, RuntimeModelOption>();
+      for (const row of rows.split(/\r?\n/)) {
+        const match = row.match(/^\s*([*-])\s+(\S+)(?:\s+\(default\))?\s*$/i);
+        const id = match?.[2];
+        if (!id || !MODEL_ID_TOKEN_RE.test(id) || id.includes("://") || models.has(id) || (signedOut && id === "default")) continue;
+        models.set(id, { id, displayName: id, ...(match[1] === "*" ? { isDefault: true } : {}) });
+        if (models.size >= 80) break;
+      }
+      resolve([...models.values()]);
+    });
+  });
+}
 
 export function probeAgyModels(executable: string, timeoutMs = 12_000): Promise<RuntimeModelOption[]> {
   return new Promise((resolve) => {
@@ -1205,6 +1313,19 @@ export async function discoverRuntimeModels(
   const exeName = executable ? basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "") : "";
   const providerExtraEnv = readProviderExtraEnv(provider);
 
+  if (preset === "grok" || idLower === "rt:grok" || exeName === "grok") {
+    const models = executable ? await probeGrokModels(executable, providerExtraEnv) : [];
+    const configuredDefault = models.find((model) => model.isDefault)?.id
+      || providerExtraEnv.GROK_DEFAULT_MODEL?.trim() || process.env.GROK_DEFAULT_MODEL?.trim();
+    return {
+      providerId: provider.id,
+      source: models.length ? "live_cli" : configuredDefault ? "local_config" : "none",
+      ...(configuredDefault ? { configuredDefault } : {}),
+      models,
+      ...(!models.length ? { note: "暂未获取到 Grok Build 模型列表，可登录后刷新、沿用默认模型或输入模型 ID。" } : {}),
+    };
+  }
+
   if (preset === "codebuddy" || idLower === "rt:codebuddy" || ["codebuddy", "cbc", "codebuddy-code"].includes(exeName)) {
     const env = extendedEnv(providerExtraEnv);
     // Initialization includes the user's model preferences, account restrictions
@@ -1376,8 +1497,9 @@ export async function discoverRuntimeModels(
   }
 
   if (preset === "opencode" || preset === "acp" || idLower.includes("opencode") || nameLower.includes("opencode") || exeName === "opencode") {
-    if (executable && exeName === "opencode") {
-      const liveModels = await probeOpenCodeModels(executable, 2_500, providerExtraEnv);
+    if (executable && (preset === "opencode" || exeName === "opencode")) {
+      const standalone = /^(?:opencode\s+)?v?2\./i.test(provider.detectedVersion ?? "");
+      const liveModels = await probeOpenCodeModels(executable, standalone, providerExtraEnv);
       if (liveModels.length > 0) {
         return {
           providerId: provider.id,
@@ -1394,26 +1516,23 @@ export async function discoverRuntimeModels(
     };
   }
 
+  if (preset === "qoder" || idLower === "rt:qoder" || exeName === "qodercli") {
+    const models = executable ? await probeQoderModels(executable, providerExtraEnv) : [];
+    return {
+      providerId: provider.id, source: models.length ? "live_cli" : "none", models,
+      ...(!models.length ? { note: "登录 Qoder 后可刷新模型列表，留空沿用账号默认模型。" } : {}),
+    };
+  }
+
   if (preset === "qwen" || idLower.includes("qwen") || exeName === "qwen") {
-    const configuredDefault = readJsonSettingsModel(join(homedir(), ".qwen", "settings.json"));
-    const models: RuntimeModelOption[] = [
-      { id: "qwen3-coder-plus", displayName: "Qwen3-Coder-Plus", description: "通义千问主力代码与工程模型", isDefault: true },
-      { id: "qwen3-coder-flash", displayName: "Qwen3-Coder-Flash", description: "快速轻量代码与问答模型" },
-      { id: "coder-model", displayName: "Qwen OAuth 默认模型", description: "Qwen OAuth 账号默认代码模型" },
-    ];
-    if (configuredDefault && !models.some((m) => m.id === configuredDefault)) {
-      models.unshift({
-        id: configuredDefault,
-        displayName: configuredDefault,
-        description: "当前 ~/.qwen/settings.json 默认模型",
-        isDefault: true,
-      });
-    }
+    const models = readQwenModels(providerExtraEnv.HOME || homedir());
+    const configuredDefault = models.find(model => model.isDefault)?.id;
     return {
       providerId: provider.id,
-      source: configuredDefault ? "local_config" : "preset",
+      source: models.length ? "local_config" : "none",
       ...(configuredDefault ? { configuredDefault } : {}),
       models,
+      ...(!models.length ? { note: "在 Qwen Code 中输入 /model 可查看可用模型，留空沿用当前模型。" } : {}),
     };
   }
 
@@ -1883,6 +2002,9 @@ export function buildCliProcessArgs(params: {
       provider.preset === "claude" || exeName === "claude"
       || provider.preset === "cursor" || exeName === "cursor-agent"
       || provider.preset === "codebuddy" || exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code"
+      || provider.preset === "qoder" || exeName === "qodercli"
+      || ((provider.preset === "amp" || exeName === "amp")
+        && !args.some(arg => arg === "--mode" || arg.startsWith("--mode=") || arg.startsWith("-m=")))
       || provider.preset === "pi" || exeName === "pi"
       || provider.preset === "aider" || exeName === "aider"
     ) {
@@ -3487,19 +3609,18 @@ export function resolveAcpLaunchArgs(
   provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "name">,
   cfg: AcpLocalConfig,
 ): string[] {
-  if (Array.isArray(cfg.args) && cfg.args.length > 0) {
-    return [...cfg.args];
-  }
   const matchedPreset = provider.preset && provider.preset !== "acp" && provider.preset !== "custom"
     ? provider.preset
     : findRuntimeCatalogEntry(provider)?.preset;
-  if (matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset]?.kind === "acp_local") {
-    const presetArgs = (BUILTIN_CLI_PRESETS[matchedPreset].config as AcpLocalConfig).args;
-    if (Array.isArray(presetArgs) && presetArgs.length > 0) {
-      return [...presetArgs];
-    }
+  const defaults = matchedPreset && BUILTIN_CLI_PRESETS[matchedPreset];
+  const presetArgs = defaults?.kind === "acp_local" ? (defaults.config as AcpLocalConfig).args : undefined;
+  const args = Array.isArray(cfg.args) && cfg.args.length ? cfg.args : presetArgs ?? [];
+  // Grok reads its initial model before session/new. Include it in the process pool key as well.
+  const model = typeof cfg.model === "string" ? cfg.model.trim() : "";
+  if (matchedPreset === "grok" && model && !hasModelFlag(args)) {
+    return ["--model", model, ...args];
   }
-  return [];
+  return [...args];
 }
 
 export function extractAcpUsage(payload: unknown): RunUsage | undefined {

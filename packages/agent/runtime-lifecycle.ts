@@ -1,6 +1,8 @@
 import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
 import { inspectCodeBuddy, signInCodeBuddy, type CodeBuddySite } from "./codebuddy-control.ts";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { checkKimiAuth, isKimiCodeVersion } from "./kimi-control.ts";
+import { checkCopilotAuth } from "./copilot-control.ts";
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -115,7 +117,7 @@ export function parseAuthStatusOutput(
   const lower = combined.toLowerCase();
   const firstLine = combined.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
   if (
-    /not logged in|unauthenticated|authentication required|please (?:use \/login|sign in|log ?in)|not signed in|no active session|login required|未登录|请先登录/i.test(lower)
+    /not logged in|not authenticated|unauthenticated|authentication required|please (?:use \/login|sign in|log ?in)|not signed in|no active session|login required|未登录|请先登录/i.test(lower)
   ) {
     return { status: "unauthenticated", ...(firstLine ? { detail: firstLine.slice(0, 120) } : {}) };
   }
@@ -149,7 +151,8 @@ export function parseLoginLineSignals(rawLine: string): {
     }
   }
 
-  const explicitCode = /(?:code|验证码|授权码)\s*[:：]?\s*([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b/i.exec(line);
+  const explicitCode = /(?:code|验证码|授权码)\s*[:：]?\s*([A-Z0-9]{3,5}-[A-Z0-9]{3,5})\b/i.exec(line)
+    ?? /enter code:\s*([a-z0-9]{6,12})\b/i.exec(line);
   if (explicitCode?.[1]) {
     result.deviceCode = explicitCode[1].toUpperCase();
   } else if (/(?:enter|input|type|copy|paste|verify|device|输入|填写)/i.test(line)) {
@@ -208,25 +211,7 @@ function hasConfiguredApiKeyForEntry(
 function checkIsolatedOAuthDirCreds(
   preset: RuntimePreset | undefined,
   isolatedDir: string,
-  env: Record<string, string>,
 ): RuntimeAuthStatus {
-  if (preset === "gemini") {
-    const geminiDir = join(isolatedDir, ".gemini");
-    return existsSync(join(geminiDir, "oauth_creds.json")) || existsSync(join(geminiDir, "google_accounts.json"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
-  if (preset === "opencode") {
-    const dataDir = env.XDG_DATA_HOME?.trim() || join(isolatedDir, "data");
-    return existsSync(join(dataDir, "opencode", "auth.json")) || existsSync(join(dataDir, "opencode", "opencode.db"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
-  if (preset === "kimi") {
-    return existsSync(join(isolatedDir, "credentials.json")) || existsSync(join(isolatedDir, "config.toml"))
-      ? "authenticated"
-      : "unauthenticated";
-  }
   if (preset === "hermes") {
     return existsSync(join(isolatedDir, "auth.json")) || existsSync(join(isolatedDir, ".env"))
       ? "authenticated"
@@ -448,6 +433,33 @@ export class RuntimeLifecycleService {
       return apiKeyState;
     }
 
+    if (provider.available && provider.command && entry?.preset === "opencode") {
+      // OpenCode also provides models without an account. An empty list is not a login requirement.
+      const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
+      let status: RuntimeAuthStatus = "unknown";
+      if (executable) {
+        const res = await runExecFile(executable, ["--standalone", "auth", "list", "--format", "json"], 8_000, providerExtraEnv);
+        try {
+          const providers = JSON.parse(res.stdout);
+          if (res.code === 0 && Array.isArray(providers) && providers.length) status = "authenticated";
+        } catch { /* Older releases don't support structured output. */ }
+      }
+      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
+      this.authCache.set(provider.id, info);
+      return info;
+    }
+
+    if (provider.available && provider.command && (entry?.preset === "kimi" || entry?.preset === "copilot")) {
+      const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
+      const check = entry.preset === "kimi" ? checkKimiAuth : checkCopilotAuth;
+      const status = executable
+        ? await check(executable, extendedEnv(providerExtraEnv)).catch(() => "unknown" as const)
+        : "unknown";
+      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
+      this.authCache.set(provider.id, info);
+      return info;
+    }
+
     if (provider.available && provider.command && entry?.preset === "codebuddy") {
       const executable = resolveExecutable(provider.command);
       const env = extendedEnv(providerExtraEnv);
@@ -462,7 +474,7 @@ export class RuntimeLifecycleService {
 
     if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
       if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
-        const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir, providerExtraEnv);
+        const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir);
         const info: RuntimeAuthStateInfo = {
           providerId: provider.id,
           preset: provider.preset,
@@ -494,8 +506,28 @@ export class RuntimeLifecycleService {
       return unknown;
     }
 
-    const timeout = entry.preset === "doubao" ? 20_000 : AUTH_PROBE_TIMEOUT_MS;
+    if (entry.preset === "amp" && (providerExtraEnv.AMP_API_KEY ?? process.env.AMP_API_KEY)?.trim()) {
+      return { providerId: provider.id, preset: entry.preset, status: "authenticated", checkedAt: now };
+    }
+    const timeout = entry.preset === "doubao" || entry.preset === "qoder" ? 20_000 : AUTH_PROBE_TIMEOUT_MS;
     const res = await runExecFile(executable, entry.authSpec.statusArgs, timeout, providerExtraEnv);
+    if (entry.preset === "grok" || entry.preset === "qoder" || entry.preset === "amp") {
+      // These CLIs exit successfully even when signed out. Never forward account data.
+      let status: RuntimeAuthStatus = "unknown";
+      try {
+        const payload = JSON.parse(res.stdout);
+        let flag: unknown;
+        if (entry.preset === "grok") flag = payload.isAuthenticated;
+        if (entry.preset === "qoder") flag = payload.logged_in;
+        if (entry.preset === "amp" && Array.isArray(payload.accounts)) {
+          flag = payload.accounts.some((account: { active?: boolean } | null) => account && account.active !== false);
+        }
+        if (res.code === 0 && typeof flag === "boolean") status = flag ? "authenticated" : "unauthenticated";
+      } catch { /* Incomplete output is not evidence of a login. */ }
+      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
+      this.authCache.set(provider.id, info);
+      return info;
+    }
     const parsed = parseAuthStatusOutput(res.code, res.stdout, res.stderr);
     if (entry.preset === "agy" && res.code === 0 && parsed.status === "unknown") parsed.status = "authenticated";
     if (entry.preset === "doubao" && /auth_unavailable|设备注册失败/i.test(res.stdout + res.stderr)) {
@@ -550,9 +582,18 @@ export class RuntimeLifecycleService {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
+    const formula = entry.preset === "opencode" ? "anomalyco/tap/opencode-v2"
+      : entry.preset === "crush" ? "charmbracelet/tap/crush" : undefined;
+    if (formula && process.platform !== "win32" && !resolveExecutable("npm") && resolveExecutable("brew")) {
+      return resolveCliPackageInstallPlan({
+        manager: "homebrew", packageName: formula, action, npmMode: "isolated_prefix",
+        managedPrefixDir: managedNpmPrefixDir(this.dataDir),
+      });
+    }
     // New machines may have no package manager. Prefer the vendor's native
     // installer in that case, using the same HTTPS script path as other CLIs.
-    const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32" && !resolveExecutable("npm");
+    const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
+      && (entry.preset === "kimi" || !resolveExecutable("npm"));
     if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
       if (!scriptUrl || !scriptUrl.startsWith("https://")) {
@@ -583,6 +624,33 @@ export class RuntimeLifecycleService {
       if (!scriptBody.trim() || Buffer.byteLength(scriptBody, "utf8") > MAX_INSTALL_SCRIPT_BYTES) {
         throw new Error("下载到的官方安装脚本内容异常或体积超限。");
       }
+      // Vendor installers can replace unrelated commands on the user's PATH.
+      // Give them an isolated home and only register the specific binary we verified.
+      let managed: Pick<CliInstallPlan, "env" | "installedExecutable" | "installScope"> = {};
+      if (entry.preset === "grok" || entry.preset === "kimi" || entry.preset === "amp") {
+        const home = join(this.dataDir, "runtimes", entry.preset);
+        mkdirSync(home, { recursive: true, mode: 0o700 });
+        const env: Record<string, string> = {
+          HOME: home, XDG_CONFIG_HOME: join(home, ".config"), ZDOTDIR: home,
+          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        };
+        let bin = join(home, "bin");
+        if (entry.preset === "grok") {
+          env.GROK_HOME = join(home, ".grok");
+          env.CURSOR_CONFIG_DIR = join(home, ".cursor");
+          bin = join(home, ".local", "bin");
+        } else if (entry.preset === "amp") {
+          env.AMP_HOME = join(home, ".amp");
+          bin = join(env.AMP_HOME, "bin");
+        } else {
+          env.KIMI_INSTALL_DIR = home;
+          env.KIMI_CODE_HOME = join(home, ".kimi-code");
+          env.KIMI_NO_MODIFY_PATH = "1";
+        }
+        managed = {
+          installScope: "managed", installedExecutable: join(bin, entry.command), env,
+        };
+      }
       const tempScript = join(tmpdir(), `keyline-install-${entry.preset}-${randomUUID().slice(0, 8)}.sh`);
       writeFileSync(tempScript, scriptBody, { encoding: "utf8", mode: 0o700 });
       const firstLine = scriptBody.split(/\r?\n/, 1)[0] ?? "";
@@ -596,6 +664,7 @@ export class RuntimeLifecycleService {
         manager: "script",
         commandLine: nativeFallback ? `curl -fsSL ${scriptUrl} | ${preferBash ? "bash" : "sh"}` : entry.installHint,
         cleanupPath: tempScript,
+        ...managed,
       };
     }
 
@@ -611,7 +680,7 @@ export class RuntimeLifecycleService {
         installFlags: spec.installFlags,
         // First-use installations should not depend on global write access or
         // replace a command outside Keyline. Settings keeps the original policy.
-        npmMode: managedNpm ? "isolated_prefix" : "auto_global_or_managed",
+        npmMode: managedNpm || entry.preset === "kimi" ? "isolated_prefix" : "auto_global_or_managed",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,
@@ -665,7 +734,9 @@ export class RuntimeLifecycleService {
         const candidateCommands = [entry.command, ...(entry.fallbackCommands ?? [])];
         let resolvedPath: string | undefined;
         // If installed in Keyline managed npm prefix, prioritize that exact binary
-        if (plan.installScope === "managed") {
+        if (plan.installedExecutable) {
+          resolvedPath = resolveExecutable(plan.installedExecutable);
+        } else if (plan.installScope === "managed") {
           const managedBin = managedNpmBinDir(this.dataDir);
           for (const cmd of candidateCommands) {
             const p = join(managedBin, process.platform === "win32" ? `${cmd}.cmd` : cmd);
@@ -675,7 +746,7 @@ export class RuntimeLifecycleService {
             }
           }
         }
-        if (!resolvedPath) {
+        if (!resolvedPath && !plan.installedExecutable && entry.preset !== "kimi") {
           for (const cmd of candidateCommands) {
             resolvedPath = resolveExecutable(cmd, extraPathsForCommand(cmd, entry.preset));
             if (resolvedPath) break;
@@ -690,7 +761,10 @@ export class RuntimeLifecycleService {
         }
 
         const { launched, version: detectedVersion } = await probeRuntimeCommand(resolvedPath);
-        if (process.platform === "win32" && !launched) {
+        if (entry.preset === "kimi" && !isKimiCodeVersion(detectedVersion)) {
+          return { ok: false, error: "未能启动新版 Kimi Code，请检查安装环境后重试。" };
+        }
+        if ((process.platform === "win32" || plan.installedExecutable) && !launched) {
           return { ok: false, error: `安装后无法启动「${entry.shortName}」，请检查可执行文件及其依赖。` };
         }
         const defaults = BUILTIN_CLI_PRESETS[entry.preset];
@@ -700,7 +774,7 @@ export class RuntimeLifecycleService {
           kind: defaults.kind,
           preset: entry.preset,
           command: resolvedPath,
-          config: existing?.config ?? { ...defaults.config },
+          config: { ...(existing?.config ?? defaults.config), ...(plan.installedExecutable ? { manualCommand: true } : {}) },
           available: true,
           ...(detectedVersion ? { detectedVersion } : {}),
           lastCheckedAt: Date.now(),
@@ -751,6 +825,7 @@ export class RuntimeLifecycleService {
     preset: RuntimePreset,
     provider?: RuntimeProviderRecord,
     codeBuddySite: CodeBuddySite = "internal",
+    kimiRegion: "global" | "mainland-cn" = "mainland-cn",
   ): RuntimeLoginJob {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
@@ -780,6 +855,7 @@ export class RuntimeLifecycleService {
     const args = authSpec.mode === "device_or_qr" && authSpec.qrLoginArgs?.length
       ? [...authSpec.qrLoginArgs]
       : (authSpec.loginArgs ? [...authSpec.loginArgs] : []);
+    if (preset === "kimi") args.push("--region", kimiRegion);
     const displayCmd = args.length > 0 ? `${entry.command} ${args.join(" ")}` : entry.command;
     const targetProviderId = provider?.id ?? entry.id;
 
@@ -797,7 +873,7 @@ export class RuntimeLifecycleService {
       providerId: targetProviderId,
       name: slotMeta?.slotLabel ? `${entry.shortName} · ${slotMeta.slotLabel}` : entry.shortName,
       mode: authSpec.mode,
-      ...(["agy", "trae", "codex", "claude"].includes(preset) ? { opensBrowser: true } : {}),
+      ...(authSpec.mode === "browser_oauth" ? { opensBrowser: true } : {}),
       commandLine: displayCmd,
       status: "running",
       logs: [],
@@ -830,12 +906,19 @@ export class RuntimeLifecycleService {
       return { ...record, logs: [] };
     }
 
+    const privateAuth = authSpec.mode === "browser_oauth";
+    const clearPrivateAuth = () => {
+      if (!privateAuth) return;
+      delete record.authUrl;
+      delete record.deviceCode;
+    };
     const appendOutput = (chunk: string) => {
+      if (record.status !== "running") return;
       const clean = stripAnsi(chunk);
       for (const raw of clean.split(/\r?\n/)) {
         const line = raw.trim();
         if (!line) continue;
-        record.logs.push(line.slice(0, 400));
+        if (!privateAuth) record.logs.push(line.slice(0, 400));
         if (record.logs.length > 120) {
           record.logs.splice(0, record.logs.length - 120);
         }
@@ -864,6 +947,7 @@ export class RuntimeLifecycleService {
       if (record.status !== "running") return;
       record.status = "failed";
       record.error = "等待登录授权超时，请重新登录。";
+      clearPrivateAuth();
       record.finishedAt = Date.now();
       try { child.kill("SIGTERM"); } catch { /* ignore */ }
     }, LOGIN_TIMEOUT_MS);
@@ -874,12 +958,14 @@ export class RuntimeLifecycleService {
       if (record.status !== "running") return;
       record.status = "failed";
       record.error = err.message || "无法启动登录进程。";
+      clearPrivateAuth();
       record.finishedAt = Date.now();
     });
 
     child.once("close", (code) => {
       if (job.timer) clearTimeout(job.timer);
       if (record.status !== "running") return;
+      clearPrivateAuth();
       if (code === 0) {
         record.status = "succeeded";
         record.finishedAt = Date.now();
@@ -916,6 +1002,8 @@ export class RuntimeLifecycleService {
       job.record.finishedAt = Date.now();
       job.controller?.abort();
       delete job.record.authUrl;
+      delete job.record.deviceCode;
+      delete job.record.qrDataUrl;
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
     }
     return { ...job.record, logs: [...job.record.logs] };

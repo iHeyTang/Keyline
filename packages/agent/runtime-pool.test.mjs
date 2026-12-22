@@ -86,12 +86,9 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
       assert.equal(spec.oauthIsolation?.envVar, expectedEnv, `${preset} should use ${expectedEnv}`);
     }
 
-    // Gemini CLI must NOT expose OAuth directory isolation (API Key / Vertex fallback only)
-    const geminiSpec = getRuntimeMultiSlotSpec("gemini");
-    assert.equal(geminiSpec.supported, true, "gemini should still support API key multi-slot");
-    assert.equal(geminiSpec.oauthIsolation, undefined, "gemini must not allow isolated OAuth dirs");
-    assert.ok(geminiSpec.apiKeyPresets?.some((p) => p.apiKeyEnvVar === "GEMINI_API_KEY"));
-    assert.ok(geminiSpec.oauthUnsupportedNote?.includes("Google"));
+    for (const removed of ["gemini", "cursor", "iflow"]) {
+      assert.equal(getRuntimeMultiSlotSpec(removed).supported, false);
+    }
 
     // Codex seeds file-based credential store to avoid macOS Keychain collision across CODEX_HOME dirs
     const codexSpec = getRuntimeMultiSlotSpec("codex");
@@ -104,7 +101,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     assert.ok(opencodeSpec.oauthIsolation?.extraEnvVars?.some((e) => e.envVar === "XDG_DATA_HOME"));
 
     // API-key-only multi-slot engines (no OAuth directory isolation)
-    for (const preset of ["gemini", "cursor", "copilot", "qwen", "droid", "amp"]) {
+    for (const preset of ["copilot", "qwen", "droid", "amp"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, true, `${preset} should support multi-slot via API key/env`);
       assert.equal(spec.oauthIsolation, undefined, `${preset} should not claim fake OAuth isolation`);
@@ -112,7 +109,7 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     }
 
     // Desktop-coupled / global-singleton engines explicitly marked unsupported
-    for (const preset of ["agy", "dsh", "trae", "doubao", "codebuddy"]) {
+    for (const preset of ["agy", "grok", "dsh", "trae", "doubao", "codebuddy"]) {
       const spec = getRuntimeMultiSlotSpec(preset);
       assert.equal(spec.supported, false, `${preset} should be marked unsupported for multi-slot`);
       assert.ok(spec.unsupportedReason, `${preset} should explain why multi-slot is unsupported`);
@@ -485,12 +482,18 @@ describe("AgentEngine multi-slot RPCs & lifecycle integration", () => {
       command: process.execPath, config: { manualCommand: true, model: "selected" },
     });
     const custom = makeProvider("rt:custom", "custom", { command: process.execPath });
+    for (const preset of ["iflow", "cursor", "gemini"]) {
+      const removed = makeProvider("rt:" + preset, preset, { command: process.execPath });
+      store.workspace.upsertProvider(removed);
+      assert.throws(() => engine.handle("runtime_provider_upsert", removed), /下架/);
+    }
     await engine.handle("runtime_provider_upsert", custom);
     await engine.handle("runtime_provider_upsert", primary);
     const [checked] = await engine.handle("runtime_probe", { providerId: primary.id });
     assert.equal(checked.provider.available, true);
     const discover = async () => new Map((await engine.handle("runtime_discover", {})).map(p => [p.id, p]));
     const initial = await discover();
+    for (const preset of ["iflow", "cursor", "gemini"]) assert.equal(initial.has("rt:" + preset), false);
     assert.equal(initial.get(primary.id).command, process.execPath);
     assert.equal(initial.get(primary.id).detectedVersion, process.version);
     assert.deepEqual(initial.get(primary.id).config, primary.config);
@@ -540,7 +543,7 @@ console.log("ok");
     const store = new AgentStore(dir);
     const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
     try {
-      // Seed default primary Codex, Cursor, and Agy providers
+      // Seed default primary Codex, Droid, and Agy providers
       await engine.handle("runtime_provider_upsert", {
         id: "rt:codex",
         name: "Codex CLI",
@@ -551,10 +554,10 @@ console.log("ok");
         available: true,
       });
       await engine.handle("runtime_provider_upsert", {
-        id: "rt:cursor",
-        name: "Cursor Agent CLI",
+        id: "rt:droid",
+        name: "Factory Droid",
         kind: "cli_process",
-        preset: "cursor",
+        preset: "droid",
         command: fakeCli,
         config: {},
         available: true,
@@ -568,16 +571,6 @@ console.log("ok");
         config: {},
         available: true,
       });
-      await engine.handle("runtime_provider_upsert", {
-        id: "rt:gemini",
-        name: "Gemini CLI",
-        kind: "cli_process",
-        preset: "gemini",
-        command: fakeCli,
-        config: {},
-        available: true,
-      });
-
       // 1. Rejects multi-slot on unsupported desktop-bound engine (agy)
       await assert.rejects(
         () => engine.handle("runtime_slot_create", {
@@ -589,65 +582,40 @@ console.log("ok");
         /暂不支持多账号隔离/,
       );
 
-      // 1b. Strict compliance: rejects Gemini OAuth isolation AND blocks GEMINI_CLI_HOME via custom_env, while allowing GEMINI_API_KEY
-      await assert.rejects(
-        () => engine.handle("runtime_slot_create", {
-          preset: "gemini",
-          slotLabel: "二号 Google",
-          authMode: "oauth_isolated",
-        }),
-        /Google/,
-      );
-      await assert.rejects(
-        () => engine.handle("runtime_slot_create", {
-          preset: "gemini",
-          slotLabel: "伪装隔离",
-          authMode: "custom_env",
-          env: { GEMINI_CLI_HOME: "/tmp/fake-gemini-home" },
-        }),
-        /GEMINI_CLI_HOME/,
-      );
-      const geminiApiSlot = await engine.handle("runtime_slot_create", {
-        preset: "gemini",
-        slotLabel: "AI Studio 兜底",
-        authMode: "api_key",
-        poolRole: "fallback_only",
-        env: { GEMINI_API_KEY: "AIzaSy-test-key" },
-      });
-      assert.equal(geminiApiSlot.config.poolRole, "fallback_only");
-      assert.equal(geminiApiSlot.config.env.GEMINI_API_KEY, "AIzaSy-test-key");
-      await assert.rejects(
-        () => engine.handle("runtime_slot_update", {
-          providerId: geminiApiSlot.id,
-          envPatch: { GEMINI_CLI_HOME: "/tmp/sneaky" },
-        }),
-        /GEMINI_CLI_HOME/,
-      );
+      // Removed tools cannot be reintroduced via slots, login or a manual path.
+      for (const preset of ["gemini", "cursor", "iflow"]) {
+        await assert.rejects(() => engine.handle("runtime_slot_create", {
+          preset, slotLabel: "不再提供", authMode: "custom_env", env: { FOO: "bar" },
+        }), /下架/);
+        await assert.rejects(() => engine.handle("runtime_install_start", { preset }), /未找到引擎预设/);
+        await assert.rejects(async () => engine.handle("runtime_login_start", { preset }), /未找到引擎预设/);
+        await assert.rejects(() => engine.handle("runtime_setup_path", { preset, command: fakeCli }), /可执行文件/);
+      }
 
-      // 2. Rejects OAuth directory isolation on Cursor (API Key only)
+      // 2. Rejects OAuth directory isolation on Droid (API Key only)
       await assert.rejects(
         () => engine.handle("runtime_slot_create", {
-          preset: "cursor",
+          preset: "droid",
           slotLabel: "二号",
           authMode: "oauth_isolated",
         }),
-        /CURSOR_API_KEY/,
+        /FACTORY_API_KEY/,
       );
 
-      // 3. Creates Cursor API Key slot & verifies auth status detects API key without interactive login
-      const cursorKeySlot = await engine.handle("runtime_slot_create", {
-        preset: "cursor",
+      // 3. Creates Droid API Key slot & verifies auth status detects API key without interactive login
+      const droidKeySlot = await engine.handle("runtime_slot_create", {
+        preset: "droid",
         slotLabel: "API 备用",
         authMode: "api_key",
         poolRole: "fallback_only",
-        env: { CURSOR_API_KEY: "cur_test_1234567890" },
+        env: { FACTORY_API_KEY: "cur_test_1234567890" },
       });
-      assert.equal(cursorKeySlot.preset, "cursor");
-      assert.equal(cursorKeySlot.config.poolRole, "fallback_only");
-      assert.equal(cursorKeySlot.config.env.CURSOR_API_KEY, "cur_test_1234567890");
+      assert.equal(droidKeySlot.preset, "droid");
+      assert.equal(droidKeySlot.config.poolRole, "fallback_only");
+      assert.equal(droidKeySlot.config.env.FACTORY_API_KEY, "cur_test_1234567890");
       const authList = await engine.handle("runtime_auth_status", { force: true });
-      const cursorSlotAuth = authList.find((a) => a.providerId === cursorKeySlot.id);
-      assert.equal(cursorSlotAuth?.status, "authenticated");
+      const droidSlotAuth = authList.find((a) => a.providerId === droidKeySlot.id);
+      assert.equal(droidSlotAuth?.status, "authenticated");
 
       // 4. Creates Codex isolated OAuth slot (bind-only: rejects fallback_only), verifies CODEX_HOME + config.toml seed + terminal login env
       await assert.rejects(

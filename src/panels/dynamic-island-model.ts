@@ -646,6 +646,7 @@ const COMPACT_ENGINE_LABELS: Record<string, string> = {
   claude: "Claude",
   dsh: "DeepSeek",
   cursor: "Cursor",
+  grok: "Grok Build",
   gemini: "Gemini",
   copilot: "Copilot",
   hermes: "Hermes",

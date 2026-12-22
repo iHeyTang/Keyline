@@ -224,6 +224,7 @@ import {
   GEMINI_CLI_FALLBACK_MODELS,
   KEYLINE_RUNTIME_ID,
   RUNTIME_CATALOG_BY_PRESET,
+  isRemovedRuntime,
   findRuntimeCatalogEntry,
   runtimeEngineKey,
   getRuntimeMultiSlotSpec,
@@ -3579,6 +3580,7 @@ export class AgentEngine {
         return this.listExternalProviders();
       case "runtime_provider_upsert": {
         if (args.id === KEYLINE_RUNTIME_ID || args.preset === "keyline") throw new Error("内置引擎由 Keyline 账号管理。");
+        if (isRemovedRuntime(args)) throw new Error("此工具已下架，请选择当前支持的引擎。");
         const saved = this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
         this.quickRuntimeHealth.clear();
         this.runtimeLifecycle.invalidateAuthCache(saved.id);
@@ -4296,7 +4298,9 @@ export class AgentEngine {
         const providers = this.listExternalProviders();
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
-        return this.runtimeLifecycle.startLogin(preset, existing, args.codeBuddySite === "external" ? "external" : "internal");
+        return this.runtimeLifecycle.startLogin(preset, existing,
+          args.codeBuddySite === "external" ? "external" : "internal",
+          args.kimiRegion === "global" ? "global" : "mainland-cn");
       }
       case "runtime_login_status":
         return this.runtimeLifecycle.getLoginJob(validation(args.jobId, "登录任务标识", 64));
@@ -9190,7 +9194,7 @@ export class AgentEngine {
 
   private listExternalProviders(): RuntimeProviderRecord[] {
     const providers = this.store.workspace.listProviders();
-    return this.builtinOnly ? providers.filter(p => p.id === KEYLINE_RUNTIME_ID) : providers;
+    return providers.filter(p => this.builtinOnly ? p.id === KEYLINE_RUNTIME_ID : !isRemovedRuntime(p));
   }
 
   private readRuntimePoolSettings() {
@@ -11775,7 +11779,7 @@ export class AgentEngine {
     // CLIs never linger with stale "available" flags or outdated versions.
     const existingProviders = this.store.workspace.listProviders();
     for (const provider of existingProviders) {
-      if (provider.id === KEYLINE_RUNTIME_ID || discoveredIds.has(provider.id)) continue;
+      if (provider.id === KEYLINE_RUNTIME_ID || discoveredIds.has(provider.id) || isRemovedRuntime(provider)) continue;
       const manual = provider.config.manualCommand === true;
       if (!manual && manualIds.has(provider.id)) continue; // Reset to automatic after this scan started.
       if (!manual && KNOWN_LOCAL_PROVIDER_IDS.has(provider.id)) {

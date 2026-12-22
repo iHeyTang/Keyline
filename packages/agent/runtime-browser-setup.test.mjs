@@ -23,6 +23,7 @@ test("recognizes the official Trae CLI binary and custom installation directory"
 
 for (const [preset, command, script, status, missing, loginCommand] of [
   ["agy", "agy", "https://antigravity.google/cli/install.sh", "login --status", "Error: not signed in; run 'agy login' to sign in", "login"],
+  ["kiro", "kiro-cli", "https://cli.kiro.dev/install", "whoami", "Not authenticated", "login"],
   ["trae", "traecli", "https://trae.cn/trae-cli/install.sh", "login status", "没有本地 TRAE 登录。", "login --personal"],
 ]) {
   test(`${preset} installs through its HTTPS script, signs in via browser and rechecks CLI status`, async (t) => {

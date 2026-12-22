@@ -594,8 +594,11 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.equal(findRuntimeCatalogEntry({ name: "豆包工作" })?.preset, "doubao");
   assert.equal(findRuntimeCatalogEntry({ command: "doubao" })?.preset, "doubao");
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "qoder"));
-  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "china" && e.preset === "iflow"));
-  assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "cursor"));
+  for (const preset of ["iflow", "cursor", "gemini"]) {
+    assert.equal(RUNTIME_ENGINE_CATALOG.some(e => e.preset === preset), false);
+    assert.equal(findRuntimeCatalogEntry({ preset }), undefined);
+  }
+  assert.ok(RUNTIME_ENGINE_CATALOG.some(e => e.preset === "grok"));
   assert.ok(RUNTIME_ENGINE_CATALOG.some((e) => e.region === "global" && e.preset === "copilot"));
   const hermesEntry = RUNTIME_ENGINE_CATALOG.find((e) => e.preset === "hermes");
   assert.ok(hermesEntry);

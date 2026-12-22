@@ -235,15 +235,15 @@ export function evaluateLocalEngineConsistencyClient(params: {
   const localPrimary = params.localProviders.find((p) => p.id === primaryId);
   const lower = primaryId.toLowerCase();
   const inferredPreset = localPrimary?.preset
-    ?? (["claude", "codex", "gemini", "cursor", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const)
+    ?? (["claude", "codex", "grok", "agy", "dsh", "copilot", "opencode", "qwen", "kimi", "aider"] as const)
       .find((p) => lower === p || lower.includes(p));
   const primaryName = localPrimary?.name?.trim()
     || (inferredPreset === "claude"
       ? "Claude Code"
       : inferredPreset === "codex"
         ? "Codex CLI"
-        : inferredPreset === "gemini"
-          ? "Gemini CLI"
+        : inferredPreset === "grok"
+          ? "Grok Build"
           : inferredPreset?.toUpperCase() || primaryId);
 
   if (localPrimary?.available) {
