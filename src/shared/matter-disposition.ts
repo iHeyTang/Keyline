@@ -6,6 +6,7 @@ import type {
   MatterWaitingMeta,
 } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
+import { MATTER_PHASE_META } from "./matter-phase-meta.ts";
 
 export type TasksWorkbenchView =
   | "my_turn"
@@ -324,42 +325,27 @@ export function formatTasksAttentionCounts(
   return labels.join(" · ");
 }
 
-export type ProjectNavActivityState = "idle" | "running" | "pending";
-
 export interface ProjectNavActivitySummary {
-  state: ProjectNavActivityState;
-  pendingCount: number;
-  runningCount: number;
+  tone: MatterSidebarStatusTone;
+  counts: Map<MatterStatusIconKind, number>;
 }
 
-/**
- * Summarizes live task activity per project for the sidebar indicator dot:
- * - `"pending"`: at least one matter awaits approval or review (`awaiting_approval` / `needs_review`)
- * - `"running"`: at least one matter is actively executing (`in_progress`) and none are pending
- * - `"idle"` (absent): no running or confirmation-waiting matters (only waiting/closed/empty)
- */
+/** The first active row per project determines the dot. Read and unread urgent rows
+ * share a tone but have different positions in the rail, so never rank colors. */
 export function computeProjectNavActivityMap(
   matters: readonly MatterSummary[],
 ): Map<string, ProjectNavActivitySummary> {
-  const counts = new Map<string, { pendingCount: number; runningCount: number }>();
-  for (const m of matters) {
-    const pid = m.task.projectId;
-    if (!pid) continue;
-    const state = resolveMatterInteractionState(m);
-    if (state !== "awaiting_approval" && state !== "needs_review" && state !== "in_progress") continue;
-    const prev = counts.get(pid) ?? { pendingCount: 0, runningCount: 0 };
-    if (state === "in_progress") prev.runningCount += 1;
-    else prev.pendingCount += 1;
-    counts.set(pid, prev);
-  }
   const result = new Map<string, ProjectNavActivitySummary>();
-  for (const [pid, { pendingCount, runningCount }] of counts) {
-    const state: ProjectNavActivityState = pendingCount > 0
-      ? "pending"
-      : runningCount > 0
-        ? "running"
-        : "idle";
-    result.set(pid, { state, pendingCount, runningCount });
+  for (const matter of partitionTaskRailMatters(matters).activeOrdered) {
+    const projectId = matter.task.projectId;
+    if (!projectId) continue;
+    const { iconKind, statusTone } = resolveMatterSidebarStatus(matter);
+    let summary = result.get(projectId);
+    if (!summary) {
+      summary = { tone: statusTone, counts: new Map() };
+      result.set(projectId, summary);
+    }
+    summary.counts.set(iconKind, (summary.counts.get(iconKind) ?? 0) + 1);
   }
   return result;
 }
@@ -369,11 +355,16 @@ export function formatProjectNavStatusSummary(
 ): string {
   if (!summary) return "";
   const parts: string[] = [];
-  if (summary.pendingCount > 0) {
-    parts.push(tr("{count} 项待确认", "{count} pending", { count: summary.pendingCount }));
-  }
-  if (summary.runningCount > 0) {
-    parts.push(tr("{count} 项运行中", "{count} running", { count: summary.runningCount }));
+  // Map iteration preserves the rail order, so the first count explains the dot.
+  for (const [kind, count] of summary.counts) {
+    switch (kind) {
+      case "decision": parts.push(tr("{count} 项待确认", "{count} to confirm", { count })); break;
+      case "interrupted": parts.push(tr("{count} 项已中断", "{count} interrupted", { count })); break;
+      case "unseen_reply": parts.push(tr("{count} 项新回复", "{count} new", { count })); break;
+      case "seen_pending": parts.push(tr("{count} 项已看未处理", "{count} pending action", { count })); break;
+      case "in_progress": parts.push(tr("{count} 项推进中", "{count} in progress", { count })); break;
+      case "waiting": parts.push(tr("{count} 项等待电脑上线", "{count} waiting for computer", { count })); break;
+    }
   }
   return parts.join(" · ");
 }
@@ -502,6 +493,7 @@ export function resolveMatterStatusIconKind(
   matter: MatterSummary,
   ctx?: MatterInteractionContext,
 ): MatterStatusIconKind {
+  if (matter.task.cloudQueued) return "waiting";
   const state = resolveMatterInteractionState(matter, ctx);
   if (state === "closed") {
     return matter.matterPhase === "cancelled" ? "cancelled" : "closed";
@@ -555,18 +547,18 @@ export interface MatterSidebarStatusPresentation {
  */
 export function resolveMatterSidebarStatus(
   matter: MatterSummary,
-  phaseLabel: string,
+  phaseLabel = (MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running).label,
   ctx?: MatterInteractionContext,
 ): MatterSidebarStatusPresentation {
-  if (matter.task.cloudQueued) {
+  const iconKind = resolveMatterStatusIconKind(matter, ctx);
+  if (iconKind === "waiting") {
     const label = tr("等待电脑上线", "Waiting for computer");
     return {
-      iconKind: "waiting", iconTone: "muted", railTag: { label, tone: "muted" },
+      iconKind, iconTone: "muted", railTag: { label, tone: "muted" },
       statusLabel: label, statusTone: "muted",
     };
   }
   const state = resolveMatterInteractionState(matter, ctx);
-  const iconKind = resolveMatterStatusIconKind(matter, ctx);
 
   if (state === "closed") {
     if (matter.matterPhase === "cancelled") {
