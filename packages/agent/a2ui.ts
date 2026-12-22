@@ -6,6 +6,31 @@
  * All components render natively using Keyline's `packages/ui` design system — zero iframes, zero raw HTML/CSS.
  */
 
+import { A2UI_COMPONENT_TYPES } from "./a2ui-catalog.ts";
+
+export {
+  A2UI_COMPONENT_CATALOG,
+  A2UI_COMPONENT_TYPES,
+  A2UI_EFFECT_CATALOG,
+  A2UI_EFFECT_TYPES,
+  A2UI_HOST_EFFECT_REQUIRED_PERMISSION,
+  A2UI_PANEL_COMPONENT_TYPES,
+  formatA2UICatalogPrompt,
+  formatA2UIComponentTypeList,
+  renderA2UIComponentsMarkdown,
+  validateA2UIResponse,
+  validateA2UISurface,
+  type A2UICatalogScope,
+  type A2UIComponentCatalogEntry,
+  type A2UIComponentCategory,
+  type A2UIEffectCatalogEntry,
+  type A2UIEffectGroup,
+  type A2UIPropKind,
+  type A2UIPropSchema,
+  type A2UIValidationIssue,
+  type A2UIValidationReport,
+} from "./a2ui-catalog.ts";
+
 export type A2UIPathBinding = { path: string };
 export type A2UIValue<T> = T | A2UIPathBinding;
 
@@ -1055,43 +1080,7 @@ export function isSafeA2UIHref(raw: unknown): string | undefined {
   return trimmed;
 }
 
-const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>([
-  "Column",
-  "Row",
-  "Grid",
-  "SplitPane",
-  "Drawer",
-  "Card",
-  "Collapsible",
-  "Toolbar",
-  "Tabs",
-  "Divider",
-  "Text",
-  "Badge",
-  "KeyValue",
-  "CodeBlock",
-  "JsonTree",
-  "DiffView",
-  "ImageView",
-  "List",
-  "Callout",
-  "EmptyState",
-  "TextField",
-  "TextArea",
-  "Select",
-  "Switch",
-  "CheckboxGroup",
-  "RadioGroup",
-  "Slider",
-  "Button",
-  "FileDrop",
-  "Table",
-  "Chart",
-  "Markdown",
-  "Progress",
-  "Timeline",
-  "ToolEmbed",
-]);
+const KNOWN_A2UI_TYPES = new Set<A2UIComponentProps["type"]>(A2UI_COMPONENT_TYPES);
 
 function extractNewTaskContext(source: Record<string, unknown>): Record<string, A2UIValue<unknown>> {
   const ctx: Record<string, A2UIValue<unknown>> = {};
