@@ -20,12 +20,16 @@ test("only increasing stable versions qualify for packaging", () => {
 test("Windows main CI and recovery dispatch gate one installer on the same build, tests and smoke", () => {
   const ci = parse(read(".github/workflows/ci.yml"));
   const release = parse(read(".github/workflows/release.yml"));
-  assert.deepEqual(ci.jobs.verify.strategy.matrix.os, ["macos-latest", "windows-latest"]);
-  const detection = ci.jobs.verify.steps.find(step => step.id === "release");
-  assert.equal(detection.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Windows'");
+  const { plan, windows } = ci.jobs;
+  const detection = plan.steps.find(step => step.id === "release");
+  assert.equal(plan.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
+  assert.equal(detection.run, "node scripts/release-preflight.mjs --detect");
+  assert.equal(plan.steps[0].with["fetch-depth"], 2);
+  assert.equal(plan.outputs.tag, "${{ steps.release.outputs.tag }}");
+  assert.match(windows.strategy.matrix.lane, /needs\.plan\.outputs\.tag && '\["release"\]' \|\|/);
   assert.match(ci.concurrency.group, /github.sha/);
-  for (const job of [ci.jobs.verify, release.jobs["windows-only"]]) {
-    const { steps } = job;
+  for (const job of [windows, release.jobs["windows-only"]]) {
+    const steps = job.steps.filter(step => !step.if?.includes("runner.os == 'macOS'"));
     const commands = steps.map(step => step.run).join("\n");
     assert.equal(commands.match(/npm run build\b/g)?.length, 1);
     assert.equal(commands.match(/npm run prepare:runtime/g)?.length, 1);
@@ -35,8 +39,11 @@ test("Windows main CI and recovery dispatch gate one installer on the same build
       .map(re => steps.findIndex(step => re.test(step.run || step.uses)));
     assert.match(commands, /cargo check[\s\S]+cargo test[\s\S]+installer:windows -- --check/);
     assert(positions.every((v, i) => v >= 0 && (!i || v >= positions[i - 1])));
-    if (job === ci.jobs.verify) {
-      for (const i of [positions[0], ...positions.slice(-3)]) assert.equal(steps[i].if, "steps.release.outputs.tag != ''");
+    if (job === windows) {
+      for (const i of [positions[0], ...positions.slice(-3)]) assert.equal(steps[i].if, "matrix.lane == 'release'");
+      assert.match(steps[positions[1]].run, /matrix.lane != 'release' && format\('--test-shard=/);
+      assert.equal(steps[positions.at(-2)].env.TAG, "${{ needs.plan.outputs.tag }}");
+      assert.equal(steps[positions.at(-1)].with.name, "Keyline-${{ needs.plan.outputs.tag }}-windows-x64");
     }
   }
   const config = JSON.parse(read("src-tauri/tauri.release-prebuilt.conf.json"));

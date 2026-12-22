@@ -12,14 +12,10 @@ const uiTests = [
   "src/panels", "src/plugins", "src/settings", "src/shared", "src/web", "packages/ui", "scripts",
 ];
 function collectTests(dir) {
-  try {
-    return readdirSync(dir)
-      .filter((name) => name.endsWith(".test.mjs"))
-      .sort()
-      .map((name) => join(dir, name));
-  } catch {
-    return [];
-  }
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".test.mjs"))
+    .sort()
+    .map((name) => join(dir, name));
 }
 
 const args = process.argv.slice(2);
@@ -31,6 +27,13 @@ if (suite === "agent") {
 } else if (suite === "ui") {
   files = uiTests.flatMap(collectTests);
 } else if (suite === "all" || suite === "core") {
+  // Give every shard the same sorted manifest. Node distributes files round-robin.
+  if (args.length > 1) {
+    if (args.length !== 2 || !/^--test-shard=[1-9]\d*\/[1-9]\d*$/.test(args[1])) {
+      throw new Error("Expected all [--test-shard=index/total]");
+    }
+    testFlags.push(args[1]);
+  }
   files = [agentTests, ...uiTests].flatMap(collectTests);
 } else {
   files = args;
