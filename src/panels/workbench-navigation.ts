@@ -8,7 +8,7 @@ export interface TaskSidebarState {
 
 export const defaultTaskSidebar: TaskSidebarState = { open: false, extensionId: "overview", tool: null };
 
-interface ToolView {
+export interface ToolView {
   toolId: string;
   toolTitle: string;
   viewKey: string;
@@ -19,12 +19,13 @@ interface WorkbenchNavigation {
   orgId: string | null;
   taskSidebars: ReadonlyMap<string, TaskSidebarState>;
   toolMatterIds: ReadonlyMap<string, string>;
+  toolPartnerIds: ReadonlyMap<string, string>;
   view: ToolView | null;
   recentMatterId: string | null;
 }
 
 export function createWorkbenchNavigation(orgId: string | null): WorkbenchNavigation {
-  return { orgId, taskSidebars: new Map(), toolMatterIds: new Map(), view: null, recentMatterId: null };
+  return { orgId, taskSidebars: new Map(), toolMatterIds: new Map(), toolPartnerIds: new Map(), view: null, recentMatterId: null };
 }
 
 type WorkbenchAction =
@@ -33,7 +34,8 @@ type WorkbenchAction =
   | { type: "sidebar"; matterId: string; patch: Partial<TaskSidebarState> }
   | { type: "promoteTool"; toolId: string; matterId: string }
   | { type: "view"; view: ToolView | null }
-  | { type: "conversation"; view: ToolView; matterId: string | null };
+  | { type: "partner"; view: ToolView; agentId: string | null }
+  | { type: "task"; view: ToolView; matterId: string | null };
 
 export function navigateWorkbench(state: WorkbenchNavigation, action: WorkbenchAction): WorkbenchNavigation {
   switch (action.type) {
@@ -54,9 +56,15 @@ export function navigateWorkbench(state: WorkbenchNavigation, action: WorkbenchA
     case "view":
       if (action.view?.viewKey === state.view?.viewKey && action.view?.toolTitle === state.view?.toolTitle) return state;
       return { ...state, view: action.view };
-    case "conversation": {
-      // A pending creation can finish after the user switched tools, picked a different
-      // conversation, or started a new draft for another partner in the same tool.
+    case "partner": {
+      if (state.view !== action.view) return state;
+      const toolPartnerIds = new Map(state.toolPartnerIds);
+      if (action.agentId) toolPartnerIds.set(action.view.toolId, action.agentId);
+      else toolPartnerIds.delete(action.view.toolId);
+      return { ...state, toolPartnerIds, view: { ...state.view } };
+    }
+    case "task": {
+      // A late creation must not replace a more recent tool, task or partner selection.
       if (state.view !== action.view) return state;
       const toolMatterIds = new Map(state.toolMatterIds);
       if (action.matterId) toolMatterIds.set(action.view.toolId, action.matterId);
