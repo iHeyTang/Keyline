@@ -94,6 +94,7 @@ function createFakeEnv() {
     };
 
     const tooltip = {
+      contains: (node) => node === tooltip,
       textContent: text,
       childElementCount: 0,
       style: {
@@ -289,6 +290,33 @@ test("default tooltip waits 380ms, cancels on early leave, and warms up adjacent
     d1();
     d2();
     d3();
+  } finally {
+    env.restore();
+  }
+});
+
+test("hoverable previews load only when visible, survive crossing the gap and close on row click", () => {
+  const env = createFakeEnv();
+  try {
+    const item = env.makeAnchor({ placement: "right", hasPopup: true });
+    const changes = [];
+    const detach = attachTooltip(item.anchor, { hoverable: true, onOpenChange: open => changes.push(open) });
+    item.anchor.dispatch("pointerenter");
+    env.advance(100);
+    item.anchor.dispatch("pointerleave");
+    env.advance(500);
+    assert.deepEqual(changes, []);
+    item.anchor.dispatch("pointerenter");
+    env.advance(380);
+    item.anchor.dispatch("pointerleave");
+    env.advance(80);
+    item.anchor.dispatch("pointerenter");
+    item.anchor.dispatch("pointerdown", { target: item.tooltip });
+    env.advance(300);
+    assert.deepEqual(changes, [true]);
+    item.anchor.dispatch("pointerdown", { target: item.trigger });
+    assert.deepEqual(changes, [true, false]);
+    detach();
   } finally {
     env.restore();
   }

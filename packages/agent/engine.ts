@@ -5227,6 +5227,8 @@ export class AgentEngine {
           };
         })();
       }
+      case "matter_usage":
+        return this.store.getMatterUsage(validation(args.taskId, "事项标识", 64));
       case "matter_xray": {
         const taskId = validation(args.taskId, "事项标识", 64);
         const request = args.threadPage;
