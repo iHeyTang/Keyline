@@ -449,6 +449,12 @@ export class SignalFlowStore {
       ORDER BY updated_at DESC`).all(...(flowId ? [flowId] : [])).map(row=>JSON.parse(String(row.value_json)) as T);
   }
 
+  blockedDeliveryJobs<T>(message: string) {
+    return this.db.prepare(`SELECT value_json FROM signal_flow_settings WHERE key GLOB 'delivery:job:*'
+      AND json_extract(value_json,'$.status') = 'blocked' AND json_extract(value_json,'$.message') = ?`)
+      .all(message).map(row => JSON.parse(String(row.value_json)) as T);
+  }
+
   maintenanceTaskJob<T>(taskId: string): T | undefined {
     const row = this.db.prepare(`SELECT value_json FROM signal_flow_settings WHERE key GLOB 'delivery:job:*'
       AND json_extract(value_json,'$.issueId') IS NOT NULL
