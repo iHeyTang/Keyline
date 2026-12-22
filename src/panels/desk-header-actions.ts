@@ -161,20 +161,28 @@ export interface MatterSwitchSidebarTransition {
  * instead of collapsing; fullscreen split resets so the new task stream is visible.
  */
 export function resolveSidebarTransitionOnMatterSwitch(options: {
+  prevProjectId?: string | null;
+  nextProjectId?: string | null;
   sidebarOpen: boolean;
   activeExtensionId: string;
-  explicitOpenExtension?: "browser" | "files" | "tools" | null;
+  explicitOpenExtension?: "browser" | "files" | "tools" | "wiki" | null;
 }): MatterSwitchSidebarTransition {
   const {
+    nextProjectId,
     sidebarOpen,
     activeExtensionId,
     explicitOpenExtension = null,
   } = options;
 
+  const fallbackExtensionId = activeExtensionId === "tools"
+    || (activeExtensionId === "wiki" && nextProjectId === null)
+    ? "overview"
+    : activeExtensionId;
+
   return {
     nextOpen: explicitOpenExtension ? true : sidebarOpen,
     nextFullscreen: false,
-    nextExtensionId: explicitOpenExtension ?? (activeExtensionId === "tools" ? "overview" : activeExtensionId),
+    nextExtensionId: explicitOpenExtension ?? fallbackExtensionId,
     resetCompanionTool: explicitOpenExtension !== "tools",
     resetTransientPreviews: true,
   };

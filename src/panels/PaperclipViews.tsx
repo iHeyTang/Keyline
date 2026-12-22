@@ -612,8 +612,6 @@ export const TasksView = memo(function TasksView({
     ctx: {
       sidebarToggle: ReactNode;
       headerActions?: ReactNode;
-      onToggleProjectWiki?: (project: TaskProject) => void;
-      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -2372,8 +2370,6 @@ export const TasksView = memo(function TasksView({
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, {
             sidebarToggle,
-            onToggleProjectWiki: toggleProjectWiki,
-            projectWikiActive: false,
           })
         ) : activeStage.kind === "external" ? (() => {
           const item = activeStage.item;
@@ -2498,8 +2494,6 @@ export const TasksView = memo(function TasksView({
             );
             return renderMatterDetail(automationDetailMatterId, {
               sidebarToggle: automationDetailLeading,
-              onToggleProjectWiki: toggleProjectWiki,
-              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(automationDetailMatterId),
               onBack: () => setAutomationDetailMatterId(null),
             });

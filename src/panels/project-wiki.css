@@ -1274,3 +1274,98 @@
   display: flex;
   justify-content: flex-end;
 }
+
+/* ============================================================================
+   Conversation Right-Sidebar Compact & Split Adaptations
+   ============================================================================ */
+
+.pw-shell[data-sidebar-mode] {
+  position: relative;
+  background: transparent;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-tree-pane {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border-right: 0;
+  background: transparent;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-doc-bar {
+  min-height: 38px;
+  padding: 5px 10px;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-doc-bar-left {
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-doc-bar-right {
+  flex: none;
+  gap: 4px;
+}
+
+.pw-shell[data-sidebar-mode="compact"] [data-width-toggle="true"] {
+  display: none;
+}
+
+.pw-doc-compact-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--pp-hairline);
+  background: var(--pp-surface-subtle);
+}
+
+.pw-doc-compact-meta .pw-compact-curate-btn {
+  margin-left: auto;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-protect-popover {
+  width: min(268px, calc(100vw - 32px));
+  max-width: 288px;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-read-scroll {
+  padding: 14px 16px 32px;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-read-article {
+  max-width: none;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-editor-textarea {
+  padding: 14px 14px 32px !important;
+  font-size: 12.5px;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-banner,
+.pw-shell[data-sidebar-mode="compact"] .pw-proposal-banner {
+  padding: 7px 10px;
+  flex-wrap: wrap;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-proposal-banner-top {
+  flex-wrap: wrap;
+}
+
+.pw-shell[data-sidebar-mode="compact"] .pw-history-drawer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border-left: 0;
+  z-index: 25;
+  background: var(--pp-paper-bg);
+}
