@@ -2,7 +2,8 @@ import { compilePartnerAppearance, type PartnerAppearanceSpec } from "./mofli-ap
 
 export interface FirstPartnerDraft {
   name: string;
-  roleTitle: string;
+  /** Older clients included a title on the first partner card. */
+  roleTitle?: string;
   description: string;
   appearanceId: string;
 }
@@ -27,8 +28,7 @@ export function defaultFirstPartner(locale: string): FirstPartnerDraft {
   const en = locale === "en-US";
   return {
     name: en ? "My partner" : "我的搭档",
-    roleTitle: en ? "AI assistant" : "AI 助手",
-    description: en ? "Organize ideas, make plans and get things done." : "整理想法、制定计划，帮你完成工作和生活中的任务。",
+    description: en ? "Help me organize information, plan my day and handle everyday tasks." : "帮我整理资料、安排日程，处理工作和生活中的琐事。",
     appearanceId: FIRST_PARTNER_APPEARANCES[0].id,
   };
 }
@@ -43,15 +43,19 @@ export function firstPartnerAvatar(appearanceId: string) {
 // WorkspaceStore limits these fields by UTF-8 bytes, including for the direct conversation.
 const fields = [
   ["name", 120, "伙伴名称", "Partner name"],
-  ["roleTitle", 80, "角色", "Role"],
-  ["description", 1024, "职责", "Responsibilities"],
+  ["roleTitle", 80, "称谓", "Title"],
+  ["description", 1024, "描述", "Description"],
 ] as const;
 
 export function firstPartnerValidationError(draft: FirstPartnerDraft, locale: string): string {
   const en = locale === "en-US";
   for (const [key, limit, zhLabel, enLabel] of fields) {
     const value = draft?.[key];
+    if (key === "roleTitle" && value === undefined) continue;
     if (typeof value !== "string" || !value.trim()) {
+      if (key === "description") {
+        return en ? "Describe what you’d like your partner to help with, or choose a preset." : "请写下你希望伙伴帮你做的事，或选择一个预设。";
+      }
       return en ? `${enLabel} is required.` : `请填写${zhLabel}。`;
     }
     if (new TextEncoder().encode(value.trim()).length > limit) {

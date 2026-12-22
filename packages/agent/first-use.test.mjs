@@ -36,12 +36,40 @@ test("local CLI starts a private conversation without cloud or repeated inserts"
   assert.equal(bundle.agents.length, 1);
   assert.equal(bundle.agents[0].runtimeProviderId, runtimeProviderId);
   assert.equal(bundle.agents[0].name, "我的搭档");
+  assert.equal(bundle.agents[0].roleTitle, undefined);
+  assert.equal(bundle.agents[0].description, "帮我整理资料、安排日程，处理工作和生活中的琐事。");
   assert.equal(bundle.agents[0].isSecretary, true);
   assert.equal(bundle.channels[0].kind, "direct");
   assert.equal(bundle.channels[0].primaryAgentId, started.agentId);
 });
 
-test("confirmation saves the edited first partner, opens their chat and ignores stale retries", t => {
+test("a card without a title saves the user's expectations and sets a changeable Quick Dispatch default", t => {
+  const { store, engine, runtimeProviderId } = temporaryEngine(t);
+  const partner = { ...defaultFirstPartner("zh-CN"), name: "小满", description: "帮我准备每周的读书分享。" };
+  assert.equal("roleTitle" in partner, false);
+  assert.throws(() => engine.handle("first_use_begin", {
+    runtimeProviderId, partner: { ...partner, description: " " },
+  }), /请写下你希望伙伴帮你做的事，或选择一个预设。/);
+  assert.equal(store.workspace.listOrganizations().length, 0);
+
+  const { orgId, agentId } = engine.handle("first_use_begin", { runtimeProviderId, partner });
+  const saved = store.workspace.getAgent(agentId);
+  assert.equal(saved.roleTitle, undefined);
+  assert.equal(saved.description, partner.description);
+  assert.ok(saved.systemPrompt.includes(partner.description));
+  assert.doesNotMatch(saved.systemPrompt, /AI 助手|担任|undefined/);
+  assert.equal(engine.handle("quick_action_routing_get", { orgId }).routing.defaultAgentId, agentId);
+  assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId }).id, agentId);
+
+  const next = engine.handle("agent_upsert", { orgId, name: "小译", runtimeProviderId });
+  assert.equal(engine.handle("quick_action_routing_get", { orgId }).resolvedDefaultAgentId, agentId);
+  engine.handle("quick_action_routing_update", { orgId, defaultAgentId: next.id });
+  engine.handle("first_use_begin", { orgId, runtimeProviderId, partner });
+  assert.equal(engine.handle("channel_workspace_bundle", { orgId }).quickActionRouting.defaultAgentId, next.id);
+  assert.equal(store.workspace.resolveQuickActionAgent("translate", { orgId }).id, next.id);
+});
+
+test("legacy cards keep an explicit title and ignore stale retries", t => {
   const { store, engine, runtimeProviderId } = temporaryEngine(t);
   const partner = {
     name: " 小芽 ", roleTitle: " 阅读助手 ", description: " 整理读书笔记，标出原文出处。 ", appearanceId: "sprout",
@@ -68,10 +96,11 @@ test("incomplete, unknown and oversized cards never create an empty workspace", 
   const card = defaultFirstPartner("zh-CN");
   const invalid = [null, {}, { ...card, appearanceId: "unknown" }, { ...card, name: "名".repeat(41) }];
   for (const [key, limit] of [["name", 120], ["roleTitle", 80], ["description", 1024]]) {
-    for (const value of ["  ", undefined, 42, "a".repeat(limit + 1)]) invalid.push({ ...card, [key]: value });
+    if (key !== "roleTitle") invalid.push({ ...card, [key]: undefined });
+    for (const value of ["  ", null, 42, "a".repeat(limit + 1)]) invalid.push({ ...card, [key]: value });
   }
   for (const partner of invalid) {
-    assert.throws(() => engine.handle("first_use_begin", { runtimeProviderId, partner }), /请填写|请选择|过长/);
+    assert.throws(() => engine.handle("first_use_begin", { runtimeProviderId, partner }), /请填写|请写下|请选择|过长/);
     assert.equal(store.workspace.listOrganizations().length, 0);
   }
   const partner = { ...card, name: "名".repeat(40), roleTitle: "a".repeat(80), description: "b".repeat(1024) };
@@ -83,6 +112,8 @@ test("Keyline AI rechecks sign-in and saves each previewed appearance in an empt
   const { store } = temporaryEngine(t);
   const runtimeProviderId = store.workspace.upsertProvider(keylineProvider(true)).id;
   const card = defaultFirstPartner("en-US");
+  assert.equal("roleTitle" in card, false);
+  assert.equal(card.description, "Help me organize information, plan my day and handle everyday tasks.");
   const cloud = { getStatusSnapshot: () => ({ signedIn: false }) };
   assert.throws(() => beginFirstUse(store, { runtimeProviderId, partner: card }, cloud), /请先登录/);
   assert.equal(store.workspace.listOrganizations().length, 0);
@@ -94,6 +125,9 @@ test("Keyline AI rechecks sign-in and saves each previewed appearance in an empt
     const { agentId } = beginFirstUse(store, { runtimeProviderId, orgId, locale: "en-US", partner }, cloud);
     const saved = store.workspace.getAgent(agentId);
     assert.equal(saved.runtimeProviderId, runtimeProviderId);
+    assert.equal(saved.roleTitle, undefined);
+    assert.ok(saved.systemPrompt.includes(card.description));
+    assert.doesNotMatch(saved.systemPrompt, /AI assistant|undefined/);
     assert.deepEqual(saved.avatar, firstPartnerAvatar(id));
     colors.add(saved.avatar.color);
   }
