@@ -2087,6 +2087,30 @@
   background: var(--keyline-state-hover);
 }
 
+.a2ui-table tr[data-selected="true"] > td:first-child,
+.a2ui-table tr[data-selected="true"] > td:first-child :is(.a2ui-table-link, .a2ui-badge) {
+  font-weight: var(--keyline-font-weight-semibold, 600);
+}
+
+.a2ui-table[data-fixed-rows="true"] {
+  table-layout: fixed;
+}
+
+.a2ui-table[data-fixed-rows="true"] > tbody > tr {
+  height: var(--a2ui-table-row-height);
+}
+
+.a2ui-table[data-fixed-rows="true"] td {
+  padding-block: 0;
+}
+
+.a2ui-table-cell-content {
+  max-height: calc(var(--a2ui-table-row-height) - 1px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .a2ui-table-link {
   color: var(--keyline-accent);
   text-decoration: none;
