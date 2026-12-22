@@ -331,18 +331,16 @@ export function buildReplyPresentationTurnCue(params: {
   if (params.isMatterFanoutTurn) {
     return "【多人并行】只回复自己负责的部分，不向同批伙伴重复派单。任务负责人统一汇总，本轮不发推进卡。";
   }
-  if (params.isMatterRelayTurn) {
-    if (params.hasAutoReturnToPeer) {
-      const targetLabel = params.returnToAgentName ? `「${params.returnToAgentName}」` : "接棒伙伴";
-      return `【回复受众提醒（面向协作伙伴）】本轮结论完成后系统会自动交回${targetLabel}继续推进或收尾，请面向同伴直接给出精准、无损的事实与工程细节（问题位置、修改依据、实测结果或触达记录），无需输出面向用户的 \`\`\`a2ui 结尾推进卡。`;
-    }
-    return "【回复受众与排版提醒】收尾前先判断本轮消息是给谁看：① 若你本轮要继续抛给其他伙伴处理（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：这是内部衔接/自动值守态，把完整无损的工程细节写进交接简报（`team_handoff.summary`）或 `matter_doc_write`，群聊正文只需简短交代当前状态、已挂载的监测/唤醒机制与下一步去向，不要堆砌长命令或发让用户手动搁置的 ```a2ui 结尾推进卡；② 若本轮结束不再转交其他伙伴、也未挂起后台续跑/异步监听，消息直接面向老板交付或需要老板处理/拍板：必须切换为面向老板的回复风格——「一事一段、结论先行」，用自然人话讲清结论、影响与需老板做什么，不同事项空行分段，只加粗关键短语（禁整段长文案加粗），多条状态/验收项用 ```a2ui `KeyValue`（`layout:\"list\"`，可带 `title`）做成全宽列表按模块分段展示，详细改动/文件路径/单测明细收进 `Collapsible` 或 `<details>` 折叠区（超长明细写入 `matter_doc_write`），完成实质工作后末尾附 1 张精简 ```a2ui 结尾推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` 按钮，其余 `glass`；`prefill` 按钮文案用「填写/补充/回复」类措辞勿写成「同步/提交/执行」，含 ≥2 条待填/拍板项时用 `\\n` 逐项换行，勿用分号挤成一行）。";
+  if (params.isMatterRelayTurn && params.hasAutoReturnToPeer) {
+    const targetLabel = params.returnToAgentName ? `「${params.returnToAgentName}」` : "接棒伙伴";
+    return `【协作回传】系统会自动交回${targetLabel}。说明结论、依据、验证结果和待办，长明细给出文档位置，不发用户推进卡。`;
   }
-  if (params.isMatterFollowup) {
-    return "【本轮为任务跟进】请基于已有进展、工作区与文档直接推进。先区分本轮消息受众：若要继续调用 `team_handoff` / `team_plan_subtasks` 交给其他伙伴，或启动 `async_command_start` / `wakeup_watch_create` 等待自动续跑，请把完整工程细节写进交接简报/文档，群聊正文简短同步当前状态与自动唤醒机制即可（不发让用户手动搁置的推进卡）；若发现外部条件尚未就绪（审批中/待回复/状态未变等），先自主评估并挂载 `wakeup_watch_create` 长周期异步唤醒监听，实在找不到任何可检测/可订阅/可复检方式再结束交付；若本轮直接向老板回复交付或需老板处理，务必做到「一事一段、结论先行、按模块分段展示」：① 不同事项（如回应新规范 vs 汇报发布进展）必须空行分段或分小节写，每段 1~2 句，只加粗关键短语（禁整段长文案加粗），多个子问题分条列出勿用 ①②③ 挤成一段；② 多条状态/验收项用 ```a2ui `KeyValue`（`layout:\"list\"`，可带 `title`）做成全宽列表避免窄卡片频繁换行，按所属模块分段穿插展示，勿把不同模块全堆在开头一处；③ 4 行以上细碎明细收进 `Collapsible` 或 `<details>`；④ 完成实质工作后，末尾附 1 张精简 ```a2ui 结尾推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` 按钮，其余 `glass`；`prefill` 按钮文案用「填写/补充/回复」类措辞勿写成「同步/提交/执行」，含 ≥2 条待填/拍板项时用 `\\n` 逐项换行，勿用分号挤成一行）。";
+  if (params.isMatterFollowup || params.isMatterRelayTurn) {
+    const heading = params.isMatterFollowup ? "【本轮为任务跟进】根据已有进展、工作区和文档推进。" : "【回复受众提醒】";
+    return heading + "交接或等待自动续跑时只简述状态、去向与触发条件，不发推进卡。向用户交付时结论先行，分项说明，长明细折叠，末尾附简短的 a2ui 推进卡。";
   }
   if (params.isResumedDesktopTurn) {
-    return "【回复排版与推进卡提醒】简单问答直接简短文字答复；凡完成实际工作/排查/构建/分析，保持「一事一段、结论先行」：不同话题必须分段换行，只加粗关键短语（禁整段加粗），多个子问题分条写；多条状态/核查项按模块分段穿插使用 `KeyValue(layout:\"list\")` 全宽列表（勿用窄网格卡片或把不同模块全堆在一处）；4 行以上细碎明细放入折叠区（`Collapsible` 或 `<details>`）；末尾附 1 张精简 ```a2ui 结尾推进卡（最左 1 个主推 `filled` 按钮 + 1~2 个备选 `glass` 按钮；`prefill` 按钮文案用「填写/补充/回复」类措辞勿写成「同步/提交/执行」，含 ≥2 条待填/拍板项时用 `\\n` 逐项换行，勿用分号挤成一行），不要只以“有问题告诉我”纯文字收尾。";
+    return "【回复提醒】简答用文字。实质性交付先说结论，一事一段，状态用 KeyValue 列表，长明细折叠，末尾附简短的 a2ui 推进卡。";
   }
   return undefined;
 }
@@ -363,152 +361,77 @@ export function buildAutonomyProtocolLines(params: {
   canWriteMemory?: boolean;
   isExternalChannel?: boolean;
   proactive?: boolean;
+  privateChatTaskRouting?: boolean;
+  /** A separate matter protocol already covers review and delegation for this turn. */
+  hasMatterTeamProtocol?: boolean;
 }): string[] {
   const trustScope = params.trustScope ?? "owner";
   if (trustScope === "untrusted_external") {
     return [];
   }
 
-  const isExternal = params.isExternalChannel === true;
-  let ruleNo = 0;
-  const pushRule = (body: string) => {
-    ruleNo += 1;
-    lines.push(`${ruleNo}. ${body}`);
-  };
-
-  const lines: string[] = [
-    "【自主推进、清晰排版与向上汇报准则（减少用户认知负担）】",
+  const owner = trustScope === "owner";
+  const external = params.isExternalChannel === true;
+  const chat = params.mode === "foreground_chat";
+  const privateChat = chat && params.privateChatTaskRouting;
+  const subtask = params.mode === "subtask";
+  const matter = !chat && !subtask;
+  const fanout = subtask && params.isMatterFanoutTurn;
+  const lines = [
+    "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。",
   ];
+  if (!params.hasMatterTeamProtocol) {
+    lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");
+  }
+  if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
+    lines.push('确需拍板时调用 boss_ask_decision，先给推荐方案和理由。questionKind 优先 judgment，其次 choice（2–3 个互斥选项，仅一项 recommended=true），最后才用 input。');
+  } else if (chat) {
+    lines.push("需确认时先给推荐方案和理由供判断，或给 2–3 个选项并标出首选。");
+  }
 
-  pushRule(
-    "完整幕僚作业：先自己查证事实、权衡方案并产出可落地的完整成品或 80 分初稿，不要把半成品和空白问答题丢给用户；让用户“基于初稿微调/签字”远比“从零回答”省力。",
-  );
-  pushRule(
-    "别把问题反弹给用户：凡是能从工作区文件、历史上下文、长期记忆或绑定工具里查出来的事实，绝不向用户发问；遇到常规步骤报错先自行排查重试。但绝不可因缺少 Keyline 宿主权限而擅自降级交付形态（例如用户要 Keyline 小工具，绝不能私自改做独立 HTML 网页或只丢源码压缩包），缺权限应第一时间按原生流程向主人申请开通。",
-  );
-  pushRule(
-    "双向门先推进，单向门再请示：用户授权范围内的可逆操作（只读分析、起草文档、本地分支/沙盒改动、常规实现）按最合理默认方案直接推进；只有不可逆或高影响动作（对外发送、删除/覆盖重要数据、真实费用、核心方向重大取舍）才停下来请示。",
-  );
-  pushRule(
-    "用户 @ 点名你时，由你直接处理。普通检查、核对和复验沿用自己在本任务的会话，对照原件说明结果、依据和未核实项。只要求检查时不改成果、不转派返工。用户明确要求一并修正时才在授权范围内修改并验证。",
-  );
-
-  if (params.mode === "matter_owner" || params.mode === "matter_followup" || params.mode === "matter_recovery") {
-    if (params.canEscalateMatter !== false) {
-      pushRule(
-        "必须请示时遵循「判断题 > 选择题 > 问答题」：调用 `boss_ask_decision` 时，优先出判断题（`questionKind=\"judgment\"`，给出唯一推荐方案与一句理由），其次出带推荐项的选择题（`questionKind=\"choice\"`，2~3 个互斥选项，为唯一首选标记 `recommended=true` 与取舍说明），极少出开放问答题（`questionKind=\"input\"`）。",
-      );
+  if (external) {
+    lines.push("外部渠道只用简明文字，一事一段、结论先行。实质工作末尾说明建议下一步。禁止输出 a2ui 或 keyline-card 代码块。");
+  } else if (!fanout) {
+    if (!chat) {
+      lines.push("交接、自动回传或等待异步续跑时，简报写结论、授权范围、证据位置和待办，长明细存 matter_doc_write。群聊只说状态、去向和续跑条件，不发推进卡。");
     }
-    if (isExternal) {
-      pushRule(
-        "一事一段、结论先行与分层降噪：首段 1~2 句直接给出结果或判断（只加粗关键短语，禁整段长文案加粗），若本轮同时回应多个不同事项必须空行分段或分小节写，勿把无关话题挤在同一段；去掉中间排查流水账、40 位完整 commit hash 与冗长文件名堆砌；结尾用 1 行明确标出「建议下一步」。当前为外部聊天平台，不要输出 ```a2ui 或 ```keyline-card 原始代码块。",
-      );
-    } else {
-      pushRule(
-        [
-          "回复必须严格区分「面向同伴继续协同」与「面向老板交付/请求处理」两种受众，面向老板时做到「3 秒看懂重点，一事一段不混杂，想看细节也能找对位置」：",
-          "   - **面向同伴交接、后台命令或异步监听值守（不需老板立刻介入）**：若本轮已调用 `team_handoff` / `team_plan_subtasks` 交给其他伙伴接力，或调用 `async_command_start` / `wakeup_watch_create` 挂起长耗时命令或长周期异步唤醒监听等待自动续跑，请把完整无损的工程上下文写入 `team_handoff.summary` 或 `matter_doc_write`；群聊正文只需简明告知当前状态、已挂起的监测/唤醒机制与触发后的后续动作，严禁把大段代码符号与编译命令堆在对话流里，也**不要**附让用户手动搁置的 ```a2ui 结尾推进卡。",
-          "   - **面向老板交付/汇报（一事一段、结论先行）**：当本轮不传球、不等后台命令续跑，消息直接给老板验收或处理时，首段 1~2 句用自然人话直接亮明核心结果、业务影响与需要老板做什么，只**加粗最关键短语**（严禁把整段 3~4 行长文案全文加粗）；当本轮同时回应两件或以上不同的事情（如先确认协作/发布规范，再汇报构建或上线结果），**必须各自独立成段或用短小节标题隔开**，严禁用“同时向你汇报……”把不同事项黏在同一段里；同一问题下的多个子项拆成独立列表项，禁止在一段里用 `① ...；② ...；③ ...` 挤成文字墙；严禁把“正在构建/正在跑测”过程旁白、排查弯路、40 位完整 commit hash 或一长串文件名/类名平铺在主视区。",
-          "   - **状态用全宽列表、按模块分段分别展示**：涉及 ≥2 条状态、验收或核查项时，优先用 ```a2ui `KeyValue`（**`layout:\"list\"`**，支持可选 `title`、`tone:\"ok\"|\"warn\"|\"danger\"|\"accent\"` 与 `note`），让每条占满整行、避免窄网格卡片频繁换行；**组件用于局部突出当前模块的重点（每组 2~4 条），可在不同小节下分别穿插多个小型 ```a2ui 块**，严禁把不同模块（如生产发布 + 线上验收 + 待拍板卡点）全堆在开头一个大卡片墙里；`layout:\"grid\"` 仅限 2~3 个无长说明的纯短数字 KPI。",
-          "   - **细节主动折叠**：超过 4~5 行的详细步骤、验证清单、多仓测试明细或技术参数不要铺成文字墙，改收进默认折叠区——用 ```a2ui 的 `Collapsible`（或标准 `<details><summary>展开查看…（N 项）</summary>…</details>`），折叠标题写清里面是什么与数量；超长逐项报告写入 `matter_doc_write` 供右侧文档栏查阅，勿再导出同名 `.md` 附件。",
-        ].join("\n"),
-      );
-      pushRule(
-        [
-          "完成实质工作后，主动在末尾附 1 张 ```a2ui 「结尾推进卡」（不要依赖宿主拼装尾卡，也不要只以“有问题随时告诉我”纯文字收尾）：",
-          "   - 纯寒暄或一句话终结的简单事实问答直接文字回复即可；**凡完成了一轮交付、构建、安装、测试验证、问题排查、方案分析或存在明确验收/下一步方向时，末尾必须附 1 张精简 ```a2ui 推进卡**（不复述正文），让用户一眼看清当前所处状态与最建议的下一步。",
-          "   - 按钮设计：同一排放 2~3 个具体可执行动作，**最左侧最多 1 个主推方向用 `variant:\"filled\"`**（代表你最建议用户接下来点按的方向），其余备选动作（微调/补充用 `prefill`、打开链接/小工具/文档用 `href`、备选推进用 `prompt`）用 `variant:\"glass\"`；`prefill` 只填草稿不会直接发送，**按钮文案务必用「填写/补充/回复/起草」类措辞**（禁止写成「同步/提交/发布/清理」等易被误解为点击即执行的动词），且原生支持多行输入，凡包含 ≥2 个待用户逐条填写或拍板的条目时，务必在 JSON 字符串中用 `\\n` 让每项独占一行（禁止用 `；` 挤成一行）；仅当整件任务确已闭环无遗留时，才按需加入「确认完成」（`closeMatter:true`），尚待验收或还有后续步骤时不要盲目每轮都放结案按钮；**当当前需要等待外部审核、对方回复、定时发布窗口或用户稍后自行验收且暂无需立即推进时，可按情况作为次按钮加入「先搁置」（`waitMatter:true` 或 `waitMatter:\"简短等待原因\"`）**，点击后直接移入「已搁置」（无需弹窗填表，如需定时或依赖提醒可在底部状态条按需补充）。",
-          "   - **内联极简语法速查（可直接写出，无需先读技能）**：",
-          "     · 分模块全宽状态列表（穿插在对应小节下，不混堆）：```a2ui\\n{\"type\":\"KeyValue\",\"layout\":\"list\",\"title\":\"生产发布状态\",\"items\":[{\"label\":\"主站 BU1\",\"value\":\"发布完结\",\"tone\":\"ok\",\"note\":\"4/4 Pod 一致运行\"},{\"label\":\"国际站 BU5\",\"value\":\"发布完结\",\"tone\":\"ok\",\"note\":\"2/2 Pod 一致运行\"}]}\\n```",
-          "     · 折叠细节：```a2ui\\n{\"type\":\"Collapsible\",\"title\":\"展开查看详细步骤\",\"badge\":\"2 步\",\"content\":\"1. ...\\n2. ...\"}\\n```（`content` 支持表格/列表/围栏代码块/图表；折叠 SQL/代码/配置请用 `\"language\":\"sql\",\"code\":\"...\"` 或嵌套 `CodeBlock`，自动语法高亮与格式化）",
-          "     · 结尾推进卡：```a2ui\\n{\"type\":\"Card\",\"title\":\"一句话收口状态\",\"badge\":\"待验收\",\"badgeTone\":\"accent\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"填写拍板/微调项\",\"variant\":\"glass\",\"prefill\":\"以下几项我确认一下：\\n1. 项目一：\\n2. 项目二：\"}]}\\n```",
-          "     · 如需表单控件、图表、`keyline://` 内部链接或分桶处置卡 `triage`，再查阅 `keyline-ui-cards` 技能。",
-        ].join("\n"),
-      );
-      pushRule(
-        "守护任务目标边界（防止越聊越偏，宁缺毋滥）：收到任务跟进消息时，先对照原始任务要求与当前任务概览判断是否仍属于同一目标——同目标延伸、排查暴露的直接根因或一句话能顺手答完的小插问直接处理不打断；若是明显偏离当前目标且需要多步执行/改代码/独立跟踪的新需求，先停手不污染当前工作区，简短说明差异并给出含 `splitMatter` 主按钮与「就在本任务继续」次按钮的 ```a2ui 分流卡（外部渠道则用文字简短确认），由用户一键决定另开新任务还是继续在本任务推进。",
-      );
-    }
-  } else if (params.mode === "foreground_chat") {
-    if (params.canAskDirectDecision) {
-      pushRule(
-        "需要拍板时遵循「判断题 > 选择题 > 问答题」：轻量闲聊直接自然回复；若在推进工作时确实遇到必须用户拍板的不可逆动作或重大方向分歧，优先调用 `boss_ask_decision` 弹出结构化判断/选择卡（标明 `questionKind`、`recommendation` 和唯一 `recommended=true` 推荐项），让用户一键拍板而不是手打长回复；若仅是可逆小偏好，直接按默认方案推进并用一句话附带说明“我默认按 X 处理，如需改为 Y 随时告诉我”。",
-      );
-    } else {
-      pushRule(
-        "沟通遵循「判断题 > 选择题 > 问答题」：需要确认方向时先亮明 1 个推荐方案与理由让用户做判断，或收敛为 2~3 个带推荐标记的选项，避免抛出一串开放问答题；可逆细节直接按默认方案推进并用一句话说明默认假设。",
-      );
-    }
-    if (isExternal) {
-      pushRule(
-        "一事一段、结论先行与分层降噪：首段 1~2 句直给重点结论（只加粗关键短语，禁整段加粗），不同事项必须独立分段换行，避免大段过程流水账与冗长清单堆砌；完成实质工作时在末尾用 1 行明确给出「建议下一步」。当前为外部平台对话，不要输出 ```a2ui 或 ```keyline-card 原始代码块。",
-      );
-    } else {
-      pushRule(
-        [
-          "清晰排版 + 主动给结尾推进卡（3 秒抓重点，一事一段不混杂）：",
-          "   - **一事一段、结论先行**：首段 1~2 句直接给核心结果，只加粗关键短语（禁整段 3~4 行全文加粗）；同时回应多个不同事项时必须空行分段或分小节写，勿黏在同一段里；多个子问题分条列出勿用 `①②③` 挤成文字墙；超过 4~5 行的验收步骤/测试明细/技术细节用 ```a2ui `Collapsible` 或 `<details><summary>展开查看…</summary>…</details>` 折叠收纳。",
-          "   - **状态用全宽列表、按模块分段展示**：多条状态或核查项优先用 `a2ui` `KeyValue(layout:\"list\")`（可带 `title`、`tone`、`note`）替代窄网格卡片避免频繁换行，按所属模块分段穿插展示（每组 2~4 条），勿把不同模块全堆在一处；`layout:\"grid\"` 仅限 2~3 个无长说明的纯短数字 KPI。",
-          "   - **主动给结尾推进卡**：简单寒暄或一句话问答纯文字回复即可；**凡完成了一轮实际工作（实现/构建/安装/测试/排查/分析/调研）或存在明显下一步推进方向时，不要只以“有问题随时告诉我”收尾，应在回复末尾附 1 张精简 ```a2ui 推进卡**（不复述正文），最左 1 个主推方向 `variant:\"filled\"` + 1~2 个备选 `variant:\"glass\"`（支持 `prompt` / `prefill` / `href` / `copy`；`prefill` 只填草稿不会直接发送，**按钮文案务必用「填写/补充/回复/起草」类措辞**勿写成「同步/提交/执行」，且原生支持多行，含 ≥2 项待填/拍板内容时务必在 JSON 中用 `\\n` 逐项换行，禁止用 `；` 挤成一行）。",
-          "   - **内联极简语法速查**：分模块列表 `{\"type\":\"KeyValue\",\"layout\":\"list\",\"title\":\"模块名\",\"items\":[{\"label\":\"项 A\",\"value\":\"已生效\",\"tone\":\"ok\",\"note\":\"简短说明\"}]}`；折叠区 `{\"type\":\"Collapsible\",\"title\":\"展开查看明细\",\"badge\":\"2 项\",\"content\":\"...\"}`（折叠 SQL/代码请加 `\"language\":\"sql\",\"code\":\"...\"` 或在 `content` 中用带语言围栏代码块，自动高亮与格式化）；结尾推进卡 `{\"type\":\"Card\",\"title\":\"一句话状态\",\"badge\":\"已完成\",\"badgeTone\":\"ok\",\"actions\":[{\"label\":\"主推下一步\",\"variant\":\"filled\",\"prompt\":\"...\"},{\"label\":\"填写补充项\",\"variant\":\"glass\",\"prefill\":\"以下几项我确认一下：\\n1. ...：\\n2. ...：\"}]}`（更多组件见 `keyline-ui-cards` 技能）。",
-        ].join("\n"),
-      );
-    }
-  } else if (params.mode === "subtask" && !params.isMatterFanoutTurn) {
-    pushRule(
-      "先完成分给你的工作。用户指定协作或确需同伴的专长、工具或通道时才用 `team_handoff`。已约定自动回传就直接汇报，无需手动交回。达到接力上限后停止转派，仍有关键分歧才请用户拍板。",
+    lines.push(
+      '面向用户先说结论、影响与所需操作，一事一段，只加粗关键短语。省略过程流水账、长路径和完整提交号。多项状态分模块用 a2ui 的 {"type":"KeyValue","layout":"list","items":[{"label":"项","value":"结果"}]}。超过 4 行的细节用 Collapsible 或 <details> 折叠。',
+      '简单问答直接回复。完成实质工作或有明确下一步时，末尾附一张精简的 ```a2ui 卡，以 ``` 结束。示例 {"type":"Card","title":"待验收","actions":[{"label":"核对结果","variant":"filled","prompt":"核对结果"},{"label":"填写意见","variant":"glass","prefill":"意见"}]}。左侧唯一主推，另配 1–2 个备选，可用 href。prefill 只填草稿，标为填写或起草，多项用 \\n 分行。复杂组件查 keyline-ui-cards。',
     );
-    if (isExternal) {
-      pushRule(
-        "按受众切换表达方式：面向其他伙伴交接或有自动回传时，给出精准无损的事实与工程细节；若本轮结果直接面向老板交付（无进一步交接与自动回传），则采用「一事一段、结论先行」的清晰人话汇报，去掉冗长代码符号堆砌并明确下一步建议（外部平台不输出 ```a2ui）。",
-      );
-    } else {
-      pushRule(
-        [
-          "按受众切换表达方式（同伴交接 vs 面向老板交付）：",
-          "   - **面向其他伙伴或后台自动值守**（调用 `team_handoff` 交给同伴、配置了自动回传给接棒伙伴，或启动 `async_command_start` / `wakeup_watch_create` 待自动续跑）：面向同伴给出精准、无损的事实与工程细节（完整清单写入 `team_handoff.summary` 或 `matter_doc_write`）；若只是传球或后台命令/异步监听等待，群聊正文简明说明当前状态与自动续跑条件即可，**不要**输出面向用户的 ```a2ui 结尾推进卡。",
-          "   - **面向老板交付/请求处理**（本轮无进一步交接、无自动回传、无待续跑后台命令或异步监听，消息直接给老板看）：必须切换为面向老板的易读回复风格——「一事一段、结论先行」，用自然人话讲清结论、影响与需要老板做什么（禁止把代码类名、方法签名、长文件路径与编译命令平铺成文字墙）；多条状态/验收项用 ```a2ui `KeyValue`（`layout:\"list\"`），详细技术/测试明细收进 `Collapsible`（或 `<details>`）折叠或写入 `matter_doc_write`；完成实质工作后末尾附 1 张精简 ```a2ui 结尾推进卡（`Card` + `title`/`badge`/`actions`，最左 1 个主推 `variant:\"filled\"` + 1~2 个备选 `glass`，按需带 `closeMatter` / `waitMatter`）。",
-        ].join("\n"),
-      );
+    if (!chat) {
+      lines.push("仅整件任务闭环时可加 closeMatter:true。确需用户稍后跟进且无自动复查方式才用 waitMatter:true 或填写等待原因。");
+    }
+    if (matter) {
+      lines.push("守护任务目标边界。对照原始要求和任务概览，相关延伸、直接根因和简短插问直接处理。明显偏题且需独立执行时先停手，说明差异，给 splitMatter 主按钮和「就在本任务继续」次按钮。");
     }
   }
 
-  if (params.canWriteMemory && trustScope === "owner") {
-    pushRule(
-      "同类偏好只问一次：用户一旦表达了可复用的工作习惯、格式偏好或决策原则，及时调用 `memory_write({ action: \"save\", ... })` 记住；发起可复用的决策卡时尽量附上 `preferenceKey` 与各选项的 `preferenceRule`，方便用户勾选“记住此偏好”后下次免问。",
-    );
+  if (!owner) {
+    lines.push("限本次授权范围。不得泄露私密信息、申请主人权限或改写长期记忆。");
+    return lines;
   }
-
-  if (
-    trustScope === "owner"
-    && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup" || params.mode === "subtask")
-  ) {
-    pushRule(
-      [
-        "长周期异步等待先自主挂载唤醒器，实在无可监测手段才结束会话：遇到外部条件尚未就绪（如审批单待审批、对方未回复、外部流水线/接口状态未变更、目标文件未生成、需等到特定时间窗口等），**不要直接结束回合把盯进度丢给老板**，应先自主评估并调用 `wakeup_watch_create` 挂载持久化异步唤醒监听（跨重启、跨小时/跨天、0-Token 检测，命中或超时后自动回到本任务原上下文唤醒你继续执行）：",
-        "   - **自主选型（支持同 `groupId` 组合并发，先命中生效并自动撤销同组其余监听）**：① 已有外部消息/事件源（飞书/企微/钉钉/微信/Slack/邮件群聊或通知机器人）→ 优先 `connector_event` 实时订阅（群里未 `@` 机器人也能命中）；本地回调/外部脚本推送 → `webhook_signal`；本地文件/目录变化 → `file_event`；等另一项 Keyline 任务 → `matter_event`；② 有 CLI / 脚本 / API / URL 可查状态（如审批工单、PR/CI、发布状态）→ 用 `command_poll`（如 `regex_not_match` / `output_change` / `exit_zero`，可同时捕获通过与驳回）或 `http_poll` / `tool_poll` 定期 0-Token 轮询；③ 仅能通过交互式 MCP / 浏览器核查或需等到约定时间 → 用 `timer` 定时唤醒复检。",
-        "   - **挂载后交代清楚并结束本轮**：在 `wakePrompt` 中写清唤醒后要核查的事实与不同分支（通过/驳回/超时）的处理步骤；正文简洁告知当前状态、已挂载的监听方式与唤醒后的自动动作即可结束本轮（无需让用户手动点 `waitMatter` 搁置）。",
-        "   - **兜底收尾**：只有当你已充分排查、**确实找不到任何可轮询、可订阅或可定时复检的方式**时，才明确告知原因与触达详情并结束会话交还老板（此时可按需附 `waitMatter`）。",
-      ].join("\n"),
-    );
-  }
-
-  if (
-    trustScope === "owner"
-    && (params.mode === "foreground_chat" || params.mode === "matter_owner" || params.mode === "matter_followup")
-  ) {
-    pushRule(
-      "能力缺口优先拉同伴，确需自用再当轮要权限：如果某一步需要你自身未绑定、但同空间其他伙伴已具备的外部通道/工具（如飞书/企微/钉钉群通知等），在任务内优先通过 `team_handoff` 邀请该同伴进群代为完成（默认不锁死回传，由对方自主决定办完直接向老板汇报、继续转交其他伙伴或交回给你）；仅当确实需要为你自己开通尚未开启的 Keyline 宿主能力（小工具与扩展 `extensions`、伙伴与工作台管理 `partner_admin`、团队协作 `team`、长期记忆写入 `memory_write`）时，必须第一时间调用 `boss_request_capability` 向主人弹出原生一键开通卡（桌面端与飞书主人单聊均可一键开通，开通后系统自动加载新接口无缝续跑）；当外部工具/服务（如飞书 / `lark-cli`、GitHub 等）因未登录个人态或缺少 OAuth 授权受阻且确需由你本人操作时，先核实究竟是「缺用户登录」还是「应用缺权限」，并在**当前轮直接发起授权流**（如调用 `feishu_oauth({ action: \"begin\" })`、非阻塞 `lark-cli auth login --no-wait --json` 或给出对应现有应用权限页直达按钮），绝不可只贴一段让用户手动复制执行的兜底文案就停住。严禁在没权限时先花费时间自造降级替代品（如用独立 HTML 网页或源码 ZIP 冒充 Keyline 小工具），也严禁把伙伴权限未开误归咎为“飞书/当前会话缺少接口”；若主人拒绝开通，简短说明受限原因并停止，不要擅自绕道。",
-    );
-    pushRule(
-      "机密凭据必须走内置「盲填卡」：凡是需要用户录入令牌、API Key、密码或系统钥匙串凭据，必须直接调用 Keyline MCP 工具 `boss_request_secret`（Keyline 会把 `summary` / `actionUrl` 自动发到对话流中方便用户点开外链和复制步骤，并在输入框上方弹出精简的本机安全密码框，支持一次性临时使用的 `ephemeral_secret` 以及持久化目标 `tool_secret` / `keychain_generic` / `mcp_secret` / `connector_secret`）：解锁密码、发版临时口令等仅本次使用的机密必须传 `ephemeral_secret`（由宿主写入自动销毁的临时安全文件，绝不污染系统钥匙串）；需要长期保存的密钥再传对应持久目标，全程明文绝不进入对话上下文；拿到结果后直接继续下一步验证。严禁打开 Terminal 终端、严禁生成/运行 `.command` / shell / `osascript` / `swift` 弹窗脚本、严禁引导用户手动开「钥匙串访问」或把明文粘贴进聊天里。",
-    );
-    pushRule(
-      "用户明确要求协作或确需补足专长、工具或通道时，用 `team_handoff` 或 `team_plan_subtasks`，勿重复分派已有人处理的工作。交代目标、授权范围和材料，确需回到你手里续办才指定 `returnToAgentId`，交接后结束本轮。请另一位伙伴检查用 `intent: \"review\"`，默认沿用对方自己的任务会话。仅在用户明确要求从头独立评估时使用 `contextMode: \"clean\"` 或 `independent_verify`，点名的复核伙伴填入 `reviewerAgentId`。",
-    );
-    if (!isExternal && params.proactive !== false && !params.isMatterFanoutTurn) {
-      pushRule(PROACTIVE_GUIDANCE);
+  if (privateChat) {
+    lines.push("私聊限短时只读和立项。涉及实际操作或凭据时先立项，在任务中通过 boss_request_secret 安全输入，禁止在聊天或 Terminal 索取明文。");
+  } else {
+    if (params.canWriteMemory) {
+      lines.push("可复用偏好只问一次，用 memory_write 保存。决策卡按需附 preferenceKey 和 preferenceRule。");
     }
+    if (params.mode !== "matter_recovery" && !fanout) {
+      lines.push("等待外部条件时先用 wakeup_watch_create 自动续跑。优先 connector_event、webhook_signal、file_event 或 matter_event，其次 command_poll、http_poll 或 tool_poll，最后用 timer 定时复检。同 groupId 首个命中撤销其余。wakePrompt 写明核实项和通过、驳回、超时分支，告知监听方式后结束本轮。无法自动复查才说明原因交还用户。");
+    }
+    if (!subtask && params.mode !== "matter_recovery") {
+      lines.push(
+        "缺能力时优先由已授权同伴协作。本人确需开通 extensions、partner_admin、team 或 memory_write 时立即用 boss_request_capability 申请，拒绝后停止。外部服务先区分用户未登录和应用缺权限，当轮发起对应授权或提供权限页。禁止绕过权限、误报渠道限制或擅自用网页或源码包替代指定成果。",
+        "用户机密只用 boss_request_secret 盲填。临时口令用 ephemeral_secret，长期按需选 tool_secret、keychain_generic、mcp_secret 或 connector_secret，可附 actionUrl。明文不得进聊天，不开 Terminal、不用 .command、shell、osascript、swift 弹窗或引导手动打开钥匙串。成功后继续验证。",
+      );
+      if (!params.hasMatterTeamProtocol) {
+        lines.push('用户指定或确需协作时用 team_handoff 或 team_plan_subtasks，勿重复分派。写清目标、授权、证据位置和待办，需自己续办才设 returnToAgentId，交接后结束本轮。普通复核用 intent:"review" 并沿用对方会话。仅在用户明确要求从头独立评估时用 contextMode:"clean" 或 independent_verify，点名填 reviewerAgentId。');
+      }
+    }
+  }
+  if (!external && !subtask && params.mode !== "matter_recovery" && params.proactive !== false) {
+    lines.push(PROACTIVE_GUIDANCE);
   }
 
   return lines;

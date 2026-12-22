@@ -345,6 +345,18 @@ export class LocalMcpBridge {
     return buildMcpCatalogForGrant(grant, this.createToolContext());
   }
 
+  /** A compact relay is safe only if this run can retrieve every page of the original. */
+  handoffReadTool(token: string) {
+    const grant = this.grants.get(token);
+    if (!grant?.taskId || !grant.rootTaskId || !grant.agent.mcpPolicy.team
+      || grant.nativeToolAllowlist || this.callbacks.allowsNativeTool) return undefined;
+    const catalog = this.catalogForGrant(grant);
+    if (!catalog.authorizedTools.has("team_read_mail")) return undefined;
+    if (catalog.exposedTools.some(t => t.name === "team_read_mail")) return "team_read_mail";
+    if (catalog.exposedTools.some(t => t.name === "keyline_toolset_read")) return "keyline_toolset_read";
+    return undefined;
+  }
+
   private pluginToolsForGrant(
     grant: McpRunGrant,
     builtInNames: ReadonlySet<string>,
@@ -479,6 +491,9 @@ export class LocalMcpBridge {
         catalog.authorizedTools.has(t.name) && this.withinToolLimits(grant, t.name),
       );
     }
+    // Cold greetings defer host plugin schemas too. Any toolset lookup
+    // restores normal discovery. Invocation still checks the live grant.
+    if (catalog.onDemandToolsets.has("chat_tools")) return catalog.exposedTools;
     const builtInNames = new Set<string>(catalog.authorizedTools.keys());
     const pluginTools = this.pluginToolsForGrant(grant, builtInNames);
     if (pluginTools.length === 0) return catalog.exposedTools;

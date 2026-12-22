@@ -20,6 +20,10 @@ export interface McpToolsetMeta {
 }
 
 const baseMetadata: Partial<Record<McpToolsetId,McpToolsetMeta>> = {
+  chat_tools: {
+    id: "chat_tools",
+    summary: "chat history, files, skills, projects, team & tools",
+  },
   browser: {
     id: "browser",
     summary: "embedded web browser (open, snapshot, click, type, screenshot, takeover)",
@@ -433,6 +437,8 @@ const BROWSER_INTENT_RE =
 
 export interface DetectHotContextInput {
   promptText?: string;
+  /** Only explicit false permits deferral. Unknown or contextual turns stay full. */
+  hasAdditionalContext?: boolean;
   externalPlatform?: string;
   hasActiveBrowserTabs?: boolean;
   hasProject?: boolean;
@@ -450,6 +456,11 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   const prompt = input.promptText ?? "";
   const skillSet = new Set(input.explicitSkillIds ?? []);
   const projectUrls = (input.projectContextUrls ?? []).join(" ");
+  // Match the entire message. Short replies like “好”, “继续” and “OK” can
+  // authorize or resume real work; never use length alone to defer tools.
+  const standaloneGreeting = input.hasAdditionalContext === false && !input.hasActiveBrowserTabs
+    && !input.hasProject && !projectUrls && !skillSet.size && !input.extraUnlockedToolsets?.length
+    && /^(?:你好(?:呀|啊)?|您好|大家好|早(?:上好|安)?|上午好|中午好|下午好|晚上好|嗨|哈[啰喽罗]|在吗|hi|hello|hey|good (?:morning|afternoon|evening))[!！。.?？~～]*$/iu.test(prompt.trim());
 
   const urls = prompt.match(GENERIC_HTTP_URL_RE) ?? [];
   // Legacy document tools and the browser can both be useful for a URL.
@@ -472,6 +483,7 @@ export function detectMcpHotContext(input: DetectHotContextInput): McpHotContext
   }
 
   return {
+    ...(standaloneGreeting ? { standaloneGreeting: true } : {}),
     ...(browser ? { browser: true } : {}),
     ...legacyHints,
     ...(input.hasProject ? { project: true } : {}),
