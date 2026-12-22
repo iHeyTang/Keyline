@@ -5,6 +5,7 @@ import { availableListings, officialKitArchive } from "./recommendation-catalog.
 import { providers, providerUI } from "./connectors/provider-runtime.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { MobileWorkspaceBundleCache } from "../../src/shared/mobile-workspace-bundle.ts";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
@@ -723,6 +724,7 @@ export class AgentEngine {
   readonly marketplaceClient: TemplateMarketplaceClient;
   private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
   private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
+  private readonly mobileBundles = new MobileWorkspaceBundleCache(value => createHash("sha256").update(value).digest("base64url"));
   private cloudProjectionTimer?: ReturnType<typeof setTimeout>;
   private cloudProjectionFirstPendingAt = 0;
   private cloudProjectionNeedsResync = false;
@@ -4237,26 +4239,33 @@ export class AgentEngine {
         const baseMatters = this.store.listMatters({
           orgId: orgScope, limit: 80, scheduleList: "visible", activeCommandMatterIds,
         });
-        return {
-          organizations,
-          activeOrgId,
-          channels,
+        const summary = {
+          organizations, activeOrgId, channels,
           agents: this.store.workspace.listAgents(includeArchived, orgScope),
           ...(secretary ? { secretaryAgentId: secretary.id } : {}),
-          providers: this.listExternalProviders(),
           approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
+          matters: baseMatters.map((m) => (
+            this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
+          )),
+          activeRunCounts: this.activeCounts(),
+          liveRuns: this.liveRunSummaries(),
+          activeAsyncCommands,
+        };
+        const projects = orgScope ? this.store.workspace.listProjects(true, orgScope) : [];
+        if (args.mobile === true) {
+          const { serverUrl, user, deviceId } = this.cloudService.getStatusSnapshot();
+          return this.mobileBundles.respond(
+            { ...summary, projects }, args.mobileVersion, JSON.stringify([serverUrl, user?.id, deviceId]),
+          );
+        }
+        return {
+          ...summary,
+          providers: this.listExternalProviders(),
           mailbox: hasActiveChannel ? this.store.workspace.listMail({ channelId: activeChannel, limit: 50 }) : [],
           quickActions: this.store.workspace.listQuickActions(),
           quickActionRouting: this.store.workspace.getQuickActionRouting(orgScope),
           launcherPins: this.store.workspace.getLauncherPins(),
-          matters: baseMatters.map((m) => (
-            this.curatingOverviewMatterIds.has(m.task.id) ? { ...m, overviewCurating: true } : m
-          )),
-          projects: orgScope
-            ? this.store.workspace.listProjects(true, orgScope).map((p) => (
-                this.decorateProjectWithRuntimeMeta(p)
-              ))
-            : [],
+          projects: projects.map((p) => this.decorateProjectWithRuntimeMeta(p)),
           allTasks: this.store.listAllBackgroundTasks(80, orgScope),
           schedules: this.store.listTaskSchedules(undefined, orgScope),
           watchers: this.store.background.listWatchers(orgScope),
@@ -4277,9 +4286,6 @@ export class AgentEngine {
               })
             : [],
           inbox: this.store.listInboxItems(false, orgScope, baseMatters),
-          activeRunCounts: this.activeCounts(),
-          liveRuns: this.liveRunSummaries(),
-          activeAsyncCommands,
           activeWakeupWatches: this.asyncWakeups.listActiveSummaries(),
           abnormalExitRecovery: this.store.getPendingAbnormalExitRecovery(),
           updateState: this.getUpdateStateSnapshot(),
