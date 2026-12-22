@@ -881,6 +881,38 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
   return name;
 }
 
+function acpTraceToolOutput(update: Record<string, unknown>): string | undefined {
+  // Preserve structured rawOutput (e.g. exit_code) ahead of an ACP text preview.
+  const output = extractToolResultContent(update.content) ?? stringifyMaybe(update.rawOutput ?? update.output);
+  if (output || !Array.isArray(update.content)) return output;
+  return extractToolResultContent(update.content.flatMap((part) => {
+    const nested = part?.type === "content" ? asRecord(part.content) : undefined;
+    return nested?.type === "text" && typeof nested.text === "string" ? [nested.text] : [];
+  }));
+}
+
+function acpTraceToolName(update: Record<string, unknown>): string {
+  const kind = typeof update.kind === "string" ? update.kind.toLowerCase() : "";
+  if (kind === "execute") {
+    // AGY wraps MCP calls as execute. Only its explicit envelope identifies the
+    // tool for display. Permission requests are classified separately.
+    if (update.name === "call_mcp_tool") {
+      const input = asRecord(update.rawInput);
+      const server = input?.ServerName;
+      const tool = input?.ToolName;
+      const validPart = (s: unknown): s is string =>
+        typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(s) && !s.includes("__");
+      if (validPart(server) && validPart(tool)) return `mcp__${server}__${tool}`;
+    }
+    return "command_execution";
+  }
+  if (kind === "edit" || kind === "delete" || kind === "move") return "file_change";
+  if (kind === "read") return "read_file";
+  if (kind === "search") return "grep";
+  if (kind === "fetch") return "web_fetch";
+  return String(update.title ?? update.name ?? "tool");
+}
+
 /**
  * Parse a single structured JSON line from Codex CLI, Claude Code CLI, Gemini CLI,
  * ACP JSON-RPC, or compatible JSONL engines into unified actions.
@@ -920,28 +952,20 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       if (text) actions.push({ type: "thinking", text, final: false });
       return actions;
     }
-    if (kind === "tool_call") {
-      const id = String(update.toolCallId ?? `acp-${Date.now()}`);
-      const acpKind = typeof update.kind === "string" ? update.kind.toLowerCase() : "";
-      const mappedName = acpKind === "execute" ? "command_execution"
-        : acpKind === "edit" || acpKind === "delete" || acpKind === "move" ? "file_change"
-          : acpKind === "read" ? "read_file"
-            : acpKind === "search" ? "grep"
-              : acpKind === "fetch" ? "web_fetch"
-                : String(update.title ?? update.name ?? "tool");
-      const label = typeof update.title === "string" && update.title.trim()
-        ? update.title.trim()
-        : summarizeToolCallLabel(mappedName, update.rawInput);
-      actions.push({
-        type: "tool_start",
-        id,
-        name: mappedName,
-        label,
-        input: stringifyMaybe(update.rawInput ?? update.locations),
-      });
-      return actions;
-    }
-    if (kind === "tool_call_update") {
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const id = String(update.toolCallId ?? (kind === "tool_call" ? `acp-${Date.now()}` : ""));
+      const title = typeof update.title === "string" ? update.title.trim() : "";
+      const name = kind === "tool_call" ? acpTraceToolName(update) : undefined;
+      if (name !== undefined) {
+        actions.push({
+          type: "tool_start",
+          id,
+          name,
+          label: title || summarizeToolCallLabel(name, update.rawInput),
+          input: stringifyMaybe(update.rawInput ?? update.locations),
+        });
+      }
+      // Fast calls can finish in the initial notification with no later update.
       const rawStatus = typeof update.status === "string" ? update.status.trim().toLowerCase() : "";
       const isCancelledOrRejected = rawStatus === "cancelled"
         || rawStatus === "canceled"
@@ -953,11 +977,12 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ? "completed"
           : undefined;
       if (status) {
-        const output = extractToolResultContent(update.content) ?? stringifyMaybe(update.rawOutput ?? update.output);
+        const output = acpTraceToolOutput(update);
         actions.push({
           type: "tool_end",
-          id: String(update.toolCallId ?? ""),
-          ...(typeof update.title === "string" && update.title.trim() ? { label: update.title.trim() } : {}),
+          id,
+          ...(name ? { name } : {}),
+          ...(title ? { label: title } : {}),
           status,
           ...(output ? { output } : {}),
           ...(status === "failed" ? { error: output || (isCancelledOrRejected ? "操作已拒绝或取消" : "工具执行失败") } : {}),

@@ -245,6 +245,11 @@ export class PiTools {
                 }
               }
             }
+            if (actual === "shell" || actual === "async_command_start" || actual === "external_mcp_call") {
+              // Host commands and mounted MCP calls carry their own outcome
+              // inside a successful local JSON-RPC response.
+              if (JSON.parse(text)?.ok === false) failed = true;
+            }
             if (/^browser_(open|click|type|navigate|scroll|tabs)$/.test(actual)) {
               const receipt = JSON.parse(text);
               if (receipt?.ok === false) failed = true;

@@ -99,7 +99,7 @@ export class LocalMcpBridge {
     return this.port ? `http://127.0.0.1:${this.port}/mcp` : null;
   }
 
-  private createToolContext(): McpToolContext {
+  private createToolContext(isDisconnected?: () => boolean): McpToolContext {
     return {
       store: this.store,
       callbacks: this.callbacks,
@@ -107,6 +107,7 @@ export class LocalMcpBridge {
         if (this.grants.get(grant.token) !== grant || this.callbacks.getRunAbortSignal?.(grant.runId)?.aborted) {
           throw new Error("本次运行已停止或 MCP 授权已撤销。");
         }
+        if (isDisconnected?.()) throw new Error("浏览器操作请求已断开，审批已失效。");
       },
       skillTemplateVars: () => this.skillTemplateVars(),
       syncPartnerSkills: (partner) => this.syncPartnerSkills(partner),
@@ -322,11 +323,16 @@ export class LocalMcpBridge {
     }
 
     try {
-      const result = await this.handleRpc(grant, String(method ?? ""), params);
+      // The incoming request stream closes normally once its body has been read.
+      // A destroyed response before end means this individual caller has gone.
+      const result = await this.handleRpc(grant, String(method ?? ""), params,
+        () => res.destroyed && !res.writableEnded);
+      if (res.destroyed) return;
       res.writeHead(200, { "content-type": "application/json" });
       if (method === "tools/list") res.once("finish", () => this.catalogs.get(grant)?.());
       res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
     } catch (error) {
+      if (res.destroyed) return;
       const code = error && typeof error === "object" && "rpcCode" in error && typeof (error as { rpcCode?: unknown }).rpcCode === "number"
         ? (error as { rpcCode: number }).rpcCode
         : -32000;
@@ -547,6 +553,7 @@ export class LocalMcpBridge {
     catalog: ResolvedMcpCatalog,
     mode: "read" | "exec",
     args: Record<string, unknown>,
+    isDisconnected?: () => boolean,
   ): Promise<unknown> {
     if (mode === "exec" && grant.agent.executionSafetyMode === "readonly") {
       throw new Error("当前伙伴处于只读安全模式（readonly），禁止通过 keyline_toolset_exec 执行写操作。");
@@ -591,10 +598,10 @@ export class LocalMcpBridge {
       );
     }
 
-    return this.executeHandlerTool(grant, handlerToolName, handlerArgs);
+    return this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected);
   }
 
-  private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>) {
+  private async handleRpc(grant: McpRunGrant, method: string, params: Record<string, unknown>, isDisconnected?: () => boolean) {
     switch (method) {
       case "initialize":
         this.callbacks.onToolActivity?.(grant.runId);
@@ -631,14 +638,14 @@ export class LocalMcpBridge {
             if (!catalog.authorizedTools.has("keyline_toolset_read")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }
-            const payload = await this.handleToolsetDispatch(grant, catalog, "read", args);
+            const payload = await this.handleToolsetDispatch(grant, catalog, "read", args, isDisconnected);
             return { content: [{ type: "text", text: JSON.stringify(payload) }] };
           }
           if (name === "keyline_toolset_exec") {
             if (!catalog.authorizedTools.has("keyline_toolset_exec")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }
-            const payload = await this.handleToolsetDispatch(grant, catalog, "exec", args);
+            const payload = await this.handleToolsetDispatch(grant, catalog, "exec", args, isDisconnected);
             return { content: [{ type: "text", text: JSON.stringify(payload) }] };
           }
 
@@ -672,7 +679,7 @@ export class LocalMcpBridge {
             throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
           }
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
-          const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs);
+          const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected);
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
         } finally {
           if (this.grants.get(grant.token) === grant) this.callbacks.onToolActivity?.(grant.runId);
@@ -700,8 +707,12 @@ export class LocalMcpBridge {
     });
   }
 
-  private async executeHandlerTool(grant: McpRunGrant, name: string, args: Record<string, unknown>): Promise<unknown> {
-    const ctx = this.createToolContext();
+  private async executeHandlerTool(
+    grant: McpRunGrant, name: string, args: Record<string, unknown>, isDisconnected?: () => boolean,
+  ): Promise<unknown> {
+    // Browser inputs recheck the grant after approval, immediately before applying
+    // clicks, typing or form submissions. Human takeover can outlive its caller.
+    const ctx = this.createToolContext(browserToolAccess(name, args) === "input" ? isDisconnected : undefined);
     if (grant.piHostMode && ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name)) {
       ctx.assertActiveGrant(grant);
       let host = this.piHosts.get(grant);
