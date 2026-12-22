@@ -420,6 +420,7 @@ export function AgentWorkspaceWindow({
   const winNav = useWindowsNavigation(section);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
+  const [returnToCli, setReturnToCli] = useState(false);
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
@@ -516,7 +517,10 @@ export function AgentWorkspaceWindow({
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
     if (next !== "chat") setPartnerConfigMode(null);
-    if (next !== "settings") setSettingsResource(null);
+    if (next !== "settings") {
+      setSettingsResource(null);
+      setReturnToCli(false);
+    }
     try { localStorage.setItem(workspaceStorageKey(LAST_SECTION_KEY), next); } catch { /* ignore */ }
   }, []);
 
@@ -1951,6 +1955,9 @@ export function AgentWorkspaceWindow({
     && section !== "settings" && section !== "tools" && section !== "marketplace"
     && !(section === "automations" && canReviewSchedules),
   );
+  const configuringFirstCli = returnToCli && section === "settings" && (needsFirstOrg || needsFirstAgent);
+  const firstUseActive = useRef(false);
+  firstUseActive.current = showOrgOnboarding || showFirstAgentOnboarding || configuringFirstCli;
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
     setXrayMatterId(null);
@@ -2135,7 +2142,7 @@ export function AgentWorkspaceWindow({
               setCloudStatus(status);
               // Preserve the pending onboarding form or partner selection across OAuth.
               if (signIn.open && signIn.onSuccess) signIn.onSuccess(status);
-              else {
+              else if (!firstUseActive.current) {
                 setSettingsPage("account");
                 setSection("settings");
               }
@@ -7242,9 +7249,10 @@ export function AgentWorkspaceWindow({
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>
-        {(showOrgOnboarding || showFirstAgentOnboarding) && (
+        {(isOnboardingCard || configuringFirstCli) && (
           <FirstUseStage
             key={isTauri() ? "desktop/" + activeOrg?.id : teamAccount + "/" + cloudStatus?.workstationId}
+            configuringCli={configuringFirstCli}
             queuedTitles={matters.filter(m => m.task.cloudQueued).slice(0, 3).map(m => m.task.title)}
             orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
@@ -7256,7 +7264,11 @@ export function AgentWorkspaceWindow({
               select: (id) => { void handleSelectOrg(id); },
               edit: setEditingOrg,
             } : undefined}
-            onSettings={(page) => { setSettingsPage(page); setSection("settings"); }}
+            onSettings={(page, from) => {
+              setReturnToCli(from === "cli");
+              setSettingsPage(page);
+              setSection("settings");
+            }}
             onOpenDevice={openRemoteDevice}
             onReady={async ({ orgId, agentId }) => {
               const next = await loadBundle("", orgId);
@@ -7428,7 +7440,8 @@ export function AgentWorkspaceWindow({
               name: activeOrg.name, computerName: computerMenu?.shortName,
               onManage: () => setEditingOrg(activeOrg),
             } : undefined}
-            backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
+            backLabel={configuringFirstCli ? tr("返回 CLI 选择页", "Back to CLI selection")
+              : needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
               setPendingToolsShortcuts(true);
