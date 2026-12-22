@@ -2422,6 +2422,18 @@ export interface RunTrace {
 
 export type MatterInstructionDeliveryMode = "auto" | "steer" | "interrupt" | "queue";
 
+/** Bounded previews for navigation, separate from hydrated conversation pages. */
+export interface MatterNavigation {
+  task: BackgroundTask;
+  /** Every follow-up in ascending (created_at, rowid) cursor order, including automated and cancelled turns. */
+  timeline: MatterTimelineItem[];
+  /** Only active runs and queue/cancellation evidence are needed to determine visible user turns. */
+  runsByTask: Record<string, MatterRunSummary>;
+  inputArtifacts: Artifact[];
+  artifacts: Artifact[];
+  pageSize: number;
+}
+
 export interface MatterXray {
   matter: MatterSummary;
   subtasks: BackgroundTask[];

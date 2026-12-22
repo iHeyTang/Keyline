@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { CONTENT_FILTER_REASON, DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../../src/shared/matter-thread-page.ts";
@@ -173,6 +173,70 @@ test("matter pages preserve user turns, live instructions and uploads across a b
   const generalMailbox = store.workspace.listMail({ rootTaskId: root.id, limit: 500 });
   assert.equal(generalMailbox.length, 200);
   assert.equal(generalMailbox[0].id, instructions[0].id);
+
+  const index = store.getMatterNavigation(turns.at(-1).id);
+  assert.equal(index.task.id, root.id);
+  assert.equal(index.task.result.text, merged.matter.task.result.text);
+  assert.equal(index.pageSize, 8);
+  assert.deepEqual(index.timeline.filter(item => item.kind === "followup")
+    .map(item => [item.taskId, item.metadata.createdAt]), turns.map(turn => [turn.id, turn.createdAt]));
+  const pairs = page => loadedInstructions(page).map(({ id, body, metadata, artifactIds }) =>
+    [id, body, metadata?.followupTaskId, metadata?.steeredTaskId, artifactIds]);
+  assert.deepEqual(pairs(index), pairs(merged));
+  assert.deepEqual(index.inputArtifacts, merged.inputArtifacts);
+  assert.equal(index.timeline.some(item => item.subKind === "status"), false);
+});
+
+test("navigation reads bounded previews without prompts, filtered text, tool logs or uploaded files as results", (t) => {
+  const store = createStore(t);
+  const channelId = DEFAULT_CHANNEL_ID;
+  const root = store.background.createTask({
+    requestId: "preview", title: "预览", text: "原".repeat(3000), channelId, taskKind: "matter",
+  }, 100);
+  const start = (task, attachments) => store.begin({
+    requestId: crypto.randomUUID(), channelId, text: task.text, attachments,
+  }, task.text, task.id);
+  const original = start(root, [{ name: "input.txt", mimeType: "text/plain", base64: "YQ==" }]);
+  store.saveAssistant(original.id, original.assistantId, "答".repeat(3000) + "隐藏末尾");
+  store.putArtifact(original.id, "output.txt", "text/plain", Buffer.from("内容"));
+  store.toolStart(original.id, "call", "read_file", "读取", "工具入参");
+  store.toolEnd(original.id, "call", "read_file", undefined, "工具输出");
+  store.finish(original.id, "completed");
+  const followup = store.background.createTask({
+    requestId: "boss-instruct:preview", title: "回复", text: "内部执行提示", channelId,
+    taskKind: "followup", rootTaskId: root.id, parentTaskId: root.id, attachments: [original.artifacts[0].id],
+  }, 200);
+  store.workspace.sendMail({
+    channelId, rootTaskId: root.id, taskId: root.id, kind: "boss_instruction",
+    subject: "继续", body: "请结合附件继续推进。",
+    metadata: { followupTaskId: followup.id, emptyText: true, privateContext: "内部上下文" },
+  }, 200);
+  const second = start(followup);
+  store.saveAssistant(second.id, second.assistantId, "已过滤的片段");
+  store.finish(second.id, "failed", CONTENT_FILTER_REASON);
+  const automatic = store.background.createTask({
+    requestId: "async-cmd:preview", title: "唤醒", text: "内部执行提示", channelId,
+    taskKind: "followup", rootTaskId: root.id, parentTaskId: root.id,
+  }, Date.now() + 100);
+  store.workspace.sendMail({
+    channelId, rootTaskId: root.id, taskId: root.id, kind: "boss_instruction",
+    subject: "命令完成续跑", body: "内部执行提示", metadata: {
+      triggerKind: "async_command_completed", followupTaskId: automatic.id,
+    },
+  }, automatic.createdAt);
+  store.getMatterXray = () => assert.fail("must not hydrate a matter to build the index");
+  const index = store.getMatterNavigation(root.id);
+  assert.equal(index.task.text, "原".repeat(240));
+  assert.equal(index.task.result.text, "答".repeat(240));
+  assert.deepEqual(index.artifacts.map(file => file.name), ["output.txt"]);
+  assert.deepEqual(index.inputArtifacts.map(file => file.name), ["input.txt"]);
+  assert.deepEqual(index.timeline[0].artifactIds, [original.artifacts[0].id]);
+  assert.equal(index.timeline[0].metadata.emptyText, true);
+  assert.equal(index.timeline[1].body, "");
+  assert.equal(index.timeline[2].metadata.triggerKind, "async_command_completed");
+  assert.equal(index.timeline[2].metadata.followupTaskId, automatic.id);
+  assert.deepEqual(index.runsByTask, {});
+  assert.doesNotMatch(JSON.stringify(index), /内部执行提示|内部上下文|已过滤的片段|工具入参|工具输出|隐藏末尾/);
 });
 
 test("the first Matter page includes historical child graph metadata without hydrating their bodies or traces", (t) => {
@@ -275,6 +339,10 @@ test("paged matter RPC keeps a new prompt and expanded history across sends, ref
   assert.equal(engine.handle("run_trace", { taskId, runId: run.runId }).tools.length, 1);
 
   const queued = await send(11);
+  const navigation = engine.handle("matter_navigation", { taskId });
+  assert.deepEqual(prompts(navigation), Array.from({ length: 11 }, (_, i) => "追问 " + (i + 1)));
+  assert.equal(followups(navigation).at(-1).taskId, queued);
+  assert.equal(followups(navigation).at(-1).metadata.status, "queued");
   for (const method of ["matter_prioritize_followup", "matter_cancel_followup"]) {
     const result = await engine.handle(method, { ...request, taskId: queued });
     assert.ok(result.threadPage.nextCursor);
