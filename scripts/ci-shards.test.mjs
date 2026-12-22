@@ -10,6 +10,43 @@ import { parse } from "yaml";
 const { jobs } = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 const runner = fileURLToPath(new URL("./run-tests.mjs", import.meta.url));
 
+test("incremental CI still runs the entire build and restores only TypeScript state after npm ci", () => {
+  const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const extra = / --incremental --tsBuildInfoFile (\S+)/g;
+  const files = Array.from(scripts["ci:build"].matchAll(extra), match => match[1]);
+  assert.equal(scripts["ci:build"].replace(extra, ""), scripts.build);
+  assert.equal(files.length, 2);
+  assert.equal(new Set(files).size, 2);
+  const steps = jobs.macos.steps;
+  const restore = steps.find(s => s.id === "ts");
+  const save = steps.find(s => s.uses === "actions/cache/save@v4");
+  assert.equal(restore.if, "matrix.lane == 'build'");
+  assert.equal(restore.with.path, "node_modules/.cache/keyline-ts");
+  assert(files.every(path => path.startsWith(restore.with.path + "/") && path.endsWith(".tsbuildinfo")));
+  assert.equal(save.with.path, restore.with.path);
+  assert(restore.with.key.startsWith(restore.with["restore-keys"]));
+  const install = steps.findIndex(s => s.run?.includes("npm ci "));
+  assert(install >= 0 && install < steps.indexOf(restore));
+  for (const build of steps.filter(s => s.run?.includes("npm run ci:build"))) {
+    assert(steps.indexOf(restore) < steps.indexOf(build) && steps.indexOf(build) < steps.indexOf(save));
+  }
+});
+
+test("parallel dependency setup fails on either tool and leaves Node lanes independent of Rust",
+  { skip: process.platform !== "darwin" }, () => {
+    const { run } = jobs.macos.steps.find(s => s.run?.includes("npm ci "));
+    const shell = `rustc() { return "$RUST"; }
+      npm() { return "$NPM"; }
+      ${run}`;
+    const check = env => execFileSync("/bin/bash", ["-eo", "pipefail", "-c", shell], {
+      stdio: "pipe", env: { NEED_RUST: "true", RUST: "0", NPM: "0", ...env },
+    });
+    check({});
+    check({ NEED_RUST: "false", RUST: "1" });
+    assert.throws(() => check({ RUST: "1" }), { status: 1 });
+    assert.throws(() => check({ NPM: "1" }), { status: 1 });
+  });
+
 test("each required check waits for its platform's complete matrix and fails closed", () => {
   for (const os of ["macos", "windows"]) {
     const platform = jobs[os];
@@ -18,6 +55,9 @@ test("each required check waits for its platform's complete matrix and fails clo
     assert.equal(gate.needs, os);
     assert.equal(gate.if, "always()");
     assert.equal(gate.steps[0].run, 'test "${{ needs.' + os + '.result }}" = success');
+    assert(!gate.steps[0]["continue-on-error"]);
+    assert.deepEqual(gate.permissions, { contents: "read", actions: "read" });
+    assert(gate.steps.slice(1).every(s => s["continue-on-error"] && s["timeout-minutes"] === 1));
     assert.equal(platform.strategy["fail-fast"], false);
     assert.equal(platform.needs, "plan");
     if (os === "macos") {
@@ -32,13 +72,14 @@ test("each required check waits for its platform's complete matrix and fails clo
       assert.ok(selected, String(re));
       return selected;
     };
-    assert.match(step(/npm run build/).if, /runner.os == 'Windows' && \(matrix.lane == 'build'/);
+    assert.equal(step(/npm run ci:build/).if, "runner.os == 'Windows' && matrix.lane == 'build'");
+    assert.equal(step(/npm run build/).if, "matrix.lane == 'release'");
     assert.match(step(/cargo check --locked --all-targets/).if, /matrix.lane == 'native'/);
     assert.match(step(/cargo test --locked --manifest-path src-tauri/).if, /matrix.lane == 'native'/);
     const setup = step(os === "macos" ? /installer:mac .*universal-apple-darwin/ : /installer:windows -- --check/);
     if (os === "macos") {
       assert.equal(setup.if, "runner.os == 'macOS' && matrix.lane == 'build'");
-      assert.match(setup.run, /npm run build/);
+      assert.match(setup.run, /npm run ci:build/);
       assert.match(setup.run, /bash installer\/macos\/test-window.sh/);
     } else {
       assert.match(setup.if, /runner.os == 'Windows' && \(matrix.lane == 'installer'/);
@@ -55,7 +96,7 @@ test("each required check waits for its platform's complete matrix and fails clo
 test("parallel Mac build propagates each independent failure", { skip: process.platform !== "darwin" }, () => {
   const { run } = jobs.macos.steps.find(step => step.run?.includes("installer:mac"));
   const shell = `
-    npm() { case "$2" in build) return "$BUILD";; installer:mac) return "$SETUP";; *) return 1;; esac; }
+    npm() { case "$2" in ci:build) return "$BUILD";; installer:mac) return "$SETUP";; *) return 1;; esac; }
     bash() { return "$WINDOW"; }
     ${run}
   `;
