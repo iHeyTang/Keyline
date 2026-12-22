@@ -1,5 +1,8 @@
 import type { RtcFactory, RtcLink } from "./workspace-rtc.ts";
 
+import { METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure } from "./workspace-quality.ts";
+
+export const TRICKLE_CAPABILITY = "workspace_p2p_trickle.v1";
 export const PEER_CAPABILITY = "workspace_p2p.v1";
 export const RECEIPT_METHOD = "workspace_peer_receipt";
 type Fields = Record<string, unknown>;
@@ -33,6 +36,11 @@ interface Peer {
   device: string;
   link: RtcLink;
   caller: boolean;
+  started: number;
+  trickle: boolean;
+  descriptionSent: boolean;
+  localCandidates: string[];
+  receivedCandidates: number;
   ready: boolean;
   sequence: number;
   deadline: number;
@@ -50,6 +58,9 @@ interface Journal {
   expiry?: ReturnType<typeof setTimeout>;
 }
 
+function validCandidate(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 1024 && /^candidate:[ -~]+$/.test(value);
+}
 function isObject(value: unknown): value is Fields {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -75,17 +86,28 @@ interface Options {
 export class WorkspacePeers {
   private readonly options: Options;
   private ice?: string[];
+  readonly quality: WorkspaceQuality;
+  private trickleEnabled = false;
+  private trickleTarget = false;
   private target?: string;
+  private lastNetworkChange?: number;
+  private lastFastRecovery?: number;
   private outgoing?: Peer;
   private incoming = new Map<string, Peer>();
   private journals = new Map<string, Journal>();
   private retry?: ReturnType<typeof setTimeout>;
   private failures = 0;
 
-  constructor(options: Options) { this.options = options; }
+  constructor(options: Options) {
+    this.options = options;
+    this.quality = new WorkspaceQuality(options.signal);
+  }
 
   configure(welcome: Fields) {
     this.reset();
+    const capabilities = Array.isArray(welcome.capabilities) ? welcome.capabilities : [];
+    this.quality.configure(capabilities.includes(METRICS_CAPABILITY));
+    this.trickleEnabled = capabilities.includes(TRICKLE_CAPABILITY);
     if (Array.isArray(welcome.capabilities) && welcome.capabilities.includes(PEER_CAPABILITY)
         && Array.isArray(welcome.workspaceIceServers)) {
       this.ice = welcome.workspaceIceServers.filter((v): v is string => typeof v === "string" && v.startsWith("stun:"));
@@ -93,6 +115,11 @@ export class WorkspacePeers {
   }
 
   reset() {
+    this.quality.flush();
+    this.quality.configure(false);
+    this.trickleEnabled = false;
+    this.lastNetworkChange = undefined;
+    this.lastFastRecovery = undefined;
     this.ice = undefined;
     this.suspend();
   }
@@ -111,13 +138,40 @@ export class WorkspacePeers {
   select(device?: Device) {
     const next = this.ice && this.options.allowed() && device?.online
       && device.capabilities?.supportedFeatures?.includes(PEER_CAPABILITY) ? device.deviceId : undefined;
-    if (next === this.target) return;
+    const trickle = !!next && this.trickleEnabled && !!device?.capabilities?.supportedFeatures?.includes(TRICKLE_CAPABILITY);
+    if (next === this.target && trickle === this.trickleTarget) return;
+    this.quality.leaveTarget();
+    this.trickleTarget = trickle;
     this.target = next;
     clearTimeout(this.retry);
     this.retry = undefined;
     this.failures = 0;
-    if (this.outgoing) this.drop(this.outgoing);
+    if (this.outgoing) this.drop(this.outgoing, true, "cancelled");
     if (next) this.schedule(0);
+  }
+
+  get watchingNetwork() { return !!this.target || this.incoming.size > 0; }
+
+  // An address change should end backoff, but never tear down a healthy path
+  // on the basis of a network hint alone (e.g. a change in effective speed).
+  networkChanged() {
+    if (!this.ice || !this.options.allowed()) return;
+    const now = Date.now();
+    if (this.lastNetworkChange !== undefined && now - this.lastNetworkChange < 1_000) return;
+    this.lastNetworkChange = now;
+    for (const peer of this.incoming.values()) {
+      if (peer.ready) peer.link.checkPath?.();
+    }
+    if (!this.target) return;
+    this.failures = 0;
+    if (this.outgoing?.ready) {
+      this.outgoing.link.checkPath?.();
+      return;
+    }
+    if (this.outgoing) this.drop(this.outgoing, true, "cancelled");
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    this.schedule(150);
   }
 
   isDirect(deviceId: string) {
@@ -141,10 +195,20 @@ export class WorkspacePeers {
 
   private signal(peer: Peer, kind: string, sdp?: string) {
     return this.options.signal({ type: "workspace:peer", sessionId: peer.id, targetDeviceId: peer.device,
-      kind, ...(sdp ? { sdp } : {}) });
+      kind, ...(sdp ? { sdp, ...(peer.trickle ? { trickle: true } : {}) } : {}) });
   }
 
-  private drop(peer: Peer, notify = true) {
+  private candidate(peer: Peer, candidate: string) {
+    if (!this.active(peer) || !peer.trickle || !validCandidate(candidate)) return;
+    if (!peer.descriptionSent) {
+      if (peer.localCandidates.length < 64) peer.localCandidates.push(candidate);
+      return;
+    }
+    this.options.signal({ type: "workspace:peer", sessionId: peer.id,
+      targetDeviceId: peer.device, kind: "candidate", candidate });
+  }
+
+  private drop(peer: Peer, notify = true, reason: PeerFailure | "cancelled" = "channel_closed") {
     if (peer.caller) {
       if (this.outgoing !== peer) return;
       this.outgoing = undefined;
@@ -161,8 +225,20 @@ export class WorkspacePeers {
     if (notify) this.signal(peer, "close");
     peer.link.close();
     for (const resolve of peer.pending.values()) resolve();
-    if (peer.caller && this.target === peer.device) {
-      this.schedule(Math.min(120_000, 4_000 * 2 ** Math.min(5, this.failures++)));
+    if (peer.caller && this.target === peer.device && reason !== "cancelled" && this.options.allowed()) {
+      if (peer.ready) this.quality.fallback();
+      else this.quality.failed(reason);
+      // A failed active path on a changed network should recover without waiting
+      // for the previous backoff, with the relay available throughout.
+      const now = Date.now();
+      const changed = this.lastNetworkChange !== undefined && now - this.lastNetworkChange < 4_000;
+      const failures = this.failures++;
+      // Give an established route one fast recovery attempt. A flapping
+      // connection must not cause a burst of offers or hold up the relay.
+      const fast = (peer.ready || changed) && failures === 0
+        && (this.lastFastRecovery === undefined || now - this.lastFastRecovery >= 30_000);
+      if (fast) this.lastFastRecovery = now;
+      this.schedule(fast ? (changed ? 250 : 1000) : Math.min(120_000, 4_000 * 2 ** Math.min(5, failures)));
       // A delta can be in flight on the failed channel. Fetch authoritative
       // state once over the still-connected relay, without changing the selection.
       if (peer.ready && this.options.allowed()) this.options.refresh(peer.device);
@@ -176,21 +252,25 @@ export class WorkspacePeers {
     detach(peer.timer);
   }
 
-  private connect(device: string, offer?: { id: string; sdp: string }) {
+  private connect(device: string, offer?: { id: string; sdp: string; trickle: boolean }) {
     if (!this.ice || !this.options.allowed()) return;
     let peer: Peer | undefined;
     try {
       const id = offer?.id ?? crypto.randomUUID();
+      const trickle = offer ? offer.trickle : this.trickleTarget;
+      const started = Date.now();
       const link = this.options.create({
         iceServers: this.ice,
         onOpen: () => { if (peer && this.active(peer) && peer.caller) this.send(peer, { type: "hello" }); },
         onMessage: data => { if (peer && this.active(peer)) this.receive(peer, data); },
-        onClose: () => { if (peer) this.drop(peer); },
+        ...(trickle ? { onCandidate: (candidate: string) => { if (peer) this.candidate(peer, candidate); } } : {}),
+        onClose: reason => { if (peer) this.drop(peer, true, reason); },
       });
       const current: Peer = {
+        started, trickle, descriptionSent: false, localCandidates: [], receivedCandidates: 0,
         id, link, device, caller: !offer, ready: false, receiptKey: "", running: 0, uploading: 0, sequence: 0,
         deadline: Date.now() + 25_000, pending: new Map(),
-        timer: setTimeout(() => this.drop(current), 25_000),
+        timer: setTimeout(() => this.drop(current, true, "timeout"), 25_000),
       };
       peer = current;
       detach(current.timer);
@@ -198,11 +278,19 @@ export class WorkspacePeers {
       else this.outgoing = current;
       const sdp = offer ? link.answer(offer.sdp) : link.offer();
       void sdp.then(value => {
-        if (!this.active(current) || !this.signal(current, offer ? "answer" : "offer", value)) this.drop(current);
-      }).catch(() => this.drop(current));
+        if (!this.active(current) || !this.signal(current, offer ? "answer" : "offer", value)) {
+          this.drop(current, true, "signaling");
+          return;
+        }
+        current.descriptionSent = true;
+        for (const candidate of current.localCandidates.splice(0)) this.candidate(current, candidate);
+      }).catch(() => this.drop(current, true, "negotiation"));
     } catch {
-      if (peer) this.drop(peer);
-      else if (!offer) this.schedule(120_000);
+      if (peer) this.drop(peer, true, "negotiation");
+      else if (!offer) {
+        this.quality.failed("negotiation");
+        this.schedule(120_000);
+      }
     }
   }
 
@@ -213,22 +301,30 @@ export class WorkspacePeers {
     if (kind === "offer") {
       if (!this.options.execute || this.incoming.size >= 8 || this.incoming.has(id)
           || this.outgoing?.id === id || typeof sdp !== "string" || !sdp) return;
-      this.connect(device, { id, sdp });
+      this.connect(device, { id, sdp, trickle: this.trickleEnabled && msg.trickle === true });
       return;
     }
     const peer = this.outgoing?.id === id ? this.outgoing : this.incoming.get(id);
     if (!peer || peer.device !== device) return;
-    if (kind === "close" || !this.active(peer)) this.drop(peer, false);
+    if (kind === "close" || !this.active(peer)) this.drop(peer, false, "signaling");
+    else if (kind === "candidate" && peer.trickle && validCandidate(msg.candidate) && peer.receivedCandidates < 64) {
+      peer.receivedCandidates++;
+      void peer.link.addCandidate?.(msg.candidate).catch(() => { /* Ignore an unusable path. */ });
+    }
     else if (kind === "renew" && peer.ready) this.arm(peer, leaseMs);
     else if (kind === "answer" && peer.caller && !peer.ready && typeof sdp === "string") {
-      void peer.link.accept(sdp).catch(() => this.drop(peer));
+      void peer.link.accept(sdp).catch(() => this.drop(peer, true, "negotiation"));
     }
   }
 
   private send(peer: Peer, msg: Fields) {
     if (!this.active(peer)) return false;
     try {
-      if (peer.link.send(JSON.stringify(msg))) return true;
+      const wire = JSON.stringify(msg);
+      if (peer.link.send(wire)) {
+        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes", wire);
+        return true;
+      }
     } catch { /* The relay can still serve this request. */ }
     this.drop(peer);
     return false;
@@ -242,6 +338,7 @@ export class WorkspacePeers {
       if (peer.caller && msg.type === "ready" && typeof msg.key === "string" && uuid.test(msg.key)) {
         peer.receiptKey = msg.key;
         this.failures = 0;
+        this.quality.connected(peer.started);
         peer.renewal = setInterval(() => {
           if (!this.active(peer) || !this.signal(peer, "renew")) this.drop(peer);
         }, 20_000);
@@ -256,6 +353,7 @@ export class WorkspacePeers {
       return;
     }
     if (peer.caller) {
+      if (msg.type === "event" || msg.type === "reply") this.quality.traffic("directBytes", data);
       if (msg.type === "event" && typeof msg.event === "string" && liveEvents.has(msg.event)) {
         this.options.event({ type: "rpc:event", sourceDeviceId: peer.device, event: msg.event, payload: msg.payload });
       } else if (msg.type === "reply" && typeof msg.id === "number" && typeof msg.ok === "boolean") {

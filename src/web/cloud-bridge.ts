@@ -171,7 +171,9 @@ function detectWebPlatform(): string {
 
 export { isDesktopWorkstationDevice };
 
-async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+async function rawRequest<T>(
+  path: string, init: RequestInit & { timeoutMs?: number } = {}, onResponse?: (body: string) => void,
+): Promise<T> {
   const { timeoutMs, ...restInit } = init;
   const headers = new Headers(restInit.headers);
   if (!headers.has("Accept-Language")) {
@@ -220,6 +222,7 @@ async function rawRequest<T>(path: string, init: RequestInit & { timeoutMs?: num
       },
     );
   }
+  onResponse?.(text);
   return json as T;
 }
 
@@ -345,12 +348,26 @@ export class CloudWebBridge {
         void this.openSocket();
       }
     };
-    window.addEventListener("online", nudgeReconnect);
+    window.addEventListener("online", () => {
+      nudgeReconnect();
+      this.peers.networkChanged();
+    });
+    window.addEventListener("pagehide", () => this.peers.quality.flush());
+    const connection = (window.navigator as (Navigator & { connection?: EventTarget & { type?: string } }) | undefined)?.connection;
+    let networkType = connection?.type;
+    connection?.addEventListener?.("change", () => {
+      // Ignore bandwidth-only notifications so an offer can finish gathering.
+      if (networkType === connection.type) return;
+      networkType = connection.type;
+      this.peers.networkChanged();
+    });
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
           nudgeReconnect();
           if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
+        } else {
+          this.peers.quality.flush();
         }
       });
     }
@@ -822,7 +839,11 @@ export class CloudWebBridge {
     const send = (token: string) => rawRequest<T>(path, {
       ...init,
       headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
-    }).catch(err => {
+    }, path === "/v1/workspace/rpc" ? text => {
+      if (!isCurrent()) return;
+      if (typeof init.body === "string") this.peers.quality.traffic("relayBytes", init.body);
+      this.peers.quality.traffic("relayBytes", text);
+    } : undefined).catch(err => {
       if (isCurrent() && err instanceof CloudApiError && err.code === "CLOUD_SERVICE_REQUIRED") {
         this.accessRequest++;
         this.applyCloudAccess(false);
@@ -991,6 +1012,7 @@ export class CloudWebBridge {
     if (!uploadRes.ok) {
       throw new Error(tr("附件上传失败 (HTTP {status})", "Attachment upload failed (HTTP {status})", { status: uploadRes.status }));
     }
+    this.peers.quality.traffic("relayBytes", file.size);
     return {
       attachmentId: presigned.attachmentId,
       filename: filename || "attachment.bin",
@@ -1295,8 +1317,9 @@ export class CloudWebBridge {
       if (this.ws !== socket || settled) return;
       this.lastWsActivityAt = Date.now();
       try {
-        const msg = JSON.parse(String(event.data || "{}")) as Record<string, unknown>;
-        this.handleWsFrame(msg);
+        const raw = String(event.data || "{}");
+        const msg = JSON.parse(raw) as Record<string, unknown>;
+        this.handleWsFrame(msg, raw);
       } catch {
         // ignore malformed frame
       }
@@ -1365,7 +1388,7 @@ export class CloudWebBridge {
     this.snapshotRefreshTimers.set(channelId, timer);
   }
 
-  private handleWsFrame(msg: Record<string, unknown>): void {
+  private handleWsFrame(msg: Record<string, unknown>, wire?: string): void {
     const type = String(msg.type || "");
     if (type === "pong") {
       if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
@@ -1424,6 +1447,7 @@ export class CloudWebBridge {
       if (!msg.sourceDeviceId || msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;
       // A remote machine cannot replace the signed-in web session's own device list.
       if (msg.event === "cloud-state-update") return;
+      if (wire) this.peers.quality.traffic("relayBytes", wire);
     }
 
     if (type === "workspace:updated") {

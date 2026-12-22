@@ -1,4 +1,5 @@
-import { PEER_CAPABILITY, RECEIPT_METHOD, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
+import { networkInterfaces } from "node:os";
+import { PEER_CAPABILITY, RECEIPT_METHOD, TRICKLE_CAPABILITY, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
 import { agentRtc } from "./agent-rtc.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -429,6 +430,7 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       "workspace_projection.v1",
       "workspace_device.v1",
       PEER_CAPABILITY,
+      TRICKLE_CAPABILITY,
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
@@ -468,6 +470,7 @@ export class KeylineCloudService {
   private wsStatus: CloudWsStatus = "disconnected";
   private wsConnectTimer?: ReturnType<typeof setTimeout>;
   private wsReconnectTimer?: ReturnType<typeof setTimeout>;
+  private addressTimer?: ReturnType<typeof setInterval>;
   private wsHeartbeatTimer?: ReturnType<typeof setInterval>;
   private wsReconnectAttempt = 0;
   private wsConsecutiveHandshakeFailures = 0;
@@ -868,13 +871,14 @@ export class KeylineCloudService {
       typeof init.timeoutMs === "number" && init.timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
         ? AbortSignal.timeout(init.timeoutMs)
         : undefined;
+    const body = init.body !== undefined ? JSON.stringify(init.body) : undefined;
     const res = await this.fetchImpl(url, {
       method: init.method ?? "GET",
       headers: buildCloudClientHeaders({
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
         ...(init.headers ?? {}),
       }),
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(body !== undefined ? { body } : {}),
       ...(signal ? { signal } : {}),
     });
     const text = await res.text();
@@ -906,6 +910,10 @@ export class KeylineCloudService {
       err.statusCode = res.status;
       err.code = code;
       throw err;
+    }
+    if (path === "/v1/workspace/rpc") {
+      this.peers.quality.traffic("relayBytes", body ?? "");
+      this.peers.quality.traffic("relayBytes", text);
     }
     return json as T;
   }
@@ -1341,7 +1349,9 @@ export class KeylineCloudService {
       if (args.attachments !== undefined) {
         args.attachments = await remoteWorkspaceAttachments(args.attachments, async file => {
           ensureTarget();
-          return this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
+          const result = await this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
+          this.peers.quality.traffic("relayBytes", file.data.byteLength);
+          return result;
         });
         ensureTarget();
       }
@@ -1890,9 +1900,25 @@ export class KeylineCloudService {
       }
     }, this.wsHeartbeatIntervalMs);
     this.wsHeartbeatTimer.unref?.();
+    // Node has no portable network-change event. Compare only while participating
+    // in a workspace session and keep the fingerprint local to this connection.
+    let previous: string | undefined;
+    this.addressTimer = setInterval(() => {
+      if (!this.peers.watchingNetwork) { previous = undefined; return; }
+      try {
+        const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
+          (entries ?? []).filter(ip => !ip.internal).map(ip => name + "/" + ip.address));
+        const current = createHash("sha256").update(addresses.sort().join(",")).digest("hex");
+        if (previous !== undefined && current !== previous) this.peers.networkChanged();
+        previous = current;
+      } catch { /* Existing heartbeat still covers a missing interface. */ }
+    }, 3000);
+    this.addressTimer.unref?.();
   }
 
   private stopWsHeartbeat(): void {
+    clearInterval(this.addressTimer);
+    this.addressTimer = undefined;
     if (this.wsHeartbeatTimer) {
       clearInterval(this.wsHeartbeatTimer);
       this.wsHeartbeatTimer = undefined;
@@ -1956,6 +1982,10 @@ export class KeylineCloudService {
       return;
     }
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
+      if (msg.sourceDeviceId && msg.sourceDeviceId === this.remoteWatch?.targetDeviceId
+          && (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event"))) {
+        this.peers.quality.traffic("relayBytes", raw);
+      }
       this.receiveRemoteEvent(msg);
       return;
     }

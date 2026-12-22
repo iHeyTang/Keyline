@@ -227,3 +227,19 @@ test("reject extra media, malformed fragments and oversized frames", async t => 
     assert.deepEqual(messages, []);
   }
 });
+
+test("a transient ICE disconnect without an OS event probes the route before closing it", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval", "setTimeout"] });
+  const { link, closed, pc, sent, channel, receive } = setup(t);
+  await link.offer();
+  channel.dispatchEvent(new Event("open"));
+  pc.iceConnectionState = "disconnected";
+  pc.dispatchEvent(new Event("iceconnectionstatechange"));
+  assert.deepEqual(sent, ["?"]);
+  receive("!");
+  t.mock.timers.tick(1650);
+  assert.equal(closed.mock.callCount(), 0);
+  pc.dispatchEvent(new Event("iceconnectionstatechange"));
+  t.mock.timers.tick(1600);
+  assert.deepEqual(closed.mock.calls[0].arguments, ["heartbeat"]);
+});

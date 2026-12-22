@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { WorkspacePeers, PEER_CAPABILITY, RECEIPT_METHOD } from "./workspace-peers.ts";
+import { METRICS_CAPABILITY, WorkspaceQuality } from "./workspace-quality.ts";
+import { WorkspacePeers, PEER_CAPABILITY, RECEIPT_METHOD, TRICKLE_CAPABILITY } from "./workspace-peers.ts";
 
 const supported = { deviceId: "mac", online: true, capabilities: { supportedFeatures: [PEER_CAPABILITY] } };
 const welcome = { capabilities: [PEER_CAPABILITY], workspaceIceServers: [] };
@@ -11,12 +12,18 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function setup(t) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"] });
   const state = { signals: [], executions: [], http: [], events: [], refresh: [], allow: true };
-  const endpoints = {};
+  const endpoints = state.endpoints = {};
+  state.candidates = [];
+  state.metrics = [];
+  state.probes = [];
   function options(name, other) {
     return {
       create: callbacks => {
         const link = {
-          offer: async () => "offer", answer: async () => "answer",
+          offer: async () => { callbacks.onCandidate?.("candidate:viewer"); return "offer"; },
+          answer: async () => { callbacks.onCandidate?.("candidate:mac"); return "answer"; },
+          async addCandidate(value) { state.candidates.push({ name, value }); },
+          checkPath() { state.probes.push(name); },
           async accept() { callbacks.onOpen(); },
           close() { callbacks.onClose(); },
           setAwaitingReply(waiting) { state.waiting = waiting; },
@@ -31,6 +38,8 @@ function setup(t) {
         return link;
       },
       signal: signal => {
+        if (signal.type === "workspace:metrics") { state.metrics.push({ name, ...signal }); return true; }
+        if (signal.kind === "offer") state.offer = signal;
         state.signals.push(signal.kind);
         if (state.ignore !== signal.kind) queueMicrotask(() => state[other].handleSignal({ ...signal, sourceDeviceId: name }));
         return true;
@@ -231,4 +240,122 @@ test("eligibility restoration on the same socket can establish a fresh peer", as
   s.allow = true;
   await s.open();
   assert.equal((await s.request("snapshot")).from, "viewer");
+});
+
+const trickle = { ...welcome, capabilities: [PEER_CAPABILITY, TRICKLE_CAPABILITY, METRICS_CAPABILITY] };
+const updated = { ...supported, capabilities: { supportedFeatures: [PEER_CAPABILITY, TRICKLE_CAPABILITY] } };
+
+test("trickle requires both capabilities and binds early candidates to the negotiated peer", async t => {
+  const s = setup(t);
+  s.viewer.configure(trickle);
+  s.mac.configure(trickle);
+  await s.open();
+  assert.equal(s.offer.trickle, undefined);
+  assert.equal(s.endpoints.viewer.callbacks.onCandidate, undefined);
+  s.viewer.select(updated);
+  s.signals.length = 0;
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(s.offer.trickle, true);
+  assert.deepEqual(s.signals, ["offer", "candidate", "answer", "candidate"]);
+  assert.deepEqual(s.candidates, [{ name: "mac", value: "candidate:viewer" }, { name: "viewer", value: "candidate:mac" }]);
+  const base = { type: "workspace:peer", sessionId: s.offer.sessionId, sourceDeviceId: "mac", kind: "candidate", candidate: "candidate:new" };
+  for (const invalid of [{ sourceDeviceId: "other" }, { sessionId: crypto.randomUUID() }, { candidate: "candidate:new\r\n" }]) {
+    s.viewer.handleSignal({ ...base, ...invalid });
+  }
+  assert.equal(s.candidates.length, 2);
+  s.viewer.handleSignal(base);
+  assert.equal(s.candidates.at(-1).value, base.candidate);
+  s.viewer.configure(welcome);
+  s.viewer.select(updated);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(s.offer.trickle, undefined);
+  assert.equal(s.viewer.isDirect("mac"), true);
+});
+
+test("network changes interrupt backoff, preserve a healthy route and quickly replace a failed one", async t => {
+  const s = setup(t);
+  s.viewer.configure(trickle);
+  s.ignore = "answer";
+  s.viewer.select(supported);
+  t.mock.timers.tick(1);
+  await flush();
+  t.mock.timers.tick(25_000);
+  await flush();
+  assert.deepEqual(s.metrics[0].failures, { timeout: 1 });
+  s.ignore = "";
+  s.viewer.networkChanged();
+  assert.equal((await s.request("snapshot")).from, "relay");
+  t.mock.timers.tick(151);
+  await flush();
+  assert.equal(s.viewer.isDirect("mac"), true);
+  t.mock.timers.tick(1001);
+  s.viewer.networkChanged();
+  s.viewer.networkChanged();
+  s.mac.networkChanged();
+  assert.deepEqual(s.probes, ["viewer", "mac"]);
+  assert.equal((await s.request("snapshot")).from, "viewer");
+  s.drop();
+  await flush();
+  assert.equal((await s.request("snapshot")).from, "relay");
+  t.mock.timers.tick(251);
+  await flush();
+  assert.equal(s.viewer.isDirect("mac"), true);
+  assert.equal(s.metrics.at(-1).recoveries, 1);
+  s.drop();
+  t.mock.timers.tick(1001);
+  await flush();
+  assert.equal(s.viewer.isDirect("mac"), false);
+  s.viewer.select();
+  assert.equal(s.viewer.watchingNetwork, false);
+});
+
+test("only the viewer counts application traffic, completed attempts and same-target recovery", async t => {
+  const s = setup(t);
+  s.viewer.configure(trickle);
+  s.mac.configure(trickle);
+  await s.open();
+  assert.equal(s.metrics.length, 1);
+  assert.equal(s.metrics[0].successes, 1);
+  assert.equal(s.metrics[0].directBytes, 0);
+  await s.request("send", { text: "工作秘密" });
+  s.mac.publish(1, "agent-delta", { text: "不要采集" });
+  await flush();
+  s.drop();
+  await flush();
+  assert.equal(s.metrics[1].fallbacks, 1);
+  assert.ok(s.metrics[1].directBytes > 50);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(s.metrics.at(-1).recoveryMs, 1000);
+  s.viewer.select();
+  s.viewer.select(updated);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(s.metrics.at(-1).recoveries, 0);
+  assert.equal(s.metrics.filter(r => r.fallbacks).length, 1);
+  assert.ok(s.metrics.every(r => r.name === "viewer"));
+  assert.doesNotMatch(JSON.stringify(s.metrics), /工作秘密|不要采集|deviceId|sessionId|candidate|sdp/i);
+});
+
+test("quality batches count UTF-8 payloads, discard stale reports and never retry on a new socket", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const reports = [];
+  const q = new WorkspaceQuality(frame => { reports.push(frame); throw new Error("closed"); });
+  q.failed("signaling");
+  q.configure(true);
+  const message = "a".repeat(32767) + "🙂你好";
+  q.traffic("relayBytes", message);
+  q.traffic("relayBytes", 100);
+  t.mock.timers.tick(9999);
+  assert.equal(reports.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(reports[0].relayBytes, Buffer.byteLength(message) + 100);
+  q.traffic("directBytes", "late");
+  q.configure(false);
+  q.configure(true);
+  t.mock.timers.tick(20_000);
+  q.flush();
+  assert.equal(reports.length, 1);
 });

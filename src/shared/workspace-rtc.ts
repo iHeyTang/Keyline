@@ -246,6 +246,8 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
         const checkState = () => {
           if (pc.iceConnectionState === "failed" || pc.connectionState === "failed") close("ice_failed");
           else if (pc.connectionState === "closed") close();
+          // Safari can change routes without an online or NetworkInformation event.
+          else if (pc.iceConnectionState === "disconnected" || pc.connectionState === "disconnected") checkPath();
         };
         pc.addEventListener("connectionstatechange", checkState);
         pc.addEventListener("iceconnectionstatechange", checkState);

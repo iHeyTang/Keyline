@@ -895,3 +895,43 @@ test("direct drafts switch to a single signed upload per file on fallback or sha
     assert.equal(relays[1].args.targetDeviceId, mac.deviceId);
   } finally { env.restore(); }
 });
+
+test("web reports only the selected workspace relay payload and ignores bandwidth-only events", async () => {
+  const response = JSON.stringify({ ok: true, result: "私有内容" });
+  let request = "";
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    if (url === "/v1/workspace/rpc") request = init.body;
+    return new Response(response);
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const connection = Object.assign(new EventTarget(), { type: "wifi" });
+    window.navigator = { connection };
+    const listeners = {};
+    window.addEventListener = (key, cb) => { listeners[key] = cb; };
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    let changes = 0;
+    bridge.peers.networkChanged = () => { changes++; };
+    connection.dispatchEvent(new Event("change"));
+    assert.equal(changes, 0);
+    connection.type = "cellular";
+    connection.dispatchEvent(new Event("change"));
+    assert.equal(changes, 1);
+
+    const frames = [];
+    bridge.ws = { readyState: 1, send: data => frames.push(JSON.parse(data)) };
+    bridge.peers.configure({ capabilities: ["workspace_p2p_metrics.v1"] });
+    await bridge.authedJson("/v1/unrelated", { method: "POST", body: "ignored" });
+    await bridge.invokeCloudWorkspaceRpc("send", { text: "你好" });
+    const event = { type: "rpc:event", sourceDeviceId: mac.deviceId, event: "agent-delta", payload: "内容" };
+    const wire = JSON.stringify(event);
+    bridge.handleWsFrame({ ...event, sourceDeviceId: laptop.deviceId }, wire);
+    bridge.handleWsFrame(event, wire);
+    bridge.handleWsFrame(event);
+    listeners.pagehide();
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].relayBytes, Buffer.byteLength(request + response + wire));
+    assert.doesNotMatch(JSON.stringify(frames), /你好|内容|test-access|mac_1|agent-delta/);
+  } finally { env.restore(); }
+});
