@@ -1,6 +1,12 @@
 import { useId } from "react";
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import antigravityIcon from "./runtime-icons/antigravity.svg";
+import claudeCodeIcon from "./runtime-icons/claude-code.svg";
+import codexIcon from "./runtime-icons/codex.svg";
+import doubaoWorkIcon from "./runtime-icons/doubao-work.png";
+import traeIcon from "./runtime-icons/trae.svg";
+import workBuddyIcon from "./runtime-icons/workbuddy.svg";
 
 export type RuntimeEngineBrand =
   | "keyline"
@@ -32,6 +38,15 @@ export type RuntimeEngineBrand =
   | "iflow"
   | "acp"
   | "custom";
+
+const productIcons: Partial<Record<RuntimeEngineBrand, string>> = {
+  codebuddy: workBuddyIcon,
+  doubao: doubaoWorkIcon,
+  codex: codexIcon,
+  claude: claudeCodeIcon,
+  agy: antigravityIcon,
+  trae: traeIcon,
+};
 
 type RuntimeIconSource = Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command">;
 
@@ -104,6 +119,18 @@ export function RuntimeEngineIcon({
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const gradId = `pp-runtime-brand-${brand}-${uid}`;
 
+  const icon = productIcons[brand];
+  if (icon) {
+    // Isolate each file's gradient and mask IDs, even in repeated provider rows.
+    // Google's source artwork includes a wider clear margin than the other marks.
+    return (
+      <svg className={className} width={size} height={size} aria-hidden="true" data-runtime-brand={brand}
+        viewBox={brand === "agy" ? "2.5 2.5 19 19" : "0 0 24 24"}>
+        <image href={icon} width="24" height="24" filter={monochrome ? "grayscale(1)" : undefined} />
+      </svg>
+    );
+  }
+
   switch (brand) {
     case "keyline":
       return (
@@ -113,38 +140,6 @@ export function RuntimeEngineIcon({
             fillRule="evenodd"
             d="M12 4C18.3 4 23 8 23 13.2S19 19 12 19 1 18 1 13.2 5.7 4 12 4ZM7.6 9.2a1.25 1.43 0 1 0 .01 0Zm6.3 2.9q1.9-3.6 4 0a.79.79 0 0 0 1.36-.8q-3.4-5.1-6.72 0a.79.79 0 0 0 1.36.8Z"
           />
-        </svg>
-      );
-
-    case "codex":
-      return (
-        <svg
-          className={className}
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill={monochrome ? "currentColor" : "#10a37f"}
-          aria-hidden="true"
-        >
-          <path d="M22.282 9.821a5.985 5.985 0 0 0-.516-4.91 6.046 6.046 0 0 0-6.51-2.9A6.065 6.065 0 0 0 4.981 4.18a5.985 5.985 0 0 0-3.998 2.9 6.046 6.046 0 0 0 .743 7.097 5.98 5.98 0 0 0 .51 4.911 6.051 6.051 0 0 0 6.515 2.9A5.985 5.985 0 0 0 13.26 24a6.056 6.056 0 0 0 5.772-4.206 5.99 5.99 0 0 0 3.997-2.9 6.056 6.056 0 0 0-.747-7.073zM13.26 22.43a4.476 4.476 0 0 1-2.876-1.04l.141-.081 4.779-2.758a.795.795 0 0 0 .392-.681v-6.737l2.02 1.168a.071.071 0 0 1 .038.052v5.583a4.504 4.504 0 0 1-4.494 4.494zM3.6 18.304a4.47 4.47 0 0 1-.535-3.014l.142.085 4.783 2.759a.771.771 0 0 0 .78 0l5.843-3.369v2.332a.08.08 0 0 1-.033.062L9.74 19.95a4.5 4.5 0 0 1-6.14-1.646zM2.34 7.896a4.485 4.485 0 0 1 2.366-1.973V11.6a.766.766 0 0 0 .388.676l5.815 3.355-2.02 1.168a.076.076 0 0 1-.071 0l-4.83-2.786A4.504 4.504 0 0 1 2.34 7.872zm16.597 3.855-5.833-3.387L15.119 7.2a.076.076 0 0 1 .071 0l4.83 2.791a4.494 4.494 0 0 1-.676 8.105v-5.678a.79.79 0 0 0-.407-.667zm2.01-3.023-.141-.085-4.774-2.782a.776.776 0 0 0-.785 0L9.409 9.23V6.897a.066.066 0 0 1 .028-.061l4.83-2.787a4.5 4.5 0 0 1 6.68 4.66zm-12.64 4.135-2.02-1.164a.08.08 0 0 1-.038-.057V6.075a4.5 4.5 0 0 1 7.375-3.453l-.142.08-4.778 2.758a.795.795 0 0 0-.393.681zm1.097-2.365 2.602-1.5 2.607 1.5v2.999l-2.597 1.5-2.607-1.5z" />
-        </svg>
-      );
-
-    case "claude":
-      return (
-        <svg
-          className={className}
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke={monochrome ? "currentColor" : "#d97757"}
-          strokeWidth="2.15"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <path d="M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64 5.64 18.36" />
-          <path d="M8.55 3.68 15.45 20.32M20.32 8.55 3.68 15.45" strokeWidth="1.65" />
         </svg>
       );
 
@@ -168,33 +163,6 @@ export function RuntimeEngineIcon({
             </defs>
           )}
           <path d="M12 2.2c.55 5.45 4.35 9.25 9.8 9.8-5.45.55-9.25 4.35-9.8 9.8-.55-5.45-4.35-9.25-9.8-9.8 5.45-.55 9.25-4.35 9.8-9.8Z" />
-        </svg>
-      );
-
-    case "agy":
-      return (
-        <svg
-          className={className}
-          width={size}
-          height={size}
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke={monochrome ? "currentColor" : `url(#${gradId})`}
-          strokeWidth="2.1"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          {!monochrome && (
-            <defs>
-              <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="5" y1="4" x2="19" y2="20">
-                <stop offset="0%" stopColor="#2563eb" />
-                <stop offset="100%" stopColor="#6366f1" />
-              </linearGradient>
-            </defs>
-          )}
-          <path d="M5.2 19.2 12 4.6l6.8 14.6" />
-          <path d="M7.6 15.2c2.5-1.5 6.3-1.5 8.8 0" />
         </svg>
       );
 
@@ -323,12 +291,6 @@ export function RuntimeEngineIcon({
       return <MonogramBadge label="Q" color="#6366f1" size={size} monochrome={monochrome} className={className} />;
     case "kimi":
       return <MonogramBadge label="K" color="#0f766e" size={size} monochrome={monochrome} className={className} />;
-    case "codebuddy":
-      return <MonogramBadge label="WB" color="#0052d9" size={size} monochrome={monochrome} className={className} />;
-    case "doubao":
-      return <MonogramBadge label="Db" color="#2563eb" size={size} monochrome={monochrome} className={className} />;
-    case "trae":
-      return <MonogramBadge label="T" color="#10b981" size={size} monochrome={monochrome} className={className} />;
     case "qoder":
       return <MonogramBadge label="Qd" color="#ea580c" size={size} monochrome={monochrome} className={className} />;
     case "iflow":

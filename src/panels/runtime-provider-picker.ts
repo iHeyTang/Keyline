@@ -39,7 +39,7 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi CLI";
   if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "WorkBuddy / CodeBuddy";
   if (/^Doubao\s+CLI$/i.test(trimmed)) return tr("豆包工作", "Doubao Work");
-  if (/^Trae\s+CLI$/i.test(trimmed)) return "Trae";
+  if (/^Trae\s+CLI$/i.test(trimmed)) return "TRAE";
   if (/^Qoder\s+CLI$/i.test(trimmed)) return "Qoder";
   if (/^iFlow\s+CLI$/i.test(trimmed)) return tr("iFlow 心流", "iFlow");
   return trimmed;
