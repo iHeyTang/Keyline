@@ -24,6 +24,7 @@ import {
 } from "./delivery-workspace.ts";
 import type { AgentStore } from "./store.ts";
 import type { ExternalSignal, RunStatus, SignalFlowRule, SignalFlowRuleInput } from "./protocol.ts";
+import { triggerConfigKey } from "./trigger-evidence.ts";
 
 export interface IssuePolicy {
   allowedLabels: string[];
@@ -68,6 +69,17 @@ interface Job extends DeliveryRecord {
   localSyncPending?: boolean;
   maintenanceStartedAt?: number;
   maintenanceFailures?: number;
+}
+
+interface MaintenanceApprovalInput {
+  flowId: string;
+  ownerAgentId: string;
+  repositoryPath: string;
+  minimumIssueNumber: number;
+  allowedLabels: string[];
+  repairLabels: string[];
+  testCommand: string;
+  promptTemplate: string;
 }
 
 const MAINTENANCE_REPO = "iHeyTang/Keyline";
@@ -293,6 +305,66 @@ export class RepositoryDeliveryFlow {
       "规则不存在或已切换空间。",
     );
     return flow;
+  }
+
+  prepareMaintenanceApproval(input: MaintenanceApprovalInput, orgId: string) {
+    const current = this.scope(input.flowId, orgId);
+    const { source, target, filter, governor } = current;
+    check(
+      current.enabled && source.kind === "github_repo" && source.repo === MAINTENANCE_REPO &&
+        source.events?.length === 1 && source.events[0] === "issues_opened" &&
+        (target.kind === "create_matter" || target.kind === "wake_or_create_matter"),
+      "请选择已启用的 iHeyTang/Keyline 新 Issue 分诊规则。",
+    );
+    check(
+      typeof input.promptTemplate === "string" && input.promptTemplate.trim() && input.promptTemplate.length <= 2000,
+      "请提供最多 2000 个字符的维护任务说明。",
+    );
+    const policy = policyFor({
+      allowedLabels: input.allowedLabels, repairLabels: input.repairLabels,
+      autoPr: true, followUp: false, baseBranch: "main", maxRevisions: 2, testCommand: input.testCommand,
+      maintenance: { repositoryPath: input.repositoryPath, minimumIssueNumber: input.minimumIssueNumber },
+    });
+    const maintenance = policy.maintenance!;
+    const flow: SignalFlowRuleInput = {
+      id: current.id, orgId, title: current.title, description: current.description,
+      enabled: current.enabled, projectId: current.projectId,
+      source: { ...source, seedExisting: true, ignoreSelf: false },
+      filter: {
+        ...filter,
+        fieldPredicates: [
+          ...(filter.fieldPredicates ?? []).filter(item => item.field !== "payload.issueNumber" || item.op !== "gt"),
+          { field: "payload.issueNumber", op: "gt", value: maintenance.minimumIssueNumber },
+        ],
+      },
+      governor: { ...governor, batchWindowSec: 0, dedupMode: "once_per_entity" },
+      target: { ...target, ownerAgentId: input.ownerAgentId, promptTemplate: input.promptTemplate.trim() },
+      effectPolicy: { defaultWriteMode: "stage_for_review" },
+    };
+    this.store.signalFlows.assertCanRevise(current.id);
+    const reviewed = this.binding(flow, policy);
+    const revision = triggerConfigKey(current);
+    const grantId = this.rule(current.id)?.id;
+    return {
+      summary: [
+        `规则：${flow.title}`,
+        `GitHub：${reviewed.login} · ${source.repo} · main`,
+        `项目与伙伴：${this.store.workspace.findProject(reviewed.projectId)?.name} · ${reviewed.agent.name}`,
+        `仅处理启用后创建且编号大于 #${maintenance.minimumIssueNumber} 的 Issue。`,
+        `允许追加：${policy.allowedLabels.join("、")}。自动修复分类：${policy.repairLabels.join("、")}。`,
+        "仅修复现有 README 和 docs/ 下的 Markdown。修前失败、修后通过，且 macOS 和 Windows 必检都通过后，才合并、回帖和关单。正式发版单独确认。",
+      ].join("\n\n"),
+      detail: { cwd: maintenance.repositoryPath, command: policy.testCommand, toolInput: input.promptTemplate.trim() },
+      apply: () => {
+        const live = this.scope(current.id, orgId);
+        check(
+          triggerConfigKey(live) === revision && this.rule(current.id)?.id === grantId &&
+            this.binding(flow, policy).principal === reviewed.principal,
+          "规则或本机授权范围已变化，请重新生成审批。",
+        );
+        return this.save({ flow, policy, orgId });
+      },
+    };
   }
 
   save(args: Record<string, unknown>) {

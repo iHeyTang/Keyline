@@ -24,7 +24,7 @@ import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
   type ActiveWakeupWatchSummary, type BuiltinToolSyncItem, type MatterDocument, type MatterDocumentFormat, type MatterDocumentInput, type MatterDocumentKind,
-  type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolSourceKind, type UpdateStateSnapshot,
+  isRepositoryMaintenanceApproval, type MatterDocumentStatus, type PartnerCapabilityKey, type SignalEntityStatus, type SignalFlowRule, type SignalFlowRuleInput, type StagedActionInput, type StagedActionStatus, type SystemAssistantSettings, type SystemAssistantState, type ToolRegistryInput, type ToolRegistryRecord, type ToolRunResult, type ToolSourceKind, type UpdateStateSnapshot,
   type WorkspaceFileScope, type WorkspaceRootInfo, type PartnerCreationAction,
 } from "./protocol.ts";
 import {
@@ -688,6 +688,7 @@ export class AgentEngine {
   readonly signalFlows: SignalFlowEngine;
   readonly stagedActionExecutor: StagedActionExecutor;
   readonly repositoryDelivery: RepositoryDeliveryFlow;
+  private readonly repositoryMaintenanceApprovals = new Map<string, { flowId: string; apply(): void }>();
   readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
   readonly microToolHostBridge: MicroToolHostApiBridge;
@@ -1011,6 +1012,7 @@ export class AgentEngine {
         this.asyncWakeups.handleMatterCompleted(completedMatterId);
       },
       onApprovalCreated: (approval) => {
+        if (isRepositoryMaintenanceApproval(approval)) return;
         void this.connectors.notifyApprovalCreated(approval);
         if (this.cloudService?.isSignedIn()) {
           let agentName: string | undefined;
@@ -1034,6 +1036,7 @@ export class AgentEngine {
         }
       },
       onApprovalResolved: (approval, meta) => {
+        if (isRepositoryMaintenanceApproval(approval)) return;
         void this.connectors.notifyApprovalResolved(approval, meta?.source ?? "desktop");
         if (this.cloudService?.isSignedIn()) {
           this.cloudService.notifyApprovalResolvedLocally({
@@ -1715,6 +1718,7 @@ export class AgentEngine {
         this.signalFlows.sync();
         this.publish(this.snapshot());
       },
+      requestRepositoryMaintenanceApproval: (grant, args) => this.requestRepositoryMaintenanceApproval(grant, args),
       onSignalFlowPollNow: async (flowId) => {
         const res = await this.signalFlows.pollFlowNow(flowId);
         this.publish(this.snapshot());
@@ -2665,9 +2669,77 @@ export class AgentEngine {
     return messages;
   }
 
-  // Reserved for the native desktop transport. Generic engine RPCs (including
-  // the CLI and tool calls) cannot submit a path on the picker’s behalf.
+  private async requestRepositoryMaintenanceApproval(grant: McpRunGrant, args: Record<string, unknown>) {
+    const orgId = grant.agent.orgId;
+    const active = this.activeByRunId(grant.runId);
+    if (!orgId || !active) throw new Error("请从本机主人会话发起仓库维护审批。");
+    const flowId = validation(args.flowId, "规则", 120);
+    if ([...this.repositoryMaintenanceApprovals.values()].some(request => request.flowId === flowId)) {
+      throw new Error("这条规则已有待确认的仓库维护审批。");
+    }
+    const draft = this.repositoryDelivery.prepareMaintenanceApproval({
+      flowId,
+      ownerAgentId: validation(args.ownerAgentId, "负责伙伴", 120),
+      repositoryPath: validation(args.repositoryPath, "Git 子仓路径", 1000),
+      minimumIssueNumber: args.minimumIssueNumber as number,
+      allowedLabels: args.allowedLabels as string[],
+      repairLabels: args.repairLabels as string[],
+      testCommand: validation(args.testCommand, "固定本地测试命令", 500),
+      promptTemplate: validation(args.promptTemplate, "维护任务说明", 2000),
+    }, orgId);
+    let approvalId: string | undefined;
+    let saved: SignalFlowRule | undefined;
+    try {
+      const decision = await this.withRunTimeoutPaused(grant.runId, () =>
+        this.orchestrator.requestApprovalDecision({
+          channelId: grant.channelId,
+          taskId: grant.taskId,
+          rootTaskId: grant.rootTaskId,
+          runId: grant.runId,
+          agentId: grant.agentId,
+          actionKind: "schedule_write",
+          title: "授权并启用仓库文档维护",
+          summary: draft.summary,
+          detail: { ...draft.detail, approvalScope: "repository_maintenance" },
+          options: [
+            { id: "confirm", label: "授权并启用", tone: "primary" },
+            { id: "reject", label: "暂不授权", tone: "destructive" },
+          ],
+        }, active.externalAbort?.signal, approval => {
+          approvalId = approval.id;
+          this.repositoryMaintenanceApprovals.set(approval.id, { flowId, apply: () => { saved = draft.apply(); } });
+        }),
+      );
+      if (decision.status === "approved" && !saved) throw new Error("未从本机确认仓库维护，规则未保存。");
+      return { saved: Boolean(saved), flowId, approvalId };
+    } finally {
+      if (approvalId) this.repositoryMaintenanceApprovals.delete(approvalId);
+    }
+  }
+
+  private confirmRepositoryMaintenanceApproval(args: Record<string, unknown>) {
+    const id = validation(args.approvalId, "审批标识", 64);
+    const approval = this.store.workspace.getApproval(id);
+    if (!approval || !isRepositoryMaintenanceApproval(approval) || approval.status !== "pending") {
+      throw new Error("这条仓库维护审批不存在或已处理。");
+    }
+    if (args.status === "rejected") return this.orchestrator.resolveApproval(id, "rejected", undefined, "reject");
+    const pending = this.repositoryMaintenanceApprovals.get(id);
+    if (args.status !== "approved" || args.chosenOptionId !== "confirm" || !pending ||
+      !this.orchestrator.hasLiveWaiter(id)) {
+      throw new Error("这条仓库维护申请未确认或已失效，请重新发起。");
+    }
+    pending.apply();
+    this.repositoryMaintenanceApprovals.delete(id);
+    const resolved = this.orchestrator.resolveApproval(id, "approved", undefined, "confirm");
+    this.signalFlows.sync();
+    this.publish(this.snapshot(undefined, resolved.channelId));
+    return resolved;
+  }
+
+  // Reserved for native desktop RPCs that accept local user input.
   handleDesktopRpc(method: string, args: Record<string, unknown>) {
+    if (method === "signal_flow_delivery_confirm_approval") return this.confirmRepositoryMaintenanceApproval(args);
     if (method !== "tool_source_from_picker") return this.handle(method, args);
     const toolId = validation(args.toolId, "工具标识", 120);
     const sessionId = validation(args.sessionId, "会话标识", 120);
@@ -5882,6 +5954,9 @@ export class AgentEngine {
           issues: Array.isArray(args.issues) ? args.issues as string[] : [],
         });
       case "approval_create": {
+        if (isRepositoryMaintenanceApproval(args as unknown as ApprovalRequestInput)) {
+          throw new Error("仓库维护审批须由原生工具生成。");
+        }
         const approval = this.store.workspace.createApproval(args as unknown as ApprovalRequestInput);
         void this.connectors.notifyApprovalCreated(approval);
         return approval;
@@ -14509,6 +14584,9 @@ export class AgentEngine {
         return undefined;
       }
     })();
+    if (pendingBefore && isRepositoryMaintenanceApproval(pendingBefore)) {
+      throw new Error("请在发起审批的 Keyline 桌面工作台确认仓库维护。");
+    }
     if (pendingBefore?.actionKind === "secret_input") {
       if (source === "mobile") {
         throw new Error("机密信息仅允许在 Keyline 桌面端安全录入，禁止通过外部聊天审批。");

@@ -2,6 +2,7 @@ import {
   extractFirstApprovalExternalUrl,
   normalizeApprovalExternalUrl,
 } from "../../packages/agent/approval-links.ts";
+import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
 import type {
   AgentProfile,
   ApprovalActionKind,
@@ -333,7 +334,8 @@ function getReviewEscalationReason(approval: Pick<ApprovalRequest, "detail">): s
 }
 
 export function requiresFullApprovalDetails(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
-  return isBrowserFormSubmitApproval(approval) || Boolean(getReviewEscalationReason(approval));
+  return isRepositoryMaintenanceApproval(approval) ||
+    isBrowserFormSubmitApproval(approval) || Boolean(getReviewEscalationReason(approval));
 }
 
 export function shouldHideApprovalSummaryInExplainBlock(

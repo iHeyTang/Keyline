@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
+import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
 import type {
   AbnormalExitRecoveryItem, AbnormalExitRecoveryResumeResult,
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
@@ -3722,9 +3723,13 @@ export function AgentWorkspaceWindow({
     }
     setError("");
     try {
+      const pending = pendingApprovals.find(approval => approval.id === cleanApprovalId);
+      const method = pending && isRepositoryMaintenanceApproval(pending)
+        ? "signal_flow_delivery_confirm_approval"
+        : "approval_resolve";
       const res = await workspaceRpc<ApprovalRequest & {
         delivery?: { externalMessageId?: string; chunksSent?: number; autoSendEnabled?: boolean };
-      }>("approval_resolve", {
+      }>(method, {
         approvalId: cleanApprovalId,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
