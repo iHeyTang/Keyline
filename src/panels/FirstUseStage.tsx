@@ -9,7 +9,6 @@ import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline"
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
-import { keylineAiDisclosure } from "./KeylineAiAccess";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { FirstPartnerCard, type FirstPartnerEngine } from "./FirstPartnerCard";
@@ -299,11 +298,10 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const inviteLabel = tr("我有团队邀请", "I have a team invitation");
   const retry = tr("重新检查", "Check again");
   const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
-  const aiInfo = <>
-    {remaining !== undefined && <p>{tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
-      {weeklyReset !== undefined && <> · {weeklyResetLabel(weeklyReset)}</>}</p>}
-    <p>{keylineAiDisclosure()}</p>
-  </>;
+  const aiInfo = remaining !== undefined && <p>
+    {tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
+    {weeklyReset !== undefined && <> · {weeklyResetLabel(weeklyReset)}</>}
+  </p>;
   const button = (label: ReactNode, onClick: () => void, variant: "primary" | "secondary" | "link" = "link", disabled = false) =>
     <button type="button" className={"kl-start-" + variant} onClick={onClick} disabled={disabled}>{label}</button>;
   const heading = (label: string, detail?: string) => <><h1>{label}</h1>{detail && <p>{detail}</p>}</>;
