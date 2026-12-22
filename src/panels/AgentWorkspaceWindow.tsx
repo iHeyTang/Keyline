@@ -6983,7 +6983,7 @@ export function AgentWorkspaceWindow({
                   {activeProjects.map((proj, projIndex) => {
                     const isSelected = section === "tasks" && taskProjectFilter === proj.id;
                     const activity = projectNavActivity.get(proj.id);
-                    const dotStatus = activity?.state ?? "idle";
+                    const dotStatus = activity?.tone ?? "idle";
                     const statusSummary = formatProjectNavStatusSummary(activity);
                     const projectTooltip = [statusSummary, proj.summary || proj.defaultCwd || proj.name]
                       .filter(Boolean)
@@ -7081,7 +7081,7 @@ export function AgentWorkspaceWindow({
                       {archivedProjects.map((proj) => {
                         const isSelected = section === "tasks" && taskProjectFilter === proj.id;
                         const activity = projectNavActivity.get(proj.id);
-                        const dotStatus = activity?.state ?? "idle";
+                        const dotStatus = activity?.tone ?? "idle";
                         const statusSummary = formatProjectNavStatusSummary(activity);
                         const archivedTooltip = [tr("已归档", "Archived"), proj.name, statusSummary]
                           .filter(Boolean)
