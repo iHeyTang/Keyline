@@ -42,6 +42,8 @@ export interface IssueJob {
 export interface IssueInspection { policy?: IssuePolicy; jobs: IssueJob[]; warning?: string }
 
 export const isIssueSource = (kind?: SignalSourceKind) => kind === "github_repo";
+export const issueRepository = (source?: SignalFlowRuleInput["source"]) =>
+  source?.kind === "github_repo" ? source.repo.trim() : undefined;
 export const isTaskTarget = (kind: SignalTargetConfig["kind"]) =>
   kind === "create_matter" || kind === "wake_or_create_matter";
 

@@ -33,7 +33,7 @@ import type {
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
-import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
+import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueRepository, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, useIssueMaintenanceScope, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
@@ -715,8 +715,7 @@ export function SignalFlowEditorModal({
 
   // Retain sampled column names while remapping, but invalidate counts as soon as the rule changes.
   const selectedEndpoint = sourceEditor?.active(pluginSource, endpoints);
-  const repo = pluginSource?.kind === "github_repo" && sourceEditor && !sourceEditor.validate(pluginSource)
-    ? pluginSource.repo.trim() : undefined;
+  const repo = sourceEditor && !sourceEditor.validate(pluginSource) ? issueRepository(pluginSource) : undefined;
   const {scope: maintenanceScope, pending: maintenancePending} = useIssueMaintenanceScope(
     open && mode === "manual" && localProcessing && delivery.draft.autoPr && !review,
     orgId, selectedEndpoint?.id, repo,

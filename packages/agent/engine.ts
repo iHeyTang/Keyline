@@ -2770,14 +2770,20 @@ export class AgentEngine {
 
   // Reserved for native desktop RPCs that accept local user input.
   handleDesktopRpc(method: string, args: Record<string, unknown>) {
-    if (method === "signal_flow_delivery_confirm_approval") return this.confirmRepositoryMaintenanceApproval(args);
-    if (method !== "tool_source_from_picker") return this.handle(method, args);
-    const toolId = validation(args.toolId, "工具标识", 120);
-    const sessionId = validation(args.sessionId, "会话标识", 120);
-    const orgId = this.store.workspace.getActiveOrganizationId() ?? null;
-    this.a2uiSessions.assertSourcePickerSession(sessionId, toolId, orgId);
-    if (args.kind !== "file" && args.kind !== "folder") throw new Error("请选择文件或文件夹。");
-    return grantReportSource(this.store.workspace, toolId, orgId, args.kind, validation(args.path, "报表", 8192), sessionId);
+    switch (method) {
+      case "signal_flow_delivery_confirm_approval":
+        return this.confirmRepositoryMaintenanceApproval(args);
+      case "tool_source_from_picker": {
+        const toolId = validation(args.toolId, "工具标识", 120);
+        const sessionId = validation(args.sessionId, "会话标识", 120);
+        const orgId = this.store.workspace.getActiveOrganizationId() ?? null;
+        this.a2uiSessions.assertSourcePickerSession(sessionId, toolId, orgId);
+        if (args.kind !== "file" && args.kind !== "folder") throw new Error("请选择文件或文件夹。");
+        return grantReportSource(this.store.workspace, toolId, orgId, args.kind, validation(args.path, "报表", 8192), sessionId);
+      }
+      default:
+        return this.handle(method, args);
+    }
   }
 
   handle(method: string, args: Record<string, unknown>) {
