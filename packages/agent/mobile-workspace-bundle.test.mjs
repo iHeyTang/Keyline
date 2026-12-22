@@ -1,0 +1,55 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { AgentEngine } from "./engine.ts";
+import { AgentStore } from "./store.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { remoteWorkspaceArgs } from "./remote-workspace.ts";
+import { mergeMobileWorkspaceBundle } from "../../src/shared/mobile-workspace-bundle.ts";
+
+test("mobile host skips desktop-only work, preserves requested fields through relay and leaves details available", async t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "mobile-workspace-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const host = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => host.close());
+  const org = host.handle("organization_upsert", { name: "Studio" });
+  const partner = host.handle("agent_upsert", { orgId: org.id, name: "Alice", systemPrompt: "Local instructions" });
+  const channel = store.workspace.listChannels(false, org.id)[0];
+  const doc = host.handle("doc_upsert", { orgId: org.id, channelId: channel.id, docKey: "report", content: "Private report" });
+  const full = host.handle("channel_workspace_bundle", { orgId: org.id, channelId: channel.id });
+  assert.equal(full.mobileVersion, undefined);
+  assert.ok(full.documents.some(d => d.content === "Private report"));
+  assert.ok(full.agents.some(a => a.systemPrompt === "Local instructions"));
+  assert.ok(full.snapshot);
+  t.mock.method(store.workspace, "listDocuments", () => assert.fail("list-only refresh must not query document bodies"));
+  t.mock.method(store, "listAllBackgroundTasks", () => assert.fail("must not duplicate matters"));
+  t.mock.method(host, "listAllRegisteredTools", () => assert.fail("must not enumerate tools"));
+  const rpc = args => host.handleInboundCloudRpc({ method: "channel_workspace_bundle", args: remoteWorkspaceArgs("channel_workspace_bundle", args) });
+  const request = { mobile: true, includeSnapshot: false, conversationPage: true, orgId: org.id };
+  const first = await rpc(request);
+  assert.equal(first.activeOrgId, org.id);
+  assert.equal(first.agents[0].id, partner.id);
+  assert.equal(first.channels[0].primaryAgentId, partner.id);
+  assert.equal(first.snapshot, undefined);
+  assert.ok(first.mobileVersion && !JSON.stringify(first).includes("Local instructions"));
+  const unchanged = await rpc({ ...request, mobileVersion: first.mobileVersion });
+  assert.equal(mergeMobileWorkspaceBundle(first, unchanged), first);
+  const identity = host.cloudService.getStatusSnapshot();
+  const changeServer = t.mock.method(host.cloudService, "getStatusSnapshot", () => ({
+    ...identity, serverUrl: "https://other.invalid",
+  }));
+  const reloaded = await rpc({ ...request, mobileVersion: first.mobileVersion });
+  changeServer.mock.restore();
+  assert.equal(reloaded.mobileBase, undefined);
+  assert.notEqual(reloaded.mobileVersion, first.mobileVersion);
+  const project = host.handle("project_upsert", { orgId: org.id, name: "Launch" });
+  const changed = await rpc({ ...request, mobileVersion: first.mobileVersion });
+  assert.equal(changed.mobileRows.projects[0].id, project.id);
+  assert.equal(mergeMobileWorkspaceBundle(first, changed).projects[0].name, "Launch");
+  const nextOrg = host.handle("organization_upsert", { name: "Another" });
+  const other = await rpc({ ...request, orgId: nextOrg.id, mobileVersion: changed.mobileVersion });
+  assert.equal(other.mobileBase, undefined);
+  assert.equal(other.activeOrgId, nextOrg.id);
+  assert.deepEqual(other.agents, []);
+  assert.equal((await host.handleInboundCloudRpc({ method: "doc_get", args: { id: doc.id } })).content, "Private report");
+});

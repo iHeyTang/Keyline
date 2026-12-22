@@ -41,7 +41,7 @@ const WORKSPACE_METHODS = new Set([
 // messages must never contain native handles, connection settings or credentials.
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
 const fields = new Map<string, string[]>([
-  ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId"]],
+  ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId", "mobile", "mobileVersion"]],
   ["snapshot", ["orgId", "channelId", "conversationPage", "beforeRunId"]],
   ["matter_xray", ["orgId", "taskId", "threadPage"]],
   ["run_trace", ["runId", "taskId", "channelId"]],

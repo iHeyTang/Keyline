@@ -359,3 +359,38 @@ test("quality batches count UTF-8 payloads, discard stale reports and never retr
   q.flush();
   assert.equal(reports.length, 1);
 });
+
+test("RPC totals count the request once across batches, never expose unlisted labels or content", async t => {
+  const s = setup(t);
+  s.viewer.configure({ ...trickle, capabilities: [...trickle.capabilities, "workspace_p2p_methods.v1"] });
+  s.mac.configure(trickle);
+  s.viewer.setMobileViewer(true);
+  await s.open();
+  const response = s.request("channel_workspace_bundle", { mobile: true });
+  s.viewer.quality.flush();
+  await response;
+  assert.equal(s.mac.publish(1, "agent-delta", { text: "hidden" }), true);
+  s.mac.publish(1, "agent-event", { channelId: "channel" });
+  await flush();
+  assert.deepEqual(s.events.map(e => e.event), ["conversation-updated"]);
+  s.viewer.setMobileViewer(false);
+  await flush();
+  s.mac.publish(1, "agent-delta", { text: "sensitive" });
+  await flush();
+  assert.equal(s.events.at(-1).event, "agent-delta");
+  s.viewer.quality.traffic("relayBytes", "private", "unlisted-private-name", true);
+  s.viewer.quality.flush();
+  const reports = s.metrics.filter(m => m.methods);
+  assert.equal(reports.length, 2);
+  assert.deepEqual(reports.map(m => m.methods[0].directRequests), [1, 0]);
+  for (const report of reports) {
+    assert.equal(report.methods[0].method, "channel_workspace_bundle");
+    assert.ok(report.methods[0].directBytes > 0);
+    for (const key of ["directBytes", "relayBytes"]) {
+      assert.equal(report.methods.reduce((n, m) => n + m[key], 0), report[key]);
+    }
+  }
+  assert.equal(reports[1].methods[1].directRequests, 2);
+  assert.equal(reports[1].methods[2].method, "other");
+  assert.doesNotMatch(JSON.stringify(reports), /private|hidden|sensitive/);
+});

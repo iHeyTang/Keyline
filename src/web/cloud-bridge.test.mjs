@@ -921,7 +921,7 @@ test("web reports only the selected workspace relay payload and ignores bandwidt
 
     const frames = [];
     bridge.ws = { readyState: 1, send: data => frames.push(JSON.parse(data)) };
-    bridge.peers.configure({ capabilities: ["workspace_p2p_metrics.v1"] });
+    bridge.peers.configure({ capabilities: ["workspace_p2p_metrics.v1", "workspace_p2p_methods.v1"] });
     await bridge.authedJson("/v1/unrelated", { method: "POST", body: "ignored" });
     await bridge.invokeCloudWorkspaceRpc("send", { text: "你好" });
     const event = { type: "rpc:event", sourceDeviceId: mac.deviceId, event: "agent-delta", payload: "内容" };
@@ -932,6 +932,9 @@ test("web reports only the selected workspace relay payload and ignores bandwidt
     listeners.pagehide();
     assert.equal(frames.length, 1);
     assert.equal(frames[0].relayBytes, Buffer.byteLength(request + response + wire));
+    assert.deepEqual(frames[0].methods.map(m => [m.method, m.relayRequests, m.relayBytes]), [
+      ["send", 1, Buffer.byteLength(request + response)], ["event", 1, Buffer.byteLength(wire)],
+    ]);
     assert.doesNotMatch(JSON.stringify(frames), /你好|内容|test-access|mac_1|agent-delta/);
   } finally { env.restore(); }
 });
