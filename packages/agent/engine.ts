@@ -1322,7 +1322,7 @@ export class AgentEngine {
     });
     this.browser = new ControlledBrowserManager({
       hostCall: host,
-      reclaimCompletedTabs: process.platform === "darwin",
+      reclaimCompletedTabs: process.platform === "darwin" || process.platform === "win32",
       resolveOwnerLabels: ({ taskId, rootTaskId, channelId, agentId }) => {
         let taskTitle: string | undefined;
         const lookupTaskId = rootTaskId || taskId;
@@ -8732,7 +8732,7 @@ export class AgentEngine {
         }).then(() => this.browser.getStatus());
       }
       case "browser_visible_tab": {
-        this.browser.setVisibleTab(typeof args.tabId === "string" ? args.tabId : null);
+        this.browser.setVisibleTab(typeof args.tabId === "string" ? args.tabId : null, args.occluded === true);
         return { ok: true };
       }
       case "browser_capture_view": {
@@ -8811,7 +8811,7 @@ export class AgentEngine {
       }
       case "browser_tabs_close_scope": {
         const scopeKey = validation(args.scopeKey, "任务分组标识", 180);
-        return this.browser.closeScopeTabs(scopeKey);
+        return this.browser.closeScopeTabs(scopeKey, args.agentOnly === true);
       }
       case "browser_tabs_close_all": {
         return this.browser.closeAll().then(() => this.browser.getStatus());

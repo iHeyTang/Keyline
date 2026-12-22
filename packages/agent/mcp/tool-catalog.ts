@@ -1351,7 +1351,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     register(
       {
         name: "browser_open",
-        description: "Open in Keyline's built-in browser. Background by default. Set reveal:true to show a work product for the user to review or collaborate on. This reuses a matching tab without reloading. Prefer authorized plugin actions for supported resources. Do not bypass account or access restrictions.",
+        description: "Open in Keyline's built-in browser. For background checks omit tabId and newTab to reuse a temporary tab for this task and profile. Matching URLs open without reloading. Use newTab:true only for parallel comparisons and reveal:true to show work for user review or collaboration. Prefer authorized plugin actions. Respect account and access restrictions.",
         inputSchema: {
           type: "object",
           properties: {
@@ -1375,8 +1375,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       {
         name: "browser_tabs",
         description: isReadonlyMode
-          ? "List your task/agent's browser tabs."
-          : "Manage your task/agent's browser tabs: `list`, `switch` (requires `tabId`, set reveal:true to show the user without reloading), or `close` (optional `tabId`).",
+          ? "List this task's tabs for the current agent. Read-only mode cannot switch or close tabs."
+          : "Use list to find this agent's tabs for the task. Use switch with tabId to reuse a tab, adding reveal:true to show it without reloading. Use close with tabId for temporary:true tabs you no longer need. Keep work products and tabs the user has used or taken over.",
         ...(isReadonlyMode ? {
           annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         } : {}),
