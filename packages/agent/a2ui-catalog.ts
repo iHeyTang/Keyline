@@ -18,6 +18,42 @@ import type {
   A2UISurfaceState,
 } from "./a2ui.ts";
 
+export const A2UI_ICON_NAMES = [
+  "text",
+  "image",
+  "code",
+  "json",
+  "file",
+  "folder",
+  "qr",
+  "diff",
+  "note",
+  "link",
+  "spark",
+  "tool",
+  "search",
+  "clipboard",
+  "check",
+  "alert",
+  "info",
+  "clock",
+  "calendar",
+  "chart",
+  "filter",
+  "settings",
+  "plus",
+  "trash",
+  "refresh",
+  "download",
+  "upload",
+  "star",
+  "user",
+  "globe",
+  "lock",
+] as const;
+
+export type A2UIIconName = (typeof A2UI_ICON_NAMES)[number];
+
 export type A2UIComponentCategory = "layout" | "display" | "input" | "embed";
 export type A2UIEffectGroup = "feedback" | "export" | "navigation" | "host";
 export type A2UICatalogScope = "panel" | "chat";
@@ -31,7 +67,9 @@ export type A2UIPropKind =
   | "string[]"
   | "id"
   | "id[]"
+  | "childrenSpec"
   | "action"
+  | "menuItems"
   | "options"
   | "columns"
   | "rows"
@@ -83,15 +121,17 @@ const TONE_VALUES = ["neutral", "accent", "ok", "warn", "danger"] as const;
 const CALLOUT_TONE_VALUES = ["info", "ok", "warn", "danger"] as const;
 const BUTTON_VARIANT_VALUES = ["filled", "capsule", "glass", "text"] as const;
 
+const CHILDREN_SPEC_DOC = 'string[] | { explicitList: string[] } | { template: { componentId, path|dataBinding } }';
+
 export const A2UI_COMPONENT_CATALOG = {
   // ---------------- 1. Layout, Navigation & Overlay ----------------
   Column: {
     type: "Column",
     category: "layout",
     scopes: ["panel", "chat"],
-    summary: "纵向排列容器，长内容可开启 `scroll` 滚动",
+    summary: "纵向排列容器，支持静态 ID 列表或官方 A2UI 声明式循环模板 `{ template: { componentId, path } }`，长内容可开启 `scroll`",
     props: {
-      children: { kind: "id[]", required: true, typeDoc: "string[]" },
+      children: { kind: "childrenSpec", required: true, typeDoc: CHILDREN_SPEC_DOC },
       gap: { kind: "enum", values: GAP_VALUES },
       padding: { kind: "enum", values: PADDING_VALUES },
       align: { kind: "enum", values: ALIGN_VALUES },
@@ -104,9 +144,9 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Row",
     category: "layout",
     scopes: ["panel", "chat"],
-    summary: "横向排列容器，`wrap: true` 控制换行",
+    summary: "横向排列容器，支持 `{ template }` 循环渲染，`wrap: true` 控制换行",
     props: {
-      children: { kind: "id[]", required: true, typeDoc: "string[]" },
+      children: { kind: "childrenSpec", required: true, typeDoc: CHILDREN_SPEC_DOC },
       gap: { kind: "enum", values: GAP_VALUES },
       padding: { kind: "enum", values: PADDING_VALUES },
       align: { kind: "enum", values: ALIGN_VALUES },
@@ -119,9 +159,9 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Grid",
     category: "layout",
     scopes: ["panel", "chat"],
-    summary: "自适应多列网格，`columns` 支持 `1`–`6` 或 `\"auto\"`，搭配 `minItemWidth` 在窄侧栏自动折列",
+    summary: "自适应多列网格，`columns` 支持 `1`–`6` 或 `\"auto\"`，搭配 `minItemWidth` 自动折列；支持 `{ template }` 渲染动态卡片墙",
     props: {
-      children: { kind: "id[]", required: true, typeDoc: "string[]" },
+      children: { kind: "childrenSpec", required: true, typeDoc: CHILDREN_SPEC_DOC },
       columns: { kind: "enumOrNumber", values: ["auto"], min: 1, max: 6, typeDoc: 'number|"auto"' },
       minItemWidth: { kind: "number", min: 80, max: 600 },
       gap: { kind: "enum", values: GAP_VALUES },
@@ -149,14 +189,14 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Drawer",
     category: "layout",
     scopes: ["panel"],
-    summary: "受控侧滑/底部抽屉；点击遮罩、关闭按钮或按 `Esc` 自动写回 `open: false` 并触发 `closeAction`",
+    summary: "受控侧滑抽屉 / 底部抽屉 / 居中轻弹窗（`side: \"center\"`）；点击遮罩、关闭按钮或按 `Esc` 自动写回 `open: false` 并触发 `closeAction`",
     props: {
       open: { kind: "boolean", required: true, bindable: true, typeDoc: "boolean|{path}" },
       title: { kind: "string", bindable: true },
       subtitle: { kind: "string", bindable: true },
-      side: { kind: "enum", values: ["right", "bottom"] },
+      side: { kind: "enum", values: ["right", "bottom", "center"] },
       width: { kind: "number", min: 240, max: 720 },
-      children: { kind: "id[]", required: true, typeDoc: "string[]" },
+      children: { kind: "childrenSpec", required: true, typeDoc: CHILDREN_SPEC_DOC },
       footerIds: { kind: "id[]", typeDoc: "string[]" },
       closeAction: { kind: "action" },
     },
@@ -165,13 +205,13 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Card",
     category: "layout",
     scopes: ["panel", "chat"],
-    summary: "原生圆角卡片容器，可带标题、副标题与状态徽标",
+    summary: "原生圆角卡片容器，可带标题、副标题与状态徽标，支持 `{ template }` 循环子项",
     props: {
       title: { kind: "string", bindable: true },
       subtitle: { kind: "string", bindable: true },
       badge: { kind: "string", bindable: true },
       badgeTone: { kind: "enum", values: TONE_VALUES, bindable: true },
-      children: { kind: "id[]", required: true, typeDoc: "string[]" },
+      children: { kind: "childrenSpec", required: true, typeDoc: CHILDREN_SPEC_DOC },
       padding: { kind: "enum", values: CARD_PADDING_VALUES },
       layer: { kind: "enum", values: ["base", "raised"] },
       grow: { kind: "boolean" },
@@ -193,7 +233,7 @@ export const A2UI_COMPONENT_CATALOG = {
       code: { kind: "string", bindable: true },
       language: { kind: "string" },
       copyable: { kind: "boolean" },
-      children: { kind: "id[]", typeDoc: "string[]" },
+      children: { kind: "childrenSpec", typeDoc: CHILDREN_SPEC_DOC },
     },
   },
   Toolbar: {
@@ -256,12 +296,13 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "KeyValue",
     category: "display",
     scopes: ["panel", "chat"],
-    summary: "成组指标与键值状态列表，支持 `inline`、`grid`、`list` 三种布局",
+    summary: "成组指标与键值状态列表，支持 `inline`、`grid`、`list` 布局，设 `emphasis: \"metric\"` 与 `trend` 可呈大数字 KPI 指标卡",
     props: {
       title: { kind: "string", bindable: true },
       subtitle: { kind: "string", bindable: true },
-      items: { kind: "kvItems", required: true, bindable: true, typeDoc: "[{ label, value, mono?, tone?, note? }]" },
+      items: { kind: "kvItems", required: true, bindable: true, typeDoc: "[{ label, value, mono?, tone?, note?, trend?, trendTone?, icon? }]" },
       layout: { kind: "enum", values: ["inline", "grid", "list"] },
+      emphasis: { kind: "enum", values: ["default", "metric"] },
     },
   },
   CodeBlock: {
@@ -356,9 +397,9 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "EmptyState",
     category: "display",
     scopes: ["panel", "chat"],
-    summary: "空状态占位卡片，可附带引导操作按钮",
+    summary: "空状态占位卡片，支持内置 31 种语义图标，可附带引导操作按钮",
     props: {
-      icon: { kind: "enum", values: ["clipboard", "json", "qr", "diff", "tool", "search"] },
+      icon: { kind: "enum", values: A2UI_ICON_NAMES, typeDoc: "A2UIIconName" },
       title: { kind: "string", required: true, bindable: true },
       description: { kind: "string", bindable: true },
       actionLabel: { kind: "string", bindable: true },
@@ -369,11 +410,11 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Table",
     category: "display",
     scopes: ["panel", "chat"],
-    summary: "数据表格，支持动态列、本地搜索排序、固定行高、多选勾选、分页与行内按钮",
+    summary: "数据表格，支持动态列、本地搜索排序、固定行高、多选勾选、分页与行内按钮（超过 2 个自动收进 `···` 菜单）",
     extraNotes: [
       "`columns` 支持路径绑定；`selectedId` 按 `row.id` 匹配加粗首列，绑定路径且配置 `rowAction` 时点击自动回写；`rowHeight` 为至少 1 的有限像素值（等高单行省略）。",
       "`selectable` / `selectedIds` 启用首列多选框与全选，触发 `selectAction`（携带 `{ selectedIds, selectedRows }`）；`pageSize` 启用内置客户端分页。",
-      "单元格支持普通值、徽标 `{ text, tone }`、链接 `{ text, href }`、以及行内按钮 `{ label, action, variant?, tone?, disabled? }` 或 `{ actions: [{ label, action, variant?, tone?, disabled? }] }`（触发时额外携带 `{ row, index, column }`）。",
+      "单元格支持普通值、徽标 `{ text, tone }`、链接 `{ text, href }`、以及行内按钮 `{ label, action, variant?, tone?, disabled?, icon?, tooltip? }`、`{ actions: [...], maxVisibleActions? }`（默认最多平铺 2 个，其余自动折叠进原生 `···` 下拉菜单）或纯菜单 `{ menu: [...] }`（触发时额外携带 `{ row, index, column }`）。",
     ],
     props: {
       columns: { kind: "columns", required: true, bindable: true, typeDoc: "[{ key, label, width?, align?, mono?, sortable? }] | { path }" },
@@ -486,9 +527,15 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Select",
     category: "input",
     scopes: ["panel", "chat"],
-    summary: "单选下拉，默认 `label` 作无障碍标签，设 `showLabel: true` 渲染可见标签；`options` 支持路径绑定",
+    summary: "下拉选择器：默认紧凑单选，设 `searchable: true` 启用关键词搜索，设 `multiple: true` 配合 `values` 启用多选标签弹窗；`options` 支持路径绑定",
     props: {
-      value: { kind: "string", required: true, bindable: true },
+      value: { kind: "string", bindable: true },
+      values: { kind: "string[]", bindable: true, typeDoc: "string[] | { path }" },
+      multiple: { kind: "boolean" },
+      searchable: { kind: "boolean" },
+      clearable: { kind: "boolean" },
+      placeholder: { kind: "string" },
+      searchPlaceholder: { kind: "string" },
       label: { kind: "string", bindable: true },
       showLabel: { kind: "boolean" },
       options: { kind: "options", required: true, bindable: true, typeDoc: "[{ value, label, count? }] | { path }" },
@@ -564,14 +611,16 @@ export const A2UI_COMPONENT_CATALOG = {
     type: "Button",
     category: "input",
     scopes: ["panel", "chat"],
-    summary: "操作按钮，必须配置 `action`",
+    summary: "操作按钮，配置 `action` 直接触发动作，或配置 `menu` 打开原生下拉操作菜单；支持内置 `icon` 与全局 `tooltip`",
     props: {
       label: { kind: "string", required: true, bindable: true },
       variant: { kind: "enum", values: BUTTON_VARIANT_VALUES },
       size: { kind: "enum", values: ["small", "regular"] },
       tone: { kind: "enum", values: ["default", "danger"] },
+      icon: { kind: "enum", values: A2UI_ICON_NAMES, typeDoc: "A2UIIconName" },
       disabled: { kind: "boolean", bindable: true },
-      action: { kind: "action", required: true },
+      action: { kind: "action" },
+      menu: { kind: "menuItems", bindable: true, typeDoc: "[{ label, action, tone?, disabled?, icon?, shortcut?, group? }]" },
     },
   },
   FileDrop: {
@@ -858,6 +907,35 @@ function isPathBindingLike(value: unknown): value is { path: string } {
   );
 }
 
+function extractChildrenTemplateLike(spec: unknown): { componentId: string; path?: string; dataBinding?: string } | null {
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  const rec = spec as Record<string, unknown>;
+  const rawTpl = rec.template && typeof rec.template === "object" && !Array.isArray(rec.template)
+    ? (rec.template as Record<string, unknown>)
+    : rec;
+  const componentId = typeof rawTpl.componentId === "string" ? rawTpl.componentId.trim() : "";
+  const rawPath = typeof rawTpl.path === "string" && rawTpl.path.trim()
+    ? rawTpl.path.trim()
+    : (typeof rawTpl.dataBinding === "string" && rawTpl.dataBinding.trim() ? rawTpl.dataBinding.trim() : "");
+  if (!componentId || !rawPath) return null;
+  return { componentId };
+}
+
+function extractChildrenRefIdsLike(spec: unknown): string[] {
+  if (Array.isArray(spec)) {
+    return spec.filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0).map((s) => s.trim());
+  }
+  if (!spec || typeof spec !== "object") return [];
+  const rec = spec as Record<string, unknown>;
+  if (Array.isArray(rec.explicitList)) {
+    return rec.explicitList
+      .filter((cid): cid is string => typeof cid === "string" && cid.trim().length > 0)
+      .map((s) => s.trim());
+  }
+  const tpl = extractChildrenTemplateLike(spec);
+  return tpl ? [tpl.componentId] : [];
+}
+
 function editDistance(a: string, b: string): number {
   const la = a.length;
   const lb = b.length;
@@ -1028,6 +1106,43 @@ function validatePropValue(
         });
       }
       break;
+    case "childrenSpec": {
+      if (Array.isArray(value)) {
+        if (!value.every((entry) => typeof entry === "string")) {
+          issues.push({
+            severity: "error",
+            code: "invalid_prop_type",
+            path: propPath,
+            message: `${ownerLabel} 的属性 "${propName}" 应为组件 ID 数组 string[]。`,
+          });
+        }
+        break;
+      }
+      if (value && typeof value === "object") {
+        const rec = value as Record<string, unknown>;
+        if (Array.isArray(rec.explicitList)) {
+          if (!rec.explicitList.every((entry) => typeof entry === "string")) {
+            issues.push({
+              severity: "error",
+              code: "invalid_prop_type",
+              path: `${propPath}.explicitList`,
+              message: `${ownerLabel} 的 "${propName}.explicitList" 应为字符串数组 string[]。`,
+            });
+          }
+          break;
+        }
+        if (extractChildrenTemplateLike(value)) {
+          break;
+        }
+      }
+      issues.push({
+        severity: "error",
+        code: "invalid_children_spec",
+        path: propPath,
+        message: `${ownerLabel} 的 "${propName}" 应为 string[]、{ explicitList: string[] } 或 { template: { componentId, path | dataBinding } }。`,
+      });
+      break;
+    }
     case "action":
       if (
         !value
@@ -1042,6 +1157,47 @@ function validatePropValue(
           path: propPath,
           message: `${ownerLabel} 的动作 "${propName}" 应为对象 { name: string, context?: object }。`,
         });
+      }
+      break;
+    case "menuItems":
+      if (!Array.isArray(value)) {
+        issues.push({
+          severity: "error",
+          code: "invalid_prop_type",
+          path: propPath,
+          message: `${ownerLabel} 的属性 "${propName}" 应为菜单项数组 [{ label, action }]。`,
+        });
+      } else {
+        for (let i = 0; i < value.length; i += 1) {
+          const item = value[i];
+          if (!item || typeof item !== "object" || Array.isArray(item)) {
+            issues.push({
+              severity: "error",
+              code: "invalid_menu_item",
+              path: `${propPath}[${i}]`,
+              message: `${ownerLabel} 的菜单项 #${i} 应为对象 { label, action }。`,
+            });
+            continue;
+          }
+          const rec = item as Record<string, unknown>;
+          if (typeof rec.label !== "string" || !rec.label.trim()) {
+            issues.push({
+              severity: "error",
+              code: "invalid_menu_item",
+              path: `${propPath}[${i}].label`,
+              message: `${ownerLabel} 的菜单项 #${i} 缺少非空字符串 label。`,
+            });
+          }
+          const act = rec.action as Record<string, unknown> | undefined;
+          if (!act || typeof act !== "object" || Array.isArray(act) || typeof act.name !== "string" || !act.name.trim()) {
+            issues.push({
+              severity: "error",
+              code: "invalid_action_spec",
+              path: `${propPath}[${i}].action`,
+              message: `${ownerLabel} 的菜单项 #${i} 缺少合法 action ({ name })。`,
+            });
+          }
+        }
       }
       break;
     case "options":
@@ -1139,6 +1295,9 @@ function validateComponentObject(
   if (comp.visible !== undefined) {
     validatePropValue(ownerLabel, `${compPath}.visible`, "visible", comp.visible, { kind: "boolean", bindable: true }, issues);
   }
+  if (comp.tooltip !== undefined) {
+    validatePropValue(ownerLabel, `${compPath}.tooltip`, "tooltip", comp.tooltip, { kind: "string", bindable: true }, issues);
+  }
 
   const propEntries = entry.props as Record<string, A2UIPropSchema>;
   const knownPropKeys = Object.keys(propEntries);
@@ -1162,12 +1321,43 @@ function validateComponentObject(
         for (const cid of val) {
           if (typeof cid === "string" && cid.trim()) childRefs.push(cid.trim());
         }
+      } else if (schema.kind === "childrenSpec") {
+        for (const cid of extractChildrenRefIdsLike(val)) {
+          childRefs.push(cid);
+        }
       }
     }
   }
 
+  // Semantic cross-field checks for multi-mode components
+  if (entry.type === "Button" && comp.action === undefined && comp.menu === undefined) {
+    issues.push({
+      severity: "error",
+      code: "missing_required_prop",
+      path: `${compPath}.action`,
+      message: `${ownerLabel} 需要配置 "action" 或 "menu" 至少一项。`,
+    });
+  }
+  if (entry.type === "Select") {
+    if (comp.multiple === true && comp.values === undefined && comp.value === undefined) {
+      issues.push({
+        severity: "error",
+        code: "missing_required_prop",
+        path: `${compPath}.values`,
+        message: `${ownerLabel} 开启 multiple: true 时请提供 "values"（如 { path: "/selected" }）。`,
+      });
+    } else if (comp.multiple !== true && comp.value === undefined) {
+      issues.push({
+        severity: "error",
+        code: "missing_required_prop",
+        path: `${compPath}.value`,
+        message: `${ownerLabel} 缺少必填属性 "value"。`,
+      });
+    }
+  }
+
   for (const key of Object.keys(comp)) {
-    if (key === "id" || key === "type" || key === "visible" || key in propEntries) continue;
+    if (key === "id" || key === "type" || key === "visible" || key === "tooltip" || key in propEntries) continue;
     const hint = suggestClosest(key, knownPropKeys);
     issues.push({
       severity: "warning",
@@ -1441,6 +1631,30 @@ export function formatA2UICatalogPrompt(options?: {
   return lines.join("\n");
 }
 
+/** Format validation diagnostics into concise, actionable fix bullets for LLM self-repair loops. */
+export function formatA2UIValidationDiagnostics(report: A2UIValidationReport, maxItems = 12): string {
+  const lines: string[] = [];
+  for (const err of report.errors.slice(0, maxItems)) {
+    lines.push(`- [ERROR] ${err.path}: ${err.message}`);
+  }
+  const remain = Math.max(0, maxItems - lines.length);
+  for (const warn of report.warnings.slice(0, remain)) {
+    lines.push(`- [WARN] ${warn.path}: ${warn.message}`);
+  }
+  return lines.join("\n");
+}
+
+/** Curated, high-signal layout recipes shared across LLM builder prompts and built-in docs. */
+export function formatA2UILayoutRecipes(): string {
+  return [
+    "推荐布局范式（优先复用以下成熟结构，避免冗余嵌套与按钮拥挤）：",
+    "1. **指标看板（Dashboard）**：顶栏 `Toolbar`（标题 + 筛选 `Select`/`Tabs` + 1 个刷新 `Button`）→ `KeyValue(layout: \"grid\", emphasis: \"metric\")` 展示 3–4 个大数字趋势 KPI → `Grid(columns: 2, minItemWidth: 280)` 放 `Chart` 与 `Table`。",
+    "2. **列表 + 详情（Master-Detail）**：顶栏 `Toolbar` → `SplitPane(ratio: 0.36, minLeftPx: 220, resizable: true)` 左侧 `List(keyboardNav: true)` 或 `Table(selectedId)`、右侧 `Card(scroll: true)` 详情区。",
+    "3. **表格筛选 + 抽屉/轻弹窗编辑**：工具栏含搜索 `TextField(inputType: \"search\", clearable: true)` + `Select(searchable: true, multiple: true)` 多条件筛选 → `Table(selectable: true, pageSize: 20)` 行内按钮（超 2 个自动折叠进 `···` 菜单）→ 详情用 `Drawer(side: \"right\")`，2–3 字段轻表单用 `Drawer(side: \"center\")`，危险删除前先返 `confirm` effect。",
+    "4. **动态卡片墙（官方 A2UI 模板循环）**：`Grid(columns: \"auto\", minItemWidth: 220, children: { template: { componentId: \"item_card\", path: \"/items\" } })`，模板内组件用相对路径 `{ path: \"title\" }`、`{ path: \"status\" }` 绑定当前条目字段，无需手工循环拼几百个组件 ID。",
+  ].join("\n");
+}
+
 /** Deterministically renders `packages/agent/skills/keyline-micro-tools/references/a2ui-components.md`. */
 export function renderA2UIComponentsMarkdown(): string {
   const panelEntries = A2UI_PANEL_COMPONENT_TYPES.map((t) => A2UI_COMPONENT_CATALOG[t]);
@@ -1466,7 +1680,7 @@ export function renderA2UIComponentsMarkdown(): string {
     "",
     "<!-- Generated from packages/agent/a2ui-catalog.ts — run `npm run gen:a2ui-docs` to update. -->",
     "",
-    `Keyline A2UI 面板完全使用原生组件渲染（当前共 ${panelEntries.length} 个面板组件、${A2UI_EFFECT_TYPES.length} 种宿主 Effects），**严禁输出原始 HTML/CSS**。设计保持极简克制：主操作控制在 1～2 个按钮，避免冗余嵌套与视觉噪音。所有标为可绑定的属性均支持 JSON Pointer 绑定 \`{ "path": "/field" }\`，所有组件均支持可选 \`visible\`。**首屏体验**：\`init\` 必须同步瞬间返回（展示本地缓存或清晰加载占位），任何异步/远程数据通过后台任务完成后调用 \`ctx.update(...)\` 推送更新。`,
+    `Keyline A2UI 面板完全使用原生组件渲染（当前共 ${panelEntries.length} 个面板组件、${A2UI_EFFECT_TYPES.length} 种宿主 Effects），**严禁输出原始 HTML/CSS**。设计保持极简克制：主操作控制在 1～2 个按钮，避免冗余嵌套与视觉噪音。所有标为可绑定的属性均支持 JSON Pointer 绑定 \`{ "path": "/field" }\`（在 \`template\` 循环模板内支持相对路径如 \`{ "path": "title" }\`），所有组件均支持可选 \`visible\` 与 \`tooltip\`。**官方 A2UI 兼容**：容器 \`children\` 原生兼容官方 A2UI v0.8/v0.9 的 \`{ explicitList }\` 与 \`{ template: { componentId, path | dataBinding } }\`，且协议解析兼容 \`beginRendering\` / \`surfaceUpdate\` / \`dataModelUpdate\` 与 JSONL 消息流。**首屏体验**：\`init\` 必须同步瞬间返回（展示本地缓存或清晰加载占位），任何异步/远程数据通过后台任务完成后调用 \`ctx.update(...)\` 推送更新。`,
     "",
     "## 1. 布局、导航与浮层组件",
     "",
@@ -1491,6 +1705,12 @@ export function renderA2UIComponentsMarkdown(): string {
     ...byEffectGroup("navigation").map(formatEffectLine),
     "- **配置与本机能力**：",
     ...byEffectGroup("host").map(formatEffectLine),
+    "",
+    "## 5. 推荐布局范式与内置图标",
+    "",
+    formatA2UILayoutRecipes(),
+    "",
+    `- **内置图标（\`A2UIIconName\`，共 ${A2UI_ICON_NAMES.length} 个）**：\`${A2UI_ICON_NAMES.join("`, `")}\``,
     "",
   ].join("\n");
 }

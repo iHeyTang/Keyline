@@ -25,6 +25,8 @@ export interface InlineA2UICardProps {
   surface: A2UISurfaceState;
   renderToolEmbed: (spec: A2UIToolEmbedSpec) => ReactNode;
   onOpenLink: (href: string) => void;
+  /** True while the enclosing ```a2ui block is still streaming incrementally. */
+  streaming?: boolean;
   /** True when subsequent conversation turns exist after this message, locking mutating actions while keeping links & copy usable. */
   superseded?: boolean;
   /** Optional input attachments from the user message that triggered this turn, carried over on `split_matter`. */
@@ -98,6 +100,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   surface,
   renderToolEmbed,
   onOpenLink,
+  streaming = false,
   superseded = false,
   turnAttachments,
   fallback,
@@ -631,7 +634,11 @@ export const InlineA2UICard = memo(function InlineA2UICard({
 
   return (
     <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>
-      <div className="a2ui-root a2ui-inline-host" data-superseded={superseded ? "true" : undefined}>
+      <div
+        className="a2ui-root a2ui-inline-host"
+        data-superseded={superseded ? "true" : undefined}
+        data-streaming={streaming ? "true" : undefined}
+      >
         <KeylineA2UIRenderer
           surface={liveSurface}
           onDataChange={setDataModel}
@@ -639,8 +646,15 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           onOpenLink={onOpenLink}
           resolveActionState={resolveActionState}
           renderToolEmbed={renderToolEmbed}
+          busy={streaming}
           inline
         />
+        {streaming && (
+          <div className="a2ui-stream-badge" role="status">
+            <span className="a2ui-stream-dot" aria-hidden="true" />
+            <span>{tr("正在生成…", "Streaming…")}</span>
+          </div>
+        )}
       </div>
     </A2UIErrorBoundary>
   );
