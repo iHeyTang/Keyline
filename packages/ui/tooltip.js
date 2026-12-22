@@ -6,6 +6,7 @@ const DELAY_PRESETS = {
 
 const WARMUP_MAX_DELAY_MS = 450;
 const WARMUP_WINDOW_MS = 320;
+const HOVER_BRIDGE_MS = 200;
 
 const docStates = new WeakMap();
 
@@ -182,7 +183,10 @@ export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) 
       if (anchor.dataset.placement === "right" && (fitsRight || fitsLeft)) {
         anchor.dataset.tooltipSide = fitsRight ? "right" : "left";
         x = fitsRight ? target.right + gap : target.left - gap - hint.width;
-        y = target.top + (target.height - hint.height) / 2;
+        // Keep controls under the pointer when switching between lists of different heights.
+        y = hoverable && tooltip.matches(":hover, :focus-within")
+          ? hint.top
+          : target.top + (target.height - hint.height) / 2;
       } else {
         const fitsAbove = target.top >= hint.height + gap + viewportInset;
         const fitsBelow = bounds.clientHeight - target.bottom >= hint.height + gap + viewportInset;
@@ -300,7 +304,9 @@ export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) 
     const warmedUp = baseDelay > 0
       && baseDelay <= WARMUP_MAX_DELAY_MS
       && (docState.activeWarmsPeer || Date.now() - docState.lastClosedAt <= WARMUP_WINDOW_MS);
-    const effectiveDelay = warmedUp ? 0 : baseDelay;
+    // A diagonal move toward preview controls can briefly cross a neighboring row.
+    const peerDelay = hoverable && docState.activeHide ? Math.min(baseDelay, HOVER_BRIDGE_MS) : 0;
+    const effectiveDelay = warmedUp ? peerDelay : baseDelay;
 
     if (effectiveDelay <= 0) {
       showNow();
@@ -328,8 +334,7 @@ export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) 
     hovered = false;
     cancelTimer();
     if (hoverable && isVisible() && !focused) {
-      // Allow crossing the small gap to a scrollable hint. Entering a peer still replaces it.
-      closeTimer = viewport.setTimeout(() => hideNow({ recordWarmup: true }), 160);
+      closeTimer = viewport.setTimeout(() => hideNow({ recordWarmup: true }), HOVER_BRIDGE_MS);
     } else if (!focused) {
       hideNow({ recordWarmup: true });
     }

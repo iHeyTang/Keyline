@@ -5478,30 +5478,9 @@
   line-height: 1.5;
 }
 
-.pp-task-preview-project {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.pp-task-preview-project .task-project-heading {
+.pp-task-rail-preview .task-project-heading {
   gap: 5px;
-  margin: 0;
   font-weight: var(--keyline-font-weight-medium);
-}
-
-.pp-task-preview-project .task-project-heading:has(+ span) {
-  flex: none;
-  max-width: 55%;
-}
-
-.pp-task-preview-project > span,
-.pp-task-preview-description {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
 }
 
 .pp-task-preview-title {
@@ -5512,13 +5491,19 @@
 }
 
 .pp-task-preview-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
+  overflow: hidden;
   margin-top: 4px;
   color: color-mix(in srgb, var(--keyline-text-primary) 65%, var(--keyline-text-secondary));
 }
 
 .pp-task-preview-subtitle {
-  margin-top: 5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
 }
 
 .pp-task-preview-usage {
@@ -5528,8 +5513,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pp-task-preview-totals,
-.pp-task-preview-usage-row {
+.pp-task-preview-totals {
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -5548,22 +5532,47 @@
 }
 
 .pp-task-preview-breakdown {
-  display: grid;
-  grid-template-columns: 4em minmax(0, 1fr);
-  gap: 8px;
-  margin-top: 10px;
+  margin-top: 12px;
+}
+
+.pp-task-preview-breakdown .keyline-segmented-capsule {
+  margin-bottom: 8px;
+}
+
+.pp-task-preview-breakdown .keyline-button {
+  flex: 1;
+  justify-content: center;
+}
+
+.pp-task-preview-breakdown .keyline-button > span {
+  color: var(--keyline-text-secondary);
+  font-weight: var(--keyline-font-weight-regular);
 }
 
 .pp-task-preview-usage-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
   color: var(--keyline-text-primary);
 }
 
-.pp-task-preview-usage-row > :last-child {
-  flex: none;
+.pp-task-preview-usage-row > svg {
+  justify-self: center;
+}
+
+.pp-task-preview-tokens {
+  font-family: var(--keyline-font-mono);
+  white-space: nowrap;
+}
+
+.pp-task-preview-usage-row .pp-task-preview-tokens {
+  font-weight: var(--keyline-font-weight-medium);
 }
 
 .pp-task-preview-usage-row + .pp-task-preview-usage-row {
-  margin-top: 3px;
+  margin-top: 5px;
 }
 
 .pp-task-preview-note:not(:first-child) {

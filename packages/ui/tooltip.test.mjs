@@ -209,6 +209,30 @@ test("right tooltip prefers the right, then left, then vertical placement within
   }
 });
 
+test("interacting with a side preview keeps its controls steady as the preview grows", () => {
+  const env = createFakeEnv();
+  try {
+    const item = env.makeAnchor({ delay: "instant", placement: "right" });
+    const detach = attachTooltip(item.anchor, { hoverable: true });
+    item.anchor.dispatch("pointerenter");
+    const top = () => item.styleMap.get("--keyline-tooltip-y");
+    assert.equal(top(), "200px");
+    const matches = item.tooltip.matches;
+    item.tooltip.matches = selector => selector.includes(":hover") || matches(selector);
+    const resize = height => {
+      item.tooltip.getBoundingClientRect = () => ({ top: 200, width: 80, height });
+      env.viewport.dispatch("resize");
+    };
+    resize(80);
+    assert.equal(top(), "200px");
+    resize(700);
+    assert.equal(top(), "92px");
+    detach();
+  } finally {
+    env.restore();
+  }
+});
+
 test("only native right placement uses a row reference, and clipping still follows the trigger", () => {
   const env = createFakeEnv();
   try {
@@ -317,6 +341,38 @@ test("hoverable previews load only when visible, survive crossing the gap and cl
     item.anchor.dispatch("pointerdown", { target: item.trigger });
     assert.deepEqual(changes, [true, false]);
     detach();
+  } finally {
+    env.restore();
+  }
+});
+
+test("crossing another row to reach preview controls keeps the original preview open", () => {
+  const env = createFakeEnv();
+  try {
+    const first = env.makeAnchor({ placement: "right" });
+    const next = env.makeAnchor({ placement: "right" });
+    const detachFirst = attachTooltip(first.anchor, { hoverable: true });
+    const detachNext = attachTooltip(next.anchor, { hoverable: true });
+    first.anchor.dispatch("pointerenter");
+    env.advance(380);
+    first.anchor.dispatch("pointerleave");
+    next.anchor.dispatch("pointerenter");
+    env.advance(100);
+    assert.equal(first.isVisible(), true);
+    assert.equal(next.isVisible(), false);
+    next.anchor.dispatch("pointerleave");
+    first.anchor.dispatch("pointerenter", { target: first.tooltip });
+    env.advance(250);
+    assert.equal(first.isVisible(), true);
+    assert.equal(next.isVisible(), false);
+
+    first.anchor.dispatch("pointerleave");
+    next.anchor.dispatch("pointerenter");
+    env.advance(250);
+    assert.equal(first.isVisible(), false);
+    assert.equal(next.isVisible(), true);
+    detachFirst();
+    detachNext();
   } finally {
     env.restore();
   }

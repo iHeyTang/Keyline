@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MatterSummary, MatterTokenBreakdown, MatterUsage, TaskProject } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, MatterSummary, MatterUsage, RuntimeProviderRecord, TaskProject } from "../../packages/agent/protocol.ts";
+import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import { attachTooltip } from "../../packages/ui/tooltip.js";
 import { formatAsyncElapsed } from "../shared/async-command-presentation";
 import { copyableBrowserText } from "../shared/composer-syntax";
@@ -7,27 +8,67 @@ import { getMatterCurrentStateLine } from "../shared/matter-disposition";
 import { tr } from "../shared/i18n";
 import { triggerBrief } from "../shared/trigger-brief";
 import { formatExactTokens } from "../shared/turn-details-presentation";
+import { PartnerAvatar } from "./PartnerAvatar";
+import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { TaskProjectHeading } from "./TaskProjectLabel";
 import { workspaceRpc } from "./workspace-window-helpers";
 
-function TokenRows({ label, rows }: { label: string; rows: MatterTokenBreakdown[] }) {
-  if (!rows.length) return null;
+type UsageIdentities = {
+  agentsById: ReadonlyMap<string, AgentProfile>;
+  providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
+};
+
+const compactTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+function TokenCount({ value }: { value: number }) {
+  const exact = formatExactTokens(value);
+  return (
+    <span className="pp-task-preview-tokens" title={value >= 1000 ? exact : undefined} aria-label={exact}>
+      {compactTokens.format(value)}
+    </span>
+  );
+}
+
+type UsageProps = UsageIdentities & { usage: MatterUsage };
+
+function TokenBreakdown({ usage, agentsById, providersById }: UsageProps) {
+  const [group, setGroup] = useState<"byProvider" | "byAgent">("byProvider");
+  const { byProvider, byAgent } = usage;
+  if (!byProvider.length && !byAgent.length) return null;
+  const showAgents = byAgent.length > 0 && (group === "byAgent" || !byProvider.length);
+  const rows = showAgents ? byAgent : byProvider;
   return (
     <div className="pp-task-preview-breakdown">
-      <span>{label}</span>
-      <div>
-        {rows.map(row => (
-          <div className="pp-task-preview-usage-row" key={row.id ?? ""}>
-            <span>{row.name || row.id || tr("未知", "Unknown")}</span>
-            <span>{formatExactTokens(row.tokens)}</span>
+      <SegmentedCapsule aria-label={tr("Token 明细", "Token breakdown")}>
+        <Button aria-pressed={!showAgents} disabled={!byProvider.length} onClick={() => setGroup("byProvider")}>
+          {tr("引擎", "Engines")} <span>{byProvider.length}</span>
+        </Button>
+        <Button aria-pressed={showAgents} disabled={!byAgent.length} onClick={() => setGroup("byAgent")}>
+          {tr("伙伴", "Partners")} <span>{byAgent.length}</span>
+        </Button>
+      </SegmentedCapsule>
+      {rows.map(row => {
+        const id = row.id ?? "";
+        const agent = showAgents ? agentsById.get(id) : undefined;
+        const provider = showAgents ? undefined : providersById?.get(id);
+        const name = agent?.name || provider?.name || row.name || id || tr("未知", "Unknown");
+        return (
+          <div className="pp-task-preview-usage-row" key={id}>
+            {showAgents ? (
+              <PartnerAvatar agent={agent ?? row} size="xs" />
+            ) : (
+              <RuntimeEngineIcon provider={provider ?? { id, name, kind: "cli_process" }} size={18} />
+            )}
+            <span>{name}</span>
+            <TokenCount value={row.tokens} />
           </div>
-        ))}
-      </div>
+        );
+      })}
     </div>
   );
 }
 
-export function TaskUsageSummary({ usage }: { usage: MatterUsage }) {
+export function TaskUsageSummary({ usage, ...identities }: UsageProps) {
   const { durationMs, totalTokens, unreportedRuns } = usage;
   const missingAll = !totalTokens && unreportedRuns > 0;
   return (
@@ -39,11 +80,10 @@ export function TaskUsageSummary({ usage }: { usage: MatterUsage }) {
         </div>
         <div>
           {tr("Token 总计", "Total tokens")}
-          <strong>{missingAll ? tr("未上报", "Not reported") : formatExactTokens(totalTokens)}</strong>
+          <strong>{missingAll ? tr("未上报", "Not reported") : <TokenCount value={totalTokens} />}</strong>
         </div>
       </div>
-      <TokenRows label={tr("引擎", "Engine")} rows={usage.byProvider} />
-      <TokenRows label={tr("伙伴", "Partner")} rows={usage.byAgent} />
+      <TokenBreakdown usage={usage} {...identities} />
       {!missingAll && unreportedRuns > 0 && (
         <div className="pp-task-preview-note">
           {tr("有 {count} 次运行未上报 Token，合计仅含已上报用量。",
@@ -54,7 +94,7 @@ export function TaskUsageSummary({ usage }: { usage: MatterUsage }) {
   );
 }
 
-function TaskUsage({ taskId, active }: { taskId: string; active: boolean }) {
+function TaskUsage({ taskId, active, ...identities }: UsageIdentities & { taskId: string; active: boolean }) {
   const [usage, setUsage] = useState<MatterUsage | null>();
   useEffect(() => {
     let disposed = false;
@@ -77,7 +117,7 @@ function TaskUsage({ taskId, active }: { taskId: string; active: boolean }) {
   }, [taskId, active]);
   return (
     <div className="pp-task-preview-usage">
-      {usage ? <TaskUsageSummary usage={usage} /> : (
+      {usage ? <TaskUsageSummary usage={usage} {...identities} /> : (
         <div className="pp-task-preview-note">
           {usage === null ? tr("暂时无法获取运行统计", "Usage unavailable") : tr("正在读取运行统计…", "Loading usage…")}
         </div>
@@ -86,7 +126,7 @@ function TaskUsage({ taskId, active }: { taskId: string; active: boolean }) {
   );
 }
 
-export function TaskRailPreview({ id, matter, project, subtitle }: {
+export function TaskRailPreview({ id, matter, project, subtitle, ...identities }: UsageIdentities & {
   id: string;
   matter: MatterSummary;
   project?: TaskProject;
@@ -100,25 +140,26 @@ export function TaskRailPreview({ id, matter, project, subtitle }: {
   }, []);
 
   const { task } = matter;
-  const projectText = project?.description?.trim() || project?.summary?.trim();
+  const owner = identities.agentsById.get(matter.ownerAgentId);
+  const showOwner = owner?.name && (subtitle === owner.name || subtitle.startsWith(owner.name + " · "));
   const text = task.text?.trim() ?? "";
   const brief = triggerBrief(task.automationSource, text)
     ?? (task.automationSource?.kind === "signal_flow" ? "" : copyableBrowserText(text));
   const description = [brief, getMatterCurrentStateLine(matter)].find(value =>
-    value && value !== task.title && value !== subtitle && value !== projectText);
+    value && value !== task.title && value !== subtitle);
   return (
-    <div ref={ref} id={id} className="keyline-tooltip pp-task-rail-preview" role="tooltip" popover="manual"
+    <div ref={ref} id={id} className="keyline-tooltip pp-task-rail-preview" role="group" aria-label={tr("任务概览", "Task overview")} popover="manual"
       onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} onContextMenu={e => e.stopPropagation()}>
-      {project && (
-        <div className="pp-task-preview-project">
-          <TaskProjectHeading project={project} />
-          {projectText && projectText !== project.name && <span>{projectText}</span>}
-        </div>
-      )}
+      {project && <TaskProjectHeading project={project} />}
       <strong className="pp-task-preview-title">{task.title}</strong>
       {description && <div className="pp-task-preview-description">{description}</div>}
-      {subtitle && subtitle !== task.title && <div className="pp-task-preview-subtitle">{subtitle}</div>}
-      {open && <TaskUsage taskId={task.id} active={!!matter.hasActiveTaskWork} />}
+      {subtitle && subtitle !== task.title && (
+        <div className="pp-task-preview-subtitle">
+          {open && showOwner && <PartnerAvatar agent={owner} size="xs" />}
+          {subtitle}
+        </div>
+      )}
+      {open && <TaskUsage taskId={task.id} active={!!matter.hasActiveTaskWork} {...identities} />}
     </div>
   );
 }
