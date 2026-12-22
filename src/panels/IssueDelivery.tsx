@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
 import type { SignalFlowRuleInput, TaskProject } from "../../packages/agent/protocol.ts";
-import { issueDraft, jobPrUrl, labelNames, type IssueDraft, type IssueInspection, type IssueJob, type IssuePolicy } from "./issue-delivery.ts";
+import { issueDraft, jobPrUrl, labelNames, type IssueDraft, type IssueInspection, type IssueJob, type IssueMaintenanceScope, type IssuePolicy } from "./issue-delivery.ts";
 import "./issue-delivery.css";
 
 export interface DeliveryReview {
   flow: SignalFlowRuleInput;
   policy: IssuePolicy | null;
+  maintenanceScope?: IssueMaintenanceScope;
   account: string;
   partner: string;
   project: string;
@@ -75,6 +76,29 @@ export function useIssueDelivery(open: boolean, flowId: string | undefined, orgI
 
 type Controller = ReturnType<typeof useIssueDelivery>;
 
+export function useIssueMaintenanceScope(enabled: boolean, orgId: string | null, endpointId?: string, repo?: string) {
+  const request = useMemo(() => enabled && orgId && endpointId && repo ? {orgId, endpointId, repo} : null,
+    [enabled, orgId, endpointId, repo]);
+  const [result, setResult] = useState<{request: NonNullable<typeof request>; scope: IssueMaintenanceScope | null}>();
+
+  useEffect(() => {
+    if (!request) return;
+    let current = true;
+    const resolve = (scope: IssueMaintenanceScope | null) => {
+      if (current) setResult({request, scope});
+    };
+    void invoke<IssueMaintenanceScope | null>("agent_workspace_rpc", {
+      method: "signal_flow_delivery_maintenance_policy", args: request,
+    }).then(resolve, () => resolve(null));
+    return () => { current = false; };
+  }, [request]);
+
+  return {
+    scope: result?.request === request ? result.scope : undefined,
+    pending: !!request && result?.request !== request,
+  };
+}
+
 function Toggle({title, detail, checked, disabled, onChange}: {
   title: string; detail: string; checked: boolean; disabled?: boolean; onChange(value:boolean):void;
 }) {
@@ -87,10 +111,10 @@ function Toggle({title, detail, checked, disabled, onChange}: {
   </label>;
 }
 
-export function IssueDeliveryFields({control, project, maintenanceAvailable, children}: {
-  control: Controller; project?: TaskProject; maintenanceAvailable?: boolean; children: ReactNode;
+export function IssueDeliveryFields({control, project, maintenanceScope, maintenancePending, children}: {
+  control: Controller; project?: TaskProject; maintenanceScope?: IssueMaintenanceScope | null; maintenancePending?: boolean; children: ReactNode;
 }) {
-  const {tr} = useI18n();
+  const {tr, pick} = useI18n();
   const {enabled, setEnabled, draft, setDraft} = control;
   const {maintenance} = draft;
   const labels = labelNames(draft.allowedLabels);
@@ -124,7 +148,7 @@ export function IssueDeliveryFields({control, project, maintenanceAvailable, chi
       </label>
       <Toggle title={tr("允许自动修复并提交 PR", "Allow automatic fixes and pull requests")}
         detail={maintenance
-          ? tr("通过维护校验后推送专用分支并创建 PR，随后等待双端 CI。", "After maintenance checks pass, push a dedicated branch, open a PR, and wait for CI on both platforms.")
+          ? tr("按仓库维护策略验证修复并提交 PR。", "Verify fixes and open pull requests under the repository maintenance policy.")
           : tr("测试通过后直接推送专用分支并创建 PR，不自动合并。", "After tests pass, push a dedicated branch and open a PR. No automatic merge.")}
         checked={draft.autoPr} onChange={autoPr => update({autoPr, followUp: false, maintenance: undefined})} />
       {draft.autoPr && <>
@@ -144,7 +168,8 @@ export function IssueDeliveryFields({control, project, maintenanceAvailable, chi
           <label className="pp-onboard-field">
             <span className="pp-onboard-label">{tr("基线分支", "Base branch")}</span>
             <input className="pp-onboard-input" autoCapitalize="none" spellCheck={false} readOnly={!!maintenance}
-              value={draft.baseBranch} onChange={e => update({baseBranch:e.target.value})} />
+              value={(maintenance ? maintenanceScope?.baseBranch : undefined) ?? draft.baseBranch}
+              onChange={e => update({baseBranch:e.target.value})} />
           </label>
           <label className="pp-onboard-field">
             <span className="pp-onboard-label">{tr("固定本地测试命令", "Fixed local test command")}</span>
@@ -152,12 +177,16 @@ export function IssueDeliveryFields({control, project, maintenanceAvailable, chi
               autoCapitalize="none" spellCheck={false} onChange={e => update({testCommand:e.target.value})} />
           </label>
         </div>
-        {(maintenanceAvailable || maintenance) && <Toggle title={tr("授权仓库维护", "Authorize repository maintenance")}
-          detail={tr("限 iHeyTang/Keyline 的 main 分支。满足条件时自动合并文档修复，回复后关闭 Issue。",
-            "For iHeyTang/Keyline on main. Merge eligible documentation fixes automatically, then reply and close the issue.")}
-          checked={!!maintenance} disabled={!maintenance && draft.baseBranch.trim() !== "main"}
+        {(maintenanceScope || maintenance) && <Toggle title={tr("授权仓库维护", "Authorize repository maintenance")}
+          detail={maintenanceScope
+            ? pick(maintenanceScope.approvalSummary, maintenanceScope.approvalSummaryEn ?? maintenanceScope.approvalSummary)
+            : maintenancePending
+            ? tr("正在读取当前仓库的维护策略。", "Loading the maintenance policy for this repository.")
+            : tr("当前仓库的维护策略不可用。可关闭仓库维护后保存。",
+              "The maintenance policy for this repository is unavailable. You can turn off repository maintenance to save.")}
+          checked={!!maintenance}
           onChange={enabled => update({maintenance: enabled ? {repositoryPath: "", minimumIssueNumber: ""} : undefined})} />}
-        {maintenance && <>
+        {maintenance && maintenanceScope && <>
           <div className="pp-auto-ai-hint">
             {tr("定向回归命令须在修复前单独输出一行 KEYLINE_REGRESSION_FAILED 并以 1 退出，修复后以 0 退出且无此标记。",
               "The regression command must print KEYLINE_REGRESSION_FAILED on its own line and exit 1 before the fix, then exit 0 without the marker after the fix.")}
@@ -165,7 +194,7 @@ export function IssueDeliveryFields({control, project, maintenanceAvailable, chi
           <label className="pp-onboard-field">
             <span className="pp-onboard-label">{tr("Git 子仓绝对路径", "Absolute path to the Git repository")}</span>
             <input className="pp-onboard-input" value={maintenance.repositoryPath}
-              placeholder="/Users/you/Projects/Keyline/Keyline" maxLength={1000} autoCapitalize="none" spellCheck={false}
+              placeholder="/Users/you/Projects/repo" maxLength={1000} autoCapitalize="none" spellCheck={false}
               onChange={e => update({maintenance: {...maintenance, repositoryPath: e.target.value}})} />
             <span className="pp-auto-ai-hint">{tr("填写与所选 GitHub 仓库对应的本机 Git 工作树根目录。",
               "Enter the root of the local Git worktree for the selected GitHub repository.")}</span>
@@ -196,11 +225,21 @@ export function IssueDeliveryFields({control, project, maintenanceAvailable, chi
 export function IssueDeliveryReview({review, checked, onChange, onResume}: {
   review: DeliveryReview; checked: boolean; onChange(value: boolean): void; onResume?(enabled: boolean): void;
 }) {
-  const {tr} = useI18n();
-  const {policy, flow} = review;
+  const {tr, pick} = useI18n();
+  const {policy, flow, maintenanceScope} = review;
   const maintenance = policy?.maintenance;
   const source = flow.source;
   const repo = source.kind === "github_repo" ? source.repo : "";
+  const actionLabels = new Map([
+    ["preflight", tr("检查仓库权限", "Check repository access")],
+    ["label", tr("追加标签", "Add labels")],
+    ["deliver", tr("推送修复分支并提交 PR", "Push repair branches and open pull requests")],
+    ["maintenance_check", tr("检查合并条件", "Check merge requirements")],
+    ["maintenance_merge", tr("合并 PR", "Merge pull requests")],
+    ["maintenance_rebaseline", tr("确认后更新基线", "Update the base after approval")],
+    ["maintenance_comment", tr("回复 Issue", "Reply to issues")],
+    ["maintenance_close", tr("关闭 Issue", "Close issues")],
+  ]);
   return <div className="pp-org-modal-form pp-issue-review">
     <div className="pp-auto-readonly-note">{policy
       ? tr("保存后，本机会处理新 Issue，包括本人新建的 Issue。每条只处理一次，首次检查跳过已有 Issue。",
@@ -209,8 +248,8 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
         "Saving revokes this rule’s automatic issue permissions. Existing labels, pushed branches and PRs will remain.")}</div>
     {review.revokeOnly && <div className="pp-auto-readonly-note">{tr("当前连接不可用，将仅撤销授权，其他编辑不会保存。",
       "The connection is unavailable. Only permission will be revoked. Other edits will be discarded.")}</div>}
-    {review.maintenanceRevoked && <div className="pp-auto-readonly-note">{tr("保存后将撤销此仓库的自动合并、回帖和关单授权。",
-      "Saving removes permission to merge, reply, and close issues automatically for this repository.")}</div>}
+    {review.maintenanceRevoked && <div className="pp-auto-readonly-note">{tr("保存后将撤销此仓库的维护授权。",
+      "Saving revokes maintenance permission for this repository.")}</div>}
     <dl>
       <dt>{tr("自动化", "Rule")}</dt><dd>{flow.title}</dd>
       {repo && <><dt>{tr("仓库", "Repository")}</dt><dd>{repo}</dd></>}
@@ -228,7 +267,7 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
           <dt>{tr("基线分支", "Base branch")}</dt><dd>{policy.baseBranch}</dd>
           <dt>{tr("本地测试", "Local test")}</dt><dd><code>{policy.testCommand}</code></dd>
           <dt>{tr("审核和 CI", "Reviews and CI")}</dt><dd>{maintenance
-            ? tr("审核意见由人工处理。合并须通过 macOS 和 Windows 必需检查。", "Review feedback is handled by a person. Both macOS and Windows required checks must pass to merge.")
+            ? tr("审核意见由人工处理。交付须通过维护策略要求的检查。", "Review feedback is handled by a person. Delivery requires the checks specified by the maintenance policy.")
             : policy.followUp
             ? tr("最多自动修订 {n} 次", "Up to {n} automatic revisions", {n:policy.maxRevisions}) : tr("不跟进", "Off")}</dd>
         </>}
@@ -236,17 +275,19 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
           <dt>{tr("Git 子仓", "Git repository path")}</dt><dd><code>{maintenance.repositoryPath}</code></dd>
           <dt>{tr("Issue 范围", "Eligible issues")}</dt><dd>{tr("仅处理启用后创建且编号大于 #{n} 的 Issue。",
             "Issues created after enabling with a number above #{n}.", {n:maintenance.minimumIssueNumber})}</dd>
-          <dt>{tr("维护范围", "Maintenance scope")}</dt><dd>{tr("使用内置 AI，仅定向修复现有 README 与 docs/ 下的普通 Markdown 文档问题。其余交由人工处理。",
-            "Built-in AI makes targeted fixes to existing README and Markdown documentation under docs/. Everything else goes to manual review.")}</dd>
-          <dt>{tr("交付动作", "Delivery actions")}</dt><dd>{tr("验证通过后合入 main，回复并关闭 Issue。打版本标签、构建和发布正式安装包走独立发版流程。",
-            "After verification, merge into main, post a reply, and close the issue. Release tagging, installer builds, and distribution follow a separate release process.")}</dd>
+          {maintenanceScope && <>
+            <dt>{tr("修复分支前缀", "Repair branch prefix")}</dt><dd><code>{maintenanceScope.branchPrefix}</code></dd>
+            <dt>{tr("维护范围", "Maintenance scope")}</dt><dd>{pick(maintenanceScope.approvalSummary,
+              maintenanceScope.approvalSummaryEn ?? maintenanceScope.approvalSummary)}</dd>
+            <dt>{tr("交付动作", "Delivery actions")}</dt><dd>{maintenanceScope.actions.map(action => actionLabels.get(action) ?? action).join(pick("、", ", "))}</dd>
+          </>}
         </>}
       </>}
     </dl>
     {policy && <>
       <p className="pp-auto-ai-hint">{maintenance
-        ? tr("在本机 macOS 沙箱运行固定测试，须修复前失败并输出 KEYLINE_REGRESSION_FAILED，修复后通过且无此标记。当前 PR 提交还须通过仓库分支保护与可信双端 CI，才可自动合并。",
-          "The fixed test runs in a local macOS sandbox. It must fail before the fix with KEYLINE_REGRESSION_FAILED, then pass without the marker. The current PR commit must satisfy branch protection and trusted CI on both platforms before automatic merge.")
+        ? tr("在本机 macOS 沙箱运行固定测试。修复前须失败并输出 KEYLINE_REGRESSION_FAILED，修复后须通过且无此标记。",
+          "The fixed test runs in a local macOS sandbox. It must fail before the fix with KEYLINE_REGRESSION_FAILED, then pass without the marker.")
         : policy.autoPr
         ? tr("Issue 和审核内容来自外部。伙伴将修改代码并在本机运行测试，测试可能执行仓库脚本。允许的标签、专用分支推送和 PR 创建无需逐次确认。不会自动合并。",
           "Issues and reviews contain external input. The partner edits code and runs tests that can execute repository scripts locally. Labels, dedicated branch pushes and PR creation proceed without individual approval. No automatic merge.")

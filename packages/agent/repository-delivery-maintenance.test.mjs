@@ -88,9 +88,14 @@ test("rebaseline approval binds the locally verified candidate to the existing I
   flow.store.signalFlows = { deliveryJobs: () => [job], deliveryEntry: () => live };
   flow.scope = () => {};
   flow.life.lock = async (_, callback) => callback(new AbortController().signal);
-  flow.current = () => ({ workspace: {}, policy: { maintenance: true, testCommand: "fixture" }, supportsMaintenanceRebaseline: true });
-  flow.prepareRebaselineCandidate = async (_, base, head, latest, files, command) => {
-    assert.deepEqual([base, head, latest, files, command], [baseSha, headSha, newBaseSha, ["README.md"], "fixture"]);
+  flow.current = () => ({
+    workspace: {}, policy: { maintenance: true, testCommand: "fixture", baseBranch: "main" },
+    maintenanceScope: { actions: ["maintenance_rebaseline"] },
+    origin: "https://github.com", repo: job.repo, principal: "approved",
+  });
+  flow.prepareRebaselineCandidate = async (_, remote, base, head, latest, files, command) => {
+    assert.deepEqual([remote, base, head, latest, files, command],
+      ["https://github.com/iHeyTang/Keyline.git", baseSha, headSha, newBaseSha, ["README.md"], "fixture"]);
     return newHeadSha;
   };
   const draft = await flow.prepareRebaselineApproval("flow", "org", 7, 9);
@@ -194,7 +199,8 @@ test("dispatch uses the stable Issue ID across grants and blocks pre-grant issue
   const flow = new RepositoryDeliveryFlow(store, () => {}, () => {});
   flow.rule = () => grant;
   flow.scope = () => sameRule;
-  flow.binding = () => ({ repo, orgId: sameRule.orgId, projectId: "project-1", agent: { id: "agent-1" }, principal: "a" });
+  flow.binding = () => ({ repo, orgId: sameRule.orgId, projectId: "project-1", agent: { id: "agent-1" },
+    principal: "a", maintenanceScope: { branchPrefix: "feat/issue-" } });
   flow.life.save = job => priorJobs.set(job.id, job);
   const signal = {
     sourceId: sameRule.id, sourceKind: "github_repo", entityKey: `github:${repo}:issue:900`,
@@ -228,7 +234,7 @@ test("recovers the original blocked label step only when the current authorizati
   await recovery.resume(job);
   flow.current = () => ({ policy: { autoPr: true } });
   await recovery.resume(job);
-  flow.current = () => ({ policy: { maintenance: true } });
+  flow.current = () => ({ policy: { maintenance: true }, maintenanceScope: { actions: ["label"], branchPrefix: "feat/issue-" } });
   await recovery.resume({ ...job, step: "prepare" });
   await recovery.resume({ ...job, branch: "feat/issue-8-0123456789ab" });
   await recovery.resume({ ...job, issueId: undefined });

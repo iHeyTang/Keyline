@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { isIssueMaintenanceRepository, issueAccount, issueDraft, issuePolicy, issueSite, jobPrUrl, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
+import { issueAccount, issueDraft, issuePolicy, issueSite, jobPrUrl, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 
 const account = { label:"Work", config:{githubLogin:"alice"} };
 const flow = {
@@ -22,8 +22,14 @@ const policy = {
   allowedLabels:["type: bug","area/ui","needs triage"], repairLabels:["type: bug"], autoPr:true, followUp:true,
   baseBranch:"release/v2",testCommand:"npm run test:unit",maxRevisions:3,
 };
+const maintenanceScope = {
+  repository:"ExampleTeam/Handbook", baseBranch:"stable/docs", branchPrefix:"repair-doc-", revision:"scope-rev",
+  actions:["deliver", "maintenance_comment"],
+  approvalSummary:"修正文档中的无效链接。", approvalSummaryEn:"Fix broken links in the handbook.",
+};
 const maintenancePolicy = {
-  ...policy, baseBranch:"main", maintenance:{repositoryPath:"/Users/you/Code Repo/Keyline/Keyline",minimumIssueNumber:42},
+  ...policy, baseBranch:maintenanceScope.baseBranch, followUp:false, maxRevisions:2,
+  maintenance:{repositoryPath:"/Users/you/Code Repo/Handbook",minimumIssueNumber:42},
 };
 const job = {id:"j",number:7,repo:"team/code",status:"blocked",message:"test failed",taskId:"task",
   branch:"fix-7",prUrl:"https://github.com/team/code/pull/42",updatedAt:1700000000000};
@@ -49,29 +55,26 @@ test("explicit repair scope, existing label syntax, local command and revision l
   }
 });
 
-test("repository maintenance requires main and an explicit local checkout and issue boundary", () => {
+test("repository maintenance uses the active policy and requires an explicit local checkout and issue boundary", () => {
   const draft=issueDraft(maintenancePolicy);
-  assert.deepEqual(issuePolicy(draft),maintenancePolicy);
-  assert.throws(()=>issuePolicy({...draft,baseBranch:"release/v2"}));
+  assert.deepEqual(issuePolicy(draft,maintenanceScope),maintenancePolicy);
+  assert.deepEqual(issuePolicy({...draft,baseBranch:"release/v2",followUp:true,maxRevisions:5},maintenanceScope),maintenancePolicy);
+  assert.throws(()=>issuePolicy(draft));
   const ordinary=issuePolicy({...draft,maintenance:undefined});
-  assert.deepEqual(ordinary,{...policy,baseBranch:"main"});
+  assert.deepEqual(ordinary,{
+    ...policy,baseBranch:maintenanceScope.baseBranch,followUp:false,maxRevisions:2,
+  });
   assert.equal(issuePolicy({...draft,autoPr:false}).maintenance,undefined);
   for (const repositoryPath of ["", "Keyline/Keyline", "~/Keyline", "C:\\Keyline", "/Keyline\n/Keyline", "/" + "a".repeat(1000)]) {
-    assert.throws(()=>issuePolicy({...draft,maintenance:{...draft.maintenance,repositoryPath}}));
+    assert.throws(()=>issuePolicy({...draft,maintenance:{...draft.maintenance,repositoryPath}},maintenanceScope));
   }
   for (const minimumIssueNumber of ["", " ", "-1", "1.5", "1e2", "0x12", "9007199254740992"]) {
-    assert.throws(()=>issuePolicy({...draft,maintenance:{...draft.maintenance,minimumIssueNumber}}));
+    assert.throws(()=>issuePolicy({...draft,maintenance:{...draft.maintenance,minimumIssueNumber}},maintenanceScope));
   }
-  assert.equal(issuePolicy({...draft,maintenance:{...draft.maintenance,minimumIssueNumber:"0"}}).maintenance.minimumIssueNumber,0);
-  const keyline = {...flow.source,repo:"iHeyTang/Keyline"};
-  assert.equal(isIssueMaintenanceRepository(keyline,account),true);
-  assert.equal(isIssueMaintenanceRepository({...keyline,repo:"iheytang/keyline"},account),true);
-  assert.equal(isIssueMaintenanceRepository(flow.source,account),false);
-  assert.equal(isIssueMaintenanceRepository(keyline,{config:{githubApiBaseUrl:"https://enterprise.test/api/v3"}}),false);
-  assert.equal(isIssueMaintenanceRepository(keyline,{config:{githubApiBaseUrl:"https://api.github.com/api/v3"}}),false);
-  assert.equal(isIssueMaintenanceRepository(keyline,undefined),false);
-  assert.equal(prepareIssueMaintenanceSource({...keyline,repo:"iheytang/keyline"},account).repo,"iHeyTang/Keyline");
-  assert.throws(() => prepareIssueMaintenanceSource(flow.source,account));
+  assert.equal(issuePolicy({...draft,maintenance:{...draft.maintenance,minimumIssueNumber:"0"}},maintenanceScope).maintenance.minimumIssueNumber,0);
+  assert.equal(prepareIssueMaintenanceSource({...flow.source,repo:" exampleteam/handbook "},maintenanceScope).repo,maintenanceScope.repository);
+  assert.throws(() => prepareIssueMaintenanceSource(flow.source,maintenanceScope));
+  assert.throws(() => prepareIssueMaintenanceSource({...flow.source,repo:maintenanceScope.repository},null));
 });
 
 test("issue rules force a single account, project and partner and preserve only ordinary task settings", () => {
@@ -153,33 +156,44 @@ test("local UI shows scoped choices, explicit unchecked confirmation, revocation
 test("repository maintenance presents actionable bounds and requires explicit confirmation", async () => {
   const {IssueDeliveryFields,IssueDeliveryReview,IssueDeliveryStatus,setLocaleForTest}=await components();
   setLocaleForTest("zh-CN");
-  const selectedFlow={...flow,source:{...flow.source,repo:"iHeyTang/Keyline"}};
-  const off=render(IssueDeliveryFields,{control:{enabled:true,draft:issueDraft(policy)},maintenanceAvailable:true});
+  const selectedFlow={...flow,source:{...flow.source,repo:maintenanceScope.repository}};
+  const unconfigured=render(IssueDeliveryFields,{control:{enabled:true,draft:issueDraft(policy)},maintenanceScope:null});
+  assert.doesNotMatch(unconfigured,/授权仓库维护/);
+  const off=render(IssueDeliveryFields,{control:{enabled:true,draft:issueDraft(policy)},maintenanceScope});
   assert.match(off,/授权仓库维护/);
   const maintenanceSwitch=off.match(/<input[^>]+aria-label="授权仓库维护"[^>]*>/)?.[0] ?? "";
-  assert.match(maintenanceSwitch,/ disabled=""/);
+  assert.ok(maintenanceSwitch);
+  assert.doesNotMatch(maintenanceSwitch,/disabled|checked/);
   assert.doesNotMatch(off,/Git 子仓绝对路径/);
-  const fields=render(IssueDeliveryFields,{control:{enabled:true,draft:issueDraft(maintenancePolicy)},maintenanceAvailable:true});
+  const control={enabled:true,draft:{...issueDraft(maintenancePolicy),baseBranch:"release/previous"}};
+  const unavailable=render(IssueDeliveryFields,{control,maintenanceScope:null});
+  assert.match(unavailable,/维护策略不可用/);
+  const revokeSwitch=unavailable.match(/<input[^>]+aria-label="授权仓库维护"[^>]*>/)?.[0] ?? "";
+  assert.match(revokeSwitch,/checked/);
+  assert.doesNotMatch(revokeSwitch,/disabled/);
+  const fields=render(IssueDeliveryFields,{control,maintenanceScope});
   for (const value of ["Git 子仓绝对路径", "启用前的最大 Issue 编号", "编号大于此值",
-    maintenancePolicy.maintenance.repositoryPath, "KEYLINE_REGRESSION_FAILED", "以 1 退出", "以 0 退出"]) {
+    maintenancePolicy.maintenance.repositoryPath, "KEYLINE_REGRESSION_FAILED", "以 1 退出", "以 0 退出",
+    maintenanceScope.approvalSummary]) {
     assert.ok(fields.includes(value),value);
   }
-  assert.doesNotMatch(fields,/自动跟进审核意见和 CI|最多修订次数/);
-  const review={flow:selectedFlow,policy:maintenancePolicy,account:"Work (@alice)",project:"Keyline",partner:"Alice",directory:"/root"};
+  assert.match(fields,/<input[^>]+readOnly=""[^>]+value="stable\/docs"/);
+  assert.doesNotMatch(fields,/release\/previous|自动跟进审核意见和 CI|最多修订次数/);
+  const review={flow:selectedFlow,policy:maintenancePolicy,maintenanceScope,account:"Work (@alice)",project:"Handbook",partner:"Alice",directory:"/root"};
   const preview=render(IssueDeliveryReview,{review,checked:false,onChange:()=>{}});
-  for (const value of ["iHeyTang/Keyline", "Work (@alice)", maintenancePolicy.maintenance.repositoryPath,
-    "大于 #42", "内置 AI", "README", "docs/", "本机 macOS 沙箱", "KEYLINE_REGRESSION_FAILED",
-    "macOS 和 Windows 必需检查", "合入 main", "回复并关闭 Issue", "独立发版流程"]) {
+  for (const value of [maintenanceScope.repository, "Work (@alice)", maintenancePolicy.maintenance.repositoryPath,
+    "大于 #42", "本机 macOS 沙箱", "KEYLINE_REGRESSION_FAILED", maintenanceScope.approvalSummary,
+    maintenanceScope.baseBranch, maintenanceScope.branchPrefix, "推送修复分支并提交 PR", "回复 Issue"]) {
     assert.ok(preview.includes(value),value);
   }
-  assert.doesNotMatch(preview,/checked=|最多自动修订|不会自动合并/);
+  assert.doesNotMatch(preview,/checked=|最多自动修订|合并 PR|关闭 Issue/);
   const revoked=render(IssueDeliveryReview,{review:{...review,policy,maintenanceRevoked:true},checked:false,onChange:()=>{}});
-  assert.match(revoked,/撤销此仓库的自动合并、回帖和关单授权/);
+  assert.match(revoked,/撤销此仓库的维护授权/);
   assert.doesNotMatch(revoked,/修复前失败/);
   const merged={...job,status:"done",localSyncPending:true,mergeSha:"1234567890abcdef".repeat(2)+"12345678"};
   const status=render(IssueDeliveryStatus,{control:{inspection:{policy:maintenancePolicy,jobs:[merged]}},site:issueSite(account)});
   assert.match(status,/已登记本地回流，待联测/);
   assert.match(status,/合并提交 1234567/);
   setLocaleForTest("en-US");
-  assert.match(render(IssueDeliveryReview,{review,checked:true,onChange:()=>{}}),/release process/);
+  assert.match(render(IssueDeliveryReview,{review,checked:true,onChange:()=>{}}),/Fix broken links in the handbook/);
 });

@@ -2673,7 +2673,7 @@ export class AgentEngine {
 
   private async requestRepositoryMaintenanceApproval(grant: McpRunGrant, args: Record<string, unknown>) {
     const flowId = validation(args.flowId, "规则", 120);
-    const result = await this.requestLocalRepositoryApproval(grant, flowId, "授权并启用仓库文档维护", "授权并启用", async orgId =>
+    const result = await this.requestLocalRepositoryApproval(grant, flowId, "授权并启用仓库维护", "授权并启用", async orgId =>
       this.repositoryDelivery.prepareMaintenanceApproval({
         flowId,
         ownerAgentId: validation(args.ownerAgentId, "负责伙伴", 120),
@@ -6413,6 +6413,9 @@ export class AgentEngine {
       }
       case "signal_flow_delivery_inspect":
         return this.repositoryDelivery.inspect(validation(args.flowId,"规则",120),args.orgId);
+      case "signal_flow_delivery_maintenance_policy":
+        return this.repositoryDelivery.maintenancePolicy(args.orgId,
+          validation(args.endpointId, "账号", 120), validation(args.repo, "仓库", 201));
       case "signal_flow_delivery_retry":
         return this.repositoryDelivery.retry(validation(args.flowId,"规则",120),args.orgId,validation(args.id,"交付记录",100));
       case "signal_flow_upsert": {

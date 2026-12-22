@@ -106,9 +106,14 @@ function ruleFixture(t) {
   const readGrant = () => store.signalFlows.deliveryEntry("rule", rule.id);
   const before = readRule();
   let principal = "github-actor:original";
+  const maintenanceScope = {
+    repository: before.source.repo, baseBranch: "main", revision: "maintenance-scope-v1",
+    approvalSummary: "仅维护既有 Markdown 文档。",
+  };
+  t.mock.method(engine.repositoryDelivery, "maintenancePolicy", () => maintenanceScope);
   // Use the real preparation and save logic without a connected GitHub account or macOS sandbox.
   t.mock.method(engine.repositoryDelivery, "binding", ({ target }) => ({
-    principal, projectId: project.id, owner: target.ownerAgentId, login: "fixture-owner",
+    principal, maintenanceScope, projectId: project.id, owner: target.ownerAgentId, login: "fixture-owner",
     agent: store.workspace.findAgent(target.ownerAgentId),
   }));
   const replacePrincipal = () => { principal = "github-actor:replacement"; };

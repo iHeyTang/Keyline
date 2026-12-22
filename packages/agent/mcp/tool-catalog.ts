@@ -2029,7 +2029,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "signal_flow_request_repository_maintenance",
-          description: "Prepare the existing iHeyTang/Keyline new-issue rule and request one-time local desktop approval for scoped documentation maintenance. Waits for the owner. Changes no rules until approval and does not create an issue or publish a release.",
+          description: "Prepare an existing GitHub new-issue rule using the installed plugin's maintenance policy. Requests one-time local desktop approval and waits for the owner before changing the rule. Does not create an issue or publish a release.",
           inputSchema: {
             type: "object",
             properties: {
@@ -2056,7 +2056,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       register(
         {
           name: "signal_flow_request_repository_rebaseline",
-          description: "Prepare and rerun the fixed local regression on the latest main for an existing iHeyTang/Keyline maintenance Issue and PR. Requests one local desktop approval before updating that exact PR branch and then waits for fresh CI in the maintenance job.",
+          description: "Prepare and rerun the fixed local regression on the plugin policy's latest target branch for an existing maintenance Issue and PR. Requests one local desktop approval before updating that exact PR branch and then waits for fresh CI in the maintenance job.",
           inputSchema: {
             type: "object",
             properties: {
