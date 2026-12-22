@@ -5227,6 +5227,16 @@ export class AgentEngine {
           };
         })();
       }
+      case "matter_navigation": {
+        const navigation = this.store.getMatterNavigation(validation(args.taskId, "事项标识", 64));
+        for (const item of navigation.timeline) {
+          if (item.kind === "followup" && item.taskId && this.prioritizedFollowupIds.has(item.taskId)
+            && item.metadata?.status === "queued") {
+            item.metadata = { ...item.metadata, switching: true };
+          }
+        }
+        return navigation;
+      }
       case "matter_xray": {
         const taskId = validation(args.taskId, "事项标识", 64);
         const request = args.threadPage;

@@ -130,7 +130,9 @@ import {
   resolveSidebarTransitionOnMatterSwitch,
 } from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
-import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
+import { ConversationHistoryGap, ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
+import { useMatterHistory } from "./use-matter-history";
+import { mergeNavigationTurns } from "./matter-history";
 import { prepareMatterTurns } from "./matter-turn-navigation";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { AgentLoading } from "./AgentLoading";
@@ -476,7 +478,7 @@ export interface MatterCompanionToolRequest extends ConversationSidebarToolHando
 }
 
 export const MatterXrayView = memo(function MatterXrayView({
-  xray,
+  xray: liveXray,
   fallbackMatter,
   waitingForHistory = false,
   allMatters = [],
@@ -503,7 +505,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSidebarExtensionChange,
   onBack,
   onOpenFullPage,
-  onLoadEarlier,
+  onLoadEarlier: loadLiveEarlier,
   onRefresh,
   onResolveApproval,
   onInstructMatter,
@@ -651,6 +653,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onToolsChanged?: () => void;
 }) {
   const { tr, locale, isEn } = useI18n();
+  const { xray, index: navigation, gap, jumpToTurn, loadNewer, loadOlder: onLoadEarlier } =
+    useMatterHistory(liveXray, loadLiveEarlier);
   const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
   const matterId = matter?.task.id;
   const matterOrgId = matter?.task.orgId;
@@ -819,7 +823,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [historyTarget, setHistoryTarget] = useState<{
     matterId: string;
     taskId: string;
-    kind: "turn" | "subtask";
+    kind: "turn" | "subtask" | "prompt";
     lastCursor?: string;
     error?: "missing" | "failed";
   } | null>(null);
@@ -1484,6 +1488,11 @@ export const MatterXrayView = memo(function MatterXrayView({
     [matter, threadModel, presentationCtx, inputArtifactsById, artifactsById, includeRootTurn],
   );
 
+  const navigationTurns = useMemo(
+    () => mergeNavigationTurns(navigation, matterTurns?.turns ?? [], queueDock.hiddenTimelineItemIds),
+    [navigation, matterTurns, queueDock.hiddenTimelineItemIds],
+  );
+
   const entryDocsById = useMemo(
     () => (threadModel && matter
       ? groupMatterDocsByThreadEntry({
@@ -1542,17 +1551,28 @@ export const MatterXrayView = memo(function MatterXrayView({
     // records in the loaded window, including pages with no user bubbles.
     const first = historyCursor && timeline.find((ev) => ev.kind === "followup" && ev.taskId === historyCursor);
     const since = first ? (typeof first.metadata?.createdAt === "number" ? first.metadata.createdAt : first.at) : 0;
+    const inWindow = (at: number) => at >= since && (!gap || at < gap.since || at >= gap.until);
     return buildMatterThreadReceipts({
       projectId: matterProjectId ?? undefined,
-      revisions: threadReceiptsData.revisions.filter((rev) => rev.createdAt >= since),
-      executedActions: threadReceiptsData.executedActions.filter((act) => (act.executedAt ?? act.updatedAt ?? act.createdAt) >= since),
+      revisions: threadReceiptsData.revisions.filter((rev) => inWindow(rev.createdAt)),
+      executedActions: threadReceiptsData.executedActions.filter((act) => inWindow(act.executedAt ?? act.updatedAt ?? act.createdAt)),
       threadEntryTimes: turnTimes,
     });
-  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns, historyCursor, timeline]);
+  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns, historyCursor, timeline, gap?.since, gap?.until]);
 
   const interleavedThreadItems = useMemo(
-    () => interleaveThreadEntriesAndReceipts(threadModel?.entries ?? [], threadReceipts),
-    [threadModel, threadReceipts],
+    () => {
+      const items = interleaveThreadEntriesAndReceipts(threadModel?.entries ?? [], threadReceipts);
+      if (!gap || !liveXray) return items;
+      // Use membership, not display timestamps. A queued reply can run long
+      // after its prompt, and the first item in either page may be hidden.
+      const liveIds = new Set(liveXray.timeline.map(item => item.id));
+      const split = items.findIndex(item => item.kind === "receipt" ? item.receipt.at >= gap.until
+        : item.entry.kind === "timeline" && liveIds.has(item.entry.item.id));
+      const offset = split < 0 ? items.length : split;
+      return [...items.slice(0, offset), { kind: "gap" as const }, ...items.slice(offset)];
+    },
+    [threadModel, threadReceipts, gap?.until, liveXray],
   );
 
   const threadEntryCount = threadModel?.entries.length ?? 0;
@@ -1760,6 +1780,14 @@ export const MatterXrayView = memo(function MatterXrayView({
     const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
       ? CSS.escape(targetTaskId)
       : targetTaskId.replace(/["\\]/g, "\\$&");
+    if (target.kind === "prompt") {
+      const prompt = container.querySelector<HTMLElement>(`[data-nav-turn="${escaped}"]`);
+      if (!prompt) return false;
+      threadScroll.unpin();
+      container.scrollTop += prompt.getBoundingClientRect().top - container.getBoundingClientRect().top
+        - Math.min(100, container.clientHeight * 0.22);
+      return true;
+    }
     const targetEl = container.querySelector<HTMLElement>(`[data-turn-task-id="${escaped}"]`);
     if (!targetEl) return false;
     threadScroll.unpin();
@@ -1777,27 +1805,32 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   // Only explicit requests walk back through history. Wait for each page to
   // commit before inspecting the DOM or choosing the next cursor.
-  const loadTargetPage = useEffectEvent(() => onLoadEarlier?.());
+  const targetCursor = historyTarget?.kind === "prompt" || gap ? liveXray?.threadPage?.nextCursor : historyCursor;
+  const loadTargetPage = useEffectEvent((target: NonNullable<typeof historyTarget>, signal: AbortSignal) => {
+    if (target.kind === "prompt") return jumpToTurn(target.taskId, signal);
+    return gap ? loadLiveEarlier?.() : onLoadEarlier?.();
+  });
   useEffect(() => {
     if (!historyTarget || historyTarget.matterId !== matterId || historyTarget.error) return;
     if (revealHistoryTarget(historyTarget)) {
       setHistoryTarget(null);
       return;
     }
-    const page = historyCursor && historyCursor !== historyTarget.lastCursor ? loadTargetPage() : undefined;
+    const controller = new AbortController();
+    const page = targetCursor && targetCursor !== historyTarget.lastCursor
+      ? loadTargetPage(historyTarget, controller.signal) : undefined;
     if (!page) {
-      setHistoryTarget({ ...historyTarget, error: historyCursor ? "failed" : "missing" });
+      setHistoryTarget({ ...historyTarget, error: targetCursor ? "failed" : "missing" });
       return;
     }
-    let cancelled = false;
     const finish = (error?: "failed") => {
-      if (cancelled) return;
+      if (controller.signal.aborted) return;
       setHistoryTarget((current) => current === historyTarget
-        ? { ...current, lastCursor: historyCursor, error } : current);
+        ? { ...current, lastCursor: targetCursor, error } : current);
     };
     void page.then(() => finish(), () => finish("failed"));
-    return () => { cancelled = true; };
-  }, [matterId, historyCursor, historyTarget]);
+    return () => controller.abort();
+  }, [matterId, targetCursor, historyTarget]);
 
   const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
@@ -2375,7 +2408,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     <div className="pp-subtask-side-list">
       {(matterUsageTotals.totalTokens > 0 || matterUsageTotals.costUsd > 0) && (
         <div style={{ fontSize: 11.5, color: "var(--muted)", padding: "2px 4px 6px", display: "flex", gap: 8, alignItems: "center" }}>
-          <span>{includeRootTurn && !xray?.historyLimited
+          <span>{includeRootTurn && !gap && !xray?.historyLimited
             ? tr("累计消耗", "Total usage") : tr("已加载记录的消耗", "Usage for loaded records")}</span>
           {matterUsageTotals.totalTokens > 0 && (
             <span className="pp-mono">{formatCompactTokens(matterUsageTotals.totalTokens)} tok</span>
@@ -2786,7 +2819,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
-      {historyTarget?.kind === "turn" && historyNotice}
+      {historyTarget?.kind !== "subtask" && historyNotice}
       {missingJump && (
         <div className="pp-task-jump-notice" role="status">
           <span>{missingTargetLabel(missingJump)}</span>
@@ -2883,6 +2916,10 @@ export const MatterXrayView = memo(function MatterXrayView({
 
           {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies + Receipts) */}
           {interleavedThreadItems.map((threadItem) => {
+            if (threadItem.kind === "gap") {
+              return loadNewer && <ConversationHistoryGap key={`gap:${matter.task.id}`} scroll={threadScroll}
+                loadNewer={loadNewer} loadEarlier={loadLiveEarlier} />;
+            }
             if (threadItem.kind === "receipt") {
               return (
                 <MatterThreadReceiptRow
@@ -3819,7 +3856,15 @@ export const MatterXrayView = memo(function MatterXrayView({
           </div>
         </div>
         {threadHistoryReady ? (
-          <ConversationNavigator key={matter.task.id} turns={matterTurns.turns} scroll={threadScroll} />
+          <ConversationNavigator
+            key={matter.task.id}
+            turns={navigationTurns}
+            loadedTurns={matterTurns.turns}
+            scroll={threadScroll}
+            onRequestTurn={navigation
+              ? (taskId) => setHistoryTarget({ matterId: matter.task.id, taskId, kind: "prompt" }) : undefined}
+            onJumpToLoadedTurn={() => setHistoryTarget(current => current?.kind === "prompt" ? null : current)}
+          />
         ) : (
           <div className="pp-task-thread-loading">
             <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />

@@ -7,6 +7,9 @@ import "./conversation-navigator.css";
 
 interface NavigatorProps {
   turns: readonly NavigationTurn[];
+  loadedTurns?: readonly NavigationTurn[];
+  onRequestTurn?: (id: string) => void;
+  onJumpToLoadedTurn?: () => void;
   scroll: ConversationStreamScrollController;
   onLoadEarlier?: () => Promise<void>;
 }
@@ -92,24 +95,95 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
   );
 }
 
+type GapDirection = "earlier" | "newer";
+
+export function ConversationHistoryGap({ scroll, loadNewer, loadEarlier }: {
+  scroll: ConversationStreamScrollController;
+  loadNewer: LoadEarlierConversation;
+  loadEarlier?: LoadEarlierConversation;
+}) {
+  const { tr } = useI18n();
+  const { streamEl, isPinned } = scroll;
+  const gap = useRef<HTMLDivElement>(null);
+  const busy = useRef(false);
+  const [loading, setLoading] = useState<GapDirection | null>(null);
+  const [failed, setFailed] = useState<GapDirection | null>(null);
+  const load = useCallback(async (direction: GapDirection) => {
+    const request = direction === "earlier" ? loadEarlier : loadNewer;
+    if (!request || !streamEl || busy.current) return;
+    busy.current = true;
+    setLoading(direction);
+    setFailed(null);
+    try {
+      await request(() => {
+        const marker = gap.current;
+        const anchor = marker?.nextElementSibling;
+        if (!marker || !anchor || isPinned()) return;
+        const offset = marker.getBoundingClientRect().top - streamEl.getBoundingClientRect().top;
+        if (offset > (direction === "earlier" ? streamEl.clientHeight / 2 : 0)) return;
+        // Keep the newer page in place even if filling the last gap unmounts this button.
+        const top = anchor.getBoundingClientRect().top;
+        window.requestAnimationFrame(() => {
+          if (!streamEl.contains(anchor) || isPinned()) return;
+          streamEl.scrollTop += anchor.getBoundingClientRect().top - top;
+        });
+      });
+    } catch {
+      setFailed(direction);
+    } finally {
+      busy.current = false;
+      setLoading(null);
+    }
+  }, [streamEl, isPinned, loadEarlier, loadNewer]);
+
+  useEffect(() => {
+    if (!streamEl || loading || failed) return;
+    let lastTop = streamEl.scrollTop;
+    const onScroll = () => {
+      const delta = streamEl.scrollTop - lastTop;
+      lastTop = streamEl.scrollTop;
+      if (!delta || !gap.current || isPinned()) return;
+      const offset = gap.current.getBoundingClientRect().top - streamEl.getBoundingClientRect().top;
+      const height = streamEl.clientHeight;
+      if (delta > 0 && offset >= height / 2 && offset <= height) void load("newer");
+      if (delta < 0 && offset >= 0 && offset < height / 2) void load("earlier");
+    };
+    streamEl.addEventListener("scroll", onScroll, { passive: true });
+    return () => streamEl.removeEventListener("scroll", onScroll);
+  }, [streamEl, isPinned, load, loading, failed]);
+
+  return (
+    <div className="conversation-history-earlier" ref={gap}>
+      <Button size="small" variant="glass" disabled={Boolean(loading)}
+        onClick={() => { void load(failed ?? "newer"); }}>
+        {loading ? tr("正在加载记录…", "Loading messages…")
+          : failed ? tr("加载失败，点击重试", "Failed to load. Click to retry.")
+            : tr("加载后续记录", "Load subsequent messages")}
+      </Button>
+    </div>
+  );
+}
+
 export function ConversationNavigator(props: NavigatorProps) {
-  if (props.turns.length < 2 && !props.onLoadEarlier) return null;
+  if (!props.onLoadEarlier && props.turns.length < (props.onRequestTurn ? 1 : 2)) return null;
   return <TurnRail {...props} />;
 }
 
-function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
+function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scroll, onLoadEarlier }: NavigatorProps) {
   const { tr } = useI18n();
   const { streamEl, contentEl, unpin, isPinned } = scroll;
   const rail = useRef<HTMLDivElement>(null);
   const previewId = useId();
-  const [active, setActive] = useState(turns.length - 1);
+  const [active, setActive] = useState(loadedTurns?.length === 0 ? -1 : turns.length - 1);
   const [preview, setPreview] = useState<{ index: number; y: number } | null>(null);
   const [loading, setLoading] = useState(false);
   const pagingFrom = useRef<string | null>(null);
   const selectedAtBottom = useRef<number | null>(null);
   const pendingJump = useRef<{ align: () => void; until: number } | null>(null);
-  // The reply can change on every token. Only rebind anchors when the turns change.
+  // An earlier page can mount new anchors without changing the full index.
+  // Ignore reply text, which can change on every token.
   const order = useMemo(() => JSON.stringify(turns.map((turn) => turn.id)), [turns]);
+  const loadedOrder = useMemo(() => loadedTurns && JSON.stringify(loadedTurns.map((turn) => turn.id)), [loadedTurns]);
   const prompts = useMemo(() => turns.map((turn) => previewPrompt(turn.prompt)), [turns, tr]);
 
   const jump = useCallback((target: HTMLElement, index: number) => {
@@ -135,26 +209,37 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
 
   useLayoutEffect(() => {
     if (!streamEl || !contentEl) return;
-    const anchors = Array.from(contentEl.querySelectorAll<HTMLElement>(":scope > [data-nav-turn]"));
-    if (!anchors.length) return;
-    const previous = pagingFrom.current;
-    const boundary = previous ? anchors.findIndex((el) => el.dataset.navTurn === previous) : -1;
     const cancelJump = () => { pendingJump.current = null; };
     cancelJump();
     selectedAtBottom.current = null;
     setPreview(null);
+    const indices = new Map(turns.map((turn, index) => [turn.id, index]));
+    const anchors = Array.from(contentEl.querySelectorAll<HTMLElement>(":scope > [data-nav-turn]"))
+      .flatMap((element) => {
+        const index = indices.get(element.dataset.navTurn!);
+        return index === undefined ? [] : [{ element, index }];
+      });
+    if (!anchors.length) {
+      setActive(-1);
+      return;
+    }
+    const previous = pagingFrom.current;
+    const boundary = previous ? anchors.findIndex(({ element }) => element.dataset.navTurn === previous) : -1;
     if (boundary > 0) {
       pagingFrom.current = null;
-      jump(anchors[boundary - 1]!, boundary - 1);
+      const target = anchors[boundary - 1]!;
+      jump(target.element, target.index);
     }
     const update = () => {
       if (distanceFromBottom(streamEl) <= 1) {
-        setActive(selectedAtBottom.current ?? anchors.length - 1);
+        setActive(selectedAtBottom.current ?? anchors.at(-1)!.index);
         return;
       }
       selectedAtBottom.current = null;
       const line = streamEl.getBoundingClientRect().top + Math.min(130, streamEl.clientHeight * 0.3);
-      setActive(streamEl.scrollTop <= 1 ? 0 : currentTurnIndex(anchors.length, (i) => anchors[i]!.getBoundingClientRect().top, line));
+      const local = streamEl.scrollTop <= 1 ? 0
+        : currentTurnIndex(anchors.length, (i) => anchors[i]!.element.getBoundingClientRect().top, line);
+      setActive(anchors[local]!.index);
     };
     update();
     streamEl.addEventListener("scroll", update, { passive: true });
@@ -173,11 +258,11 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
       for (const event of interrupts) streamEl.removeEventListener(event, cancelJump);
       observer.disconnect();
     };
-  }, [streamEl, contentEl, order, jump, isPinned]);
+  }, [streamEl, contentEl, order, loadedOrder, jump, isPinned]);
 
   useLayoutEffect(() => {
     const list = rail.current;
-    const mark = list?.querySelector<HTMLElement>('[aria-current="location"]');
+    const mark = list?.querySelector<HTMLElement>('[tabindex="0"]');
     if (!list || !mark || preview) return;
     const y = mark.offsetTop - list.scrollTop;
     if (y < 0 || y + mark.offsetHeight > list.clientHeight) {
@@ -205,6 +290,8 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
   }
 
   const turn = preview && turns[preview.index];
+  // An automated page can have no user anchors. Keep the rail reachable by Tab.
+  const tabStop = active < 0 ? turns.length - 1 : active;
   const label = tr("加载更早的对话", "Load earlier turns");
   return (
     <nav className="conversation-nav" aria-label={tr("对话导航", "Conversation navigation")}>
@@ -235,7 +322,7 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
               n: index + 1, prompt: prompts[index]!.slice(0, 90),
             })}
             aria-describedby={preview?.index === index ? previewId : undefined}
-            tabIndex={index === active ? 0 : -1}
+            tabIndex={index === tabStop ? 0 : -1}
             onPointerEnter={(event) => showPreview(event.currentTarget, index)}
             onFocus={(event) => {
               if (event.currentTarget.matches(":focus-visible")) showPreview(event.currentTarget, index);
@@ -244,7 +331,10 @@ function TurnRail({ turns, scroll, onLoadEarlier }: NavigatorProps) {
             onKeyDown={(event) => handleKeys(event, index)}
             onClick={() => {
               const target = contentEl?.querySelector<HTMLElement>(`:scope > [data-nav-turn="${CSS.escape(item.id)}"]`);
-              if (target) jump(target, index);
+              if (target) {
+                onJumpToLoadedTurn?.();
+                jump(target, index);
+              } else onRequestTurn?.(item.id);
             }}
           >
             <span className="conversation-nav-mark" aria-hidden="true" />

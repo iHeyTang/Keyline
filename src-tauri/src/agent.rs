@@ -840,6 +840,7 @@ fn rpc_timeout_error(method: &str, timeout: Duration) -> String {
         | "background_snapshot"
         | "matter_list"
         | "matter_xray"
+        | "matter_navigation"
         | "activity_feed"
         | "inbox_list" => {
             if crate::i18n::is_en() {
@@ -2346,6 +2347,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "secretary_topic_create",
     "matter_list",
     "matter_xray",
+    "matter_navigation",
     "async_command_status",
     "async_command_cancel",
     "wakeup_watch_list",
