@@ -1,4 +1,5 @@
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import { isRemovedRuntime } from "../../packages/agent/runtime-catalog.ts";
 import { otherComputers, type CloudDeviceView } from "../shared/cloud-presentation.ts";
 import { isKeylineRuntime, isRuntimeProviderReady } from "./runtime-provider-picker.ts";
 
@@ -12,7 +13,8 @@ export interface ReturningAccount {
 }
 
 export function localEngines(providers: readonly RuntimeProviderRecord[]) {
-  return providers.filter((p) => !isKeylineRuntime(p) && isRuntimeProviderReady(p));
+  return providers.filter((p) => !isKeylineRuntime(p) && isRuntimeProviderReady(p)
+    && !isRemovedRuntime(p));
 }
 
 export function needsAccountChoice(account: ReturningAccount) {

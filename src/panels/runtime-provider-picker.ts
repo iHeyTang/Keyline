@@ -33,10 +33,10 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^OpenCode\s*\(ACP\)$/i.test(trimmed)) return "OpenCode";
   if (/^Hermes\s+Agent$/i.test(trimmed)) return "Hermes";
   if (/^OpenClaw\s+CLI$/i.test(trimmed)) return "OpenClaw";
-  if (/^Cursor\s+Agent\s+CLI$/i.test(trimmed)) return "Cursor Agent";
+  if (/^Cursor(?:\s+Agent)?(?:\s+CLI)?$/i.test(trimmed)) return "Cursor CLI";
   if (/^GitHub\s+Copilot\s+CLI$/i.test(trimmed)) return "Copilot CLI";
   if (/^Qwen\s+Code\s+CLI$/i.test(trimmed)) return "Qwen Code";
-  if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi CLI";
+  if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi Code CLI";
   if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "WorkBuddy / CodeBuddy";
   if (/^Doubao\s+CLI$/i.test(trimmed)) return tr("豆包工作", "Doubao Work");
   if (/^Trae\s+CLI$/i.test(trimmed)) return "TRAE";

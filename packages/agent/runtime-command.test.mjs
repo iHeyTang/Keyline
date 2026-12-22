@@ -75,10 +75,10 @@ test("Windows batch fallback keeps literal paths and rejects cmd expansions and 
 });
 
 test("Windows offers npm and PyPI and excludes Unix script and Homebrew installation", () => {
-  for (const name of ["codex", "claude", "kimi", "qwen"]) {
+  for (const name of ["codex", "claude", "kimi", "qwen", "crush", "aider"]) {
     assert.equal(canAutoInstallRuntime(RUNTIME_CATALOG_BY_PRESET.get(name), true), true);
   }
-  for (const name of ["cursor", "droid", "opencode", "goose", "crush"]) {
+  for (const name of ["grok", "droid", "goose", "opencode"]) {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(name);
     assert.equal(canAutoInstallRuntime(entry, true), false);
     assert.equal(canAutoInstallRuntime(entry, false), true);

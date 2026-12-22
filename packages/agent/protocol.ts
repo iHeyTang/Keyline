@@ -27,6 +27,7 @@ export type RuntimePreset =
   | "gemini"
   | "agy"
   | "dsh"
+  | "grok"
   | "cursor"
   | "copilot"
   | "opencode"
