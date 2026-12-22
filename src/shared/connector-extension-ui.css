@@ -57,8 +57,7 @@
 }
 
 .kplugin-modal-close-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent, #0a84ff);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .kplugin-review-body {
@@ -351,11 +350,6 @@
   padding: 8px 11px;
   resize: vertical;
   min-height: 72px;
-}
-
-.pp-conn-modal-body .pp-onboard-input:focus {
-  border-color: var(--keyline-accent, #0a84ff);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #0a84ff) 16%, transparent);
 }
 
 .kplugin-qr-form {

@@ -11,7 +11,6 @@
 }
 
 .pp-nl-auto-card:focus-within {
-  border-color: var(--pp-hairline-strong);
   box-shadow: 0 1px 8px rgb(0 0 0 / 4%);
 }
 
@@ -173,7 +172,7 @@
   outline: none;
 }
 .pp-nl-auto-title-input:hover { background: var(--pp-row-hover); }
-.pp-nl-auto-title-input:focus { outline: 1px solid var(--keyline-accent); }
+.pp-nl-auto-title-input:focus { background-color: var(--keyline-state-focus); }
 .pp-nl-auto-cell-value {
   white-space: pre-wrap;
   min-width: 0;

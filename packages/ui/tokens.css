@@ -1,5 +1,13 @@
 /* The host supplies this same layer after the bundled defaults in extension views. */
 @layer keyline-tokens {
+  /* Keep keyboard focus distinct from selection without drawing a ring. */
+  :where(:focus) { outline: none; }
+  :where(input, textarea, [contenteditable="true"]):focus-visible { caret-color: var(--keyline-accent); }
+  :where(button, select, summary, [role="button"], [role="menuitem"], [tabindex="0"]):focus-visible {
+    background-color: var(--keyline-state-focus);
+  }
+  :where(a[href]):focus-visible { text-decoration: underline; text-underline-offset: .2em; }
+
   :root {
     --keyline-radius-control: 8px;
     --keyline-radius-overlay: 14px;

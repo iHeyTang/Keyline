@@ -41,12 +41,7 @@ async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> 
           : "application/octet-stream";
       if (rec.base64.length > 88_000) {
         const blob = base64ToBlob(rec.base64, mimeType);
-        const uploaded = await cloudBridge.uploadRelayAttachment(blob, name, mimeType);
-        out.push({
-          cloudAttachmentId: uploaded.attachmentId,
-          name: uploaded.filename,
-          mimeType: uploaded.mimeType,
-        });
+        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType));
       } else {
         out.push({ name, mimeType, base64: rec.base64 });
       }
@@ -341,7 +336,11 @@ export async function invoke<T = unknown>(
   if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
     const id = typeof payload.id === "string" ? payload.id : "";
     if (!id) throw new Error(tr("产物标识无效。", "Invalid artifact ID."));
-    await downloadArtifactInBrowser(id, (method, params) => cloudBridge.invokeCloudWorkspaceRpc(method, params));
+    const ensureCurrent = cloudBridge.captureWorkstation();
+    await downloadArtifactInBrowser(id, (method, params) => {
+      ensureCurrent();
+      return cloudBridge.invokeCloudWorkspaceRpc(method, params);
+    });
     return undefined as T;
   }
 

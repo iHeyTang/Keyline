@@ -15,7 +15,7 @@ import {
 } from "./budget-router.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KEYLINE_APP_VERSION = "0.4.1";
+export const KEYLINE_APP_VERSION = "0.4.2";
 export const APP_UPDATE_FEED_SETTING_KEY = "app.update_feed_url";
 
 export interface AppUpdateCheckResult {

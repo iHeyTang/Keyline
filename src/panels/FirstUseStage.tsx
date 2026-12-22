@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { defaultFirstPartner, firstPartnerValidationError } from "../../packages/agent/first-partner.ts";
 import type { Organization, RuntimeAuthStateInfo, RuntimeLoginJob, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { weeklyResetLabel } from "../shared/ai-allowance";
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
@@ -8,9 +9,10 @@ import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline"
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
-import { keylineAiDisclosure } from "./KeylineAiAccess";
+import { probeRuntimeProvider } from "../shared/runtime-probe";
 import { AgentFileGlyph } from "./AgentGlyph";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
+import { FirstPartnerCard, type FirstPartnerEngine } from "./FirstPartnerCard";
 import { providerDisplayLabel } from "./runtime-provider-picker";
 import {
   localEngines, needsAccountChoice, readBackupFile,
@@ -22,7 +24,6 @@ interface FirstUseProps {
   orgId?: string;
   providers: RuntimeProviderRecord[];
   cloudStatus: CloudStatusSnapshotView | null;
-  onJoin: () => void;
   onOpenTeams?: () => void;
   queuedTitles?: string[];
   onResumeCreation?: () => void;
@@ -33,12 +34,20 @@ interface FirstUseProps {
     edit: (workspace: Organization) => void;
   };
   onOpenDevice: (device: CloudDeviceView) => void;
-  onSettings: (page: "general" | "runtimes" | "account" | "services") => void;
+  configuringCli?: boolean;
+  onSettings: (page: "general" | "runtimes" | "account" | "services", from?: "cli") => void;
   onReady: (result: { orgId?: string; agentId?: string }) => void | Promise<void>;
 }
 
 const rpc: FirstUseRpc = (method, args = {}) => invoke("agent_workspace_rpc", { method, args });
-type Step = "home" | "cli" | "account" | "ai" | "backup" | "complete";
+type Step = "home" | "cli" | "account" | "ai" | "partner" | "backup" | "complete";
+
+function StartIcon({ computer = false }: { computer?: boolean }) {
+  return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="2.5" y={computer ? 3 : 4} width="19" height={computer ? 13.5 : 16} rx="2.5" />
+    <path d={computer ? "M12 16.5V21m-4 0h8" : "m7 9 3 3-3 3m6 0h4"} />
+  </svg>;
+}
 
 function Choice({ label, detail, icon, hint, online, selected, onClick }: {
   label: string; detail?: string; icon?: ReactNode; hint?: string; online?: boolean; selected?: boolean; onClick: () => void;
@@ -55,8 +64,8 @@ function Choice({ label, detail, icon, hint, online, selected, onClick }: {
   );
 }
 
-/** The same first screen is used with and without a login, CLI, or team invitation. */
-export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTeams, queuedTitles, onOpenDevice, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
+/** Sign-in and local CLI setup share the same welcome screen. */
+export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queuedTitles, onOpenDevice, onSettings, configuringCli = false, onReady, legacy, onResumeCreation }: FirstUseProps) {
   const { tr, locale } = useI18n();
   const web = typeof document !== "undefined" && document.documentElement.dataset.webShell === "true";
   const [step, setStep] = useState<Step>("home");
@@ -72,19 +81,23 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const ai = benefits?.summary.ai;
   const remaining = ai?.remainingPercent;
   const weeklyReset = ai?.resetPeriodDays === 7 ? ai.resetsAt : undefined;
-  const exhausted = remaining === 0 && (ai?.packRemainingPercent ?? 0) <= 0;
+  const [draft, setDraft] = useState(() => defaultFirstPartner(locale));
+  const [nameEdited, setNameEdited] = useState(false);
+  const [engine, setEngine] = useState<FirstPartnerEngine>();
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
-  const wasSignedIn = useRef(cloudStatus?.signedIn);
+  const previousStatus = useRef(cloudStatus);
+  const session = useRef(0);
   const history = useRef<{ step: Step; error: string }[]>([]);
   const [result, setResult] = useState("");
+  const page = useRef<HTMLElement>(null);
   const chooser = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const pending = useRef(false);
   const scanInFlight = useRef<Promise<RuntimeProviderRecord[]> | null>(null);
   const openedLogin = useRef("");
   const engines = localEngines(detected ?? providers);
-  const selected = engines.find((p) => p.id === selectedId) ?? engines[0];
+  const selected = selectedId ? engines.find((p) => p.id === selectedId) : engines[0];
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const devices = account && !cloudInactive ? otherComputers(account) : [];
   const peers = cloudStatus ? otherComputers(cloudStatus) : [];
@@ -96,38 +109,58 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     if (next === "home" || next === "complete") history.current = [];
     else if (step !== next) {
       const previous = history.current.findIndex(item => item.step === next);
-      if (previous < 0) history.current.push({ step, error });
-      else history.current.length = previous;
+      if (previous >= 0) history.current.length = previous;
+      else if (step !== "ai") history.current.push({ step, error });
     }
     setError("");
     setStep(next);
   };
   const run = async (message: string, action: () => Promise<void>) => {
     if (pending.current || !mounted.current) return;
+    const scope = session.current;
     pending.current = true;
     setError("");
     setBusy(message);
     try { await action(); }
-    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    catch (e) { if (session.current === scope) setError(e instanceof Error ? e.message : String(e)); }
     finally { pending.current = false; setBusy(""); }
   };
   const scan = useCallback(async () => {
     setScanning(true);
+    const request = scanInFlight.current ?? rpc<RuntimeProviderRecord[]>("runtime_discover");
+    scanInFlight.current = request;
     try {
-      scanInFlight.current ??= rpc<RuntimeProviderRecord[]>("runtime_discover");
-      const next = await scanInFlight.current;
-      if (mounted.current) setDetected(next);
+      const next = await request;
+      if (scanInFlight.current === request) setDetected(next);
     } finally {
-      scanInFlight.current = null;
-      if (mounted.current) setScanning(false);
+      if (scanInFlight.current === request) {
+        scanInFlight.current = null;
+        setScanning(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     mounted.current = true;
-    if (!web) void scan().catch(() => {});
-    return () => { mounted.current = false; };
-  }, [scan, web]);
+    return () => { mounted.current = false; scanInFlight.current = null; };
+  }, []);
+  useEffect(() => {
+    if (web) return;
+    if (configuringCli) {
+      // A scan started before installation must not replace the fresh result on return.
+      scanInFlight.current = null;
+      setDetected([]);
+      setScanning(true);
+      return;
+    }
+    void scan().catch(() => {});
+  }, [scan, web, configuringCli]);
+  useEffect(() => {
+    if (page.current) page.current.scrollTop = 0;
+  }, [step]);
+  useEffect(() => {
+    if (error) page.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   useEffect(() => {
     if (!login) return;
     if (login.authUrl && openedLogin.current !== login.authUrl) {
@@ -135,52 +168,87 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       void invoke("agent_runtime_open_url", { url: login.authUrl }).catch(() => {});
     }
     if (login.status !== "running") {
-      if (login.status === "succeeded") setNeedsAuth("");
-      else if (login.error) setError(login.error);
+      // Recheck before launching another login, even if polling lost the result.
+      setNeedsAuth("");
+      if (login.status !== "succeeded" && login.error) setError(login.error);
       setLogin(undefined);
       return;
     }
     const timer = window.setTimeout(() => {
+      const update = (next: RuntimeLoginJob | null) => {
+        setLogin((active) => active !== login ? active : next ?? {
+          ...login, status: "failed",
+          error: tr("没能确认登录结果，请重新检查。", "Couldn’t verify sign-in. Check again."),
+        });
+      };
       void rpc<RuntimeLoginJob | null>("runtime_login_status", { jobId: login.jobId })
-        .then((next) => setLogin((active) => active === login ? next ?? undefined : active))
-        .catch(() => setLogin(undefined));
+        .then(update, () => update(null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [login]);
+  }, [login, tr]);
 
-  const begin = async (runtimeProviderId: string) => {
-    if (!mounted.current) return;
+  const confirmPartner = () => run(tr("正在创建伙伴…", "Creating partner…"), async () => {
+    if (step !== "partner" || !engine || firstPartnerValidationError(draft, locale)) return;
+    const scope = session.current;
     const started = await rpc<{ orgId: string; agentId: string }>(
-      "first_use_begin", { orgId, runtimeProviderId, locale },
+      "first_use_begin", { orgId, runtimeProviderId: engine.provider.id, locale, partner: draft },
     );
-    await onReady(started);
-  };
+    if (scope === session.current) await onReady(started);
+  });
   const checkAI = async () => {
+    const scope = session.current;
     setBenefits(undefined);
-    go("ai");
-    const [auth, result] = await Promise.all([
-      rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: KEYLINE_RUNTIME_ID, force: true }),
-      rpc<ServiceResult>("cloud_entitlements_get").catch(() => null),
-    ]);
-    const state = auth.find((item) => item.providerId === KEYLINE_RUNTIME_ID);
-    if (state?.status !== "authenticated") {
-      throw new Error(state?.detail || tr("暂时无法连接 Keyline AI。", "Unable to reach Keyline AI."));
+    try {
+      const [auth, result] = await Promise.all([
+        rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: KEYLINE_RUNTIME_ID, force: true }),
+        rpc<ServiceResult>("cloud_entitlements_get").catch(() => null),
+      ]);
+      if (scope !== session.current || !mounted.current) return;
+      const state = auth.find((item) => item.providerId === KEYLINE_RUNTIME_ID);
+      if (state?.status !== "authenticated") {
+        throw new Error(state?.detail || tr("暂时无法连接 Keyline AI。", "Unable to reach Keyline AI."));
+      }
+      if (result?.state === "ready") {
+        setBenefits(result);
+        const quota = result.summary.ai;
+        if (quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0) {
+          go("ai");
+          return;
+        }
+      }
+      setEngine({ provider: KEYLINE_RUNTIME });
+      go("partner");
+    } catch (failure) {
+      if (scope === session.current) go("ai");
+      throw failure;
     }
-    if (result?.state === "ready") setBenefits(result);
   };
   useEffect(() => {
-    const loggedOut = wasSignedIn.current && !cloudStatus?.signedIn;
-    wasSignedIn.current = cloudStatus?.signedIn;
-    if (account && (loggedOut || (cloudStatus?.signedIn &&
-      (cloudStatus.user?.id !== account.userId || cloudStatus.serverUrl !== account.serverUrl)))) {
+    const previous = previousStatus.current;
+    previousStatus.current = cloudStatus;
+    const signedOutOrSwitched = previous?.signedIn && (!cloudStatus?.signedIn ||
+      previous.user?.id !== cloudStatus.user?.id || previous.serverUrl !== cloudStatus.serverUrl);
+    const staleAccount = account && cloudStatus?.signedIn &&
+      (cloudStatus.user?.id !== account.userId || cloudStatus.serverUrl !== account.serverUrl);
+    if (signedOutOrSwitched || staleAccount) {
+      session.current++;
       setAccount(undefined);
+      setDraft(defaultFirstPartner(locale));
+      setNameEdited(false);
+      setEngine(undefined);
+      setBenefits(undefined);
+      setSelectedId("");
+      setNeedsAuth("");
+      setLogin(undefined);
       history.current = [];
       setError("");
       setStep("home");
     }
-  }, [cloudStatus?.signedIn, cloudStatus?.user?.id, cloudStatus?.serverUrl, account]);
+  }, [cloudStatus, account, locale]);
   const inspectAccount = () => run(tr("正在查找你的电脑…", "Looking for your computers…"), async () => {
+    const scope = session.current;
     const details = await rpc<ReturningAccount>("first_use_account");
+    if (scope !== session.current || !mounted.current) return;
     setAccount(details);
     if (needsAccountChoice(details)) go("account");
     else await checkAI();
@@ -192,24 +260,43 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       onSuccess: () => { void inspectAccount(); },
     });
   };
+  const openCliSettings = () => {
+    setNeedsAuth("");
+    setError("");
+    onSettings("runtimes", "cli");
+  };
   const continueCli = () => run(tr("正在检查本机 CLI…", "Checking your CLI…"), async () => {
     if (!selected) return;
+    const scope = session.current;
     if (needsAuth === selected.id) {
       const entry = findRuntimeCatalogEntry(selected);
       if (entry?.authSpec?.mode !== "browser_oauth" && entry?.authSpec?.mode !== "device_or_qr") {
-        onSettings("runtimes");
+        openCliSettings();
         return;
       }
       openedLogin.current = "";
-      setLogin(await rpc<RuntimeLoginJob>("runtime_login_start", { providerId: selected.id, preset: entry.preset }));
+      const job = await rpc<RuntimeLoginJob>("runtime_login_start", { providerId: selected.id, preset: entry.preset });
+      if (scope === session.current) setLogin(job);
       return;
     }
+    setSelectedId(selected.id);
     const auth = await rpc<RuntimeAuthStateInfo[]>("runtime_auth_status", { providerId: selected.id, force: true });
-    if (auth.find((item) => item.providerId === selected.id)?.status === "unauthenticated") {
+    if (scope !== session.current || !mounted.current) return;
+    const state = auth.find((item) => item.providerId === selected.id);
+    // Some tools cannot report sign-in status. Verify the executable itself before
+    // offering a card, since a missing command also reports "unknown".
+    const provider = state?.status === "unknown" ? await probeRuntimeProvider(rpc, selected.id) : selected;
+    if (scope !== session.current || !mounted.current) return;
+    if (!state || !provider?.available) {
+      setDetected(engines.filter(engine => engine.id !== selected.id));
+      throw new Error(tr("找不到所选 CLI，请重新检查。", "Selected CLI no longer available. Check again."));
+    }
+    if (state.status === "unauthenticated") {
       setNeedsAuth(selected.id);
       return;
     }
-    await begin(selected.id);
+    setEngine({ provider, unverified: state.status === "unknown" });
+    go("partner");
   });
   const reviewBackup = (picked: File) => run(tr("正在检查备份…", "Inspecting backup…"), async () => {
     setPassphrase("");
@@ -242,8 +329,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const cliLabel = tr("选择本机 CLI", "Choose a local CLI");
   const aiLabel = tr("使用 Keyline AI", "Use Keyline AI");
   const backupLabel = tr("导入备份", "Import backup");
-  const inviteLabel = tr("我有团队邀请", "I have a team invitation");
   const retry = tr("重新检查", "Check again");
+  const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
+  const aiInfo = remaining !== undefined && <p>
+    {tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
+    {weeklyReset !== undefined && <> · {weeklyResetLabel(weeklyReset)}</>}
+  </p>;
   const button = (label: ReactNode, onClick: () => void, variant: "primary" | "secondary" | "link" = "link", disabled = false) =>
     <button type="button" className={"kl-start-" + variant} onClick={onClick} disabled={disabled}>{label}</button>;
   const heading = (label: string, detail?: string) => <><h1>{label}</h1>{detail && <p>{detail}</p>}</>;
@@ -268,7 +359,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           {onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams, "secondary")}
         </div>
         <div className="kl-start-links">
-          {button(inviteLabel, onJoin)}
           {button(tr("查看我的设备", "My devices"), () => onSettings("account"))}
         </div>
       </> : <>
@@ -280,7 +370,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               : tr("「{name}」已离线。可以把任务保存在云端，等这台电脑上线后执行。", "{name} is offline. Queue a task in the cloud for this computer.", { name: webHost.name })
             : peers.length
               ? tr("请从上方选择要访问的电脑，也可以直接管理团队。", "Choose a computer above or open your teams.")
-              : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。也可以直接加入团队。", "Open Keyline on your computer and sign in with this account. You can also join a team now.")}</p>
+              : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。", "Open Keyline on your computer and sign in with this account.")}</p>
           {webHost && !webHost.online && <>
             {queuedTitles?.map((title, index) => <p key={index}>{tr("等待上线 · {title}", "Queued · {title}", { title })}</p>)}
             <input className="kl-start-field" value={queueDraft} placeholder={tr("给这台电脑安排任务", "Create a task for this computer")}
@@ -302,12 +392,18 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               await rpc("cloud_devices_refresh"); await onReady({});
             }), "secondary")}
           </div>
-        </> : <div className="kl-start-stack">
-          {button(cloudStatus?.signedIn ? tr("继续使用 Keyline", "Continue with Keyline") : tr("登录并使用 Keyline AI", "Sign in to use Keyline AI"), startLogin, "primary")}
-          {button(<>{cliLabel}{engines.length > 0 && <span>{tr("已发现 {n} 个", "{n} found", { n: engines.length })}</span>}</>, () => go("cli"), "secondary")}
-        </div>}
+        </> : <>
+          <p>{tr("和 AI 伙伴一起整理资料、制定计划、完成任务。", "Work with an AI partner to organize ideas, plan and get things done.")}</p>
+          <div className="kl-start-paths">
+            <Choice label={cloudStatus?.signedIn ? tr("继续使用 Keyline", "Continue with Keyline") : tr("登录 Keyline", "Sign in to Keyline")}
+              detail={tr("使用内置 AI，或打开其他电脑的工作台", "Use built-in AI or access another computer")}
+              icon={<RuntimeEngineIcon provider={KEYLINE_RUNTIME} size={23} monochrome />} onClick={startLogin} />
+            <Choice label={cliLabel} detail={tr("用自己的额度，无需登录 Keyline", "Use your own plan, no Keyline sign-in")}
+              hint={engines.length ? tr("已发现 {n} 个", "{n} found", { n: engines.length }) : undefined}
+              icon={<StartIcon />} onClick={() => go("cli")} />
+          </div>
+        </>}
         <div className="kl-start-links">
-          {button(inviteLabel, onJoin)}
           {web ? button(tr("权益与用量", "Benefits & Usage"), () => onSettings("services")) : button(backupLabel, openBackup)}
           {web && onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams)}
         </div>
@@ -324,19 +420,20 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>}
       </>;
       case "cli": return <>
-        {heading(cliLabel, tr("使用本机 CLI 的账号和额度，无需登录 Keyline。", "Use your CLI account and quota without signing in to Keyline."))}
+        {heading(cliLabel, tr("选择伙伴要使用的 CLI，检查登录状态后预览名片。", "Choose a CLI for your partner. We’ll check sign-in before showing the partner card."))}
         {engines.length ? <div className="kl-start-list">
           {engines.map((engine) => <Choice key={engine.id} label={providerDisplayLabel(engine)}
             detail={needsAuth === engine.id ? tr("需要登录", "Sign-in required") : engine.detectedVersion || engine.command}
             icon={<RuntimeEngineIcon provider={engine} size={22} />}
-            selected={engine.id === selected.id} onClick={() => { if (!login) { setSelectedId(engine.id); setError(""); } }} />)}
+            selected={engine.id === selected?.id} onClick={() => { if (!login) { setSelectedId(engine.id); setError(""); } }} />)}
         </div> : <p>{scanning ? tr("正在检测…", "Detecting…") : tr("尚未找到本机 CLI。可以在执行引擎设置中安装或指定位置。", "No local CLI found. Install one or set its location in runtime settings.")}</p>}
+        {engines.length > 0 && !selected && <p role="status">{tr("上次选择的 CLI 已不可用，请重新选择。", "Your previous CLI is no longer available. Choose another one.")}</p>}
         <div className="kl-start-stack">
           {selected ? button(login ? tr("等待登录…", "Waiting for sign-in…")
             : needsAuth === selected.id ? tr("登录 {name}", "Sign in to {name}", { name: providerDisplayLabel(selected) })
-            : tr("使用 {name} 继续", "Use {name}", { name: providerDisplayLabel(selected) }),
-          continueCli, "primary", Boolean(login))
-            : button(tr("配置本机 CLI", "Configure a CLI"), () => onSettings("runtimes"), "primary")}
+            : tr("用 {name} 继续", "Continue with {name}", { name: providerDisplayLabel(selected) }),
+          continueCli, "primary", Boolean(login) || scanning)
+            : button(tr("配置本机 CLI", "Configure a CLI"), openCliSettings, "primary", scanning)}
           {login?.deviceCode && <p>{login.deviceCode}</p>}
           {login?.qrDataUrl && <img className="kl-start-qr" src={login.qrDataUrl} alt={tr("扫码登录 CLI", "Scan to sign in to the CLI")} />}
           {login?.authUrl && button(tr("重新打开登录页", "Reopen sign-in page"), () => {
@@ -346,33 +443,45 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
         </div>
         <div className="kl-start-links">
           {button(retry, () => { setNeedsAuth(""); void run(tr("正在检测…", "Detecting…"), scan); }, "link", scanning || Boolean(login))}
-          {button(selected ? tr("执行引擎设置", "Runtime settings") : aiLabel, selected ? () => onSettings("runtimes") : startLogin, "link", Boolean(login))}
+          {selected && button(tr("执行引擎设置", "Runtime settings"), openCliSettings, "link", Boolean(login))}
+          {button(aiLabel, account ? useAI : startLogin, "link", Boolean(login))}
         </div>
       </>;
       case "ai": return <>
-        {heading(exhausted ? tr("个人 AI 额度已用完", "Your AI allowance has run out") : aiLabel, keylineAiDisclosure())}
-        {remaining !== undefined && <p>{tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}</p>}
-        {weeklyReset !== undefined && <p>{weeklyResetLabel(weeklyReset)}</p>}
+        {heading(benefits ? tr("个人 AI 额度已用完", "Your AI allowance has run out") : aiLabel)}
+        {aiInfo}
         <div className="kl-start-stack">
-          {error || exhausted ? button(retry, () => void run(tr("检查中…", "Checking…"), checkAI), "primary")
-            : button(tr("开始使用", "Get started"), () => void run(tr("正在准备你的搭档…", "Preparing your partner…"), () => begin(KEYLINE_RUNTIME_ID)), "primary")}
+          {button(retry, useAI, "primary")}
           {button(cliLabel, () => go("cli"), "secondary")}
         </div>
-        {exhausted && benefits && <div className="kl-start-links">
+        {benefits && <div className="kl-start-links">
           {button(tr("查看权益", "View benefits"), () => onSettings("services"))}
         </div>}
       </>;
+      case "partner": return engine && <FirstPartnerCard
+        draft={draft} engine={engine} workspaceName={legacy?.active.name}
+        engineInfo={engine.provider.id === KEYLINE_RUNTIME_ID ? aiInfo :
+          <p>{engine.unverified
+            ? tr("无法确认登录状态，请确保已在本机登录此 CLI。", "Sign-in could not be verified. Make sure you’re signed in to this CLI.")
+            : tr("使用这台电脑上该 CLI 的账号和额度。", "Uses this CLI’s account and allowance on this computer.")}</p>}
+        onEdit={({ suggestedName, ...changes }) => {
+          if (changes.name !== undefined) setNameEdited(true);
+          else if (!nameEdited && suggestedName) changes.name = suggestedName;
+          setDraft(current => ({ ...current, ...changes }));
+          setError("");
+        }}
+        onChangeEngine={() => go("cli")} onConfirm={confirmPartner}
+      />;
       case "account": return account && <>
         {heading(account.name ? tr("欢迎回来，{name}", "Welcome back, {name}", { name: account.name }) : tr("欢迎回来", "Welcome back"))}
         {cloudInactive && otherComputers(account).length > 0 && (
           <p>{tr("可直接在这台电脑上开始。远程访问其他电脑需开通个人云服务。", "You can start here. Accessing another computer requires personal cloud.")}</p>
         )}
-        {devices.length > 0 && <p>{tr("你有 {n} 台其他电脑。选择要访问的电脑，或在本机独立开始。",
-          "You have {n} other computer(s). Open one or start fresh here.", { n: devices.length })}</p>}
+        {devices.length > 0 && <p>{tr("打开原电脑的工作台，继续使用那里的伙伴和对话。", "Open another computer to continue with its partners and conversations.")}</p>}
         {(account.devices === null || account.teamCount === null) &&
           <p role="status">{tr("部分信息暂时无法读取，可重新检查。","Some information is unavailable. Try checking again.")}</p>}
         {(devices.length > 0 || Boolean(account.teamCount)) && <div className="kl-start-list">
-          {devices.map((device) => <Choice key={device.deviceId} label={deviceDisplayName(device)}
+          {devices.map((device) => <Choice key={device.deviceId} label={deviceDisplayName(device)} icon={<StartIcon computer />}
             detail={device.online
               ? summarizeAvailableDeviceEngines(device).join(" · ") || tr("打开远程工作台", "Open remote workbench")
               : device.lastSeenAt ? tr("最后在线 {time}", "Last online {time}", { time: formatDateTime(device.lastSeenAt, {dateStyle:"medium",timeStyle:"short"}) })
@@ -381,8 +490,14 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
             onClick={() => onOpenDevice(device)} />)}
           {onOpenTeams && Boolean(account.teamCount) && <Choice label={tr("团队管理", "Manage teams")} hint={String(account.teamCount)} onClick={onOpenTeams} />}
         </div>}
+        <div className="kl-start-local">
+          <h2>{tr("在这台电脑上新建伙伴", "Create a partner on this computer")}</h2>
+          <p>{otherComputers(account).length
+            ? tr("选择 AI 后预览名片，原电脑上的伙伴和对话不受影响。", "Choose an AI to preview the partner card. Your other computers won’t be changed.")
+            : tr("选择 AI 后可以编辑名片，确认后再创建。", "Choose an AI, then review the partner card before creating it.")}</p>
+        </div>
         <div className="kl-start-stack">
-          {button(tr("在这台电脑上全新开始", "Start fresh here"), () => void run(tr("检查中…", "Checking…"), checkAI), "primary")}
+          {button(aiLabel, useAI, "primary")}
           {button(cliLabel, () => go("cli"), "secondary")}
         </div>
         <div className="kl-start-links">
@@ -431,14 +546,16 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
     }
   };
 
+  // Keep the selection, back stack and edited card in memory during runtime setup.
+  if (configuringCli) return null;
   return (
-    <section className="kl-first-use" data-step={step}>
+    <section ref={page} className="kl-first-use" data-step={step}>
       <fieldset disabled={Boolean(busy)} aria-busy={Boolean(busy)}>
         {step !== "home" && step !== "complete" && <button type="button" className="kl-start-back" aria-label={tr("返回", "Back")} onClick={back}>
           <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
           {tr("返回", "Back")}
         </button>}
-        <div className="kl-start-logo" aria-hidden="true"><img src={mallow} alt="" draggable={false} /></div>
+        {step !== "partner" && <div className="kl-start-logo" aria-hidden="true"><img src={mallow} alt="" draggable={false} /></div>}
         {content()}
         {busy && <p role="status">{busy}</p>}
         {error && <p role="alert">{error}</p>}

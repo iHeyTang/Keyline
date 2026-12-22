@@ -24,6 +24,7 @@ test("bootstrap applies CSP before plugin code and keeps configuration in script
   const {html,nonce}=panelDocument("<!doctype html><h1>Queue</h1>",{...config,account:"</script><script>bad()"},"dark");
   assert.doesNotMatch(html,/<script>bad/);
   assert.ok(html.indexOf("connect-src 'none'")<html.indexOf("<script>"));
+  assert.match(html, /<style data-keyline-focus>/);
   assert.match(html,/frame-src 'none'/);
   assert.notEqual(panelDocument("",config,"dark").nonce,nonce);
   assert.equal(capabilityCitation("App",{title:"Project",resourceId:"123",partId:"4",version:"99",text:"Intro"}),

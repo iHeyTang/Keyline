@@ -68,7 +68,6 @@
   color: var(--keyline-text-primary);
 }
 .ph-summary button:disabled { opacity: .55; cursor: default; }
-.ph-help :is(button,summary):focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 1px; }
 .ph-reason {
   margin: 4px 0 0 22px;
   color: var(--ph-secondary);

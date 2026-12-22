@@ -283,6 +283,10 @@ export type ApprovalActionKind =
   | "browser_takeover"
   | "secret_input"
   | "capability_grant";
+
+export function isRepositoryMaintenanceApproval(approval: Pick<ApprovalRequestInput, "actionKind" | "detail">) {
+  return approval.actionKind === "schedule_write" && approval.detail?.approvalScope === "repository_maintenance";
+}
 export type PartnerCapabilityKey =
   | "extensions"
   | "partner_admin"

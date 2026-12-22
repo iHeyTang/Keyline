@@ -600,6 +600,18 @@ export async function handleConnectorsMcpTool(
         });
       }
 
+      case "signal_flow_request_repository_maintenance": {
+        if ((grant.externalTrustScope ?? "owner") !== "owner" || grant.agent.executionSafetyMode === "readonly" ||
+          grant.externalLink || grant.piHostMode === "automation" || grant.piHostMode === "external") {
+          throw new Error("仅本机主人会话中的可写伙伴可发起仓库维护审批。");
+        }
+        ctx.assertActiveGrant(grant);
+        if (!ctx.callbacks.requestRepositoryMaintenanceApproval) {
+          throw new Error("当前运行时不支持本机仓库维护审批。");
+        }
+        return ctx.callbacks.requestRepositoryMaintenanceApproval(grant, args);
+      }
+
       case "signal_flow_upsert": {
         if ((grant.externalTrustScope ?? "owner") !== "owner") {
           throw new Error("仅主人会话可创建或更新连线流规则。");

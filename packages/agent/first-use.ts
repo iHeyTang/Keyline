@@ -1,5 +1,5 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import { compilePartnerAppearance } from "./mofli-appearance.ts";
+import { defaultFirstPartner, firstPartnerAvatar, firstPartnerValidationError, type FirstPartnerDraft } from "./first-partner.ts";
 import type { AgentStore } from "./store.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 
@@ -28,7 +28,7 @@ export async function inspectFirstUseAccount(
   };
 }
 
-/** No DB writes before the user chooses an engine. A retry never edits an existing partner. */
+/** Validate the confirmed card before creating a workspace. A retry never edits an existing partner. */
 export function beginFirstUse(
   store: AgentStore,
   args: Record<string, unknown>,
@@ -42,37 +42,41 @@ export function beginFirstUse(
   if (target?.archived || target?.cloudSpaceDetached) throw new Error("无法打开已归档或已退出的工作区。");
   // Remote access never initializes the local workspace, even for an older UI.
   if (args.deviceId) throw new Error("请在「我的设备」中打开远程电脑。");
-  const runtimeProviderId = typeof args.runtimeProviderId === "string" ? args.runtimeProviderId.trim() : "";
-  let agent = target && workspace.findSecretaryAgent(target.id);
-  if (!agent) {
-    if (!runtimeProviderId || !workspace.findProvider(runtimeProviderId)?.available) {
-      throw new Error("当前执行引擎不可用，请重新检查。");
-    }
-    if (runtimeProviderId === KEYLINE_RUNTIME_ID && !cloud.getStatusSnapshot().signedIn) {
-      throw new Error("请先登录 Keyline。");
+  if (target) {
+    const existing = workspace.findSecretaryAgent(target.id);
+    if (existing) {
+      workspace.setActiveOrganizationId(target.id);
+      return { orgId: target.id, agentId: existing.id };
     }
   }
-  const en = args.locale === "en-US";
+  const runtimeProviderId = typeof args.runtimeProviderId === "string" ? args.runtimeProviderId.trim() : "";
+  if (!runtimeProviderId || !workspace.findProvider(runtimeProviderId)?.available) {
+    throw new Error("当前执行引擎不可用，请重新检查。");
+  }
+  if (runtimeProviderId === KEYLINE_RUNTIME_ID && !cloud.getStatusSnapshot().signedIn) {
+    throw new Error("请先登录 Keyline。");
+  }
+
+  const locale = typeof args.locale === "string" ? args.locale : "zh-CN";
+  const en = locale === "en-US";
+  // Older clients omit the entire card. Never fill in missing fields in a submitted card.
+  const draft = args.partner === undefined ? defaultFirstPartner(locale) : args.partner as FirstPartnerDraft;
+  const error = firstPartnerValidationError(draft, locale);
+  if (error) throw new Error(error);
+  const name = draft.name.trim();
+  const roleTitle = draft.roleTitle?.trim() ?? "";
+  const description = draft.description.trim();
+  const avatar = firstPartnerAvatar(draft.appearanceId);
   const org = target ?? workspace.upsertOrganization({
     name: en ? "My Keyline" : "我的 Keyline", slug: "personal", activate: true,
   });
-  if (!agent) {
-    const mofli = compilePartnerAppearance({
-      preset: "gentleman", skin: "mofli-dough", color: "violet", material: "velvet", eyes: "solid", temperament: "mellow",
-    });
-    agent = workspace.upsertAgent({
-      orgId: org.id,
-      name: en ? "My partner" : "我的搭档",
-      roleTitle: en ? "AI assistant" : "AI 助手",
-      description: en ? "Organize ideas, make plans and get things done." : "整理想法、制定计划，帮你完成工作和生活中的任务。",
-      systemPrompt: en
-        ? "Help with daily life, learning and work. Understand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission."
-        : "你是用户的搭档，帮助处理生活、学习和工作中的事情。先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。",
-      runtimeProviderId,
-      avatar: { icon: "sparkles", color: mofli.skin.colors.body, mofli },
-      workspacePolicy: "isolated_dir", memoryMode: "read_global_write_private", isSecretary: true,
-    });
-  }
+  const agent = workspace.upsertAgent({
+    orgId: org.id, name, roleTitle, description, avatar, runtimeProviderId,
+    systemPrompt: en
+      ? `You are ${name}${roleTitle ? `, the user's ${roleTitle}` : ""}. Help the user with the following request.\n${description}\nUnderstand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission.`
+      : `你是「${name}」${roleTitle ? `，担任${roleTitle}` : ""}。请按用户的以下期望提供帮助。\n${description}\n先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。`,
+    workspacePolicy: "isolated_dir", memoryMode: "read_global_write_private", isSecretary: true,
+  });
   workspace.setActiveOrganizationId(org.id);
   return { orgId: org.id, agentId: agent.id };
 }

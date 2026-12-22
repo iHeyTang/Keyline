@@ -1,4 +1,5 @@
 import type { CapabilityReceipt } from "../../packages/agent/plugins/capability-types.ts";
+import { panelFocusStyle } from "../../packages/agent/plugins/panel-focus.ts";
 
 export interface PanelConfig {
   account: string;
@@ -40,6 +41,7 @@ export function panelDocument(html: string, config: PanelConfig, theme: string) 
   const options = JSON.stringify(config).replaceAll("<","\\u003c");
   const prefix = `<!doctype html><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+${panelFocusStyle}
 <script>(() => {
   "use strict";
   document.currentScript.remove();

@@ -667,8 +667,7 @@
 }
 
 .pp-composer-lifecycle-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-composer-routing-strip {
@@ -723,13 +722,6 @@
   background: color-mix(in srgb, var(--keyline-status-warning-bg, #fffbeb) 34%, var(--pp-paper-bg));
 }
 
-.pp-matter-composer .agent-composer-box[data-state-tone="waiting"]:focus-within,
-.pp-chat-main .pp-matter-composer .agent-composer-box[data-state-tone="waiting"]:focus-within {
-  border-style: solid;
-  border-color: var(--keyline-status-warning, #f59e0b);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 16%, transparent);
-}
-
 /* Completed task composer: calm emerald solid border */
 .pp-matter-composer .agent-composer-box[data-state-tone="closed"],
 .pp-chat-main .pp-matter-composer .agent-composer-box[data-state-tone="closed"] {
@@ -737,23 +729,11 @@
   background: color-mix(in srgb, var(--keyline-status-success-bg, #f0fdf4) 34%, var(--pp-paper-bg));
 }
 
-.pp-matter-composer .agent-composer-box[data-state-tone="closed"]:focus-within,
-.pp-chat-main .pp-matter-composer .agent-composer-box[data-state-tone="closed"]:focus-within {
-  border-color: var(--keyline-status-success, #22c55e);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-status-success, #22c55e) 15%, transparent);
-}
-
 /* Cancelled task composer: distinct muted slate solid border */
 .pp-matter-composer .agent-composer-box[data-state-tone="cancelled"],
 .pp-chat-main .pp-matter-composer .agent-composer-box[data-state-tone="cancelled"] {
   border: 1.5px solid color-mix(in srgb, var(--keyline-text-secondary) 46%, var(--pp-hairline-strong));
   background: color-mix(in srgb, var(--keyline-text-secondary) 5%, var(--pp-paper-bg));
-}
-
-.pp-matter-composer .agent-composer-box[data-state-tone="cancelled"]:focus-within,
-.pp-chat-main .pp-matter-composer .agent-composer-box[data-state-tone="cancelled"]:focus-within {
-  border-color: var(--keyline-text-secondary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-text-secondary) 14%, transparent);
 }
 
 .pp-composer-state-strip {
@@ -1323,8 +1303,6 @@
 
 .pp-org-ghost-btn:focus-visible:not(:disabled) {
   background: var(--pp-surface-subtle);
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 2px;
 }
 
 .pp-org-ghost-btn:disabled {
@@ -1472,7 +1450,7 @@
 }
 
 .pp-org-confirm-input:focus {
-  border-color: color-mix(in srgb, var(--keyline-status-error, #ef4444) 48%, transparent);
+  caret-color: var(--keyline-status-error);
 }
 
 .pp-org-danger-btn {
@@ -1911,7 +1889,6 @@
 .pp-onboard-input:focus,
 .pp-onboard-textarea:focus {
   background: var(--pp-paper-bg);
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
 }
 
 .pp-onboard-select.keyline-capsule-select {
@@ -1931,7 +1908,6 @@
 
 .pp-onboard-select.keyline-capsule-select:focus-within {
   background: var(--pp-paper-bg);
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 26%, transparent);
 }
 
 .pp-onboard-select.keyline-capsule-select[data-variant="compact"] > :is(.keyline-select, .keyline-capsule-select-measure) {
@@ -2060,8 +2036,6 @@
 
 .pp-runtime-tile:focus-visible:not(:disabled) {
   background: var(--pp-surface-subtle);
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
 }
 
 .pp-runtime-tile[data-selected="true"]:focus-visible:not(:disabled) {
@@ -2191,8 +2165,6 @@
 
 .pp-model-picker-trigger:focus-visible {
   background: var(--pp-surface-subtle);
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
 }
 
 .pp-model-picker-kicker {
@@ -2312,8 +2284,6 @@
 
 .pp-model-option:focus-visible {
   background: var(--pp-surface-subtle);
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
 }
 
 .pp-model-option[data-selected="true"]:focus-visible {
@@ -2518,9 +2488,7 @@
 }
 
 .pp-engine-filter-tab:focus-visible:not(:disabled) {
-  background: transparent;
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  background: var(--keyline-state-focus);
 }
 
 .pp-engine-filter-tab[data-active="true"]:focus-visible:not(:disabled) {

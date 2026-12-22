@@ -22,9 +22,7 @@
   background-color: transparent;
 }
 .keyline-segmented-capsule[data-keyline-indicator] > .keyline-button:where([data-variant="capsule"]):focus-visible {
-  background-color: transparent;
-  outline: 1px solid color-mix(in srgb, var(--keyline-capsule-label) 50%, transparent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 @media (prefers-reduced-motion: reduce) {
   .keyline-segmented-capsule[data-keyline-indicator="sliding"]::before { transition: none; }

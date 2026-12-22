@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
+import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
 import type {
   AgentProfile,
   ApprovalRequest,
@@ -73,6 +74,7 @@ export function ApprovalDetailBlock({
     [approval, providedMeta, locale],
   );
   const [copied, setCopied] = useState(false);
+  const repositoryMaintenance = isRepositoryMaintenanceApproval(approval);
 
   useEffect(() => {
     setCopied(false);
@@ -197,7 +199,8 @@ export function ApprovalDetailBlock({
       {meta.command && (
         <div className="pp-approval-detail-section">
           <div className="pp-approval-detail-label-row">
-            <span className="pp-approval-detail-label">{tr("执行命令", "Command")}</span>
+            <span className="pp-approval-detail-label">{repositoryMaintenance
+              ? tr("固定本地测试命令", "Fixed local test command") : tr("执行命令", "Command")}</span>
             <button type="button" className="pp-text-link" onClick={handleCopyCommand}>
               {copied ? tr("已复制", "Copied") : tr("复制命令", "Copy command")}
             </button>
@@ -351,9 +354,10 @@ export function ApprovalDetailBlock({
         </div>
       )}
 
-      {meta.toolInput && !meta.command && (
+      {meta.toolInput && (!meta.command || repositoryMaintenance) && (
         <div className="pp-approval-detail-section">
-          <span className="pp-approval-detail-label">{tr("工具参数", "Tool input")}</span>
+          <span className="pp-approval-detail-label">{repositoryMaintenance
+            ? tr("维护任务说明", "Maintenance instructions") : tr("工具参数", "Tool input")}</span>
           <pre className="pp-approval-code-block">{meta.toolInput}</pre>
         </div>
       )}
@@ -503,9 +507,11 @@ export function ComposerApprovalDock({
   const busy = busyId === current.id;
   const agent = agentsById.get(current.agentId);
   const rawKindLabel = APPROVAL_ACTION_KIND_LABELS[current.actionKind];
-  const kindLabel = isEn
-    ? (APPROVAL_ACTION_KIND_EN[current.actionKind] ?? rawKindLabel ?? tr("操作审批", "Action Approval"))
-    : (rawKindLabel ?? tr("操作审批", "Action Approval"));
+  const kindLabel = isRepositoryMaintenanceApproval(current)
+    ? tr("仓库维护授权", "Repository maintenance approval")
+    : isEn
+      ? (APPROVAL_ACTION_KIND_EN[current.actionKind] ?? rawKindLabel ?? tr("操作审批", "Action Approval"))
+      : (rawKindLabel ?? tr("操作审批", "Action Approval"));
   const displayTitle = formatApprovalDisplayTitle(current, { contextTitle });
   const orderedOptions = resolveApprovalOptions(current);
   const singleOutgoing = meta.isConnectorExternalSend && approvals.length === 1;

@@ -112,8 +112,8 @@
 }
 
 .skill-pkg-source-link:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .skill-pkg-source-link-label {
@@ -330,8 +330,7 @@
 }
 
 .skill-pkg-tree-row:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .skill-pkg-tree-file.is-active {

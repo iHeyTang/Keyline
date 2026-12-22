@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import {
   Button, CapsuleSelect, ConfirmModal, Modal, Switch, TextField, Tooltip,
 } from "../../packages/ui/index.js";
+import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
 import type {
   AbnormalExitRecoveryItem, AbnormalExitRecoveryResumeResult,
   ActivityFeedItem, AgentProfile, ApprovalRequest, Artifact, AutomationToolGateMode,
@@ -255,6 +256,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
 import { FirstUseStage } from "./FirstUseStage";
+import { FirstChatStarters } from "./FirstChatStarters";
 import {
   OrgEditModal,
   OrgSwitcher,
@@ -419,6 +421,7 @@ export function AgentWorkspaceWindow({
   const winNav = useWindowsNavigation(section);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
   const settingsPage = settingsLocation.page;
+  const [returnToCli, setReturnToCli] = useState(false);
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
@@ -441,6 +444,7 @@ export function AgentWorkspaceWindow({
   const [convQuery, setConvQuery] = useState("");
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
+  const [firstChatId, setFirstChatId] = useState<string>();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
@@ -514,7 +518,10 @@ export function AgentWorkspaceWindow({
   const setSection = useCallback((next: DeskSection) => {
     setSectionState(next);
     if (next !== "chat") setPartnerConfigMode(null);
-    if (next !== "settings") setSettingsResource(null);
+    if (next !== "settings") {
+      setSettingsResource(null);
+      setReturnToCli(false);
+    }
     try { localStorage.setItem(workspaceStorageKey(LAST_SECTION_KEY), next); } catch { /* ignore */ }
   }, []);
 
@@ -534,6 +541,7 @@ export function AgentWorkspaceWindow({
   const taskModalCloseTimerRef = useRef<number | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const settingDefaultContact = useRef(false);
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
@@ -1948,6 +1956,9 @@ export function AgentWorkspaceWindow({
     && section !== "settings" && section !== "tools" && section !== "marketplace"
     && !(section === "automations" && canReviewSchedules),
   );
+  const configuringFirstCli = returnToCli && section === "settings" && (needsFirstOrg || needsFirstAgent);
+  const firstUseActive = useRef(false);
+  firstUseActive.current = showOrgOnboarding || showFirstAgentOnboarding || configuringFirstCli;
 
   const handleSelectOrg = useCallback(async (orgId: string) => {
     setXrayMatterId(null);
@@ -2132,7 +2143,7 @@ export function AgentWorkspaceWindow({
               setCloudStatus(status);
               // Preserve the pending onboarding form or partner selection across OAuth.
               if (signIn.open && signIn.onSuccess) signIn.onSuccess(status);
-              else {
+              else if (!firstUseActive.current) {
                 setSettingsPage("account");
                 setSection("settings");
               }
@@ -3712,9 +3723,13 @@ export function AgentWorkspaceWindow({
     }
     setError("");
     try {
+      const pending = pendingApprovals.find(approval => approval.id === cleanApprovalId);
+      const method = pending && isRepositoryMaintenanceApproval(pending)
+        ? "signal_flow_delivery_confirm_approval"
+        : "approval_resolve";
       const res = await workspaceRpc<ApprovalRequest & {
         delivery?: { externalMessageId?: string; chunksSent?: number; autoSendEnabled?: boolean };
-      }>("approval_resolve", {
+      }>(method, {
         approvalId: cleanApprovalId,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
@@ -5055,6 +5070,35 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
       return undefined;
+    }
+  };
+
+  const defaultContactTarget = isTauri() && !workstationOffline && activeOrgId &&
+    activeOrg?.id === activeOrgId && !activeOrg.cloudSpaceDetached &&
+    primaryAgent?.orgId === activeOrgId && !primaryAgent.archived &&
+    currentChannel?.orgId === activeOrgId && isExpertDirectSelected(currentChannel, primaryAgent.id)
+    ? primaryAgent : undefined;
+  const isDefaultContact = defaultContactTarget?.id === secretaryAgent?.id;
+  const handleSetDefaultContact = async () => {
+    if (!defaultContactTarget || isDefaultContact || !primaryProvider?.available || settingDefaultContact.current) return;
+    const stillHere = () => workspaceMountedRef.current && continuationOrg.current === activeOrgId &&
+      continuationChannel.current === currentChannel?.id && sectionRef.current === "chat";
+    setChatMenuOpen(false);
+    settingDefaultContact.current = true;
+    try {
+      const saved = await workspaceRpc<AgentProfile>("agent_set_secretary", { agentId: defaultContactTarget.id });
+      if (!stillHere()) return;
+      const next = await loadBundle();
+      if (!stillHere() || !next || next.activeOrgId !== activeOrgId) return;
+      if (next.secretaryAgentId !== saved.id) {
+        setError(tr("默认对接人已变化，请重新确认。", "The default contact changed. Check again."));
+        return;
+      }
+      showWorkspaceNotice(tr("已将「{name}」设为默认对接人", "{name} is now your default contact", { name: saved.name }));
+    } catch (failure) {
+      if (stillHere()) setError(errorText(failure));
+    } finally {
+      settingDefaultContact.current = false;
     }
   };
 
@@ -6944,7 +6988,7 @@ export function AgentWorkspaceWindow({
                   {activeProjects.map((proj, projIndex) => {
                     const isSelected = section === "tasks" && taskProjectFilter === proj.id;
                     const activity = projectNavActivity.get(proj.id);
-                    const dotStatus = activity?.state ?? "idle";
+                    const dotStatus = activity?.tone ?? "idle";
                     const statusSummary = formatProjectNavStatusSummary(activity);
                     const projectTooltip = [statusSummary, proj.summary || proj.defaultCwd || proj.name]
                       .filter(Boolean)
@@ -7042,7 +7086,7 @@ export function AgentWorkspaceWindow({
                       {archivedProjects.map((proj) => {
                         const isSelected = section === "tasks" && taskProjectFilter === proj.id;
                         const activity = projectNavActivity.get(proj.id);
-                        const dotStatus = activity?.state ?? "idle";
+                        const dotStatus = activity?.tone ?? "idle";
                         const statusSummary = formatProjectNavStatusSummary(activity);
                         const archivedTooltip = [tr("已归档", "Archived"), proj.name, statusSummary]
                           .filter(Boolean)
@@ -7210,14 +7254,14 @@ export function AgentWorkspaceWindow({
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
           <main className="pp-main">
             <DeskHeaderProvider slot={headerSlotEl}>
-        {(showOrgOnboarding || showFirstAgentOnboarding) && (
+        {(isOnboardingCard || configuringFirstCli) && (
           <FirstUseStage
-            key={isTauri() ? "desktop" : teamAccount + "/" + cloudStatus?.workstationId}
+            key={isTauri() ? "desktop/" + activeOrg?.id : teamAccount + "/" + cloudStatus?.workstationId}
+            configuringCli={configuringFirstCli}
             queuedTitles={matters.filter(m => m.task.cloudQueued).slice(0, 3).map(m => m.task.title)}
             orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
-            onJoin={() => setJoinSpaceModal({ open: true })}
             onOpenTeams={openTeams}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             legacy={activeOrg && !computerMenu && !workstationOffline ? {
@@ -7225,13 +7269,18 @@ export function AgentWorkspaceWindow({
               select: (id) => { void handleSelectOrg(id); },
               edit: setEditingOrg,
             } : undefined}
-            onSettings={(page) => { setSettingsPage(page); setSection("settings"); }}
+            onSettings={(page, from) => {
+              setReturnToCli(from === "cli");
+              setSettingsPage(page);
+              setSection("settings");
+            }}
             onOpenDevice={openRemoteDevice}
             onReady={async ({ orgId, agentId }) => {
               const next = await loadBundle("", orgId);
               if (!next) return;
               const direct = agentId ? findCanonicalDirectChannel(next.channels, agentId)
                 : resolveActiveDirectChannel(next.channels, "", next.agents);
+              setFirstChatId(agentId ? direct?.id : undefined);
               setChannelId(direct?.id ?? "");
               setSelectedWorkstationDeviceId(null);
               setSection("chat");
@@ -7396,7 +7445,8 @@ export function AgentWorkspaceWindow({
               name: activeOrg.name, computerName: computerMenu?.shortName,
               onManage: () => setEditingOrg(activeOrg),
             } : undefined}
-            backLabel={needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
+            backLabel={configuringFirstCli ? tr("返回 CLI 选择页", "Back to CLI selection")
+              : needsFirstOrg || needsFirstAgent ? tr("返回欢迎页", "Back to welcome") : undefined}
             onBack={(needsFirstOrg || needsFirstAgent) ? () => setSection("chat") : undefined}
             onOpenShortcuts={() => {
               setPendingToolsShortcuts(true);
@@ -7831,6 +7881,29 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-header-menu-sub">{tr("引擎、形象、技能与外部连接", "Runtime, appearance, skills & connections")}</span>
                               </span>
                             </button>
+                            {defaultContactTarget && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="pp-header-menu-item"
+                                disabled={isDefaultContact || !primaryProvider?.available}
+                                onClick={handleSetDefaultContact}
+                              >
+                                <span className="pp-header-menu-icon" aria-hidden="true">
+                                  <svg width="14" height="14" viewBox="0 0 16 16" fill={isDefaultContact ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round">
+                                    <path d="m8 1.5 2 4.1 4.5.7-3.25 3.2.75 4.5-4-2.1L4 14l.75-4.5-3.25-3.2 4.5-.7Z" />
+                                  </svg>
+                                </span>
+                                <span className="pp-header-menu-copy">
+                                  <span className="pp-header-menu-title">{isDefaultContact
+                                    ? tr("已是默认对接人", "Current default contact")
+                                    : tr("设为默认对接人", "Set as default contact")}</span>
+                                  <span className="pp-header-menu-sub">{!isDefaultContact && !primaryProvider?.available
+                                    ? tr("请先配置可用的引擎", "Set up an available runtime first")
+                                    : tr("浮窗聊天未指定伙伴时，默认找它", "Answers launcher chats by default")}</span>
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
@@ -8445,17 +8518,19 @@ export function AgentWorkspaceWindow({
                                   ? stageChannel.title
                                   : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
                               </h2>
-                              <p>
-                                {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
-                              </p>
-                              <div className="pp-starter-chips">
-                                {starterPrompts.map((prompt) => (
-                                  <button key={prompt} type="button" className="pp-starter-chip"
-                                    onClick={() => prefillChatPrompt(prompt)}>
-                                    {prompt}
-                                  </button>
-                                ))}
-                              </div>
+                              {firstChatId && stageChannelId === firstChatId ? <FirstChatStarters onPrefill={prefillChatPrompt} /> : <>
+                                <p>
+                                  {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
+                                </p>
+                                <div className="pp-starter-chips">
+                                  {starterPrompts.map((prompt) => (
+                                    <button key={prompt} type="button" className="pp-starter-chip"
+                                      onClick={() => prefillChatPrompt(prompt)}>
+                                      {prompt}
+                                    </button>
+                                  ))}
+                                </div>
+                              </>}
                             </div>
                           </div>
                         ) : (

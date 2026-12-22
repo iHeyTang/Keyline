@@ -707,7 +707,7 @@ export async function probeLocalProvider(provider: RuntimeProviderRecord): Promi
     return { available: false, authState: "unknown", message: `在 PATH 中未找到 ${command}` };
   }
   const { launched, version } = await probeRuntimeCommand(resolvedPath);
-  if (process.platform === "win32" && !launched) {
+  if (!launched && (process.platform === "win32" || provider.config.manualCommand === true)) {
     return { available: false, resolvedPath, authState: "unknown", message: "无法启动该引擎，请检查可执行文件及其依赖。" };
   }
   return {
@@ -738,10 +738,11 @@ export const KNOWN_LOCAL_PROVIDER_IDS: ReadonlySet<string> = new Set(
   KNOWN_LOCAL_PROVIDER_CANDIDATES.map((item) => item.id),
 );
 
-export async function discoverKnownLocalProviders(): Promise<RuntimeProviderInput[]> {
+export async function discoverKnownLocalProviders(excludedIds?: ReadonlySet<string>): Promise<RuntimeProviderInput[]> {
   clearLoginShellPathCache();
   const now = Date.now();
   const results = await Promise.all(KNOWN_LOCAL_PROVIDER_CANDIDATES.map(async (item) => {
+    if (excludedIds?.has(item.id)) return null;
     let resolvedPath = resolveExecutable(item.command, item.extraPaths);
     if (!resolvedPath && item.fallbackCommands) {
       for (const alt of item.fallbackCommands) {
@@ -908,7 +909,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.1" } },
+        params: { clientInfo: { name: "keyline", version: "0.4.2" } },
       })}\n`);
     } catch {
       finish([]);
@@ -4542,7 +4543,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.1" },
+            clientInfo: { name: "keyline", version: "0.4.2" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;

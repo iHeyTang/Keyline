@@ -41,7 +41,7 @@ const WORKSPACE_METHODS = new Set([
 // messages must never contain native handles, connection settings or credentials.
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
 const fields = new Map<string, string[]>([
-  ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId"]],
+  ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId", "mobile", "mobileVersion"]],
   ["snapshot", ["orgId", "channelId", "conversationPage", "beforeRunId"]],
   ["matter_xray", ["orgId", "taskId", "threadPage"]],
   ["run_trace", ["runId", "taskId", "channelId"]],
@@ -72,7 +72,7 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
 
 export async function remoteWorkspaceAttachments(
   raw: unknown,
-  upload: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ attachmentId?: string }>,
+  upload?: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ attachmentId?: string }>,
 ) {
   if (!Array.isArray(raw) || raw.length > 6) throw new Error("请选择最多 6 个附件。");
   let remaining = MAX_UPLOAD_BYTES;
@@ -94,7 +94,7 @@ export async function remoteWorkspaceAttachments(
   for (const file of files) {
     if (!file.data) {
       result.push({ artifactId: file.artifactId });
-    } else if (file.data.length <= 64 * 1024) {
+    } else if (!upload || file.data.length <= 64 * 1024) {
       result.push({ name: file.filename, mimeType: file.mimeType, base64: file.data.toString("base64") });
     } else {
       const { attachmentId } = await upload(file);

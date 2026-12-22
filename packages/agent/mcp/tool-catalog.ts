@@ -2023,6 +2023,33 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       { expose: exposeAutomation, toolset: "automation" },
     );
 
+    if (isOwner && !isReadonlyMode && !grant.externalLink &&
+      grant.piHostMode !== "automation" && grant.piHostMode !== "external" &&
+      ctx.callbacks.requestRepositoryMaintenanceApproval) {
+      register(
+        {
+          name: "signal_flow_request_repository_maintenance",
+          description: "Prepare the existing iHeyTang/Keyline new-issue rule and request one-time local desktop approval for scoped documentation maintenance. Waits for the owner. Changes no rules until approval and does not create an issue or publish a release.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              flowId: { type: "string" },
+              ownerAgentId: { type: "string" },
+              repositoryPath: { type: "string" },
+              minimumIssueNumber: { type: "integer", minimum: 0 },
+              allowedLabels: { type: "array", items: { type: "string" } },
+              repairLabels: { type: "array", items: { type: "string" } },
+              testCommand: { type: "string" },
+              promptTemplate: { type: "string" },
+            },
+            required: ["flowId", "ownerAgentId", "repositoryPath", "minimumIssueNumber", "allowedLabels", "repairLabels", "testCommand", "promptTemplate"],
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeAutomation, toolset: "automation" },
+      );
+    }
+
     register(
       {
         name: "signal_flow_manage",

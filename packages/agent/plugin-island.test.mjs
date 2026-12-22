@@ -264,6 +264,7 @@ rl.on("line", (line) => {
     const built = registry.buildPluginIslandWidgetHtml("island-demo", "live-canvas");
     assert.equal(built.height, "md");
     assert.match(built.html, /island:live-canvas/);
+    assert.match(built.html, /<style data-keyline-focus>/);
     assert.match(built.html, /window\.keylinePlugin/);
 
     // Disabling purges state & alerts

@@ -145,51 +145,54 @@ test("thread stops cleanly at the agent reply without host handoff footer or dup
   assert.equal(mdSrc.includes("InlineA2UICard"), true, "AgentMarkdown renders inline ```a2ui agent receipts");
 });
 
-test("computeProjectNavActivityMap distinguishes running, pending confirmation, priority, and idle projects", () => {
-  const matters = [
-    // proj:running -> only actively running tasks
-    makeMatter("r1", { task: { projectId: "proj:running" }, matterPhase: "running", disposition: "in_progress" }),
-    makeMatter("r2", { task: { projectId: "proj:running" }, matterPhase: "planning", disposition: "in_progress" }),
-    makeMatter("r3", { task: { projectId: "proj:running" }, disposition: "closed" }),
-
-    // proj:pending -> waiting for user confirmation (decision card / completed unclosed / interrupted)
-    makeMatter("p1", { task: { projectId: "proj:pending" }, matterPhase: "running", pendingDecisionCount: 1 }),
-
-    // proj:both -> both running and pending confirmation; pending takes priority over running
-    makeMatter("b1", { task: { projectId: "proj:both" }, matterPhase: "running", disposition: "in_progress" }),
-    makeMatter("b2", { task: { projectId: "proj:both" }, matterPhase: "completed", disposition: "needs_action" }),
-
-    // proj:idle -> only snoozed waiting and closed tasks (not running, not waiting confirmation)
-    makeMatter("i1", { task: { projectId: "proj:idle" }, matterPhase: "completed", disposition: "waiting" }),
-    makeMatter("i2", { task: { projectId: "proj:idle" }, matterPhase: "completed", disposition: "closed" }),
-
-    // unassigned matter -> ignored
-    makeMatter("u1", { matterPhase: "running", disposition: "in_progress" }),
+test("project dots follow the first active task in each project, including read and unread urgent rows", () => {
+  const row = (id, overrides) => makeMatter(id, { task: { projectId: "p" }, ...overrides });
+  const ordered = [
+    [row("approval", { matterPhase: "running", pendingDecisionCount: 2 }), "warn", "待确认"],
+    [row("blocked", { matterPhase: "needs_boss" }), "warn", "待确认"],
+    [row("new", { lastDeliveredAt: 4000 }), "ready", "新回复"],
+    [row("interrupted", { matterPhase: "interrupted", lastViewedAt: 2000 }), "warn", "已中断"],
+    [row("seen", { lastViewedAt: 2000 }), "purple", "已看未处理"],
+    [row("running", { matterPhase: "running" }), "busy", "推进中"],
   ];
+  const inactive = [
+    row("shelved", { disposition: "waiting" }),
+    row("closed", { disposition: "closed" }),
+    row("cancelled", { matterPhase: "cancelled" }),
+  ];
+  for (const [i, [top, tone, label]] of ordered.entries()) {
+    const rows = [...inactive, ...ordered.slice(i).map(([matter]) => matter).reverse()];
+    const summary = computeProjectNavActivityMap(rows).get("p");
+    const [first] = partitionTaskRailMatters(rows).activeOrdered;
+    assert.equal(first.task.id, top.task.id);
+    assert.equal(summary.tone, tone, top.task.id);
+    assert.equal(summary.tone, resolveMatterSidebarStatus(first).statusTone);
+    assert.ok(formatProjectNavStatusSummary(summary).startsWith(`${i === 0 ? 2 : 1} 项${label}`));
+  }
+  assert.equal(computeProjectNavActivityMap(inactive).size, 0);
+  assert.equal(formatProjectNavStatusSummary(undefined), "");
+});
 
-  const activity = computeProjectNavActivityMap(matters);
-
-  assert.deepEqual(activity.get("proj:running"), {
-    state: "running",
-    pendingCount: 0,
-    runningCount: 2,
-  });
-  assert.deepEqual(activity.get("proj:pending"), {
-    state: "pending",
-    pendingCount: 1,
-    runningCount: 0,
-  });
-  assert.deepEqual(activity.get("proj:both"), {
-    state: "pending",
-    pendingCount: 1,
-    runningCount: 1,
-  });
-  assert.equal(activity.get("proj:idle"), undefined);
-
-  assert.equal(formatProjectNavStatusSummary(activity.get("proj:running")), "2 项运行中");
-  assert.equal(formatProjectNavStatusSummary(activity.get("proj:pending")), "1 项待确认");
-  assert.equal(formatProjectNavStatusSummary(activity.get("proj:both")), "1 项待确认 · 1 项运行中");
-  assert.equal(formatProjectNavStatusSummary(activity.get("proj:idle")), "");
+test("project status and tooltip follow view receipts independently of other projects", () => {
+  const reply = makeMatter("reply", { task: { projectId: "a" } });
+  const others = [
+    makeMatter("running", { task: { projectId: "a" }, matterPhase: "running" }),
+    makeMatter("approval", { task: { projectId: "b" }, pendingDecisionCount: 1 }),
+    makeMatter("queued", { task: { projectId: "c", cloudQueued: true }, disposition: "in_progress" }),
+    makeMatter("unassigned", { pendingDecisionCount: 1 }),
+  ];
+  const before = computeProjectNavActivityMap([...others, reply]);
+  assert.equal(before.size, 3);
+  assert.equal(before.get("a").tone, "ready");
+  assert.equal(formatProjectNavStatusSummary(before.get("a")), "1 项新回复 · 1 项推进中");
+  assert.equal(before.get("b").tone, "warn");
+  assert.equal(before.get("c").tone, "muted");
+  assert.equal(formatProjectNavStatusSummary(before.get("c")), "1 项等待电脑上线");
+  const after = computeProjectNavActivityMap([...others, { ...reply, lastViewedAt: reply.lastDeliveredAt }]);
+  assert.equal(after.get("a").tone, "purple");
+  assert.equal(formatProjectNavStatusSummary(after.get("a")), "1 项已看未处理 · 1 项推进中");
+  const closed = computeProjectNavActivityMap([...others, { ...reply, disposition: "closed" }]);
+  assert.equal(closed.get("a").tone, "busy");
 });
 
 test("sidebar project items use dot slot for live task status instead of project color and numeric badges", () => {
@@ -198,13 +201,16 @@ test("sidebar project items use dot slot for live task status instead of project
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const cssSrc = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
 
-  assert.match(workspaceSrc, /computeProjectNavActivityMap/);
+  assert.match(workspaceSrc, /computeProjectNavActivityMap\(matters\)/);
+  assert.equal(workspaceSrc.match(/const dotStatus = activity\?\.tone \?\? "idle"/g)?.length, 2);
   assert.match(workspaceSrc, /className="pp-project-nav-dot"\s+data-status=\{dotStatus\}/);
   assert.doesNotMatch(workspaceSrc, /pp-project-nav-count/);
   assert.doesNotMatch(workspaceSrc, /pp-project-nav-dot"\s+style=\{\{\s*background:\s*proj\.color/);
 
-  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="running"\]/);
-  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="pending"\]/);
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="busy"\]::after/);
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="warn"\]\s*\{[^}]*--keyline-status-warning-dot/);
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="ready"\]\s*\{[^}]*--keyline-status-success-dot/);
+  assert.match(cssSrc, /\.pp-project-nav-dot\[data-status="purple"\]\s*\{[^}]*--keyline-status-purple-dot/);
   assert.doesNotMatch(cssSrc, /\.pp-project-nav-count\b/);
 });
 
@@ -383,7 +389,7 @@ test("resolveMatterSidebarStatus cleanly separates in_progress (fixed blue), uns
   assert.match(deskCss, /\.pp-phase-pill\[data-tone="purple"\][\s\S]*?--keyline-status-purple/);
   assert.match(deskCss, /\.pp-dot\[data-state="busy"\][\s\S]*?--keyline-status-info-dot/);
   assert.match(deskCss, /\.pp-dot\[data-state="purple"\][\s\S]*?--keyline-status-purple-dot/);
-  assert.match(deskCss, /\.pp-project-nav-dot\[data-status="running"\][\s\S]*?--keyline-status-info-dot/);
+  assert.match(deskCss, /\.pp-project-nav-dot\[data-status="busy"\][\s\S]*?--keyline-status-info-dot/);
   assert.match(deskCss, /\.pp-composer-approval-dock\s*\{[^}]*background:\s*var\(--pp-paper-bg\);/);
   assert.match(ledgerCss, /\.pp-ledger-dot\[data-tone="busy"\][\s\S]*?--keyline-status-info-dot/);
   assert.match(ledgerCss, /\.pp-ledger-done-icon\s*\{[^}]*--keyline-text-secondary/);
@@ -822,9 +828,11 @@ test("manually stopped conversation turn (matterPhase=stopped) stays open in nee
 });
 
 test("a cloud queue receipt is not presented as an active local task", () => {
-  const pending = resolveMatterSidebarStatus(makeMatter("queued", {
+  const queued = makeMatter("queued", {
     disposition: "in_progress", task: { status: "queued", cloudQueued: true },
-  }), "推进中");
+  });
+  const pending = resolveMatterSidebarStatus(queued);
+  assert.equal(resolveMatterStatusIconKind(queued), "waiting");
   assert.equal(pending.iconKind, "waiting");
   assert.equal(pending.statusLabel, "等待电脑上线");
   assert.equal(pending.statusTone, "muted");

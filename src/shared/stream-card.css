@@ -85,9 +85,8 @@
   background: var(--kl-sc-bg-hover);
 }
 
-.kl-sc[data-interactive="true"]:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring, #007aff);
-  outline-offset: -2px;
+.kl-sc[data-interactive="true"]:focus-visible:not([data-active="true"]) {
+  background-color: var(--keyline-state-focus);
 }
 
 .kl-sc[data-active="true"] {
@@ -135,8 +134,7 @@
 }
 
 .kl-sc-primary-trigger:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring, #007aff);
-  outline-offset: 2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .kl-sc-leading {
