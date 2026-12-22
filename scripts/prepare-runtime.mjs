@@ -57,7 +57,10 @@ function downloadNode(triple) {
 }
 
 if (!process.argv.includes("--runner-only")) {
-  if (target === "universal-apple-darwin") {
+  if (process.argv.includes("--macos-both")) {
+    downloadNode("aarch64-apple-darwin");
+    downloadNode("x86_64-apple-darwin");
+  } else if (target === "universal-apple-darwin") {
     const arm = downloadNode("aarch64-apple-darwin");
     const intel = downloadNode("x86_64-apple-darwin");
     execFileSync("lipo", ["-create", arm, intel, "-output", path.join(binaries, "keyline-node-universal-apple-darwin")]);

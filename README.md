@@ -130,6 +130,8 @@ macOS 使用独立原生安装助手，Windows 在首次交互安装时启动 We
 
 ### 正式打包
 
+正式发布请按[桌面发布流程](RELEASE.md)操作，复用主分支 CI 的 Windows 安装包，并在 Mac 上用一条命令构建、验收两种架构。以下单平台命令用于本地检查。
+
 ```sh
 # macOS 本体 .app（本地临时签名，不作为正式安装助手的输入）
 APPLE_SIGNING_IDENTITY=- npm run tauri -- build --bundles app
