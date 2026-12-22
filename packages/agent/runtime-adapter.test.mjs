@@ -2654,7 +2654,7 @@ function isRuntimeMarker(event, marker) {
 
 test("AcpLocalAdapter renews inactivity timeout on session/update, catches silent hangs, enforces hard ceiling, and honors external pause", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-activity-timeout-");
-  trackChildProcesses(t, dir, onCleanup);
+  const children = trackChildProcesses(t, dir, onCleanup);
 
   const mockAcp = join(dir, "mock-acp-timeout.mjs");
   const resumeGate = join(dir, "resume-allowed");
@@ -2748,6 +2748,7 @@ rl.on("line", (line) => {
   // 1. Active streaming (~770ms across 8 ticks) exceeds idleTimeoutMs (500ms) but succeeds cleanly!
   const ev1 = [];
   const active = startTimeoutOnOutput(ev1);
+  let fixture;
   await adapter.run({
     runId: "acp-active-1",
     channelId: "ch-1",
@@ -2762,10 +2763,17 @@ rl.on("line", (line) => {
     idleTimeoutMs: 500,
     timeoutMinFloorMs: 20,
     signal: AbortSignal.timeout(15_000),
-    onTimeoutControlReady: active.onTimeoutControlReady,
+    onTimeoutControlReady(control) {
+      if (control) fixture = children()[0];
+      active.onTimeoutControlReady(control);
+    },
   }, active.onEvent);
   const completed1 = ev1.find((e) => e.type === "completed");
-  assert.ok(completed1, `expected active stream to finish without timing out, events=${JSON.stringify(ev1.filter((e) => e.type === "failed"))}`);
+  assert.ok(completed1, `expected active stream to finish without timing out, diagnostics=${JSON.stringify({
+    pid: fixture?.pid, exitCode: fixture?.exitCode, signal: fixture?.signalCode,
+    updates: ev1.filter((e) => e.type === "text_delta").length,
+    errors: ev1.filter((e) => e.type === "failed" || (e.type === "cli_log" && e.stream === "stderr")).slice(-4),
+  })}`);
   assert.match(completed1.finalText, /step8/);
 
   // 2. Truly silent hang hits idleTimeoutMs (400ms) well before hard total cap (5_000ms)

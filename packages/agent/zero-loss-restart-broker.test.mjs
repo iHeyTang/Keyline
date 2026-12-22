@@ -1029,13 +1029,15 @@ if (n === 1) {
       store2.close();
     });
 
-    const resumed = await waitUntil(() => events2.find((e) => e.ev === "agent-update-resumed"), 3_000).catch((err) => {
+    // Unlike live reattachment this also cold-starts a replacement broker and CLI.
+    // Use the same polling limits as the adjacent restart cases, with no fixed sleep.
+    const resumed = await waitUntil(() => events2.find((e) => e.ev === "agent-update-resumed"), 8_000).catch((err) => {
       throw new Error(`wait1: ${err.message} | events2=${JSON.stringify(events2)} | checkpoint=${JSON.stringify(store2.getPendingPlannedRestartCheckpoint())} | work=${JSON.stringify(engine2.handle("runtime_work_status", {}))}`);
     });
     assert.equal(resumed.payload.reattachedLiveRunsCount ?? 0, 0);
     assert.equal(resumed.payload.resumedCount, 1, "missing broker run must gracefully fall back to Phase 1 auto-resume");
 
-    await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 3_000).catch((err) => {
+    await waitUntil(() => engine2.handle("runtime_work_status", {}).busy === false, 8_000).catch((err) => {
       const snap = store2.snapshot(undefined, channel.id);
       const evs = store2.db.prepare("SELECT kind, payload FROM events ORDER BY seq ASC").all();
       throw new Error(`wait2: ${err.message} | work=${JSON.stringify(engine2.handle("runtime_work_status", {}))} | msgs=${JSON.stringify(snap.messages.map((m) => m.text))} | events=${JSON.stringify(evs.slice(-10))}`);
