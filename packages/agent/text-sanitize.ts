@@ -260,8 +260,16 @@ function summarizeA2UISurfaceToMarkdown(
 
     switch (comp.type) {
       case "Column":
+      case "Grid":
         for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
         break;
+      case "Drawer": {
+        if (!resolveA2UIValue<boolean>(comp.open, dm)) break;
+        const title = (coerceA2UIText(resolveA2UIValue(comp.title, dm)) ?? "").trim();
+        if (title) lines.push(`**${title}**`);
+        for (const cid of Array.isArray(comp.children) ? comp.children : []) visit(cid, nextVisited);
+        break;
+      }
       case "Row": {
         const inlineParts: string[] = [];
         const restIds: string[] = [];
@@ -388,7 +396,8 @@ function summarizeA2UISurfaceToMarkdown(
       case "Table": {
         const rawRows = resolveA2UIValue<Record<string, unknown>[]>(comp.rows, dm);
         const rows = Array.isArray(rawRows) ? rawRows : [];
-        const columns = Array.isArray(comp.columns) ? comp.columns : [];
+        const rawCols = resolveA2UIValue(comp.columns, dm);
+        const columns = Array.isArray(rawCols) ? rawCols : [];
         if (columns.length > 0 && rows.length > 0) {
           const cellText = (raw: unknown): string => (coerceA2UIText(raw) ?? "").replace(/\|/g, "\\|").trim();
           lines.push(`| ${columns.map((c) => coerceA2UIText(c.label) ?? c.key).join(" | ")} |`);
