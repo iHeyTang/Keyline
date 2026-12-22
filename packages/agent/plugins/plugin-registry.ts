@@ -2850,9 +2850,7 @@ export class KeylinePluginRegistry {
             error: `安装包已下载，但未检测到可执行命令「${sidecarSpec.command}」，请检查上方安装日志。`,
           };
         }
-        const detectedVersion = probe.resolvedPath
-          ? await runVersionProbe(probe.resolvedPath).catch(() => undefined)
-          : undefined;
+        const detectedVersion = await runVersionProbe(probe.command, [...probe.argsPrefix, "--version"]).catch(() => undefined);
         this.onLog?.(slug, "info", `Sidecar CLI installed: ${sidecarSpec.command} -> ${probe.resolvedPath ?? ""}`);
         return {
           ok: true,

@@ -2,7 +2,6 @@ import { build } from "esbuild";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 
 const version = "22.23.5";
@@ -15,10 +14,17 @@ const releases = {
 const binaries = path.resolve("src-tauri/binaries");
 const resources = path.resolve("src-tauri/runtime-dist");
 const licenses = path.join(resources, "licenses");
+const npmDirectory = path.join(resources, "npm");
+const npmReleaseFile = ".keyline-node-release";
 mkdirSync(binaries, { recursive: true });
 mkdirSync(licenses, { recursive: true });
 
-function downloadNode(triple) {
+function hasNpmFiles(directory) {
+  return ["bin/npm-cli.js", "lib/cli.js", "node_modules", "package.json", "LICENSE"]
+    .every((file) => existsSync(path.join(directory, file)));
+}
+
+function prepareNode(triple) {
   if (!Object.hasOwn(releases, triple)) throw new Error(`Unsupported runtime target: ${triple}`);
   const [platform, checksum] = releases[triple];
   const windows = platform.startsWith("win-");
@@ -27,10 +33,16 @@ function downloadNode(triple) {
   const binary = path.join(binaries, `keyline-node-${triple}${windows ? ".exe" : ""}`);
   const cacheName = path.join(binaries, `.${filename}.sha256`);
   const nodeLicense = path.join(licenses, "node.txt");
-  if (existsSync(binary) && existsSync(nodeLicense) && existsSync(cacheName)
-    && readFileSync(cacheName, "utf8") === createHash("sha256").update(readFileSync(binary)).digest("hex")) return binary;
+  const cachedNode = existsSync(binary) && existsSync(nodeLicense) && existsSync(cacheName)
+    && readFileSync(cacheName, "utf8") === createHash("sha256").update(readFileSync(binary)).digest("hex");
+  // npm is shared by both architectures of the same Node distribution.
+  const npmRelease = `${version}-${windows ? "win" : "darwin"}`;
+  const npmMarker = path.join(npmDirectory, npmReleaseFile);
+  const cachedNpm = hasNpmFiles(npmDirectory) && existsSync(npmMarker)
+    && readFileSync(npmMarker, "utf8") === npmRelease;
+  if (cachedNode && cachedNpm) return binary;
 
-  const work = mkdtempSync(path.join(tmpdir(), "keyline-node-"));
+  const work = mkdtempSync(path.join(binaries, ".node-"));
   try {
     const archive = path.join(work, filename);
     console.log(`Downloading Node.js ${version} for ${platform}`);
@@ -39,13 +51,25 @@ function downloadNode(triple) {
     const actual = createHash("sha256").update(readFileSync(archive)).digest("hex");
     if (actual !== checksum) throw new Error(`Official Node archive checksum mismatch for ${platform}`);
     const nodeFile = `${stem}/${windows ? "node.exe" : "bin/node"}`;
-    execFileSync("tar", ["-xf", archive, "-C", work, nodeFile, `${stem}/LICENSE`], { stdio: "inherit" });
-    const temporaryBinary = `${binary}.${process.pid}.tmp`;
-    copyFileSync(path.join(work, nodeFile), temporaryBinary);
-    if (!windows) chmodSync(temporaryBinary, 0o755);
-    renameSync(temporaryBinary, binary);
-    copyFileSync(path.join(work, stem, "LICENSE"), nodeLicense);
-    writeFileSync(cacheName, createHash("sha256").update(readFileSync(binary)).digest("hex"));
+    const npmPath = `${stem}/${windows ? "node_modules/npm" : "lib/node_modules/npm"}`;
+    const members = [];
+    if (!cachedNode) members.push(nodeFile, `${stem}/LICENSE`);
+    if (!cachedNpm) members.push(npmPath);
+    execFileSync("tar", ["-xf", archive, "-C", work, ...members], { stdio: "inherit" });
+    if (!cachedNpm) {
+      const extractedNpm = path.join(work, npmPath);
+      if (!hasNpmFiles(extractedNpm)) throw new Error(`Official Node archive is missing npm files for ${platform}`);
+      writeFileSync(path.join(extractedNpm, npmReleaseFile), npmRelease);
+      rmSync(npmDirectory, { recursive: true, force: true });
+      renameSync(extractedNpm, npmDirectory);
+    }
+    if (!cachedNode) {
+      const extractedNode = path.join(work, nodeFile);
+      if (!windows) chmodSync(extractedNode, 0o755);
+      renameSync(extractedNode, binary);
+      copyFileSync(path.join(work, stem, "LICENSE"), nodeLicense);
+      writeFileSync(cacheName, createHash("sha256").update(readFileSync(binary)).digest("hex"));
+    }
     return binary;
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -57,14 +81,14 @@ if (!process.argv.includes("--runner-only")) {
   const target = explicitTarget || process.env.TAURI_ENV_TARGET_TRIPLE
     || execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim();
   if (process.argv.includes("--macos-both")) {
-    downloadNode("aarch64-apple-darwin");
-    downloadNode("x86_64-apple-darwin");
+    prepareNode("aarch64-apple-darwin");
+    prepareNode("x86_64-apple-darwin");
   } else if (target === "universal-apple-darwin") {
-    const arm = downloadNode("aarch64-apple-darwin");
-    const intel = downloadNode("x86_64-apple-darwin");
+    const arm = prepareNode("aarch64-apple-darwin");
+    const intel = prepareNode("x86_64-apple-darwin");
     execFileSync("lipo", ["-create", arm, intel, "-output", path.join(binaries, "keyline-node-universal-apple-darwin")]);
   } else {
-    downloadNode(target);
+    prepareNode(target);
   }
 }
 
