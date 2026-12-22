@@ -1,6 +1,6 @@
 import type { RtcFactory, RtcLink } from "./workspace-rtc.ts";
 
-import { METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure } from "./workspace-quality.ts";
+import { METHOD_METRICS_CAPABILITY, METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure } from "./workspace-quality.ts";
 
 export const TRICKLE_CAPABILITY = "workspace_p2p_trickle.v1";
 export const PEER_CAPABILITY = "workspace_p2p.v1";
@@ -46,7 +46,8 @@ interface Peer {
   deadline: number;
   timer: ReturnType<typeof setTimeout>;
   renewal?: ReturnType<typeof setInterval>;
-  pending: Map<number, (reply?: Reply) => void>;
+  pending: Map<number, { method: string; finish(reply?: Reply): void }>;
+  mobileViewer?: boolean;
   running: number;
   uploading: number;
   receiptKey: string;
@@ -93,6 +94,13 @@ export class WorkspacePeers {
   private lastNetworkChange?: number;
   private lastFastRecovery?: number;
   private outgoing?: Peer;
+  private mobileViewer = false;
+
+  setMobileViewer(enabled: boolean) {
+    if (this.mobileViewer === enabled) return;
+    this.mobileViewer = enabled;
+    if (this.outgoing?.ready) this.send(this.outgoing, { type: "viewer", mobile: enabled });
+  }
   private incoming = new Map<string, Peer>();
   private journals = new Map<string, Journal>();
   private retry?: ReturnType<typeof setTimeout>;
@@ -106,7 +114,7 @@ export class WorkspacePeers {
   configure(welcome: Fields) {
     this.reset();
     const capabilities = Array.isArray(welcome.capabilities) ? welcome.capabilities : [];
-    this.quality.configure(capabilities.includes(METRICS_CAPABILITY));
+    this.quality.configure(capabilities.includes(METRICS_CAPABILITY), capabilities.includes(METHOD_METRICS_CAPABILITY));
     this.trickleEnabled = capabilities.includes(TRICKLE_CAPABILITY);
     if (Array.isArray(welcome.capabilities) && welcome.capabilities.includes(PEER_CAPABILITY)
         && Array.isArray(welcome.workspaceIceServers)) {
@@ -224,7 +232,7 @@ export class WorkspacePeers {
     clearInterval(peer.renewal);
     if (notify) this.signal(peer, "close");
     peer.link.close();
-    for (const resolve of peer.pending.values()) resolve();
+    for (const request of peer.pending.values()) request.finish();
     if (peer.caller && this.target === peer.device && reason !== "cancelled" && this.options.allowed()) {
       if (peer.ready) this.quality.fallback();
       else this.quality.failed(reason);
@@ -261,7 +269,7 @@ export class WorkspacePeers {
       const started = Date.now();
       const link = this.options.create({
         iceServers: this.ice,
-        onOpen: () => { if (peer && this.active(peer) && peer.caller) this.send(peer, { type: "hello" }); },
+        onOpen: () => { if (peer && this.active(peer) && peer.caller) this.send(peer, { type: "hello", mobile: this.mobileViewer }); },
         onMessage: data => { if (peer && this.active(peer)) this.receive(peer, data); },
         ...(trickle ? { onCandidate: (candidate: string) => { if (peer) this.candidate(peer, candidate); } } : {}),
         onClose: reason => { if (peer) this.drop(peer, true, reason); },
@@ -322,7 +330,7 @@ export class WorkspacePeers {
     try {
       const wire = JSON.stringify(msg);
       if (peer.link.send(wire)) {
-        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes", wire);
+        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes", wire, msg.method, true);
         return true;
       }
     } catch { /* The relay can still serve this request. */ }
@@ -345,6 +353,7 @@ export class WorkspacePeers {
         detach(peer.renewal);
       } else if (!peer.caller && msg.type === "hello" && this.journals.size < 32) {
         peer.receiptKey = crypto.randomUUID();
+        peer.mobileViewer = msg.mobile === true;
         this.journals.set(peer.receiptKey, { peerId: peer.id, lastWrite: 0, results: new Map() });
         if (!this.send(peer, { type: "ready", key: peer.receiptKey })) return;
       } else return;
@@ -353,13 +362,19 @@ export class WorkspacePeers {
       return;
     }
     if (peer.caller) {
-      if (msg.type === "event" || msg.type === "reply") this.quality.traffic("directBytes", data);
+      if (msg.type === "event") this.quality.traffic("directBytes", data, "event", true);
+      if (msg.type === "reply") this.quality.traffic("directBytes", data,
+        typeof msg.id === "number" ? peer.pending.get(msg.id)?.method : undefined);
       if (msg.type === "event" && typeof msg.event === "string" && liveEvents.has(msg.event)) {
         this.options.event({ type: "rpc:event", sourceDeviceId: peer.device, event: msg.event, payload: msg.payload });
       } else if (msg.type === "reply" && typeof msg.id === "number" && typeof msg.ok === "boolean") {
-        peer.pending.get(msg.id)?.(msg.ok ? { ok: true, result: msg.result }
+        peer.pending.get(msg.id)?.finish(msg.ok ? { ok: true, result: msg.result }
           : { ok: false, error: String(msg.error || uncertain) });
       }
+      return;
+    }
+    if (msg.type === "viewer") {
+      peer.mobileViewer = msg.mobile === true;
       return;
     }
     if (msg.type === "ack" && typeof msg.id === "number") {
@@ -429,21 +444,21 @@ export class WorkspacePeers {
       const timer = setTimeout(() => {
         // One slow read is not proof the link is down. Fall back for that
         // read alone. The transport detects silent peers independently.
-        if (reads.has(method)) peer.pending.get(id)?.();
+        if (reads.has(method)) peer.pending.get(id)?.finish();
         else this.drop(peer);
       }, timeout);
       detach(timer);
-      peer.pending.set(id, reply => {
+      peer.pending.set(id, { method, finish: reply => {
         clearTimeout(timer);
         if (uploading) peer.uploading--;
         peer.pending.delete(id);
         peer.link.setAwaitingReply?.(peer.pending.size > 0 && !peer.uploading);
         resolve(reply);
-      });
+      } });
     });
     peer.link.setAwaitingReply?.(!peer.uploading);
     if (!this.send(peer, { type: "call", id, method, args })) {
-      peer.pending.get(id)?.();
+      peer.pending.get(id)?.finish();
       // A send can throw after partially enqueueing. Ask for a receipt
       // before replaying any potentially accepted mutation.
       if (reads.has(method)) return;
@@ -468,6 +483,9 @@ export class WorkspacePeers {
     if (viewers !== 1 || this.incoming.size !== 1) return false;
     const peer = this.incoming.values().next().value!;
     if (!peer.ready) return false;
+    // The mobile shell consumes snapshot notifications only. Acknowledge locally
+    // so unused cumulative text is not routed back over the relay.
+    if (peer.mobileViewer && event === "agent-delta") return true;
     if (event === "agent-event") {
       event = "conversation-updated";
       payload = isObject(payload) && typeof payload.channelId === "string" ? { channelId: payload.channelId } : {};

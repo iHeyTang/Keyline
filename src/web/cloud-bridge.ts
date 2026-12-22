@@ -285,11 +285,12 @@ export class CloudWebBridge {
     },
     event: frame => {
       this.handleWsFrame(frame);
-      if (frame.event === "conversation-updated" && !this.peerRefresh) {
+      // Mobile subscribes to scoped conversation updates directly.
+      if (!this.mobileViewer && frame.event === "conversation-updated" && !this.peerRefresh) {
         const epoch = this.workstationEpoch;
         this.peerRefresh = window.setTimeout(() => {
           this.peerRefresh = undefined;
-          if (epoch === this.workstationEpoch) this.handleWsFrame({
+          if (!this.mobileViewer && epoch === this.workstationEpoch) this.handleWsFrame({
             type: "workspace:updated", sourceDeviceId: frame.sourceDeviceId, changedTypes: ["live_state"],
           });
         }, 450);
@@ -299,6 +300,21 @@ export class CloudWebBridge {
   });
   private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
+  private mobileViewer = false;
+
+  setMobileViewer(enabled: boolean) {
+    this.mobileViewer = enabled;
+    this.peers.setMobileViewer(enabled);
+    this.updateViewerMode();
+  }
+
+  private updateViewerMode() {
+    // Older servers ignore the optional field. It applies to this socket only.
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "ping", mobileViewer: this.mobileViewer }));
+    }
+  }
+
   private heartbeatTimer: number | null = null;
   private snapshotRequests = new Map<string, Promise<unknown>>();
   private snapshotRefreshTimers = new Map<string, number>();
@@ -833,7 +849,7 @@ export class CloudWebBridge {
     return this.refreshInFlight;
   }
 
-  async authedJson<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
+  async authedJson<T>(path: string, init: RequestInit & { timeoutMs?: number } = {}, rpcMethod?: string): Promise<T> {
     const active = await this.ensureFreshSession();
     const isCurrent = () => this.session?.user.id === active.user.id && this.session.deviceId === active.deviceId;
     const send = (token: string) => rawRequest<T>(path, {
@@ -841,8 +857,8 @@ export class CloudWebBridge {
       headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${token}` },
     }, path === "/v1/workspace/rpc" ? text => {
       if (!isCurrent()) return;
-      if (typeof init.body === "string") this.peers.quality.traffic("relayBytes", init.body);
-      this.peers.quality.traffic("relayBytes", text);
+      if (typeof init.body === "string") this.peers.quality.traffic("relayBytes", init.body, rpcMethod, true);
+      this.peers.quality.traffic("relayBytes", text, rpcMethod);
     } : undefined).catch(err => {
       if (isCurrent() && err instanceof CloudApiError && err.code === "CLOUD_SERVICE_REQUIRED") {
         this.accessRequest++;
@@ -935,7 +951,7 @@ export class CloudWebBridge {
       }
       const response = await this.authedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
         method: "POST", body: JSON.stringify({ method: name, args: parameters }),
-      });
+      }, name);
       assertCurrent();
       return response.result;
     };
@@ -1012,7 +1028,7 @@ export class CloudWebBridge {
     if (!uploadRes.ok) {
       throw new Error(tr("附件上传失败 (HTTP {status})", "Attachment upload failed (HTTP {status})", { status: uploadRes.status }));
     }
-    this.peers.quality.traffic("relayBytes", file.size);
+    this.peers.quality.traffic("relayBytes", file.size, "attachment", true);
     return {
       attachmentId: presigned.attachmentId,
       filename: filename || "attachment.bin",
@@ -1349,6 +1365,8 @@ export class CloudWebBridge {
   }
 
   private clearTimers(): void {
+    if (this.peerRefresh !== undefined) window.clearTimeout(this.peerRefresh);
+    this.peerRefresh = undefined;
     this.peers.reset();
     if (this.connectTimer !== null) {
       window.clearTimeout(this.connectTimer);
@@ -1405,6 +1423,7 @@ export class CloudWebBridge {
     }
     if (type === "welcome") {
       this.peers.configure(msg);
+      if (this.mobileViewer) this.updateViewerMode();
       if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
       else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
       if (Array.isArray(msg.devices)) {
@@ -1447,7 +1466,7 @@ export class CloudWebBridge {
       if (!msg.sourceDeviceId || msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;
       // A remote machine cannot replace the signed-in web session's own device list.
       if (msg.event === "cloud-state-update") return;
-      if (wire) this.peers.quality.traffic("relayBytes", wire);
+      if (wire) this.peers.quality.traffic("relayBytes", wire, "event", type === "rpc:event" || msg.chunkIndex === 0);
     }
 
     if (type === "workspace:updated") {

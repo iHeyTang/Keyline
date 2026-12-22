@@ -912,8 +912,9 @@ export class KeylineCloudService {
       throw err;
     }
     if (path === "/v1/workspace/rpc") {
-      this.peers.quality.traffic("relayBytes", body ?? "");
-      this.peers.quality.traffic("relayBytes", text);
+      const method = (init.body as { method?: unknown } | undefined)?.method;
+      this.peers.quality.traffic("relayBytes", body ?? "", method, true);
+      this.peers.quality.traffic("relayBytes", text, method);
     }
     return json as T;
   }
@@ -1350,7 +1351,7 @@ export class KeylineCloudService {
         args.attachments = await remoteWorkspaceAttachments(args.attachments, async file => {
           ensureTarget();
           const result = await this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
-          this.peers.quality.traffic("relayBytes", file.data.byteLength);
+          this.peers.quality.traffic("relayBytes", file.data.byteLength, "attachment", true);
           return result;
         });
         ensureTarget();
@@ -1984,7 +1985,7 @@ export class KeylineCloudService {
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
       if (msg.sourceDeviceId && msg.sourceDeviceId === this.remoteWatch?.targetDeviceId
           && (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event"))) {
-        this.peers.quality.traffic("relayBytes", raw);
+        this.peers.quality.traffic("relayBytes", raw, "event", type === "rpc:event" || msg.chunkIndex === 0);
       }
       this.receiveRemoteEvent(msg);
       return;
