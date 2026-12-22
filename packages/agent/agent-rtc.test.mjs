@@ -140,6 +140,62 @@ test("multiple local STUN routes yield IPv4 and IPv6 candidates despite a silent
   await both.promise;
 });
 
+test("a full-ICE answer keeps UDP checks for when the caller can receive them, even with a silent STUN route", {
+  timeout: 12_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
+}, async t => {
+  const caller = agentRtc({ iceServers: [], onOpen() {}, onMessage() {}, onClose() {} });
+  t.after(() => caller.close());
+  const offer = await caller.offer();
+  const host = /^a=candidate:\S+ 1 udp \d+ (\d+\.\d+\.\d+\.\d+) \d+ typ host/m.exec(offer)?.[1];
+  if (!host) return t.skip("No local IPv4 candidate");
+
+  // Replace the caller's candidates with one local UDP sink. It records
+  // the first connectivity check without answering it or running a relay.
+  const sink = createSocket("udp4");
+  sink.bind(0, host);
+  await once(sink, "listening");
+  t.after(() => sink.close());
+  const firstCheck = once(sink, "message").then(([data]) => {
+    assert.equal(data.readUInt16BE(0), 1); // STUN Binding request
+    return performance.now();
+  });
+  const localOffer = offer.replace(/^a=candidate:.*\r?\n/gm, "").replace(
+    /^m=application.*\r?\n/m,
+    `$&a=candidate:qa 1 udp 2122260223 ${host} ${sink.address().port} typ host\r\n`,
+  );
+  const receiver = agentRtc({
+    iceServers: [await localStun(t, "udp4"), await localStun(t, "udp4", "192.0.2.25")],
+    iceTcp: "passive", onOpen() {}, onMessage() {}, onClose() {},
+  });
+  t.after(() => receiver.close());
+  const answer = await receiver.answer(localOffer);
+  const answerAt = performance.now();
+  assert.match(answer, /^a=candidate:.* 192\.0\.2\.25 \d+ typ srflx/m);
+  assert.match(answer, / tcptype passive/);
+  const lead = answerAt - await firstCheck;
+  assert.ok(Math.abs(lead) < 250, `first check led the answer by ${Math.round(lead)} ms`);
+});
+
+test("closing a full-ICE retry cancels the pending answer while STUN is gathering", {
+  timeout: 10_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
+}, async t => {
+  const stun = createSocket("udp4");
+  stun.bind(0, "127.0.0.1");
+  await once(stun, "listening");
+  t.after(() => stun.close());
+  const caller = agentRtc({ iceServers: [], onOpen() {}, onMessage() {}, onClose() {} });
+  const receiver = agentRtc({
+    iceServers: ["stun:127.0.0.1:" + stun.address().port],
+    iceTcp: "passive", onOpen() {}, onMessage() {}, onClose() {},
+  });
+  t.after(() => { caller.close(); receiver.close(); });
+  const gathering = once(stun, "message");
+  const cancelled = assert.rejects(receiver.answer(await caller.offer()), /closed/i);
+  await gathering;
+  receiver.close();
+  await cancelled;
+});
+
 test("a full-ICE retry can pass DTLS and data over TCP alone, and closes the listener with the session", {
   timeout: 14_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
 }, async t => {
@@ -151,7 +207,7 @@ test("a full-ICE retry can pass DTLS and data over TCP alone, and closes the lis
     onOpen: () => caller.send("request"), onMessage: roundtrip.resolve, onClose() {},
   });
   const receiver = agentRtc({
-    iceServers: [], iceTcp: "passive",
+    iceServers: [await localStun(t, "udp4", "192.0.2.25")], iceTcp: "passive",
     onOpen() {}, onMessage: data => receiver.send("echo:" + data), onClose() {},
   });
   const close = () => { caller.close(); receiver.close(); };
