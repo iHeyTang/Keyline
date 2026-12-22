@@ -100,6 +100,7 @@ import { useConversationBrowserExtension } from "./ConversationBrowserExtension"
 import { CapabilityPanel } from "./CapabilityPanel";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
+import { useToolConversationActions } from "./ToolConversationContext";
 import { formatToolTaskReference, parseToolTaskReference } from "../shared/tool-task-reference";
 import type { ToolViewContext } from "../shared/tool-view-context";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
@@ -553,6 +554,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   onConsumeBrowserReveal,
   browserOccluded = false,
   tools = [],
+  workspaceOrgId,
+  controlledCompanionTool,
+  onCompanionToolChange,
   companionToolRequest,
   onConsumeCompanionToolRequest,
   onMountedMatterChange,
@@ -648,6 +652,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   onConsumeBrowserReveal?: () => void;
   browserOccluded?: boolean;
   tools?: readonly ToolRegistryRecord[];
+  workspaceOrgId?: string;
+  controlledCompanionTool?: ConversationSidebarToolHandoff | null;
+  onCompanionToolChange?: (next: ConversationSidebarToolHandoff | null) => void;
   companionToolRequest?: MatterCompanionToolRequest | null;
   onConsumeCompanionToolRequest?: (nonce: number) => void;
   onMountedMatterChange?: (matterId: string | null) => void;
@@ -655,11 +662,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   onToolsChanged?: () => void;
 }) {
   const { tr, locale, isEn } = useI18n();
+  const toolConversationActions = useToolConversationActions();
   const { xray, index: navigation, gap, jumpToTurn, loadNewer, loadOlder: onLoadEarlier } =
     useMatterHistory(liveXray, loadLiveEarlier);
   const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
   const matterId = matter?.task.id;
-  const matterOrgId = matter?.task.orgId;
+  const matterOrgId = matter?.task.orgId ?? workspaceOrgId;
   const matterScope = matterId ? "task:" + matterId : undefined;
   const scopedCompanionToolRequest = companionToolRequest && companionToolRequest.matterId === matterId
     && (!companionToolRequest.returnOrgId || companionToolRequest.returnOrgId === matterOrgId)
@@ -836,9 +844,15 @@ export const MatterXrayView = memo(function MatterXrayView({
     matterId: string;
     handoff: ConversationSidebarToolHandoff;
   } | null>(null);
-  const companionToolHandoff = selectedCompanionTool && selectedCompanionTool.matterId === matterId
-    ? selectedCompanionTool.handoff
-    : null;
+  const toolControlled = !embedded && controlledCompanionTool !== undefined;
+  const currentTool = toolControlled
+    ? controlledCompanionTool
+    : selectedCompanionTool?.matterId === matterId ? selectedCompanionTool?.handoff : null;
+  const companionToolHandoff = useMemo(() => {
+    if (!currentTool || !matterScope || (currentTool.returnOrgId && currentTool.returnOrgId !== matterOrgId)
+      || (currentTool.returnScope && currentTool.returnScope !== matterScope)) return null;
+    return { ...currentTool, returnScope: matterScope, returnOrgId: matterOrgId };
+  }, [currentTool, matterScope, matterOrgId]);
   const taskSidebar = useConversationSidebar({
     widthStorageKey: "keyline.paperclip.taskRailWidth",
     defaultWidth: 360,
@@ -1189,11 +1203,10 @@ export const MatterXrayView = memo(function MatterXrayView({
     handoff?: Omit<ConversationSidebarToolHandoff, "toolId">,
   ) => {
     if (!matterId) return;
-    setSelectedCompanionTool({
-      matterId,
-      handoff: { toolId, ...handoff, returnScope: matterScope, returnOrgId: matterOrgId },
-    });
-  }, [matterId, matterScope, matterOrgId]);
+    const next = { toolId, ...handoff, returnScope: matterScope, returnOrgId: matterOrgId };
+    if (toolControlled) onCompanionToolChange?.(next);
+    else setSelectedCompanionTool({ matterId, handoff: next });
+  }, [matterId, matterScope, matterOrgId, toolControlled, onCompanionToolChange]);
 
   const handleReferenceToolView = useCallback((tool: ToolRegistryRecord, context: ToolViewContext) => {
     if (!matterScope || matterScopeRef.current !== matterScope) return;
@@ -1213,6 +1226,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const taskToolsExt = useConversationToolsExtension({
     tools,
+    taskPickerScope: embedded ? undefined : matterScope,
     selectedToolId: companionToolHandoff?.toolId ?? null,
     toolHandoff: companionToolHandoff,
     onSelectToolId: handleSelectCompanionTool,
@@ -1233,17 +1247,22 @@ export const MatterXrayView = memo(function MatterXrayView({
       return;
     }
     const isSameTool = taskToolsExt.activeTool?.id === requestedTool.id;
-    if (request.toggle && taskSidebarOpenRef.current && taskSidebarExtRef.current === "tools" && isSameTool) {
+    const revealTool = !initialDocumentId && !initialArtifactId && !browserRevealRequest;
+    taskToolsExt.dismissPicker();
+    if (revealTool && request.toggle && taskSidebarOpenRef.current && taskSidebarExtRef.current === "tools" && isSameTool) {
       taskSidebar.setOpen(false);
     } else {
       if (!isSameTool || request.initialInput) {
         handleSelectCompanionTool(requestedTool.id, { initialInput: request.initialInput, nonce: request.nonce });
       }
-      taskSidebar.openExtension("tools");
+      if (revealTool) taskSidebar.openExtension("tools");
     }
     onConsumeCompanionToolRequest?.(request.nonce);
   }, [
     scopedCompanionToolRequest,
+    initialDocumentId,
+    initialArtifactId,
+    browserRevealRequest,
     embedded,
     matterId,
     onConsumeCompanionToolRequest,
@@ -1251,6 +1270,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskSidebar.openExtension,
     taskSidebar.setOpen,
     taskToolsExt.activeTool?.id,
+    taskToolsExt.dismissPicker,
     tools,
   ]);
 
@@ -1274,13 +1294,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       onMountedMatterChangeRef.current?.(null);
     };
   }, [embedded, matterId]);
-
-  useEffect(() => {
-    if (!taskToolsExt.extension && taskSidebar.activeExtensionId === "tools"
-      && !scopedCompanionToolRequest && !sourceTool) {
-      taskSidebar.setActiveExtensionId("overview");
-    }
-  }, [taskSidebar.activeExtensionId, taskSidebar.setActiveExtensionId, taskToolsExt.extension, scopedCompanionToolRequest, sourceTool]);
 
   const matterDocsForSidebar = useMemo(() => xray?.documents ?? [], [xray?.documents]);
   const taskFilesRefreshToken = matter
@@ -3929,6 +3942,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
       {/* Pinned Thread Composer */}
       <div className="pp-task-thread-composer">
+        {embedded && toolConversationActions}
         <StagedActionsPanel
           className="pp-matter-staged-panel"
           matterId={matter.task.id}
@@ -4446,7 +4460,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     return (
       <div className="pp-xray-embedded" aria-label={tr("任务详情：{title}", "Task details: {title}", { title: matter.task.title })}>
         <header className="pp-xray-embedded-head">
-          <div className="pp-xray-embedded-head-main">
+          {!toolConversationActions && <div className="pp-xray-embedded-head-main">
             {onBack && (
               <Tooltip content={tr("返回任务列表", "Back to tasks")} placement="down" renderAnchor={(props) => (
                 <button
@@ -4625,7 +4639,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {viewerRole === "owner" ? tr("负责人", "Lead") : tr("参与", "Participant")}
               </span>
             )}
-          </div>
+          </div>}
           <div className="pp-xray-embedded-head-actions">
             {(matterDocs.length > 0 || docSidebarOpen || embeddedPreviewArtifact) && (
               <button
@@ -4670,7 +4684,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {tr("重启", "Restart")}
               </button>
             )}
-            {onDeleteTask && (
+            {!toolConversationActions && onDeleteTask && (
               <Tooltip content={tr("删除任务", "Delete task")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
@@ -4686,7 +4700,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </button>
               )} />
             )}
-            {onOpenFullPage && (
+            {!toolConversationActions && onOpenFullPage && (
               <Tooltip content={tr("在任务页打开", "Open in Tasks")} placement="down" renderAnchor={(props) => (
                 <button
                   {...props}
@@ -4844,6 +4858,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskOverviewExtension,
     taskFilesExtension,
     taskBrowserExt.extension,
+    ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
     ...taskCapabilities.views.map(view => ({
       id: "resource:" + view.slug + ":" + view.id,
       label: view.title,
@@ -4867,7 +4882,6 @@ export const MatterXrayView = memo(function MatterXrayView({
         />
       ),
     } satisfies ConversationSidebarExtension)),
-    ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
     ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
       id: `plugin:${panel.pluginSlug}:${panel.panelId}`,
       label: panel.title,

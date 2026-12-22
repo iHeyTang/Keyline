@@ -302,10 +302,10 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.match(autoSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
   assert.match(autoSrc, /<ProjectWikiHeaderButton/);
 
-  // AgentWorkspaceWindow lifts task sidebar session state (collapsed by default) so sidebar survives task/wiki switches
-  assert.match(workspaceSrc, /const \[taskSidebarOpen, setTaskSidebarOpen\] = useState\(false\);/);
-  assert.match(workspaceSrc, /sidebarOpen=\{taskSidebarOpen\}/);
-  assert.match(workspaceSrc, /sidebarExtensionId=\{taskSidebarExtensionId\}/);
+  // Each task's sidebar survives workspace and wiki switches independently.
+  assert.match(workspaceSrc, /workbench\.taskSidebars\.get\(matterId\) \?\? defaultTaskSidebar/);
+  assert.match(workspaceSrc, /sidebarOpen=\{!embedded && taskSidebar\.open\}/);
+  assert.match(workspaceSrc, /sidebarExtensionId=\{taskSidebar\.extensionId\}/);
 
   // WorkspaceBottomDrawer tracks request settlement to avoid flashing stale plugin badges/panels on task switch
   assert.match(drawerSrc, /const isSettled = state\.key === contextKey;/);
