@@ -193,13 +193,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     const out: MobileUploadedAttachment[] = [];
     for (const file of Array.from(files).slice(0, 6)) {
       const mimeType = file.type || "application/octet-stream";
-      const uploaded = await cloudBridge.uploadRelayAttachment(file, file.name || "attachment", mimeType);
-      out.push({
-        cloudAttachmentId: uploaded.attachmentId,
-        name: uploaded.filename,
-        mimeType: uploaded.mimeType,
-        sizeBytes: uploaded.sizeBytes,
-      });
+      out.push(await cloudBridge.prepareWorkspaceAttachment(file, file.name || "attachment", mimeType));
     }
     return out;
   }, []);

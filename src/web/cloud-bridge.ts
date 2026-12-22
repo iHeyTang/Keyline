@@ -1,7 +1,9 @@
+import { WorkspacePeers } from "../shared/workspace-peers.ts";
+import { browserRtc } from "./browser-rtc.ts";
 import { OFFLINE_WORKSPACE_METHODS } from "../shared/remote-commands.ts";
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
-import { DEFAULT_CHANNEL_ID, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
+import { DEFAULT_CHANNEL_ID, MAX_UPLOAD_BYTES, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
 import { deviceDisplayName, isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
@@ -52,6 +54,7 @@ export interface CloudDevice {
   capabilities?: {
     supportsWorkstation?: boolean;
     supportsRpcTunnel?: boolean;
+    supportedFeatures?: string[];
     isWebClient?: boolean;
     engines?: Array<{ id: string; name: string; available: boolean }>;
     agents?: Array<{ id: string; name: string; slug: string; role?: string }>;
@@ -232,6 +235,19 @@ function snapshotRequestKey(args: Record<string, unknown>): string {
   ]);
 }
 
+type DraftFile = { localFile?: Blob; base64?: string; name: string; mimeType: string };
+
+function hasLocalFiles(value: unknown): value is DraftFile[] {
+  return Array.isArray(value) && value.some(item => item?.localFile instanceof Blob);
+}
+
+// Base64 inputs share a single per-message budget on the host. Check this
+// before allocating a second copy of a multi-file draft in a mobile tab.
+function inlineBytes(file: DraftFile) {
+  if (file.localFile instanceof Blob) return file.localFile.size;
+  return typeof file.base64 === "string" ? Math.floor(file.base64.replace(/=+$/, "").length * 3 / 4) : 0;
+}
+
 export class CloudWebBridge {
   private meta: CloudMetaResponse | null = null;
   private session: StoredSession | null = null;
@@ -242,6 +258,7 @@ export class CloudWebBridge {
   private deviceListFailed = false;
   private deviceRequest = 0;
   private workstationEpoch = 0;
+  private bundleSequence = 0;
   private personalCloudEnabled?: boolean;
   private accessRequest = 0;
   private accessFailed = false;
@@ -254,6 +271,29 @@ export class CloudWebBridge {
   private cachedSnapshot: CloudBridgeSnapshot | null = null;
 
   private ws: WebSocket | null = null;
+  private peerRefresh?: number;
+  private readonly peers = new WorkspacePeers({
+    create: browserRtc,
+    allowed: () => !!this.session && this.ws?.readyState === 1 && this.personalCloudEnabled === true
+      && typeof globalThis.RTCPeerConnection === "function",
+    signal: frame => {
+      if (this.ws?.readyState !== 1) return false;
+      try { this.ws.send(JSON.stringify(frame)); return true; } catch { return false; }
+    },
+    event: frame => {
+      this.handleWsFrame(frame);
+      if (frame.event === "conversation-updated" && !this.peerRefresh) {
+        const epoch = this.workstationEpoch;
+        this.peerRefresh = window.setTimeout(() => {
+          this.peerRefresh = undefined;
+          if (epoch === this.workstationEpoch) this.handleWsFrame({
+            type: "workspace:updated", sourceDeviceId: frame.sourceDeviceId, changedTypes: ["live_state"],
+          });
+        }, 450);
+      }
+    },
+    refresh: sourceDeviceId => this.handleWsFrame({ type: "workspace:updated", sourceDeviceId, changedTypes: ["reconnect"] }),
+  });
   private connectTimer: number | null = null;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
@@ -365,6 +405,9 @@ export class CloudWebBridge {
 
   private resetWorkspaceReads(): void {
     this.workstationEpoch++;
+    if (this.peerRefresh !== undefined) window.clearTimeout(this.peerRefresh);
+    this.peerRefresh = undefined;
+    this.peers.select();
     this.snapshotRequests.clear();
     this.eventChunks.clear();
     for (const timer of this.snapshotRefreshTimers.values()) window.clearTimeout(timer);
@@ -392,6 +435,7 @@ export class CloudWebBridge {
     this.deviceListFailed = false;
     const selected = computers.find(d => d.deviceId === this.workstationId);
     if (previous?.online !== selected?.online) {
+      this.bundleSequence++;
       this.workspaceOffline = undefined;
       this.lastRecordAt = undefined;
       if (!selected || !previous) this.resetWorkspaceReads();
@@ -482,6 +526,7 @@ export class CloudWebBridge {
 
   private emitState(): void {
     this.cachedSnapshot = null;
+    this.peers.select(this.getWorkstation().workstation ?? undefined);
     for (const listener of this.stateListeners) {
       listener();
     }
@@ -848,12 +893,54 @@ export class CloudWebBridge {
 
   private async requestWorkspaceRpc<T>(method: string, args: Record<string, unknown>): Promise<T> {
     const assertCurrent = this.captureWorkstation();
-    const res = await this.authedJson<{ ok: boolean; result: T; message?: string }>("/v1/workspace/rpc", {
-      method: "POST",
-      body: JSON.stringify({ method, args }),
-    });
+    const bundleSequence = method === "channel_workspace_bundle" ? ++this.bundleSequence : undefined;
+    const { targetDeviceId, ...payload } = args;
+    const device = String(targetDeviceId);
+    const relay = async (name: string, data: Record<string, unknown>) => {
+      assertCurrent();
+      const parameters: Record<string, unknown> = { ...data, targetDeviceId };
+      if (hasLocalFiles(data.attachments)) {
+        const files = [];
+        for (const item of data.attachments) {
+          if (!(item.localFile instanceof Blob)) {
+            files.push(item);
+            continue;
+          }
+          const upload = await this.uploadRelayAttachment(item.localFile, item.name, item.mimeType);
+          assertCurrent();
+          files.push({ cloudAttachmentId: upload.attachmentId, name: item.name, mimeType: item.mimeType });
+        }
+        parameters.attachments = files;
+      }
+      const response = await this.authedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
+        method: "POST", body: JSON.stringify({ method: name, args: parameters }),
+      });
+      assertCurrent();
+      return response.result;
+    };
+    let directArgs = payload;
+    const tryDirect = this.peers.isDirect(device) && (!hasLocalFiles(payload.attachments)
+      || payload.attachments.reduce((n, item) => n + inlineBytes(item), 0) <= MAX_UPLOAD_BYTES);
+    if (tryDirect && hasLocalFiles(payload.attachments)) {
+      const files = [];
+      for (const item of payload.attachments) {
+        if (item.localFile instanceof Blob) {
+          const bytes = new Uint8Array(await item.localFile.arrayBuffer());
+          let binary = "";
+          for (let i = 0; i < bytes.length; i += 32_768) binary += String.fromCharCode(...bytes.subarray(i, i + 32_768));
+          files.push({ name: item.name, mimeType: item.mimeType, base64: btoa(binary) });
+        } else files.push(item);
+      }
+      assertCurrent();
+      directArgs = { ...payload, attachments: files };
+    }
+    // In case the channel fails before delivery, keep the original file handles
+    // available for the regular signed upload. A receipt lookup has no files.
+    const direct = tryDirect ? this.peers.request(device, method, directArgs,
+      (name, params) => relay(name, name === method ? payload : params)) : undefined;
+    const res = { result: await (direct ?? relay(method, payload)) as T };
     assertCurrent();
-    if (method === "channel_workspace_bundle" && res.result) {
+    if (bundleSequence === this.bundleSequence && res.result) {
       const bundle = res.result as { lastRecordAt?: number; workspaceOffline?: boolean };
       const timestamp = Number.isFinite(bundle.lastRecordAt) ? bundle.lastRecordAt : undefined;
       if (timestamp !== this.lastRecordAt || this.workspaceOffline !== bundle.workspaceOffline) {
@@ -863,6 +950,16 @@ export class CloudWebBridge {
       }
     }
     return res.result;
+  }
+
+  async prepareWorkspaceAttachment(file: Blob, name: string, mimeType: string) {
+    const device = this.getWorkstation().workstation;
+    if (device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
+      // Drafts are memory-only and scoped to one account and workstation.
+      return { cloudAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
+    }
+    const uploaded = await this.uploadRelayAttachment(file, name, mimeType);
+    return { cloudAttachmentId: uploaded.attachmentId, name: uploaded.filename, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes };
   }
 
   async uploadRelayAttachment(file: Blob, filename: string, mimeType: string): Promise<{
@@ -884,12 +981,11 @@ export class CloudWebBridge {
       }),
     });
 
+    const headers = new Headers(presigned.headers);
+    if (!headers.has("content-type")) headers.set("content-type", mimeType || "application/octet-stream");
     const uploadRes = await fetch(presigned.uploadUrl, {
       method: "PUT",
-      headers: {
-        "Content-Type": mimeType || "application/octet-stream",
-        ...(presigned.headers ?? {}),
-      },
+      headers,
       body: file,
     });
     if (!uploadRes.ok) {
@@ -1230,6 +1326,7 @@ export class CloudWebBridge {
   }
 
   private clearTimers(): void {
+    this.peers.reset();
     if (this.connectTimer !== null) {
       window.clearTimeout(this.connectTimer);
       this.connectTimer = null;
@@ -1279,7 +1376,12 @@ export class CloudWebBridge {
       this.applyCloudAccess(false);
       return;
     }
+    if (type === "workspace:peer") {
+      this.peers.handleSignal(msg);
+      return;
+    }
     if (type === "welcome") {
+      this.peers.configure(msg);
       if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
       else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1")) void this.getEntitlements();
       if (Array.isArray(msg.devices)) {

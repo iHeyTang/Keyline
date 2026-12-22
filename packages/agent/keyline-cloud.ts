@@ -1,3 +1,5 @@
+import { PEER_CAPABILITY, RECEIPT_METHOD, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
+import { agentRtc } from "./agent-rtc.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -426,6 +428,7 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       "sync.v3",
       "workspace_projection.v1",
       "workspace_device.v1",
+      PEER_CAPABILITY,
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
@@ -475,6 +478,19 @@ export class KeylineCloudService {
 
   private devices: KeylineCloudDevice[] = [];
   private rpcWatcherCount = 0;
+  private peerViewerCount = 0;
+  private readonly peers = new WorkspacePeers({
+    create: agentRtc,
+    signal: frame => this.sendWsFrame(frame),
+    allowed: () => !this.closed && this.ws?.readyState === 1 && this.isSignedIn()
+      && this.personalCloudEnabled === true && !!this.serverCapabilities?.has(PEER_CAPABILITY),
+    execute: async (sourceDeviceId, reqId, method, args) => {
+      if (!this.callbacks.onRpcRequest) throw new Error("当前桌面端尚未启用远程工作台隧道。");
+      return this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName: sourceDeviceId, method, args });
+    },
+    event: frame => this.receiveRemoteEvent(frame),
+    refresh: sourceDeviceId => this.receiveRemoteEvent({ type: "workspace:updated", sourceDeviceId }),
+  });
   private remoteWatch?: RemoteWatch;
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
@@ -494,7 +510,10 @@ export class KeylineCloudService {
   private setPersonalCloudAccess(enabled: unknown, reconnect = true): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
     const restored = this.personalCloudEnabled === false && enabled;
-    if (!enabled) this.clearRemoteWatch();
+    if (!enabled) {
+      this.clearRemoteWatch();
+      this.peers.suspend();
+    }
     this.personalCloudEnabled = enabled;
     if (!enabled) {
       this.remotePendingApprovals.clear();
@@ -564,7 +583,8 @@ export class KeylineCloudService {
 
   private emitState(): void {
     if (this.closed) return;
-    this.currentRemoteWatch(); // Device removal and account changes end the subscription.
+    const watch = this.currentRemoteWatch();
+    this.peers.select(watch && this.devices.find(d => d.deviceId === watch.targetDeviceId));
     this.callbacks.onStateChanged?.(this.getStatusSnapshot());
   }
 
@@ -1271,6 +1291,7 @@ export class KeylineCloudService {
     timer.unref?.();
     this.remoteWatch = { ...target, watchId, expiresAt: Date.now() + REMOTE_WATCH_TTL_MS, timer };
     this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: target.targetDeviceId });
+    this.peers.select(this.devices.find(d => d.deviceId === target.targetDeviceId));
     return { watching: true };
   }
 
@@ -1278,6 +1299,7 @@ export class KeylineCloudService {
     const watch = this.remoteWatch;
     if (!watch) return;
     this.remoteWatch = undefined;
+    this.peers.select();
     clearTimeout(watch.timer);
     this.sendWsFrame({ type: "rpc:unsubscribe", targetDeviceId: watch.targetDeviceId });
   }
@@ -1298,7 +1320,13 @@ export class KeylineCloudService {
     const { method } = input;
     const target = this.remoteTarget(input, false);
     const { targetDeviceId } = target;
-    const ensureTarget = () => this.remoteTarget(target);
+    const watchId = this.remoteWatch?.targetDeviceId === targetDeviceId ? this.remoteWatch.watchId : undefined;
+    const ensureTarget = () => {
+      if (watchId && (this.remoteWatch?.watchId !== watchId || this.remoteWatch.targetDeviceId !== targetDeviceId)) {
+        throw new Error("目标电脑已更改，请重新选择。");
+      }
+      return this.remoteTarget(target);
+    };
     if (typeof method !== "string") throw new Error("无法远程执行此操作。");
     const payload = remoteWorkspaceArgs(method, input.args);
     // Older servers interpret a target as a hint and can execute on another device.
@@ -1307,22 +1335,34 @@ export class KeylineCloudService {
       await this.fetchServerMeta();
       ensureTarget();
     }
-    if (payload.attachments !== undefined) {
-      payload.attachments = await remoteWorkspaceAttachments(payload.attachments, async file => {
+    const relay = async (name: string, data: Record<string, unknown>) => {
+      ensureTarget();
+      const args = { ...data };
+      if (args.attachments !== undefined) {
+        args.attachments = await remoteWorkspaceAttachments(args.attachments, async file => {
+          ensureTarget();
+          return this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
+        });
         ensureTarget();
-        return this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
-      });
+      }
+      const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
+        method: "POST", body: { method: name, args: { ...args, targetDeviceId } },
+      }, ensureTarget);
+      if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
+      return response.result;
+    };
+    // Keep large attachments inline only on the data channel. A confirmed
+    // fallback materializes the original cloud upload immediately before HTTP.
+    if (payload.attachments !== undefined && this.peers.isDirect(targetDeviceId)) {
+      payload.attachments = await remoteWorkspaceAttachments(payload.attachments);
       ensureTarget();
     }
-    const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
-      method: "POST", body: { method, args: { ...payload, targetDeviceId } },
-    }, ensureTarget);
+    const result = await (this.peers.request(targetDeviceId, method, payload, relay) ?? relay(method, payload));
     ensureTarget();
-    if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
-    if (["send", "matter_create", "matter_instruct"].includes(method) && !response.result) {
+    if (["send", "matter_create", "matter_instruct"].includes(method) && !result) {
       throw new Error("未收到发送确认，请刷新后检查。");
     }
-    return response.result;
+    return result;
   }
 
   async getEntitlements() {
@@ -1886,6 +1926,16 @@ export class KeylineCloudService {
     }
   }
 
+  private receiveRemoteEvent(msg: Record<string, unknown>) {
+    if (!this.remoteWatch || msg.sourceDeviceId !== this.remoteWatch.targetDeviceId) return;
+    const watch = this.currentRemoteWatch();
+    if (!watch) return;
+    const update = remoteWorkspaceUpdate(msg);
+    if (update) this.callbacks.onRemoteWorkspaceEvent?.({
+      watchId: watch.watchId, targetDeviceId: watch.targetDeviceId, ...update,
+    });
+  }
+
   private async handleWsMessage(raw: string): Promise<void> {
     if (this.closed) return;
     let msg: Record<string, unknown>;
@@ -1898,23 +1948,22 @@ export class KeylineCloudService {
     const type = String(msg.type || "");
     if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled, type !== "welcome");
     if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
+    if (type === "workspace:peer") {
+      this.peers.handleSignal(msg);
+      return;
+    }
     if (type === "pong") {
       return;
     }
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
-      if (!this.remoteWatch || msg.sourceDeviceId !== this.remoteWatch.targetDeviceId) return;
-      const watch = this.currentRemoteWatch();
-      if (!watch) return;
-      const update = remoteWorkspaceUpdate(msg);
-      if (update) this.callbacks.onRemoteWorkspaceEvent?.({
-        watchId: watch.watchId, targetDeviceId: watch.targetDeviceId, ...update,
-      });
+      this.receiveRemoteEvent(msg);
       return;
     }
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {
       this.applyServerCompatibility(msg);
+      this.peers.configure(msg);
       if (Array.isArray(msg.devices)) {
         this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
           ...d,
@@ -2090,6 +2139,8 @@ export class KeylineCloudService {
 
     if (type === "rpc:watchers") {
       this.rpcWatcherCount = Math.max(0, Number(msg.count) || 0);
+      this.peerViewerCount = Number(msg.viewerCount) || 0;
+      if (!this.rpcWatcherCount) this.peers.stopServing();
       if (this.rpcWatcherCount === 0) {
         this.clearPendingSnapshotTimer();
       }
@@ -2114,7 +2165,9 @@ export class KeylineCloudService {
         return;
       }
       void Promise.resolve(
-        this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
+        method === RECEIPT_METHOD && sourceDeviceId === "keyline-cloud"
+          ? this.peers.receipt(args)
+          : this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
       ).then(
         (result) => {
           this.sendRpcResponse(reqId, { ok: true, result });
@@ -2148,6 +2201,8 @@ export class KeylineCloudService {
   }
 
   private resetRpcTunnelState(): void {
+    this.peers.reset();
+    this.peerViewerCount = 0;
     this.rpcWatcherCount = 0;
     this.clearPendingSnapshotTimer();
   }
@@ -2177,6 +2232,7 @@ export class KeylineCloudService {
 
   private sendTunnelEventNow(event: string, payload: unknown): void {
     if (!this.ws || this.ws.readyState !== 1) return;
+    if (this.peers.publish(this.peerViewerCount, event, payload)) return;
     let bodyJson: string;
     try {
       bodyJson = JSON.stringify({ event, payload });

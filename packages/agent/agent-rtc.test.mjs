@@ -54,3 +54,27 @@ test("two agent peers exchange ordered multi-frame messages over actual DTLS/SCT
   await Promise.all([a.closed, b.closed]);
   assert.equal(b.link.send("too late"), false);
 });
+
+test("configured STUN contributes a mapped address without a public service", {
+  timeout: 15_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
+}, async t => {
+  const { createSocket } = await import("node:dgram");
+  const { classes, methods, Message, parseMessage } = await import("werift");
+  const server = createSocket("udp4");
+  await new Promise(resolve => server.bind(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  server.on("message", (bytes, from) => {
+    const binding = parseMessage(bytes);
+    if (binding?.messageMethod !== methods.BINDING) return;
+    const reply = new Message(methods.BINDING, classes.RESPONSE, binding.transactionId);
+    reply.setAttribute("XOR-MAPPED-ADDRESS", ["192.0.2.25", from.port]);
+    server.send(reply.bytes, from.port, from.address);
+  });
+  const link = agentRtc({
+    iceServers: ["stun:127.0.0.1:" + server.address().port],
+    onOpen() {}, onClose() {}, onMessage() {},
+  });
+  t.after(() => link.close());
+  const offer = await link.offer();
+  assert.match(offer, /^a=candidate:.* 192\.0\.2\.25 \d+ typ srflx/m);
+});

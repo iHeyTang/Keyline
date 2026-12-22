@@ -839,3 +839,59 @@ test("Web OTP handles inline challenge images, rejects remote images and passes 
     assert.equal((await bridge.sendEmailOtp(email, "", human)).sent, true);
   } finally { env.restore(); }
 });
+
+test("a stale offline response cannot tear down a newer live workspace", async () => {
+  const env = installMockBrowserEnv({});
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge, [{ ...mac, online: false }]);
+    const old = Promise.withResolvers();
+    bridge.authedJson = () => old.promise;
+    const previous = bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
+    bridge.peers.isDirect = () => true;
+    bridge.peers.request = async () => ({ workspaceOffline: false });
+    await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    old.resolve({ ok: true, result: { workspaceOffline: true, lastRecordAt: 123 } });
+    await previous;
+    assert.equal(bridge.getSnapshot().workstation.online, true);
+    assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
+  } finally { env.restore(); }
+});
+
+test("direct drafts switch to a single signed upload per file on fallback or shared size overflow", async () => {
+  const uploads = [], relays = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    assert.equal(url, "https://files.test/upload");
+    assert.equal(new Headers(init.headers).get("content-type"), "application/octet-stream");
+    uploads.push(init.body);
+    return new Response(null, { status: 200 });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    bridge.authedJson = async (path, request) => {
+      if (path === "/v1/attachments/presign-upload") return {
+        uploadUrl: "https://files.test/upload", headers: { "content-type": "application/octet-stream" },
+        attachmentId: "uploaded-" + uploads.length,
+      };
+      relays.push(JSON.parse(request.body));
+      return { ok: true, result: "sent" };
+    };
+    bridge.peers.isDirect = () => true;
+    const file = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+    const draft = await bridge.prepareWorkspaceAttachment(file, "中文名.bin", "application/octet-stream");
+    assert.equal(uploads.length, 0);
+    bridge.peers.request = () => assert.fail("oversized combined message must bypass WebRTC");
+    await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft, draft] });
+    assert.equal(uploads.length, 2);
+    assert.deepEqual(relays[0].args.attachments.map(a => a.cloudAttachmentId), ["uploaded-0", "uploaded-1"]);
+    bridge.peers.isDirect = () => false;
+    await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft] });
+    assert.equal(uploads.length, 3);
+    assert.equal(relays[1].args.attachments[0].localFile, undefined);
+    assert.equal(relays[1].args.targetDeviceId, mac.deviceId);
+  } finally { env.restore(); }
+});

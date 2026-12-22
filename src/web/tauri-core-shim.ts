@@ -41,12 +41,7 @@ async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> 
           : "application/octet-stream";
       if (rec.base64.length > 88_000) {
         const blob = base64ToBlob(rec.base64, mimeType);
-        const uploaded = await cloudBridge.uploadRelayAttachment(blob, name, mimeType);
-        out.push({
-          cloudAttachmentId: uploaded.attachmentId,
-          name: uploaded.filename,
-          mimeType: uploaded.mimeType,
-        });
+        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType));
       } else {
         out.push({ name, mimeType, base64: rec.base64 });
       }

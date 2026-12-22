@@ -135,6 +135,8 @@ for (const base of packages) {
   if (license) copyFileSync(path.join(base, license), path.join(licenses, name + ".txt"));
 }
 cpSync("node_modules/unpdf/dist/licenses", path.join(licenses, "unpdf"), { recursive: true });
+copyFileSync("runtime/licenses/werift.txt", path.join(licenses, "werift.txt"));
+copyFileSync("node_modules/werift/THIRD_PARTY_LICENSES_LIBWEBRTC.txt", path.join(licenses, "werift-libwebrtc.txt"));
 copyFileSync("runtime/licenses/pi.txt", path.join(licenses, "pi.txt"));
 const piTypeboxLicense = "node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE";
 if (existsSync(piTypeboxLicense)) {
