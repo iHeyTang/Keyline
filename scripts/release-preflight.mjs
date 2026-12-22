@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 
 const manifest = "src-tauri/binaries/.release-inputs.json";
 const platforms = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc"];
+const npmDirectory = "src-tauri/runtime-dist/npm";
+const npmRequired = ["bin/npm-cli.js", "package.json", ".keyline-node-release"]
+  .map(file => npmDirectory + "/" + file);
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 }).trimEnd();
 
 export function releaseTag(previous, next) {
@@ -20,9 +23,9 @@ export function releaseTag(previous, next) {
   return "v" + next;
 }
 
-function digestFile(path) {
+function digestFile(path, { allowEmpty = false } = {}) {
   const stat = lstatSync(path);
-  assert(stat.isFile() && stat.size > 0, "Missing or invalid build output " + path);
+  assert(stat.isFile() && (allowEmpty || stat.size > 0), "Missing or invalid build output " + path);
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
@@ -38,14 +41,16 @@ export function fingerprint(target) {
     hash.update(JSON.stringify([path, digestFile(path)]));
   }
   for (const path of ["dist/index.html", "dist/remote.html", "src-tauri/runtime-dist/agent-runner.mjs",
-    "src-tauri/runtime-dist/mcp-stdio-bridge.mjs", "src-tauri/runtime-dist/runtime-broker.mjs"]) {
+    "src-tauri/runtime-dist/mcp-stdio-bridge.mjs", "src-tauri/runtime-dist/runtime-broker.mjs", ...npmRequired]) {
     assert(lstatSync(path).isFile(), "Missing " + path);
   }
   function visit(path) {
     if (lstatSync(path).isDirectory()) {
       for (const file of readdirSync(path).sort()) visit(path + "/" + file);
     } else {
-      hash.update(JSON.stringify([path, digestFile(path)]));
+      // The official npm tree includes empty files, such as its default .npmrc.
+      const allowEmpty = path.startsWith(npmDirectory + "/") && !npmRequired.includes(path);
+      hash.update(JSON.stringify([path, digestFile(path, { allowEmpty })]));
     }
   }
   visit("dist");

@@ -14,12 +14,26 @@ import {
 } from "./runtime-lifecycle.ts";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
 import { discoverRuntimeModels } from "./runtime-adapter.ts";
+import { resolveCliPackageInstallPlan } from "./cli-package-installer.ts";
 
 function makeTempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("a managed npm install runs the agent's Node with its paired npm CLI", async t => {
+  const managedPrefixDir = makeTempDir(t, "keyline-managed-npm-");
+  const plan = await resolveCliPackageInstallPlan({
+    manager: "npm",
+    packageName: "@tencent-ai/codebuddy-code",
+    npmMode: "isolated_prefix",
+    managedPrefixDir,
+  });
+  assert.equal(plan.executable, process.execPath);
+  assert.match(plan.args[0], /[/\\]npm[/\\]bin[/\\]npm-cli\.js$/);
+  assert.deepEqual(plan.args.slice(1, 4), ["install", "--prefix", managedPrefixDir]);
+});
 
 test("extractSemver and compareSemver handle real CLI version banners and prereleases", () => {
   assert.equal(extractSemver("codex-cli 0.174.0"), "0.174.0");

@@ -12,12 +12,13 @@ $data = (New-Item -ItemType Directory -Path (Join-Path $scratch.FullName 'agent-
 $app = Join-Path $dir 'keyline.exe'
 $node = Join-Path $dir 'keyline-node.exe'
 $agent = Join-Path $dir 'raycast-runtime\agent-runner.mjs'
+$npm = Join-Path $dir 'raycast-runtime\npm\bin\npm-cli.js'
 $uninstaller = Join-Path $dir 'uninstall.exe'
 try {
   # NSIS consumes the entire unquoted tail after /D=, including spaces.
   $process = Start-Process $setup[0].FullName -ArgumentList "/S /NS /D=$dir" -Wait -PassThru
   if ($process.ExitCode -ne 0) { throw "Install failed ($($process.ExitCode))" }
-  foreach ($path in @($app, $node, $agent, $uninstaller)) {
+  foreach ($path in @($app, $node, $agent, $npm, $uninstaller)) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing $path" }
   }
   $version = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
@@ -31,15 +32,22 @@ try {
     throw 'No valid Agent snapshot'
   }
   Write-Host "Verified Keyline $version and Agent snapshot with $runtime"
-  node scripts/check-windows-installed-agent.mjs $dir
-  if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Agent sign-in check failed' }
+  $node18Archive = Join-Path $scratch.FullName 'node-v18.20.4-win-x64.zip'
+  Invoke-WebRequest -Uri 'https://nodejs.org/dist/v18.20.4/node-v18.20.4-win-x64.zip' -OutFile $node18Archive -TimeoutSec 60
+  if ((Get-FileHash -LiteralPath $node18Archive -Algorithm SHA256).Hash -ine 'a2864d9048fb83cc85e3b2c3d18f5731b69cae8964bb029f5cdecbb0820eccd7') {
+    throw 'Official Windows Node 18 archive checksum mismatch'
+  }
+  Expand-Archive -LiteralPath $node18Archive -DestinationPath $scratch.FullName
+  $node18 = Join-Path $scratch.FullName 'node-v18.20.4-win-x64'
+  node scripts/check-windows-installed-agent.mjs $dir $node18 $scratch.FullName
+  if ($LASTEXITCODE -ne 0) { throw 'Installed desktop Agent smoke test failed' }
 } finally {
   if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
     $process = Start-Process $uninstaller -ArgumentList '/S' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw "Uninstall failed ($($process.ExitCode))" }
   }
 }
-foreach ($path in @($app, $node, $agent, $uninstaller, $registry)) {
+foreach ($path in @($app, $node, $agent, $npm, $uninstaller, $registry)) {
   if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
 }
 Copy-Item -LiteralPath $setup[0].FullName -Destination Keyline-Setup-x86_64-pc-windows-msvc.exe

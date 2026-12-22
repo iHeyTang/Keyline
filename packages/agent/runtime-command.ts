@@ -2,14 +2,20 @@ import {
   execFile, spawn, type ChildProcess, type ChildProcessWithoutNullStreams,
   type ExecFileException, type ExecFileOptions, type SpawnOptions, type SpawnOptionsWithoutStdio,
 } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { win32 } from "node:path";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, relative, sep, win32 } from "node:path";
 import { localRuntimePath } from "./windows-path.ts";
 
 interface CommandPlan {
   executable: string;
   args: string[];
   windowsVerbatimArguments?: boolean;
+}
+
+let managedNpmBinDirs: readonly string[] = [];
+
+export function setManagedNpmBinDirs(dirs: readonly string[]): void {
+  managedNpmBinDirs = dirs;
 }
 
 function isFile(path: string): boolean {
@@ -54,6 +60,37 @@ function resolveShimEntry(executable: string): string | undefined {
   return target && isFile(target) ? target : undefined;
 }
 
+export function managedNpmNodeEntry(executable: string): string | undefined {
+  if (process.platform === "win32") {
+    const entry = resolveShimEntry(localRuntimePath(executable));
+    return entry && !/\.exe$/i.test(entry) ? entry : undefined;
+  }
+  try {
+    const entry = realpathSync(executable);
+    const fromModules = relative(realpathSync(dirname(dirname(executable))), entry);
+    if (isAbsolute(fromModules) || fromModules === ".." || fromModules.startsWith(`..${sep}`)) return;
+    if (!isFile(entry)) return;
+    const fd = openSync(entry, "r");
+    try {
+      const header = Buffer.alloc(256);
+      const size = readSync(fd, header);
+      if (/^#![ \t]*(?:\S*\/env[ \t]+node|\S*\/node)[ \t]*\r?\n/.test(header.toString("utf8", 0, size))) return entry;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Preserve the original executable for non-Node and stale launchers.
+  }
+}
+
+export function managedNpmRuntimeCommand(executable: string, args: readonly string[]): CommandPlan | undefined {
+  if (!isAbsolute(executable)) return;
+  const dir = dirname(localRuntimePath(executable));
+  if (!managedNpmBinDirs.some(bin => relative(bin, dir) === "")) return;
+  const entry = managedNpmNodeEntry(executable);
+  if (entry) return { executable: process.execPath, args: [entry, ...args] };
+}
+
 export function windowsNodeCommand(command: string, args: readonly string[]): CommandPlan {
   const executable = localRuntimePath(command);
   const entry = resolveShimEntry(executable);
@@ -80,6 +117,8 @@ export function windowsBatchCommand(executable: string, args: readonly string[])
 }
 
 export function runtimeCommand(executable: string, args: readonly string[]): CommandPlan {
+  const managed = managedNpmRuntimeCommand(executable, args);
+  if (managed) return managed;
   if (process.platform !== "win32") return { executable, args: [...args] };
   const plan = windowsNodeCommand(executable, args);
   return /\.(cmd|bat)$/i.test(plan.executable) ? windowsBatchCommand(plan.executable, plan.args) : plan;

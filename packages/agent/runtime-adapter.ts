@@ -1,4 +1,4 @@
-import { spawnRuntime, runtimeCommand, windowsExecutable, execRuntimeFile } from "./runtime-command.ts";
+import { spawnRuntime, runtimeCommand, windowsExecutable, execRuntimeFile, setManagedNpmBinDirs } from "./runtime-command.ts";
 import { execFile, execFileSync, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -282,6 +282,7 @@ let extraManagedBinDirs: string[] = [];
 
 export function setExtraRuntimeBinDirs(dirs: readonly string[]): void {
   extraManagedBinDirs = dirs.map((d) => d.trim()).filter(Boolean);
+  setManagedNpmBinDirs(extraManagedBinDirs);
 }
 
 /** Only search directories registered by the runtime installer, independent of PATH order. */
