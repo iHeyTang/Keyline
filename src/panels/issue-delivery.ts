@@ -34,7 +34,7 @@ export interface IssueInspection { policy?: IssuePolicy; jobs: IssueJob[]; warni
 export const isIssueSource = (kind?: SignalSourceKind) => kind === "github_repo";
 export const isTaskTarget = (kind: SignalTargetConfig["kind"]) =>
   kind === "create_matter" || kind === "wake_or_create_matter";
-export const ISSUE_MAINTENANCE_REPO = "iHeyTang/Keyline";
+const ISSUE_MAINTENANCE_REPO = "iHeyTang/Keyline";
 
 export function issueDraft(policy?: IssuePolicy): IssueDraft {
   if (policy) {
@@ -102,6 +102,13 @@ export function issuePolicy(draft: IssueDraft): IssuePolicy {
 export function isIssueMaintenanceRepository(source?: SignalFlowRuleInput["source"], endpoint?: PlatformEndpoint) {
   return source?.kind === "github_repo" && source.repo.trim().toLowerCase() === ISSUE_MAINTENANCE_REPO.toLowerCase() &&
     !!endpoint && issueSite(endpoint) === "https://github.com" && issueApi(endpoint).href === "https://api.github.com/";
+}
+
+export function prepareIssueMaintenanceSource(source: SignalFlowRuleInput["source"], endpoint?: PlatformEndpoint) {
+  if (source.kind !== "github_repo" || !isIssueMaintenanceRepository(source, endpoint)) {
+    throw new Error(tr("仓库维护仅支持 GitHub.com 上的 iHeyTang/Keyline。", "Repository maintenance is available only for iHeyTang/Keyline on GitHub.com."));
+  }
+  return { ...source, repo: ISSUE_MAINTENANCE_REPO };
 }
 
 // Use the same constrained rule for preview and save. This local permission
