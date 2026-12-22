@@ -357,9 +357,31 @@ test("Pi bounds even unrecognized or invalid tool calls without executing them",
   const executed = mcp(t, [descriptor("demo")]);
   const result = await run({ mcpEndpoint: endpoint }, () => useTools([["invented_shell_exec"]]));
   assert.equal(executed.length, 0);
+  assert.match(result.events.find(e => e.type === "tool_end").error, /未提供此工具/);
   assert.equal(result.last.type, "failed");
   assert.match(result.last.error, /请求上限/);
   assert.equal(result.requests.length, 10);
+});
+
+test("Pi reports validation failures without storing the rejected arguments", async t => {
+  const executed = mcp(t, [descriptor("project_write_file", {
+    inputSchema: { type: "object", required: ["path"], properties: { path: { type: "string" } } },
+    annotations: { readOnlyHint: false },
+  })]);
+  const { events } = await run({ mcpEndpoint: endpoint }, n => n === 1
+    ? useTools([["project_write_file", { content: "private-rejected-file" }]]) : answer());
+  assert.equal(executed.length, 0);
+  assert.match(events.find(e => e.type === "tool_end").error, /参数校验未通过/);
+  assert.doesNotMatch(JSON.stringify(events), /private-rejected-file|Received arguments/);
+});
+
+test("Pi keeps host command and mounted MCP errors distinct from transport success", async t => {
+  const tools = ["shell", "external_mcp_call"].map(name => descriptor(name, { annotations: { readOnlyHint: false } }));
+  mcp(t, tools, { ok: false, result: "private-tool-output" });
+  const { events } = await run({ mcpEndpoint: endpoint }, n => n === 1
+    ? useTools([["shell"], ["external_mcp_call"]]) : answer());
+  assert.deepEqual(events.filter(e => e.type === "tool_end").map(e => e.status), ["failed", "failed"]);
+  assert.doesNotMatch(JSON.stringify(events), /private-tool-output/);
 });
 
 test("Pi never sends a run grant to a remote MCP endpoint", async t => {

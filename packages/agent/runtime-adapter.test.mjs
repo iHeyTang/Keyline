@@ -1004,6 +1004,16 @@ test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemi
 });
 
 test("classifyAcpPermissionRequest classifies actions accurately and enforces ExecutionSafetyMode", () => {
+  // AGY's trace name is not a permission grant. Keep the original request
+  // classified as an execute operation without trusted permission metadata.
+  const agyCall = {
+    kind: "execute", name: "call_mcp_tool",
+    rawInput: { Arguments: { command: "git status" }, ServerName: "keyline", ToolName: "workspace_read_command" },
+  };
+  assert.deepEqual(
+    classifyAcpPermissionRequest("MCP Tool workspace_read_command", { toolCall: agyCall }, "workspace_write"),
+    { decision: "ask", actionKind: "destructive_command" },
+  );
   assert.deepEqual(
     classifyAcpPermissionRequest("Read package.json", { toolCall: { kind: "read" } }, "readonly"),
     { decision: "allow", actionKind: "destructive_command" },
@@ -1813,14 +1823,16 @@ rl.on("line", (line) => {
     // 1. Pre-tool narration + slow background scan started early and kept open
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先扫描本地凭据目录。" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-bg-find", title: "find ~/ -name '*ga*.json'", kind: "execute" } } });
-    // 2. Fast direct verification finishes first
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-ga4", title: "verify ga4 credentials", kind: "execute" } } });
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-ga4", status: "completed", content: "Property 503302887 OK" } } });
+    // 2. AGY can send a terminal tool_call without any subsequent update.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-ga4", title: "verify ga4 credentials", kind: "execute", status: "completed", content: "Property 503302887 OK" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-steps", title: "Run update_steps", kind: "other", status: "completed" } } });
     // 3. Model streams complete final answer with A2UI card
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "可以，我已用本地 JSON 凭据连上 GA4（Property 503302887）实查完毕，拥有 Data API 只读权限。" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n\`\`\`a2ui\\n{\\"type\\":\\"KeyValue\\",\\"items\\":[{\\"label\\":\\"Property\\",\\"value\\":\\"503302887\\"}]}\\n\`\`\`" } } } });
-    // 4. Earlier background find finishes AFTER final answer has streamed, plus a trailing plan snapshot
+    // 4. Duplicate terminal update, late background result and repeated plan snapshots.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-ga4", status: "completed" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-bg-find", status: "completed", content: "scan finished" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "核验 GA4 凭据", status: "in_progress" }] } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "plan", entries: [{ content: "核验 GA4 凭据", status: "completed" }] } } });
     // 5. Agent acknowledges late background completion with a brief incremental addendum
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n\\n已收到后台扫描结束通知，无新增变更；等待你确认下一步。" } } } });
@@ -1879,6 +1891,10 @@ rl.on("line", (line) => {
   assert.ok(completed.finalText.includes("Property 503302887"), `final answer was wiped: ${completed.finalText}`);
   assert.ok(completed.finalText.includes("```a2ui"), `a2ui block was wiped: ${completed.finalText}`);
   assert.ok(completed.finalText.includes("已收到后台扫描结束通知"), `addendum missing: ${completed.finalText}`);
+  const ends = events.filter((e) => e.type === "tool_end");
+  assert.deepEqual(ends.map((e) => e.id), ["tc-ga4", "tc-steps", "tc-bg-find", "acp-plan", "acp-plan"]);
+  assert.equal(ends[0].output, "Property 503302887 OK");
+  assert.equal(ends[1].status, "completed");
 
   const thoughts = events.filter((e) => e.type === "thinking").map((e) => e.detail);
   assert.ok(thoughts.some((d) => d.includes("我先扫描本地凭据目录")), "pre-tool narration should still be promoted");

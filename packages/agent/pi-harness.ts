@@ -17,6 +17,20 @@ const MAX_SESSION_BYTES = 24_000;
 const MAX_SESSIONS = 32;
 const MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 
+// SDK validation errors may include the complete input, including file contents.
+// Only emit fixed diagnostics. Raw tool results stay out of the execution trace.
+function toolFailureReason(name: string, text: unknown, executed: boolean): string {
+  if (typeof text === "string") {
+    if (!executed && text === `Tool ${name} not found`) return "本轮未提供此工具，请先查询可用工具。";
+    if (!executed && /^(?:Validation failed|Invalid arguments) for tool /.test(text)) return "工具参数校验未通过，未执行。";
+    if (text.startsWith("文件已变化，请重新读取")) return "文件已变化，请重新读取并核对后再写入。";
+    if (text.startsWith("只能操作当前修复工作区内的普通文本文件")) return "文件路径或内容不符合工作区限制。";
+    if (text.startsWith("当前运行未授权") || text === "本机工具连接或授权已失效。") return "当前运行缺少有效的工具授权或连接。";
+    if (/^ENOENT\b/.test(text)) return "文件或目录不存在。";
+  }
+  return executed ? "本机工具执行失败。" : "本机工具未执行。";
+}
+
 interface PiTransport {
   accountId: string;
   fetch: typeof fetch;
@@ -366,7 +380,9 @@ export async function runPiHarness(
           emit({
             type: "tool_end", id: event.toolCallId, name: event.toolName,
             status: event.isError ? "failed" : "completed",
-            ...(event.isError ? { error: tools.stopped ?? "本机工具调用未完成。" } : {}),
+            ...(event.isError ? {
+              error: tools.stopped ?? toolFailureReason(event.toolName, event.result?.content?.[0]?.text, event.durationMs !== undefined),
+            } : {}),
           });
           break;
       }
