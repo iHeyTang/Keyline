@@ -24,6 +24,7 @@ import {
 } from "../../shared/matter-thread-order.ts";
 import { hasSubsequentConversationAfter } from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
+import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
   findProjectName,
@@ -103,8 +104,6 @@ export function MobileMatterDetail({
   const taskIdRef = useRef(taskId);
   const hasXrayRef = useRef(false);
   const loadedHistory = useRef(false);
-  const xrayInFlightRef = useRef(false);
-  const xrayQueuedRef = useRef<{ silent: boolean } | null>(null);
   taskIdRef.current = taskId;
   hasXrayRef.current = Boolean(xray);
 
@@ -113,7 +112,6 @@ export function MobileMatterDetail({
     return () => {
       mountedRef.current = false;
       docRequest.current++;
-      xrayQueuedRef.current = null;
     };
   }, []);
 
@@ -123,14 +121,8 @@ export function MobileMatterDetail({
   );
 
   const { fetchMatterXray } = store;
-  const loadXray = useCallback(async (silent = false) => {
+  const readXray = useCallback(async (silent = false) => {
     const requestedTaskId = taskId;
-    if (xrayInFlightRef.current) {
-      const prev = xrayQueuedRef.current;
-      xrayQueuedRef.current = { silent: prev ? (prev.silent && silent) : silent };
-      return;
-    }
-    xrayInFlightRef.current = true;
     if (!silent) {
       setLoading(true);
       setError("");
@@ -148,15 +140,7 @@ export function MobileMatterDetail({
         setError(err instanceof Error ? err.message : tr("加载任务详情失败", "Failed to load task details"));
       }
     } finally {
-      xrayInFlightRef.current = false;
-      if (mountedRef.current) {
-        setLoading(false);
-        const queued = xrayQueuedRef.current;
-        xrayQueuedRef.current = null;
-        if (queued && taskIdRef.current === requestedTaskId) {
-          void loadXray(queued.silent);
-        }
-      }
+      if (mountedRef.current && taskIdRef.current === requestedTaskId) setLoading(false);
     }
   }, [fetchMatterXray, taskId, tr]);
 
@@ -170,28 +154,12 @@ export function MobileMatterDetail({
     loadedHistory.current = false;
     setRevealedTarget(false);
     setResolvedHere([]);
-    void loadXray(false);
-  }, [taskId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [taskId, closeDocument]);
 
   const matterChannelId = xray?.matter.task.channelId ?? fallbackMatter?.task.channelId;
-  const wasCurrent = useRef(current);
-  useEffect(() => {
-    if (current && !wasCurrent.current) void loadXray(true);
-    wasCurrent.current = current;
-    if (!current) return;
-    const onUpdate = (payload: unknown) => {
-      const update = payload as { matterIds?: string[]; channelIds?: string[] } | undefined;
-      if (update?.matterIds?.length ? !update.matterIds.includes(taskId)
-        : update?.channelIds?.length && matterChannelId && !update.channelIds.includes(matterChannelId)) return;
-      void loadXray(true);
-    };
-    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", onUpdate);
-    const offMatter = cloudBridge.addEventListener("matter-updated", onUpdate);
-    return () => {
-      offWs();
-      offMatter();
-    };
-  }, [current, loadXray, matterChannelId, taskId]);
+  const { refresh: loadXray } = useMobileRefresh(
+    { kind: "matter", taskId, channelId: matterChannelId }, current, readXray,
+  );
 
   const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
   const pendingDecisions = useMemo(() => {
