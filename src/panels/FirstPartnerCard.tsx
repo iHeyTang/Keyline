@@ -48,6 +48,7 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
       "Brainstorm ideas, outline drafts and polish my writing while keeping my voice.",
     ) },
   ];
+  const nameOptions = [...new Set(presets.map(preset => preset.name))];
   const [customRequest, setCustomRequest] = useState<{ description: string; suggestedName: string }>();
   const usingPreset = presets.some(preset => preset.text === draft.description);
   const choosePreset = (description: string, suggestedName: string) => {
@@ -84,10 +85,18 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
         ))}
       </div>
       <div className="kl-partner-fields">
-        <label>{tr("伙伴名称", "Name")}
-          <input className="kl-start-field" required maxLength={120} value={draft.name}
+        <div className="kl-partner-name">
+          <label htmlFor="first-partner-name">{tr("伙伴名称", "Name")}</label>
+          <div className="kl-partner-presets" role="group" aria-label={tr("备选名称", "Suggested names")}>
+            {nameOptions.map(name => (
+              <button key={name} type="button" aria-pressed={draft.name.trim() === name}
+                onClick={() => onEdit({ name })}>{name}</button>
+            ))}
+          </div>
+          <input id="first-partner-name" className="kl-start-field" required maxLength={120} value={draft.name}
+            placeholder={tr("选一个名字，或自己输入", "Pick a name or type your own")}
             onChange={e => onEdit({ name: e.target.value })} />
-        </label>
+        </div>
         <div>
           <div className="kl-partner-question">
             <label htmlFor="first-partner-help">{tr("你希望它帮你做什么？", "What would you like help with?")}</label>

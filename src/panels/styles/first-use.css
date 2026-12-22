@@ -166,14 +166,14 @@
   background: var(--keyline-surface-dialog);
   border: 1px solid var(--start-line);
   border-radius: var(--keyline-radius-surface);
-  margin: 16px 0 14px;
+  margin: 14px 0;
   padding: 20px;
 }
 .kl-partner-looks {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 .kl-first-use .kl-partner-looks button {
   position: relative;
@@ -316,9 +316,11 @@
   .kl-first-use[data-step="account"] .kl-start-list { margin-top: 10px; max-height: 148px; }
   .kl-first-use[data-step="account"] .kl-start-row { min-height: 40px; padding-block: 6px; }
   .kl-first-use[data-step="account"] .kl-start-links { margin-top: 6px; }
+  .kl-partner-welcome .pp-mofli-avatar[data-size="hero"] { width: 68px; height: 68px; }
   .kl-partner-card { margin-block: 8px; padding-block: 10px; }
   .kl-partner-looks { margin-bottom: 6px; }
-  .kl-partner-fields > label { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+  .kl-partner-name { display: flex; gap: 5px 10px; align-items: center; flex-wrap: wrap; }
+  .kl-partner-name .kl-partner-presets { margin: 0; }
   .kl-partner-fields input.kl-start-field { margin: 0; min-height: 32px; padding-block: 5px; }
   .kl-partner-engine { margin-top: 8px; padding-top: 4px; }
   .kl-partner-info p { margin-top: 2px; }
