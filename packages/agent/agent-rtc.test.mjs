@@ -139,3 +139,96 @@ test("multiple local STUN routes yield IPv4 and IPv6 candidates despite a silent
   await link.offer();
   await both.promise;
 });
+
+test("a full-ICE retry can pass DTLS and data over TCP alone, and closes the listener with the session", {
+  timeout: 14_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
+}, async t => {
+  const { createServer } = await import("node:net");
+  const { setTimeout: pause } = await import("node:timers/promises");
+  const roundtrip = Promise.withResolvers();
+  const caller = agentRtc({
+    iceServers: [], iceTcp: "active",
+    onOpen: () => caller.send("request"), onMessage: roundtrip.resolve, onClose() {},
+  });
+  const receiver = agentRtc({
+    iceServers: [], iceTcp: "passive",
+    onOpen() {}, onMessage: data => receiver.send("echo:" + data), onClose() {},
+  });
+  const close = () => { caller.close(); receiver.close(); };
+  t.after(close);
+  // Restrict only the test signaling wire, leaving the host OS network untouched.
+  const tcpOnly = sdp => sdp.split("\r\n").filter(line => !/^a=candidate:.* 1 udp /i.test(line)).join("\r\n");
+  const offer = tcpOnly(await caller.offer());
+  assert.match(offer, / tcptype active/);
+  assert.doesNotMatch(offer, / tcptype passive| typ relay| 1 udp /i);
+  const answer = tcpOnly(await receiver.answer(offer));
+  const listeners = answer.split("\r\n").filter(line => line.includes(" tcptype passive"));
+  assert.ok(listeners.length && listeners.length <= 8);
+  assert.doesNotMatch(answer, / typ relay| 1 udp /i);
+  await caller.accept(answer);
+  assert.equal(await roundtrip.promise, "echo:request");
+  close();
+  for (const line of listeners) {
+    const [, , , , host, port] = line.split(" ");
+    for (let retry = 0; ; retry++) {
+      const server = createServer();
+      try {
+        server.listen({ host, port: Number(port), exclusive: true });
+        await once(server, "listening");
+        break;
+      } catch (error) {
+        if (error.code !== "EADDRINUSE" || retry >= 20) throw error;
+        await pause(25);
+      } finally {
+        if (server.listening) server.close();
+      }
+    }
+  }
+});
+
+test("desktop expands only configured STUN names across both families, with bounded fallback and no defaults", async t => {
+  const { agentStunRoutes } = await import("./agent-rtc-routes.ts");
+  const requests = [];
+  const lookup = async host => {
+    requests.push(host);
+    return [
+      { address: "2001:db8::25", family: 6 }, { address: "192.0.2.1", family: 4 },
+      { address: "192.0.2.2", family: 4 },
+    ];
+  };
+  const servers = (...urls) => urls.map(urls => ({ urls }));
+  assert.deepEqual(await agentStunRoutes([], lookup), []);
+  assert.deepEqual(await agentStunRoutes(servers("stun:stun.test:3478", "stun:stun.test:3480", "stun:192.0.2.1:3478"), lookup),
+    servers("stun:192.0.2.1:3478", "stun:[2001:db8::25]:3478", "stun:192.0.2.1:3480", "stun:[2001:db8::25]:3480"));
+  assert.deepEqual(requests, ["stun.test"]);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = agentStunRoutes(servers("stun:slow.test", "stun:192.0.2.7"), () => new Promise(() => {}));
+  t.mock.timers.tick(301);
+  assert.deepEqual(await stalled, servers("stun:slow.test", "stun:192.0.2.7"));
+});
+
+test("a dual-stack STUN hostname reaches the IPv6 mapping, even when IPv4 does not answer", {
+  timeout: 12_000, skip: !hasInterface && "WebRTC needs a non-loopback interface",
+}, async t => {
+  const { lookup } = await import("node:dns/promises");
+  if (!(await lookup("localhost", { all: true })).some(a => a.address === "::1")) return t.skip("No localhost AAAA");
+  let server;
+  try {
+    server = (await localStun(t, "udp6", "2001:db8::34")).replace("[::1]", "localhost");
+  } catch (error) {
+    if (["EADDRNOTAVAIL", "EAFNOSUPPORT"].includes(error.code)) return t.skip("No IPv6 loopback");
+    throw error;
+  }
+  const received = Promise.withResolvers();
+  const link = agentRtc({
+    iceServers: [server],
+    onCandidate(candidate) {
+      if (candidate.includes(" 2001:db8::34 ") && candidate.includes(" typ srflx")) received.resolve(candidate);
+    },
+    onOpen() {}, onClose() {}, onMessage() {},
+  });
+  t.after(() => link.close());
+  await link.offer();
+  const line = await received.promise;
+  assert.match(line, / raddr :: rport \d+/);
+});
