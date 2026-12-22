@@ -129,3 +129,29 @@ test("dispatch uses the stable Issue ID across grants and blocks pre-grant issue
   assert.equal(created.length, 1);
   assert.match([...priorJobs.values()][0].branch, /^feat\/issue-7-/);
 });
+
+test("recovers the original blocked label step only when the current authorization and provider can be validated", async () => {
+  const flow = new RepositoryDeliveryFlow({}, () => {}, () => {});
+  const job = { id: "0123456789ab-job", issueId: "900", taskId: "task-7", repo: "iHeyTang/Keyline",
+    number: 7, branch: "feat/issue-7-0123456789ab", status: "blocked", step: "label" };
+  let recovery;
+  flow.life.start = (_checkReview, resume) => { recovery = resume; };
+  const resumed = [];
+  flow.life.lock = async (_job, advance) => advance(new AbortController().signal);
+  flow.advance = async original => { resumed.push(original); };
+  flow.start();
+  assert.equal(recovery.message, "请使用此 Issue 专用的修复分支和独立的目标分支。");
+
+  flow.current = () => { throw new Error("approved provider not ready"); };
+  await recovery.resume(job);
+  flow.current = () => ({ policy: { autoPr: true } });
+  await recovery.resume(job);
+  flow.current = () => ({ policy: { maintenance: true } });
+  await recovery.resume({ ...job, step: "prepare" });
+  await recovery.resume({ ...job, branch: "feat/issue-8-0123456789ab" });
+  await recovery.resume({ ...job, issueId: undefined });
+  assert.deepEqual(resumed, []);
+
+  await recovery.resume(job);
+  assert.deepEqual(resumed, [job]);
+});

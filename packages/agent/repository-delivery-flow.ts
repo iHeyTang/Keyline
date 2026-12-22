@@ -26,6 +26,9 @@ import type { AgentStore } from "./store.ts";
 import type { ExternalSignal, RunStatus, SignalFlowRule, SignalFlowRuleInput } from "./protocol.ts";
 import { triggerConfigKey } from "./trigger-evidence.ts";
 
+const MAINTENANCE_BRANCH_PREFIX = "feat/issue-";
+const LEGACY_BRANCH_REJECTION = "请使用此 Issue 专用的修复分支和独立的目标分支。";
+
 export interface IssuePolicy {
   allowedLabels: string[];
   repairLabels: string[];
@@ -258,6 +261,8 @@ export class RepositoryDeliveryFlow {
           api.href === "https://api.github.com/" && provider.meta.pluginVersion === "1.3.0",
         "常驻维护需要 iHeyTang/Keyline、GitHub.com 和支持常驻维护的官方 GitHub 插件。",
       );
+      check(provider.exports.repositoryMaintenanceBranchPrefix === MAINTENANCE_BRANCH_PREFIX,
+        "请安装支持维护分支格式的已验证 GitHub 插件。");
       check(existsSync(join(cwd, ".git")), "指定目录必须是实际 Git 子仓的根目录。");
       check(agent.runtimeProviderId === KEYLINE_RUNTIME_ID, "请选择使用 Keyline 内置 AI 的伙伴执行常驻维护。");
       check(isMacOsSandboxAvailable(), "当前主机没有可用的 macOS 定向验证沙箱。");
@@ -534,7 +539,7 @@ export class RepositoryDeliveryFlow {
       taskId: task.id,
       stepTaskId: task.id,
       step: "classify",
-      branch: (policy.maintenance ? "feat/issue-" : "keyline/issue-") + number + "-" + id.slice(0, 12),
+      branch: (policy.maintenance ? MAINTENANCE_BRANCH_PREFIX : "keyline/issue-") + number + "-" + id.slice(0, 12),
       ...(policy.maintenance ? {
         issueId: String(issueId), issueCreatedAt: String(issueCreatedAt),
         issueContentSha: createHash("sha256").update(JSON.stringify([
@@ -883,8 +888,26 @@ export class RepositoryDeliveryFlow {
     void this.life.lock(job, (signal) => this.advance(job, signal)).catch(() => {});
     return { ok: true };
   }
+
+  private async resumeLegacyBranchRejection(job: Job) {
+    // The old provider reported this validation error before starting any Git
+    // or GitHub commands. Resume the saved label step, using the existing grant.
+    if (!job.issueId || job.repo !== MAINTENANCE_REPO || job.step !== "label" ||
+      job.branch !== MAINTENANCE_BRANCH_PREFIX + job.number + "-" + job.id.slice(0, 12)) return;
+    try {
+      if (!this.current(job).policy.maintenance) return;
+    } catch {
+      // The corrected provider or the approved account may still be unavailable.
+      return;
+    }
+    await this.life.lock(job, (signal) => this.advance(job, signal));
+  }
+
   start() {
-    this.life.start((job) => this.life.lock(job, (signal) => this.advance(job, signal)));
+    this.life.start(
+      (job) => this.life.lock(job, (signal) => this.advance(job, signal)),
+      { message: LEGACY_BRANCH_REJECTION, resume: (job) => this.resumeLegacyBranchRejection(job) },
+    );
   }
   stopFlow(id: string) {
     this.life.stopFlow(id);

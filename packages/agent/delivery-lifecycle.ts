@@ -149,7 +149,7 @@ export class DeliveryLifecycle<J extends DeliveryRecord> {
     });
   }
 
-  start(checkReview: (j: J) => Promise<void>) {
+  start(checkReview: (j: J) => Promise<void>, recovery?: { message: string; resume: (job: J) => Promise<void> }) {
     if (this.timer || this.stopped) return;
     const scan = (restart = false) => {
       if (this.stopped) return;
@@ -167,6 +167,11 @@ export class DeliveryLifecycle<J extends DeliveryRecord> {
           if (!task || !["running", "queued"].includes(task.status)) {
             this.save(job, "blocked", "执行已结束，未收到可核对的交付结果，请检查任务后重试。", true);
           }
+        }
+      }
+      if (recovery) {
+        for (const job of this.store.signalFlows.blockedDeliveryJobs<J>(recovery.message)) {
+          if (!this.pending.has(job.id)) void recovery.resume(job).catch(() => {});
         }
       }
     };
