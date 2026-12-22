@@ -12,17 +12,24 @@ export const FIRST_PARTNER_APPEARANCES: readonly {
   id: string;
   zh: string;
   en: string;
-  spec: PartnerAppearanceSpec;
 }[] = [
-  {
-    id: "gentleman", zh: "紫色礼帽", en: "Violet gentleman",
-    spec: { preset: "gentleman", skin: "mofli-dough", color: "violet", material: "velvet", eyes: "solid", temperament: "mellow" },
-  },
-  { id: "sprout", zh: "青绿新芽", en: "Mint sprout", spec: { preset: "sprout", color: "turquoise" } },
-  { id: "puppy", zh: "暖橙小狗", en: "Orange puppy", spec: { preset: "puppy", color: "orange" } },
-  { id: "dj", zh: "蓝色耳机", en: "Blue DJ", spec: { preset: "dj", color: "bleu" } },
-  { id: "bunny", zh: "粉色小兔", en: "Pink bunny", spec: { preset: "bunny", color: "rose" } },
+  { id: "cat-mochi", zh: "猫咪团子", en: "Cat Mochi" },
+  { id: "plush-star", zh: "毛绒星星", en: "Plush Star" },
+  { id: "dapper-cat", zh: "绅士猫", en: "Dapper Cat" },
+  { id: "wizard", zh: "魔法师", en: "Wizard" },
+  { id: "imp", zh: "小恶魔", en: "Imp" },
+  { id: "cherub", zh: "小天使", en: "Cherub" },
 ];
+
+const appearanceSpecs = new Map<string, PartnerAppearanceSpec>([
+  ...FIRST_PARTNER_APPEARANCES.map(({ id }) => [id, { preset: id }] as const),
+  // Keep the original colors for cards submitted by older clients, outside the new picker.
+  ["gentleman", { preset: "gentleman", skin: "mofli-dough", color: "violet", material: "velvet", eyes: "solid", temperament: "mellow" }],
+  ["sprout", { preset: "sprout", color: "turquoise" }],
+  ["puppy", { preset: "puppy", color: "orange" }],
+  ["dj", { preset: "dj", color: "bleu" }],
+  ["bunny", { preset: "bunny", color: "rose" }],
+]);
 
 export function defaultFirstPartner(locale: string): FirstPartnerDraft {
   const en = locale === "en-US";
@@ -34,9 +41,9 @@ export function defaultFirstPartner(locale: string): FirstPartnerDraft {
 }
 
 export function firstPartnerAvatar(appearanceId: string) {
-  const appearance = FIRST_PARTNER_APPEARANCES.find(item => item.id === appearanceId);
-  if (!appearance) throw new Error("请选择伙伴形象。");
-  const mofli = compilePartnerAppearance(appearance.spec);
+  const spec = appearanceSpecs.get(appearanceId);
+  if (!spec) throw new Error("请选择伙伴形象。");
+  const mofli = compilePartnerAppearance(spec);
   return { icon: "sparkles", color: mofli.skin.colors.body, mofli };
 }
 
@@ -62,7 +69,7 @@ export function firstPartnerValidationError(draft: FirstPartnerDraft, locale: st
       return en ? `${enLabel} is too long. Please shorten it.` : `${zhLabel}过长，请精简一些。`;
     }
   }
-  if (!FIRST_PARTNER_APPEARANCES.some(item => item.id === draft.appearanceId)) {
+  if (!appearanceSpecs.has(draft.appearanceId)) {
     return en ? "Choose a partner appearance." : "请选择伙伴形象。";
   }
   return "";

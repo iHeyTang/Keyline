@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { characterPresets, createCharacterPetConfig } from "@mofli/grove";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import { beginFirstUse, inspectFirstUseAccount } from "./first-use.ts";
@@ -91,6 +92,30 @@ test("legacy cards keep an explicit title and ignore stale retries", t => {
   assert.ok(channels.some(c => c.kind === "direct" && c.primaryAgentId === saved.id && c.title === saved.name));
 });
 
+test("first use offers only the six selected gallery presets and defaults to Cat Mochi", () => {
+  assert.deepEqual(FIRST_PARTNER_APPEARANCES.map(({ id, zh }) => [id, zh]), [
+    ["cat-mochi", "猫咪团子"], ["plush-star", "毛绒星星"], ["dapper-cat", "绅士猫"],
+    ["wizard", "魔法师"], ["imp", "小恶魔"], ["cherub", "小天使"],
+  ]);
+  assert.equal(defaultFirstPartner("zh-CN").appearanceId, "cat-mochi");
+  assert.equal(defaultFirstPartner("en-US").appearanceId, "cat-mochi");
+});
+
+test("older first-use cards retain their original avatars when submitted or reopened", t => {
+  const { store, engine, runtimeProviderId } = temporaryEngine(t);
+  for (const [appearanceId, color] of [
+    ["gentleman", "#8b5cf6"], ["sprout", "#2fbfa0"], ["puppy", "#f08a24"], ["dj", "#3b93f0"], ["bunny", "#e152b0"],
+  ]) {
+    const orgId = store.workspace.upsertOrganization({ name: appearanceId }).id;
+    const partner = { ...defaultFirstPartner("zh-CN"), appearanceId };
+    const { agentId } = engine.handle("first_use_begin", { orgId, runtimeProviderId, partner });
+    const saved = store.workspace.getAgent(agentId);
+    assert.equal(saved.avatar.color, color);
+    engine.handle("first_use_begin", { orgId, runtimeProviderId, partner: defaultFirstPartner("zh-CN") });
+    assert.deepEqual(store.workspace.getAgent(agentId), saved);
+  }
+});
+
 test("incomplete, unknown and oversized cards never create an empty workspace", t => {
   const { store, engine, runtimeProviderId } = temporaryEngine(t);
   const card = defaultFirstPartner("zh-CN");
@@ -118,8 +143,13 @@ test("Keyline AI rechecks sign-in and saves each previewed appearance in an empt
   assert.throws(() => beginFirstUse(store, { runtimeProviderId, partner: card }, cloud), /请先登录/);
   assert.equal(store.workspace.listOrganizations().length, 0);
   cloud.getStatusSnapshot = () => ({ signedIn: true });
-  const colors = new Set();
   for (const { id } of FIRST_PARTNER_APPEARANCES) {
+    const preset = characterPresets.find(item => item.id === id);
+    assert.ok(preset);
+    const galleryConfig = createCharacterPetConfig(preset);
+    const preview = firstPartnerAvatar(id);
+    assert.deepEqual(preview.mofli, galleryConfig);
+    assert.equal(preview.color, galleryConfig.skin.colors.body);
     const orgId = store.workspace.upsertOrganization({ name: id }).id;
     const partner = { ...card, appearanceId: id };
     const { agentId } = beginFirstUse(store, { runtimeProviderId, orgId, locale: "en-US", partner }, cloud);
@@ -128,10 +158,8 @@ test("Keyline AI rechecks sign-in and saves each previewed appearance in an empt
     assert.equal(saved.roleTitle, undefined);
     assert.ok(saved.systemPrompt.includes(card.description));
     assert.doesNotMatch(saved.systemPrompt, /AI assistant|undefined/);
-    assert.deepEqual(saved.avatar, firstPartnerAvatar(id));
-    colors.add(saved.avatar.color);
+    assert.deepEqual(saved.avatar, preview);
   }
-  assert.equal(colors.size, 5);
 });
 
 test("the chosen legacy workspace keeps its identity and existing partner settings", t => {
