@@ -628,6 +628,13 @@ import {
   parseOptionalDeliveryMode,
 } from "./engine-helpers.ts";
 
+// Mutation acknowledgments always describe the latest turns. A history cursor
+// belongs to a read and must never affect whether a submitted action succeeds.
+function matterReplyPage(args: Record<string, unknown>) {
+  const page = args.threadPage;
+  return page && typeof page === "object" && !Array.isArray(page) ? {} : undefined;
+}
+
 export class AgentEngine {
   private readonly builtinOnly: boolean;
   private readonly store: AgentStore;
@@ -5560,7 +5567,7 @@ export class AgentEngine {
           const taskId = validation(args.taskId, "事项标识", 64);
           return this.partnerCreation.action({
             action: "refine", revision: args.draftRevision, instruction: String(args.instruction ?? ""), taskId,
-          }).then(() => this.getMatterXrayWithLiveState(taskId));
+          }).then(() => this.getMatterXrayWithLiveState(taskId, matterReplyPage(args)));
         }
         const rawInstruction = typeof args.instruction === "string"
           ? validation(args.instruction, "补充指示", MAX_TEXT_BYTES, true)
@@ -5590,7 +5597,7 @@ export class AgentEngine {
           deliveryMode,
           workRelations ? { workRelations } : undefined,
           explicitAssigneeAgentId,
-          true,
+          { threadPage: matterReplyPage(args) },
         );
       }
       case "matter_prioritize_followup": {
@@ -5608,7 +5615,7 @@ export class AgentEngine {
           this.tickBackground();
           this.publish(this.snapshot(undefined, task.channelId));
         }
-        return this.getMatterXrayWithLiveState(rootId);
+        return this.getMatterXrayWithLiveState(rootId, matterReplyPage(args));
       }
       case "matter_cancel_followup": {
         const followupId = validation(args.taskId, "跟进任务标识", 64);
@@ -5629,7 +5636,7 @@ export class AgentEngine {
           this.store.reconcileIdleMatter(rootId);
         }
         this.publish(this.snapshot(undefined, task.channelId));
-        return this.getMatterXrayWithLiveState(rootId);
+        return this.getMatterXrayWithLiveState(rootId, matterReplyPage(args));
       }
       case "matter_stop_turn": {
         const targetId = validation(args.taskId, "任务标识", 64);
@@ -5716,7 +5723,7 @@ export class AgentEngine {
         }
         return {
           stoppedRunIds,
-          xray: this.getMatterXrayWithLiveState(rootId),
+          xray: this.getMatterXrayWithLiveState(rootId, matterReplyPage(args)),
         };
       }
       case "matter_delete": {
@@ -5785,7 +5792,7 @@ export class AgentEngine {
         });
         const rootTask = this.store.background.findTask(updated.rootTaskId);
         this.publish(this.snapshot(undefined, rootTask?.channelId));
-        return this.getMatterXrayWithLiveState(updated.rootTaskId);
+        return this.getMatterXrayWithLiveState(updated.rootTaskId, matterReplyPage(args));
       }
       case "matter_ledger_reconcile": {
         const id = validation(args.taskId, "任务标识", 64);
@@ -5885,13 +5892,14 @@ export class AgentEngine {
         }
         const created = this.orchestrator.retryMatterWithRuntime({
           rootTaskId: id,
+          threadPage: matterReplyPage(args),
           runtimeProviderId,
           agentId,
           instruction,
           deferTick: true,
         });
         this.tickBackground();
-        const xray = this.getMatterXrayWithLiveState(created.matter.task.id);
+        const xray = this.getMatterXrayWithLiveState(created.matter.task.id, matterReplyPage(args));
         this.publish(this.snapshot(undefined, xray.matter.task.channelId));
         return xray;
       }
@@ -12289,7 +12297,7 @@ export class AgentEngine {
     deliveryMode: MatterInstructionDeliveryMode = "queue",
     triggerMeta?: Record<string, unknown>,
     explicitAssigneeAgentId?: string,
-    fromComposer = false,
+    composer?: { threadPage?: { before?: string } },
   ): MatterXray | Promise<MatterXray> {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -12298,7 +12306,7 @@ export class AgentEngine {
     const firstPartnerTurn = !!creation && !this.store.background.hasPartnerContinuation(rootId);
     if (creation) {
       if (creation.phase !== "saved") throw new Error("请在伙伴名片中调整设定。");
-      if (firstPartnerTurn && !fromComposer) throw new Error("请在任务对话中发送第一条消息。");
+      if (firstPartnerTurn && !composer) throw new Error("请在任务对话中发送第一条消息。");
       const firstOwner = matter.assigneeAgentId ?? creation.savedAgentId;
       const partner = firstOwner ? this.store.workspace.findAgent(firstOwner) : undefined;
       if (!partner || partner.archived || !matter.orgId || partner.orgId !== matter.orgId) {
@@ -12337,6 +12345,7 @@ export class AgentEngine {
         ?? defaultOwnerId;
       this.orchestrator.dispatchMatterReview({
         rootTaskId: rootId,
+        threadPage: composer?.threadPage,
         reviewerAgentId: reviewerId,
         requestedBy: "boss",
         focusPoints: reviewCmd.focusText || undefined,
@@ -12346,7 +12355,7 @@ export class AgentEngine {
         deferTick: true,
       });
       this.tickBackground();
-      const xray = this.getMatterXrayWithLiveState(rootId);
+      const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
       this.publish(this.snapshot(undefined, xray.matter.task.channelId));
       return xray;
     }
@@ -12358,6 +12367,7 @@ export class AgentEngine {
       }
       this.orchestrator.dispatchDirectMentionFanout({
         rootTaskId: rootId,
+        threadPage: composer?.threadPage,
         mentionedAgentIds: mentionedIds,
         rawUserText: rawInstruction,
         ...(!firstPartnerTurn && reviewCmd.isReview ? { reviewFocus: reviewCmd.focusText } : {}),
@@ -12368,7 +12378,7 @@ export class AgentEngine {
         deferTick: true,
       });
       this.tickBackground();
-      const xray = this.getMatterXrayWithLiveState(rootId);
+      const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
       this.publish(this.snapshot(undefined, xray.matter.task.channelId));
       return xray;
     }
@@ -12378,7 +12388,7 @@ export class AgentEngine {
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
 
     if (firstPartnerTurn || deliveryMode === "queue" || !hasActiveLeadTurn) {
-      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
+      this.orchestrator.enqueueMatterInstruction(rootId, rawInstruction, attachments, {
         deliveryMode: "queue",
         startPartnerContinuation: firstPartnerTurn,
         deferTick: true,
@@ -12386,13 +12396,13 @@ export class AgentEngine {
         ...(triggerMeta ? { triggerMeta } : {}),
       });
       this.tickBackground();
-      const xray = this.getMatterXrayWithLiveState(rootId);
+      const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
       this.publish(this.snapshot(undefined, xray.matter.task.channelId));
       return xray;
     }
 
     const interruptAndEnqueue = () => {
-      this.orchestrator.instructMatter(rootId, rawInstruction, attachments, {
+      this.orchestrator.enqueueMatterInstruction(rootId, rawInstruction, attachments, {
         deliveryMode: "interrupt",
         deferTick: true,
         priorityBoost: 10,
@@ -12401,7 +12411,7 @@ export class AgentEngine {
       });
       this.interruptActiveMatterLeadTurns(rootId);
       this.tickBackground();
-      const xray = this.getMatterXrayWithLiveState(rootId);
+      const xray = this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
       this.publish(this.snapshot(undefined, xray.matter.task.channelId));
       return xray;
     };
@@ -12530,7 +12540,7 @@ export class AgentEngine {
         bossSummary: `已实时插话：${boundText(displayBody, 100)}`,
       });
       this.publish(this.snapshot(undefined, channelId));
-      return this.getMatterXrayWithLiveState(rootId);
+      return this.getMatterXrayWithLiveState(rootId, composer?.threadPage);
     });
   }
 

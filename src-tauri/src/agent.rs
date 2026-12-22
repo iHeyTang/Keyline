@@ -2330,6 +2330,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approval_resolve",
     "approvals_list",
     "run_logs",
+    "run_trace",
     "run_tool_image_resolve",
     "run_tool_image_read",
     "channel_workspace_bundle",

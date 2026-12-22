@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { mergeMatterThreadPage } from "../../src/shared/matter-thread-page.ts";
+import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../../src/shared/matter-thread-page.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function createStore(t) {
@@ -115,6 +116,65 @@ test("matter pages pair follow-up instructions with replies and include the root
   assert.equal(store.getMatterXray(original.id).documents[0].content, "全文");
 });
 
+test("matter pages preserve user turns, live instructions and uploads across a busy mailbox", (t) => {
+  const store = createStore(t);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const channelId = DEFAULT_CHANNEL_ID;
+  const root = store.background.createTask({
+    requestId: "busy-thread", title: "长任务", text: "最初的要求", channelId, taskKind: "matter",
+  }, Date.now());
+  addTurn(store, { taskId: root.id, text: root.text });
+  const scope = { channelId, rootTaskId: root.id, taskId: root.id };
+  const instructions = [];
+  const turns = Array.from({ length: 9 }, (_, index) => {
+    // The two sides of the cursor share a timestamp. Only the task IDs disambiguate them.
+    if (index !== 1) t.mock.timers.tick(10_000);
+    const asyncTurn = index === 4;
+    const task = store.background.createTask({
+      channelId, rootTaskId: root.id, parentTaskId: root.id, taskKind: "followup",
+      requestId: asyncTurn ? "async-cmd:job" : `boss-instruct:${index}`,
+      title: "跟进", text: `执行 ${index}`,
+    }, Date.now());
+    if (!asyncTurn) {
+      const uploads = index === 0 || index === 8 ? store.saveInputAttachments([{
+        name: `file-${index}.txt`, mimeType: "text/plain", base64: Buffer.from("内容").toString("base64"),
+      }]) : [];
+      instructions.push(store.workspace.sendMail({
+        ...scope, kind: "boss_instruction", subject: "补充指令", body: `继续 ${index}`,
+        artifactIds: uploads.map(file => file.id),
+        ...(index === 2 ? {} : { metadata: { followupTaskId: task.id } }),
+      }));
+    }
+    if (index === 3) {
+      instructions.push(store.workspace.sendMail({
+        ...scope, taskId: task.id, kind: "boss_instruction", subject: "即时插话", body: "顺便核对",
+        metadata: { deliveryMode: "steer", steeredTaskId: task.id },
+      }));
+      for (let i = 0; i < 205; i++) {
+        store.workspace.sendMail({ ...scope, kind: "status", subject: "进度", body: `进度 ${i}` });
+      }
+    }
+    addTurn(store, { taskId: task.id, text: task.text });
+    return task;
+  });
+
+  const head = store.getMatterXray(root.id, {});
+  assert.equal(head.threadPage.nextCursor, turns[1].id);
+  const loadedInstructions = page => page.timeline.filter(item => item.subKind === "boss_instruction");
+  assert.deepEqual(loadedInstructions(head).map(item => item.body), instructions.slice(1).map(mail => mail.body));
+  const older = store.getMatterXray(root.id, { before: head.threadPage.nextCursor });
+  const merged = mergeMatterThreadPage(older, head);
+  assert.equal(merged.matter.task.text, root.text);
+  assert.deepEqual(loadedInstructions(merged).map(item => [item.id, item.artifactIds ?? []]),
+    instructions.map(mail => [`mail:${mail.id}`, mail.artifactIds]));
+  assert.deepEqual(merged.inputArtifacts.map(file => file.id), instructions.flatMap(mail => mail.artifactIds));
+  assert.deepEqual(merged.timeline.filter(item => item.kind === "followup").map(item => [item.taskId, item.body]),
+    turns.map(task => [task.id, `答复 ${task.text}`]));
+  const generalMailbox = store.workspace.listMail({ rootTaskId: root.id, limit: 500 });
+  assert.equal(generalMailbox.length, 200);
+  assert.equal(generalMailbox[0].id, instructions[0].id);
+});
+
 test("the first Matter page includes historical child graph metadata without hydrating their bodies or traces", (t) => {
   const store = createStore(t);
   const root = store.background.createTask({
@@ -158,4 +218,76 @@ test("the first Matter page includes historical child graph metadata without hyd
   const merged = mergeMatterThreadPage(earlier, head);
   assert.equal(merged.subtasks.find(({ id }) => id === olderChild.id).text, olderChild.text);
   assert.equal(merged.runsByTask[olderChild.id].traceCount, 2);
+});
+
+test("paged matter RPC keeps a new prompt and expanded history across sends, refreshes and queue actions", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-local-matter-page-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  engine.tickBackground = () => {};
+  const channelId = DEFAULT_CHANNEL_ID;
+  const { id: taskId } = store.background.createTask({
+    requestId: "local-thread", title: "长对话", text: "最初要求", channelId, taskKind: "matter",
+  }, 1_000);
+  addTurn(store, { text: "最初要求", taskId });
+  for (let index = 0; index < 210; index++) {
+    store.workspace.sendMail({
+      taskId, rootTaskId: taskId, channelId, kind: "status", subject: "后台进度", body: String(index),
+    }, 1_100 + index);
+  }
+  const request = { taskId, threadPage: {} };
+  const read = () => engine.handle("matter_xray", request);
+  const followups = xray => xray.timeline.filter(item => item.kind === "followup");
+  const prompts = xray => xray.timeline.filter(item => item.subKind === "boss_instruction").map(item => item.body);
+  const send = async index => {
+    const instruction = "追问 " + index;
+    const sent = await engine.handle("matter_instruct", { ...request, instruction });
+    assert.equal(prompts(sent).at(-1), instruction);
+    const followup = followups(sent).at(-1);
+    assert.equal(followup.subKind, "followup_queued");
+    assert.equal(sent.timeline.find(item => item.body === instruction).metadata.followupTaskId, followup.taskId);
+    return followup.taskId;
+  };
+  const complete = async index => {
+    const id = await send(index);
+    const runId = addTurn(store, { text: "追问 " + index, taskId: id, tool: true });
+    store.event(runId, "run_usage", { inputTokens: 123, model: "page-model" });
+    return id;
+  };
+  for (let index = 1; index <= 9; index++) await complete(index);
+  const head = read();
+  assert.equal(followups(head).length, 8);
+  assert.equal(prompts(head)[0], "追问 2");
+  const earlier = engine.handle("matter_xray", { taskId, threadPage: { before: head.threadPage.nextCursor } });
+  const full = mergeMatterThreadPage(earlier, head);
+  assert.equal(full.matter.task.text, "最初要求");
+  const newest = await complete(10);
+  const refreshed = mergeMatterThreadRefresh(full, read());
+  assert.equal(refreshed.threadPage.rootTurnIncluded, true);
+  assert.deepEqual(prompts(refreshed), Array.from({ length: 10 }, (_, i) => "追问 " + (i + 1)));
+  assert.equal(followups(refreshed).at(-1).body, "答复 追问 10");
+  const run = refreshed.runsByTask[newest];
+  assert.equal(run.usage.inputTokens, 123);
+  assert.equal(run.runtimeModel, "page-model");
+  assert.equal(run.tools.length, 0);
+  assert.equal(engine.handle("run_trace", { taskId, runId: run.runId }).tools.length, 1);
+
+  const queued = await send(11);
+  for (const method of ["matter_prioritize_followup", "matter_cancel_followup"]) {
+    const result = await engine.handle(method, { ...request, taskId: queued });
+    assert.ok(result.threadPage.nextCursor);
+    assert.equal(followups(result).length, 8);
+  }
+  const result = await engine.handle("matter_stop_turn", request);
+  assert.ok(result.xray.threadPage.nextCursor);
+  assert.equal(engine.handle("matter_xray", { taskId }).threadPage, undefined);
+
+  // A task left in the background can advance by an entire page. Keep a
+  // reachable cursor instead of joining two non-contiguous chunks of history.
+  for (let index = 12; index <= 19; index++) await complete(index);
+  const latest = read();
+  assert.equal(mergeMatterThreadRefresh(refreshed, latest), latest);
+  assert.ok(latest.threadPage.nextCursor);
 });

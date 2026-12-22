@@ -8,7 +8,7 @@ import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
 import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
+  memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
@@ -816,6 +816,13 @@ export const MatterXrayView = memo(function MatterXrayView({
   }>({ matterId: "", projectId: null, revisions: [], executedActions: [] });
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<{
+    matterId: string;
+    taskId: string;
+    kind: "turn" | "subtask";
+    lastCursor?: string;
+    error?: "missing" | "failed";
+  } | null>(null);
   const [highlightedTurnTaskId, setHighlightedTurnTaskId] = useState<string | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const threadStreamElRef = useRef<HTMLDivElement | null>(null);
@@ -876,6 +883,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     setPreviewArtifact(null);
     setInfoBusyKey(null);
     setExpandedSubtaskId(null);
+    setHistoryTarget(null);
     setEmbeddedSubtasksOpen(false);
     setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
@@ -1396,6 +1404,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const visibleTimeline = queueDock.visibleTimeline;
   const includeRootTurn = xray?.threadPage?.rootTurnIncluded !== false;
+  const historyCursor = xray?.threadPage?.nextCursor;
 
   const threadModel = useMemo(
     () => (matter
@@ -1529,13 +1538,17 @@ export const MatterXrayView = memo(function MatterXrayView({
     // The turn navigator already identifies the actual user prompts. Internal
     // trace segments and approval events should not split up a batch of edits.
     const turnTimes = matterTurns?.turns.map((turn) => turn.at);
+    // The receipt RPCs are independent of thread pagination. Group only the
+    // records in the loaded window, including pages with no user bubbles.
+    const first = historyCursor && timeline.find((ev) => ev.kind === "followup" && ev.taskId === historyCursor);
+    const since = first ? (typeof first.metadata?.createdAt === "number" ? first.metadata.createdAt : first.at) : 0;
     return buildMatterThreadReceipts({
       projectId: matterProjectId ?? undefined,
-      revisions: threadReceiptsData.revisions,
-      executedActions: threadReceiptsData.executedActions,
+      revisions: threadReceiptsData.revisions.filter((rev) => rev.createdAt >= since),
+      executedActions: threadReceiptsData.executedActions.filter((act) => (act.executedAt ?? act.updatedAt ?? act.createdAt) >= since),
       threadEntryTimes: turnTimes,
     });
-  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns]);
+  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns, historyCursor, timeline]);
 
   const interleavedThreadItems = useMemo(
     () => interleaveThreadEntriesAndReceipts(threadModel?.entries ?? [], threadReceipts),
@@ -1706,7 +1719,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     try {
       await invoke("agent_workspace_rpc", {
         method: "matter_ledger_patch",
-        args: { taskId: matterId, patch },
+        args: { taskId: matterId, patch, threadPage: {} },
       });
       onRefresh(matterId);
     } finally {
@@ -1737,14 +1750,18 @@ export const MatterXrayView = memo(function MatterXrayView({
     threadScroll.streamRef(el);
   }, [threadScroll.streamRef]);
 
-  const handleJumpToTurn = useCallback((targetTaskId: string) => {
+  const revealHistoryTarget = useEffectEvent((target: NonNullable<typeof historyTarget>) => {
+    const targetTaskId = target.taskId;
+    if (target.kind === "subtask") {
+      return subtasks.some((task) => task.id === targetTaskId && !task.detailsDeferred);
+    }
     const container = threadStreamElRef.current;
-    if (!container || !targetTaskId) return;
+    if (!container) return false;
     const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
       ? CSS.escape(targetTaskId)
       : targetTaskId.replace(/["\\]/g, "\\$&");
     const targetEl = container.querySelector<HTMLElement>(`[data-turn-task-id="${escaped}"]`);
-    if (!targetEl) return;
+    if (!targetEl) return false;
     threadScroll.unpin();
     targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
     setHighlightedTurnTaskId(targetTaskId);
@@ -1755,7 +1772,32 @@ export const MatterXrayView = memo(function MatterXrayView({
       setHighlightedTurnTaskId((curr) => (curr === targetTaskId ? null : curr));
       highlightTimerRef.current = null;
     }, 1_650);
-  }, [threadScroll.unpin]);
+    return true;
+  });
+
+  // Only explicit requests walk back through history. Wait for each page to
+  // commit before inspecting the DOM or choosing the next cursor.
+  const loadTargetPage = useEffectEvent(() => onLoadEarlier?.());
+  useEffect(() => {
+    if (!historyTarget || historyTarget.matterId !== matterId || historyTarget.error) return;
+    if (revealHistoryTarget(historyTarget)) {
+      setHistoryTarget(null);
+      return;
+    }
+    const page = historyCursor && historyCursor !== historyTarget.lastCursor ? loadTargetPage() : undefined;
+    if (!page) {
+      setHistoryTarget({ ...historyTarget, error: historyCursor ? "failed" : "missing" });
+      return;
+    }
+    let cancelled = false;
+    const finish = (error?: "failed") => {
+      if (cancelled) return;
+      setHistoryTarget((current) => current === historyTarget
+        ? { ...current, lastCursor: historyCursor, error } : current);
+    };
+    void page.then(() => finish(), () => finish("failed"));
+    return () => { cancelled = true; };
+  }, [matterId, historyCursor, historyTarget]);
 
   const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
@@ -2303,6 +2345,29 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
   };
 
+  const toggleSubtask = (task: BackgroundTask) => {
+    const opening = expandedSubtaskId !== task.id;
+    setExpandedSubtaskId(opening ? task.id : null);
+    setHistoryTarget(opening && task.detailsDeferred
+      ? { matterId: matter.task.id, taskId: task.id, kind: "subtask" } : null);
+  };
+
+  const historyNotice = historyTarget && historyTarget.matterId === matter.task.id && (
+    <div className="pp-task-jump-notice" role="status">
+      <span>{historyTarget.error === "missing" ? tr("未找到对应的记录", "Record not found")
+        : historyTarget.error === "failed" ? tr("加载记录失败", "Could not load history")
+          : tr("正在查找历史记录…", "Looking up earlier records…")}</span>
+      {historyTarget.error === "failed" && (
+        <button type="button" onClick={() => setHistoryTarget({ ...historyTarget, lastCursor: undefined, error: undefined })}>
+          {tr("重试", "Retry")}
+        </button>
+      )}
+      <button type="button" onClick={() => setHistoryTarget(null)}>
+        {historyTarget.error ? tr("关闭", "Dismiss") : tr("取消", "Cancel")}
+      </button>
+    </div>
+  );
+
   const renderSubtaskAccordionList = () => {
     const reviewsByTask = xray?.reviewsByTask ?? {};
     const activePartnerChoices = agents.filter((a) => !a.archived);
@@ -2310,7 +2375,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     <div className="pp-subtask-side-list">
       {(matterUsageTotals.totalTokens > 0 || matterUsageTotals.costUsd > 0) && (
         <div style={{ fontSize: 11.5, color: "var(--muted)", padding: "2px 4px 6px", display: "flex", gap: 8, alignItems: "center" }}>
-          <span>{tr("累计消耗：", "Total usage:")}</span>
+          <span>{includeRootTurn && !xray?.historyLimited
+            ? tr("累计消耗", "Total usage") : tr("已加载记录的消耗", "Usage for loaded records")}</span>
           {matterUsageTotals.totalTokens > 0 && (
             <span className="pp-mono">{formatCompactTokens(matterUsageTotals.totalTokens)} tok</span>
           )}
@@ -2362,7 +2428,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <button
                   key={node.id}
                   type="button"
-                  onClick={() => setExpandedSubtaskId(selected ? null : node.id)}
+                  onClick={() => toggleSubtask(node.task)}
                   style={{
                     position: "absolute",
                     left: node.x,
@@ -2425,7 +2491,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               type="button"
               className="pp-subtask-side-head"
               aria-expanded={expanded}
-              onClick={() => setExpandedSubtaskId(expanded ? null : sub.id)}
+              onClick={() => toggleSubtask(sub)}
             >
               <SubtaskStatusGlyph status={sub.status} />
               <span className="pp-subtask-side-title">{sub.title}</span>
@@ -2441,6 +2507,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             </button>
             {expanded && (
               <div className="pp-subtask-side-body">
+                {historyTarget?.kind === "subtask" && historyTarget.taskId === sub.id && historyNotice}
                 <div className="pp-subtask-side-status">
                   <span>{stMeta.label}</span>
                   {subRunSummary && (
@@ -2719,6 +2786,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
+      {historyTarget?.kind === "turn" && historyNotice}
       {missingJump && (
         <div className="pp-task-jump-notice" role="status">
           <span>{missingTargetLabel(missingJump)}</span>
@@ -4699,7 +4767,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             hasMultiTurnHistory={hasMultiTurnHistory}
             onPatchLedger={handlePatchLedger}
             onReconcileFromHistory={handleReconcileLedger}
-            onJumpToTurn={handleJumpToTurn}
+            onJumpToTurn={(taskId) => setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" })}
             onContinueItem={handleContinueLedgerItem}
             onSplitItem={onOpenNewTask ? handleSplitLedgerItemToNewTask : undefined}
             onSplitDrift={onOpenNewTask ? handleSplitDriftToNewTask : undefined}

@@ -2694,25 +2694,30 @@ export class WorkspaceStore {
     if (filter.unreadOnly) conditions.push("read_at IS NULL");
     if (!conditions.length) throw new Error("请提供频道或任务筛选条件。");
     const window = filter.threadWindow;
-    const linkedFollowup = "json_extract(metadata_json, '$.followupTaskId')";
-    const ids = window ? JSON.stringify(window.followupIds) : "[]";
     if (window) {
+      const linkedFollowup = "json_extract(metadata_json, '$.followupTaskId')";
+      const ids = JSON.stringify(window.followupIds);
       conditions.push(`(CASE WHEN kind = 'boss_instruction' AND ${linkedFollowup} IS NOT NULL
         THEN ${linkedFollowup} IN (SELECT value FROM json_each(?))
         ELSE task_id IN (SELECT value FROM json_each(?)) OR (
           created_at >= CASE WHEN kind = 'boss_instruction' THEN ? ELSE ? END AND created_at < ?
         ) END)`);
       params.push(ids, ids, (window.since ?? 0) - 2_000, window.since ?? 0, window.before ?? Number.MAX_SAFE_INTEGER);
+      // Live steering and older instructions may have no followupTaskId. Keep every
+      // instruction in the selected turns even when status updates fill the page.
+      const rows = this.db.prepare(`WITH ranked AS (
+        SELECT rowid AS seq, kind, ROW_NUMBER() OVER (
+          ORDER BY (kind = 'boss_instruction') DESC, created_at DESC, rowid DESC
+        ) AS position FROM agent_mailbox WHERE ${conditions.join(" AND ")}
+      )
+      SELECT * FROM agent_mailbox WHERE rowid IN (
+        SELECT seq FROM ranked WHERE kind = 'boss_instruction' OR position <= ?
+      ) ORDER BY created_at, rowid`).all(...params, limit) as unknown as MailboxRow[];
+      return rows.map(mailFromRow);
     }
-    const order = window
-      ? `(${linkedFollowup} IN (SELECT value FROM json_each(?))) DESC, created_at DESC, rowid DESC`
-      : "created_at ASC";
-    if (window) params.push(ids);
-    params.push(limit);
     const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE ${conditions.join(" AND ")}
-      ORDER BY ${order} LIMIT ?`).all(...params) as unknown as MailboxRow[];
-    const messages = rows.map(mailFromRow);
-    return window ? messages.sort((a, b) => a.createdAt - b.createdAt) : messages;
+      ORDER BY created_at ASC LIMIT ?`).all(...params, limit) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
   }
 
   markMailRead(ids: string[], at = Date.now()): { updated: number } {

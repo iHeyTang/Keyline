@@ -398,7 +398,7 @@ function useComposerSkillCatalog(enabled: boolean, agentId: string | undefined, 
 }
 
 async function readReturnTask(taskId: string) {
-  return (await workspaceRpc<MatterXray>("matter_xray", { taskId }))?.matter;
+  return (await workspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: {} }))?.matter;
 }
 
 export function AgentWorkspaceWindow({
@@ -1299,6 +1299,7 @@ export function AgentWorkspaceWindow({
       setXrayMatterId((curr) => (curr === targetId ? null : curr));
       setSidebarTaskId((curr) => (curr === targetId ? null : curr));
       setSelectedTaskId((curr) => (curr === targetId ? null : curr));
+      expandedMatterThreads.current.delete(targetId);
       setXrayByMatter((prev) => {
         if (!(targetId in prev)) return prev;
         const next = { ...prev };
@@ -2876,6 +2877,18 @@ export function AgentWorkspaceWindow({
     }
   }, []);
 
+  const applyMatterHead = useCallback((rootTaskId: string, xray: MatterXray) => {
+    setXrayByMatter((prev) => {
+      const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
+      if (existing?.matter.task.partnerCreation && newestPartnerTask(existing.matter, xray.matter) !== xray.matter.task) return prev;
+      const next = existing && expandedMatterThreads.current.has(xray.matter.task.id)
+        ? mergeMatterThreadRefresh(existing, xray) : xray;
+      const shared = existing ? reconcileValue(existing, next) : next;
+      if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
+      return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
+    });
+  }, []);
+
   const loadMatterXray = useCallback(async (
     rootTaskId: string,
     options?: { silent?: boolean },
@@ -2895,9 +2908,9 @@ export function AgentWorkspaceWindow({
       try {
         const xray = await workspaceRpc<MatterXray>("matter_xray", {
           taskId: rootTaskId,
-          ...(cloudConversationPages ? { threadPage: {} } : {}),
+          threadPage: {},
         });
-        if (!workspaceMountedRef.current) return null;
+        if (!workspaceMountedRef.current || xrayInFlightRef.current.get(rootTaskId) !== requestPromise) return null;
         xraySilentFailCountRef.current.delete(rootTaskId);
         xraySilentFailCountRef.current.delete(xray.matter.task.id);
         const existingTimer = xrayRetryTimerRef.current.get(rootTaskId);
@@ -2905,21 +2918,13 @@ export function AgentWorkspaceWindow({
           window.clearTimeout(existingTimer);
           xrayRetryTimerRef.current.delete(rootTaskId);
         }
-        setXrayByMatter((prev) => {
-          const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
-          if (existing?.matter.task.partnerCreation && newestPartnerTask(existing.matter, xray.matter) !== xray.matter.task) return prev;
-          const next = existing && expandedMatterThreads.current.has(rootTaskId)
-            ? mergeMatterThreadRefresh(existing, xray) : xray;
-          const shared = existing ? reconcileValue(existing, next) : next;
-          if (prev[xray.matter.task.id] === shared && prev[rootTaskId] === shared) return prev;
-          return { ...prev, [xray.matter.task.id]: shared, [rootTaskId]: shared };
-        });
+        applyMatterHead(rootTaskId, xray);
         if (!silent) {
           setError("");
         }
         return xray;
       } catch (failure) {
-        if (workspaceMountedRef.current) {
+        if (workspaceMountedRef.current && xrayInFlightRef.current.get(rootTaskId) === requestPromise) {
           setFailedXrayIds((prev) => prev.has(rootTaskId) ? prev : new Set(prev).add(rootTaskId));
           if (silent) {
             const failCount = (xraySilentFailCountRef.current.get(rootTaskId) ?? 0) + 1;
@@ -2956,21 +2961,40 @@ export function AgentWorkspaceWindow({
 
     xrayInFlightRef.current.set(rootTaskId, requestPromise);
     return requestPromise;
-  }, [cloudConversationPages]);
+  }, [applyMatterHead]);
 
+  const applyMatterUpdate = useCallback((rootTaskId: string, xray: MatterXray) => {
+    // A pre-send poll may finish after the acknowledgment. Do not let it
+    // overwrite the new turn, or an older peer replace paged history.
+    xrayInFlightRef.current.delete(rootTaskId);
+    xrayQueuedRefreshRef.current.delete(rootTaskId);
+    if (xray.threadPage) applyMatterHead(rootTaskId, xray);
+    else void loadMatterXray(rootTaskId, { silent: true });
+  }, [applyMatterHead, loadMatterXray]);
+
+  const earlierMatterRequests = useRef(new Map<string, Promise<MatterXray>>());
   const loadEarlierMatter = useCallback(async (current: MatterXray, beforeCommit?: () => void) => {
     const taskId = current.matter.task.id;
     const cursor = current.threadPage?.nextCursor;
     if (!cursor) return;
-    const older = await workspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: { before: cursor } });
+    const key = JSON.stringify([taskId, cursor]);
+    const pending = earlierMatterRequests.current;
+    let request = pending.get(key);
+    if (!request) {
+      request = workspaceRpc<MatterXray>("matter_xray", { taskId, threadPage: { before: cursor } })
+        .finally(() => pending.delete(key));
+      pending.set(key, request);
+    }
+    const older = await request;
     if (!workspaceMountedRef.current || older.matter.task.id !== taskId) return;
     if (!older.threadPage || older.threadPage.nextCursor === cursor) throw new Error("Missing earlier task page");
     beforeCommit?.();
     expandedMatterThreads.current.add(taskId);
     setXrayByMatter((prev) => {
       const latest = prev[taskId];
-      if (!latest?.threadPage || latest.threadPage.nextCursor === older.threadPage?.nextCursor) return prev;
+      if (!latest?.threadPage?.nextCursor || latest.threadPage.nextCursor === older.threadPage?.nextCursor) return prev;
       const contiguous = latest.threadPage.nextCursor === cursor ? latest : mergeMatterThreadRefresh(current, latest);
+      if (contiguous.threadPage?.nextCursor !== cursor) return prev;
       const next = mergeMatterThreadPage(older, contiguous);
       return { ...prev, [taskId]: next };
     });
@@ -3942,6 +3966,7 @@ export function AgentWorkspaceWindow({
       const encoded = attachments.length > 0 ? await encodeDraftAttachments(attachments) : [];
       const hasOptimisticSafety = Object.prototype.hasOwnProperty.call(optimisticTaskSafetyOverrides, rootTaskId);
       const xray = await workspaceRpc<MatterXray>("matter_instruct", {
+        threadPage: {},
         taskId: rootTaskId,
         ...draftWorkRelations(rootTaskId,attachments),
         instruction,
@@ -3951,7 +3976,7 @@ export function AgentWorkspaceWindow({
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
-      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      applyMatterUpdate(rootTaskId, xray);
       dismissPetBubbles({ taskId: rootTaskId });
       setBundle((prev) => {
         if (!prev?.matters) return prev;
@@ -3975,9 +4000,10 @@ export function AgentWorkspaceWindow({
   const handlePrioritizeFollowup = async (followupTaskId: string, rootTaskId: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_prioritize_followup", {
+        threadPage: {},
         taskId: followupTaskId,
       });
-      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      applyMatterUpdate(rootTaskId, xray);
       dismissPetBubbles({ taskId: rootTaskId });
       await loadBundle();
     } catch (failure) {
@@ -3988,9 +4014,10 @@ export function AgentWorkspaceWindow({
   const handleCancelFollowup = async (followupTaskId: string, rootTaskId: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_cancel_followup", {
+        threadPage: {},
         taskId: followupTaskId,
       });
-      setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+      applyMatterUpdate(rootTaskId, xray);
       dismissPetBubbles({ taskId: rootTaskId });
       await loadBundle();
     } catch (failure) {
@@ -4001,10 +4028,11 @@ export function AgentWorkspaceWindow({
   const handleStopMatterTurn = async (rootTaskId: string) => {
     try {
       const res = await workspaceRpc<{ stoppedRunIds?: string[]; xray?: MatterXray }>("matter_stop_turn", {
+        threadPage: {},
         taskId: rootTaskId,
       });
       if (res?.xray) {
-        setXrayByMatter((prev) => ({ ...prev, [res.xray!.matter.task.id]: res.xray!, [rootTaskId]: res.xray! }));
+        applyMatterUpdate(rootTaskId, res.xray);
       }
       await Promise.all([loadBundle(), loadMatterXray(rootTaskId)]);
     } catch (failure) {
@@ -4176,11 +4204,12 @@ export function AgentWorkspaceWindow({
   const handleRetryMatterWithRuntime = useCallback(async (rootTaskId: string, runtimeProviderId: string) => {
     try {
       const xray = await workspaceRpc<MatterXray>("matter_retry_with_runtime", {
+        threadPage: {},
         taskId: rootTaskId,
         runtimeProviderId,
       });
       if (xray) {
-        setXrayByMatter((prev) => ({ ...prev, [xray.matter.task.id]: xray, [rootTaskId]: xray }));
+        applyMatterUpdate(rootTaskId, xray);
         dismissPetBubbles({ taskId: rootTaskId });
       }
       await loadBundle();
@@ -4189,7 +4218,7 @@ export function AgentWorkspaceWindow({
     } catch (failure) {
       setError(errorText(failure));
     }
-  }, [dismissPetBubbles, loadBundle, providersById, showDotWhisper, tr]);
+  }, [applyMatterUpdate, dismissPetBubbles, loadBundle, providersById, showDotWhisper, tr]);
 
   const pendingAbnormalExitRecovery = bundle?.abnormalExitRecovery ?? null;
   const abnormalExitRecoveryOpen = Boolean(
@@ -5293,11 +5322,12 @@ export function AgentWorkspaceWindow({
       setModal(null);
       if (splitCleanup) {
         void workspaceRpc<MatterXray>("matter_ledger_patch", {
+          threadPage: {},
           taskId: splitCleanup.matterId,
           patch: { clearScopeDrift: true },
         })
           .then((updatedXray) => {
-            setXrayByMatter((prev) => ({ ...prev, [splitCleanup.matterId]: updatedXray }));
+            applyMatterUpdate(splitCleanup.matterId, updatedXray);
           })
           .catch(() => {});
       }
@@ -6601,7 +6631,7 @@ export function AgentWorkspaceWindow({
           ? { ...detail, matter: activeMatterSummary } : detail}
         fallbackMatter={resolvedFallback}
         waitingForHistory={!detail && !failedXrayIds.has(matterId)}
-        onLoadEarlier={cloudConversationPages && detail?.threadPage?.nextCursor
+        onLoadEarlier={detail?.threadPage?.nextCursor
           ? (beforeCommit) => loadEarlierMatter(detail, beforeCommit)
           : undefined}
         allMatters={matters}

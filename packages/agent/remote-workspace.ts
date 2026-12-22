@@ -49,7 +49,7 @@ const fields = new Map<string, string[]>([
     "mentions", "runtimeProviderId", "executionSafetyMode", "attachments"]],
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "attachments"]],
-  ["matter_instruct", ["requestId", "orgId", "taskId", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
+  ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
     "workRelations", "executionSafetyMode", "attachments"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],

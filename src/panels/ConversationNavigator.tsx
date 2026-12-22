@@ -34,7 +34,9 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
       await loadEarlier(() => {
         if (isPinned()) return;
         const viewportTop = streamEl.getBoundingClientRect().top;
-        const element = Array.from(contentEl.children).flatMap((child) => child.hasAttribute("data-nav-turn")
+        // A page of automated follow-ups can have replies but no user prompts.
+        const selector = "[data-nav-turn], [data-turn-task-id]";
+        const element = Array.from(contentEl.children).flatMap((child) => child.matches(selector)
           ? [child] : Array.from(child.querySelectorAll(":scope > [data-nav-turn]")))
           .find((candidate) => candidate.getBoundingClientRect().bottom > viewportTop);
         if (element) anchor.current = { element, top: element.getBoundingClientRect().top };

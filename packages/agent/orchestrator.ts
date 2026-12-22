@@ -836,7 +836,13 @@ export class TeamOrchestrator {
    * Boss sends an ad-hoc instruction / follow-up message to a Matter's Lead Owner (or @mentioned partner)
    * from the Task detail pane.
    */
-  instructMatter(
+  instructMatter(...args: Parameters<TeamOrchestrator["enqueueMatterInstruction"]>) {
+    return this.store.getMatterXray(this.enqueueMatterInstruction(...args));
+  }
+
+  // The composer reads its page after the scheduler has attached the new run.
+  // Avoid materializing the entire conversation before that tick.
+  enqueueMatterInstruction(
     rootTaskId: string,
     instruction: string,
     attachments: Send["attachments"] = [],
@@ -971,7 +977,7 @@ export class TeamOrchestrator {
       this.callbacks.onStateChange(channelId);
       this.callbacks.scheduleTick();
     }
-    return this.store.getMatterXray(rootId);
+    return rootId;
   }
 
   /**
@@ -983,6 +989,7 @@ export class TeamOrchestrator {
    */
   dispatchDirectMentionFanout(params: {
     rootTaskId: string;
+    threadPage?: { before?: string };
     mentionedAgentIds: readonly string[];
     rawUserText: string;
     reviewFocus?: string;
@@ -1009,7 +1016,7 @@ export class TeamOrchestrator {
 
     const uniqueIds = [...new Set(params.mentionedAgentIds.map((id) => id.trim()).filter(Boolean))];
     if (uniqueIds.length === 0) {
-      return { xray: this.store.getMatterXray(rootId), fanoutBatchId: "", tasks: [] };
+      return { xray: this.store.getMatterXray(rootId, params.threadPage), fanoutBatchId: "", tasks: [] };
     }
 
     const partnerProfiles = uniqueIds
@@ -1136,7 +1143,7 @@ export class TeamOrchestrator {
       this.callbacks.scheduleTick();
     }
     return {
-      xray: this.store.getMatterXray(rootId),
+      xray: this.store.getMatterXray(rootId, params.threadPage),
       fanoutBatchId,
       tasks: createdTasks,
     };
@@ -1450,6 +1457,7 @@ export class TeamOrchestrator {
    */
   dispatchMatterReview(params: {
     rootTaskId: string;
+    threadPage?: { before?: string };
     sourceTaskId?: string;
     reviewerAgentId: string;
     reviewerProviderId?: string;
@@ -1641,7 +1649,7 @@ export class TeamOrchestrator {
 
     return {
       reviewTask,
-      xray: this.store.getMatterXray(rootId),
+      xray: this.store.getMatterXray(rootId, params.threadPage),
       checkedDocuments: loadedDocs.map((d) => ({
         id: d.id,
         title: d.title,
@@ -1659,6 +1667,7 @@ export class TeamOrchestrator {
    */
   retryMatterWithRuntime(params: {
     rootTaskId: string;
+    threadPage?: { before?: string };
     runtimeProviderId?: string;
     agentId?: string;
     instruction?: string;
@@ -1741,7 +1750,7 @@ export class TeamOrchestrator {
       this.callbacks.onStateChange(channelId);
       this.callbacks.scheduleTick();
     }
-    return this.store.getMatterXray(rootId);
+    return this.store.getMatterXray(rootId, params.threadPage);
   }
 
   /**

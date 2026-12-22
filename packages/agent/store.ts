@@ -288,6 +288,12 @@ interface ActivityEvent {
   payload: string;
 }
 
+function runActivityKinds(deferTrace: boolean) {
+  return deferTrace
+    ? "'started', 'runtime_failover', 'run_usage'"
+    : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
+}
+
 function timeline(events: ActivityEvent[]) {
   const thinking = new Map<number, ThinkingStep>();
   const toolTiming = new Map<string, Pick<ToolExecution, "order" | "startedAt" | "finishedAt">>();
@@ -2866,8 +2872,7 @@ export class AgentStore {
       const runningRunIds: string[] = [];
       for (const r of runRows) {
         if (r.status === "running") runningRunIds.push(r.id);
-        if (page) continue;
-        if (r.status === "running") {
+        if (page || r.status === "running") {
           uncachedRunIds.push(r.id);
           continue;
         }
@@ -2889,7 +2894,7 @@ export class AgentStore {
 
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
-        const toolRows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
+        const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
           CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
           CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
@@ -2902,7 +2907,7 @@ export class AgentStore {
           created_at AS createdAt, payload
           FROM events
           WHERE run_id IN (SELECT value FROM json_each(?))
-            AND kind IN ('started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished')
+            AND kind IN (${runActivityKinds(Boolean(page))})
           ORDER BY seq ASC`)
           .all(uncachedJson) as unknown as (ActivityEvent & { runId: string })[];
 
@@ -2936,12 +2941,10 @@ export class AgentStore {
           });
           toolsByRun.set(tr.runId, list);
         }
-      }
-      const cliCountIds = page ? runIds : uncachedRunIds;
-      if (cliCountIds.length > 0) {
+
         const cliCounts = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count
           FROM events WHERE kind = 'cli_log' AND run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id`)
-          .all(JSON.stringify(cliCountIds)) as { runId: string; count: number }[];
+          .all(uncachedJson) as { runId: string; count: number }[];
         for (const row of cliCounts) cliCountByRun.set(row.runId, row.count);
       }
 
@@ -5841,14 +5844,11 @@ export class AgentStore {
         const detailPlaceholders = detailIds.map(() => "?").join(", ");
 
         // Batch 2: activity events
-        const activityKinds = conversationPage
-          ? "'started', 'runtime_failover', 'run_usage'"
-          : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
         const activityRows = this.db.prepare(`SELECT run_id AS runId, seq,
           CASE WHEN kind = 'answer_finished' THEN 'model_finished' ELSE kind END AS kind,
           created_at AS createdAt, payload FROM events
           WHERE run_id IN (${detailPlaceholders})
-            AND kind IN (${activityKinds})
+            AND kind IN (${runActivityKinds(conversationPage)})
           ORDER BY seq`).all(...detailIds) as unknown as (ActivityEvent & { runId: string })[];
         for (const ev of activityRows) {
           const bucket = activitiesByRun.get(ev.runId);
