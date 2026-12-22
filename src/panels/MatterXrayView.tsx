@@ -2857,8 +2857,8 @@ export const MatterXrayView = memo(function MatterXrayView({
           onScroll={threadScroll.handleScroll}
         >
           <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
-          {xray?.threadPage && <ConversationHistoryTop
-            key={matter.task.id}
+          {xray?.threadPage && (onLoadEarlier || xray.historyLimited) && <ConversationHistoryTop
+            key={`history:${matter.task.id}`}
             scroll={threadScroll}
             loadEarlier={onLoadEarlier}
             historyLimited={xray.historyLimited}
@@ -2876,7 +2876,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               {tr("来自定时任务 · 查看规则","Scheduled run · View schedule")}
             </button>
           </div>}
-          <VirtualThread key={matter.task.id} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
+          <VirtualThread key={`thread:${matter.task.id}`} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
           {({ item: threadItem }) => {
             if (threadItem.kind === "initial") {
               const { attachments: initialAttachments, text: initialText } = matterTurns.initial;

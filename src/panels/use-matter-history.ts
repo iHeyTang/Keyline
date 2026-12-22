@@ -80,5 +80,6 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
       if (!signal.aborted) setHistory({ before, page });
     });
   }
-  return { xray, index, gap, loadNewer, jumpToTurn, loadOlder: xray?.threadPage?.nextCursor ? loadOlder : undefined };
+  const hasEarlier = xray?.threadPage?.nextCursor && !xray.threadPage.rootTurnIncluded;
+  return { xray, index, gap, loadNewer, jumpToTurn, loadOlder: hasEarlier ? loadOlder : undefined };
 }
