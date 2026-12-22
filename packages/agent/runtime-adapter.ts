@@ -115,6 +115,8 @@ export interface RuntimeLaunchRequest {
   /** Read-only Keyline-managed directory containing materialized skills for this partner. */
   skillsDir?: string;
   prompt: string;
+  /** Optional replacement for prompt only after the adapter verifies the exact saved session. */
+  resumedPrompt?: string;
   /** Session-stable system instructions (role prompt, L1 skill catalog, memory rules, team protocol). */
   systemContext: string;
   /** Per-turn dynamic context prepended only to this turn's user message (e.g. explicit $skill, external sender). */
@@ -2619,6 +2621,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           request,
           systemInstructions,
           turnPrompt: composeTurnPrompt(request),
+          ...(request.resumeSessionId && request.resumedPrompt?.trim()
+            ? { resumedTurnPrompt: composeTurnPrompt({ ...request, prompt: request.resumedPrompt }) }
+            : {}),
           fullPrompt: composeTurnPrompt(request, { includeSystemContext: true }),
           extraMcpServers,
           extraWritableDirs,
@@ -4848,8 +4853,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           || entry.sessionMcpTokens.get(request.resumeSessionId!) === currentMcpToken;
 
         let resumedSession = false;
+        // A warm worker can retain the session after an unsuccessful MCP reload.
+        // Keep that fallback's full instructions even when its ID is unchanged.
+        let confirmedSessionId: string | undefined;
         if (alreadyKnown && mcpTokenUnchanged) {
           activeSessionId = request.resumeSessionId!;
+          confirmedSessionId = activeSessionId;
           resumedSession = true;
         } else if (request.resumeSessionId) {
           if (entry.supportsSessionResume) {
@@ -4860,6 +4869,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 mcpServers,
               }) as { sessionId?: string } | undefined;
               activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
+              confirmedSessionId = resumed?.sessionId ?? request.resumeSessionId;
               resumedSession = true;
             } catch {
               // Fall through to `session/load` below.
@@ -4867,7 +4877,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }
           if (!resumedSession) {
             try {
-              await this.rpc(entry, "session/load", { sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers });
+              const loaded = await this.rpc(entry, "session/load", {
+                sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers,
+              }) as { sessionId?: string } | undefined;
+              confirmedSessionId = loaded?.sessionId ?? request.resumeSessionId;
               activeSessionId = request.resumeSessionId;
               resumedSession = true;
             } catch {
@@ -4931,7 +4944,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           resumedSession ? activeSessionId : undefined,
           acpSystemDigest,
         );
-        const effectiveAcpRequest = resumedSession ? request : withResumeFallback(request);
+        const effectiveAcpRequest = !resumedSession ? withResumeFallback(request)
+          : confirmedSessionId && confirmedSessionId === request.resumeSessionId && request.resumedPrompt?.trim()
+            ? { ...request, prompt: request.resumedPrompt }
+            : request;
         const promptBlocks: Record<string, unknown>[] = [
           {
             type: "text",

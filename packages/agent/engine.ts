@@ -38,6 +38,7 @@ import {
 import { RepositoryDeliveryFlow } from "./repository-delivery-flow.ts";
 import type { AutomationDeliveries } from "./automation-deliveries.ts";
 import { groupContextScope, groupUsageReporter, type GroupContextAttempt } from "./group-context.ts";
+import { planGroupMatterFollowup } from "./group-matter-context.ts";
 import { ConnectorManager, type ConnectorTriggerPayload, type ConnectorTurnOutcome, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
@@ -15834,7 +15835,7 @@ export class AgentEngine {
         }
       }
 
-      const resumeSession = candidateResumeSession
+      const matchingSession = candidateResumeSession
         && candidateResumeSession.runtimeProviderId === (routedProviderOverride ?? provider).id
         && (!backgroundTaskId || candidateResumeSession.cwd === executionWorkspace.cwd)
         ? candidateResumeSession
@@ -15896,7 +15897,7 @@ export class AgentEngine {
             isMatterRelayTurn: task?.taskKind === "subtask" || task?.taskKind === "review" || Boolean(resumedRelay),
             hasAutoReturnToPeer: Boolean(relayInfoEarly?.returnToAgentId),
             returnToAgentName: relayReturnTargetName,
-            isResumedDesktopTurn: Boolean(resumeSession) && !task?.taskKind && !externalLink,
+            isResumedDesktopTurn: Boolean(matchingSession) && !task?.taskKind && !externalLink,
             isExternalChannel: Boolean(externalLink),
           })
         : undefined;
@@ -15913,14 +15914,18 @@ export class AgentEngine {
             rootTaskEarly ? matterForExecution(rootTaskEarly).title : undefined,
           )
         : undefined;
+      const followupMails = effectiveTrustScope === "owner" && task?.taskKind === "followup" && rootTaskId && !resumedRelay
+        ? externalLink?.sourceKind === "group" && rootTaskEarly?.sourceRunId
+          ? this.store.workspace.recentMatterInstructions(rootTaskId)
+          : this.store.workspace.listMail({ rootTaskId, limit: 40 })
+        : [];
       const scopeGuardTurnCue = (() => {
         if (effectiveTrustScope !== "owner" || task?.taskKind !== "followup" || !rootTaskId || resumedRelay) {
           return undefined;
         }
         const rootOwnerId = rootTaskEarly?.ownerAgentId ?? rootTaskEarly?.assigneeAgentId;
         const isInterveningPartner = Boolean(rootOwnerId && rootOwnerId !== currentAgent.id);
-        const recentMails = this.store.workspace.listMail({ rootTaskId, limit: 40 });
-        const triggerMail = recentMails.find((m) => (
+        const triggerMail = followupMails.find((m) => (
           m.kind === "boss_instruction"
           && m.metadata?.followupTaskId === task.id
         ));
@@ -15966,6 +15971,10 @@ export class AgentEngine {
         }
         return undefined;
       })();
+      // A switch can be interrupted before its new binding commits. An older session
+      // cannot stand in for the interrupted one; rebuild from the full recovery brief.
+      const resumeSession = backgroundTaskId && externalLink?.sourceKind === "group" && pendingResumeBrief?.externalSessionId
+        && pendingResumeBrief.externalSessionId !== matchingSession?.externalSessionId ? undefined : matchingSession;
       const interruptedResumeWorkspaceStatus = pendingResumeBrief
         ? await captureWorkspaceGitStatusSummary(executionWorkspace.cwd)
         : undefined;
@@ -16101,6 +16110,7 @@ export class AgentEngine {
         const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
         const turnHints: string[] = [];
         let loadResumeFallbackContext: (() => string | undefined) | undefined;
+        let resumedPrompt: string | undefined;
         groupContext = undefined;
         if (!builtin && !backgroundTaskId && !submission.topicId && extMeta?.externalLink?.sourceKind === "group") {
           if (extMeta.groupScope && effectiveTrustScope === "trusted_external") {
@@ -16117,6 +16127,29 @@ export class AgentEngine {
             if (plan.summary) turnHints.push(plan.summary);
           }
           currentResumeSessionId = groupContext?.resumeSessionId;
+        } else if (externalLink?.sourceKind === "group" && owner && !builtin && !automated && !readOnly
+          && task?.taskKind === "followup" && taskRequestId?.startsWith("boss-instruct:") && rootTaskEarly?.sourceRunId
+          && attemptRunCount === 1 && !pendingResumeBrief && !relayInfoEarly && !submission.artifacts.length
+          && resumeSession && currentResumeSessionId === resumeSession.externalSessionId
+          && currentProvider.id === resumeSession.runtimeProviderId) {
+          const preset = currentProvider.preset ?? findRuntimeCatalogEntry(currentProvider)?.preset;
+          // AGY can negotiate ACP at launch. Its print fallback ignores resumedPrompt.
+          if (preset === "codex" || preset === "agy" || currentProvider.kind === "acp_local") {
+            const plan = planGroupMatterFollowup({
+              task, matter: rootTaskEarly, requestId: taskRequestId, prompt: currentPrompt, agentId: agent.id,
+              speaker: currentAgent.name, candidate: resumeSession, mails: followupMails,
+              turns: this.store.groupMatterTurns(runId, resumeSession), hasLedger: Boolean(workingLedgerGuidance),
+              canRotate: () => preset === "codex" && !activeWakeupWatchesNote
+                && !this.asyncCommands.listActiveSummaries({ rootTaskId: rootTaskEarly.id }).length
+                && !this.store.workspace.listApprovals({ channelId: channel.id, status: "pending", limit: 1 }).length,
+            });
+            if (plan) {
+              groupContext = plan.attempt;
+              currentResumeSessionId = plan.attempt.resumeSessionId;
+              resumedPrompt = plan.resumedPrompt;
+              if (plan.note) turnHints.push(plan.note);
+            }
+          }
         }
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
@@ -16420,6 +16453,7 @@ export class AgentEngine {
           prompt: task?.taskKind === "subtask" && relayInfoEarly && localOwner && issued && providerSupportsKeylineMcp(currentProvider)
             ? this.orchestrator.handoffPrompt(task, currentAgent.id, currentPrompt, () => this.mcp.handoffReadTool(issued.token))
             : currentPrompt,
+          ...(resumedPrompt ? { resumedPrompt } : {}),
           systemContext: [
             resolvedAgentSystemPrompt,
             ...capabilityGuidance,

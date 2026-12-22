@@ -37,6 +37,8 @@ export interface GroupContextState extends Partial<RuntimeContextUsage> {
 
 /** Safe to carry across broker restarts. Contains no messages or generated summary. */
 export interface GroupContextAttempt extends GroupContextState {
+  /** Only a task-scoped binding may be changed by a matter follow-up. */
+  matterId?: string;
   prior?: { id: string; externalSessionId: string; updatedAt: number };
   resumeSessionId?: string;
   externalSessionId?: string;

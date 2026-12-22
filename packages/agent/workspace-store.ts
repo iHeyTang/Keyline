@@ -2680,6 +2680,14 @@ export class WorkspaceStore {
     return rows.map(mailFromRow);
   }
 
+  /** Do not page out a fresh instruction behind older status updates. */
+  recentMatterInstructions(rootTaskId: string): MailboxMessage[] {
+    const root = assertId(rootTaskId, "顶层任务标识");
+    const rows = this.db.prepare(`SELECT * FROM agent_mailbox WHERE root_task_id = ?
+      AND kind = 'boss_instruction' ORDER BY created_at DESC, rowid DESC LIMIT 40`).all(root) as unknown as MailboxRow[];
+    return rows.map(mailFromRow);
+  }
+
   listMail(filter: {
     channelId?: string;
     toAgentId?: string;
