@@ -13,7 +13,7 @@ import { useConversationStreamScroll } from "../../panels/conversation-stream-sc
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
-import { cloudBridge } from "../cloud-bridge.ts";
+import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import { formatMobileTime } from "./mobile-helpers.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
@@ -81,15 +81,17 @@ export function MobilePartnerChat({
 
   const { fetchChannelSnapshot, showToast } = store;
   const mounted = useRef(true);
-  const refreshTimer = useRef<number | undefined>(undefined);
-  const loadSnapshot = useCallback(async (silent = false) => {
+  const channel = useRef(target.channelId);
+  channel.current = target.channelId;
+  const readSnapshot = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
       const next = await fetchChannelSnapshot(target.channelId);
-      if (!mounted.current) return;
+      if (!mounted.current || channel.current !== target.channelId) return;
       setSnapshot((previous) => refreshSnapshot(previous, next));
       setOptimisticMsgs([]);
     } catch (err) {
+      if (!mounted.current || channel.current !== target.channelId) return;
       if (!silent) {
         showToast(
           err instanceof Error ? err.message : tr("加载对话失败", "Failed to load conversation"),
@@ -97,48 +99,20 @@ export function MobilePartnerChat({
         );
       }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (mounted.current && channel.current === target.channelId) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [fetchChannelSnapshot, showToast, target.channelId, tr]);
-
-  const scheduleRefresh = useCallback(() => {
-    if (refreshTimer.current !== undefined) return;
-    refreshTimer.current = window.setTimeout(() => {
-      refreshTimer.current = undefined;
-      void loadSnapshot(true);
-    }, 180);
-  }, [loadSnapshot]);
 
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    void loadSnapshot(true);
-    const offAgent = cloudBridge.addEventListener("agent-event", (payload) => {
-      if ((payload as Snapshot | undefined)?.channelId === target.channelId) scheduleRefresh();
-    });
-    const offConversation = cloudBridge.addEventListener("conversation-updated", (payload) => {
-      const channelId = (payload as { channelId?: string } | undefined)?.channelId;
-      if (!channelId || channelId === target.channelId) scheduleRefresh();
-    });
-    const offWs = cloudBridge.addEventListener("cloud-workspace-updated", (payload) => {
-      const update = payload as { channelIds?: string[]; matterIds?: string[] } | undefined;
-      if (update?.channelIds?.length ? update.channelIds.includes(target.channelId) : !update?.matterIds?.length) {
-        scheduleRefresh();
-      }
-    });
-    return () => {
-      offAgent();
-      offConversation();
-      offWs();
-      window.clearTimeout(refreshTimer.current);
-      refreshTimer.current = undefined;
-    };
-  }, [active, loadSnapshot, scheduleRefresh, target.channelId]);
+  const { refresh: loadSnapshot, schedule: scheduleRefresh } = useMobileRefresh(
+    { kind: "chat", channelId: target.channelId }, active, readSnapshot,
+  );
 
   const runsById = useMemo(() => {
     const map = new Map<string, Run>();

@@ -277,7 +277,6 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 .kl-web-field input:focus {
-  border-color: var(--keyline-accent, #007aff);
   background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
 }
 

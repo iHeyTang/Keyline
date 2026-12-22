@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type CSSProperties,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -2155,6 +2156,10 @@ export function KeylineA2UIRenderer({
             key={comp.id}
             columns={columns}
             rows={rows}
+            selectedId={resolveA2UIText(comp.selectedId, dm)}
+            rowHeight={typeof comp.rowHeight === "number" && Number.isFinite(comp.rowHeight) && comp.rowHeight >= 1
+              ? comp.rowHeight
+              : undefined}
             searchable={comp.searchable}
             sortable={comp.sortable}
             searchPlaceholder={coerceA2UIText(comp.searchPlaceholder)}
@@ -2294,6 +2299,8 @@ function extractA2UITableCellText(raw: unknown): string {
 function A2UITableView({
   columns,
   rows,
+  selectedId,
+  rowHeight,
   searchable,
   sortable,
   searchPlaceholder,
@@ -2305,6 +2312,8 @@ function A2UITableView({
 }: {
   columns: A2UITableColumn[];
   rows: Record<string, unknown>[];
+  selectedId?: string;
+  rowHeight?: number;
   searchable?: boolean;
   sortable?: boolean;
   searchPlaceholder?: string;
@@ -2318,6 +2327,7 @@ function A2UITableView({
   const [filter, setFilter] = useState("");
   const [sortKey, setSortKey] = useState<string | null>(null);
   const [sortAsc, setSortAsc] = useState(true);
+  const fixedRows = rowHeight !== undefined;
 
   const visibleRows = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -2379,7 +2389,11 @@ function A2UITableView({
             <span className="a2ui-empty-desc">{emptyText || tr("暂无数据", "No data")}</span>
           </div>
         ) : (
-          <table className="a2ui-table">
+          <table
+            className="a2ui-table"
+            data-fixed-rows={fixedRows ? "true" : undefined}
+            style={fixedRows ? { "--a2ui-table-row-height": `${rowHeight}px` } as CSSProperties : undefined}
+          >
             <thead>
               <tr>
                 {columns.map((col) => {
@@ -2405,6 +2419,9 @@ function A2UITableView({
                 <tr
                   key={typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : idx}
                   data-clickable={onRowClick ? "true" : undefined}
+                  data-selected={(typeof row.id === "string" || typeof row.id === "number") && String(row.id) === selectedId
+                    ? "true"
+                    : undefined}
                   onClick={onRowClick ? () => onRowClick(row, idx) : undefined}
                 >
                   {columns.map((col) => {
@@ -2428,31 +2445,31 @@ function A2UITableView({
                             : rawTone === "neutral" || rawTone === "muted"
                               ? "neutral"
                               : undefined;
+                    const content = cellHref && onOpenLink ? (
+                      <a
+                        href={cellHref}
+                        className="a2ui-table-link"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onOpenLink(cellHref);
+                        }}
+                      >
+                        {cellText || cellHref}
+                      </a>
+                    ) : cellTone ? (
+                      <span className="a2ui-badge" data-tone={cellTone}>
+                        {cellText}
+                      </span>
+                    ) : cellText;
                     return (
                       <td
                         key={col.key}
                         style={{ textAlign: col.align ?? "left" }}
                         data-mono={col.mono ? "true" : undefined}
+                        title={fixedRows ? cellText || cellHref : undefined}
                       >
-                        {cellHref && onOpenLink ? (
-                          <a
-                            href={cellHref}
-                            className="a2ui-table-link"
-                            onClick={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              onOpenLink(cellHref);
-                            }}
-                          >
-                            {cellText || cellHref}
-                          </a>
-                        ) : cellTone ? (
-                          <span className="a2ui-badge" data-tone={cellTone}>
-                            {cellText}
-                          </span>
-                        ) : (
-                          cellText
-                        )}
+                        {fixedRows ? <div className="a2ui-table-cell-content">{content}</div> : content}
                       </td>
                     );
                   })}

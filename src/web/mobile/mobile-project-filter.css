@@ -70,8 +70,7 @@
 
 .m-project-filter-option:focus-visible,
 .m-project-filter-sheet .m-sheet-close:focus-visible {
-  outline: 2px solid var(--m-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .m-project-filter-option :is(.m-project-filter-name, .task-project-heading) {

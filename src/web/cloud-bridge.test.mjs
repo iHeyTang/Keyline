@@ -839,3 +839,129 @@ test("Web OTP handles inline challenge images, rejects remote images and passes 
     assert.equal((await bridge.sendEmailOtp(email, "", human)).sent, true);
   } finally { env.restore(); }
 });
+
+test("a stale offline response cannot tear down a newer live workspace", async () => {
+  const env = installMockBrowserEnv({});
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge, [{ ...mac, online: false }]);
+    const old = Promise.withResolvers();
+    bridge.authedJson = () => old.promise;
+    const previous = bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
+    bridge.peers.isDirect = () => true;
+    bridge.peers.request = async () => ({ workspaceOffline: false });
+    await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    old.resolve({ ok: true, result: { workspaceOffline: true, lastRecordAt: 123 } });
+    await previous;
+    assert.equal(bridge.getSnapshot().workstation.online, true);
+    assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
+  } finally { env.restore(); }
+});
+
+test("direct drafts switch to a single signed upload per file on fallback or shared size overflow", async () => {
+  const uploads = [], relays = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    assert.equal(url, "https://files.test/upload");
+    assert.equal(new Headers(init.headers).get("content-type"), "application/octet-stream");
+    uploads.push(init.body);
+    return new Response(null, { status: 200 });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    bridge.authedJson = async (path, request) => {
+      if (path === "/v1/attachments/presign-upload") return {
+        uploadUrl: "https://files.test/upload", headers: { "content-type": "application/octet-stream" },
+        attachmentId: "uploaded-" + uploads.length,
+      };
+      relays.push(JSON.parse(request.body));
+      return { ok: true, result: "sent" };
+    };
+    bridge.peers.isDirect = () => true;
+    const file = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+    const draft = await bridge.prepareWorkspaceAttachment(file, "中文名.bin", "application/octet-stream");
+    assert.equal(uploads.length, 0);
+    bridge.peers.request = () => assert.fail("oversized combined message must bypass WebRTC");
+    await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft, draft] });
+    assert.equal(uploads.length, 2);
+    assert.deepEqual(relays[0].args.attachments.map(a => a.cloudAttachmentId), ["uploaded-0", "uploaded-1"]);
+    bridge.peers.isDirect = () => false;
+    await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft] });
+    assert.equal(uploads.length, 3);
+    assert.equal(relays[1].args.attachments[0].localFile, undefined);
+    assert.equal(relays[1].args.targetDeviceId, mac.deviceId);
+  } finally { env.restore(); }
+});
+
+test("web reports only the selected workspace relay payload and ignores bandwidth-only events", async () => {
+  const response = JSON.stringify({ ok: true, result: "私有内容" });
+  let request = "";
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    if (url === "/v1/workspace/rpc") request = init.body;
+    return new Response(response);
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const connection = Object.assign(new EventTarget(), { type: "wifi" });
+    window.navigator = { connection };
+    const listeners = {};
+    window.addEventListener = (key, cb) => { listeners[key] = cb; };
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    let changes = 0;
+    bridge.peers.networkChanged = () => { changes++; };
+    connection.dispatchEvent(new Event("change"));
+    assert.equal(changes, 0);
+    connection.type = "cellular";
+    connection.dispatchEvent(new Event("change"));
+    assert.equal(changes, 1);
+
+    const frames = [];
+    bridge.ws = { readyState: 1, send: data => frames.push(JSON.parse(data)) };
+    bridge.peers.configure({ capabilities: ["workspace_p2p_metrics.v1", "workspace_p2p_methods.v1"] });
+    await bridge.authedJson("/v1/unrelated", { method: "POST", body: "ignored" });
+    await bridge.invokeCloudWorkspaceRpc("send", { text: "你好" });
+    const event = { type: "rpc:event", sourceDeviceId: mac.deviceId, event: "agent-delta", payload: "内容" };
+    const wire = JSON.stringify(event);
+    bridge.handleWsFrame({ ...event, sourceDeviceId: laptop.deviceId }, wire);
+    bridge.handleWsFrame(event, wire);
+    bridge.handleWsFrame(event);
+    listeners.pagehide();
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].relayBytes, Buffer.byteLength(request + response + wire));
+    assert.deepEqual(frames[0].methods.map(m => [m.method, m.relayRequests, m.relayBytes]), [
+      ["send", 1, Buffer.byteLength(request + response)], ["event", 1, Buffer.byteLength(wire)],
+    ]);
+    assert.doesNotMatch(JSON.stringify(frames), /你好|内容|test-access|mac_1|agent-delta/);
+  } finally { env.restore(); }
+});
+
+test("file reads negotiate bytes only with capable Cloud, preserving authorization and the selected device", async () => {
+  const calls = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    assert.equal(url, "/v1/workspace/rpc");
+    const { method, args } = JSON.parse(init.body);
+    assert.equal(method, "artifact_read");
+    assert.equal(args.targetDeviceId, mac.deviceId);
+    assert.equal(init.headers.get("Authorization"), "Bearer test-access");
+    calls.push([init.headers.get("Accept"), args.binary]);
+    if (!args.binary) return Response.json({ ok: true, result: { base64: "AAE=", nextOffset: null } });
+    return new Response(new Uint8Array([0, 1]), { headers: {
+      "Content-Type": "application/octet-stream", "X-Keyline-Offset": "0",
+      "X-Keyline-Next-Offset": "null", "X-Keyline-Total": "2",
+    } });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    const read = () => bridge.invokeCloudWorkspaceRpc("artifact_read", { id: "a", offset: 0, length: 2, binary: true });
+    assert.equal((await read()).base64, "AAE=");
+    bridge.meta.capabilities.push("workspace_artifact_binary.v1");
+    assert.deepEqual((await read()).bytes, new Uint8Array([0, 1]));
+    assert.deepEqual(calls, [[null, undefined], ["application/octet-stream", true]]);
+  } finally { env.restore(); }
+});

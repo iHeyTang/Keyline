@@ -92,8 +92,7 @@
   color: var(--keyline-text-primary);
 }
 .pp-desk[data-windows-layout] :is(.pp-win-list-toggle, .pp-win-navigation):focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 /* In a snapped window the list and detail are two views of the same grid cell.

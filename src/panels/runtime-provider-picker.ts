@@ -26,6 +26,7 @@ export function isExternalRuntimeProvider(
 
 export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind" | "name" | "preset" | "id" | "command"> | Pick<RuntimeProviderRecord, "kind" | "name">): string {
   const trimmed = provider.name.trim();
+  if (/^Codex\s+CLI$/i.test(trimmed)) return "Codex";
   if (/^Claude\s+Code\s+CLI$/i.test(trimmed)) return "Claude Code";
   if (/^Antigravity\s+CLI$/i.test(trimmed)) return "Antigravity";
   if (/^dsh\s+CLI$/i.test(trimmed)) return "DeepSeek Harness";

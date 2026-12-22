@@ -63,7 +63,6 @@
 }
 .sr-panel.pd-draft :is(input:not([type=checkbox]), textarea):focus {
   background: var(--pp-paper-bg);
-  border-color: var(--pp-hairline-strong);
 }
 .sr-panel.pd-draft fieldset { gap: 12px; }
 .sr-panel.pd-draft .pd-actions {
@@ -95,7 +94,6 @@
 .sr-panel .pd-actions .pd-quiet { margin-right: 0; color: var(--rule-muted); }
 .sr-panel .pd-actions :is(.sr-send, .sr-alternative) { margin-inline-end: auto; }
 .sr-modal .sr-panel .pd-actions :is(.sr-send button, .sr-alternative) { padding-inline: 4px; color: var(--rule-muted); }
-.sr-panel :is(button, summary):focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 1px; }
 .sr-panel .pd-error { overflow-wrap: anywhere; }
 .sr-evidence { min-width:0; }
 .sr-evidence summary { cursor:pointer; color:var(--keyline-text-primary); font-size:12px; }

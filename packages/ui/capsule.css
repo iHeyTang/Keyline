@@ -91,8 +91,7 @@ select.keyline-select:dir(rtl) { background-position: left 8px center; }
 }
 
 .keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
-  outline: 2px solid var(--keyline-capsule-select-focus-ring, var(--keyline-focus-ring));
-  outline-offset: 2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .keyline-capsule-select-indicator {

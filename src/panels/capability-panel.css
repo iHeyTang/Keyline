@@ -96,7 +96,6 @@
   background: var(--keyline-surface-canvas);
   box-shadow: 0 1px 2px var(--keyline-surface-border);
 }
-.kl-cap :focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 1px; }
 .kl-cap .kl-cap-text, .kl-cap pre {
   margin: 0;
   white-space: pre-wrap;
@@ -414,10 +413,6 @@
   padding-inline-start: 11px;
   border-radius: var(--keyline-radius-control);
   text-align: start;
-}
-
-.kl-cap .kl-cap-action-select > select.keyline-select:focus-visible {
-  outline-offset: 2px;
 }
 
 .kl-cap-event-controls,

@@ -1924,7 +1924,6 @@
 }
 
 .pp-memory-search:focus {
-  border-color: var(--keyline-accent, #0071e3);
   background: var(--pp-paper-bg);
 }
 

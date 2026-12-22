@@ -1087,7 +1087,6 @@
 }
 
 .kl-hex-input:focus {
-  border-color: var(--keyline-focus-ring);
   background: var(--pp-window-bg, var(--keyline-surface-canvas));
 }
 
@@ -1217,10 +1216,6 @@
   font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   line-height: 1.5;
-}
-
-.kl-json-textarea:focus {
-  border-color: var(--keyline-focus-ring);
 }
 
 .kl-json-valid-row {

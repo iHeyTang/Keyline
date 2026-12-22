@@ -231,10 +231,6 @@
   outline: none;
 }
 
-.pp-ledger-input:focus {
-  border-color: color-mix(in srgb, var(--keyline-accent) 55%, var(--pp-hairline));
-}
-
 /* Checklist & Link Lists */
 .pp-ov-list {
   display: flex;

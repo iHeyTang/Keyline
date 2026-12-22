@@ -1,3 +1,8 @@
+import { ARTIFACT_BINARY, binaryArtifactResponse } from "../../src/shared/artifact-download.ts";
+import { cloudArtifactFrame } from "./cloud-artifact.ts";
+import { networkInterfaces } from "node:os";
+import { PEER_CAPABILITY, RECEIPT_METHOD, TRICKLE_CAPABILITY, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
+import { agentRtc } from "./agent-rtc.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -426,6 +431,8 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       "sync.v3",
       "workspace_projection.v1",
       "workspace_device.v1",
+      PEER_CAPABILITY,
+      TRICKLE_CAPABILITY,
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
@@ -465,6 +472,7 @@ export class KeylineCloudService {
   private wsStatus: CloudWsStatus = "disconnected";
   private wsConnectTimer?: ReturnType<typeof setTimeout>;
   private wsReconnectTimer?: ReturnType<typeof setTimeout>;
+  private addressTimer?: ReturnType<typeof setInterval>;
   private wsHeartbeatTimer?: ReturnType<typeof setInterval>;
   private wsReconnectAttempt = 0;
   private wsConsecutiveHandshakeFailures = 0;
@@ -475,6 +483,19 @@ export class KeylineCloudService {
 
   private devices: KeylineCloudDevice[] = [];
   private rpcWatcherCount = 0;
+  private peerViewerCount = 0;
+  private readonly peers = new WorkspacePeers({
+    create: agentRtc,
+    signal: frame => this.sendWsFrame(frame),
+    allowed: () => !this.closed && this.ws?.readyState === 1 && this.isSignedIn()
+      && this.personalCloudEnabled === true && !!this.serverCapabilities?.has(PEER_CAPABILITY),
+    execute: async (sourceDeviceId, reqId, method, args) => {
+      if (!this.callbacks.onRpcRequest) throw new Error("当前桌面端尚未启用远程工作台隧道。");
+      return this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName: sourceDeviceId, method, args });
+    },
+    event: frame => this.receiveRemoteEvent(frame),
+    refresh: sourceDeviceId => this.receiveRemoteEvent({ type: "workspace:updated", sourceDeviceId }),
+  });
   private remoteWatch?: RemoteWatch;
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
@@ -494,7 +515,10 @@ export class KeylineCloudService {
   private setPersonalCloudAccess(enabled: unknown, reconnect = true): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
     const restored = this.personalCloudEnabled === false && enabled;
-    if (!enabled) this.clearRemoteWatch();
+    if (!enabled) {
+      this.clearRemoteWatch();
+      this.peers.suspend();
+    }
     this.personalCloudEnabled = enabled;
     if (!enabled) {
       this.remotePendingApprovals.clear();
@@ -564,7 +588,8 @@ export class KeylineCloudService {
 
   private emitState(): void {
     if (this.closed) return;
-    this.currentRemoteWatch(); // Device removal and account changes end the subscription.
+    const watch = this.currentRemoteWatch();
+    this.peers.select(watch && this.devices.find(d => d.deviceId === watch.targetDeviceId));
     this.callbacks.onStateChanged?.(this.getStatusSnapshot());
   }
 
@@ -848,15 +873,23 @@ export class KeylineCloudService {
       typeof init.timeoutMs === "number" && init.timeoutMs > 0 && typeof AbortSignal?.timeout === "function"
         ? AbortSignal.timeout(init.timeoutMs)
         : undefined;
+    const body = init.body !== undefined ? JSON.stringify(init.body) : undefined;
     const res = await this.fetchImpl(url, {
       method: init.method ?? "GET",
       headers: buildCloudClientHeaders({
         ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
         ...(init.headers ?? {}),
       }),
-      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      ...(body !== undefined ? { body } : {}),
       ...(signal ? { signal } : {}),
     });
+    if (res.ok && path === "/v1/workspace/rpc" && init.headers?.Accept === "application/octet-stream"
+        && res.headers.get("Content-Type")?.split(";")[0].trim() === "application/octet-stream") {
+      const result = await binaryArtifactResponse(res);
+      this.peers.quality.traffic("relayBytes", body ?? "", "artifact_read", true);
+      this.peers.quality.traffic("relayBytes", result.bytes.byteLength, "artifact_read");
+      return { ok: true, result } as T;
+    }
     const text = await res.text();
     let json: Record<string, unknown> = {};
     try {
@@ -886,6 +919,11 @@ export class KeylineCloudService {
       err.statusCode = res.status;
       err.code = code;
       throw err;
+    }
+    if (path === "/v1/workspace/rpc") {
+      const method = (init.body as { method?: unknown } | undefined)?.method;
+      this.peers.quality.traffic("relayBytes", body ?? "", method, true);
+      this.peers.quality.traffic("relayBytes", text, method);
     }
     return json as T;
   }
@@ -1271,6 +1309,7 @@ export class KeylineCloudService {
     timer.unref?.();
     this.remoteWatch = { ...target, watchId, expiresAt: Date.now() + REMOTE_WATCH_TTL_MS, timer };
     this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: target.targetDeviceId });
+    this.peers.select(this.devices.find(d => d.deviceId === target.targetDeviceId));
     return { watching: true };
   }
 
@@ -1278,6 +1317,7 @@ export class KeylineCloudService {
     const watch = this.remoteWatch;
     if (!watch) return;
     this.remoteWatch = undefined;
+    this.peers.select();
     clearTimeout(watch.timer);
     this.sendWsFrame({ type: "rpc:unsubscribe", targetDeviceId: watch.targetDeviceId });
   }
@@ -1298,7 +1338,13 @@ export class KeylineCloudService {
     const { method } = input;
     const target = this.remoteTarget(input, false);
     const { targetDeviceId } = target;
-    const ensureTarget = () => this.remoteTarget(target);
+    const watchId = this.remoteWatch?.targetDeviceId === targetDeviceId ? this.remoteWatch.watchId : undefined;
+    const ensureTarget = () => {
+      if (watchId && (this.remoteWatch?.watchId !== watchId || this.remoteWatch.targetDeviceId !== targetDeviceId)) {
+        throw new Error("目标电脑已更改，请重新选择。");
+      }
+      return this.remoteTarget(target);
+    };
     if (typeof method !== "string") throw new Error("无法远程执行此操作。");
     const payload = remoteWorkspaceArgs(method, input.args);
     // Older servers interpret a target as a hint and can execute on another device.
@@ -1307,22 +1353,45 @@ export class KeylineCloudService {
       await this.fetchServerMeta();
       ensureTarget();
     }
-    if (payload.attachments !== undefined) {
-      payload.attachments = await remoteWorkspaceAttachments(payload.attachments, async file => {
+    const relay = async (name: string, data: Record<string, unknown>) => {
+      ensureTarget();
+      const args = { ...data };
+      if (args.attachments !== undefined) {
+        args.attachments = await remoteWorkspaceAttachments(args.attachments, async file => {
+          ensureTarget();
+          const result = await this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
+          this.peers.quality.traffic("relayBytes", file.data.byteLength, "attachment", true);
+          return result;
+        });
         ensureTarget();
-        return this.uploadRelayAttachment({ ...file, targetDeviceId }, ensureTarget);
-      });
+      }
+      const binary = name === "artifact_read" && args.binary === true && this.supports(ARTIFACT_BINARY);
+      if (name === "artifact_read" && !binary) delete args.binary;
+      const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
+        ...(binary ? { headers: { Accept: "application/octet-stream" } } : {}),
+        method: "POST", body: { method: name, args: { ...args, targetDeviceId } },
+      }, ensureTarget);
+      if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
+      return response.result;
+    };
+    // Keep large attachments inline only on the data channel. A confirmed
+    // fallback materializes the original cloud upload immediately before HTTP.
+    if (payload.attachments !== undefined && this.peers.isDirect(targetDeviceId)) {
+      payload.attachments = await remoteWorkspaceAttachments(payload.attachments);
       ensureTarget();
     }
-    const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
-      method: "POST", body: { method, args: { ...payload, targetDeviceId } },
-    }, ensureTarget);
+    const result = await (this.peers.request(targetDeviceId, method, payload, relay) ?? relay(method, payload));
     ensureTarget();
-    if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
-    if (["send", "matter_create", "matter_instruct"].includes(method) && !response.result) {
+    if (["send", "matter_create", "matter_instruct"].includes(method) && !result) {
       throw new Error("未收到发送确认，请刷新后检查。");
     }
-    return response.result;
+    // The last local IPC hop is JSON-only. Keep Base64 off the network.
+    if (method === "artifact_read" && payload.binary === true && result && typeof result === "object"
+        && "bytes" in result && result.bytes instanceof Uint8Array) {
+      const { bytes, ...part } = result;
+      return { ...part, base64: Buffer.from(bytes).toString("base64") };
+    }
+    return result;
   }
 
   async getEntitlements() {
@@ -1850,9 +1919,25 @@ export class KeylineCloudService {
       }
     }, this.wsHeartbeatIntervalMs);
     this.wsHeartbeatTimer.unref?.();
+    // Node has no portable network-change event. Compare only while participating
+    // in a workspace session and keep the fingerprint local to this connection.
+    let previous: string | undefined;
+    this.addressTimer = setInterval(() => {
+      if (!this.peers.watchingNetwork) { previous = undefined; return; }
+      try {
+        const addresses = Object.entries(networkInterfaces()).flatMap(([name, entries]) =>
+          (entries ?? []).filter(ip => !ip.internal).map(ip => name + "/" + ip.address));
+        const current = createHash("sha256").update(addresses.sort().join(",")).digest("hex");
+        if (previous !== undefined && current !== previous) this.peers.networkChanged();
+        previous = current;
+      } catch { /* Existing heartbeat still covers a missing interface. */ }
+    }, 3000);
+    this.addressTimer.unref?.();
   }
 
   private stopWsHeartbeat(): void {
+    clearInterval(this.addressTimer);
+    this.addressTimer = undefined;
     if (this.wsHeartbeatTimer) {
       clearInterval(this.wsHeartbeatTimer);
       this.wsHeartbeatTimer = undefined;
@@ -1886,6 +1971,16 @@ export class KeylineCloudService {
     }
   }
 
+  private receiveRemoteEvent(msg: Record<string, unknown>) {
+    if (!this.remoteWatch || msg.sourceDeviceId !== this.remoteWatch.targetDeviceId) return;
+    const watch = this.currentRemoteWatch();
+    if (!watch) return;
+    const update = remoteWorkspaceUpdate(msg);
+    if (update) this.callbacks.onRemoteWorkspaceEvent?.({
+      watchId: watch.watchId, targetDeviceId: watch.targetDeviceId, ...update,
+    });
+  }
+
   private async handleWsMessage(raw: string): Promise<void> {
     if (this.closed) return;
     let msg: Record<string, unknown>;
@@ -1898,23 +1993,26 @@ export class KeylineCloudService {
     const type = String(msg.type || "");
     if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled, type !== "welcome");
     if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
+    if (type === "workspace:peer") {
+      this.peers.handleSignal(msg);
+      return;
+    }
     if (type === "pong") {
       return;
     }
     if (type === "rpc:event" || type === "rpc:chunk" || type === "workspace:updated") {
-      if (!this.remoteWatch || msg.sourceDeviceId !== this.remoteWatch.targetDeviceId) return;
-      const watch = this.currentRemoteWatch();
-      if (!watch) return;
-      const update = remoteWorkspaceUpdate(msg);
-      if (update) this.callbacks.onRemoteWorkspaceEvent?.({
-        watchId: watch.watchId, targetDeviceId: watch.targetDeviceId, ...update,
-      });
+      if (msg.sourceDeviceId && msg.sourceDeviceId === this.remoteWatch?.targetDeviceId
+          && (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event"))) {
+        this.peers.quality.traffic("relayBytes", raw, "event", type === "rpc:event" || msg.chunkIndex === 0);
+      }
+      this.receiveRemoteEvent(msg);
       return;
     }
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {
       this.applyServerCompatibility(msg);
+      this.peers.configure(msg);
       if (Array.isArray(msg.devices)) {
         this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
           ...d,
@@ -2090,6 +2188,8 @@ export class KeylineCloudService {
 
     if (type === "rpc:watchers") {
       this.rpcWatcherCount = Math.max(0, Number(msg.count) || 0);
+      this.peerViewerCount = Number(msg.viewerCount) || 0;
+      if (!this.rpcWatcherCount) this.peers.stopServing();
       if (this.rpcWatcherCount === 0) {
         this.clearPendingSnapshotTimer();
       }
@@ -2113,10 +2213,22 @@ export class KeylineCloudService {
         });
         return;
       }
+      const sourceSocket = this.ws;
+      const wantsBytes = method === "artifact_read" && msg.binaryArtifact === true && sourceDeviceId === "keyline-cloud";
       void Promise.resolve(
-        this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
+        method === RECEIPT_METHOD && sourceDeviceId === "keyline-cloud"
+          ? this.peers.receipt(args)
+          : this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
       ).then(
         (result) => {
+          if (sourceSocket !== this.ws || this.personalCloudEnabled === false) return;
+          if (wantsBytes && sourceSocket?.readyState === 1) {
+            const frame = cloudArtifactFrame(reqId, args, result);
+            if (frame) {
+              try { sourceSocket.send(frame); } catch { /* disconnected, requester will retry */ }
+              return;
+            }
+          }
           this.sendRpcResponse(reqId, { ok: true, result });
         },
         (err: unknown) => {
@@ -2148,6 +2260,8 @@ export class KeylineCloudService {
   }
 
   private resetRpcTunnelState(): void {
+    this.peers.reset();
+    this.peerViewerCount = 0;
     this.rpcWatcherCount = 0;
     this.clearPendingSnapshotTimer();
   }
@@ -2177,6 +2291,7 @@ export class KeylineCloudService {
 
   private sendTunnelEventNow(event: string, payload: unknown): void {
     if (!this.ws || this.ws.readyState !== 1) return;
+    if (this.peers.publish(this.peerViewerCount, event, payload)) return;
     let bodyJson: string;
     try {
       bodyJson = JSON.stringify({ event, payload });

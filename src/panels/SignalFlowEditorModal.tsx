@@ -13,6 +13,7 @@ import {
   Switch,
 } from "../../packages/ui/index.js";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
+import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile,
   MatterSummary,
@@ -32,7 +33,7 @@ import type {
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
-import { isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow } from "./issue-delivery.ts";
+import { isIssueMaintenanceRepository, isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
@@ -820,7 +821,7 @@ export function SignalFlowEditorModal({
     setSaving(true);
     setManualError(null);
     try {
-      const input = buildManualInput();
+      let input = buildManualInput();
       if (binding) {
         checkPortableBinding(input);
         if ((sourceKind === "micro_tool" && !selectedSourceTool) || (targetKind === "run_micro_tool" && !selectedTargetTool)) {
@@ -834,14 +835,24 @@ export function SignalFlowEditorModal({
         if (localProcessing && (!selectedAgent || !selectedProject || !selectedEndpoint)) {
           throw new Error(tr("请选择有效的账号、本机项目和负责伙伴。", "Select an active account, local project and partner."));
         }
+        const policy = localProcessing ? issuePolicy(delivery.draft) : null;
+        if (policy?.maintenance) {
+          if (selectedAgent?.runtimeProviderId !== KEYLINE_RUNTIME_ID) {
+            throw new Error(tr("请选择使用内置 AI 的负责伙伴。", "Select a partner using built-in AI."));
+          }
+          input = { ...input, source: prepareIssueMaintenanceSource(input.source, selectedEndpoint) };
+        }
         if (localProcessing && !selectedProject?.defaultCwd) {
-          throw new Error(tr("请先在项目设置中将默认目录绑定到本机 Git 仓库。", "Point the default project folder to your local Git repository first."));
+          throw new Error(policy?.maintenance
+            ? tr("请先在项目设置中配置本机默认目录。", "Set a local default folder in project settings first.")
+            : tr("请先在项目设置中将默认目录绑定到本机 Git 仓库。", "Point the default project folder to your local Git repository first."));
         }
         setAcknowledged(false);
         setReview({
-          flow: input, policy: localProcessing ? issuePolicy(delivery.draft) : null,
+          flow: input, policy,
           account: selectedEndpoint ? issueAccount(selectedEndpoint) : "", partner: selectedAgent?.name ?? "",
           project: selectedProject?.name ?? "", directory: selectedProject?.defaultCwd,
+          maintenanceRevoked: !!(policy && !policy.maintenance && delivery.inspection?.policy?.maintenance),
         });
         return;
       }
@@ -1092,6 +1103,7 @@ export function SignalFlowEditorModal({
   );
 
   if (open && review) {
+    const {policy} = review;
     const back = () => {
       if (saving) return;
       setReview(null);
@@ -1099,15 +1111,16 @@ export function SignalFlowEditorModal({
       setAcknowledged(false);
     };
     return <Modal open className="pp-org-modal pp-auto-form-modal pp-auto-unified-modal"
-      title={review.policy ? tr("确认本机自动处理授权", "Authorize automatic processing") : tr("撤销本机授权", "Revoke local permission")}
+      title={policy?.maintenance ? tr("确认仓库维护授权", "Authorize repository maintenance")
+        : policy ? tr("确认本机自动处理授权", "Authorize automatic processing") : tr("撤销本机授权", "Revoke local permission")}
       onCancel={back}
       actions={<div className="pp-org-modal-footer">
         <button type="button" className="pp-org-ghost-btn" disabled={saving} onClick={back}>
           {tr("返回修改", "Back to edit")}
         </button>
         <button type="button" className="pp-onboard-primary-btn pp-org-save-btn"
-          disabled={saving || (!!review.policy && !acknowledged)} onClick={() => void confirmDelivery()}>
-          {saving ? tr("保存中…", "Saving…") : review.policy
+          disabled={saving || (!!policy && !acknowledged)} onClick={() => void confirmDelivery()}>
+          {saving ? tr("保存中…", "Saving…") : policy
             ? tr("确认授权并保存", "Authorize and save") : tr("撤销授权并保存", "Revoke and save")}
         </button>
       </div>}>
@@ -1682,7 +1695,8 @@ export function SignalFlowEditorModal({
 
           {existingDeliveryFlow && <IssueDeliveryStatus control={delivery} site={issueSite(storedEndpoint)}
             onOpenMatter={onOpenMatter && (id => { onClose(); onOpenMatter(id); })} />}
-          {showDelivery && !delivery.blocked && <IssueDeliveryFields control={delivery} project={selectedProject}>
+          {showDelivery && !delivery.blocked && <IssueDeliveryFields control={delivery} project={selectedProject}
+            maintenanceAvailable={isIssueMaintenanceRepository(pluginSource, selectedEndpoint)}>
             {assignmentFields}
           </IssueDeliveryFields>}
           {!localProcessing && delivery.inspection?.policy && <div className="pp-auto-readonly-note">

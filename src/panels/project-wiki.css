@@ -151,7 +151,7 @@
 }
 
 .pw-inline-input:focus {
-  box-shadow: inset 0 0 0 1.5px var(--keyline-accent, #2563eb);
+  background-color: var(--keyline-state-focus);
 }
 
 .pw-inline-ok,

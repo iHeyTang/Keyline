@@ -299,6 +299,10 @@ export type A2UIComponentProps =
       type: "Table";
       columns: A2UITableColumn[];
       rows: A2UIValue<Record<string, unknown>[]>;
+      /** Highlights the first column of the row with this id. */
+      selectedId?: A2UIValue<string>;
+      /** Fixed, single-line body row height in CSS pixels (finite and at least 1). */
+      rowHeight?: number;
       searchable?: boolean;
       sortable?: boolean;
       searchPlaceholder?: string;

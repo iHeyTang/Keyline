@@ -840,9 +840,6 @@
 
 .a2ui-search-box .keyline-input:focus {
   background: var(--a2ui-surface-input);
-  border-color: color-mix(in srgb, var(--keyline-accent) 55%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 12%, transparent);
-  outline: none;
 }
 
 .a2ui-search-icon {
@@ -922,11 +919,6 @@
   min-height: 120px;
   height: 100%;
   resize: none;
-}
-
-.a2ui-textarea:focus {
-  border-color: color-mix(in srgb, var(--keyline-accent) 55%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 12%, transparent);
 }
 
 .a2ui-switch-label {
@@ -1993,10 +1985,6 @@
   outline: none;
 }
 
-.a2ui-secret-input:focus {
-  border-color: var(--keyline-accent);
-}
-
 .a2ui-secret-reveal {
   position: absolute;
   right: 6px;
@@ -2097,6 +2085,30 @@
 
 .a2ui-table tr[data-clickable="true"]:hover td {
   background: var(--keyline-state-hover);
+}
+
+.a2ui-table tr[data-selected="true"] > td:first-child,
+.a2ui-table tr[data-selected="true"] > td:first-child :is(.a2ui-table-link, .a2ui-badge) {
+  font-weight: var(--keyline-font-weight-semibold, 600);
+}
+
+.a2ui-table[data-fixed-rows="true"] {
+  table-layout: fixed;
+}
+
+.a2ui-table[data-fixed-rows="true"] > tbody > tr {
+  height: var(--a2ui-table-row-height);
+}
+
+.a2ui-table[data-fixed-rows="true"] td {
+  padding-block: 0;
+}
+
+.a2ui-table-cell-content {
+  max-height: calc(var(--a2ui-table-row-height) - 1px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .a2ui-table-link {

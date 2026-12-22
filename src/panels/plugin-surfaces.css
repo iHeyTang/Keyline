@@ -392,7 +392,7 @@ button.kl-plugin-badge:hover {
   color: var(--pp-accent-fg, #ffffff);
 }
 
-.kplugin-tool-btn.is-primary:hover:not(:disabled) {
+.kplugin-tool-btn.is-primary:is(:hover, :focus-visible):not(:disabled) {
   background: var(--pp-primary-hover, #2d3038);
 }
 
@@ -400,8 +400,7 @@ button.kl-plugin-badge:hover {
 .kplugin-tool-icon-btn:focus-visible,
 .kplugin-empty-btn:focus-visible,
 .kplugin-act-btn:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 @keyframes kplugin-spin {
@@ -656,8 +655,7 @@ button.kl-plugin-badge:hover {
 }
 
 .kplugin-item-lead-btn:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 3px;
+  background-color: var(--keyline-state-focus);
 }
 
 .kplugin-item-icon-wrap {

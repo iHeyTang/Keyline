@@ -761,10 +761,6 @@
   outline: none;
 }
 
-.rt-catalog-search:focus {
-  border-color: var(--system-accent, #2563eb);
-}
-
 .rt-catalog-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(272px, 1fr));
@@ -1763,10 +1759,6 @@
   font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 12px;
   outline: none;
-}
-
-.rt-path-modal-input:focus {
-  border-color: var(--keyline-accent, var(--system-accent, #2563eb));
 }
 
 .rt-path-modal-hint {
@@ -2772,10 +2764,6 @@
   border-radius: 7px;
   border: 0.5px solid var(--keyline-surface-border, rgb(0 0 0 / 12%));
   background: var(--keyline-modal-surface, var(--keyline-surface-dialog, #fff));
-}
-
-.rt-slot-num-control:focus-within {
-  border-color: var(--keyline-accent, #2563eb);
 }
 
 .rt-slot-num-input {

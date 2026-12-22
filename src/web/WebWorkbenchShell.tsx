@@ -32,6 +32,7 @@ export function WebWorkbenchShell() {
   const mobileSession = useMemo(createMobileSession, [snap.session?.user.id, snap.session?.deviceId]);
 
   useLayoutEffect(() => {
+    cloudBridge.setMobileViewer(isMobileWeb);
     if (isMobileWeb) return bindMobileViewport();
   }, [isMobileWeb]);
 

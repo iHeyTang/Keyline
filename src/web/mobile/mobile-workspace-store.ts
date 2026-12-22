@@ -1,13 +1,12 @@
+import { downloadArtifactInBrowser } from "../../shared/remote-commands.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ActiveAsyncCommandSummary,
-  ActiveWakeupWatchSummary,
   AgentProfile,
   ApprovalRequest,
   Channel,
   LiveRunSummary,
   MatterDisposition,
-  MatterDocument,
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
@@ -29,6 +28,8 @@ import {
 } from "./mobile-helpers.ts";
 import { shortComputerName } from "../../shared/workstation-presentation.ts";
 import { mobileDraftKey, type MobileSession } from "./mobile-session.ts";
+import { mobileBundleReader } from "./mobile-bundle-reader.ts";
+import { useMobileRefresh } from "./mobile-refresh.ts";
 import type { MobileUploadedAttachment } from "./MobilePrimitives.tsx";
 
 interface WorkspaceBundlePayload {
@@ -40,11 +41,9 @@ interface WorkspaceBundlePayload {
   approvals?: ApprovalRequest[];
   matters?: MatterSummary[];
   projects?: TaskProject[];
-  documents?: MatterDocument[];
   activeRunCounts?: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
-  activeWakeupWatches?: ActiveWakeupWatchSummary[];
 }
 
 export function useMobileWorkspace(session: MobileSession, { silentInitialSync = false } = {}) {
@@ -60,53 +59,53 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const [secretaryAgentId, setSecretaryAgentId] = useState<string | undefined>(undefined);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [matters, setMatters] = useState<MatterSummary[]>([]);
-  const [documents, setDocuments] = useState<MatterDocument[]>([]);
   const [bundleApprovals, setBundleApprovals] = useState<ApprovalRequest[]>([]);
   const [liveRuns, setLiveRuns] = useState<LiveRunSummary[]>([]);
   const [activeAsyncCommands, setActiveAsyncCommands] = useState<ActiveAsyncCommandSummary[]>([]);
-  const [activeWakeupWatches, setActiveWakeupWatches] = useState<ActiveWakeupWatchSummary[]>([]);
   const [activeRunCountsByAgent, setActiveRunCountsByAgent] = useState<Record<string, number>>({});
   const showNotice = useNotice();
-  const [workspaceVersion, setWorkspaceVersion] = useState(0);
 
-  const debounceRefreshRef = useRef<number | null>(null);
+  const reader = useMemo(() => mobileBundleReader<WorkspaceBundlePayload>(
+    args => cloudBridge.invokeCloudWorkspaceRpc("channel_workspace_bundle", args),
+  ), []);
+  const switching = useRef(Promise.resolve());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      reader.clear();
+    };
+  }, [reader]);
   const activeOrgIdRef = useRef<string | null>(null);
-  activeOrgIdRef.current = activeOrgId;
 
   const showToast = useCallback((text: string, tone: "info" | "ok" | "error" = "info") => {
     showNotice(text, { tone: tone === "ok" ? "success" : tone });
   }, [showNotice]);
 
-  const applyBundle = useCallback((bundle: WorkspaceBundlePayload | null | undefined) => {
-    if (!bundle || typeof bundle !== "object") return;
-    if (Array.isArray(bundle.organizations)) setOrganizations(bundle.organizations);
-    if (bundle.activeOrgId !== undefined) setActiveOrgId(bundle.activeOrgId);
-    if (Array.isArray(bundle.projects)) setProjects(bundle.projects);
-    if (Array.isArray(bundle.agents)) setAgents(bundle.agents);
+  const applyBundle = useCallback((bundle: WorkspaceBundlePayload) => {
+    activeOrgIdRef.current = bundle.activeOrgId ?? null;
+    setActiveOrgId(activeOrgIdRef.current);
+    setOrganizations(bundle.organizations ?? []);
+    setProjects(bundle.projects ?? []);
+    setAgents(bundle.agents ?? []);
     setSecretaryAgentId(bundle.secretaryAgentId);
-    if (Array.isArray(bundle.channels)) setChannels(bundle.channels);
-    if (Array.isArray(bundle.matters)) setMatters(bundle.matters);
-    if (Array.isArray(bundle.documents)) setDocuments(bundle.documents);
-    if (Array.isArray(bundle.approvals)) setBundleApprovals(bundle.approvals);
-    if (Array.isArray(bundle.liveRuns)) setLiveRuns(bundle.liveRuns);
-    if (Array.isArray(bundle.activeAsyncCommands)) setActiveAsyncCommands(bundle.activeAsyncCommands);
-    if (Array.isArray(bundle.activeWakeupWatches)) setActiveWakeupWatches(bundle.activeWakeupWatches);
-    if (bundle.activeRunCounts?.byAgent) setActiveRunCountsByAgent(bundle.activeRunCounts.byAgent);
-    setWorkspaceVersion((v) => v + 1);
+    setChannels(bundle.channels ?? []);
+    setMatters(bundle.matters ?? []);
+    setBundleApprovals(bundle.approvals ?? []);
+    setLiveRuns(bundle.liveRuns ?? []);
+    setActiveAsyncCommands(bundle.activeAsyncCommands ?? []);
+    setActiveRunCountsByAgent(bundle.activeRunCounts?.byAgent ?? {});
   }, []);
 
-  const refreshWorkspace = useCallback(async (opts?: { orgId?: string | null; silent?: boolean }) => {
+  const readWorkspace = useCallback(async (silent: boolean) => {
     if (!cloudBridge.getSnapshot().session) return;
-    if (!opts?.silent) setRefreshing(true);
+    if (!silent) setRefreshing(true);
     try {
-      const targetOrg = opts?.orgId !== undefined ? opts.orgId : activeOrgIdRef.current;
-      const bundle = await cloudBridge.invokeCloudWorkspaceRpc<WorkspaceBundlePayload>(
-        "channel_workspace_bundle",
-        { includeSnapshot: false, ...(targetOrg ? { orgId: targetOrg } : {}) },
-      );
-      applyBundle(bundle);
+      const bundle = await reader.load(activeOrgIdRef.current);
+      if (bundle) applyBundle(bundle);
     } catch (err) {
-      if (!opts?.silent) {
+      if (!silent) {
         showToast(
           err instanceof Error ? err.message : tr("读取电脑记录失败，请稍后重试", "Failed to load workspace"),
           "error",
@@ -116,29 +115,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       setLoading(false);
       setRefreshing(false);
     }
-  }, [applyBundle, showToast, tr]);
+  }, [reader, applyBundle, showToast, tr]);
 
-  useEffect(() => {
-    // Team invitations and account benefits do not require an online workstation.
-    void refreshWorkspace({ silent: silentInitialSync });
-    const scheduleRefresh = () => {
-      if (debounceRefreshRef.current !== null) return;
-      debounceRefreshRef.current = window.setTimeout(() => {
-        debounceRefreshRef.current = null;
-        void refreshWorkspace({ silent: true });
-      }, 280);
-    };
-    const offWorkspace = cloudBridge.addEventListener("cloud-workspace-updated", scheduleRefresh);
-    const offMatter = cloudBridge.addEventListener("matter-updated", scheduleRefresh);
-    return () => {
-      offWorkspace();
-      offMatter();
-      if (debounceRefreshRef.current !== null) {
-        window.clearTimeout(debounceRefreshRef.current);
-        debounceRefreshRef.current = null;
-      }
-    };
-  }, [refreshWorkspace, bridge.session?.user.id, silentInitialSync]);
+  const { refresh } = useMobileRefresh({ kind: "workspace" }, !!bridge.session, readWorkspace, silentInitialSync);
+  const refreshWorkspace = useCallback((opts?: { silent?: boolean }) => refresh(opts?.silent), [refresh]);
 
   const pendingApprovals = useMemo(
     () => mergePendingApprovals(bundleApprovals, bridge.pendingApprovals),
@@ -175,31 +155,30 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     [agents],
   );
 
-  const switchOrganization = useCallback(async (orgId: string) => {
-    try {
-      await cloudBridge.invokeCloudWorkspaceRpc("organization_set_active", { orgId });
-      setActiveOrgId(orgId);
-      await refreshWorkspace({ orgId, silent: false });
+  const switchOrganization = useCallback((orgId: string) => {
+    // Serialize mutations as well as reads so a slow acknowledgement cannot undo a later choice.
+    switching.current = switching.current.then(async () => {
+      if (!mounted.current) return;
+      await cloudBridge.invokeCloudWorkspaceRpc("organization_set_active", { orgId, targetDeviceId: bridge.workstation?.deviceId });
+      if (!mounted.current) return;
+      reader.clear();
+      applyBundle({ organizations, activeOrgId: orgId });
+      await refreshWorkspace({ silent: false });
       const target = organizations.find((o) => o.id === orgId);
       if (target) {
         showToast(tr("已切换至「{name}」", "Switched to “{name}”", { name: target.name }), "ok");
       }
-    } catch (err) {
+    }).catch(err => {
       showToast(err instanceof Error ? err.message : tr("切换工作区失败", "Failed to switch workspace"), "error");
-    }
-  }, [organizations, refreshWorkspace, showToast, tr]);
+    });
+    return switching.current;
+  }, [reader, applyBundle, bridge.workstation?.deviceId, organizations, refreshWorkspace, showToast, tr]);
 
   const uploadFiles = useCallback(async (files: FileList): Promise<MobileUploadedAttachment[]> => {
     const out: MobileUploadedAttachment[] = [];
     for (const file of Array.from(files).slice(0, 6)) {
       const mimeType = file.type || "application/octet-stream";
-      const uploaded = await cloudBridge.uploadRelayAttachment(file, file.name || "attachment", mimeType);
-      out.push({
-        cloudAttachmentId: uploaded.attachmentId,
-        name: uploaded.filename,
-        mimeType: uploaded.mimeType,
-        sizeBytes: uploaded.sizeBytes,
-      });
+      out.push(await cloudBridge.prepareWorkspaceAttachment(file, file.name || "attachment", mimeType));
     }
     return out;
   }, []);
@@ -334,44 +313,26 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const downloading = useRef(new Set<string>());
   const downloadArtifact = useCallback(async (artifactId: string, fallbackName?: string) => {
+    if (downloading.current.has(artifactId)) return;
+    downloading.current.add(artifactId);
     try {
-      const meta = await cloudBridge.invokeCloudWorkspaceRpc<{
-        id: string;
-        name: string;
-        mimeType?: string;
-      }>("artifact_get", { id: artifactId });
-      const chunks: Uint8Array[] = [];
-      let offset = 0;
-      for (let i = 0; i < 64; i += 1) {
-        const slice = await cloudBridge.invokeCloudWorkspaceRpc<{
-          base64: string;
-          nextOffset: number | null;
-        }>("artifact_read", { id: artifactId, offset, length: 512 * 1024 });
-        if (slice?.base64) {
-          const bin = atob(slice.base64);
-          const bytes = new Uint8Array(bin.length);
-          for (let j = 0; j < bin.length; j += 1) bytes[j] = bin.charCodeAt(j);
-          chunks.push(bytes);
-        }
-        if (!slice || slice.nextOffset === null || slice.nextOffset <= offset) break;
-        offset = slice.nextOffset;
-      }
-      const blob = new Blob(chunks as BlobPart[], { type: meta?.mimeType || "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = meta?.name || fallbackName || `artifact-${artifactId}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
-      showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name: a.download }), "ok");
+      const ensureCurrent = cloudBridge.captureWorkstation();
+      const name = await downloadArtifactInBrowser(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
+        ensureCurrent();
+        const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
+        ensureCurrent();
+        return result;
+      }, fallbackName);
+      showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name }), "ok");
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : tr("下载产物失败（需要电脑端在线）", "Failed to download artifact (desktop must be online)"),
         "error",
       );
+    } finally {
+      downloading.current.delete(artifactId);
     }
   }, [showToast, tr]);
 
@@ -401,7 +362,6 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     bridge,
     loading,
     refreshing,
-    workspaceVersion,
     draftSlot: (kind: "new" | "chat" | "task", id: string) => ({
       cache: session.drafts,
       key: mobileDraftKey(bridge.workstation?.deviceId ?? "", activeOrgId, kind, id),
@@ -421,11 +381,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     secretaryAgentId,
     channels,
     matters: displayedMatters,
-    documents,
     pendingApprovals,
     liveRuns,
     activeAsyncCommands,
-    activeWakeupWatches,
     activeRunCountsByAgent,
     workstations,
     onlineWorkstations,

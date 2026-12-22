@@ -394,10 +394,6 @@
   box-sizing: border-box;
 }
 
-.pp-user-inline-edit-textarea:focus {
-  border-color: var(--keyline-accent, #2563eb);
-}
-
 .pp-user-inline-edit-foot {
   display: flex;
   flex-wrap: wrap;

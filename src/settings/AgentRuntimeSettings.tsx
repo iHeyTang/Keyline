@@ -39,6 +39,7 @@ import {
 } from "../panels/runtime-provider-picker";
 import { KeylineRuntimePanel } from "./KeylineRuntimePanel";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
+import { probeRuntimeProvider, runtimePathConfig } from "../shared/runtime-probe";
 import { tr, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
@@ -1040,12 +1041,9 @@ export default function AgentRuntimeSettings({
         kind: pathTarget.kind,
         preset: pathTarget.preset,
         command: nextCommand,
-        config: previous?.config ?? {},
+        config: runtimePathConfig(previous, nextCommand, pathTarget.defaultCommand),
       });
-      const probed = await workspaceRpc<RuntimeProviderRecord[]>("runtime_probe", {
-        providerId: saved.id,
-      });
-      const checked = probed.find((item) => item.id === saved.id) ?? probed[0];
+      const checked = await probeRuntimeProvider(workspaceRpc, saved.id);
 
       if (!checked?.available) {
         if (!previous) {

@@ -184,7 +184,8 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.doesNotMatch(wikiHeaderMatch[0], /项目设置|\+ 新建任务/);
 
   // Task rail items use a single unified status glyph and never stack a separate ::before unread dot
-  assert.match(viewsSrc, /<MatterStatusGlyph kind=\{resolveMatterStatusIconKind\(matter\)\} \/>/);
+  assert.match(viewsSrc, /const sidebarStatus = resolveMatterSidebarStatus\(matter\);/);
+  assert.match(viewsSrc, /<MatterStatusGlyph kind=\{sidebarStatus\.iconKind\} \/>/);
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 

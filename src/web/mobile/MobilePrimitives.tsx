@@ -675,6 +675,7 @@ export const MobileMarkdown = memo(function MobileMarkdown({
    ============================================================================ */
 
 export interface MobileUploadedAttachment {
+  localFile?: Blob;
   cloudAttachmentId: string;
   name: string;
   mimeType: string;

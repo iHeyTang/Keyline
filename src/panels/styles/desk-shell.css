@@ -219,8 +219,7 @@
 }
 
 :root[data-window="agent-workspace"] .keyline-button.agent-latest:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 2px;
+  background-color: var(--agent-latest-active-bg);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -565,7 +564,7 @@
   padding: 0 7px;
   margin: -3px -4px;
   border-radius: 6px;
-  border: 1px solid var(--keyline-accent, #2563eb);
+  border: 1px solid var(--pp-hairline);
   background: var(--keyline-surface-elevated, var(--keyline-bg-primary));
   color: var(--keyline-text-primary);
   font-family: inherit;
@@ -574,7 +573,6 @@
   letter-spacing: -0.015em;
   line-height: 1.2;
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 22%, transparent);
   user-select: text;
 }
 
@@ -1193,12 +1191,12 @@
   opacity: 0.55;
 }
 
-.pp-project-nav-dot[data-status="running"] {
+.pp-project-nav-dot[data-status="busy"] {
   background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6)) 20%, transparent);
 }
 
-.pp-project-nav-dot[data-status="running"]::after {
+.pp-project-nav-dot[data-status="busy"]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1209,9 +1207,21 @@
   pointer-events: none;
 }
 
-.pp-project-nav-dot[data-status="pending"] {
-  background: var(--keyline-status-warning-dot, var(--keyline-status-warning));
-  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--keyline-status-warning-dot, var(--keyline-status-warning)) 24%, transparent);
+.pp-project-nav-dot[data-status="warn"] {
+  --project-dot-color: var(--keyline-status-warning-dot, var(--keyline-status-warning));
+}
+
+.pp-project-nav-dot[data-status="ready"] {
+  --project-dot-color: var(--keyline-status-success-dot, var(--keyline-status-success));
+}
+
+.pp-project-nav-dot[data-status="purple"] {
+  --project-dot-color: var(--keyline-status-purple-dot, var(--keyline-status-purple));
+}
+
+.pp-project-nav-dot:is([data-status="warn"], [data-status="ready"], [data-status="purple"]) {
+  background: var(--project-dot-color);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--project-dot-color) 24%, transparent);
 }
 
 @keyframes pp-project-dot-pulse {
@@ -1226,7 +1236,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pp-project-nav-dot[data-status="running"]::after {
+  .pp-project-nav-dot[data-status="busy"]::after {
     animation: none;
     opacity: 0;
   }
@@ -1485,9 +1495,8 @@
   opacity: 1;
 }
 
-.pp-foot-util-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
+.pp-foot-util-btn:focus-visible:not([aria-current="page"]) {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-foot-util-label {
@@ -2401,8 +2410,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-rail-section-head.is-collapsible:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-rail-section-chevron {
@@ -2497,8 +2505,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-rail-item-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-rail-item-icon {
@@ -2651,8 +2658,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-rail-action-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-rail-sep {
@@ -3188,10 +3194,6 @@ button.pp-list-row[aria-selected="true"],
   transition: border-color 110ms ease;
 }
 
-.pp-chat-main .agent-composer-box:focus-within {
-  border-color: var(--keyline-text-primary);
-}
-
 .pp-chat-main .agent-composer-attach {
   border-radius: 999px;
   color: var(--keyline-text-secondary);
@@ -3244,7 +3246,7 @@ button.pp-list-row[aria-selected="true"],
 }
 
 .pp-settings-search:focus-within {
-  outline: 2px solid var(--keyline-accent);
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-settings-search input {
@@ -3633,10 +3635,6 @@ button.pp-list-row[aria-selected="true"],
   background: var(--pp-surface-strong);
   box-shadow: var(--keyline-shadow-popover), 0 18px 44px rgb(0 0 0 / 14%);
   transition: border-color 110ms ease, box-shadow 140ms ease;
-}
-
-.pp-quick-task-modal .pp-task-composer .agent-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--keyline-text-primary) 22%, var(--pp-hairline-strong));
 }
 
 .pp-quick-task-modal .pp-task-composer textarea {

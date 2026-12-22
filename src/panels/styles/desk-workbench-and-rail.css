@@ -2534,8 +2534,7 @@
 }
 
 .pp-swatch-dot-custom:has(.pp-swatch-custom-input:focus-visible) {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  scale: 1.12;
 }
 
 .pp-project-dir-row {
@@ -2578,8 +2577,7 @@
 }
 
 .pp-project-archive-btn:focus-visible:not(:disabled) {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-project-archive-btn:disabled {
@@ -2762,8 +2760,7 @@
 }
 
 .pp-tier-card:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-tier-card[data-selected="true"] {
@@ -3024,8 +3021,7 @@
 }
 
 .pp-wb-row:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-wb-row[data-unseen="true"]::after {
@@ -3761,11 +3757,12 @@
   border-color: color-mix(in srgb, var(--keyline-text-primary) 24%, transparent);
 }
 
-.pp-wait-dep-trigger[data-open="true"],
-.pp-wait-dep-trigger:focus-visible {
-  outline: none;
+.pp-wait-dep-trigger[data-open="true"] {
   border-color: var(--keyline-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent) 14%, transparent);
+}
+
+.pp-wait-dep-trigger:focus-visible {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-wait-dep-trigger[data-placeholder="true"] .pp-wait-dep-trigger-text {
@@ -3858,9 +3855,7 @@
 }
 
 .pp-wait-dep-search:focus {
-  outline: none;
   background: var(--pp-paper-bg, var(--keyline-surface-dialog));
-  border-color: var(--keyline-accent);
 }
 
 .pp-wait-dep-search::placeholder {
@@ -4034,15 +4029,6 @@
 .pp-wait-datetime-input:hover,
 .pp-wait-note-input:hover {
   border-color: color-mix(in srgb, var(--keyline-text-primary) 24%, transparent);
-}
-
-.pp-wait-datetime-input:focus,
-.pp-wait-datetime-input:focus-visible,
-.pp-wait-note-input:focus,
-.pp-wait-note-input:focus-visible {
-  outline: none;
-  border-color: var(--keyline-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent) 14%, transparent);
 }
 
 .pp-wait-datetime-input::placeholder,
@@ -4533,9 +4519,8 @@
   color: var(--keyline-accent);
 }
 
-.pp-task-rail-filter-trigger:focus-visible {
-  outline: 1.5px solid color-mix(in srgb, var(--keyline-accent) 55%, transparent);
-  outline-offset: -1.5px;
+.pp-task-rail-filter-trigger:focus-visible:not([data-active="true"]) {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-task-rail-filter-badge {
@@ -5338,9 +5323,8 @@
   white-space: nowrap;
 }
 
-.pp-task-rail-item:has(.pp-task-rail-title:focus-visible) {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+.pp-task-rail-item:not([data-selected="true"]):has(.pp-task-rail-title:focus-visible) {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-task-rail-item[data-unseen="true"] .pp-task-rail-title {
@@ -5397,7 +5381,7 @@
   padding: 0 6px;
   margin: -2px -4px;
   border-radius: 5px;
-  border: 1px solid var(--keyline-accent, #2563eb);
+  border: 1px solid var(--pp-hairline);
   background: var(--keyline-surface-elevated, var(--keyline-bg-primary));
   color: var(--keyline-text-primary);
   font-family: inherit;
@@ -5405,7 +5389,6 @@
   font-weight: var(--keyline-font-weight-medium);
   line-height: 1.38;
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 20%, transparent);
 }
 
 .pp-task-rail-time {
@@ -5819,8 +5802,7 @@
 }
 
 .pp-auto-more-btn:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-auto-row-menu,
@@ -5834,8 +5816,7 @@
 }
 
 .pp-auto-rule-row-clickable:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-auto-section-trail {
@@ -6008,8 +5989,8 @@
 }
 
 .pp-auto-rule-filter-pill:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .pp-auto-rule-filter-label {
@@ -6116,8 +6097,7 @@
 }
 
 .pp-auto-task-row:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-auto-task-glyph {
@@ -6295,8 +6275,7 @@
 }
 
 .pp-auto-back-btn:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-auto-back-label {
@@ -6350,8 +6329,8 @@
 }
 
 .pp-shortcuts-filter-pill:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .pp-shortcuts-filter-count {
@@ -6687,8 +6666,8 @@
 }
 
 .pp-task-confirm-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--keyline-accent, #0071e3) 55%, transparent);
-  outline-offset: 1px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .pp-task-confirm-btn:disabled {
@@ -6805,8 +6784,7 @@
 }
 
 .pp-header-project-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-header-project-label {
@@ -7918,10 +7896,6 @@
   color: var(--keyline-text-primary);
   resize: vertical;
   outline: none;
-}
-
-.pp-staged-editor-textarea:focus {
-  border-color: var(--keyline-accent);
 }
 
 .pp-staged-footer {

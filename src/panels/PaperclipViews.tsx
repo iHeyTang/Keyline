@@ -35,7 +35,6 @@ import {
   partitionTaskRailMatters,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
-  resolveMatterStatusIconKind,
   selectExternalPendingInboxItems,
 } from "../shared/matter-disposition";
 import { matterAttention, pendingByMatter } from "../shared/matter-attention";
@@ -1479,13 +1478,12 @@ export const TasksView = memo(function TasksView({
     const state = resolveMatterInteractionState(matter);
     const needsAttentionBold = state === "awaiting_approval" || isMatterUnseen(matter);
     const isSelected = activeStage.kind === "matter" && activeStage.matterId === matter.task.id;
-    const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
     const { canMove, hasLeading } = taskMenuOptions(matter, state);
     const hasMenu = canMove || hasLeading || Boolean(onDeleteMatter);
     const isMenuOpen = railPopup?.matterId === matter.task.id;
     const isDraggingRow = draggingMatterId === matter.task.id;
 
-    const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label);
+    const sidebarStatus = resolveMatterSidebarStatus(matter);
     const statusTag = sidebarStatus.railTag;
     const attention = matterAttention(matter, pendingApprovalsByMatter.get(matter.task.id));
 
@@ -1558,7 +1556,7 @@ export const TasksView = memo(function TasksView({
         }}
       >
         <span className="pp-task-rail-glyph" aria-hidden="true">
-          <MatterStatusGlyph kind={resolveMatterStatusIconKind(matter)} />
+          <MatterStatusGlyph kind={sidebarStatus.iconKind} />
         </span>
 
         <div className="pp-task-rail-copy">
