@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { isIssueMaintenanceRepository, issueAccount, issueDraft, issuePolicy, issueSite, jobPrUrl, prepareIssueFlow } from "./issue-delivery.ts";
+import { isIssueMaintenanceRepository, issueAccount, issueDraft, issuePolicy, issueSite, jobPrUrl, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 
 const account = { label:"Work", config:{githubLogin:"alice"} };
 const flow = {
@@ -70,6 +70,8 @@ test("repository maintenance requires main and an explicit local checkout and is
   assert.equal(isIssueMaintenanceRepository(keyline,{config:{githubApiBaseUrl:"https://enterprise.test/api/v3"}}),false);
   assert.equal(isIssueMaintenanceRepository(keyline,{config:{githubApiBaseUrl:"https://api.github.com/api/v3"}}),false);
   assert.equal(isIssueMaintenanceRepository(keyline,undefined),false);
+  assert.equal(prepareIssueMaintenanceSource({...keyline,repo:"iheytang/keyline"},account).repo,"iHeyTang/Keyline");
+  assert.throws(() => prepareIssueMaintenanceSource(flow.source,account));
 });
 
 test("issue rules force a single account, project and partner and preserve only ordinary task settings", () => {

@@ -33,7 +33,7 @@ import type {
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { mergeTriggerEdit, triggerProject } from "../shared/trigger-editor";
-import { ISSUE_MAINTENANCE_REPO, isIssueMaintenanceRepository, isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow } from "./issue-delivery.ts";
+import { isIssueMaintenanceRepository, isIssueSource, isTaskTarget, issueAccount, issueDraft, issuePolicy, issueSite, prepareIssueFlow, prepareIssueMaintenanceSource } from "./issue-delivery.ts";
 import { IssueDeliveryFields, IssueDeliveryReview, IssueDeliveryStatus, useIssueDelivery, type DeliveryReview } from "./IssueDelivery";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
@@ -837,13 +837,10 @@ export function SignalFlowEditorModal({
         }
         const policy = localProcessing ? issuePolicy(delivery.draft) : null;
         if (policy?.maintenance) {
-          if (input.source.kind !== "github_repo" || !isIssueMaintenanceRepository(input.source, selectedEndpoint)) {
-            throw new Error(tr("仓库维护仅支持 GitHub.com 上的 iHeyTang/Keyline。", "Repository maintenance is available only for iHeyTang/Keyline on GitHub.com."));
-          }
           if (selectedAgent?.runtimeProviderId !== KEYLINE_RUNTIME_ID) {
             throw new Error(tr("请选择使用内置 AI 的负责伙伴。", "Select a partner using built-in AI."));
           }
-          input = { ...input, source: { ...input.source, repo: ISSUE_MAINTENANCE_REPO } };
+          input = { ...input, source: prepareIssueMaintenanceSource(input.source, selectedEndpoint) };
         }
         if (localProcessing && !selectedProject?.defaultCwd) {
           throw new Error(policy?.maintenance
