@@ -276,7 +276,8 @@ test("the permanent task tools tab renders a picker, a selected tool or an empty
   const require = createRequire(import.meta.url);
   const result = await build({
     entryPoints: [join(import.meta.dirname, "ConversationToolsExtension.tsx")],
-    bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic", loader: { ".css": "empty" },
+    bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
+    loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".woff2": "empty" },
     plugins: [{
       name: "ssr-tools",
       setup(ctx) {
