@@ -1,6 +1,7 @@
 import { groupRotationReason, type GroupContextAttempt, type GroupContextState } from "./group-context.ts";
 import { buildGroupContextSummary } from "./group-context-summary.ts";
 import type { MatterSessionTurn } from "./group-matter-context.ts";
+import { groupMatterEvidence } from "./group-matter-evidence.ts";
 import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
@@ -5468,15 +5469,15 @@ export class AgentStore {
     if (!session.taskId) return [];
     const { taskId, channelId, agentId, externalSessionId } = session;
     const source = this.db.prepare(`SELECT 1 FROM background_tasks root
-      JOIN runs src ON src.id = root.source_run_id JOIN messages u ON u.id = src.user_id
-      JOIN external_channel_links link ON link.channel_id = src.channel_id AND link.agent_id = src.agent_id
+      JOIN runs r ON r.id = root.source_run_id JOIN messages u ON u.id = r.user_id
+      JOIN external_channel_links link ON link.channel_id = r.channel_id AND link.agent_id = r.agent_id
         AND link.source_kind = 'group' AND link.platform = u.external_origin_json ->> 'platform'
-      WHERE root.id = ? AND root.task_kind = 'matter' AND root.channel_id = ? AND src.channel_id = root.channel_id
+      WHERE root.id = ? AND root.task_kind = 'matter' AND root.channel_id = ? AND r.channel_id = root.channel_id
         AND coalesce(root.owner_agent_id,root.assignee_agent_id) = ?
-        AND src.background_task_id IS NULL AND src.request_id LIKE 'ext:%'
-        AND src.reinject = 1 AND src.rewound_at IS NULL AND u.external_origin_json ->> 'sourceKind' = 'group'
+        AND r.background_task_id IS NULL AND r.request_id LIKE 'ext:%'
+        AND ${REINJECTABLE_RUN} AND history_safe(u.text) AND u.external_origin_json ->> 'sourceKind' = 'group'
         AND coalesce(u.external_origin_json ->> 'externalChatId',link.external_chat_id) = link.external_chat_id`)
-      .get(taskId, channelId, agentId);
+      .get(taskId, channelId, agentId, Date.now());
     if (!source) return [];
     const rows = this.db.prepare(`SELECT t.id AS taskId, r.id AS runId, t.task_kind AS kind, t.request_id AS requestId,
         u.text AS user, CASE WHEN r.status = 'completed' THEN a.text ELSE '' END AS reply,
@@ -5506,6 +5507,10 @@ export class AgentStore {
         && row.attachments === "[]",
       inputTokens: Number(row.tokens ?? 0),
     }));
+  }
+
+  groupMatterEvidence(session: ChannelSession, turns: readonly MatterSessionTurn[]) {
+    return groupMatterEvidence(this.db, session, turns);
   }
 
   prepareGroupContext(input: {

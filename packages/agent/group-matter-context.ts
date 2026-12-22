@@ -48,6 +48,7 @@ export function planGroupMatterFollowup(input: Pick<Followup, "task" | "matter" 
   turns: readonly MatterSessionTurn[];
   hasLedger: boolean;
   canRotate: () => boolean;
+  loadEvidence: (turns: readonly MatterSessionTurn[]) => string | undefined;
 }): { attempt: GroupContextAttempt; resumedPrompt?: string; note?: string } | undefined {
   const { candidate, matter, task, agentId, turns, prompt } = input;
   if (!turns.some(t => !t.stopped) || candidate.taskId !== matter.id || candidate.channelId !== task.channelId
@@ -72,7 +73,13 @@ export function planGroupMatterFollowup(input: Pick<Followup, "task" | "matter" 
   const history = input.hasLedger && input.mails.length < 40
     && input.mails.every(m => m.metadata?.followupTaskId) && rotationNote(turns, mails, matter);
   if (history && coversGroupFollowupHistory(matter, trigger[0]!.body, prompt, seenReplies) && input.canRotate()) {
-    return { attempt: { ...attempt, resumeSessionId: undefined, rotated: "input", turns: 1 }, note: history };
+    // Run the extra lookup only at the switch. If a complete record cannot be built,
+    // keep the warm session. No generated text goes into the broker checkpoint.
+    const evidence = input.loadEvidence(turns);
+    if (evidence) {
+      return { attempt: { ...attempt, resumeSessionId: undefined, rotated: "input", turns: 1 },
+        note: evidence + "\n\n" + history };
+    }
   }
   return { attempt, resumedPrompt };
 }
