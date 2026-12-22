@@ -1,6 +1,10 @@
 import type { RtcFactory, RtcLink } from "./workspace-rtc.ts";
+import { packArtifactReply, unpackArtifactReply } from "./workspace-artifact.ts";
+import { packUpload, unpackUpload } from "./workspace-upload.ts";
 
-import { METHOD_METRICS_CAPABILITY, METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure } from "./workspace-quality.ts";
+import {
+  ICE_DIAGNOSTICS_CAPABILITY, METHOD_METRICS_CAPABILITY, METRICS_CAPABILITY, WorkspaceQuality, type PeerFailure,
+} from "./workspace-quality.ts";
 
 export const TRICKLE_CAPABILITY = "workspace_p2p_trickle.v1";
 export const PEER_CAPABILITY = "workspace_p2p.v1";
@@ -41,12 +45,15 @@ interface Peer {
   descriptionSent: boolean;
   localCandidates: string[];
   receivedCandidates: number;
+  candidateSignalLost?: boolean;
   ready: boolean;
   sequence: number;
   deadline: number;
   timer: ReturnType<typeof setTimeout>;
   renewal?: ReturnType<typeof setInterval>;
-  pending: Map<number, { method: string; finish(reply?: Reply): void }>;
+  pending: Map<number, { method: string; binary?: Fields; finish(reply?: Reply): void }>;
+  artifactBinary?: boolean;
+  attachmentBinary?: boolean;
   mobileViewer?: boolean;
   running: number;
   uploading: number;
@@ -105,6 +112,8 @@ export class WorkspacePeers {
   private journals = new Map<string, Journal>();
   private retry?: ReturnType<typeof setTimeout>;
   private failures = 0;
+  private retryGathered = false;
+  private readonly failedIncoming = new Map<string, number>();
 
   constructor(options: Options) {
     this.options = options;
@@ -114,7 +123,8 @@ export class WorkspacePeers {
   configure(welcome: Fields) {
     this.reset();
     const capabilities = Array.isArray(welcome.capabilities) ? welcome.capabilities : [];
-    this.quality.configure(capabilities.includes(METRICS_CAPABILITY), capabilities.includes(METHOD_METRICS_CAPABILITY));
+    this.quality.configure(capabilities.includes(METRICS_CAPABILITY), capabilities.includes(METHOD_METRICS_CAPABILITY),
+      capabilities.includes(ICE_DIAGNOSTICS_CAPABILITY));
     this.trickleEnabled = capabilities.includes(TRICKLE_CAPABILITY);
     if (Array.isArray(welcome.capabilities) && welcome.capabilities.includes(PEER_CAPABILITY)
         && Array.isArray(welcome.workspaceIceServers)) {
@@ -141,6 +151,7 @@ export class WorkspacePeers {
 
   stopServing() {
     for (const peer of this.incoming.values()) this.drop(peer, false);
+    this.failedIncoming.clear();
   }
 
   select(device?: Device) {
@@ -154,6 +165,7 @@ export class WorkspacePeers {
     clearTimeout(this.retry);
     this.retry = undefined;
     this.failures = 0;
+    this.retryGathered = false;
     if (this.outgoing) this.drop(this.outgoing, true, "cancelled");
     if (next) this.schedule(0);
   }
@@ -172,6 +184,7 @@ export class WorkspacePeers {
     }
     if (!this.target) return;
     this.failures = 0;
+    this.retryGathered = false;
     if (this.outgoing?.ready) {
       this.outgoing.link.checkPath?.();
       return;
@@ -212,8 +225,8 @@ export class WorkspacePeers {
       if (peer.localCandidates.length < 64) peer.localCandidates.push(candidate);
       return;
     }
-    this.options.signal({ type: "workspace:peer", sessionId: peer.id,
-      targetDeviceId: peer.device, kind: "candidate", candidate });
+    if (!this.options.signal({ type: "workspace:peer", sessionId: peer.id,
+      targetDeviceId: peer.device, kind: "candidate", candidate })) peer.candidateSignalLost = true;
   }
 
   private drop(peer: Peer, notify = true, reason: PeerFailure | "cancelled" = "channel_closed") {
@@ -222,6 +235,12 @@ export class WorkspacePeers {
       this.outgoing = undefined;
     } else {
       if (!this.incoming.delete(peer.id)) return;
+      // Only a failed, already authorized trickle negotiation can enable a
+      // passive TCP candidate on the same viewer's next full-ICE offer.
+      if (!peer.ready && peer.trickle) {
+        if (this.failedIncoming.size >= 8) this.failedIncoming.delete(this.failedIncoming.keys().next().value!);
+        this.failedIncoming.set(peer.device, Date.now());
+      }
       const journal = this.journals.get(peer.receiptKey);
       if (journal) {
         journal.expiry = setTimeout(() => this.journals.delete(peer.receiptKey), 90_000);
@@ -235,18 +254,20 @@ export class WorkspacePeers {
     for (const request of peer.pending.values()) request.finish();
     if (peer.caller && this.target === peer.device && reason !== "cancelled" && this.options.allowed()) {
       if (peer.ready) this.quality.fallback();
-      else this.quality.failed(reason);
+      else this.quality.failed(reason, peer.candidateSignalLost ? "unknown" : peer.link.iceCandidates?.());
       // A failed active path on a changed network should recover without waiting
       // for the previous backoff, with the relay available throughout.
       const now = Date.now();
       const changed = this.lastNetworkChange !== undefined && now - this.lastNetworkChange < 4_000;
       const failures = this.failures++;
+      this.retryGathered = !peer.ready && peer.trickle;
       // Give an established route one fast recovery attempt. A flapping
       // connection must not cause a burst of offers or hold up the relay.
       const fast = (peer.ready || changed) && failures === 0
         && (this.lastFastRecovery === undefined || now - this.lastFastRecovery >= 30_000);
       if (fast) this.lastFastRecovery = now;
-      this.schedule(fast ? (changed ? 250 : 1000) : Math.min(120_000, 4_000 * 2 ** Math.min(5, failures)));
+      const retry = this.retryGathered && failures === 0 ? 1_000 : Math.min(120_000, 4_000 * 2 ** Math.min(5, failures));
+      this.schedule(fast ? (changed ? 250 : 1000) : retry);
       // A delta can be in flight on the failed channel. Fetch authoritative
       // state once over the still-connected relay, without changing the selection.
       if (peer.ready && this.options.allowed()) this.options.refresh(peer.device);
@@ -265,12 +286,22 @@ export class WorkspacePeers {
     let peer: Peer | undefined;
     try {
       const id = offer?.id ?? crypto.randomUUID();
-      const trickle = offer ? offer.trickle : this.trickleTarget;
+      const trickle = offer ? offer.trickle : this.trickleTarget && !this.retryGathered;
       const started = Date.now();
+      const failed = offer ? this.failedIncoming.get(device) : undefined;
+      if (offer) this.failedIncoming.delete(device);
+      const iceTcp = offer
+        ? !trickle && failed !== undefined && started - failed < 60_000 ? "passive" : undefined
+        : this.retryGathered ? "active" : undefined;
       const link = this.options.create({
-        iceServers: this.ice,
-        onOpen: () => { if (peer && this.active(peer) && peer.caller) this.send(peer, { type: "hello", mobile: this.mobileViewer }); },
+        iceServers: this.ice, iceTcp,
+        onOpen: () => {
+          if (peer && this.active(peer) && peer.caller) this.send(peer, {
+            type: "hello", mobile: this.mobileViewer, ...(peer.link.sendBinary ? { artifactBinary: 1, attachmentBinary: 1 } : {}),
+          });
+        },
         onMessage: data => { if (peer && this.active(peer)) this.receive(peer, data); },
+        onBinary: data => { if (peer && this.active(peer)) this.receiveBinary(peer, data); },
         ...(trickle ? { onCandidate: (candidate: string) => { if (peer) this.candidate(peer, candidate); } } : {}),
         onClose: reason => { if (peer) this.drop(peer, true, reason); },
       });
@@ -321,6 +352,15 @@ export class WorkspacePeers {
     }
     else if (kind === "renew" && peer.ready) this.arm(peer, leaseMs);
     else if (kind === "answer" && peer.caller && !peer.ready && typeof sdp === "string") {
+      // An answer proves signaling works. Give the first UDP path enough time
+      // for STUN/mDNS. If it stalls, retry with fresh sockets and inline ICE
+      // without making a relay RPC wait for either negotiation.
+      if (peer.trickle && !this.failures && peer.deadline - Date.now() > 12_000) {
+        clearTimeout(peer.timer);
+        peer.deadline = Date.now() + 12_000;
+        peer.timer = setTimeout(() => this.drop(peer, true, "timeout"), 12_000);
+        detach(peer.timer);
+      }
       void peer.link.accept(sdp).catch(() => this.drop(peer, true, "negotiation"));
     }
   }
@@ -328,14 +368,30 @@ export class WorkspacePeers {
   private send(peer: Peer, msg: Fields) {
     if (!this.active(peer)) return false;
     try {
-      const wire = JSON.stringify(msg);
-      if (peer.link.send(wire)) {
-        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes", wire, msg.method, true);
+      const packet = peer.attachmentBinary && peer.caller ? packUpload(msg) : undefined;
+      const wire = packet ?? JSON.stringify(msg);
+      if (typeof wire === "string" ? peer.link.send(wire) : peer.link.sendBinary?.(wire)) {
+        if (peer.caller && msg.type === "call") this.quality.traffic("directBytes",
+          typeof wire === "string" ? wire : wire.byteLength, msg.method, true);
         return true;
       }
     } catch { /* The relay can still serve this request. */ }
     this.drop(peer);
     return false;
+  }
+
+  private receiveBinary(peer: Peer, data: Uint8Array) {
+    if (!peer.ready || !peer.caller || !peer.artifactBinary) return this.drop(peer);
+    const reply = unpackArtifactReply(data);
+    if (!reply) return this.drop(peer);
+    const request = peer.pending.get(reply.id);
+    this.quality.traffic("directBytes", data.byteLength, "artifact_read");
+    if (!request) return; // Late reply after the caller already switched to the relay.
+    const { offset, artifact, bytes } = reply.result;
+    const args = request.binary;
+    if (!args || offset !== (args.offset ?? 0) || (typeof args.length === "number" && bytes.length > args.length)
+        || (artifact?.id !== undefined && artifact.id !== args.id)) return this.drop(peer);
+    request.finish({ ok: true, result: reply.result });
   }
 
   private receive(peer: Peer, data: string) {
@@ -345,6 +401,8 @@ export class WorkspacePeers {
     if (!peer.ready) {
       if (peer.caller && msg.type === "ready" && typeof msg.key === "string" && uuid.test(msg.key)) {
         peer.receiptKey = msg.key;
+        peer.artifactBinary = msg.artifactBinary === 1 && !!peer.link.sendBinary;
+        peer.attachmentBinary = msg.attachmentBinary === 1 && !!peer.link.sendBinary;
         this.failures = 0;
         this.quality.connected(peer.started);
         peer.renewal = setInterval(() => {
@@ -354,8 +412,17 @@ export class WorkspacePeers {
       } else if (!peer.caller && msg.type === "hello" && this.journals.size < 32) {
         peer.receiptKey = crypto.randomUUID();
         peer.mobileViewer = msg.mobile === true;
+        peer.artifactBinary = msg.artifactBinary === 1 && !!peer.link.sendBinary;
+        peer.attachmentBinary = msg.attachmentBinary === 1 && !!peer.link.acceptUploads;
+        if (peer.attachmentBinary) peer.link.acceptUploads?.(parts => {
+          if (!peer.ready || !this.active(peer)) return this.drop(peer);
+          const call = unpackUpload(parts);
+          if (!call) return this.drop(peer);
+          this.receiveCall(peer, call);
+        });
         this.journals.set(peer.receiptKey, { peerId: peer.id, lastWrite: 0, results: new Map() });
-        if (!this.send(peer, { type: "ready", key: peer.receiptKey })) return;
+        if (!this.send(peer, { type: "ready", key: peer.receiptKey, ...(peer.artifactBinary ? { artifactBinary: 1 } : {}),
+          ...(peer.attachmentBinary ? { attachmentBinary: 1 } : {}) })) return;
       } else return;
       peer.ready = true;
       this.arm(peer, leaseMs);
@@ -381,6 +448,10 @@ export class WorkspacePeers {
       this.journals.get(peer.receiptKey)?.results.delete(msg.id);
       return;
     }
+    this.receiveCall(peer, msg);
+  }
+
+  private receiveCall(peer: Peer, msg: Fields) {
     if (msg.type !== "call" || typeof msg.id !== "number" || !Number.isSafeInteger(msg.id) || msg.id <= peer.sequence
         || !isObject(msg.args) || typeof msg.method !== "string" || !this.options.execute
         || (!reads.has(msg.method) && !writes.has(msg.method))) return;
@@ -398,6 +469,14 @@ export class WorkspacePeers {
     }
     void result.then(reply => {
       peer.running--;
+      if (method === "artifact_read" && peer.artifactBinary && msg.artifactBinary === 1 && reply.ok && isObject(reply.result)) {
+        if (!this.active(peer)) return;
+        const packet = packArtifactReply(id, reply.result);
+        if (packet) {
+          try { if (peer.link.sendBinary?.(packet)) return; } catch { /* Retry this read on the relay. */ }
+          return this.drop(peer);
+        }
+      }
       this.send(peer, { type: "reply", id, ...reply });
     });
   }
@@ -435,6 +514,12 @@ export class WorkspacePeers {
     // A large ordered upload must not hold up stop actions or refreshes.
     if (peer.uploading) return;
     const id = ++peer.sequence;
+    const binary = method === "artifact_read" && args.binary === true && peer.artifactBinary;
+    if (method === "artifact_read" && "binary" in args) {
+      // Keep the opt-in local to this negotiated channel, away from legacy RPCs.
+      args = { ...args };
+      delete args.binary;
+    }
     const uploading = Array.isArray(args.attachments) && args.attachments.some(a => typeof a?.base64 === "string" && a.base64.length > 88_000);
     if (uploading) peer.uploading++;
     const transfer = method === "artifact_read" || method === "workspace_file_read" || method === "run_tool_image_read"
@@ -448,7 +533,7 @@ export class WorkspacePeers {
         else this.drop(peer);
       }, timeout);
       detach(timer);
-      peer.pending.set(id, { method, finish: reply => {
+      peer.pending.set(id, { method, binary: binary ? args : undefined, finish: reply => {
         clearTimeout(timer);
         if (uploading) peer.uploading--;
         peer.pending.delete(id);
@@ -457,7 +542,7 @@ export class WorkspacePeers {
       } });
     });
     peer.link.setAwaitingReply?.(!peer.uploading);
-    if (!this.send(peer, { type: "call", id, method, args })) {
+    if (!this.send(peer, { type: "call", id, method, args, ...(binary ? { artifactBinary: 1 } : {}) })) {
       peer.pending.get(id)?.finish();
       // A send can throw after partially enqueueing. Ask for a receipt
       // before replaying any potentially accepted mutation.

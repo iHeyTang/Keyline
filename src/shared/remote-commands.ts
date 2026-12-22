@@ -1,3 +1,5 @@
+import { readRemoteArtifact } from "./artifact-download.ts";
+
 // Match the device-scoped offline reads and queued actions supported by Cloud.
 export const OFFLINE_WORKSPACE_METHODS = new Set([
   "channel_workspace_bundle", "snapshot", "matter_xray", "run_trace", "doc_get", "doc_list", "approvals_list",
@@ -47,37 +49,21 @@ export function pickBrowserFiles(limit: number): Promise<Array<{
 export async function downloadArtifactInBrowser(
   artifactId: string,
   rpc: <T>(method: string, args: Record<string, unknown>) => Promise<T>,
-): Promise<void> {
-  const meta = await rpc<{
-    id: string;
-    name: string;
-    mimeType?: string;
-  }>("artifact_get", { id: artifactId });
-  const chunks: Uint8Array[] = [];
-  let offset = 0;
-  for (let i = 0; i < 64; i += 1) {
-    const slice = await rpc<{
-      base64: string;
-      nextOffset: number | null;
-    }>("artifact_read", { id: artifactId, offset, length: 512 * 1024 });
-    if (slice?.base64) {
-      const bin = atob(slice.base64);
-      const bytes = new Uint8Array(bin.length);
-      for (let j = 0; j < bin.length; j += 1) bytes[j] = bin.charCodeAt(j);
-      chunks.push(bytes);
-    }
-    if (!slice || slice.nextOffset === null || slice.nextOffset <= offset) break;
-    offset = slice.nextOffset;
-  }
-  const blob = new Blob(chunks as BlobPart[], { type: meta?.mimeType || "application/octet-stream" });
+  fallbackName?: string,
+): Promise<string> {
+  const { meta, blob } = await readRemoteArtifact(artifactId, rpc);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = meta?.name || `artifact-${artifactId}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
+  a.download = meta.name || fallbackName || `artifact-${artifactId}`;
+  try {
+    document.body.appendChild(a);
+    a.click();
+    return a.download;
+  } finally {
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
 }
 
 export const DIRECT_WORKSPACE_COMMAND_MAP: Record<string, string> = {

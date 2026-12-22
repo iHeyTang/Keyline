@@ -336,7 +336,11 @@ export async function invoke<T = unknown>(
   if (cmd === "agent_artifact_save" || cmd === "agent_artifact_open") {
     const id = typeof payload.id === "string" ? payload.id : "";
     if (!id) throw new Error(tr("产物标识无效。", "Invalid artifact ID."));
-    await downloadArtifactInBrowser(id, (method, params) => cloudBridge.invokeCloudWorkspaceRpc(method, params));
+    const ensureCurrent = cloudBridge.captureWorkstation();
+    await downloadArtifactInBrowser(id, (method, params) => {
+      ensureCurrent();
+      return cloudBridge.invokeCloudWorkspaceRpc(method, params);
+    });
     return undefined as T;
   }
 

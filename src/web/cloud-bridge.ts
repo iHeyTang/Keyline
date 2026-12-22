@@ -1,3 +1,4 @@
+import { ARTIFACT_BINARY, binaryArtifactResponse } from "../shared/artifact-download.ts";
 import { WorkspacePeers } from "../shared/workspace-peers.ts";
 import { browserRtc } from "./browser-rtc.ts";
 import { OFFLINE_WORKSPACE_METHODS } from "../shared/remote-commands.ts";
@@ -172,7 +173,7 @@ function detectWebPlatform(): string {
 export { isDesktopWorkstationDevice };
 
 async function rawRequest<T>(
-  path: string, init: RequestInit & { timeoutMs?: number } = {}, onResponse?: (body: string) => void,
+  path: string, init: RequestInit & { timeoutMs?: number } = {}, onResponse?: (body: string | number) => void,
 ): Promise<T> {
   const { timeoutMs, ...restInit } = init;
   const headers = new Headers(restInit.headers);
@@ -200,6 +201,12 @@ async function rawRequest<T>(
       ? AbortSignal.timeout(timeoutMs)
       : undefined);
   const res = await fetch(path, { ...restInit, headers, ...(signal ? { signal } : {}) });
+  if (res.ok && path === "/v1/workspace/rpc" && headers.get("Accept") === "application/octet-stream"
+      && res.headers.get("Content-Type")?.split(";")[0].trim() === "application/octet-stream") {
+    const result = await binaryArtifactResponse(res);
+    onResponse?.(result.bytes.byteLength);
+    return { ok: true, result } as T;
+  }
   const text = await res.text();
   let json: Record<string, unknown> = {};
   if (text) {
@@ -949,7 +956,10 @@ export class CloudWebBridge {
         }
         parameters.attachments = files;
       }
+      const binary = name === "artifact_read" && parameters.binary === true && this.meta?.capabilities?.includes(ARTIFACT_BINARY);
+      if (name === "artifact_read" && !binary) delete parameters.binary;
       const response = await this.authedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
+        ...(binary ? { headers: { Accept: "application/octet-stream" } } : {}),
         method: "POST", body: JSON.stringify({ method: name, args: parameters }),
       }, name);
       assertCurrent();

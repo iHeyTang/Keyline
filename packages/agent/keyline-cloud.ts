@@ -1,3 +1,5 @@
+import { ARTIFACT_BINARY, binaryArtifactResponse } from "../../src/shared/artifact-download.ts";
+import { cloudArtifactFrame } from "./cloud-artifact.ts";
 import { networkInterfaces } from "node:os";
 import { PEER_CAPABILITY, RECEIPT_METHOD, TRICKLE_CAPABILITY, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
 import { agentRtc } from "./agent-rtc.ts";
@@ -881,6 +883,13 @@ export class KeylineCloudService {
       ...(body !== undefined ? { body } : {}),
       ...(signal ? { signal } : {}),
     });
+    if (res.ok && path === "/v1/workspace/rpc" && init.headers?.Accept === "application/octet-stream"
+        && res.headers.get("Content-Type")?.split(";")[0].trim() === "application/octet-stream") {
+      const result = await binaryArtifactResponse(res);
+      this.peers.quality.traffic("relayBytes", body ?? "", "artifact_read", true);
+      this.peers.quality.traffic("relayBytes", result.bytes.byteLength, "artifact_read");
+      return { ok: true, result } as T;
+    }
     const text = await res.text();
     let json: Record<string, unknown> = {};
     try {
@@ -1356,7 +1365,10 @@ export class KeylineCloudService {
         });
         ensureTarget();
       }
+      const binary = name === "artifact_read" && args.binary === true && this.supports(ARTIFACT_BINARY);
+      if (name === "artifact_read" && !binary) delete args.binary;
       const response = await this.authenticatedJson<{ ok: boolean; result: unknown }>("/v1/workspace/rpc", {
+        ...(binary ? { headers: { Accept: "application/octet-stream" } } : {}),
         method: "POST", body: { method: name, args: { ...args, targetDeviceId } },
       }, ensureTarget);
       if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
@@ -1372,6 +1384,12 @@ export class KeylineCloudService {
     ensureTarget();
     if (["send", "matter_create", "matter_instruct"].includes(method) && !result) {
       throw new Error("未收到发送确认，请刷新后检查。");
+    }
+    // The last local IPC hop is JSON-only. Keep Base64 off the network.
+    if (method === "artifact_read" && payload.binary === true && result && typeof result === "object"
+        && "bytes" in result && result.bytes instanceof Uint8Array) {
+      const { bytes, ...part } = result;
+      return { ...part, base64: Buffer.from(bytes).toString("base64") };
     }
     return result;
   }
@@ -2195,12 +2213,22 @@ export class KeylineCloudService {
         });
         return;
       }
+      const sourceSocket = this.ws;
+      const wantsBytes = method === "artifact_read" && msg.binaryArtifact === true && sourceDeviceId === "keyline-cloud";
       void Promise.resolve(
         method === RECEIPT_METHOD && sourceDeviceId === "keyline-cloud"
           ? this.peers.receipt(args)
           : this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
       ).then(
         (result) => {
+          if (sourceSocket !== this.ws || this.personalCloudEnabled === false) return;
+          if (wantsBytes && sourceSocket?.readyState === 1) {
+            const frame = cloudArtifactFrame(reqId, args, result);
+            if (frame) {
+              try { sourceSocket.send(frame); } catch { /* disconnected, requester will retry */ }
+              return;
+            }
+          }
           this.sendRpcResponse(reqId, { ok: true, result });
         },
         (err: unknown) => {

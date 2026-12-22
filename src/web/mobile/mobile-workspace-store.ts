@@ -1,3 +1,4 @@
+import { downloadArtifactInBrowser } from "../../shared/remote-commands.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ActiveAsyncCommandSummary,
@@ -312,44 +313,26 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const downloading = useRef(new Set<string>());
   const downloadArtifact = useCallback(async (artifactId: string, fallbackName?: string) => {
+    if (downloading.current.has(artifactId)) return;
+    downloading.current.add(artifactId);
     try {
-      const meta = await cloudBridge.invokeCloudWorkspaceRpc<{
-        id: string;
-        name: string;
-        mimeType?: string;
-      }>("artifact_get", { id: artifactId });
-      const chunks: Uint8Array[] = [];
-      let offset = 0;
-      for (let i = 0; i < 64; i += 1) {
-        const slice = await cloudBridge.invokeCloudWorkspaceRpc<{
-          base64: string;
-          nextOffset: number | null;
-        }>("artifact_read", { id: artifactId, offset, length: 512 * 1024 });
-        if (slice?.base64) {
-          const bin = atob(slice.base64);
-          const bytes = new Uint8Array(bin.length);
-          for (let j = 0; j < bin.length; j += 1) bytes[j] = bin.charCodeAt(j);
-          chunks.push(bytes);
-        }
-        if (!slice || slice.nextOffset === null || slice.nextOffset <= offset) break;
-        offset = slice.nextOffset;
-      }
-      const blob = new Blob(chunks as BlobPart[], { type: meta?.mimeType || "application/octet-stream" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = meta?.name || fallbackName || `artifact-${artifactId}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5_000);
-      showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name: a.download }), "ok");
+      const ensureCurrent = cloudBridge.captureWorkstation();
+      const name = await downloadArtifactInBrowser(artifactId, async <T,>(method: string, args: Record<string, unknown>) => {
+        ensureCurrent();
+        const result = await cloudBridge.invokeCloudWorkspaceRpc<T>(method, args);
+        ensureCurrent();
+        return result;
+      }, fallbackName);
+      showToast(tr("已开始下载「{name}」", "Downloading “{name}”", { name }), "ok");
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : tr("下载产物失败（需要电脑端在线）", "Failed to download artifact (desktop must be online)"),
         "error",
       );
+    } finally {
+      downloading.current.delete(artifactId);
     }
   }, [showToast, tr]);
 

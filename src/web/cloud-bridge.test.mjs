@@ -938,3 +938,30 @@ test("web reports only the selected workspace relay payload and ignores bandwidt
     assert.doesNotMatch(JSON.stringify(frames), /你好|内容|test-access|mac_1|agent-delta/);
   } finally { env.restore(); }
 });
+
+test("file reads negotiate bytes only with capable Cloud, preserving authorization and the selected device", async () => {
+  const calls = [];
+  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
+    assert.equal(url, "/v1/workspace/rpc");
+    const { method, args } = JSON.parse(init.body);
+    assert.equal(method, "artifact_read");
+    assert.equal(args.targetDeviceId, mac.deviceId);
+    assert.equal(init.headers.get("Authorization"), "Bearer test-access");
+    calls.push([init.headers.get("Accept"), args.binary]);
+    if (!args.binary) return Response.json({ ok: true, result: { base64: "AAE=", nextOffset: null } });
+    return new Response(new Uint8Array([0, 1]), { headers: {
+      "Content-Type": "application/octet-stream", "X-Keyline-Offset": "0",
+      "X-Keyline-Next-Offset": "null", "X-Keyline-Total": "2",
+    } });
+  } });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    loadComputers(bridge);
+    const read = () => bridge.invokeCloudWorkspaceRpc("artifact_read", { id: "a", offset: 0, length: 2, binary: true });
+    assert.equal((await read()).base64, "AAE=");
+    bridge.meta.capabilities.push("workspace_artifact_binary.v1");
+    assert.deepEqual((await read()).bytes, new Uint8Array([0, 1]));
+    assert.deepEqual(calls, [[null, undefined], ["application/octet-stream", true]]);
+  } finally { env.restore(); }
+});
