@@ -9,6 +9,7 @@ import {
   clearCodexThreadUsageBaselineCache,
   composeCodexDeveloperInstructions,
   computeCodexTurnUsageDelta,
+  extractCodexItemToolInfo,
   mapSafetyModeToCodexAppServerPolicy,
   parseCodexMcpElicitationParams,
   runCodexViaAppServer,
@@ -16,6 +17,35 @@ import {
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 import { SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } from "./runtime-permissions.ts";
+
+test("Codex preserves command failures and recognizes standalone searches with no matches", () => {
+  const search = { type: "search", query: "term|other" };
+  const command = (overrides = {}) => extractCodexItemToolInfo({
+    id: "cmd", type: "commandExecution", command: "/bin/zsh -lc \"rg -n 'term|other' src\"",
+    commandActions: [search], status: "failed", exitCode: 1, aggregatedOutput: null, ...overrides,
+  });
+  assert.equal(command().status, "completed");
+  assert.equal(command().error, undefined);
+  assert.match(command().output, /未找到匹配项.*退出码 1/);
+  assert.equal(command({ command: "grep -i term file" }).status, "completed");
+  for (const overrides of [
+    { commandActions: [] }, { commandActions: [search, search] }, { commandActions: [{ type: "unknown" }] },
+    { command: "npm test" }, { command: "rg term | other" }, { command: "rg term && npm test" },
+    { command: "rg term\nfalse" }, { command: "rg term 2>/dev/null" }, { status: "declined" },
+    { aggregatedOutput: "unexpected output" }, { exitCode: 2 }, { exitCode: -1 },
+  ]) assert.equal(command(overrides).status, "failed", JSON.stringify(overrides));
+  const error = command({ exitCode: 2, aggregatedOutput: "rg: missing file" });
+  assert.equal(error.output, "rg: missing file");
+  assert.equal(error.error, "退出码 2");
+  assert.equal(command({ status: "declined", aggregatedOutput: "declined" }).error, "命令审批被拒绝");
+  assert.equal(command({ status: "completed", exitCode: 0 }).error, undefined);
+});
+
+test("Codex honors a reported MCP tool error even when the transport completed", () => {
+  const item = { type: "mcpToolCall", id: "mcp", status: "completed", server: "demo", tool: "read" };
+  assert.equal(extractCodexItemToolInfo({ ...item, result: { isError: true } }).status, "failed");
+  assert.equal(extractCodexItemToolInfo({ ...item, result: { isError: false } }).status, "completed");
+});
 
 function makeBaseOptions(dir, executable, overrides = {}) {
   const controller = new AbortController();

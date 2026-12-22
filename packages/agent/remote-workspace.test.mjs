@@ -171,6 +171,7 @@ test("device-scoped reads preserve pages, structured fields and approval choices
     ["channel_workspace_bundle", { orgId: "org", channelId: "c", includeSnapshot: false, conversationPage: true }],
     ["snapshot", { channelId: "c", beforeRunId: "r", conversationPage: true }],
     ["matter_xray", { taskId: "task", threadPage: { before: "r" } }],
+    ["matter_usage", { taskId: "task" }],
     ["run_trace", { channelId: "c", runId: "r" }],
     ["artifact_read", { id: "a", offset: 0, length: 512 }],
     ["staged_actions_list", { orgId: "org", status: "pending" }],

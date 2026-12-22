@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, type ExecFileException } from "node:child_process";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
@@ -13,6 +13,28 @@ const SYSTEM_EXECUTABLES = [
   "/Library/Developer/CommandLineTools/usr/bin/git", "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
   "/opt/homebrew/bin/rg", "/usr/local/bin/rg",
 ];
+
+const TIMEOUT_MS = 10_000;
+const MAX_BUFFER_BYTES = 64 * 1024;
+
+function inspectionFailureReason(error: ExecFileException): string {
+  if (error.name === "AbortError") return "运行已停止";
+  if (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    return "输出超过 " + MAX_BUFFER_BYTES / 1024 + " KiB，请缩小查询范围或用 head 限制行数";
+  }
+  if (error.killed && error.signal === "SIGKILL") {
+    return "执行超过 " + TIMEOUT_MS / 1000 + " 秒，请分步检查或缩小查询范围";
+  }
+  return "只读沙箱无法启动命令或进程异常退出";
+}
+
+function inspectionDirectory(path: string, message: string): string {
+  try {
+    const resolved = realpathSync(path);
+    if (statSync(resolved).isDirectory()) return resolved;
+  } catch { /* Avoid leaking absolute paths from filesystem errors. */ }
+  throw new Error(message);
+}
 
 function smallGitMetadataFile(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -53,14 +75,19 @@ export async function inspectWorkspaceCommand(input: {
   signal?: AbortSignal;
 }): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   if (!isWorkspaceInspectionCommand(input.command)) {
-    throw new Error("此工具只运行已验证的 Git 和文件只读命令。其他命令请使用运行时的正常执行和审批流程。");
+    const reason = input.command.includes("\\") ? "只读检查不支持反斜杠或转义表达式。"
+      : input.command.includes("--hidden") ? "只读检查不支持 --hidden。"
+      : "只读检查不支持此命令、参数或路径。可分步使用 git status、git worktree list、git branch --list、rg 或 sed -n 数字行段。";
+    throw new Error(reason + "其他命令请使用运行时的正常执行和审批流程。");
   }
-  const workspace = realpathSync(input.workspace);
-  const cwd = realpathSync(resolve(workspace, input.cwd ?? "."));
+  const workspace = inspectionDirectory(input.workspace, "只读检查的工作区不存在或无法访问，请检查工作区绑定。");
+  if (workspace === sep || workspace === realpathSync(homedir())) {
+    throw new Error("只读检查需要绑定具体工作区，不能使用根目录或用户主目录。");
+  }
+  const cwd = inspectionDirectory(resolve(workspace, input.cwd ?? "."), "cwd 不存在、不是目录或无法访问，请传入工作区内已有的相对目录。");
   const offset = relative(workspace, cwd);
-  if (workspace === sep || workspace === realpathSync(homedir()) || !statSync(cwd).isDirectory()
-    || offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset)) {
-    throw new Error("只读检查需要已绑定的工作区，执行目录必须位于该工作区内。");
+  if (offset === ".." || offset.startsWith(`..${sep}`) || isAbsolute(offset)) {
+    throw new Error("cwd 必须位于当前工作区内。省略 cwd 可检查工作区根目录，其他工作区请使用运行时的正常执行和审批流程。");
   }
   input.signal?.throwIfAborted();
 
@@ -99,13 +126,13 @@ export async function inspectWorkspaceCommand(input: {
           GIT_TERMINAL_PROMPT: "0",
         },
         signal: input.signal,
-        timeout: 10_000,
-        maxBuffer: 64 * 1024,
+        timeout: TIMEOUT_MS,
+        maxBuffer: MAX_BUFFER_BYTES,
         killSignal: "SIGKILL",
         encoding: "utf8",
       }, (error, stdout, stderr) => {
         if (error && typeof error.code !== "number") {
-          fail(new Error(`只读检查未完成：${error.name === "AbortError" ? "运行已停止" : "达到执行或输出限制"}`));
+          fail(new Error("只读检查未完成：" + inspectionFailureReason(error)));
           return;
         }
         result({ exitCode: typeof error?.code === "number" ? error.code : 0, stdout: redactCommandOutput(stdout), stderr: redactCommandOutput(stderr) });

@@ -549,10 +549,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   if (isOwner && grant.workspaceInspection) {
     register({
       name: "workspace_read_command",
-      description: "Inspect files and local Git state in this run's workspace in a read-only, offline sandbox. Use for git status/log/diff, ls, rg, grep, cat, and sed -n line ranges. Read-only command sequences and pipes are supported. Use the runtime's normal permission flow for unsupported or out-of-scope commands.",
+      description: "Inspect this workspace offline, read-only (10 s, 64 KiB per stream). Supports git status/log/diff, git worktree list [--porcelain], git branch -avv or --list, ls, rg --glob '*.ts' -m 10, grep, cat, sed -n '1,5p;10p', pipes and read-only sequences. No backslashes, --hidden, sensitive paths or writes. Use the runtime's normal permission flow for unsupported commands or other workspaces.",
       inputSchema: {
         type: "object",
-        properties: { command: { type: "string", maxLength: 2000 }, cwd: { type: "string" } },
+        properties: {
+          command: { type: "string", maxLength: 2000 },
+          cwd: { type: "string", description: "Existing subdirectory relative to the bound workspace. Omit to use its root." },
+        },
         required: ["command"],
         additionalProperties: false,
       },

@@ -2378,6 +2378,22 @@ export interface MatterTimelineItem {
   metadata?: Record<string, unknown>;
 }
 
+export interface MatterTokenBreakdown {
+  id?: string;
+  name?: string;
+  tokens: number;
+}
+
+/** All execution attempts in one task tree, independent of conversation pagination. */
+export interface MatterUsage {
+  durationMs: number;
+  running: boolean;
+  totalTokens: number;
+  unreportedRuns: number;
+  byProvider: MatterTokenBreakdown[];
+  byAgent: MatterTokenBreakdown[];
+}
+
 export interface MatterRunSummary {
   runId: string;
   taskId: string;

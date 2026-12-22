@@ -3536,6 +3536,7 @@ interface AcpActiveTurn {
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
   detachedForRestart: boolean;
+  seenToolCallIds: Set<string>;
   openToolCallIds: Set<string>;
   rejectedToolCallIds: Set<string>;
   rejectedWithoutFollowup: boolean;
@@ -3758,6 +3759,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.thoughtBuffer = boundText(turn.thoughtBuffer + action.text, 2_400);
               break;
             case "tool_start":
+              if (action.id && turn.seenToolCallIds.has(action.id)) break;
+              turn.seenToolCallIds.add(action.id);
               if (turn.mixedQaRetry?.toolCallId !== action.id) turn.mixedQaRetry = undefined;
               turn.flushThought();
               turn.promotePreToolNarration();
@@ -3771,11 +3774,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               });
               break;
             case "tool_end":
+              // A terminal tool_call may be echoed as tool_call_update. Allow
+              // unseen late completions and every passive plan snapshot.
+              if (action.id && action.id !== "acp-plan") {
+                if (turn.seenToolCallIds.has(action.id) && !turn.openToolCallIds.has(action.id)) break;
+                turn.seenToolCallIds.add(action.id);
+              }
               turn.flushThought();
-              // ACP tool_call_update always completes a prior tool_call (including late-finishing
-              // background commands from earlier in the turn or session), and ACP plan updates are
-              // passive checklist snapshots — neither starts a new tool call, so neither may demote
-              // already-streamed answer text into thinking.
+              // Only tool_start may promote already-streamed narration to thinking.
               turn.openToolCallIds.delete(action.id);
               turn.emit({
                 type: "tool_end",
@@ -4372,6 +4378,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       thoughtBuffer: reattachState?.thoughtBuffer ?? "",
       acceptingPromptUpdates: Boolean(reattachState),
       detachedForRestart: false,
+      seenToolCallIds: new Set(reattachState?.seenToolCallIds ?? reattachState?.openToolCallIds ?? []),
       openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
       rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
@@ -4423,6 +4430,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           collectedText: turn.collectedText,
           fallbackLastText: turn.fallbackLastText,
           thoughtBuffer: turn.thoughtBuffer,
+          seenToolCallIds: [...turn.seenToolCallIds],
           openToolCallIds: [...turn.openToolCallIds],
           rejectedToolCallIds: [...turn.rejectedToolCallIds],
           ...(sessAllowed?.size ? { sessionAllowedKeys: [...sessAllowed] } : {}),

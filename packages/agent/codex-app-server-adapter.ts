@@ -2,6 +2,7 @@ import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
   boundText,
   errorMessage,
@@ -585,7 +586,17 @@ function extractCodexRateLimitEvent(
   };
 }
 
-function extractCodexItemToolInfo(item: Record<string, unknown>): {
+// Exit 1 is a normal empty result for a standalone search. Require agreement
+// with Codex's parsed action and exclude shell composition and redirection.
+function isEmptySearch(command: string, actions: unknown): boolean {
+  if (!Array.isArray(actions) || actions.length !== 1) return false;
+  const action = asRecord(actions[0]);
+  if (action?.type !== "search" || typeof action.query !== "string" || !action.query) return false;
+  const source = unwrapSingleOuterShellInvocation(command);
+  return /^(?:rg|grep)(?:[ \t]+(?:'[^'\r\n]*'|[^\s'"\\;&|()<>$`]+))+$/u.test(source);
+}
+
+export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   id: string;
   name: string;
   label?: string;
@@ -600,15 +611,18 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
     const command = typeof item.command === "string" ? item.command : "";
     const statusRaw = String(item.status ?? "");
     const exitCode = typeof item.exitCode === "number" ? item.exitCode : undefined;
-    const failed = statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0);
     const output = typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : undefined;
+    const noMatches = exitCode === 1 && !output && (statusRaw === "failed" || statusRaw === "completed")
+      && isEmptySearch(command, item.commandActions);
+    const failed = !noMatches && (statusRaw === "failed" || statusRaw === "declined" || (exitCode !== undefined && exitCode !== 0));
     return {
       id,
       name: "command_execution",
       label: command ? boundText(command.replace(/\s+/g, " ").trim(), 96) : "执行命令",
       ...(command ? { input: boundText(command, 1_600) } : {}),
-      ...(output ? { output: boundText(output, 2_400) } : {}),
-      ...(failed && !output ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
+      ...(noMatches ? { output: "未找到匹配项（退出码 1）" } : output ? { output: boundText(output, 2_400) } : {}),
+      // Long CLI frames are clipped before the exit code reaches the event log.
+      ...(failed ? { error: statusRaw === "declined" ? "命令审批被拒绝" : `退出码 ${exitCode ?? "unknown"}` } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -632,10 +646,10 @@ function extractCodexItemToolInfo(item: Record<string, unknown>): {
     const server = typeof item.server === "string" ? item.server : "mcp";
     const tool = typeof item.tool === "string" ? item.tool : "tool";
     const statusRaw = String(item.status ?? "");
-    const failed = statusRaw === "failed" || Boolean(item.error);
     const errObj = asRecord(item.error);
     const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
     const resultObj = asRecord(item.result);
+    const failed = statusRaw === "failed" || Boolean(item.error) || resultObj?.isError === true;
     const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
     return {
       id,

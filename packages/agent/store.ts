@@ -40,6 +40,7 @@ import { mergeUsage } from "./execution-trace.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
 import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
+import { readMatterUsage } from "./matter-usage.ts";
 import { isRelayTaskRequestId, usesTemporaryMatterSession } from "./matter-relay.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary, stripProactiveHints } from "./text-sanitize.ts";
@@ -2904,6 +2905,14 @@ export class AgentStore {
       FROM artifacts WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
       .all(JSON.stringify([...inputIds])) as unknown as Artifact[];
     return { task, timeline, runsByTask, inputArtifacts, artifacts: [...outputs.values()].flat(), pageSize: REMOTE_CONVERSATION_PAGE_SIZE };
+  }
+
+  getMatterUsage(taskId: string, now = Date.now()) {
+    const task = this.background.task(taskId);
+    const activity = this.db.prepare(`SELECT seq, kind, created_at AS createdAt, payload FROM events
+      WHERE run_id = ? AND kind IN (${runActivityKinds(true)}) ORDER BY seq`);
+    return readMatterUsage(this.db, task.rootTaskId ?? task.id, now,
+      (id) => timeline(activity.all(id) as unknown as ActivityEvent[]));
   }
 
   getMatterXray(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {

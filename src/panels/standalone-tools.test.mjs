@@ -10,6 +10,7 @@ async function loadViews() {
     stdin: {
       contents: [
         'export { TasksView } from "./PaperclipViews.tsx";',
+        'export { TaskUsageSummary } from "./TaskRailPreview.tsx";',
         'export { ToolsWorkspaceView } from "./ToolsWorkspaceView.tsx";',
         'export { ToolSettingsModal } from "./ToolSettingsModal.tsx";',
       ].join("\n"),
@@ -81,23 +82,22 @@ test("task rail descriptions stay plain text for files, documents, approvals and
     ["图册.html", "报告 · v3", "确认发送报告", "详见 https://example.org"].sort());
 });
 
-test("all-project task rows lead with one noninteractive project label and keep their own summary", async () => {
+test("the entire task row anchors a preview and the subtitle stays noninteractive", async () => {
   const { TasksView } = await views;
-  const project = { ...projects[0], color: "#a34c87" };
+  const project = { ...projects[0], color: "#a34c87", description: "本月品牌推广" };
   const subtitle = (overrides, projectId = project.id, projectFilter = "all") => {
     const html = render(TasksView, {
       projects: [project], projectFilter, onProjectFilterChange() {}, agents: [], schedules: [],
       approvals: overrides.pendingDecisionCount
         ? [{ id: "approval", rootTaskId: "task", status: "pending", title: "确认发布" }] : [],
       matters: [{
-        task: { id: "task", title: "制作图册", text: "", status: "completed", updatedAt: 10, projectId },
+        task: { id: "task", title: "制作图册", text: "整理并排版定帧图", status: "completed", updatedAt: 10, projectId },
         matterPhase: "completed", disposition: "needs_action", pendingDecisionCount: 0, ...overrides,
       }],
     });
-    assert.match(html, /class="pp-task-rail-item"[^>]*data-tooltip-reference/);
-    assert.match(html, /class="keyline-tooltip-anchor pp-task-rail-preview"[^>]*data-placement="right"/);
-    const row = html.match(/<span class="pp-task-rail-sub" aria-describedby="([^"]+)">(.*?)<\/span><span id="\1" class="keyline-tooltip" role="tooltip"[^>]*>(.*?)<\/span>/);
-    assert.ok(row, "the whole subtitle shares one tooltip");
+    assert.match(html, /class="pp-task-rail-item keyline-tooltip-anchor"[^>]*data-placement="right"/);
+    const row = html.match(/class="pp-task-rail-title"[^>]*aria-describedby="([^"]+)"[\s\S]*?<span class="pp-task-rail-sub">(.*?)<\/span><\/div><div id="\1" class="keyline-tooltip pp-task-rail-preview" role="tooltip"[^>]*>(.*?)<\/div><\/div><\/div>/);
+    assert.ok(row, "the keyboard target describes the same preview as the row");
     assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"/);
     return { sub: row[2], preview: row[3] };
   };
@@ -110,15 +110,32 @@ test("all-project task rows lead with one noninteractive project label and keep 
     const { sub, preview } = subtitle(overrides);
     assert.match(sub, /^<span class="task-project-label"/);
     assert.ok(sub.includes(`--task-project-color:${project.color}`));
-    assert.match(preview, /^<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
-    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + expected);
+    assert.match(preview, /<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
+    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + project.description + "制作图册整理并排版定帧图" + expected);
     assert.equal(sub.replace(/<[^>]+>/g, "").match(/三月活动/g)?.length, 1);
     assert.doesNotMatch(sub, /<(?:button|a)\b|role="(?:button|link)"/);
     assert.equal(sub.match(/class="pp-task-rail-meta-text"[^>]*>([^<]*)</)?.[1], expected);
   }
-  for (const { sub, preview } of [subtitle({}, project.id, project.id), subtitle({}, null)]) {
-    assert.doesNotMatch(sub + preview, /task-project-label|三月活动/);
-  }
+  const scoped = subtitle({}, project.id, project.id);
+  assert.doesNotMatch(scoped.sub, /task-project-label|三月活动/);
+  assert.match(scoped.preview, /三月活动/);
+  const unassigned = subtitle({}, null);
+  assert.doesNotMatch(unassigned.sub + unassigned.preview, /task-project-label|三月活动/);
+});
+
+test("usage shows exact tokens by engine and partner, and distinguishes missing reports from zero", async () => {
+  const { TaskUsageSummary } = await views;
+  const usage = { durationMs: 0, totalTokens: 0, byProvider: [], byAgent: [], unreportedRuns: 0 };
+  const text = overrides => render(TaskUsageSummary, { usage: { ...usage, ...overrides } }).replace(/<[^>]+>/g, " ");
+  assert.match(text({}), /0 秒.*Token 总计\s+0/);
+  assert.match(text({ unreportedRuns: 1 }), /Token 总计\s+未上报/);
+  const partial = text({
+    durationMs: 151000, totalTokens: 13567, unreportedRuns: 2,
+    byProvider: [{ name: "Codex", tokens: 13567 }],
+    byAgent: [{ id: "a", name: "主程", tokens: 13000 }, { id: "b", name: "验收", tokens: 567 }],
+  });
+  assert.match(partial, /2 分 31 秒.*Token 总计\s+13,567.*引擎.*Codex\s+13,567/);
+  assert.match(partial, /伙伴.*主程\s+13,000.*验收\s+567.*2 次运行未上报/);
 });
 
 test("each task rail row exposes only one More menu when actions are available", async () => {
@@ -133,7 +150,7 @@ test("each task rail row exposes only one More menu when actions are available",
     };
     const rowActions = (callbacks) => {
       const html = render(TasksView, { projects, agents: [], schedules: [], approvals: [], matters: [matter], ...callbacks });
-      const row = html.match(/class="pp-task-rail-item"([\s\S]*?)<\/aside>/)?.[1];
+      const row = html.match(/class="pp-task-rail-item keyline-tooltip-anchor"([\s\S]*?)<\/aside>/)?.[1];
       assert.ok(row, title);
       assert.match(row, /class="pp-task-rail-time"/);
       if (Object.keys(callbacks).length) {

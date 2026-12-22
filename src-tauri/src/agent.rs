@@ -2348,6 +2348,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_list",
     "matter_xray",
     "matter_navigation",
+    "matter_usage",
     "async_command_status",
     "async_command_cancel",
     "wakeup_watch_list",

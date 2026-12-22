@@ -236,6 +236,73 @@ test("ACP session/update frames parse thought chunks, tool calls, and plans", ()
   assert.equal(planActions?.[0].name, "plan");
 });
 
+test("ACP tool_call can carry the only terminal status, including nested text and failures", () => {
+  const frame = (update) => JSON.stringify({
+    jsonrpc: "2.0", method: "session/update",
+    params: { update: { sessionUpdate: "tool_call", toolCallId: "tc-1", kind: "read", ...update } },
+  });
+  const read = frame({
+    title: "Read README.md", status: "completed", rawInput: { Path: "README.md" },
+    content: [{ type: "content", content: { type: "text", text: "Welcome" } }],
+  });
+  const actions = parseStructuredCliLine(read);
+  assert.deepEqual(actions.map((a) => [a.type, a.id, a.name]), [
+    ["tool_start", "tc-1", "read_file"], ["tool_end", "tc-1", "read_file"],
+  ]);
+  assert.equal(actions[1].status, "completed");
+  assert.equal(actions[1].output, "Welcome");
+  const trace = parseCliLogsToTrace([
+    { seq: 1, stream: "stdout", line: read, createdAt: 100 },
+    { seq: 2, stream: "stdout", line: frame({ sessionUpdate: "tool_call_update", status: "completed" }) },
+  ]);
+  assert.equal(trace.steps.length, 1);
+  assert.equal(trace.steps[0].status, "completed");
+  assert.equal(trace.steps[0].tool.input, JSON.stringify({ Path: "README.md" }));
+  assert.equal(trace.steps[0].output, "Welcome");
+
+  const edit = parseStructuredCliLine(frame({ kind: "edit", status: "failed", rawOutput: "target not found" }));
+  assert.equal(edit[1].status, "failed");
+  assert.equal(edit[1].error, "target not found");
+  const rawOutput = { exit_code: 2, output: "bad argument" };
+  const command = parseStructuredCliLine(frame({
+    kind: "execute", sessionUpdate: "tool_call_update", status: "failed", rawOutput,
+    content: [{ type: "content", content: { type: "text", text: "preview" } }],
+  }));
+  assert.deepEqual(JSON.parse(command[0].output), rawOutput);
+  const cancelled = parseStructuredCliLine(frame({ kind: "execute", status: "cancelled" }));
+  assert.equal(cancelled[1].error, "操作已拒绝或取消");
+  for (const status of [undefined, "pending", "in_progress"]) {
+    assert.deepEqual(parseStructuredCliLine(frame({ status })).map((a) => a.type), ["tool_start"]);
+    assert.deepEqual(parseStructuredCliLine(frame({ sessionUpdate: "tool_call_update", status })), []);
+  }
+});
+
+test("AGY traces distinguish explicit MCP envelopes from shell commands", () => {
+  const rawInput = { Arguments: { command: "git status" }, ServerName: "keyline", ToolName: "workspace_read_command" };
+  const frame = (update = {}) => JSON.stringify({
+    jsonrpc: "2.0", method: "session/update", params: { update: {
+      sessionUpdate: "tool_call", toolCallId: "mcp-1", kind: "execute", name: "call_mcp_tool",
+      title: "MCP Tool workspace_read_command", rawInput, ...update,
+    } },
+  });
+  const trace = parseCliLogsToTrace([
+    { seq: 1, stream: "stdout", line: frame() },
+    { seq: 2, stream: "stdout", line: frame({ sessionUpdate: "tool_call_update", status: "completed" }) },
+  ]);
+  assert.equal(trace.steps[0].kind, "mcp");
+  assert.equal(trace.steps[0].title, "MCP Tool workspace_read_command");
+  assert.equal(trace.steps[0].tool.name, "mcp__keyline__workspace_read_command");
+  assert.deepEqual(JSON.parse(trace.steps[0].tool.input), rawInput);
+  for (const update of [
+    { name: "run_command" }, { name: undefined }, { rawInput: undefined, args: rawInput },
+    { rawInput: { ...rawInput, ServerName: "keyline__other" } },
+    { rawInput: { ...rawInput, ToolName: "invalid name" } },
+    { rawInput: { ...rawInput, ToolName: null } },
+  ]) {
+    assert.equal(parseStructuredCliLine(frame(update))[0].name, "command_execution");
+  }
+});
+
 test("Built-in API run builds structured timeline and filters internal capability_overview", () => {
   const trace = buildRunExecutionTrace({
     id: "run-builtin-1",
