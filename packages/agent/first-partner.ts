@@ -55,7 +55,7 @@ export function firstPartnerValidationError(draft: FirstPartnerDraft, locale: st
       return en ? `${enLabel} is required.` : `请填写${zhLabel}。`;
     }
     if (new TextEncoder().encode(value.trim()).length > limit) {
-      return en ? `${enLabel} must fit within ${limit} bytes.` : `${zhLabel}过长，请缩短至 ${limit} 字节以内。`;
+      return en ? `${enLabel} is too long. Please shorten it.` : `${zhLabel}过长，请精简一些。`;
     }
   }
   if (!FIRST_PARTNER_APPEARANCES.some(item => item.id === draft.appearanceId)) {

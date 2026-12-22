@@ -255,6 +255,7 @@ import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth 
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
 import { FirstUseStage } from "./FirstUseStage";
+import { FirstChatStarters } from "./FirstChatStarters";
 import {
   OrgEditModal,
   OrgSwitcher,
@@ -441,6 +442,7 @@ export function AgentWorkspaceWindow({
   const [convQuery, setConvQuery] = useState("");
   const [bundle, setBundle] = useState<WorkspaceBundle | null>(null);
   const [channelId, setChannelIdState] = useState<string>(() => initialChannelId || readStoredChannel());
+  const [firstChatId, setFirstChatId] = useState<string>();
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [taskAgentFilter, setTaskAgentFilter] = useState<string>("all");
   const [taskProjectFilter, setTaskProjectFilter] = useState<string>("all");
@@ -7212,7 +7214,7 @@ export function AgentWorkspaceWindow({
             <DeskHeaderProvider slot={headerSlotEl}>
         {(showOrgOnboarding || showFirstAgentOnboarding) && (
           <FirstUseStage
-            key={isTauri() ? "desktop" : teamAccount + "/" + cloudStatus?.workstationId}
+            key={isTauri() ? "desktop/" + activeOrg?.id : teamAccount + "/" + cloudStatus?.workstationId}
             queuedTitles={matters.filter(m => m.task.cloudQueued).slice(0, 3).map(m => m.task.title)}
             orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
@@ -7232,6 +7234,7 @@ export function AgentWorkspaceWindow({
               if (!next) return;
               const direct = agentId ? findCanonicalDirectChannel(next.channels, agentId)
                 : resolveActiveDirectChannel(next.channels, "", next.agents);
+              setFirstChatId(agentId ? direct?.id : undefined);
               setChannelId(direct?.id ?? "");
               setSelectedWorkstationDeviceId(null);
               setSection("chat");
@@ -8445,17 +8448,19 @@ export function AgentWorkspaceWindow({
                                   ? stageChannel.title
                                   : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
                               </h2>
-                              <p>
-                                {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
-                              </p>
-                              <div className="pp-starter-chips">
-                                {starterPrompts.map((prompt) => (
-                                  <button key={prompt} type="button" className="pp-starter-chip"
-                                    onClick={() => prefillChatPrompt(prompt)}>
-                                    {prompt}
-                                  </button>
-                                ))}
-                              </div>
+                              {firstChatId && stageChannelId === firstChatId ? <FirstChatStarters onPrefill={prefillChatPrompt} /> : <>
+                                <p>
+                                  {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
+                                </p>
+                                <div className="pp-starter-chips">
+                                  {starterPrompts.map((prompt) => (
+                                    <button key={prompt} type="button" className="pp-starter-chip"
+                                      onClick={() => prefillChatPrompt(prompt)}>
+                                      {prompt}
+                                    </button>
+                                  ))}
+                                </div>
+                              </>}
                             </div>
                           </div>
                         ) : (

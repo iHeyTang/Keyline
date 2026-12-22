@@ -36,7 +36,7 @@
   width: min(100%, 405px);
   border: 0;
 }
-.kl-first-use h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.4px; }
+.kl-first-use h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 600; letter-spacing: -.4px; overflow-wrap: anywhere; }
 .kl-first-use[data-step="home"] h1 { font-size: 24px; line-height: 32px; letter-spacing: -.5px; }
 .kl-first-use p {
   margin: 10px auto 0;
@@ -110,6 +110,7 @@
 .kl-start-row + .kl-start-row { border-top: 1px solid var(--start-line); }
 .kl-start-row-text { flex: 1; min-width: 0; }
 .kl-start-row > svg:last-child { flex: none; color: var(--start-muted); }
+.kl-start-row > svg:first-child { flex: none; }
 .kl-start-row[aria-pressed="true"] > svg:last-child { color: var(--keyline-accent); }
 .kl-start-row strong { display: block; font-size: 14px; line-height: 21px; font-weight: 550; overflow-wrap: anywhere; }
 .kl-start-row small { display: block; color: var(--start-muted); font-size: 12px; line-height: 19px; overflow-wrap: anywhere; }
@@ -121,6 +122,100 @@
 }
 .kl-start-row [data-online="true"]::before { background: var(--keyline-status-success); }
 .kl-start-row[aria-pressed="true"] { background: var(--start-faint); }
+.kl-start-paths {
+  display: grid;
+  gap: 10px;
+  width: min(100%, 352px);
+  margin: 28px auto 0;
+}
+.kl-start-paths .kl-start-row { border-radius: 13px; padding: 14px 16px; gap: 11px; }
+.kl-start-paths .kl-start-row:first-child {
+  background: var(--keyline-text-primary);
+  color: var(--keyline-surface-canvas);
+}
+.kl-start-paths .kl-start-row:first-child:enabled:hover {
+  background: color-mix(in srgb, var(--keyline-text-primary) 88%, transparent);
+}
+.kl-start-paths .kl-start-row:first-child :is(small, svg) { color: inherit; }
+.kl-start-paths .kl-start-row:first-child small { opacity: .78; }
+.kl-start-paths .kl-start-row + .kl-start-row {
+  border: 1px solid var(--start-line);
+  background: var(--keyline-surface-dialog);
+}
+.kl-start-paths .kl-start-row + .kl-start-row:enabled:hover { background: var(--keyline-state-hover); }
+.kl-start-paths .kl-start-row-text small { margin-top: 2px; text-wrap: balance; }
+.kl-start-local { margin-top: 24px; }
+.kl-start-local h2 { margin: 0; font-size: 16px; line-height: 23px; font-weight: 600; }
+.kl-start-local p { margin-top: 4px; }
+.kl-start-local + .kl-start-stack { margin-top: 16px; }
+.kl-first-use[data-step="partner"] fieldset { width: min(100%, 424px); }
+.kl-partner-card {
+  text-align: start;
+  background: var(--keyline-surface-dialog);
+  border: 1px solid var(--start-line);
+  border-radius: var(--keyline-radius-surface);
+  margin: 20px 0 14px;
+  padding: 20px;
+}
+.kl-partner-looks {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.kl-first-use .kl-partner-looks button {
+  position: relative;
+  padding: 4px;
+  aspect-ratio: 1;
+  border-radius: 14px;
+  min-width: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
+.kl-partner-looks .pp-mofli-avatar[data-size="lg"] {
+  background: transparent;
+  width: 58px;
+  height: 58px;
+  border: none;
+  padding: 0;
+}
+.kl-first-use .kl-partner-looks button[aria-pressed="true"] {
+  background: var(--start-faint);
+  box-shadow: inset 0 0 0 1.5px var(--keyline-text-primary);
+}
+.kl-partner-looks button > svg { position: absolute; bottom: -4px; right: -4px; }
+.kl-partner-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.kl-partner-fields label { font-size: 12px; color: var(--start-muted); min-width: 0; }
+.kl-partner-fields label:last-child { grid-column: 1 / -1; }
+.kl-partner-fields .kl-start-field {
+  display: block;
+  margin: 5px 0 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 7px 10px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--keyline-text-primary);
+  background: var(--start-faint);
+  border-color: transparent;
+  resize: vertical;
+}
+.kl-partner-engine {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 16px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--start-line);
+  font-size: 13px;
+}
+.kl-partner-engine strong { font-weight: 550; overflow-wrap: anywhere; }
+.kl-partner-engine > svg { flex: none; }
+.kl-first-use .kl-partner-engine button { margin-inline: auto -6px; font-size: 12px; color: var(--keyline-accent); flex: none; }
+.kl-partner-info p { font-size: 12px; line-height: 18px; margin: 4px 0 0; text-wrap: pretty; }
+.kl-partner-card [role="alert"] { text-align: start; }
 .kl-first-use[data-step="backup"] fieldset { width: min(100%, 332px); }
 .kl-first-use[data-step="backup"] .kl-start-stack { width: 100%; }
 .kl-start-file {
@@ -158,6 +253,24 @@
   color: inherit; font: inherit; border-radius: 7px;
 }
 .kl-start-legacy button { overflow-wrap: anywhere; }
+@media (max-width: 440px) {
+  .kl-first-use { padding-inline: 16px; }
+  .kl-partner-card { padding: 14px; }
+  .kl-partner-looks { gap: 6px; }
+  .kl-start-paths .kl-start-row { padding: 12px; gap: 8px; }
+  .kl-start-paths .kl-start-row > small { display: none; }
+}
+@media (max-width: 420px), (max-height: 680px) {
+  .kl-partner-looks .pp-mofli-avatar[data-size="lg"] { transform: scale(.78); }
+}
+@media (max-height: 680px) {
+  .kl-first-use[data-step="partner"] { padding-block: 38px 14px; }
+  .kl-partner-card { margin-block: 12px; padding-block: 12px; }
+  .kl-partner-looks { margin: 0 auto 10px; width: min(100%, 300px); }
+  .kl-partner-engine { margin-top: 10px; padding-top: 8px; }
+  .kl-first-use[data-step="partner"] h1 + p { margin-top: 4px; }
+  .kl-partner-fields { gap: 8px 12px; }
+}
 @media (max-height: 560px) {
   .kl-first-use { padding-block: 40px 24px; }
   .kl-first-use:not([data-step="home"]) .kl-start-logo { display: none; }
@@ -165,4 +278,6 @@
   .kl-first-use[data-step="account"] .kl-start-list { margin-top: 10px; max-height: 148px; }
   .kl-first-use[data-step="account"] .kl-start-row { min-height: 40px; padding-block: 6px; }
   .kl-first-use[data-step="account"] .kl-start-links { margin-top: 6px; }
+  .kl-first-use[data-step="partner"] h1 + p { font-size: 12px; line-height: 18px; }
+  .kl-first-use[data-step="partner"] .kl-partner-card { margin-block: 8px; }
 }
