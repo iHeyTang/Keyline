@@ -578,12 +578,13 @@ export class TeamOrchestrator {
       }
 
       const { previousConclusion, docs } = this.buildMatterContinuationContext(rootId, matter);
+      // This continuation receives a new task ID. Browser tabs remain bound to
+      // the original task even when the matter and assignee are unchanged.
       const continuationPrompt = resolved.actionKind === "browser_takeover"
         ? [
             `用户已完成你在内置浏览器中发起的人工接管请求（「${resolved.title}」），并点击了「已完成，交还伙伴继续」。`,
             ...(reasonLabel ? [`- 接管类型：${reasonLabel}`] : []),
             ...(resolved.summary?.trim() ? [`- 原接管说明：${resolved.summary.trim()}`] : []),
-            ...(tabId ? [`- 浏览器页签 tabId：${tabId}`] : []),
             ...(tabUrl ? [`- 发起接管时页面：${tabTitle ? `${tabTitle}（${tabUrl}）` : tabUrl}`] : []),
             ...(note?.trim() ? [`- 用户补充说明：${note.trim()}`] : []),
             `---`,
@@ -592,7 +593,8 @@ export class TeamOrchestrator {
             ...(docs.length > 0
               ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
               : []),
-            `请立即继续执行任务：**第一步必须先调用 \`browser_snapshot\`（优先使用 ${tabId ? `tabId: "${tabId}"` : "当前任务页签"}；若该页签已关闭则调用 \`browser_list_tabs\` 或重新打开）确认最新登录态与页面内容**，然后直接承接后续步骤并完成交付；切勿重复发起已完成的登录/接管请求，也不要仅作口头说明就结束本轮。`,
+            '原页签归上一任务所有。先用 `browser_tabs({action:"list"})` 查看本任务可用的页签。若没有目标页签，用 `browser_open` 打开已确认安全的入口页，不传旧 tabId。',
+            '用 `browser_snapshot` 核对当前登录态和用户已完成的操作，再继续剩余步骤。不要重复提交或再次发起已完成的登录、接管请求。',
           ].join("\n\n")
         : resolved.actionKind === "secret_input"
           ? [
