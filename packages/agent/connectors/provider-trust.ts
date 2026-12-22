@@ -1,11 +1,18 @@
-export interface ProviderPin { id: string; slug: string; digest: string; sha256: string; filename: string }
+export interface ProviderPin {
+  id: string;
+  slug: string;
+  digest: string;
+  sha256: string;
+  filename: string;
+  retainInstallation?: true;
+}
 export const providerPins: readonly ProviderPin[] = [
   {
     "id": "github",
     "slug": "keyline-provider-github",
     "filename": "keyline-provider-github.kplugin",
-    "sha256": "6717c3cacfc747c331658b8f2e7ed442ba29069c6da0de141cc99797e55a2d8c",
-    "digest": "970fc26784c661a6eda13b02ebe21da4d00be8ab39608bfcbcbce12400ea05cf"
+    "sha256": "29041787d9456c0f34f5e1c078ee10e9e8d9909a0436e4ceeb90b9648149aff4",
+    "digest": "dfe3714c91a86f1ee47a13794298ea4288b25f9bfbe9a7b549039f9571cdf3c0"
   },
   {
     "id": "feishu",
@@ -47,6 +54,15 @@ export const providerPins: readonly ProviderPin[] = [
 // Reviewed releases that may keep running in existing installations only.
 // New installs, automatic migrations and updates use providerPins above.
 export const historicalProviderPins: readonly ProviderPin[] = [
+  // This locally installed edition still owns its repository maintenance rules.
+  {
+    id: "github",
+    slug: "keyline-provider-github",
+    filename: "keyline-provider-github.kplugin",
+    sha256: "6717c3cacfc747c331658b8f2e7ed442ba29069c6da0de141cc99797e55a2d8c",
+    digest: "970fc26784c661a6eda13b02ebe21da4d00be8ab39608bfcbcbce12400ea05cf",
+    retainInstallation: true,
+  },
   // GitHub 1.3.0 before the plugin supplied its maintenance policy.
   {
     "id": "github",

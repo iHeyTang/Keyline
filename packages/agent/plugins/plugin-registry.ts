@@ -1,7 +1,7 @@
 import { providers } from "../connectors/provider-runtime.ts";
 import { panelFocusStyle } from "./panel-focus.ts";
 import { readProvider, verifyProviderPackage, packageDigest as installedPackageDigest } from "../connectors/provider-loader.ts";
-import { providerPins } from "../connectors/provider-trust.ts";
+import { historicalProviderPins, providerPins } from "../connectors/provider-trust.ts";
 import { type ConnectorPlatform as ProviderPlatform } from "../connectors/types.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -2330,6 +2330,12 @@ export class KeylinePluginRegistry {
     }
     const manifest = validateKeylinePluginManifest(rawManifest);
     verifyProviderPackage(manifest.slug,manifest.contributes.provider?.id,entries);
+    if (purpose === "install" && manifest.contributes.provider) {
+      const installedDigest = this.state.get(manifest.slug)?.installDigest;
+      if (historicalProviderPins.some(pin => pin.retainInstallation && pin.slug === manifest.slug && pin.digest === installedDigest)) {
+        throw new Error("当前连接器是保留本机维护规则的版本。请保留原插件，或先卸载原插件再安装公开版。");
+      }
+    }
     const { digest: skillDigest } = inspectPluginSkills(manifest, entries);
     const panelDigests = inspectPanels(manifest, entries);
 
