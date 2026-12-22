@@ -136,6 +136,13 @@ function mailAttachments(store: AgentStore, grant: McpRunGrant, input: {
   });
 }
 
+/** Refresh capabilities without replacing the turn's selected mode. A new read-only restriction always wins. */
+export function agentForCapabilityRefresh(current: AgentProfile, saved: AgentProfile): AgentProfile {
+  const mode = saved.executionSafetyMode === "readonly"
+    ? "readonly" : current.executionSafetyMode ?? saved.executionSafetyMode;
+  return mode === saved.executionSafetyMode ? saved : { ...saved, executionSafetyMode: mode };
+}
+
 export async function handleTeamMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -1365,16 +1372,23 @@ export async function handleTeamMcpTool(
           };
         }
 
+        // The approval card can outlive changes to the partner or the run.
+        ctx.assertActiveGrant(grant);
+        const current = ws.findAgent(grant.agentId);
+        if (!current || current.archived || current.orgId !== latestAgent.orgId) {
+          throw new Error("伙伴已不可用，本次权限申请已失效。");
+        }
         const nextPolicy: AgentMcpPolicy = {
-          ...latestAgent.mcpPolicy,
+          ...current.mcpPolicy,
           ...(capability === "extensions" ? { extensions: true } : {}),
           ...(capability === "partner_admin" ? { partnerAdmin: true } : {}),
           ...(capability === "team" ? { team: true } : {}),
           ...(capability === "memory_write" ? { memoryWrite: true } : {}),
         };
-        let nextExtensionIds = [...latestAgent.extensionIds];
+        let nextExtensionIds = [...current.extensionIds];
         if (capability === "extensions") {
           if (isSpecificToolWhitelistUpgrade && requestedToolRef) {
+            if (current.mcpPolicy.extensions === false) throw new Error("扩展权限已关闭，请重新申请。");
             const addId = resolvedTool?.id ?? requestedToolRef;
             if (!nextExtensionIds.includes("*") && !nextExtensionIds.includes(addId)) {
               nextExtensionIds = [...nextExtensionIds, addId];
@@ -1385,34 +1399,13 @@ export async function handleTeamMcpTool(
         }
 
         const persistedAgent = ws.upsertAgent({
-          id: latestAgent.id,
-          orgId: latestAgent.orgId,
-          slug: latestAgent.slug,
-          name: latestAgent.name,
-          roleTitle: latestAgent.roleTitle,
-          description: latestAgent.description,
-          avatar: latestAgent.avatar,
-          runtimeProviderId: latestAgent.runtimeProviderId,
-          runtimeOverride: latestAgent.runtimeOverride,
-          systemPrompt: latestAgent.systemPrompt,
-          workspacePolicy: latestAgent.workspacePolicy,
-          defaultCwd: latestAgent.defaultCwd,
-          executionSafetyMode: latestAgent.executionSafetyMode,
-          skillIds: latestAgent.skillIds,
+          ...current,
           extensionIds: nextExtensionIds,
           mcpPolicy: nextPolicy,
-          contextRules: latestAgent.contextRules,
-          memoryMode: latestAgent.memoryMode,
-          maxConcurrency: latestAgent.maxConcurrency,
-          isSecretary: latestAgent.isSecretary,
-          monthlyBudgetUsd: latestAgent.monthlyBudgetUsd,
-          sortOrder: latestAgent.sortOrder,
         });
         ctx.refreshRunGrantAgent(grant.runId, persistedAgent);
         // Direct handler callers may not have an entry in the live token map.
-        grant.agent = grant.agent.executionSafetyMode === "readonly"
-          ? { ...persistedAgent, executionSafetyMode: "readonly" }
-          : persistedAgent;
+        grant.agent = agentForCapabilityRefresh(grant.agent, persistedAgent);
         const autoUnlockSets = capabilityToUnlockedToolsets(capability);
         if (autoUnlockSets.length > 0) {
           grant.unlockedToolsets ??= new Set();

@@ -31,7 +31,7 @@ import {
   resolveCanonicalToolName,
   validateGatewayToolInput,
 } from "./mcp/toolset-registry.ts";
-import { handleTeamMcpTool } from "./mcp/handlers-team.ts";
+import { agentForCapabilityRefresh, handleTeamMcpTool } from "./mcp/handlers-team.ts";
 import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
@@ -222,11 +222,7 @@ export class LocalMcpBridge {
           this.piHosts.get(grant)?.close();
           this.piHosts.delete(grant);
         }
-        // A permission refresh must not replace a per-turn read-only override
-        // with the persisted (possibly writable) partner profile.
-        grant.agent = grant.agent.executionSafetyMode === "readonly"
-          ? { ...agent, executionSafetyMode: "readonly" }
-          : agent;
+        grant.agent = agentForCapabilityRefresh(grant.agent, agent);
       }
     }
   }

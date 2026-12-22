@@ -12410,8 +12410,14 @@ export class AgentEngine {
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
 
+    // Automatic wakeups also enqueue boss instructions. Only an explicit composer
+    // submission can opt a follow-up on an automated matter into interactive Shell review.
+    const interactiveFollowup = composer && (matter.automationSource || matter.scheduleId)
+      ? { requestId: `boss-instruct:${rootId}:user:${randomUUID().slice(0, 8)}` }
+      : {};
     if (firstPartnerTurn || deliveryMode === "queue" || !hasActiveLeadTurn) {
       this.orchestrator.enqueueMatterInstruction(rootId, rawInstruction, attachments, {
+        ...interactiveFollowup,
         deliveryMode: "queue",
         startPartnerContinuation: firstPartnerTurn,
         deferTick: true,
@@ -12426,6 +12432,7 @@ export class AgentEngine {
 
     const interruptAndEnqueue = () => {
       this.orchestrator.enqueueMatterInstruction(rootId, rawInstruction, attachments, {
+        ...interactiveFollowup,
         deliveryMode: "interrupt",
         deferTick: true,
         priorityBoost: 10,
@@ -15977,9 +15984,10 @@ export class AgentEngine {
         const builtin = currentProvider.id === KEYLINE_RUNTIME_ID;
         const owner = effectiveTrustScope === "owner";
         const readOnly = effectiveSafetyMode === "readonly";
-        const localInteractiveWorkspace = supportsMcp && owner && !externalLink && !extMeta
-          && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID)
-          && !task?.automationSource && !rootTaskEarly?.automationSource && !task?.scheduleId && !rootTaskEarly?.scheduleId;
+        const localOwner = supportsMcp && owner && !externalLink && !extMeta
+          && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID);
+        const automated = Boolean(task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId);
+        const localInteractiveWorkspace = localOwner && !automated;
         const workspaceInspection = !builtin && localInteractiveWorkspace && isMacOsSandboxAvailable();
         const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
         const allMemories = this.store.listMemory();
@@ -16087,6 +16095,71 @@ export class AgentEngine {
         const deliveryTools = builtin
           ? this.repositoryDelivery.nativeTaskTools(backgroundTaskId, executionWorkspace.cwd)
           : undefined;
+        const requestRuntimePermission = async (
+          perm: RuntimePermissionRequest, safetyMode: ExecutionSafetyMode | undefined,
+        ): Promise<ApprovalDecisionResult> => {
+          if (privateChatTaskRouting && perm.detail.requestType !== "user_input") {
+            return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
+          }
+          const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, safetyMode ?? "workspace_write");
+          if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
+          const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
+          const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
+            ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, safetyMode);
+          if (autoApproved) return autoApproved;
+
+          const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
+          const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, request.text);
+          const aiEval = await this.evaluateRuntimePermissionWithAi({
+            perm,
+            safetyMode,
+            sessionScopeKey: elicitationSessionScope,
+            channelId: channel.id,
+            taskId: backgroundTaskId,
+            runId,
+            agent,
+            engineLabel: currentProvider.name,
+            fallbackCwd: executionWorkspace.cwd,
+            ...(userIntent ? { userIntent } : {}),
+            signal: active.externalAbort!.signal,
+          });
+          if (aiEval.decision === "approved") {
+            return { status: "approved", chosenOptionId: "accept" };
+          }
+          if (aiEval.decision === "aborted") {
+            return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
+          }
+          const detailOverrides = aiEval.detailOverrides;
+          const optionsOverride = aiEval.optionsOverride;
+
+          const effectiveOptions = optionsOverride ?? perm.options;
+          return this.orchestrator.requestApprovalDecision({
+            channelId: channel.id,
+            taskId: backgroundTaskId,
+            runId,
+            agentId: agent.id,
+            actionKind: perm.actionKind,
+            title: formatRuntimePermissionTitle(perm.title, {
+              engineLabel: currentProvider.name,
+              command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
+              fallback: "工具权限请求",
+            }),
+            ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
+            ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
+            detail: sanitizeRuntimePermissionDetail({
+              source: "runtime_permission",
+              runtimeProviderId: currentProvider.id,
+              runtimeName: currentProvider.name,
+              ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
+              ...perm.detail,
+              ...(detailOverrides ?? {}),
+            }),
+          }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
+        };
+
+        const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
+          && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
+        const interactivePi = builtin && localOwner && !readOnly && !deliveryTools && (!automated || userFollowup);
         const issued = supportsMcp ? await this.mcp.issueToken({
           runId,
           channelId: channel.id,
@@ -16121,8 +16194,19 @@ export class AgentEngine {
             ...(owner && deliveryTools.length ? { piProjectEdit: true } : {}),
           } : {}),
           ...(builtin ? { piHostMode: !owner || externalLink || extMeta ? "external" as const
-            : task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId
-              ? "automation" as const : "local" as const } : {}),
+            : automated ? "automation" as const : "local" as const } : {}),
+          ...(interactivePi ? { piCommandPolicy: {
+            // The picker can change between calls in a single long-running turn.
+            mode: () => {
+              const fallback = this.store.workspace.getAgent(agent.id).executionSafetyMode ?? "approve_high_risk";
+              if (!backgroundTaskId) return requestedSafetyMode ?? fallback;
+              const liveTask = this.store.background.task(backgroundTaskId);
+              return liveTask.executionSafetyMode
+                ?? (rootTaskId && rootTaskId !== backgroundTaskId ? this.store.background.task(rootTaskId).executionSafetyMode : undefined)
+                ?? fallback;
+            },
+            request: (perm, mode) => this.withRunTimeoutPaused(runId, () => requestRuntimePermission(perm, mode)),
+          } } : {}),
           unlockedToolsets: unlockedNativeToolsets,
         }) : undefined;
         mcpToken = active.mcpToken = issued?.token;
@@ -16315,65 +16399,7 @@ export class AgentEngine {
               }
             }
           },
-          onPermissionRequest: async (perm) => {
-            if (privateChatTaskRouting && perm.detail.requestType !== "user_input") {
-              return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
-            }
-            const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, effectiveSafetyMode ?? "workspace_write");
-            if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
-            const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
-            const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
-              ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, effectiveSafetyMode);
-            if (autoApproved) return autoApproved;
-
-            const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
-            const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, request.text);
-            const aiEval = await this.evaluateRuntimePermissionWithAi({
-              perm,
-              safetyMode: effectiveSafetyMode,
-              sessionScopeKey: elicitationSessionScope,
-              channelId: channel.id,
-              taskId: backgroundTaskId,
-              runId,
-              agent,
-              engineLabel: currentProvider.name,
-              fallbackCwd: executionWorkspace.cwd,
-              ...(userIntent ? { userIntent } : {}),
-              signal: active.externalAbort!.signal,
-            });
-            if (aiEval.decision === "approved") {
-              return { status: "approved", chosenOptionId: "accept" };
-            }
-            if (aiEval.decision === "aborted") {
-              return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
-            }
-            const detailOverrides = aiEval.detailOverrides;
-            const optionsOverride = aiEval.optionsOverride;
-
-            const effectiveOptions = optionsOverride ?? perm.options;
-            return this.orchestrator.requestApprovalDecision({
-              channelId: channel.id,
-              taskId: backgroundTaskId,
-              runId,
-              agentId: agent.id,
-              actionKind: perm.actionKind,
-              title: formatRuntimePermissionTitle(perm.title, {
-                engineLabel: currentProvider.name,
-                command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
-                fallback: "工具权限请求",
-              }),
-              ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
-              ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
-              detail: sanitizeRuntimePermissionDetail({
-                source: "runtime_permission",
-                runtimeProviderId: currentProvider.id,
-                runtimeName: currentProvider.name,
-                ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
-                ...perm.detail,
-                ...(detailOverrides ?? {}),
-              }),
-            }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
-          },
+          onPermissionRequest: (perm) => requestRuntimePermission(perm, effectiveSafetyMode),
         }, (event) => {
           if (active.detachedForRestart) return;
           switch (event.type) {
@@ -16521,9 +16547,10 @@ export class AgentEngine {
           && capabilityRefreshHops < MAX_CAPABILITY_REFRESH_HOPS
         ) {
           capabilityRefreshHops += 1;
+          const refreshedAgent = this.store.workspace.findAgent(agent.id) ?? currentAgent;
           currentAgent = {
-            ...(this.store.workspace.findAgent(agent.id) ?? currentAgent),
-            executionSafetyMode: effectiveSafetyMode,
+            ...refreshedAgent,
+            executionSafetyMode: refreshedAgent.executionSafetyMode === "readonly" ? "readonly" : effectiveSafetyMode,
           };
           const grantedLabels = drainedCapabilities.map((g) => `「${g.capabilityLabel}」`).join("、");
           const grantedDetails = drainedCapabilities
