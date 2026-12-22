@@ -770,23 +770,40 @@ export function accumulateUsage(base: RunUsage | undefined, delta: RunUsage | un
   };
 }
 
+// CLI and ACP report cache counts under different names. Keep inputTokens as
+// reported: some engines already include reads, others report them separately.
+export function extractCacheUsage(obj: Record<string, unknown> | undefined): Pick<RunUsage, "cachedInputTokens" | "cacheWriteTokens"> {
+  const count = (...keys: string[]) => {
+    for (const key of keys) {
+      const value = asNumber(obj?.[key]);
+      if (value !== undefined && Number.isSafeInteger(value) && value >= 0) return value;
+    }
+    return undefined;
+  };
+  const cachedInputTokens = count(
+    "cachedInputTokens", "cached_input_tokens", "cachedReadTokens", "cached_read_tokens",
+    "cacheReadTokens", "cache_read_tokens", "cacheReadInputTokens", "cache_read_input_tokens", "cacheRead", "cached",
+  );
+  const cacheWriteTokens = count(
+    "cacheWriteTokens", "cache_write_tokens", "cachedWriteTokens", "cached_write_tokens",
+    "cacheWriteInputTokens", "cache_write_input_tokens", "cache_creation_input_tokens", "cacheWrite",
+  );
+  return {
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+  };
+}
+
 function extractUsageObject(raw: unknown, model?: string, costUsd?: number): RunUsage | undefined {
   const obj = asRecord(raw);
   if (!obj && costUsd === undefined) return undefined;
   const inputTokens = asNumber(obj?.input_tokens ?? obj?.input ?? obj?.prompt_tokens ?? obj?.inputTokens);
-  const cachedInputTokens = asNumber(
-    obj?.cached_input_tokens ?? obj?.cache_read_input_tokens ?? obj?.cache_read_tokens ?? obj?.cacheReadTokens ?? obj?.cacheRead ?? obj?.cached ?? obj?.cachedInputTokens,
-  );
-  const cacheWriteTokens = asNumber(
-    obj?.cache_write_input_tokens ?? obj?.cache_creation_input_tokens ?? obj?.cacheWrite ?? obj?.cacheWriteTokens,
-  );
   const outputTokens = asNumber(obj?.output_tokens ?? obj?.output ?? obj?.completion_tokens ?? obj?.outputTokens);
   const reasoningTokens = asNumber(obj?.reasoning_output_tokens ?? obj?.reasoning_tokens ?? obj?.thinking_tokens ?? obj?.reasoningTokens);
   const totalCost = costUsd ?? asNumber(asRecord(obj?.cost)?.total ?? obj?.total_cost_usd ?? obj?.costUsd);
   const usage: RunUsage = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...extractCacheUsage(obj),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     ...(totalCost !== undefined ? { costUsd: totalCost } : {}),

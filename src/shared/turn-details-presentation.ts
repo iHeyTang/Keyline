@@ -19,6 +19,7 @@ export interface TurnDetailsTokenSummary {
   outputLabel?: string;
   totalCompactLabel?: string;
   cachedInputLabel?: string;
+  uncachedInputLabel?: string;
   cacheWriteLabel?: string;
   reasoningLabel?: string;
   costLabel?: string;
@@ -188,7 +189,7 @@ function resolveModelLabel(input: TurnDetailsInput): { label: string; isFallback
   return { label: tr("引擎默认", "Runtime default"), isFallback: true };
 }
 
-function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary {
+function buildTokenSummary(usage: RunUsage | undefined, preset?: string): TurnDetailsTokenSummary {
   if (!usage) {
     return { hasTokenUsage: false };
   }
@@ -224,14 +225,15 @@ function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary
 
   // OpenAI/Codex/Gemini report cachedInputTokens as a subset of inputTokens,
   // whereas Anthropic reports cache_read/cache_creation separately from uncached input_tokens.
-  const separateCacheAccounting = cachedVal > inputVal;
+  const separateCacheAccounting = preset === "claude" || cachedVal > inputVal;
+  const cacheIncluded = !separateCacheAccounting && (preset === "codex" || preset === "gemini" || preset === "keyline");
   const effectiveTotal = separateCacheAccounting
     ? inputVal + cachedVal + cacheWriteVal + outputVal
     : inputVal + outputVal;
 
   let cachedInputLabel: string | undefined;
-  if (cachedVal > 0) {
-    if (!separateCacheAccounting && inputVal > 0) {
+  if (cachedInputTokens !== undefined) {
+    if (cacheIncluded && inputVal > 0) {
       const pct = Math.min(100, Math.round((cachedVal / inputVal) * 100));
       cachedInputLabel = `${formatExactTokens(cachedVal)} (${pct}%)`;
     } else {
@@ -245,7 +247,9 @@ function buildTokenSummary(usage: RunUsage | undefined): TurnDetailsTokenSummary
     ...(outputTokens !== undefined ? { outputLabel: formatExactTokens(outputTokens) } : {}),
     ...(effectiveTotal > 0 ? { totalCompactLabel: `${formatCompactTokens(effectiveTotal)} tok` } : {}),
     ...(cachedInputLabel ? { cachedInputLabel } : {}),
-    ...(cacheWriteVal > 0 ? { cacheWriteLabel: formatExactTokens(cacheWriteVal) } : {}),
+    ...(cacheIncluded && inputTokens !== undefined && cachedInputTokens !== undefined
+      ? { uncachedInputLabel: formatExactTokens(inputTokens - cachedInputTokens) } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteLabel: formatExactTokens(cacheWriteVal) } : {}),
     ...(reasoningTokens !== undefined && reasoningTokens > 0
       ? { reasoningLabel: formatExactTokens(reasoningTokens) }
       : {}),
@@ -296,7 +300,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
-    tokens: buildTokenSummary(input.usage),
+    tokens: buildTokenSummary(input.usage, input.provider?.preset ?? (input.runtimeProviderId ?? input.provider?.id)?.split(":")[1]),
   };
 }
 

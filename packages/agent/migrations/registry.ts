@@ -300,4 +300,19 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       db.exec(SCHEDULE_RUN_RESULTS_V22);
     },
   },
+  {
+    version: 23,
+    name: "0023_usage_ledger_cache_counters",
+    mode: "transactional",
+    up({ db }) {
+      // NULL means the provider did not report this counter, including all legacy rows.
+      const columns = db.prepare("PRAGMA table_info(usage_ledger)").all();
+      if (!columns.some(c => c.name === "cached_input_tokens")) {
+        db.exec("ALTER TABLE usage_ledger ADD COLUMN cached_input_tokens INTEGER");
+      }
+      if (!columns.some(c => c.name === "cache_write_tokens")) {
+        db.exec("ALTER TABLE usage_ledger ADD COLUMN cache_write_tokens INTEGER");
+      }
+    },
+  },
 ];

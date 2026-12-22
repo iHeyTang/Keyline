@@ -17,7 +17,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
@@ -94,14 +94,11 @@ function readTokenTotals(raw: Record<string, unknown> | undefined): CodexTokenTo
   const num = (v: unknown): number | undefined =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
   const inputTokens = num(raw.inputTokens ?? raw.input_tokens);
-  const cachedInputTokens = num(raw.cachedInputTokens ?? raw.cached_input_tokens ?? raw.cacheReadTokens);
-  const cacheWriteTokens = num(raw.cacheWriteInputTokens ?? raw.cache_write_input_tokens ?? raw.cacheWriteTokens);
   const outputTokens = num(raw.outputTokens ?? raw.output_tokens);
   const reasoningTokens = num(raw.reasoningOutputTokens ?? raw.reasoning_output_tokens ?? raw.reasoningTokens);
   const out: CodexTokenTotals = {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
-    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...extractCacheUsage(raw),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
@@ -208,7 +205,11 @@ export function computeCodexTurnUsageDelta(
         } else if (prevCached) {
           state.baseline = { ...prevCached };
         } else {
-          state.baseline = {};
+          // A cold resume with only a lifetime counter cannot tell us the first
+          // request's cost. Count only subsequent, measurable increments.
+          state.baseline = { ...total };
+          state.baselineLocked = true;
+          return undefined;
         }
       } else {
         state.baseline = {};
@@ -803,7 +804,7 @@ export async function runCodexViaAppServer(
   const stderrLines = child ? createInterface({ input: child.stderr, crlfDelay: Infinity }) : undefined;
 
   let nextRpcId = reattachState?.nextRpcId ?? 1;
-  const pendingRpc = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>();
+  const pendingRpc = new Map<number, { method: string; resolve: (value: unknown) => void; reject: (err: Error) => void }>();
   let alive = true;
   let timedOut = false;
   let detachedForRestart = false;
@@ -821,6 +822,8 @@ export async function runCodexViaAppServer(
   const turnUsageState: CodexTurnUsageTrackerState = {
     resumedExistingThread: Boolean(reattachState?.turnUsageState?.resumedExistingThread),
     ...(reattachState?.turnUsageState?.baseline ? { baseline: { ...reattachState.turnUsageState.baseline } } : {}),
+    baselineLocked: reattachState?.turnUsageState?.baselineLocked ?? Boolean(reattachState?.turnUsageState?.baseline),
+    lastOnlyAccumulated: reattachState?.turnUsageState?.fallbackTurnDelta,
   };
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
@@ -855,7 +858,7 @@ export async function runCodexViaAppServer(
         return;
       }
       const id = nextRpcId++;
-      pendingRpc.set(id, { resolve, reject });
+      pendingRpc.set(id, { method, resolve, reject });
       sendFrame({ jsonrpc: "2.0", id, method, params });
     });
 
@@ -949,6 +952,27 @@ export async function runCodexViaAppServer(
     if (isSubAgentTurn(params)) return true;
     const turnId = extractNotificationTurnId(params);
     return Boolean(activeTurnId && turnId && turnId !== activeTurnId);
+  };
+
+  const reportUsage = (payload: Record<string, unknown>, beforeTurnStart: boolean) => {
+    const usage = computeCodexTurnUsageDelta(payload, turnUsageState, {
+      threadId: activeThreadId || request.resumeSessionId,
+      beforeTurnStart,
+    });
+    if (usage) emit({ type: "usage", usage });
+  };
+
+  // The resume snapshot can arrive *after* sending turn/start. Wait for a
+  // server-confirmed turn ID to distinguish it from early current-turn data.
+  const pendingUsage: { turnId: string; payload: Record<string, unknown> }[] = [];
+  const confirmTurn = (turn: Record<string, unknown> | undefined) => {
+    if (typeof turn?.id === "string" && turn.id.trim()) activeTurnId = turn.id.trim();
+    turnStartedForUsage = true;
+    for (const { turnId, payload } of pendingUsage) {
+      if (turnId === activeTurnId) reportUsage(payload, false);
+      else if (!turnUsageState.baselineLocked) reportUsage(payload, true);
+    }
+    pendingUsage.length = 0;
   };
 
   let timeoutReason: RuntimeTimeoutReason | null = null;
@@ -1474,6 +1498,9 @@ export async function runCodexViaAppServer(
         const errObj = frame.error as { message?: unknown };
         waiter.reject(new Error(String(errObj.message ?? JSON.stringify(frame.error))));
       } else {
+        // Process the acknowledgment synchronously. Several frames may share
+        // the same stdout chunk, and older servers omit turn/started.
+        if (waiter.method === "turn/start") confirmTurn(asRecord(asRecord(frame.result)?.turn));
         waiter.resolve(frame.result);
       }
       return;
@@ -1629,14 +1656,14 @@ export async function runCodexViaAppServer(
     }
 
     if (method === "thread/tokenUsage/updated") {
-      if (isForeignThread(params)) return;
+      if (isForeignNotification(params)) return;
       const tokenUsage = asRecord(params.tokenUsage);
-      const usage = computeCodexTurnUsageDelta(tokenUsage, turnUsageState, {
-        threadId: activeThreadId || request.resumeSessionId,
-        beforeTurnStart: !turnStartedForUsage,
-      });
-      if (usage && Object.keys(usage).length > 0) {
-        emit({ type: "usage", usage });
+      if (!tokenUsage) return;
+      const turnId = extractNotificationTurnId(params);
+      if (!turnStartedForUsage && turnUsageState.resumedExistingThread && turnId) {
+        pendingUsage.push({ turnId, payload: tokenUsage });
+      } else {
+        reportUsage(tokenUsage, !turnStartedForUsage);
       }
       return;
     }
@@ -1661,12 +1688,9 @@ export async function runCodexViaAppServer(
 
     if (method === "turn/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isSubAgentTurn(params)) return;
-      const turn = asRecord(params.turn);
-      if (typeof turn?.id === "string" && turn.id.trim()) {
-        activeTurnId = turn.id.trim();
-        publishSteerHandler();
-      }
+      if (isForeignNotification(params)) return;
+      confirmTurn(asRecord(params.turn));
+      publishSteerHandler();
       return;
     }
 
@@ -1759,6 +1783,8 @@ export async function runCodexViaAppServer(
         turnUsageState: {
           resumedExistingThread: turnUsageState.resumedExistingThread,
           ...(turnUsageState.baseline ? { baseline: { ...turnUsageState.baseline } } : {}),
+          baselineLocked: turnUsageState.baselineLocked,
+          ...(turnUsageState.lastOnlyAccumulated ? { fallbackTurnDelta: { ...turnUsageState.lastOnlyAccumulated } } : {}),
         },
       };
     });
@@ -1906,6 +1932,7 @@ export async function runCodexViaAppServer(
       }
       if (!threadResult) {
         turnUsageState.baseline = undefined;
+        turnUsageState.baselineLocked = false;
         threadResult = await rpcWithReviewerFallback("thread/start", (reviewer, withDevInstructions) => ({
           cwd: request.cwd,
           ...(modelOverride ? { model: modelOverride } : {}),
@@ -1925,6 +1952,9 @@ export async function runCodexViaAppServer(
         : modelOverride;
       if (!activeThreadId) {
         throw new Error("Codex App Server 未返回有效的 threadId。");
+      }
+      if (request.requireRoutedModel && (!modelOverride || resolvedModel !== modelOverride)) {
+        throw new Error("Codex 未启用指定的经济档模型，本次请求已停止。请检查预算设置中的模型。");
       }
       emit({
         type: "session_bound",
@@ -1959,8 +1989,7 @@ export async function runCodexViaAppServer(
         }
       }
 
-      turnStartedForUsage = true;
-      const turnStartRes = await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
         threadId: activeThreadId,
         input: turnInputs,
         cwd: request.cwd,
@@ -1970,10 +1999,6 @@ export async function runCodexViaAppServer(
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         sandboxPolicy: policy.sandboxPolicy,
       }));
-      const startedTurn = asRecord(turnStartRes?.turn);
-      if (typeof startedTurn?.id === "string" && startedTurn.id.trim()) {
-        activeTurnId = startedTurn.id.trim();
-      }
       registerBrokerDetach();
       publishSteerHandler();
     }

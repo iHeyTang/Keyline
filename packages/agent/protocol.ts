@@ -1016,6 +1016,8 @@ export interface UsageLedgerRecord {
   toolId?: string;
   providerId?: string;
   inputTokens: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
   estimatedCostUsd: number;
   durationMs: number;
@@ -3361,6 +3363,7 @@ export interface BrokerAdapterAttachState {
   pendingPermissions?: BrokerPendingPermissionBinding[];
   turnUsageState?: {
     resumedExistingThread?: boolean;
+    baselineLocked?: boolean;
     baseline?: Record<string, number | undefined>;
     lastCumulative?: Record<string, number | undefined>;
     fallbackTurnDelta?: Record<string, number | undefined>;

@@ -695,6 +695,13 @@ rl.on("line", (line) => {
   }
   if (msg.method === "turn/start") {
     send({ id: msg.id, result: { turn: { id: "turn-live-1" } } });
+    // A server reporting only "last" requires the accumulator to cross the restart.
+    const usage = (inputTokens, cachedInputTokens, outputTokens) => send({
+      method: "thread/tokenUsage/updated",
+      params: { threadId: "thr-live-1", turnId: "turn-live-1",
+        tokenUsage: { last: { inputTokens, cachedInputTokens, outputTokens } } },
+    });
+    usage(110, 80, 13);
     send({
       method: "item/agentMessage/delta",
       params: { threadId: "thr-live-1", turnId: "turn-live-1", itemId: "msg-1", delta: "CODEX_BEFORE " },
@@ -702,6 +709,7 @@ rl.on("line", (line) => {
     const poll = setInterval(() => {
       if (!existsSync(${JSON.stringify(gateFile)})) return;
       clearInterval(poll);
+      usage(130, 95, 25);
       send({
         method: "item/agentMessage/delta",
         params: { threadId: "thr-live-1", turnId: "turn-live-1", itemId: "msg-1", delta: "CODEX_PID=" + process.pid },
@@ -790,6 +798,9 @@ rl.on("line", (line) => {
     const msg = snap2.messages.find((m) => m.role === "assistant" && m.text.includes(`CODEX_PID=${codexPid}`));
     assert.ok(msg, `expected Codex run to finish on same PID ${codexPid}, got: ${JSON.stringify(snap2.messages.map((m) => m.text))}`);
     assert.match(msg.text, /CODEX_BEFORE/);
+    const entries = store2.db.prepare("SELECT input_tokens, cached_input_tokens, output_tokens FROM usage_ledger WHERE run_id = ?")
+      .all(prep.detachedLiveRunIds[0]);
+    assert.deepEqual(entries.map(entry => Object.values(entry)), [[240, 175, 38]]);
   }
 });
 

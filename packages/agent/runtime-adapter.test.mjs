@@ -17,6 +17,7 @@ import {
   composeTurnPrompt,
   detectCliInteractiveProtocol,
   discoverRuntimeModels,
+  extractAcpUsage,
   extractCliErrorMessage,
   formatCliFailureMessage,
   prepareSafeArgPrompt,
@@ -25,7 +26,7 @@ import {
   resolveAcpLaunchArgs,
 } from "./runtime-adapter.ts";
 import { RUNTIME_ENGINE_CATALOG, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
-import { parseStructuredCliLine } from "./execution-trace.ts";
+import { mergeUsage, parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
@@ -183,6 +184,41 @@ test("model override injects -m / --model cleanly for codex, claude, and gemini 
     useResume: false,
   });
   assert.deepEqual(geminiArgs.slice(0, 2), ["-m", "gemini-2.5-pro"]);
+});
+
+test("budget-routed CLI checks the selected model in the actual start or resume arguments", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-model-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = join(dir, "cli.mjs");
+  writeFileSync(command, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync("sent", "1");
+console.log(process.argv.slice(2).join(" "));
+`, { mode: 0o755 });
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
+  const launch = async (argsTemplate, resumeArgsTemplate) => {
+    const events = [];
+    await adapter.run({
+      runId: "r", channelId: "c", cwd: dir, taskDir: dir, prompt: "test", systemContext: "",
+      attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
+      provider: { id: "rt:mock", kind: "cli_process", preset: "custom", command,
+        config: { argsTemplate, resumeArgsTemplate, promptMode: "stdin", outputMode: "plain_text" } },
+      agent: { id: "a", runtimeOverride: { model: "fast" } },
+      requireRoutedModel: true, resumeSessionId: resumeArgsTemplate ? "s" : undefined,
+    }, event => events.push(event));
+    return events.at(-1);
+  };
+  assert.equal((await launch(["--model", "fast"])).type, "completed");
+  assert.equal((await launch(["--model={{model}}"])).type, "completed");
+  assert.equal((await launch(["--custom={{model}}"])).type, "completed");
+  assert.equal((await launch(["-m", "other"], ["-m", "fast"])).type, "completed");
+  assert.match((await launch([])).error, /未应用经济档/);
+  assert.match((await launch(["--model", "other"])).error, /未应用经济档/);
+  assert.match((await launch(["-m", "fast"], ["--model=other"])).error, /未应用经济档/);
+  assert.match((await launch(["--model", "fast", "--model=other"])).error, /未应用经济档/);
+  assert.match((await launch(["--", "--model={{model}}"])).error, /未应用经济档/);
+  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "1111");
 });
 
 test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON errors and strip noisy boilerplate", () => {
@@ -582,7 +618,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
       conversation_id: "conv-agy-1",
       status: "OK",
       response: "已完成检查",
-      usage: { input_tokens: 120, output_tokens: 45, thinking_tokens: 30, cache_read_tokens: 80 },
+      usage: { input_tokens: 120, output_tokens: 45, thinking_tokens: 30, cache_read_tokens: 80, cache_write_tokens: 15 },
     },
   }));
   assert.ok(agyOkActions);
@@ -591,6 +627,7 @@ test("expanded domestic and international CLI/ACP engine catalog builds verified
   assert.deepEqual(agyOkActions.find((a) => a.type === "usage")?.usage, {
     inputTokens: 120,
     cachedInputTokens: 80,
+    cacheWriteTokens: 15,
     outputTokens: 45,
     reasoningTokens: 30,
   });
@@ -1102,6 +1139,84 @@ test("classifyAcpPermissionRequest classifies actions accurately and enforces Ex
   );
 });
 
+test("ACP usage preserves cache values through merging and never reconstructs input from cache or context limits", () => {
+  for (const cache of [
+    { cachedReadTokens: 95_000, cachedWriteTokens: 500 },
+    { cacheReadTokens: 95_000, cacheWriteTokens: 500 },
+    { cachedInputTokens: 95_000, cacheWriteInputTokens: 500 },
+    { cache_read_tokens: 95_000, cache_write_tokens: 500 },
+    { cache_read_input_tokens: 95_000, cache_creation_input_tokens: 500 },
+  ]) {
+    for (const inputTokens of [100_000, 100]) {
+      const usage = extractAcpUsage({ usage: { inputTokens, outputTokens: 10, thoughtTokens: 5, ...cache } });
+      assert.deepEqual(mergeUsage({ model: "mock" }, usage), {
+        model: "mock", inputTokens, outputTokens: 10, reasoningTokens: 5,
+        cachedInputTokens: 95_000, cacheWriteTokens: 500,
+      });
+    }
+  }
+  assert.deepEqual(extractAcpUsage({ tokenUsage: { cachedReadTokens: 0, cache_write_tokens: 0 } }),
+    { cachedInputTokens: 0, cacheWriteTokens: 0 });
+  assert.deepEqual(extractAcpUsage({ tokens: { input_tokens: 100, cachedReadTokens: -1, cache_write_tokens: Infinity } }),
+    { inputTokens: 100 });
+  assert.equal(extractAcpUsage({ sessionUpdate: "usage_update", used: 400, size: 8000 }), undefined);
+  assert.equal(extractAcpUsage({ totalTokens: 125, outputTokens: 10 })?.inputTokens, undefined);
+});
+
+test("AGY ACP never submits a rejected economy model via session/prompt or print fallback", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agy-routed-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = join(dir, "agy.mjs");
+  writeFileSync(command, `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--help")) { console.log("  acp  stdio"); process.exit(0); }
+if (!process.argv.includes("acp")) { appendFileSync("sent", "print"); process.exit(0); }
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  const reply = payload => console.log(JSON.stringify({ jsonrpc: "2.0", id, ...payload }));
+  if (method === "initialize") reply({ result: { protocolVersion: 1 } });
+  if (method === "session/new") reply({ result: { sessionId: "s" } });
+  if (method === "session/set_model") {
+    if (params.modelId === "reject") reply({ error: { code: -32602, message: "model not found" } });
+    else if (params.modelId === "mismatch") reply({ result: { currentModelId: "other" } });
+    else if (params.modelId === "decline") reply({ result: { success: false } });
+    else reply({ result: {} });
+  }
+  if (method === "session/prompt") {
+    appendFileSync("sent", "1");
+    reply({ result: { stopReason: "end_turn", text: "ok" } });
+  }
+}
+`, { mode: 0o755 });
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => { adapter.dispose(); clearCliInteractiveProtocolCache(); });
+  const launch = async (model, requireRoutedModel) => {
+    const events = [];
+    await adapter.run({
+      runId: "r", channelId: "c", cwd: dir, taskDir: dir, prompt: "test", systemContext: "",
+      attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
+      provider: { id: "rt:agy", name: "AGY", kind: "cli_process", preset: "agy", command, config: {} },
+      agent: { id: "a", runtimeOverride: { model } }, requireRoutedModel,
+      onPermissionRequest: async () => "rejected",
+    }, e => events.push(e));
+    return events;
+  };
+  for (const model of ["reject", "mismatch", "decline"]) {
+    const events = await launch(model, true);
+    assert.equal(events.some(e => e.type === "session_bound"), false);
+    assert.equal(events.at(-1).recoverable, false);
+    assert.match(events.at(-1).error, /ACP 未能应用经济档/);
+  }
+  const ordinary = await launch("reject", false);
+  assert.equal(ordinary.find(e => e.type === "session_bound").model, undefined);
+  assert.equal(ordinary.at(-1).type, "completed");
+  const routed = await launch("fast", true);
+  assert.equal(routed.find(e => e.type === "session_bound").model, "fast");
+  assert.equal(routed.at(-1).type, "completed");
+  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "11");
+});
+
 test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-pool-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1129,7 +1244,7 @@ rl.on("line", (line) => {
     console.log(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
-      result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, costUsd: 0.002 } },
+      result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 45, cachedReadTokens: 80, cachedWriteTokens: 2, costUsd: 0.002 } },
     }));
   }
 });
@@ -1189,6 +1304,8 @@ rl.on("line", (line) => {
     assert.ok(done1?.finalText.includes("INIT=1,TURN=1"));
     assert.equal(usage1?.usage.inputTokens, 120);
     assert.equal(usage1?.usage.outputTokens, 45);
+    assert.equal(usage1.usage.cachedInputTokens, 80);
+    assert.equal(usage1.usage.cacheWriteTokens, 2);
     assert.equal(adapter.warmProcessCount(), 1);
 
     // Second turn with resumeSessionId reuses the SAME warm ACP process without re-initializing
