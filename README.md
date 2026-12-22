@@ -67,7 +67,7 @@ Keyline 是一个本地优先（Local-First）、多引擎驱动的桌面 AI 伙
 ## 开发、测试与构建
 
 ### 环境要求
-- Node.js 22+（应用打包会下载并内嵌官方 Node 22 运行时）
+- Node.js 22.19.0 或更高的 22.x 版本（macOS 和 Windows 开发环境建议使用最新的 Node 22 LTS 补丁版，应用打包会下载并内嵌官方 Node 22 运行时）
 - Rust 1.90+（macOS 需 Xcode Command Line Tools；Windows 需 C++ Build Tools 与 WebView2 Runtime）
 
 ### 常用命令
