@@ -109,6 +109,47 @@ function inspectComponentBody(filePath, sf, componentName, body) {
   return violations;
 }
 
+function findComponentFunction(initializer) {
+  if (!initializer) return null;
+  if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+    return initializer;
+  }
+  if (!ts.isCallExpression(initializer)) return null;
+
+  const callee = initializer.expression;
+  let name;
+  if (ts.isIdentifier(callee)) {
+    name = callee.text;
+  } else if (
+    ts.isPropertyAccessExpression(callee)
+    && ts.isIdentifier(callee.expression)
+    && callee.expression.text === "React"
+  ) {
+    name = callee.name.text;
+  }
+  if (name === "memo" || name === "forwardRef") {
+    return findComponentFunction(initializer.arguments[0]);
+  }
+  return null;
+}
+
+test("Component detection unwraps React memo and forwardRef calls", () => {
+  const source = `
+    const Memoized = memo(function () {});
+    const Forwarded = forwardRef(() => {});
+    const ReactMemoized = React.memo(() => {});
+    const ReactForwarded = React.forwardRef(() => {});
+    const Nested = React.memo(forwardRef(() => {}));
+    const Unrelated = Other.memo(() => {});
+  `;
+  const file = ts.createSourceFile("wrappers.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const found = file.statements
+    .map((stmt) => stmt.declarationList.declarations[0])
+    .filter(({ initializer }) => findComponentFunction(initializer))
+    .map(({ name }) => name.text);
+  assert.deepEqual(found, ["Memoized", "Forwarded", "ReactMemoized", "ReactForwarded", "Nested"]);
+});
+
 test("React components in src/ never invoke hooks conditionally or after early returns", () => {
   const violations = [];
   for (const file of walkTsxFiles(SRC_ROOT)) {
@@ -122,11 +163,11 @@ test("React components in src/ never invoke hooks conditionally or after early r
         ts.isVariableDeclaration(node)
         && ts.isIdentifier(node.name)
         && /^[A-Z]/.test(node.name.text)
-        && node.initializer
-        && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
-        && ts.isBlock(node.initializer.body)
       ) {
-        violations.push(...inspectComponentBody(rel, sf, node.name.text, node.initializer.body));
+        const component = findComponentFunction(node.initializer);
+        if (component && ts.isBlock(component.body)) {
+          violations.push(...inspectComponentBody(rel, sf, node.name.text, component.body));
+        }
       }
       ts.forEachChild(node, visit);
     }
