@@ -1001,33 +1001,52 @@ const WORKSPACE_INSPECTION_GIT_SUBCOMMANDS = new Set([
   "status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "cat-file", "merge-base",
 ]);
 
+function isWorkspaceInspectionGit(args: readonly string[]): boolean {
+  let index = 0;
+  while (args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C") {
+    index += args[index] === "-C" ? 2 : 1;
+  }
+  const subcommand = args[index];
+  const rest = args.slice(index + 1);
+  if (subcommand === "worktree") {
+    return rest[0] === "list" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--porcelain"));
+  }
+  if (subcommand === "branch") {
+    if (rest[0] === "--show-current") return rest.length === 1;
+    // Positional arguments can create a branch unless --list is explicit.
+    const list = rest.indexOf("--list");
+    return rest.every((arg, i) => /^(?:--(?:list|all|remotes|verbose|no-abbrev)|-(?:[ar]v{0,2}|v{1,2}))$/.test(arg)
+      || (list >= 0 && i > list && /^[A-Za-z0-9_.*?/][A-Za-z0-9_.*?/-]*$/.test(arg)));
+  }
+  if (!subcommand || !WORKSPACE_INSPECTION_GIT_SUBCOMMANDS.has(subcommand)) return false;
+  return !rest.some((arg) => /^--(?:output|ext-diff|textconv|show-signature|recurse-submodules|submodule)(?:=|$)/.test(arg));
+}
+
 /** The host accepts this subset only inside its dedicated read-only sandbox. */
 export function isWorkspaceInspectionCommand(command: string): boolean {
-  if (/[\\$\u0000-\u0008\u000B-\u001F\u007F]/u.test(command) || !isStrictlySafeReadOnlyShellCommand(command)) {
+  if (/[\\$\u0000-\u0008\u000B-\u001F\u007F]/u.test(command) || !isReadOnlyShellCommand(command, isWorkspaceInspectionGit)) {
     return false;
   }
 
   return splitSafeShellSegments(command)?.every((segment) => {
     const [name, ...args] = tokenizeSimpleShellSegment(segment) ?? [];
     if (!name || args.some((arg) => SENSITIVE_READONLY_PATH_RE.test(arg))) return false;
-    if (WORKSPACE_INSPECTION_COMMANDS.has(name) || SAFE_AUXILIARY_SHELL_COMMANDS.has(name)) return true;
+    if (name === "git" || WORKSPACE_INSPECTION_COMMANDS.has(name) || SAFE_AUXILIARY_SHELL_COMMANDS.has(name)) return true;
     if (name === "rg") {
       // Only the search/reporting switches are permitted. In particular, no
       // preprocessors, hostname programs, arbitrary config or archive readers.
-      return args.every((arg) => !arg.startsWith("-") || /^(?:--|-[nHiwFSlscqU]+|-A|-B|-C|-e|-g|-t|-T|--files|--line-number|--no-heading|--color=never|--glob=.+|--max-count=\d+)$/.test(arg));
+      return args.every((arg, i) => {
+        const next = args[i + 1];
+        if (arg === "--glob") return Boolean(next && !next.startsWith("-"));
+        if (arg === "-m") return /^\d+$/.test(next ?? "");
+        return !arg.startsWith("-") || /^(?:--|-[nHiwFSlscqU]+|-A|-B|-C|-e|-g|-t|-T|--files|--line-number|--no-heading|--color=never|--glob=.+|--max-count=\d+)$/.test(arg);
+      });
     }
     if (name === "sed") {
-      return args.length >= 2 && args[0] === "-n" && /^\d+(?:,\d+)?p$/.test(args[1]!)
+      return args.length >= 2 && args[0] === "-n" && /^\d+(?:,\d+)?p(?:; *\d+(?:,\d+)?p)*$/.test(args[1]!)
         && args.slice(2).every((arg) => arg === "-" || !arg.startsWith("-"));
     }
-    if (name !== "git") return false;
-    let index = 0;
-    while (args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C") {
-      index += args[index] === "-C" ? 2 : 1;
-    }
-    if (args[index] === "branch") return args[index + 1] === "--show-current" && args.length === index + 2;
-    if (!WORKSPACE_INSPECTION_GIT_SUBCOMMANDS.has(args[index]!)) return false;
-    return !args.slice(index + 1).some((arg) => /^--(?:output|ext-diff|textconv|show-signature|recurse-submodules|submodule)(?:=|$)/.test(arg));
+    return false;
   }) === true;
 }
 
@@ -1273,6 +1292,10 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
  * so it still goes through AI safety review.
  */
 export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
+  return isReadOnlyShellCommand(command, isSafeReadOnlyGitTokens);
+}
+
+function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: readonly string[]) => boolean): boolean {
   const trimmed = command?.trim() ?? "";
   if (!trimmed || trimmed.length > 2_000) return false;
   if (SENSITIVE_READONLY_PATH_RE.test(trimmed)) return false;
@@ -1297,7 +1320,7 @@ export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
     const args = tokens.slice(cmdIdx + 1);
 
     if (baseCmd === "git") {
-      if (!isSafeReadOnlyGitTokens(args)) return false;
+      if (!checkGit(args)) return false;
       hasSubstantiveReadOnlyCmd = true;
       continue;
     }
