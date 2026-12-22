@@ -1,6 +1,6 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
-  FIRST_PARTNER_APPEARANCES, firstPartnerAvatar, firstPartnerValidationError, type FirstPartnerDraft,
+  FIRST_PARTNER_APPEARANCES, defaultFirstPartner, firstPartnerAvatar, firstPartnerValidationError, type FirstPartnerDraft,
 } from "../../packages/agent/first-partner.ts";
 import { KEYLINE_RUNTIME } from "../../packages/agent/runtime-catalog.ts";
 import type { RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
@@ -27,13 +27,42 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
   const appearances = useMemo(() => FIRST_PARTNER_APPEARANCES.map(item => ({
     ...item, avatar: firstPartnerAvatar(item.id),
   })), []);
+  const presets = [
+    { label: tr("通用", "General"), text: defaultFirstPartner(locale).description },
+    { label: tr("工作", "Work"), text: tr(
+      "帮我整理会议记录、列出待办事项，跟进项目进度。",
+      "Turn meeting notes into action items and help me track project progress.",
+    ) },
+    { label: tr("生活", "Life"), text: tr(
+      "帮我安排一周的晚餐、列购物清单，计划周末出游。",
+      "Plan my dinners for the week, make shopping lists and suggest weekend trips.",
+    ) },
+    { label: tr("学习", "Study"), text: tr(
+      "帮我制定学习计划，用例子讲清难点，出几道题帮我复习。",
+      "Make a study plan, explain tricky ideas with examples and quiz me as I go.",
+    ) },
+    { label: tr("创作", "Create"), text: tr(
+      "陪我想选题、搭提纲，帮我润色文字，保留我的表达风格。",
+      "Brainstorm ideas, outline drafts and polish my writing while keeping my voice.",
+    ) },
+  ];
+  const [customText, setCustomText] = useState("");
+  const usingPreset = presets.some(preset => preset.text === draft.description);
+  const choosePreset = (description: string) => {
+    if (!usingPreset && draft.description.trim()) setCustomText(draft.description);
+    onEdit({ ...draft, description });
+  };
   const issue = firstPartnerValidationError(draft, locale);
   const builtin = engine.provider.id === KEYLINE_RUNTIME.id;
   return <>
-    <h1>{tr("创建你的第一位伙伴", "Create your first partner")}</h1>
-    <p>{workspaceName
-      ? tr("伙伴将加入「{name}」，创建后仍可调整。", "Your partner will join {name}. You can edit it later.", { name: workspaceName })
-      : tr("确认后在这台电脑上创建，随时可以修改。", "Confirm to create a partner on this computer. You can make changes anytime.")}</p>
+    <h1>{workspaceName
+      ? tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })
+      : tr("创建你的第一位伙伴", "Create your first partner")}</h1>
+    <p>
+      {tr("先用默认设置就好，以后随时能改。", "Start with the defaults. You can edit them anytime.")}
+      <br />
+      {tr("它会是你的默认对接人，之后也能换成其他伙伴。", "This partner is your default contact. You can switch later.")}
+    </p>
     <div className="kl-partner-card">
       <div className="kl-partner-looks" role="group" aria-label={tr("选择伙伴形象", "Choose an appearance")}>
         {appearances.map(({ id, zh, en, avatar }) => (
@@ -52,14 +81,23 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
           <input className="kl-start-field" required maxLength={120} value={draft.name}
             onChange={e => onEdit({ ...draft, name: e.target.value })} />
         </label>
-        <label>{tr("角色", "Role")}
-          <input className="kl-start-field" required maxLength={80} value={draft.roleTitle}
-            onChange={e => onEdit({ ...draft, roleTitle: e.target.value })} />
-        </label>
-        <label>{tr("职责", "Responsibilities")}
-          <textarea className="kl-start-field" required rows={2} maxLength={1024} value={draft.description}
+        <div>
+          <div className="kl-partner-question">
+            <label htmlFor="first-partner-help">{tr("你希望它帮你做什么？", "What would you like help with?")}</label>
+            {customText && usingPreset && <button type="button" onClick={() => onEdit({ ...draft, description: customText })}>
+              {tr("恢复我的内容", "Restore my text")}
+            </button>}
+          </div>
+          <div className="kl-partner-presets" role="group" aria-label={tr("常用场景", "Common uses")}>
+            {presets.map(({ label, text }) => (
+              <button key={label} type="button" aria-pressed={draft.description === text}
+                onClick={() => choosePreset(text)}>{label}</button>
+            ))}
+          </div>
+          <textarea id="first-partner-help" className="kl-start-field" required rows={2} maxLength={1024} value={draft.description}
+            placeholder={tr("选择上面的场景，或写下自己的想法", "Choose a suggestion or write your own")}
             onChange={e => onEdit({ ...draft, description: e.target.value })} />
-        </label>
+        </div>
       </div>
       {issue && <p role="alert">{issue}</p>}
       <div className="kl-partner-engine">
