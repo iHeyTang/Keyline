@@ -4,6 +4,7 @@ export type NoticeTone = "success" | "info" | "warn" | "error";
 
 export interface NoticeOptions {
   tone?: NoticeTone;
+  persistent?: boolean;
   action?: { label: string; onClick: () => void };
   onDismiss?: () => void;
 }
@@ -21,7 +22,7 @@ export type NoticeEvent =
   | { type: "dismiss"; id: number };
 
 export function isTimedNotice(notice: Notice) {
-  return notice.tone === "success" || notice.tone === "info";
+  return !notice.persistent && (notice.tone === "success" || notice.tone === "info");
 }
 
 export function updateNotices(current: Notice[], event: NoticeEvent): Notice[] {

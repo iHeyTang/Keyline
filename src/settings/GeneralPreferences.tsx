@@ -288,7 +288,6 @@ function AboutSettings() {
         args: updateFeedUrl === undefined ? {} : { feedUrl: updateFeedUrl.trim() },
       });
       setUpdateCheckResult(result);
-      if (result.status === "unconfigured") setDeveloperOpen(true);
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("检查版本更新失败。", "Failed to check for updates."));
     } finally {
@@ -395,7 +394,7 @@ function AboutSettings() {
           <SettingsRow
             label={tr("自定义更新源", "Custom Update Feed")}
             htmlFor="settings-update-feed"
-            description={tr("填写更新清单地址，点击上方「检查更新」保存并检测版本。", "Enter a manifest URL and click Check for Updates above to save it and check for a new release.")}
+            description={tr("留空使用官方更新源。点击「检查更新」保存并检测版本。", "Leave blank to use the official update feed. Click Check for Updates to save and check the version.")}
           >
             <SettingsInput
               id="settings-update-feed"
