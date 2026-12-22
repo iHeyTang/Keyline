@@ -19116,7 +19116,7 @@ export class AgentEngine {
             params: {
               protocolVersion: "2024-11-05",
               capabilities: {},
-              clientInfo: { name: "keyline", version: "0.4.2" },
+              clientInfo: { name: "keyline", version: "0.4.3" },
             },
           })}\n`);
         } catch (err) {
@@ -19151,7 +19151,7 @@ export class AgentEngine {
           params: {
             protocolVersion: "2024-11-05",
             capabilities: {},
-            clientInfo: { name: "keyline", version: "0.4.2" },
+            clientInfo: { name: "keyline", version: "0.4.3" },
           },
         }),
         signal: controller.signal,
