@@ -1,4 +1,5 @@
 import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
+import { inspectCodeBuddy, signInCodeBuddy, type CodeBuddySite } from "./codebuddy-control.ts";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -263,6 +264,7 @@ function readQrPngAsDataUrl(filePath: string): string | undefined {
 interface InternalLoginJob {
   record: RuntimeLoginJob;
   child?: ChildProcess;
+  controller?: AbortController;
   timer?: NodeJS.Timeout;
 }
 
@@ -446,6 +448,18 @@ export class RuntimeLifecycleService {
       return apiKeyState;
     }
 
+    if (provider.available && provider.command && entry?.preset === "codebuddy") {
+      const executable = resolveExecutable(provider.command);
+      const env = extendedEnv(providerExtraEnv);
+      const state = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
+      const info: RuntimeAuthStateInfo = {
+        providerId: provider.id, preset: entry.preset, checkedAt: now,
+        status: !state ? "unknown" : state.authenticated ? "authenticated" : "unauthenticated",
+      };
+      this.authCache.set(provider.id, info);
+      return info;
+    }
+
     if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
       if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
         const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir, providerExtraEnv);
@@ -480,8 +494,14 @@ export class RuntimeLifecycleService {
       return unknown;
     }
 
-    const res = await runExecFile(executable, entry.authSpec.statusArgs, AUTH_PROBE_TIMEOUT_MS, providerExtraEnv);
+    const timeout = entry.preset === "doubao" ? 20_000 : AUTH_PROBE_TIMEOUT_MS;
+    const res = await runExecFile(executable, entry.authSpec.statusArgs, timeout, providerExtraEnv);
     const parsed = parseAuthStatusOutput(res.code, res.stdout, res.stderr);
+    if (entry.preset === "agy" && res.code === 0 && parsed.status === "unknown") parsed.status = "authenticated";
+    if (entry.preset === "doubao" && /auth_unavailable|设备注册失败/i.test(res.stdout + res.stderr)) {
+      parsed.status = "unknown";
+      parsed.detail = "无法连接豆包工作，请检查网络和本机访问权限后重试。";
+    }
     const info: RuntimeAuthStateInfo = {
       providerId: provider.id,
       preset: provider.preset,
@@ -520,6 +540,7 @@ export class RuntimeLifecycleService {
     entry: RuntimeCatalogEntry,
     action: "install" | "upgrade",
     existing?: RuntimeProviderRecord,
+    managedNpm = false,
   ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
     if (!spec || !canAutoInstallRuntime(entry, process.platform === "win32")) {
@@ -529,7 +550,10 @@ export class RuntimeLifecycleService {
       throw new Error(`「${entry.shortName}」暂不支持自动安装，请参考安装命令手动安装。`);
     }
 
-    if (spec.manager === "script") {
+    // New machines may have no package manager. Prefer the vendor's native
+    // installer in that case, using the same HTTPS script path as other CLIs.
+    const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32" && !resolveExecutable("npm");
+    if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
       if (!scriptUrl || !scriptUrl.startsWith("https://")) {
         throw new Error(`「${entry.shortName}」缺少有效的官方安装脚本地址。`);
@@ -568,9 +592,9 @@ export class RuntimeLifecycleService {
         : (resolveExecutable("sh") ?? "/bin/sh");
       return {
         executable: shell,
-        args: [tempScript],
+        args: [tempScript, ...(spec.installFlags ?? [])],
         manager: "script",
-        commandLine: entry.installHint,
+        commandLine: nativeFallback ? `curl -fsSL ${scriptUrl} | ${preferBash ? "bash" : "sh"}` : entry.installHint,
         cleanupPath: tempScript,
       };
     }
@@ -585,7 +609,9 @@ export class RuntimeLifecycleService {
         packageName: spec.packageName,
         action,
         installFlags: spec.installFlags,
-        npmMode: "auto_global_or_managed",
+        // First-use installations should not depend on global write access or
+        // replace a command outside Keyline. Settings keeps the original policy.
+        npmMode: managedNpm ? "isolated_prefix" : "auto_global_or_managed",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,
@@ -598,6 +624,7 @@ export class RuntimeLifecycleService {
   async startInstallOrUpgrade(
     preset: RuntimePreset,
     existing?: RuntimeProviderRecord,
+    options: { managedNpm?: boolean } = {},
   ): Promise<RuntimeInstallJob> {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
@@ -610,7 +637,7 @@ export class RuntimeLifecycleService {
     }
 
     const action: "install" | "upgrade" = existing?.available ? "upgrade" : "install";
-    const plan: CliInstallPlan = await this.resolveInstallCommand(entry, action, existing);
+    const plan: CliInstallPlan = await this.resolveInstallCommand(entry, action, existing, options.managedNpm);
     const jobId = `rtjob:${randomUUID().slice(0, 12)}`;
     const record: RuntimeInstallJob = {
       jobId,
@@ -723,6 +750,7 @@ export class RuntimeLifecycleService {
   startLogin(
     preset: RuntimePreset,
     provider?: RuntimeProviderRecord,
+    codeBuddySite: CodeBuddySite = "internal",
   ): RuntimeLoginJob {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
@@ -769,11 +797,38 @@ export class RuntimeLifecycleService {
       providerId: targetProviderId,
       name: slotMeta?.slotLabel ? `${entry.shortName} · ${slotMeta.slotLabel}` : entry.shortName,
       mode: authSpec.mode,
+      ...(["agy", "trae", "codex", "claude"].includes(preset) ? { opensBrowser: true } : {}),
       commandLine: displayCmd,
       status: "running",
       logs: [],
       startedAt: Date.now(),
     };
+
+    if (preset === "codebuddy") {
+      const controller = new AbortController();
+      record.opensBrowser = true;
+      this.loginJobs.set(jobId, { record, controller });
+      void signInCodeBuddy(executable, extendedEnv(loginExtraEnv), {
+        site: codeBuddySite, signal: controller.signal,
+        onUrl: url => { if (record.status === "running") record.authUrl = url; },
+      }).then(() => {
+        if (record.status !== "running") return;
+        record.status = "succeeded";
+        record.finishedAt = Date.now();
+        delete record.authUrl;
+        this.authCache.set(record.providerId, {
+          providerId: record.providerId, preset, status: "authenticated", checkedAt: Date.now(),
+        });
+        this.onProviderUpdated?.();
+      }, failure => {
+        if (record.status !== "running") return;
+        record.status = "failed";
+        record.finishedAt = Date.now();
+        delete record.authUrl;
+        record.error = failure instanceof Error ? failure.message : "WorkBuddy 登录失败，请重试。";
+      });
+      return { ...record, logs: [] };
+    }
 
     const appendOutput = (chunk: string) => {
       const clean = stripAnsi(chunk);
@@ -808,7 +863,7 @@ export class RuntimeLifecycleService {
     job.timer = setTimeout(() => {
       if (record.status !== "running") return;
       record.status = "failed";
-      record.error = "等待登录授权超时，请重试或改用终端完成登录。";
+      record.error = "等待登录授权超时，请重新登录。";
       record.finishedAt = Date.now();
       try { child.kill("SIGTERM"); } catch { /* ignore */ }
     }, LOGIN_TIMEOUT_MS);
@@ -859,6 +914,8 @@ export class RuntimeLifecycleService {
       if (job.timer) clearTimeout(job.timer);
       job.record.status = "cancelled";
       job.record.finishedAt = Date.now();
+      job.controller?.abort();
+      delete job.record.authUrl;
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
     }
     return { ...job.record, logs: [...job.record.logs] };
@@ -919,6 +976,7 @@ export class RuntimeLifecycleService {
     }
     for (const job of this.loginJobs.values()) {
       if (job.timer) clearTimeout(job.timer);
+      job.controller?.abort();
       try { job.child?.kill("SIGTERM"); } catch { /* ignore */ }
     }
     this.installJobs.clear();

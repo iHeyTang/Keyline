@@ -29,6 +29,7 @@ import { parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { writeMockRuntime } from "./test-runtime-fixture.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 
 const SAMPLE_VARS = {
@@ -297,6 +298,68 @@ rl.on("line", (line) => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("WorkBuddy discovers the actual CLI model IDs and default without sending a prompt", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-buddy-models-");
+  const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_request" || frame.request.subtype !== "initialize") process.exit(2);
+  const response = {
+    account: process.env.SIGNED_IN ? { email: "test@example.com" } : null,
+    currentModelId: "custom-local:fast",
+    models: [{ id: "default-model", name: "Auto" }, { id: "custom-local:fast", name: "My Fast" }],
+  };
+  console.log(JSON.stringify({ type: "control_response", response: {
+    subtype: "success", request_id: frame.request_id, response,
+  }}));
+});
+`);
+  const provider = {
+    id: "rt:codebuddy", name: "WorkBuddy CLI", preset: "codebuddy", kind: "cli_process",
+    command, available: true, config: { env: { SIGNED_IN: "1" } },
+  };
+  const catalog = await discoverRuntimeModels(provider);
+  assert.equal(catalog.source, "live_cli");
+  assert.equal(catalog.configuredDefault, "custom-local:fast");
+  assert.deepEqual(catalog.models.map(m => [m.id, m.displayName]), [
+    ["default-model", "Auto"], ["custom-local:fast", "My Fast"],
+  ]);
+  assert.equal(catalog.note, undefined);
+  assert.doesNotMatch(JSON.stringify(catalog), /test@example/);
+  const guest = await discoverRuntimeModels({ ...provider, config: { env: { SIGNED_IN: "" } } });
+  assert.match(guest.note, /登录 WorkBuddy/);
+
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ model: "my-local-default" }));
+  const unavailable = await discoverRuntimeModels({
+    ...provider, command: join(dir, "missing"),
+    config: { env: { CODEBUDDY_CONFIG_DIR: dir, CODEBUDDY_MODEL: "" } },
+  });
+  assert.equal(unavailable.source, "local_config");
+  assert.equal(unavailable.configuredDefault, "my-local-default");
+  assert.deepEqual(unavailable.models, [], "do not present stale preset IDs as available");
+});
+
+test("WorkBuddy preserves the selected model when switching to interactive ACP and omits it for default", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "keyline-buddy-acp-");
+  const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
+if (process.argv.includes("--help")) console.log("--acp");
+`);
+  const launches = [];
+  const adapter = new CliProcessAdapter({
+    async run(request) { launches.push(request.provider.config.args); },
+  });
+  for (const model of ["custom-local:fast", ""]) {
+    await adapter.run({
+      agent: { id: "partner", runtimeOverride: { model } },
+      provider: { id: "rt:codebuddy", name: "WorkBuddy CLI", preset: "codebuddy", command, config: {} },
+      cwd: dir, taskDir: dir, prompt: "fixture", systemContext: "", attachments: [],
+      signal: new AbortController().signal, onPermissionRequest: async () => "rejected",
+    }, () => {});
+  }
+  assert.deepEqual(launches, [["--acp", "--model", "custom-local:fast"], ["--acp"]]);
 });
 
 test("dsh preset injects headless patch, extra writable dirs, session resume, and model override yaml cleanly", () => {

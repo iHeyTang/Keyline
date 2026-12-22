@@ -938,6 +938,7 @@ export class AgentEngine {
       onProviderUpsert: (input) => store.workspace.upsertProvider(input),
       onProviderUpdated: () => {
         this.runtimeQuota.invalidate();
+        this.runtimeModelCache.clear();
         this.publish(this.snapshot());
       },
     });
@@ -4241,6 +4242,8 @@ export class AgentEngine {
         return this.store.workspace.listReviews(validation(args.taskId, "任务标识", 64));
       case "runtime_probe":
         return this.probeRuntimes(typeof args.providerId === "string" ? args.providerId : undefined);
+      case "runtime_setup_path":
+        return this.setupRuntimePath(validation(args.preset, "引擎预设", 48), validation(args.command, "程序位置", 4096));
       case "runtime_discover":
         return this.discoverRuntimes();
       case "runtime_check_updates":
@@ -4266,7 +4269,10 @@ export class AgentEngine {
       case "runtime_install_start": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
         const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
-        return this.runtimeLifecycle.startInstallOrUpgrade(preset, existing);
+        if (args.installOnly === true && existing?.available) {
+          throw new Error("此工具已安装，请返回工具列表重新检查。");
+        }
+        return this.runtimeLifecycle.startInstallOrUpgrade(preset, existing, { managedNpm: args.installOnly === true });
       }
       case "runtime_install_status":
         return this.runtimeLifecycle.getInstallJob(validation(args.jobId, "安装任务标识", 64));
@@ -4282,7 +4288,7 @@ export class AgentEngine {
         const providers = this.listExternalProviders();
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
-        return this.runtimeLifecycle.startLogin(preset, existing);
+        return this.runtimeLifecycle.startLogin(preset, existing, args.codeBuddySite === "external" ? "external" : "internal");
       }
       case "runtime_login_status":
         return this.runtimeLifecycle.getLoginJob(validation(args.jobId, "登录任务标识", 64));
@@ -11660,6 +11666,31 @@ export class AgentEngine {
         }
       }
     }
+  }
+
+  // A failed file selection must never replace a working command or create a broken provider.
+  private async setupRuntimePath(preset: string, command: string) {
+    const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
+    if (!entry || entry.id === KEYLINE_RUNTIME_ID || !isAbsolute(command)) throw new Error("请选择本机工具的可执行文件。");
+    const previous = this.store.workspace.findProvider(entry.id);
+    const candidate: RuntimeProviderRecord = {
+      id: entry.id, name: previous?.name ?? entry.name, preset: entry.preset, kind: entry.kind, command,
+      config: { ...(previous?.config ?? BUILTIN_CLI_PRESETS[entry.preset].config), manualCommand: true },
+      available: false, createdAt: previous?.createdAt ?? Date.now(), updatedAt: Date.now(),
+    };
+    const probe = await probeLocalProvider(candidate);
+    if (!probe.available) throw new Error("无法启动所选文件，请重新选择。");
+    if (this.store.workspace.findProvider(entry.id)?.updatedAt !== previous?.updatedAt) {
+      throw new Error("此工具的配置已变更，请重新检测。");
+    }
+    const saved = this.store.workspace.upsertProvider({
+      ...candidate, available: true, detectedVersion: probe.version, lastCheckedAt: Date.now(),
+    });
+    this.runtimeLifecycle.invalidateAuthCache(saved.id);
+    this.runtimeQuota.invalidate(saved.id);
+    this.runtimeModelCache.clear();
+    this.quickRuntimeHealth.clear();
+    return saved;
   }
 
   private async probeRuntimes(providerId?: string) {

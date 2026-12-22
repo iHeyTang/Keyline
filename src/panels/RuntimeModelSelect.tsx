@@ -26,6 +26,11 @@ import { tr, useI18n } from "../shared/i18n";
 
 const catalogCache = new Map<string, RuntimeModelCatalog>();
 
+// These model lists can change when the user signs in without a CLI upgrade.
+function hasAccountScopedModels(provider?: RuntimeProviderRecord): boolean {
+  return isKeylineRuntime(provider) || findRuntimeCatalogEntry(provider)?.preset === "codebuddy";
+}
+
 function cacheKeyFor(provider: RuntimeProviderRecord): string {
   return `${provider.id}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
 }
@@ -43,6 +48,11 @@ function catalogSourceSubtitle(
   }
   if (!catalog) return tr("正在读取该引擎支持的模型列表…", "Loading supported models for this runtime…");
   const count = catalog.models.length;
+  if (catalog.note && findRuntimeCatalogEntry(provider)?.preset === "codebuddy") {
+    return tr(catalog.note, count
+      ? "Showing local models. Refresh after signing in to WorkBuddy to check your account’s models."
+      : "Couldn’t load WorkBuddy models. Refresh, use the default, or enter a model ID.");
+  }
   if (catalog.source === "live_cli") {
     return tr(
       "来自本机 {provider} 实时检测 · 共 {count} 个可用模型",
@@ -332,9 +342,9 @@ function useRuntimeModelCatalog(
   provider: RuntimeProviderRecord | undefined,
 ) {
   const builtin = isKeylineRuntime(provider);
-  // The cloud catalog is scoped to the signed-in account and can change independently of the CLI version.
+  const accountScoped = hasAccountScopedModels(provider);
   const enabled = provider && isExternalRuntimeProvider(provider) && (!builtin || provider.available);
-  const cacheKey = provider && enabled && !builtin ? cacheKeyFor(provider) : undefined;
+  const cacheKey = provider && enabled && !accountScoped ? cacheKeyFor(provider) : undefined;
   const providerId = enabled ? provider.id : undefined;
   const [catalog, setCatalog] = useState<RuntimeModelCatalog | null>(() => (
     cacheKey ? catalogCache.get(cacheKey) ?? null : null
@@ -371,7 +381,7 @@ function useRuntimeModelCatalog(
     });
   }, [providerId, cacheKey, builtin]);
 
-  const checkedAt = builtin ? provider?.lastCheckedAt : undefined;
+  const checkedAt = accountScoped ? provider?.lastCheckedAt : undefined;
   useEffect(() => {
     fetchCatalog(false);
     return () => { requestSeq.current++; };
@@ -435,7 +445,7 @@ export function RuntimeModelSelect({
             : tr("点击选择 {provider} 使用的模型", "Click to select model for {provider}", { provider: providerDisplayLabel(provider) })
         }
         onClick={() => {
-          if (builtin && !loading) fetchCatalog(true);
+          if (hasAccountScopedModels(provider) && !loading) fetchCatalog(true);
           setOpen(true);
         }}
       >
@@ -830,7 +840,7 @@ export function RuntimeEngineModelField({
     [engineGroups, selectedProvider?.id],
   );
   const builtin = isKeylineRuntime(selectedProvider);
-  const { catalog } = useRuntimeModelCatalog(open && builtin ? undefined : selectedProvider);
+  const { catalog } = useRuntimeModelCatalog(open && hasAccountScopedModels(selectedProvider) ? undefined : selectedProvider);
   const choice = runtimeModelChoice(selectedProvider, catalog, modelId);
   useEffect(() => {
     if (catalog?.models.length) onStaleModel?.(choice.stale ? choice.id : null);

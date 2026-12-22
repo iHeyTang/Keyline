@@ -37,7 +37,7 @@ export function providerDisplayLabel(provider: Pick<RuntimeProviderRecord, "kind
   if (/^GitHub\s+Copilot\s+CLI$/i.test(trimmed)) return "Copilot CLI";
   if (/^Qwen\s+Code\s+CLI$/i.test(trimmed)) return "Qwen Code";
   if (/^Kimi\s+Code\s+CLI$/i.test(trimmed)) return "Kimi CLI";
-  if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "CodeBuddy / WorkBuddy";
+  if (/^CodeBuddy(?:\s*\/\s*WorkBuddy)?\s+CLI$/i.test(trimmed)) return "WorkBuddy / CodeBuddy";
   if (/^Doubao\s+CLI$/i.test(trimmed)) return tr("豆包工作", "Doubao Work");
   if (/^Trae\s+CLI$/i.test(trimmed)) return "Trae";
   if (/^Qoder\s+CLI$/i.test(trimmed)) return "Qoder";
@@ -221,7 +221,9 @@ export function runtimeModelChoice(
     ? models.find((model) => model.id === configured)
     : models.find((model) => model.isDefault) ?? (builtin && models.length === 1 ? models[0] : undefined);
   const defaultUnavailable = Boolean(builtin && configured && !fallback && models.length);
-  const defaultHint = builtin ? fallback?.displayName || fallback?.id : configured || fallback?.displayName || fallback?.id;
+  const defaultHint = builtin ? fallback?.displayName || fallback?.id
+    : provider?.id === "rt:codebuddy" ? fallback?.displayName || configured
+      : configured || fallback?.displayName || fallback?.id;
   const invalid = builtin && (id ? !match : defaultUnavailable);
   const stale = invalid && models.length > 0;
   const label = stale

@@ -707,6 +707,8 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         // External CLI/network/git/AppleScript/draft RPCs whose internal timeouts
         // sit around 10–30s or perform multi-step disk/git/network I/O.
         "runtime_probe"
+        | "runtime_setup_path"
+        | "runtime_install_start"
         | "runtime_models"
         | "runtime_keyline_model_set"
         | "runtime_slot_create"
@@ -2187,6 +2189,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_pool_settings_get",
     "runtime_pool_settings_update",
     "runtime_probe",
+    "runtime_setup_path",
     "runtime_discover",
     "runtime_check_updates",
     "runtime_auth_status",
@@ -7488,6 +7491,10 @@ mod tests {
         assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
+        for method in ["runtime_setup_path", "runtime_install_start"] {
+            assert!(WORKSPACE_RPC_METHODS.contains(&method));
+            assert_eq!(rpc_timeout_for_method(method), IO_RPC_TIMEOUT);
+        }
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
         assert!(rpc_timeout_for_method("proactive_revision") > LONG_RPC_TIMEOUT);

@@ -50,7 +50,8 @@ export function beginFirstUse(
     }
   }
   const runtimeProviderId = typeof args.runtimeProviderId === "string" ? args.runtimeProviderId.trim() : "";
-  if (!runtimeProviderId || !workspace.findProvider(runtimeProviderId)?.available) {
+  const provider = runtimeProviderId && workspace.findProvider(runtimeProviderId);
+  if (!provider || !provider.available) {
     throw new Error("当前执行引擎不可用，请重新检查。");
   }
   if (runtimeProviderId === KEYLINE_RUNTIME_ID && !cloud.getStatusSnapshot().signedIn) {
@@ -67,11 +68,14 @@ export function beginFirstUse(
   const roleTitle = draft.roleTitle?.trim() ?? "";
   const description = draft.description.trim();
   const avatar = firstPartnerAvatar(draft.appearanceId);
+  const model = provider.preset === "codebuddy" && typeof args.model === "string" ? args.model.trim() : "";
+  if (model.length > 256 || /[\x00-\x1f]/.test(model)) throw new Error("请重新选择 WorkBuddy 模型。");
   const org = target ?? workspace.upsertOrganization({
     name: en ? "My Keyline" : "我的 Keyline", slug: "personal", activate: true,
   });
   const agent = workspace.upsertAgent({
     orgId: org.id, name, roleTitle, description, avatar, runtimeProviderId,
+    ...(model ? { runtimeOverride: { model } } : {}),
     systemPrompt: en
       ? `You are ${name}${roleTitle ? `, the user's ${roleTitle}` : ""}. Help the user with the following request.\n${description}\nUnderstand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission.`
       : `你是「${name}」${roleTitle ? `，担任${roleTitle}` : ""}。请按用户的以下期望提供帮助。\n${description}\n先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。`,

@@ -28,6 +28,8 @@ test("npm global and local Windows shims resolve to a direct Node entry", () => 
   assert.equal(nodeShimTarget(win32.join(root, "cli.cmd"), global), expected);
   assert.equal(nodeShimTarget(win32.join(root, "node_modules", ".bin", "cli.cmd"), local), expected);
   assert.equal(nodeShimTarget(win32.join(root, "other.cmd"), "echo hello %*"), undefined);
+  const buddy = String.raw`@tencent-ai\codebuddy-code\bin\codebuddy`;
+  assert.equal(nodeShimTarget(win32.join(root, "codebuddy.cmd"), global.replace(target, buddy)), win32.join(root, "node_modules", buddy));
 });
 
 test("Only ordinary Win32 drive paths lose the verbatim prefix", () => {

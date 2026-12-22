@@ -1256,6 +1256,8 @@ export interface RuntimeLoginJob {
   commandLine: string;
   status: "running" | "succeeded" | "failed" | "cancelled";
   authUrl?: string;
+  /** This CLI launches the browser itself. The URL is for manual reopening only. */
+  opensBrowser?: boolean;
   deviceCode?: string;
   qrDataUrl?: string;
   logs: string[];
