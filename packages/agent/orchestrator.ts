@@ -18,9 +18,11 @@ import type { BackgroundTaskInput } from "./background-store.ts";
 import {
   buildMatterRelayChain,
   computeMatterRelayWaveState,
+  findPendingRelayReturn,
   findRelayInfoForTask,
   findRelayUserInstruction,
   formatRelayHopGuidance,
+  isAsyncFollowupRequestId,
   isDirectMentionFanoutRequestId,
   isRelayTaskRequestId,
   MATTER_RELAY_INTENT_LABELS,
@@ -49,8 +51,8 @@ export interface OrchestratorCallbacks {
     reason: string,
     opts?: { failedTaskId?: string; excludeTaskId?: string },
   ) => number;
-  getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string }>;
-  getActiveWakeupWatchesForMatter?: (rootTaskId: string) => Array<{ watchId: string; label: string; kind: string }>;
+  getActiveAsyncCommandsForMatter?: (rootTaskId: string) => Array<{ jobId: string; label: string; taskId?: string }>;
+  getActiveWakeupWatchesForMatter?: (rootTaskId: string) => Array<{ watchId: string; label: string; kind: string; taskId?: string }>;
   onMatterCompletedForWatchers?: (completedMatterId: string) => void;
   onApprovalCreated?: (approval: ApprovalRequest) => void;
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
@@ -854,6 +856,7 @@ export class TeamOrchestrator {
       priorityBoost?: number;
       startPartnerContinuation?: boolean;
       triggerMeta?: Record<string, unknown>;
+      asyncSourceTaskId?: string;
       assigneeAgentId?: string;
       titlePrefix?: string;
       requestId?: string;
@@ -886,6 +889,11 @@ export class TeamOrchestrator {
       : matterOwnerProfile;
     const matterOwnerName = matterOwnerProfile?.name ?? matterOwnerId;
     const assigneeName = assigneeProfile?.name ?? ownerAgentId;
+    const asyncSourceTaskId = options?.asyncSourceTaskId;
+    const resumedRelay = asyncSourceTaskId && asyncSourceTaskId !== rootId
+      ? findPendingRelayReturn(this.store.workspace.listMatterRelayMail(rootId), asyncSourceTaskId, ownerAgentId)
+      : undefined;
+    const returnTo = resumedRelay?.returnToAgentId && this.store.workspace.findAgent(resumedRelay.returnToAgentId);
 
     const previousConclusion = this.buildRecentGroupTurnsDigest(rootId, matter);
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
@@ -906,7 +914,9 @@ export class TeamOrchestrator {
       ...(docs.length > 0
         ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
-      isInterveningPartner
+      resumedRelay && returnTo
+        ? `继续完成原交接「${resumedRelay.subject}」。${resumedRelay.nextAction ?? ""}本步完成后系统会自动交回「${returnTo.name}」，无需手动交回。请直接向该伙伴说明结果、依据和待办。`
+        : isInterveningPartner
         ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，直接完成用户点名交给你的工作。用户只要求检查时，说明发现、依据和未能核实的部分，不要自行修改或再次转交。用户已授权修正时，说明改动与验证结果。若因缺少 Keyline 宿主权限（如小工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
         : `请你作为任务负责人响应用户的最新消息：动手前先快速对照「原始任务要求」与「当前任务概览」，若新消息明显偏离当前任务目标且需要多步执行、改代码或独立跟踪（而非同目标延伸、关联根因排查或简短顺口插问），先停手不动当前工作区，简短说明差异并给出含 \`splitMatter\` 主按钮与「就在本任务继续」次按钮的 \`\`\`a2ui 分流建议卡；若属于当前任务目标范围（或用户已明确要求在当前任务继续），直接处理。只检查时给出结论和依据，按授权范围修改。仅在用户要求协作或缺少必要专长、工具或通道时再通过 \`team_handoff\` 或 \`team_plan_subtasks\` 邀请合适的伙伴，避免重复派单。缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`,
     ];
@@ -950,6 +960,7 @@ export class TeamOrchestrator {
       ...(followupArtifactIds.length > 0 ? { artifactIds: followupArtifactIds } : {}),
       metadata: {
         ...(options?.triggerMeta ?? {}),
+        ...(asyncSourceTaskId ? { asyncSourceTaskId } : {}),
         followupTaskId: followup.id,
         ...(!options?.assigneeAgentId?.trim() ? { followMatterOwner: true } : {}),
         ...(priorDisposition === "closed" || priorDisposition === "waiting" ? { priorDisposition } : {}),
@@ -1181,11 +1192,10 @@ export class TeamOrchestrator {
     }
   }
 
-  getMatterRelayWaveState(rootTaskId: string): MatterRelayWaveState {
+  getMatterRelayWaveState(rootTaskId: string, mails = this.store.workspace.listMatterRelayMail(rootTaskId)): MatterRelayWaveState {
     const matter = this.store.background.task(rootTaskId);
     const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
     const channel = this.store.workspace.getChannel(channelId);
-    const mails = this.store.workspace.listMail({ rootTaskId: matter.id, limit: 200 });
     return computeMatterRelayWaveState({
       matter,
       mails,
@@ -1270,7 +1280,8 @@ export class TeamOrchestrator {
       || (params.intent !== "collaborate" && params.intent !== "revision"))) {
       throw new Error("移交负责人适用于活跃任务的协作或修改交接，请选择另一位伙伴并省略自动回传。");
     }
-    const waveState = this.getMatterRelayWaveState(rootId);
+    const waveMails = this.store.workspace.listMatterRelayMail(rootId);
+    const waveState = this.getMatterRelayWaveState(rootId, waveMails);
 
     if (autoWake && waveState.nextHop > waveState.maxHops) {
       throw new Error(
@@ -1289,7 +1300,6 @@ export class TeamOrchestrator {
     let wakeTask: BackgroundTaskInput | undefined;
     if (autoWake) {
       const docs = this.store.workspace.listDocuments({ rootTaskId: rootId, limit: 5 });
-      const waveMails = this.store.workspace.listMail({ rootTaskId: rootId, limit: 200 });
       const relayChain = buildMatterRelayChain({
         mails: waveMails,
         waveId: waveState.waveId,
@@ -1928,8 +1938,8 @@ export class TeamOrchestrator {
   private static readonly MAX_WAVE_CONVERGENCE_ROUNDS = 3;
 
   private resolveWaveSynthesisPlan(rootTaskId: string, updated: BackgroundTask, subtasks: BackgroundTask[]) {
-    const waveState = this.getMatterRelayWaveState(rootTaskId);
-    const waveMails = this.store.workspace.listMail({ rootTaskId, limit: 200 });
+    const waveMails = this.store.workspace.listMatterRelayMail(rootTaskId);
+    const waveState = this.getMatterRelayWaveState(rootTaskId, waveMails);
     const waveBossMail = waveState.waveId !== rootTaskId
       ? waveMails.find((m) => m.id === waveState.waveId)
       : undefined;
@@ -2917,7 +2927,7 @@ export class TeamOrchestrator {
       }
     } else if (isReview) {
       this.maybeHandleRelayTurnCompletion(rootId, task, resultText, { treatAsReview: true });
-    } else if (isFollowup) {
+    } else if (isFollowup && !this.maybeHandleRelayTurnCompletion(rootId, task, resultText)) {
       const matter = this.store.background.findTask(rootId);
       const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 1 });
       if (matter && matter.matterPhase !== "cancelled" && pendingDecisions.length === 0) {
@@ -3142,7 +3152,7 @@ export class TeamOrchestrator {
   }
 
   /**
-   * Handle completion of a relay-spawned subtask or review turn:
+   * Handle a relay subtask, a review, or their host-triggered continuation:
    * - Respect pending boss escalations or newly dispatched downstream relays/subtasks.
    * - If the incoming relay declared `returnToAgentId` (and the partner didn't hand off further),
    *   automatically return control to `returnToAgentId` within the wave hop budget.
@@ -3157,9 +3167,12 @@ export class TeamOrchestrator {
   ): boolean {
     const isReview = Boolean(opts?.treatAsReview || task.taskKind === "review");
     const reqId = this.store.background.getTaskRequestId(task.id);
-    const mails = this.store.workspace.listMail({ rootTaskId: rootId, limit: 200 });
+    const isFollowup = task.taskKind === "followup";
+    if (isFollowup && !isAsyncFollowupRequestId(reqId)) return false;
+    const mails = this.store.workspace.listMatterRelayMail(rootId);
     const relayInfo = findRelayInfoForTask(mails, task.id);
-    const isRelayTurn = isReview || Boolean(relayInfo) || isRelayTaskRequestId(reqId);
+    const pendingReturn = findPendingRelayReturn(mails, task.id, task.assigneeAgentId);
+    const isRelayTurn = isFollowup ? Boolean(pendingReturn) : isReview || Boolean(relayInfo) || isRelayTaskRequestId(reqId);
     if (!isRelayTurn) return false;
 
     this.store.recomputeMatterProgress(rootId);
@@ -3183,6 +3196,48 @@ export class TeamOrchestrator {
       ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
       : (isReview ? "复核伙伴" : "协同伙伴");
 
+    // The scheduler serializes replies to a busy caller. Parallel relays and
+    // unrelated watches keep the Matter open but must not swallow this return.
+    const waitingForTurn = pendingReturn && hasLiveWork && [
+      ...this.store.background.listRunningConversationTaskIds(rootId),
+      ...this.store.background.listQueuedConversationTaskIds(rootId),
+    ].some(id => {
+      if (id === task.id || id === pendingReturn.sourceTaskId) return false;
+      if (pendingReturn.includesTask(id)) return true;
+      // Preserve the existing guard for planned work, recovery and user turns.
+      return !findRelayInfoForTask(mails, id) && !isAsyncFollowupRequestId(this.store.background.getTaskRequestId(id));
+    });
+    if (
+      pendingReturn?.returnToAgentId
+      && pendingReturn.returnToAgentId !== task.assigneeAgentId
+      && !waitingForTurn
+      && ![...activeAsyncCommands, ...activeWakeupWatches].some(work => !work.taskId || pendingReturn.includesTask(work.taskId))
+    ) {
+      const returnTarget = this.store.workspace.findAgent(pendingReturn.returnToAgentId);
+      const senderId = task.assigneeAgentId ?? matter.ownerAgentId ?? matter.assigneeAgentId;
+      if (returnTarget && !returnTarget.archived && senderId && senderId !== returnTarget.id) {
+        const waveState = this.getMatterRelayWaveState(rootId, mails);
+        if (waveState.nextHop <= waveState.maxHops) {
+          this.dispatchMatterHandoff({
+            channelId: task.channelId ?? matter.channelId ?? DEFAULT_CHANNEL_ID,
+            rootTaskId: rootId,
+            sourceTaskId: task.id,
+            fromAgentId: senderId,
+            toAgentId: returnTarget.id,
+            subject: `回传结果：${boundText(pendingReturn.subject || task.title, 72)}`,
+            summary: `伙伴「${actorName}」已完成你委托的事项，以下是对方在任务群聊中的完整汇报：\n\n${boundText(resultText?.trim() || "已完成委托事项。", 6_000)}`,
+            nextAction: "请结合上述回传结果继续推进后续步骤并向用户完成收口交付；若外部已触达且需等待审批通过、对方回复或状态变化，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑；仅在实在找不到任何可检测、可订阅或可复检机制时，才汇报触达详情并在末尾推进卡中设置 waitMatter。",
+            intent: "report_back",
+            freshContext: false,
+            autoWake: true,
+            autoReturn: true,
+            deferTick: true,
+          });
+          return true;
+        }
+      }
+    }
+
     if (hasLiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
       this.store.updateMatterMeta(rootId, {
         matterPhase: "running",
@@ -3198,37 +3253,6 @@ export class TeamOrchestrator {
             : {})),
       });
       return true;
-    }
-
-    // Automatic callback to `returnToAgentId` when requested by the caller and not already an auto-return leg.
-    if (
-      relayInfo?.returnToAgentId
-      && !relayInfo.autoReturn
-      && relayInfo.returnToAgentId !== task.assigneeAgentId
-    ) {
-      const returnTarget = this.store.workspace.findAgent(relayInfo.returnToAgentId);
-      const senderId = task.assigneeAgentId ?? matter.ownerAgentId ?? matter.assigneeAgentId;
-      if (returnTarget && !returnTarget.archived && senderId && senderId !== returnTarget.id) {
-        const waveState = this.getMatterRelayWaveState(rootId);
-        if (waveState.nextHop <= waveState.maxHops) {
-          this.dispatchMatterHandoff({
-            channelId: task.channelId ?? matter.channelId ?? DEFAULT_CHANNEL_ID,
-            rootTaskId: rootId,
-            sourceTaskId: task.id,
-            fromAgentId: senderId,
-            toAgentId: returnTarget.id,
-            subject: `回传结果：${boundText(relayInfo.subject || task.title, 72)}`,
-            summary: `伙伴「${actorName}」已完成你委托的事项，以下是对方在任务群聊中的完整汇报：\n\n${boundText(resultText?.trim() || "已完成委托事项。", 6_000)}`,
-            nextAction: "请结合上述回传结果继续推进后续步骤并向用户完成收口交付；若外部已触达且需等待审批通过、对方回复或状态变化，优先调用 `wakeup_watch_create` 挂载合适的长周期异步唤醒监听（轮询/外部消息订阅/回调信号/定时复检），命中后自动唤醒续跑；仅在实在找不到任何可检测、可订阅或可复检机制时，才汇报触达详情并在末尾推进卡中设置 waitMatter。",
-            intent: "report_back",
-            freshContext: false,
-            autoWake: true,
-            autoReturn: true,
-            deferTick: true,
-          });
-          return true;
-        }
-      }
     }
 
     const summaryLine = extractReadableSummary(resultText, 120)
