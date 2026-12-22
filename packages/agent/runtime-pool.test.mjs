@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { RUNTIME_CATALOG_BY_PRESET, getRuntimeMultiSlotSpec } from "./runtime-catalog.ts";
+import { RUNTIME_CATALOG_BY_PRESET, RUNTIME_ENGINE_CATALOG, getRuntimeMultiSlotSpec } from "./runtime-catalog.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import {
   DEFAULT_RUNTIME_PRESET_POOL_POLICY,
   RuntimePoolScheduler,
@@ -458,6 +459,68 @@ describe("RuntimePoolScheduler rotation & failover strategies", () => {
 });
 
 describe("AgentEngine multi-slot RPCs & lifecycle integration", () => {
+  it("rechecks manual commands without replacing missing paths with PATH or a sibling slot", async (t) => {
+    const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-path-");
+    const store = new AgentStore(dir);
+    onCleanup(() => store.close());
+    const engine = new AgentEngine(store, async () => ({}), () => {});
+    onCleanup(() => engine.close());
+    t.mock.method(engine.keylineAI, "auth", async () => ({ status: "unknown" }));
+
+    const windows = process.platform === "win32";
+    const file = windows ? "codex.cmd" : "codex";
+    const automatic = join(dir, file);
+    const missing = join(dir, "missing", file);
+    writeFileSync(automatic, windows ? "@echo off\r\necho automatic\r\n" : "#!/bin/sh\necho automatic\n", { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = dir + delimiter + path;
+    onCleanup(() => { process.env.PATH = path; });
+
+    // Keep the scan independent of other installed CLIs on this machine.
+    for (const entry of RUNTIME_ENGINE_CATALOG) {
+      if (entry.preset === "keyline" || entry.preset === "codex") continue;
+      store.workspace.upsertProvider({ ...entry, command: missing, config: { manualCommand: true } });
+    }
+    const primary = makeProvider("rt:codex", "codex", {
+      command: process.execPath, config: { manualCommand: true, model: "selected" },
+    });
+    const custom = makeProvider("rt:custom", "custom", { command: process.execPath });
+    await engine.handle("runtime_provider_upsert", custom);
+    await engine.handle("runtime_provider_upsert", primary);
+    const [checked] = await engine.handle("runtime_probe", { providerId: primary.id });
+    assert.equal(checked.provider.available, true);
+    const discover = async () => new Map((await engine.handle("runtime_discover", {})).map(p => [p.id, p]));
+    const initial = await discover();
+    assert.equal(initial.get(primary.id).command, process.execPath);
+    assert.equal(initial.get(primary.id).detectedVersion, process.version);
+    assert.deepEqual(initial.get(primary.id).config, primary.config);
+    assert.equal(initial.get(custom.id).available, true);
+
+    await engine.handle("runtime_provider_upsert", { ...checked.provider, command: missing });
+    const unavailable = (await discover()).get(primary.id);
+    assert.equal(unavailable.command, missing);
+    assert.equal(unavailable.available, false);
+    assert.equal(unavailable.detectedVersion, undefined);
+    await engine.handle("runtime_provider_upsert", { ...primary, command: dir });
+    const [directory] = await engine.handle("runtime_probe", { providerId: primary.id });
+    assert.equal(directory.provider.available, false);
+
+    // Clearing the explicit choice restores PATH discovery for the primary only.
+    await engine.handle("runtime_provider_upsert", { ...primary, config: {} });
+    const slot = await engine.handle("runtime_slot_create", {
+      preset: "codex", slotLabel: "Manual", authMode: "custom_env", command: missing,
+    });
+    const reset = await discover();
+    assert.equal(reset.get(primary.id).command, automatic);
+    assert.equal(reset.get(primary.id).detectedVersion, "automatic");
+    assert.equal(reset.get(slot.id).command, missing);
+    assert.equal(reset.get(slot.id).available, false);
+    const inherited = await engine.handle("runtime_slot_update", { providerId: slot.id, command: "codex" });
+    assert.equal(inherited.config.manualCommand, undefined);
+    assert.equal(inherited.command, automatic);
+    assert.equal(inherited.available, true);
+  });
+
   it("creates, updates, reorders, authenticates, clears cooldown, and cleanly migrates on slot deletion", async () => {
     const dir = mkdtempSync(join(tmpdir(), "keyline-slot-rpc-"));
     const fakeCli = join(dir, "fake-cli.mjs");
