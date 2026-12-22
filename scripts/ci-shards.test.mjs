@@ -21,7 +21,7 @@ test("each required check waits for its platform's complete matrix and fails clo
     assert.equal(platform.strategy["fail-fast"], false);
     assert.equal(platform.needs, "plan");
     if (os === "macos") {
-      assert.equal(platform["runs-on"], "${{ matrix.lane == 'build' && 'macos-15-intel' || 'macos-26-intel' }}");
+      assert.equal(platform["runs-on"], "${{ matrix.lane == 'native' && 'macos-26-intel' || 'macos-15-intel' }}");
     } else {
       assert.equal(platform["runs-on"], "windows-latest");
     }

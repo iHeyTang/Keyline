@@ -38,9 +38,9 @@ jobs:
     needs: plan
     if: &run-checks ${{ !cancelled() && (needs.plan.result == 'success' || needs.plan.result == 'skipped') }}
     # Use the Intel pool for CI while the hosted Apple Silicon pool is saturated.
-    # Run the real AppKit window on 15; the 26 Intel image can hang at app launch.
+    # Keep the host on 26. Use 15 for regression and UI tests to avoid AppKit launch hangs.
     # The installer still compiles both architectures. Release builds have their own runners.
-    runs-on: ${{ matrix.lane == 'build' && 'macos-15-intel' || 'macos-26-intel' }}
+    runs-on: ${{ matrix.lane == 'native' && 'macos-26-intel' || 'macos-15-intel' }}
     strategy:
       fail-fast: false
       matrix:
