@@ -491,6 +491,7 @@ type TaskRailPopup = {
 
 export const TasksView = memo(function TasksView({
   matters,
+  providersById,
   recentBackgroundTasks,
   projects = [],
   playbooks = [],
@@ -570,6 +571,7 @@ export const TasksView = memo(function TasksView({
   emptyGuide,
 }: {
   matters: MatterSummary[];
+  providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
   recentBackgroundTasks: readonly BackgroundTask[];
   projects?: TaskProject[];
   playbooks?: QuickAction[];
@@ -1645,7 +1647,16 @@ export const TasksView = memo(function TasksView({
             <span className="pp-task-rail-meta-text">{subtitleText}</span>
           </span>
         </div>
-        {previewId && <TaskRailPreview id={previewId} matter={matter} project={project} subtitle={subtitleText} />}
+        {previewId && (
+          <TaskRailPreview
+            id={previewId}
+            matter={matter}
+            project={project}
+            subtitle={subtitleText}
+            agentsById={agentsById}
+            providersById={providersById}
+          />
+        )}
       </div>
     );
   };

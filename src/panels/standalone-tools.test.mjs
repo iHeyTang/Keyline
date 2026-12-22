@@ -84,7 +84,7 @@ test("task rail descriptions stay plain text for files, documents, approvals and
 
 test("the entire task row anchors a preview and the subtitle stays noninteractive", async () => {
   const { TasksView } = await views;
-  const project = { ...projects[0], color: "#a34c87", description: "本月品牌推广" };
+  const project = { ...projects[0], color: "#a34c87", description: "本月品牌推广", summary: "项目简介" };
   const subtitle = (overrides, projectId = project.id, projectFilter = "all") => {
     const html = render(TasksView, {
       projects: [project], projectFilter, onProjectFilterChange() {}, agents: [], schedules: [],
@@ -96,7 +96,7 @@ test("the entire task row anchors a preview and the subtitle stays noninteractiv
       }],
     });
     assert.match(html, /class="pp-task-rail-item keyline-tooltip-anchor"[^>]*data-placement="right"/);
-    const row = html.match(/class="pp-task-rail-title"[^>]*aria-describedby="([^"]+)"[\s\S]*?<span class="pp-task-rail-sub">(.*?)<\/span><\/div><div id="\1" class="keyline-tooltip pp-task-rail-preview" role="tooltip"[^>]*>(.*?)<\/div><\/div><\/div>/);
+    const row = html.match(/class="pp-task-rail-title"[^>]*aria-describedby="([^"]+)"[\s\S]*?<span class="pp-task-rail-sub">(.*?)<\/span><\/div><div id="\1" class="keyline-tooltip pp-task-rail-preview" role="group"[^>]*>(.*?)<\/div><\/div><\/div>/);
     assert.ok(row, "the keyboard target describes the same preview as the row");
     assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"/);
     return { sub: row[2], preview: row[3] };
@@ -111,7 +111,8 @@ test("the entire task row anchors a preview and the subtitle stays noninteractiv
     assert.match(sub, /^<span class="task-project-label"/);
     assert.ok(sub.includes(`--task-project-color:${project.color}`));
     assert.match(preview, /<strong class="task-project-heading"[^>]*>.*三月活动<\/strong>/);
-    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + project.description + "制作图册整理并排版定帧图" + expected);
+    assert.doesNotMatch(preview, /本月品牌推广|项目简介/);
+    assert.equal(preview.replace(/<[^>]+>/g, ""), project.name + "制作图册整理并排版定帧图" + expected);
     assert.equal(sub.replace(/<[^>]+>/g, "").match(/三月活动/g)?.length, 1);
     assert.doesNotMatch(sub, /<(?:button|a)\b|role="(?:button|link)"/);
     assert.equal(sub.match(/class="pp-task-rail-meta-text"[^>]*>([^<]*)</)?.[1], expected);
@@ -123,19 +124,45 @@ test("the entire task row anchors a preview and the subtitle stays noninteractiv
   assert.doesNotMatch(unassigned.sub + unassigned.preview, /task-project-label|三月活动/);
 });
 
-test("usage shows exact tokens by engine and partner, and distinguishes missing reports from zero", async () => {
+test("usage defaults to engine logos, keeps partner names in their own view and flags missing reports", async () => {
   const { TaskUsageSummary } = await views;
   const usage = { durationMs: 0, totalTokens: 0, byProvider: [], byAgent: [], unreportedRuns: 0 };
-  const text = overrides => render(TaskUsageSummary, { usage: { ...usage, ...overrides } }).replace(/<[^>]+>/g, " ");
-  assert.match(text({}), /0 秒.*Token 总计\s+0/);
-  assert.match(text({ unreportedRuns: 1 }), /Token 总计\s+未上报/);
-  const partial = text({
-    durationMs: 151000, totalTokens: 13567, unreportedRuns: 2,
-    byProvider: [{ name: "Codex", tokens: 13567 }],
-    byAgent: [{ id: "a", name: "主程", tokens: 13000 }, { id: "b", name: "验收", tokens: 567 }],
+  const summary = overrides => render(TaskUsageSummary, {
+    usage: { ...usage, ...overrides },
+    agentsById: new Map([["a", { id: "a", name: "主程" }]]),
+    providersById: new Map([["p", { id: "p", name: "本地命令行", preset: "codex" }]]),
   });
-  assert.match(partial, /2 分 31 秒.*Token 总计\s+13,567.*引擎.*Codex\s+13,567/);
-  assert.match(partial, /伙伴.*主程\s+13,000.*验收\s+567.*2 次运行未上报/);
+  assert.match(summary({}), /0 秒.*Token 总计.*>0<\/span>/);
+  assert.match(summary({ unreportedRuns: 1 }), /Token 总计.*未上报/);
+  assert.doesNotMatch(summary({ unreportedRuns: 1 }), /keyline-segmented-capsule/);
+  const byAgent = [{ id: "a", tokens: 13000 }, { id: "b", name: "验收", tokens: 567 }];
+  const partial = summary({
+    durationMs: 151000, totalTokens: 13567, unreportedRuns: 2,
+    byProvider: [{ id: "p", tokens: 13567 }], byAgent,
+  });
+  assert.match(partial, /2 分 31 秒.*Token 总计.*title="13,567".*>13\.6K</);
+  assert.match(partial, /aria-pressed="true"[^>]*>引擎.*aria-pressed="false"[^>]*>伙伴/);
+  assert.match(partial, /<svg[^>]*fill="#10a37f".*本地命令行.*>13\.6K<.*2 次运行未上报/);
+  assert.doesNotMatch(partial, /主程|验收|pp-mofli-avatar/);
+  const partners = summary({ totalTokens: 13567, byAgent });
+  assert.match(partners, /pp-mofli-avatar.*主程.*>13K<.*验收.*>567</);
+});
+
+test("task token labels use compact K/M units and retain precise amounts on hover", async () => {
+  const { TaskUsageSummary } = await views;
+  for (const [totalTokens, label] of [
+    [400, "400"], [25000, "25K"], [999999, "1M"], [25000000, "25M"], [200692561, "200.7M"],
+  ]) {
+    const html = render(TaskUsageSummary, {
+      usage: { totalTokens, byAgent: [], byProvider: [{ name: "Antigravity CLI", tokens: totalTokens }] },
+      agentsById: new Map(),
+    });
+    assert.equal(html.split(`>${label}</span>`).length - 1, 2);
+    assert.equal(html.match(/class="pp-task-preview-tokens"/g)?.length, 2);
+    if (totalTokens >= 1000) {
+      assert.equal(html.split(`title="${totalTokens.toLocaleString("en-US")}"`).length - 1, 2);
+    }
+  }
 });
 
 test("each task rail row exposes only one More menu when actions are available", async () => {

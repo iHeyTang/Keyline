@@ -7322,6 +7322,7 @@ export function AgentWorkspaceWindow({
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && (
           <TasksView
             matters={matters}
+            providersById={providersById}
             recentBackgroundTasks={bundle.allTasks ?? []}
             projects={projects}
             playbooks={agentPlaybooks}
