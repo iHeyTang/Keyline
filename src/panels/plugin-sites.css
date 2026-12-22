@@ -12,8 +12,11 @@
   color: var(--pp-ink);
   min-width: 0;
 }
-.eb-website:hover, .eb-website:focus-within {
+.eb-website:hover {
   border-color: color-mix(in srgb, var(--keyline-accent) 40%, transparent);
+}
+.eb-website:focus-within {
+  background-color: var(--keyline-state-focus);
 }
 .eb-website button {
   font: inherit;

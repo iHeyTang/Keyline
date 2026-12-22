@@ -316,9 +316,8 @@
 .m-account-row:focus-visible,
 .m-account-signout:focus-visible,
 .m-preference-choice:focus-visible,
-.m-appearance-option:focus-visible {
-  outline: 2px solid var(--m-accent);
-  outline-offset: -2px;
+.m-appearance-option:focus-visible:not([aria-pressed="true"]) {
+  background-color: var(--keyline-state-focus);
 }
 
 @media (hover: hover) {

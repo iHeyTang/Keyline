@@ -89,11 +89,6 @@
   color: var(--keyline-text-secondary);
   opacity: 1;
 }
-.kl-team-invite input:focus {
-  outline: 0;
-  border-color: var(--keyline-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent) 12%, transparent);
-}
 .kl-team-invite input[aria-invalid="true"] {
   border-color: var(--keyline-danger, #d14136);
 }

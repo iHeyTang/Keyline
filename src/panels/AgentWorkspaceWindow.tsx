@@ -7249,7 +7249,6 @@ export function AgentWorkspaceWindow({
             orgId={activeOrg?.id}
             providers={bundle?.providers ?? []}
             cloudStatus={cloudStatus}
-            onJoin={() => setJoinSpaceModal({ open: true })}
             onOpenTeams={openTeams}
             onResumeCreation={firstPartnerTask ? () => void focusCreatedMatter(firstPartnerTask) : undefined}
             legacy={activeOrg && !computerMenu && !workstationOffline ? {

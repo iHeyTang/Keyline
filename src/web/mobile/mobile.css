@@ -1429,8 +1429,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-trace-toggle.is-inline:focus-visible {
-  outline: 2px solid var(--m-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 @container m-trace-header (max-width: 330px) {
@@ -1709,7 +1708,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-composer-box:focus-within {
   background: var(--m-canvas);
-  border-color: color-mix(in srgb, var(--m-text) 28%, transparent);
 }
 
 .m-composer-attach-btn {
@@ -2038,10 +2036,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   outline: none;
 }
 
-.m-approval-note-input:focus {
-  border-color: color-mix(in srgb, var(--m-text) 35%, transparent);
-}
-
 .m-approval-actions {
   display: grid;
   grid-template-columns: 1fr 1.35fr;
@@ -2302,7 +2296,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-input:focus,
 .m-textarea:focus {
-  border-color: color-mix(in srgb, var(--m-text) 32%, transparent);
   background: var(--m-canvas);
 }
 

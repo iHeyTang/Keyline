@@ -692,7 +692,7 @@
 }
 
 .dispatch-destination select:focus-visible {
-  outline: 2px solid var(--dl-live);
+  background-color: var(--keyline-state-focus);
 }
 
 .dispatch-destination-error {
@@ -1518,10 +1518,6 @@
   color: var(--dl-ink);
   font-size: 12.5px;
   outline: none;
-}
-
-.dispatch-playbook-var-row input:focus {
-  border-color: var(--dl-live);
 }
 
 .dispatch-playbook-vars-foot {

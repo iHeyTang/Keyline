@@ -12,8 +12,7 @@
   font-size: var(--keyline-font-size-body);
 }
 .keyline-input:focus-visible, .keyline-input:focus-within {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
 }
 .keyline-input > :where(input, textarea) {
   min-inline-size: 0;
@@ -95,8 +94,7 @@
 .keyline-switch:disabled { opacity: .56; cursor: default; }
 
 .keyline-switch:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 2px;
+  scale: 1.12;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -118,5 +116,4 @@
     box-shadow: inset 0 0 0 1px GrayText;
   }
   .keyline-switch:disabled::before { background: GrayText; }
-  .keyline-switch:focus-visible { outline-color: Highlight; }
 }

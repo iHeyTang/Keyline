@@ -162,7 +162,7 @@ test("the welcome shows the selected appearance before confirmation and works wi
   const { click, find, saved } = mount();
   await click("登录 Keyline");
   assert.ok(find("先跟它聊聊吧"));
-  assert.ok(find("名字和分工以后都能改，默认对接人也能换。"));
+  assert.ok(find("以后有事就先找它。这里填的都能改，想换个伙伴也行。"));
   assert.equal(find("first-partner-name").value, "大管家");
   assert.ok(find(p => Array.isArray(p.children) && p.children.includes("个人 AI 额度剩余 50%")));
   assert.equal(find("猫咪团子")["aria-pressed"], true);

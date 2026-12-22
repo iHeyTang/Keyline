@@ -439,10 +439,6 @@
   outline: none;
 }
 
-.dp-mini-input:focus {
-  border-color: var(--keyline-status-info, #3b82f6);
-}
-
 .dp-mini-send-btn {
   appearance: none;
   flex: none;

@@ -101,7 +101,7 @@ html[data-web-mobile-pwa="true"] .kl-notice-stack {
 
 .kl-notice-close { width: 24px; }
 .kl-notice button:hover { background: var(--keyline-state-hover); color: var(--keyline-text-primary); }
-.kl-notice button:focus-visible { outline: 2px solid var(--keyline-accent); }
+.kl-notice button:focus-visible { background-color: var(--keyline-state-focus); }
 
 .kl-notice-progress {
   position: absolute;

@@ -769,10 +769,6 @@
   outline: none;
 }
 
-.context-inline-tweak-input:focus {
-  border-color: var(--ctx-hairline-strong);
-}
-
 .context-inline-tweak-send {
   appearance: none;
   height: 28px;
@@ -947,10 +943,6 @@
   transition: border-color 110ms ease, background-color 110ms ease;
 }
 
-.context-bg-input:focus {
-  border-color: color-mix(in srgb, var(--ctx-ink) 32%, transparent);
-}
-
 .context-bg-input::placeholder {
   color: var(--ctx-ink-faint);
 }
@@ -999,10 +991,6 @@
 
 .context-bg-owner-select:hover:not(:disabled) {
   background-color: var(--ctx-tile-hover);
-}
-
-.context-bg-owner-select:focus-visible, .context-bg-materials input:focus-visible {
-  outline: 2px solid var(--ctx-live);
 }
 
 .context-bg-owner-select:disabled {

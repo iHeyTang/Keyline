@@ -40,7 +40,7 @@ test("file chooser delivers both legacy JSON and an intact binary backup", async
   assert.deepEqual(Buffer.from(backup.base64, "base64"), bytes);
 });
 
-test("one first screen for every account, with local-only choices and invitation entry visible", async () => {
+test("desktop and web welcome keep setup and team management separate from team invitations", async () => {
   const require = createRequire(import.meta.url);
   const result = await build({
     entryPoints: [fileURLToPath(new URL("./FirstUseStage.tsx", import.meta.url))],
@@ -56,6 +56,7 @@ test("one first screen for every account, with local-only choices and invitation
     }],
   });
   const { FirstUseStage } = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64"));
+  const invitation = /团队邀请|加入团队|team invitation|join a team/i;
   for (const providers of [[], [cloud], [cloud, local, { ...local, id: "rt:claude" }]]) {
     for (const signedIn of [false, true]) {
       const html = renderToStaticMarkup(React.createElement(FirstUseStage, { providers, cloudStatus: { ...newUser, signedIn } }));
@@ -64,7 +65,7 @@ test("one first screen for every account, with local-only choices and invitation
       assert.match(html, /使用内置 AI，或打开其他电脑的工作台|Use built-in AI or access another computer/);
       assert.doesNotMatch(html, /确认创建|Confirm creation/);
       assert.match(html, /选择本机 CLI|Choose a local CLI/);
-      assert.match(html, /我有团队邀请|I have a team invitation/);
+      assert.doesNotMatch(html, invitation);
       assert.match(html, /导入备份|Import backup/);
       assert.doesNotMatch(html, /云同步|双向同步|workspace_sync_|创建组织|创建你的第一个组织|添加首位伙伴|Create organization/);
       if (providers.length > 1) assert.match(html, /已发现 2 个|2 found/);
@@ -89,11 +90,19 @@ test("one first screen for every account, with local-only choices and invitation
     const browser = renderToStaticMarkup(React.createElement(FirstUseStage, {
       providers: [local], cloudStatus: { ...newUser, signedIn: true }, onOpenTeams: () => {},
     }));
-    assert.match(browser, /我有团队邀请|I have a team invitation/);
+    assert.doesNotMatch(browser, invitation);
     assert.match(browser, /团队管理|Manage teams/);
+    const inactive = renderToStaticMarkup(React.createElement(FirstUseStage, {
+      providers: [], cloudStatus: { ...newUser, signedIn: true, personalCloudEnabled: false }, onOpenTeams: () => {},
+    }));
+    assert.match(inactive, /个人云服务未开通|Personal cloud is inactive/);
+    assert.match(inactive, /团队管理|Manage teams/);
+    assert.match(inactive, /查看我的设备|My devices/);
+    assert.doesNotMatch(inactive, invitation);
     const noTeam = renderToStaticMarkup(React.createElement(FirstUseStage, {
       providers: [], cloudStatus: { ...newUser, signedIn: true },
     }));
+    assert.doesNotMatch(noTeam, invitation);
     assert.match(noTeam, /权益与用量|Benefits &amp; Usage/);
     assert.doesNotMatch(noTeam, /团队管理|Manage teams/);
     assert.match(browser, /查看我的设备|My devices/);

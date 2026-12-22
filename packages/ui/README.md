@@ -25,7 +25,7 @@
 | 弹出面板、系统对话框 | `keyline-popover-surface`、`keyline-dialog-surface` |
 | 错误提示、删除操作 | `keyline-error-text`、`keyline-button[data-destructive]` |
 
-文字使用 `--keyline-font-sans` 或 `--keyline-font-mono`；字号从 `--keyline-font-size-micro` 到 `--keyline-font-size-heading`。常规和长文行高分别使用 `--keyline-line-height-body` 和 `--keyline-line-height-reading`。自绘交互使用 `--keyline-state-hover`、`--keyline-state-selected`、`--keyline-state-focus` 和 `--keyline-focus-ring`。语义色入口为 `--keyline-status-error`、`--keyline-status-destructive`、`--keyline-status-warning`、`--keyline-status-success`、`--keyline-status-info` 和 `--keyline-status-purple`。
+文字使用 `--keyline-font-sans` 或 `--keyline-font-mono`；字号从 `--keyline-font-size-micro` 到 `--keyline-font-size-heading`。常规和长文行高分别使用 `--keyline-line-height-body` 和 `--keyline-line-height-reading`。自绘交互使用 `--keyline-state-hover`、`--keyline-state-selected` 和 `--keyline-state-focus`。键盘聚焦时用底色或文字下划线提示位置，输入框保留光标。控件和外层容器都不要添加聚焦描边或环形阴影。选中态和错误提示独立保留。语义色入口为 `--keyline-status-error`、`--keyline-status-destructive`、`--keyline-status-warning`、`--keyline-status-success`、`--keyline-status-info` 和 `--keyline-status-purple`。
 
 控件内边距和间距使用 `--keyline-space-2` 到 `--keyline-space-24` 的间距刻度。字重按 `regular`、`medium`、`semibold`、`bold` 四级取用。带语法叠层的编辑器可用 `--keyline-text-selection` 绘制选区。
 
