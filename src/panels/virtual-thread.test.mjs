@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rowAtOffset, threadLayout, threadWindow } from "./virtual-thread.ts";
+import { rowAtOffset, threadLayout, threadWindow, windowTop } from "./virtual-thread.ts";
 import { matterThreadRows } from "./matter-thread-rows.ts";
 
 const rows = Array.from({ length: 2000 }, (_, n) => ({ key: String(n), estimate: n % 2 ? 190 : 84 }));
@@ -50,4 +50,38 @@ test("virtual rows skip hidden events and distinguish a loaded prompt from an un
   assert.equal(visible.find(row => row.taskId === "root").key, "root-report");
   assert.equal(visible.find(row => row.taskId === "followup").key, "reply");
   assert.equal(matterThreadRows([], presentations, "root", false).length, 0);
+});
+
+test("adjacent assistant spacing remains stable when the previous row leaves the virtual window", () => {
+  const items = Array.from({ length: 20 }, (_, i) => ({
+    kind: "entry", entry: { kind: "timeline", item: { id: String(i) } },
+  }));
+  const presentations = new Map(items.map(({ entry }) => [entry.item.id, { kind: "followup" }]));
+  presentations.set("4", { kind: "hidden" });
+  presentations.set("7", { kind: "user_bubble" });
+  const data = matterThreadRows(items, presentations, "root", false);
+  const sizes = new Map(data.map(r => [r.key, 100 + (r.spaceBefore ? 18 : 0)]));
+  assert.equal(sizes.get("0"), 100);
+  assert.equal(sizes.get("5"), 118);
+  assert.equal(sizes.get("8"), 100);
+  const layout = threadLayout(data, sizes, 22);
+  const before = threadWindow(layout, 590, 400);
+  const after = threadWindow(layout, 608, 400);
+  assert.equal(before.start, 0);
+  assert.equal(after.start, 1);
+  assert.equal(data.slice(after.start, after.end)[0].spaceBefore, true);
+  const anchor = { key: "5", top: layout.offsets[layout.indices.get("5")] - 608 };
+  assert.deepEqual(threadWindow(layout, windowTop(layout, 400, anchor), 400), after);
+});
+
+test("navigation to a clamped edge and measurement converge on the same render window", () => {
+  const data = rows.slice(0, 20);
+  const layout = threadLayout(data, new Map(), 22);
+  for (const key of ["0", "1", "18", "19"]) {
+    const y = windowTop(layout, 400, null, key);
+    assert.ok(y >= 0 && y <= layout.total - 400);
+    const i = rowAtOffset(layout.offsets, y);
+    const actual = { key: data[i].key, top: layout.offsets[i] - y };
+    assert.deepEqual(threadWindow(layout, y, 400), threadWindow(layout, windowTop(layout, 400, actual), 400));
+  }
 });

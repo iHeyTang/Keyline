@@ -271,3 +271,15 @@ test("approaching from the newer page keeps its first row in place and respects 
   streamEl.scroll();
   assert.equal(calls, 1);
 });
+
+test("the history loader and message window cannot reuse the same React key on task switches", () => {
+  const view = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const keyOf = name => {
+    const start = view.indexOf("<" + name);
+    const tag = view.slice(start, view.indexOf(">", start));
+    const key = tag.match(/\bkey=\{([^\s]+)\}/)?.[1];
+    assert.ok(key, name + " must reset on a task switch");
+    return key;
+  };
+  assert.notEqual(keyOf("ConversationHistoryTop"), keyOf("VirtualThread"));
+});

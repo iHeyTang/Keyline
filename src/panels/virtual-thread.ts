@@ -4,6 +4,7 @@ export interface VirtualRow {
   key: string;
   estimate: number;
   promptId?: string;
+  spaceBefore?: boolean;
   taskId?: string;
 }
 
@@ -39,4 +40,15 @@ export function threadWindow(layout: ReturnType<typeof threadLayout>, top: numbe
   const start = rowAtOffset(offsets, top - buffer);
   const end = Math.min(count, rowAtOffset(offsets, top + height + buffer) + 1);
   return { start, end, before: offsets[start]!, after: offsets[count]! - offsets[end]! };
+}
+
+// The browser can clamp a jump at either end of the stream. Use the same
+// bounded reading position for rendering and for checking the measured range.
+export function windowTop(layout: ReturnType<typeof threadLayout>, height: number, anchor: RowAnchor | null, focusKey?: string) {
+  const focus = focusKey ? layout.indices.get(focusKey) : undefined;
+  const position = anchor && layout.indices.get(anchor.key);
+  const bottom = Math.max(0, layout.total - height);
+  const top = focus !== undefined ? layout.offsets[focus]! - Math.min(100, height * 0.22)
+    : position != null && anchor ? layout.offsets[position]! - anchor.top : bottom;
+  return Math.max(0, Math.min(top, bottom));
 }

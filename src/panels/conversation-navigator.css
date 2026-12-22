@@ -136,7 +136,6 @@
   min-width: 0;
 }
 
-.pp-virtual-thread > [data-virtual-key]:has(> .pp-assistant-msg:not([data-turn-segment="true"]))
-  + [data-virtual-key]:has(> .pp-assistant-msg:not([data-turn-segment="true"])) {
+.pp-virtual-thread > [data-space-before="true"] {
   padding-block-start: 18px;
 }

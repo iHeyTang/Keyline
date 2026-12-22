@@ -1,6 +1,6 @@
 import { useLayoutEffect, useReducer, useRef, type ReactNode } from "react";
 import type { ConversationStreamScrollController } from "./conversation-stream-scroll";
-import { rowAtOffset, threadLayout, threadWindow, type RowAnchor, type VirtualRow } from "./virtual-thread";
+import { rowAtOffset, threadLayout, threadWindow, windowTop, type RowAnchor, type VirtualRow } from "./virtual-thread";
 
 interface ThreadProps<T extends VirtualRow> {
   rows: readonly T[];
@@ -19,12 +19,13 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
   const [, redraw] = useReducer(n => n + 1, 0);
   const layout = threadLayout(rows, sizes.current, viewport.current.gap);
   const { height, anchor } = viewport.current;
-  const focus = focusKey ? layout.indices.get(focusKey) : undefined;
-  const position = anchor && layout.indices.get(anchor.key);
   const inset = Math.min(100, height * 0.22);
-  const top = focus !== undefined ? layout.offsets[focus]! - inset
-    : position != null && anchor ? layout.offsets[position]! - anchor.top : layout.total - height;
+  const top = windowTop(layout, height, anchor, focusKey);
   const { start, end, before, after } = threadWindow(layout, top, height);
+
+  useLayoutEffect(() => {
+    if (focusKey) unpin();
+  }, [focusKey, unpin]);
 
   useLayoutEffect(() => {
     const root = list.current;
@@ -33,7 +34,23 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
     const elements = Array.from(root.children) as HTMLElement[];
     const byKey = new Map(elements.map(element => [element.dataset.virtualKey!, element]));
     let current = layout;
-    let scheduled = false;
+    // Measuring may change the range. Never recursively set state during
+    // layout, even when media or WebKit's fractional scroll position changes.
+    let frame: number | undefined;
+    const scheduleWindow = () => {
+      if (frame !== undefined) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        redraw();
+      });
+    };
+    const checkWindow = () => {
+      const next = threadWindow(current, windowTop(current, view.height, view.anchor, focusKey), view.height);
+      if (next.start !== start || next.end !== end ||
+          Math.abs(next.before - before) > 0.5 || Math.abs(next.after - after) > 0.5) {
+        scheduleWindow();
+      }
+    };
     const update = () => {
       const y = streamEl.getBoundingClientRect().top - root.getBoundingClientRect().top;
       let row = rowAtOffset(current.offsets, y);
@@ -45,11 +62,7 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         row = gapIndex + 1;
       }
       view.anchor = rows[row] ? { key: rows[row].key, top: current.offsets[row]! - y } : null;
-      const next = threadWindow(current, y, view.height);
-      if (!scheduled && (next.start !== start || next.end !== end || next.before !== before || next.after !== after)) {
-        scheduled = true;
-        redraw();
-      }
+      checkWindow();
     };
     const measure = () => {
       if (!root.clientWidth || !streamEl.clientHeight) return;
@@ -69,11 +82,10 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         }
       }
       if (changed) current = threadLayout(rows, sizes.current, gap);
-      if (current.offsets[start] !== before && !scheduled) {
+      if (Math.abs(current.offsets[start]! - before) > 0.5) {
         // A width change invalidates offscreen sizes. Rebuild the spacer
         // before reading a new anchor in the resized coordinate system.
-        scheduled = true;
-        redraw();
+        scheduleWindow();
         return;
       }
 
@@ -88,29 +100,26 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
       if (!focusKey && isPinned()) {
         // The shared scroll controller follows the bottom after this layout.
         view.anchor = null;
-        const next = threadWindow(current, current.total - view.height, view.height);
-        if (!scheduled && (next.start !== start || end !== rows.length || next.before !== before)) {
-          scheduled = true;
-          redraw();
-        }
+        checkWindow();
       } else update();
     };
-    if (focusKey) unpin();
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(streamEl);
     for (const element of elements) observer.observe(element);
     streamEl.addEventListener("scroll", update, { passive: true });
     return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
       observer.disconnect();
       streamEl.removeEventListener("scroll", update);
     };
-  }, [rows, layout, streamEl, isPinned, unpin, focusKey, inset, start, end, before, after]);
+  }, [rows, layout, streamEl, isPinned, focusKey, inset, start, end, before, after]);
 
   return (
     <div className="pp-virtual-thread" ref={list} style={{ paddingTop: before, paddingBottom: after }}>
       {rows.slice(start, end).map(row => (
-        <div className="pp-task-thread-inner" key={row.key} data-virtual-key={row.key} data-prompt-id={row.promptId}>
+        <div className="pp-task-thread-inner" key={row.key} data-virtual-key={row.key}
+          data-space-before={row.spaceBefore} data-prompt-id={row.promptId}>
           {children(row)}
         </div>
       ))}
