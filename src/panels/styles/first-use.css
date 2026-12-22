@@ -177,15 +177,13 @@
 }
 .kl-first-use .kl-partner-looks button {
   position: relative;
-  padding: 4px 0 8px;
+  padding: 4px 0;
   border-radius: 12px;
   min-width: 0;
   display: grid;
-  grid-template: auto 1fr / minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
 }
-.kl-partner-look-name { font-size: 12px; line-height: 16px; color: var(--start-muted); }
-.kl-partner-looks button[aria-pressed="true"] .kl-partner-look-name { color: inherit; font-weight: 550; }
 .kl-partner-looks .pp-mofli-avatar[data-size="lg"] {
   background: transparent;
   width: min(100%, 60px);
@@ -301,8 +299,6 @@
 @media (max-width: 410px) {
   .kl-partner-welcome .pp-mofli-avatar[data-size="hero"] { display: none; }
   .kl-partner-welcome { text-align: center; }
-  .kl-partner-look-name { display: none; }
-  .kl-first-use .kl-partner-looks button { padding-block: 4px; }
 }
 @media (max-height: 680px) {
   .kl-first-use[data-step="partner"] { padding-block: 38px 14px; }

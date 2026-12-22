@@ -81,6 +81,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const remaining = ai?.remainingPercent;
   const weeklyReset = ai?.resetPeriodDays === 7 ? ai.resetsAt : undefined;
   const [draft, setDraft] = useState(() => defaultFirstPartner(locale));
+  const [nameEdited, setNameEdited] = useState(false);
   const [engine, setEngine] = useState<FirstPartnerEngine>();
   const [file, setFile] = useState<BackupReview>();
   const [passphrase, setPassphrase] = useState("");
@@ -213,6 +214,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
       session.current++;
       setAccount(undefined);
       setDraft(defaultFirstPartner(locale));
+      setNameEdited(false);
       setEngine(undefined);
       setBenefits(undefined);
       setSelectedId("");
@@ -433,7 +435,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           <p>{engine.unverified
             ? tr("无法确认登录状态，请确保已在本机登录此 CLI。", "Sign-in could not be verified. Make sure you’re signed in to this CLI.")
             : tr("使用这台电脑上该 CLI 的账号和额度。", "Uses this CLI’s account and allowance on this computer.")}</p>}
-        onEdit={next => { setDraft(next); setError(""); }}
+        onEdit={({ suggestedName, ...changes }) => {
+          if (changes.name !== undefined) setNameEdited(true);
+          else if (!nameEdited && suggestedName) changes.name = suggestedName;
+          setDraft(current => ({ ...current, ...changes }));
+          setError("");
+        }}
         onChangeEngine={() => go("cli")} onConfirm={confirmPartner}
       />;
       case "account": return account && <>
