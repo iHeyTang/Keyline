@@ -27,6 +27,7 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
   const appearances = useMemo(() => FIRST_PARTNER_APPEARANCES.map(item => ({
     ...item, avatar: firstPartnerAvatar(item.id),
   })), []);
+  const selected = appearances.find(item => item.id === draft.appearanceId);
   const presets = [
     { label: tr("通用", "General"), text: defaultFirstPartner(locale).description },
     { label: tr("工作", "Work"), text: tr(
@@ -55,20 +56,24 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
   const issue = firstPartnerValidationError(draft, locale);
   const builtin = engine.provider.id === KEYLINE_RUNTIME.id;
   return <>
-    <h1>{workspaceName
-      ? tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })
-      : tr("创建你的第一位伙伴", "Create your first partner")}</h1>
-    <p>
-      {tr("先用默认设置就好，以后随时能改。", "Start with the defaults. You can edit them anytime.")}
-      <br />
-      {tr("它会是你的默认对接人，之后也能换成其他伙伴。", "This partner is your default contact. You can switch later.")}
-    </p>
+    <header className="kl-partner-welcome">
+      {selected && <PartnerAvatar mofliConfig={selected.avatar.mofli} size="hero" />}
+      <div>
+        {workspaceName && <span>{tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })}</span>}
+        <h1>{tr("先用起来，设置随时能改", "Start now, adjust anytime")}</h1>
+        <p>{tr(
+          "第一位伙伴会成为你的默认对接人，之后也能换。",
+          "Your first partner will be your default contact. You can switch to another partner anytime.",
+        )}</p>
+      </div>
+    </header>
     <div className="kl-partner-card">
       <div className="kl-partner-looks" role="group" aria-label={tr("选择伙伴形象", "Choose an appearance")}>
         {appearances.map(({ id, zh, en, avatar }) => (
           <button type="button" key={id} aria-label={tr(zh, en)} title={tr(zh, en)}
             aria-pressed={draft.appearanceId === id} onClick={() => onEdit({ ...draft, appearanceId: id })}>
             <PartnerAvatar mofliConfig={avatar.mofli} size="lg" />
+            <span className="kl-partner-look-name">{tr(zh, en)}</span>
             {draft.appearanceId === id && <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
               <circle cx="8" cy="8" r="8" fill="currentColor" />
               <path d="m4.5 8 2.3 2.5 4.7-5" stroke="var(--keyline-surface-canvas)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
@@ -107,7 +112,7 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
           {builtin ? tr("改用本机 CLI", "Use a local CLI") : tr("更换引擎", "Change runtime")}
         </button>
       </div>
-      <div className="kl-partner-info">{engineInfo}</div>
+      {engineInfo && <div className="kl-partner-info">{engineInfo}</div>}
     </div>
     <button type="button" className="kl-start-primary" disabled={Boolean(issue)} onClick={onConfirm}>
       {tr("确认创建", "Confirm creation")}

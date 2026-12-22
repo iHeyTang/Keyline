@@ -149,35 +149,48 @@
 .kl-start-local p { margin-top: 4px; }
 .kl-start-local + .kl-start-stack { margin-top: 16px; }
 .kl-first-use[data-step="partner"] { padding-block: 38px 24px; }
-.kl-first-use[data-step="partner"] fieldset { width: min(100%, 424px); }
+.kl-first-use[data-step="partner"] fieldset { width: min(100%, 496px); }
+.kl-partner-welcome {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+  text-align: start;
+}
+.kl-partner-welcome .pp-mofli-avatar[data-size="hero"] { margin: 0; width: 104px; height: 104px; }
+.kl-partner-welcome > div > span { color: var(--start-muted); font-size: 13px; overflow-wrap: anywhere; }
+.kl-partner-welcome h1 { font-size: 26px; line-height: 1.35; font-weight: 650; }
+.kl-partner-welcome p { margin-top: 7px; font-size: 15px; line-height: 1.5; color: var(--keyline-text-primary); }
 .kl-partner-card {
   text-align: start;
   background: var(--keyline-surface-dialog);
   border: 1px solid var(--start-line);
   border-radius: var(--keyline-radius-surface);
-  margin: 20px 0 14px;
+  margin: 16px 0 14px;
   padding: 20px;
 }
 .kl-partner-looks {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
   margin-bottom: 18px;
 }
 .kl-first-use .kl-partner-looks button {
   position: relative;
-  padding: 4px;
-  aspect-ratio: 1;
-  border-radius: 14px;
+  padding: 4px 0 8px;
+  border-radius: 12px;
   min-width: 0;
   display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: auto 1fr / minmax(0, 1fr);
   place-items: center;
 }
+.kl-partner-look-name { font-size: 12px; line-height: 16px; color: var(--start-muted); }
+.kl-partner-looks button[aria-pressed="true"] .kl-partner-look-name { color: inherit; font-weight: 550; }
 .kl-partner-looks .pp-mofli-avatar[data-size="lg"] {
   background: transparent;
-  width: 58px;
-  height: 58px;
+  width: min(100%, 60px);
+  height: auto;
+  aspect-ratio: 1;
   border: none;
   padding: 0;
 }
@@ -185,7 +198,7 @@
   background: var(--start-faint);
   box-shadow: inset 0 0 0 1.5px var(--keyline-text-primary);
 }
-.kl-partner-looks button > svg { position: absolute; bottom: -4px; right: -4px; }
+.kl-partner-looks button > svg { position: absolute; top: -4px; right: -4px; }
 .kl-partner-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .kl-partner-fields label { font-size: 13px; font-weight: 500; min-width: 0; }
 .kl-partner-question { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
@@ -266,25 +279,37 @@
   color: inherit; font: inherit; border-radius: 7px;
 }
 .kl-start-legacy button { overflow-wrap: anywhere; }
-@media (max-width: 440px) {
-  .kl-first-use { padding-inline: 16px; }
+@media (max-width: 500px) {
+  .kl-first-use[data-step="partner"] { padding-inline: 16px; }
   .kl-partner-card { padding: 14px; }
   .kl-partner-looks { gap: 6px; }
+}
+@media (max-width: 440px) {
+  .kl-first-use { padding-inline: 16px; }
   .kl-start-paths .kl-start-row { padding: 12px; gap: 8px; }
   .kl-start-paths .kl-start-row > small { display: none; }
 }
 @media (max-width: 420px) {
   .kl-first-use .kl-partner-presets button { padding-inline: 8px; font-size: 12px; }
 }
-@media (max-width: 420px), (max-height: 680px) {
-  .kl-partner-looks .pp-mofli-avatar[data-size="lg"] { transform: scale(.78); }
+@media (max-width: 500px), (max-height: 680px) {
+  .kl-partner-welcome { gap: 10px; }
+  .kl-partner-welcome .pp-mofli-avatar[data-size="hero"] { width: 76px; height: 76px; }
+  .kl-partner-welcome h1 { font-size: 22px; }
+  .kl-partner-welcome p { margin-top: 4px; font-size: 14px; }
+}
+@media (max-width: 410px) {
+  .kl-partner-welcome .pp-mofli-avatar[data-size="hero"] { display: none; }
+  .kl-partner-welcome { text-align: center; }
+  .kl-partner-look-name { display: none; }
+  .kl-first-use .kl-partner-looks button { padding-block: 4px; }
 }
 @media (max-height: 680px) {
   .kl-first-use[data-step="partner"] { padding-block: 38px 14px; }
   .kl-partner-card { margin-block: 12px; padding-block: 12px; }
-  .kl-partner-looks { margin: 0 auto 10px; width: min(100%, 300px); }
+  .kl-partner-looks { margin-bottom: 10px; }
+  .kl-partner-looks .pp-mofli-avatar[data-size="lg"] { max-width: 48px; }
   .kl-partner-engine { margin-top: 10px; padding-top: 8px; }
-  .kl-first-use[data-step="partner"] h1 + p { margin-top: 4px; }
   .kl-partner-fields { gap: 8px; }
   .kl-partner-presets { margin-block: 5px; }
 }
@@ -295,10 +320,8 @@
   .kl-first-use[data-step="account"] .kl-start-list { margin-top: 10px; max-height: 148px; }
   .kl-first-use[data-step="account"] .kl-start-row { min-height: 40px; padding-block: 6px; }
   .kl-first-use[data-step="account"] .kl-start-links { margin-top: 6px; }
-  .kl-first-use[data-step="partner"] h1 + p { font-size: 12px; line-height: 18px; }
-  .kl-first-use[data-step="partner"] h1 { font-size: 20px; line-height: 26px; }
   .kl-partner-card { margin-block: 8px; padding-block: 10px; }
-  .kl-partner-looks { width: min(100%, 276px); margin-bottom: 6px; }
+  .kl-partner-looks { margin-bottom: 6px; }
   .kl-partner-fields > label { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
   .kl-partner-fields input.kl-start-field { margin: 0; min-height: 32px; padding-block: 5px; }
   .kl-partner-engine { margin-top: 8px; padding-top: 4px; }

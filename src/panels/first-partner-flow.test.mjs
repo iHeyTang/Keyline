@@ -52,7 +52,6 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
     "../../packages/agent/runtime-catalog.ts": catalog, "../../packages/agent/first-partner.ts": partner,
     "./first-use-model": model, "./runtime-provider-picker": picker, "../shared/cloud-presentation": cloud,
     "../shared/i18n": { useI18n: () => ({ locale: "zh-CN", tr: trFor.bind(null, "zh-CN") }) },
-    "./KeylineAiAccess": { keylineAiDisclosure: () => "" },
     "./PartnerAvatar": { PartnerAvatar: "img" }, "./RuntimeEngineIcon": { RuntimeEngineIcon: "svg" },
     "../shared/AccountAuthModal": { openKeylineAccountAuthModal({ onSuccess }) {
       props.cloudStatus = { signedIn: true, user: { id: "me" } };
@@ -78,6 +77,7 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
       visit(typeof node.type === "function" ? node.type(node.props) : node.props.children);
     }
     visit(FirstUseStage(props));
+    if (typeof label === "function") return elements.find(label);
     return elements.find(p => p.label === label || p["aria-label"] === label || p.children === label || p.value === label || p.id === label);
   }
   async function click(label) {
@@ -96,7 +96,7 @@ test("opening a remote computer does not create a local partner; only confirmed 
   assert.deepEqual(opened, [remote.deviceId]);
   await click("使用 Keyline AI");
   find("我的搭档").onChange({ target: { value: "小星" } });
-  await click("青绿新芽");
+  await click("毛绒星星");
   await click("返回");
   await click("使用 Keyline AI");
   assert.ok(find("小星"));
@@ -107,7 +107,7 @@ test("opening a remote computer does not create a local partner; only confirmed 
   await tick();
   assert.equal(saved.length, 1);
   assert.equal(saved[0].runtimeProviderId, catalog.KEYLINE_RUNTIME_ID);
-  assert.deepEqual(saved[0].partner, { ...partner.defaultFirstPartner("zh-CN"), name: "小星", appearanceId: "sprout" });
+  assert.deepEqual(saved[0].partner, { ...partner.defaultFirstPartner("zh-CN"), name: "小星", appearanceId: "plush-star" });
   assert.deepEqual(ready, ["new"]);
 });
 
@@ -157,6 +157,21 @@ test("a new account can switch from built-in AI to a CLI without losing edits or
   assert.equal("roleTitle" in saved[0].partner, false);
 });
 
+test("the welcome shows the selected appearance before confirmation and works without editing", async () => {
+  const { click, find, saved } = mount();
+  await click("登录 Keyline");
+  assert.ok(find("先用起来，设置随时能改"));
+  assert.ok(find("第一位伙伴会成为你的默认对接人，之后也能换。"));
+  assert.ok(find(p => Array.isArray(p.children) && p.children.includes("个人 AI 额度剩余 50%")));
+  assert.equal(find("猫咪团子")["aria-pressed"], true);
+  assert.deepEqual(find(p => p.size === "hero").mofliConfig, partner.firstPartnerAvatar("cat-mochi").mofli);
+  assert.equal(find("紫色礼帽"), undefined);
+  assert.equal(saved.length, 0);
+  await click("确认创建");
+  assert.deepEqual(saved[0].partner, partner.defaultFirstPartner("zh-CN"));
+  assert.equal(saved[0].partner.appearanceId, "cat-mochi");
+});
+
 test("first partner presets edit just the request and let users recover their own words", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
@@ -164,7 +179,8 @@ test("first partner presets edit just the request and let users recover their ow
   assert.equal(find("AI 助手"), undefined);
   assert.equal(find("通用")["aria-pressed"], true);
   find("我的搭档").onChange({ target: { value: "云朵" } });
-  await click("粉色小兔");
+  await click("魔法师");
+  assert.deepEqual(find(p => p.size === "hero").mofliConfig, partner.firstPartnerAvatar("wizard").mofli);
   const text = () => find("first-partner-help");
   const custom = "每周给我推荐两份素食食谱。";
   text().onChange({ target: { value: custom } });
@@ -174,7 +190,7 @@ test("first partner presets edit just the request and let users recover their ow
     assert.equal(find(label)["aria-pressed"], true);
     assert.ok(text().value);
     seen.add(text().value);
-    assert.equal(find("粉色小兔")["aria-pressed"], true);
+    assert.equal(find("魔法师")["aria-pressed"], true);
     assert.ok(find("云朵"));
   }
   assert.equal(seen.size, 5);
@@ -188,5 +204,5 @@ test("first partner presets edit just the request and let users recover their ow
   await click("确认创建");
   assert.match(saved[0].partner.description, /会议记录/);
   assert.equal(saved[0].partner.name, "云朵");
-  assert.equal(saved[0].partner.appearanceId, "bunny");
+  assert.equal(saved[0].partner.appearanceId, "wizard");
 });
