@@ -16151,6 +16151,7 @@ export class AgentEngine {
               task, matter: rootTaskEarly, requestId: taskRequestId, prompt: currentPrompt, agentId: agent.id,
               speaker: currentAgent.name, candidate: resumeSession, mails: followupMails,
               turns: this.store.groupMatterTurns(runId, resumeSession), hasLedger: Boolean(workingLedgerGuidance),
+              loadEvidence: turns => this.store.groupMatterEvidence(resumeSession, turns),
               canRotate: () => preset === "codex" && !activeWakeupWatchesNote
                 && !this.asyncCommands.listActiveSummaries({ rootTaskId: rootTaskEarly.id }).length
                 && !this.store.workspace.listApprovals({ channelId: channel.id, status: "pending", limit: 1 }).length,
