@@ -3395,6 +3395,7 @@ export interface BrokerMcpGrantSnapshot {
 
 export interface DetachedBrokerRunState {
   runId: string;
+  groupContext?: import("./group-context.ts").GroupContextAttempt;
   privateChatTaskRouting?: boolean;
   assistantId: string;
   channelId: string;

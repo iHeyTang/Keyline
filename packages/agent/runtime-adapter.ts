@@ -47,7 +47,7 @@ import {
   inspectRuntimePermissionRequest,
 } from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
-import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
+import { runClaudeStreamControl, trackClaudeContextUsage } from "./claude-stream-adapter.ts";
 import { inspectCodeBuddy } from "./codebuddy-control.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
 
@@ -92,6 +92,12 @@ export type RuntimeSteerHandler = (input: {
 
 export type RuntimeBrokerDetachHook = () => BrokerAdapterAttachState | null;
 
+/** Latest model input or reported context occupancy, independent of turn billing. */
+export interface RuntimeContextUsage {
+  inputTokens: number;
+  windowTokens?: number;
+}
+
 export interface RuntimeLaunchRequest {
   externalTrustScope?: string;
   sessionTaskScope?: string;
@@ -114,6 +120,8 @@ export interface RuntimeLaunchRequest {
   turnContext?: string;
   /** Rich fallback recovery context injected ONLY if `resumeSessionId` fails to resume and falls back to a fresh session. */
   resumeFallbackContext?: string;
+  /** Build history only after a requested resume falls back, unless a recovery cue already exists. */
+  loadResumeFallbackContext?: () => string | undefined;
   attachments: Artifact[];
   /** Host-only continuation of verified outputs from a matching in-memory Pi session. */
   includePiDeliveries?: (ids: readonly string[]) => void;
@@ -151,6 +159,8 @@ export interface RuntimeLaunchRequest {
   onPermissionRequest?: RuntimePermissionCallback;
   onSteerReady?: (steer: RuntimeSteerHandler | null) => void;
   onTimeoutControlReady?: (control: RuntimeTimeoutControl | null) => void;
+  /** Sent once before completion when the engine supplied a current-turn sample. */
+  onContextUsage?: (usage: RuntimeContextUsage) => void;
   /** Registers a hook invoked during `preparePlannedRestart` to detach the live broker process without interrupting it. */
   onBrokerDetachReady?: (hook: RuntimeBrokerDetachHook | null) => void;
   /** Re-attaches an existing persisted pending approval waiter after a broker-backed engine restart. */
@@ -2113,6 +2123,12 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   return parts.join("\n\n");
 }
 
+function withResumeFallback(request: RuntimeLaunchRequest): RuntimeLaunchRequest {
+  const cue = request.resumeFallbackContext?.trim()
+    || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined);
+  return cue ? { ...request, turnContext: [cue, request.turnContext?.trim()].filter(Boolean).join("\n\n") } : request;
+}
+
 /**
  * Builds the per-turn user message. When a runtime accepts system/developer instructions
  * via a dedicated channel (Claude `--append-system-prompt`, Codex `developerInstructions`)
@@ -2497,49 +2513,46 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     const useResume = Boolean(request.resumeSessionId && (cfg.resumeArgsTemplate?.length || isDsh));
-    if (request.resumeSessionId && !useResume) {
-      emit({
-        type: "session_resume_status",
-        resumed: false,
-        requestedSessionId: request.resumeSessionId,
-      });
-    }
+    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
+      && isUsingDefaultPresetTemplate(request.provider, cfg);
+    const detected = requireGeminiAcp
+      ? { kind: "acp" as const, baseArgs: ["--acp"] }
+      : autoDetect ? detectCliInteractiveProtocol(executable, request.provider.preset) : null;
     const useClaudeSystemFlag = isClaude
       && Boolean(systemInstructions)
       && systemInstructions.length <= MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS;
     const cliSysDecision = useClaudeSystemFlag
       ? { include: false, isUpdate: false }
       : shouldSendSystemContextOnTurn(request.provider.id, useResume ? request.resumeSessionId : undefined, systemDigest);
-    const effectiveCliRequest = (!useResume && request.resumeFallbackContext?.trim())
-      ? {
-          ...request,
-          turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
-        }
-      : request;
-    const activePrompt = composeTurnPrompt(effectiveCliRequest, {
-      includeSystemContext: cliSysDecision.include,
-      systemContextUpdateNotice: cliSysDecision.isUpdate,
-    });
-
     const effectivePromptMode: CliProcessConfig["promptMode"] = isAgy
       && (!cfg.argsTemplate?.length || isLegacyAgyArgsTemplate(cfg.argsTemplate))
       ? "arg"
       : cfg.promptMode;
-    const { promptValue: argSafePrompt, promptFilePath } = prepareSafeArgPrompt(
-      activePrompt,
-      request.taskDir,
-      effectivePromptMode,
-      request.quickMode ? 8_000 : undefined,
-    );
-    if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
-      extraReadableDirs.push(request.taskDir);
-    }
+    const preparePrompt = (fresh: boolean) => {
+      if (fresh && request.resumeSessionId) {
+        emit({ type: "session_resume_status", resumed: false, requestedSessionId: request.resumeSessionId });
+      }
+      const text = composeTurnPrompt(fresh ? withResumeFallback(request) : request, {
+        includeSystemContext: cliSysDecision.include,
+        systemContextUpdateNotice: cliSysDecision.isUpdate,
+      });
+      const { promptValue, promptFilePath } = prepareSafeArgPrompt(
+        text, request.taskDir, effectivePromptMode, request.quickMode ? 8_000 : undefined,
+      );
+      if (promptFilePath && isAbsolute(request.taskDir) && request.taskDir !== request.cwd && !extraReadableDirs.includes(request.taskDir)) {
+        extraReadableDirs.push(request.taskDir);
+      }
+      return { text, promptValue };
+    };
+    // ACP can resume even when the print-mode CLI has no resume arguments.
+    const deferFallback = !useResume && Boolean(request.resumeSessionId) && detected?.kind === "acp";
+    let activePrompt = preparePrompt(!useResume && !deferFallback);
     const briefFile = join(request.taskDir, "brief.md");
     const vars: Record<string, string> = {
       cwd: request.cwd,
       taskDir: request.taskDir,
       briefFile,
-      prompt: argSafePrompt,
+      prompt: activePrompt.promptValue,
       model: typeof cfg.model === "string" ? cfg.model.trim() : "",
       sessionId: request.resumeSessionId ?? "",
       runId: request.runId,
@@ -2547,7 +2560,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       agentId: request.agent.id,
     };
 
-    const args = buildCliProcessArgs({
+    const buildArgs = () => buildCliProcessArgs({
       executable,
       provider: request.provider,
       cfg,
@@ -2563,6 +2576,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),
     });
+    let args = buildArgs();
     if (request.requireRoutedModel && !cliUsesRoutedModel(
       args, (useResume ? cfg.resumeArgsTemplate : cfg.argsTemplate) ?? [], vars, dshPatchPath,
     )) {
@@ -2589,7 +2603,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           baseArgs: args,
           cfg,
           request,
-          fullPrompt: activePrompt,
+          fullPrompt: activePrompt.text,
           env: extendedEnv(envExtra),
           safetyMode,
           ...(claudeNativeAutoMode ? { upstreamAutoReviewed: true } : {}),
@@ -2612,12 +2626,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     // 3. CLI engines with native ACP (`agy`, `gemini`, `qwen`, `cursor`, `codebuddy`) or Claude control protocol:
     // auto-upgrade interactive runs (and agy MCP runs, since agy print mode lacks --mcp-config)
     // so tool permissions and MCP servers route through Keyline's unified protocol.
-    const autoDetect = (request.onPermissionRequest || (isAgy && Boolean(request.mcpEndpoint)))
-      && isUsingDefaultPresetTemplate(request.provider, cfg);
-    if (requireGeminiAcp || autoDetect) {
-      const detected = requireGeminiAcp
-        ? { kind: "acp" as const, baseArgs: ["--acp"] }
-        : detectCliInteractiveProtocol(executable, request.provider.preset);
+    if (detected) {
       if (detected?.kind === "acp") {
         const acpArgs = [...detected.baseArgs];
         // Start CodeBuddy with the requested model even when session/set_model
@@ -2677,6 +2686,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         // Binary advertised ACP in --help but failed before session started; cache negative result & fall back cleanly.
         const fallbackPreset = request.provider.preset ?? exeName;
         cliInteractiveProtocolCache.set(`${fallbackPreset}:${executable}`, null);
+        if (deferFallback) {
+          activePrompt = preparePrompt(true);
+          vars.prompt = activePrompt.promptValue;
+          args = buildArgs();
+        }
       } else if (detected?.kind === "claude_stream_control" && safetyMode !== "full_auto") {
         const controlArgs = [...args];
         stripFlag(controlArgs, "--dangerously-skip-permissions");
@@ -2687,7 +2701,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             baseArgs: controlArgs,
             cfg,
             request,
-            fullPrompt: activePrompt,
+            fullPrompt: activePrompt.text,
             env: extendedEnv(envExtra),
             safetyMode,
             engineLabel: request.provider.name || "CodeBuddy",
@@ -2763,6 +2777,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const sessionRegex = cfg.sessionIdPattern ? new RegExp(cfg.sessionIdPattern) : undefined;
     let sessionBound = false;
     let boundSessionId: string | undefined = useResume ? request.resumeSessionId : undefined;
+    const claudeContext = isClaude ? trackClaudeContextUsage(request.onContextUsage) : undefined;
     let collectedText = "";
     let fallbackLastText = "";
     let finalJsonResult = "";
@@ -2860,6 +2875,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     };
 
     const parseJsonLine = (line: string): boolean => {
+      if (sessionBound) claudeContext?.observe(line, boundSessionId);
       const actions = parseStructuredCliLine(line);
       if (actions === null) return false;
       for (const action of actions) {
@@ -3007,7 +3023,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let stdinFailed = false;
     if (brokerHandle) {
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
-        brokerHandle.write(activePrompt + "\n", true);
+        brokerHandle.write(activePrompt.text + "\n", true);
       } else {
         brokerHandle.endStdin();
       }
@@ -3016,7 +3032,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       // from ChildProcess, so wait for close to preserve stderr and the exit code.
       child.stdin.once("error", () => { stdinFailed = true; });
       if ((cfg.promptMode ?? "stdin") === "stdin" && !promptPassedAsArg) {
-        child.stdin.write(activePrompt + "\n");
+        child.stdin.write(activePrompt.text + "\n");
       }
       child.stdin.end();
     }
@@ -3125,6 +3141,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           : join(request.taskDir, "outputs", "result.md");
         if (existsSync(fileTarget)) finalText = boundText(readFileSync(fileTarget, "utf8").trim(), MAX_OUTPUT_BYTES);
       }
+      claudeContext?.complete();
       emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
     } catch (error) {
       if (detachedForRestart) return;
@@ -3211,6 +3228,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       : undefined;
     let sessionBound = Boolean(state.externalSessionId);
     let boundSessionId = state.externalSessionId;
+    const claudeContext = request.provider.preset === "claude" ? trackClaudeContextUsage(request.onContextUsage) : undefined;
     let collectedText = state.collectedText ?? "";
     let fallbackLastText = state.fallbackLastText ?? "";
     let finalJsonResult = state.finalJsonResult ?? "";
@@ -3289,6 +3307,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       emit({ type: "thinking", detail: boundText(preText, 1_600) });
     };
     const parseJsonLine = (line: string): boolean => {
+      claudeContext?.observe(line, boundSessionId);
       const actions = parseStructuredCliLine(line);
       if (actions === null) return false;
       for (const action of actions) {
@@ -3447,6 +3466,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         return;
       }
       const finalText = finalJsonResult || collectedText.trim() || fallbackLastText.trim();
+      claudeContext?.complete();
       emit({ type: "completed", finalText: finalText || "本地 CLI 已完成执行。" });
     } catch (error) {
       if (detachedForRestart) return;
@@ -3609,6 +3629,8 @@ interface AcpActiveTurn {
   fallbackLastText: string;
   thoughtBuffer: string;
   acceptingPromptUpdates: boolean;
+  promptPending: () => boolean;
+  contextUsage?: RuntimeContextUsage;
   detachedForRestart: boolean;
   seenToolCallIds: Set<string>;
   openToolCallIds: Set<string>;
@@ -3818,6 +3840,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         turn.touchTimeout();
         turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
         const updateObj = (paramsObj.update && typeof paramsObj.update === "object" ? paramsObj.update : paramsObj) as Record<string, unknown>;
+        // session/prompt may have already resolved earlier in this stdout chunk.
+        // Only usage_update describes the window. The final RPC usage is a turn total.
+        if (turn.request.onContextUsage && updateObj.sessionUpdate === "usage_update"
+          && boundSid && paramsObj.sessionId === boundSid && turn.promptPending()) {
+          const { used, size } = updateObj;
+          if (typeof used === "number" && Number.isSafeInteger(used) && used >= 0
+            && typeof size === "number" && Number.isSafeInteger(size) && size > 0 && used <= size) {
+            turn.contextUsage = { inputTokens: used, windowTokens: size };
+          }
+        }
         const usage = extractAcpUsage(updateObj) ?? extractAcpUsage(paramsObj);
         if (usage) turn.emit({ type: "usage", usage });
         const actions = parseStructuredCliLine(line) ?? [];
@@ -4306,7 +4338,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, request.provider.preset === "agy" ? withAgyCreditCheck(emit) : emit, reattachState);
+      await this.runUnlocked(request, emit, reattachState);
     } finally {
       releaseSessionLock?.();
     }
@@ -4314,9 +4346,18 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
   private async runUnlocked(
     request: RuntimeLaunchRequest,
-    emit: (event: RuntimeEvent) => void,
+    forward: (event: RuntimeEvent) => void,
     reattachState?: BrokerAdapterAttachState,
   ): Promise<void> {
+    let completedUsage: RuntimeContextUsage | undefined;
+    const deliver = (event: RuntimeEvent) => {
+      if (event.type === "completed" && completedUsage) {
+        try { request.onContextUsage?.(completedUsage); } catch { /* Optional telemetry. */ }
+      }
+      forward(event);
+    };
+    // An apparent completion may still be an AGY credit failure.
+    const emit = request.provider.preset === "agy" ? withAgyCreditCheck(deliver) : deliver;
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
       return;
@@ -4451,6 +4492,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       fallbackLastText: reattachState?.fallbackLastText ?? "",
       thoughtBuffer: reattachState?.thoughtBuffer ?? "",
       acceptingPromptUpdates: Boolean(reattachState),
+      promptPending: () => entry.pending.has(activePromptRpcId),
       detachedForRestart: false,
       seenToolCallIds: new Set(reattachState?.seenToolCallIds ?? reattachState?.openToolCallIds ?? []),
       openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
@@ -4514,6 +4556,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     };
 
     const promptActiveSession = async (prompt: Record<string, unknown>[]) => {
+      turn.contextUsage = undefined;
       turn.acceptingPromptUpdates = true;
       activePromptRpcId = entry.nextRpcId;
       registerBrokerDetach();
@@ -4767,12 +4810,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           resumedSession ? activeSessionId : undefined,
           acpSystemDigest,
         );
-        const effectiveAcpRequest = (!resumedSession && request.resumeFallbackContext?.trim())
-          ? {
-              ...request,
-              turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
-            }
-          : request;
+        const effectiveAcpRequest = resumedSession ? request : withResumeFallback(request);
         const promptBlocks: Record<string, unknown>[] = [
           {
             type: "text",
@@ -4908,6 +4946,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
 
+      // Cancellation can deliver partial text as a completed reply above.
+      if (stopReason === "end_turn" || stopReason === "max_tokens" || stopReason === "max_turn_requests") {
+        completedUsage = turn.contextUsage;
+      }
       if (directReplyText) {
         emit({ type: "completed", finalText: directReplyText });
         return;

@@ -4,6 +4,7 @@ import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../proto
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
 import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
+import { groupContextScope } from "../group-context.ts";
 import { connectorPrincipal } from "./connector-inbox.ts";
 import { ConnectorStore } from "./connector-store.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./media-utils.ts";
@@ -121,6 +122,16 @@ export interface ConnectorGroupReplyJudgeRequest {
   sameGroupPeers: SameGroupPeerInfo[];
 }
 
+export interface ConnectorTurnOutcome {
+  replyText?: string;
+  alreadySentExternally?: boolean;
+  groupReplyRunId?: string;
+  onGroupReplySent?: () => void;
+  replyMode?: ConnectorReplyMode;
+  replyModeReason?: string;
+  attachments?: OutboundAttachment[];
+}
+
 export interface ConnectorManagerDeps {
   store: ConnectorStore;
   getAgentName: (agentId: string) => string;
@@ -135,13 +146,7 @@ export interface ConnectorManagerDeps {
   hostSecretGet?: (key: string) => Promise<string | null>;
   hostSecretSet?: (key: string, value: string) => Promise<void>;
   hostSecretDelete?: (key: string) => Promise<void>;
-  onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<{
-    replyText?: string;
-    alreadySentExternally?: boolean;
-    replyMode?: ConnectorReplyMode;
-    replyModeReason?: string;
-    attachments?: OutboundAttachment[];
-  } | void>;
+  onTriggerPartnerTurn: (payload: ConnectorTriggerPayload) => Promise<ConnectorTurnOutcome | void>;
   /**
    * Called in `smart_judge` group reply mode for non-@ group messages to decide
    * whether the partner should jump in and reply or stay silent.
@@ -2139,6 +2144,10 @@ export class ConnectorManager {
       if (triage.drop && !relayContext) continue;
 
       const channelLink = await this.ensureExternalChannel(binding, endpoint, event, effectiveSourceKind, trustScope);
+      const groupScope = effectiveSourceKind === "group" ? groupContextScope({
+        channelLink, channelId: channelLink.channelId, agentId: binding.agentId, binding, endpoint,
+        event: { ...event, sourceKind: effectiveSourceKind },
+      }, isExternalMessageInThread(event)) : undefined;
       const { inserted, record } = this.store.recordEventIdempotent({
         endpointId: endpoint.id,
         externalEventId: event.externalEventId,
@@ -2157,6 +2166,7 @@ export class ConnectorManager {
           ...(event.parentMessageId ? { parentMessageId: event.parentMessageId } : {}),
           ...(event.attachments?.length ? { attachments: event.attachments } : {}),
           mentionsBotSelf: event.mentionsBotSelf,
+          ...(groupScope ? { groupScope } : {}),
           trustScope,
           ...(relayContext ? { relayContext } : {}),
         },
@@ -2234,8 +2244,9 @@ export class ConnectorManager {
       const sameGroupPeers = effectiveSourceKind === "group"
         ? this.listSameGroupPeers(binding.agentId, channelLink.channelId)
         : [];
-      const recentGroupEvents = effectiveSourceKind === "group"
-        ? this.store.listRecentEventsForChannelLink(channelLink.id, 9).filter((ev) => ev.id !== record.id)
+      const recentGroupEvents = groupScope
+        ? this.store.listRecentEventsForChannelLink(channelLink.id, 9)
+          .filter((ev) => ev.id !== record.id && ev.payload.groupScope === groupScope)
         : [];
 
       let shouldWake = Boolean(relayContext) || (
@@ -2346,6 +2357,7 @@ export class ConnectorManager {
           }
 
           const isOwnerDm = effectiveSourceKind === "owner_dm";
+          const hasGroupReplyText = effectiveSourceKind === "group" && replyText.length > 0;
           const needsApproval = !isOwnerDm && latestBinding.outboundPolicy === "require_approval";
           const supportsThreads = this.platformSupportsThreads(event.platform);
           const defaultReplyMode: ConnectorReplyMode = effectiveSourceKind === "group"
@@ -2395,6 +2407,7 @@ export class ConnectorManager {
                 text: replyText,
                 ...(persistedAttachments.length > 0 ? { attachments: persistedAttachments } : {}),
                 eventRecordId: record.id,
+                ...(hasGroupReplyText && outcome?.groupReplyRunId?.trim() ? { groupReplyRunId: outcome.groupReplyRunId } : {}),
               },
             };
             checkpoint("approval", approval);
@@ -2402,7 +2415,7 @@ export class ConnectorManager {
           } else {
             checkpoint("sending");
             try {
-              await this.sendViaEndpoint(
+              const delivery = await this.sendViaEndpoint(
                 activeEndpoint.id,
                 {
                   externalChatId: event.externalChatId,
@@ -2422,6 +2435,13 @@ export class ConnectorManager {
                     throw new Error("外发策略已变更，请重新确认。");
                 },
               );
+              if (hasGroupReplyText && outcome?.onGroupReplySent && delivery.chunksSent > 0) {
+                try {
+                  await outcome.onGroupReplySent();
+                } catch {
+                  // Sending already succeeded. A missing history marker must never trigger a resend.
+                }
+              }
             } catch (err) {
               const errMsg = err instanceof Error ? err.message : String(err);
               console.error(`[connectors] outbound send failed (${activeEndpoint.id}):`, err);

@@ -37,7 +37,8 @@ import {
 } from "./execution-trace.ts";
 import { RepositoryDeliveryFlow } from "./repository-delivery-flow.ts";
 import type { AutomationDeliveries } from "./automation-deliveries.ts";
-import { ConnectorManager, type ConnectorTriggerPayload, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
+import { groupContextScope, groupUsageReporter, type GroupContextAttempt } from "./group-context.ts";
+import { ConnectorManager, type ConnectorTriggerPayload, type ConnectorTurnOutcome, type SameGroupPeerInfo } from "./connectors/connector-manager.ts";
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
 import { inspectBundledDrafts } from "./connectors/plugins/bundled-automation.ts";
@@ -588,6 +589,7 @@ const PLANNED_RESTART_INTERRUPTED_MESSAGE = "Keyline 正在平滑更新重启，
 
 interface ExternalRunMeta {
   trustScope: ConnectorTrustScope;
+  groupScope?: string;
   externalLink?: ExternalChannelLink;
   inboundMessageId?: string;
   inboundThreadId?: string;
@@ -603,13 +605,7 @@ interface ExternalRunMeta {
   alreadySentExternally?: boolean;
   replyMode?: ConnectorReplyMode;
   replyModeReason?: string;
-  resolveDone?: (outcome: {
-    replyText?: string;
-    alreadySentExternally?: boolean;
-    replyMode?: ConnectorReplyMode;
-    replyModeReason?: string;
-    attachments?: OutboundAttachment[];
-  }) => void;
+  resolveDone?: (outcome: ConnectorTurnOutcome) => void;
 }
 
 
@@ -14818,6 +14814,15 @@ export class AgentEngine {
         overrideText,
         { enableAutoSend, agentId: pendingBefore.agentId },
       ).then((delivery) => {
+        const { sourceKind, groupReplyRunId, text } = pendingBefore.detail;
+        if (sourceKind === "group" && delivery.chunksSent > 0 && typeof groupReplyRunId === "string"
+          && typeof text === "string" && (!overrideText || overrideText === text.trim())) {
+          try {
+            this.store.markGroupReplySent(groupReplyRunId, pendingBefore.channelId, pendingBefore.agentId, text);
+          } catch {
+            // A missing history marker must never make a delivered approval retryable.
+          }
+        }
         const resolved = this.orchestrator.resolveApproval(
           params.approvalId,
           params.status,
@@ -15017,13 +15022,7 @@ export class AgentEngine {
     return resolved;
   }
 
-  private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<{
-    replyText?: string;
-    alreadySentExternally?: boolean;
-    replyMode?: ConnectorReplyMode;
-    replyModeReason?: string;
-    attachments?: OutboundAttachment[];
-  }> {
+  private async runConnectorTrigger(payload: ConnectorTriggerPayload): Promise<ConnectorTurnOutcome> {
     const agent = this.store.workspace.getAgent(payload.agentId);
     if (!this.store.workspace.findProvider(agent.runtimeProviderId)) {
       return { replyText: undefined };
@@ -15072,13 +15071,7 @@ export class AgentEngine {
       ? payload.event.text
       : (payload.relayContext?.handoffSummary ?? (inboundUploads.length > 0 ? "[附件]" : ""));
 
-    return new Promise<{
-      replyText?: string;
-      alreadySentExternally?: boolean;
-      replyMode?: ConnectorReplyMode;
-      replyModeReason?: string;
-      attachments?: OutboundAttachment[];
-    }>((resolveDone) => {
+    return new Promise<ConnectorTurnOutcome>((resolveDone) => {
       const inboundInThread = isExternalMessageInThread(payload.event);
       const supportsThreads = this.connectors.platformSupportsThreads(payload.event.platform);
       const effectiveChannelTrustScope: ConnectorTrustScope = payload.channelLink.sourceKind === "group"
@@ -15086,6 +15079,7 @@ export class AgentEngine {
         : payload.channelLink.trustScope;
       const meta: ExternalRunMeta = {
         trustScope: effectiveChannelTrustScope,
+        groupScope: groupContextScope(payload, inboundInThread),
         externalLink: payload.channelLink,
         ...(payload.event.externalMessageId ? { inboundMessageId: payload.event.externalMessageId } : {}),
         ...(payload.event.externalThreadId ? { inboundThreadId: payload.event.externalThreadId } : {}),
@@ -15343,6 +15337,7 @@ export class AgentEngine {
     let mcpToken: string | undefined;
     let externalUsage: RunUsage | undefined;
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
+    let groupContext: GroupContextAttempt | undefined;
     let activeProvider: RuntimeProviderRecord = provider;
     const runStartedAt = Date.now();
 
@@ -16101,6 +16096,24 @@ export class AgentEngine {
         const workspaceInspection = !builtin && localInteractiveWorkspace && isMacOsSandboxAvailable();
         const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
         const turnHints: string[] = [];
+        let loadResumeFallbackContext: (() => string | undefined) | undefined;
+        groupContext = undefined;
+        if (!builtin && !backgroundTaskId && !submission.topicId && extMeta?.externalLink?.sourceKind === "group") {
+          if (extMeta.groupScope && effectiveTrustScope === "trusted_external") {
+            const plan = this.store.prepareGroupContext({
+              runId, channelId: channel.id, agentId: agent.id, providerId: currentProvider.id, cwd: executionWorkspace.cwd,
+              scope: extMeta.groupScope, candidate: candidateResumeSession, canResume: Boolean(currentResumeSessionId),
+              relay: Boolean(extMeta.relayContext), retry: attemptRunCount > 1,
+              deferRotation: () => Boolean(pendingResumeBrief || activeWakeupWatchesNote
+                || this.asyncCommands.listActiveSummaries({ channelId: channel.id, agentId: agent.id }).length
+                || this.store.workspace.listApprovals({ channelId: channel.id, status: "pending", limit: 1 }).length),
+            });
+            groupContext = plan.attempt;
+            loadResumeFallbackContext = plan.loadFallback;
+            if (plan.summary) turnHints.push(plan.summary);
+          }
+          currentResumeSessionId = groupContext?.resumeSessionId;
+        }
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
@@ -16424,10 +16437,12 @@ export class AgentEngine {
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
           ...(resumeFallbackContext ? { resumeFallbackContext } : {}),
+          ...(loadResumeFallbackContext ? { loadResumeFallbackContext } : {}),
           attachments: submission.artifacts,
           ...(piAttachmentIds ? { includePiDeliveries: (ids: readonly string[]) => { piAttachmentIds.push(...ids); } } : {}),
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           resumeSessionId: currentResumeSessionId,
+          onContextUsage: groupUsageReporter(groupContext),
           mcpEndpoint,
           ...(supportsMcp && extraMcpServers.length ? { mcpServers: extraMcpServers } : { mcpServers: [] }),
           taskDir: executionWorkspace.taskDir,
@@ -16479,6 +16494,7 @@ export class AgentEngine {
                     : undefined;
                   return {
                     runId,
+                    ...(groupContext ? { groupContext } : {}),
                     ...(privateChatTaskRouting ? { privateChatTaskRouting: true } : {}),
                     assistantId: submission.assistantId,
                     channelId: channel.id,
@@ -16541,7 +16557,9 @@ export class AgentEngine {
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
                 if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               }
-              if (!isFreshContextTask) {
+              if (groupContext) {
+                groupContext.externalSessionId = event.externalSessionId;
+              } else if (!isFreshContextTask) {
                 this.store.workspace.upsertSession({
                   channelId: channel.id,
                   agentId: agent.id,
@@ -16556,7 +16574,8 @@ export class AgentEngine {
               if (!event.resumed) {
                 this.store.event(runId, "cli_log", {
                   stream: "stderr",
-                  line: "[keyline] 原底层会话未能续接，已切换为新会话并自动注入断点进度与工作区变更摘要。",
+                  line: groupContext ? "[keyline] 原群聊会话未能续接，已切换为新会话。"
+                    : "[keyline] 原底层会话未能续接，已切换为新会话并自动注入断点进度与工作区变更摘要。",
                 });
               }
               break;
@@ -16888,7 +16907,7 @@ export class AgentEngine {
       this.store.checkpoint(runId, "run", makeCheckpoint(
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
-      this.store.finish(runId, status, failure);
+      this.store.finish(runId, status, failure, groupContext);
       const remoteMetaDone = this.remoteDispatchMeta.get(runId);
       if (remoteMetaDone) {
         this.remoteDispatchMeta.delete(runId);
@@ -16973,6 +16992,10 @@ export class AgentEngine {
         extMetaDone.resolveDone?.({
           replyText: status === "completed" ? finalText : undefined,
           alreadySentExternally: extMetaDone.alreadySentExternally,
+          ...(groupContext && status === "completed" && finalText.trim() ? {
+            groupReplyRunId: runId,
+            onGroupReplySent: () => this.store.markGroupReplySent(runId, channel.id, agent.id, finalText),
+          } : {}),
           ...(extMetaDone.replyMode ? { replyMode: extMetaDone.replyMode } : {}),
           ...(extMetaDone.replyModeReason ? { replyModeReason: extMetaDone.replyModeReason } : {}),
           ...(outboundAttachments.length > 0 ? { attachments: outboundAttachments } : {}),
@@ -19800,6 +19823,10 @@ export class AgentEngine {
     this.mcp.revokeRun(rec.runId);
     this.capabilities.mounts.remove(rec.runId, join(rec.taskDir, "skills", ".plugins"));
     this.clearRunPrompt(rec.taskDir);
+    if (!rec.backgroundTaskId && (rec.groupContext || this.store.isExternalGroupRun(rec.runId))) {
+      this.store.markRunInterruptedForRecovery(rec.runId, "原群聊进程已退出，等待连接器重新投递或下一条群消息。");
+      return;
+    }
     this.store.markRunInterruptedForRecovery(rec.runId);
     const brief = this.store.collectInterruptedRunResumeBrief(rec.runId, "planned_restart");
     if (rec.backgroundTaskId) {
@@ -20030,6 +20057,7 @@ export class AgentEngine {
             provider,
             cwd: record.cwd,
             prompt: submission.text,
+            onContextUsage: groupUsageReporter(record.groupContext),
             resolvePluginToolRisk: name => this.mcp.resolvePluginToolRisk(runId, name),
             systemContext: "",
             attachments: submission.artifacts,
@@ -20141,7 +20169,9 @@ export class AgentEngine {
                   externalUsage = mergeUsage(externalUsage, { model: event.model });
                   if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
                 }
-                if (!record.isFreshContextTask) {
+                if (record.groupContext) {
+                  record.groupContext.externalSessionId = event.externalSessionId;
+                } else if (!record.isFreshContextTask) {
                   this.store.workspace.upsertSession({
                     channelId: channel.id,
                     agentId: agent.id,
@@ -20318,7 +20348,7 @@ export class AgentEngine {
       this.store.checkpoint(runId, "run", makeCheckpoint(
         submission, submission.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${provider.kind}: ${status}`]));
-      this.store.finish(runId, status, failure);
+      this.store.finish(runId, status, failure, record.groupContext);
       this.markWorkspaceSyncDirty();
       try {
         this.store.workspace.recordUsageLedger({
@@ -20516,7 +20546,7 @@ export class AgentEngine {
             failedItems.push(item);
           }
         } else if (item.kind === "direct_chat") {
-          if (this.asyncCommands.hasUnknownResult(item.runIds)) continue;
+          if (this.asyncCommands.hasUnknownResult(item.runIds) || item.runIds.some(id => this.store.isExternalGroupRun(id))) continue;
           if (this.foregroundRuns.has(item.channelId)) {
             failedItems.push(item);
             continue;
