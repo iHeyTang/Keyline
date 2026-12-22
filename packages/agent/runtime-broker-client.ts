@@ -15,6 +15,7 @@ import {
 import * as net from "node:net";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { managedNpmRuntimeCommand } from "./runtime-command.ts";
 import { errorMessage, type RuntimeBrokerManifest } from "./protocol.ts";
 import {
   RUNTIME_BROKER_MANIFEST_FILENAME,
@@ -589,9 +590,10 @@ export class RuntimeBrokerClient {
     const staging: RuntimeBrokerEvent[] = [];
     this.attachingBuffers.set(requestedProcId, staging);
     try {
+      const launch = managedNpmRuntimeCommand(params.executable, params.args);
       const info = await this.call<RuntimeBrokerProcessInfo>("proc.spawn", {
-        executable: params.executable,
-        args: params.args,
+        executable: launch?.executable ?? params.executable,
+        args: launch?.args ?? params.args,
         cwd: params.cwd,
         env: params.env,
         ...(params.runId ? { runId: params.runId } : {}),

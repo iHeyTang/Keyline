@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExecutionSafetyMode } from "./protocol.ts";
+import { managedNpmRuntimeCommand } from "./runtime-command.ts";
 
 export type OsSandboxNetworkPolicy = "allow" | "localhost_only" | "deny";
 
@@ -244,9 +245,10 @@ export function wrapCommandWithOsSandbox(
     } catch { /* best-effort */ }
   };
 
+  const launch = managedNpmRuntimeCommand(command, args);
   return {
     command: MACOS_SANDBOX_EXEC_PATH,
-    args: ["-f", profilePath, command, ...args],
+    args: ["-f", profilePath, launch?.executable ?? command, ...(launch?.args ?? args)],
     active: true,
     engine: "macos_seatbelt",
     profilePath,

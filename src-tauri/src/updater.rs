@@ -130,8 +130,8 @@ fn ensure_private_dir(dir: &Path) -> Result<(), String> {
     })
 }
 
-/// Computes the deterministic SHA-256 hash of the bundled Agent runtime JS files.
-/// Must stay byte-for-byte consistent with `computeRuntimeHash` in `scripts/dev-macos.mjs`.
+/// Computes the identity of the bundled Agent runner and its pinned npm distribution.
+/// Must stay byte-for-byte consistent with `computeRuntimeHashForBundle` in `scripts/dev-macos.mjs`.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String, String> {
     let runner_path = runtime_dir.join("agent-runner.mjs");
@@ -153,6 +153,17 @@ pub(crate) fn compute_runtime_hash_from_dir(runtime_dir: &Path) -> Result<String
     hasher.update(&runner_bytes);
     hasher.update(b"\0mcp-stdio-bridge.mjs\0");
     hasher.update(&bridge_bytes);
+    if runtime_dir.join("npm").is_dir() {
+        for name in ["npm/.keyline-node-release", "npm/package.json"] {
+            let path = runtime_dir.join(name);
+            let bytes = fs::read(&path)
+                .map_err(|e| format!("无法读取内置 npm 版本文件 {}: {e}", path.display()))?;
+            hasher.update(b"\0");
+            hasher.update(name.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(&bytes);
+        }
+    }
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -303,10 +314,13 @@ pub(crate) fn stage_runtime_into_dir(
     let ready_marker = target_dir.join(".ready");
     let target_node = target_dir.join("keyline-node");
     let target_runner = target_dir.join("agent-runner.mjs");
+    let npm_src = runtime_src_dir.join("npm");
+    let has_npm = npm_src.is_dir();
 
     if ready_marker.is_file()
         && target_node.is_file()
         && target_runner.is_file()
+        && (!has_npm || target_dir.join("npm/bin/npm-cli.js").is_file())
         && fs::read_to_string(&ready_marker).ok().as_deref() == Some(expected_ready.as_str())
     {
         return Ok(StagedRuntimePaths {
@@ -358,6 +372,9 @@ pub(crate) fn stage_runtime_into_dir(
         if skills_src.is_dir() {
             copy_dir_recursive(&skills_src, &staging_dir.join("builtin-skills"))?;
         }
+        if has_npm {
+            copy_dir_recursive(&npm_src, &staging_dir.join("npm"))?;
+        }
 
         clone_or_copy_executable(node_src, &staging_dir.join("keyline-node"))?;
         fs::write(staging_dir.join(".ready"), &expected_ready).map_err(|e| {
@@ -380,7 +397,11 @@ pub(crate) fn stage_runtime_into_dir(
     }
     if let Err(rename_err) = fs::rename(&staging_dir, &target_dir) {
         let _ = fs::remove_dir_all(&staging_dir);
-        if !(ready_marker.is_file() && target_node.is_file() && target_runner.is_file()) {
+        if !(ready_marker.is_file()
+            && target_node.is_file()
+            && target_runner.is_file()
+            && (!has_npm || target_dir.join("npm/bin/npm-cli.js").is_file()))
+        {
             return Err(if crate::i18n::is_en() {
                 format!("Failed to activate staged runtime directory: {rename_err}")
             } else {
@@ -793,6 +814,16 @@ mod tests {
         fs::write(dir.path().join("mcp-stdio-bridge.mjs"), b"console.log('mcp2');").unwrap();
         let h4 = compute_runtime_hash_from_dir(dir.path()).expect("hash 4");
         assert_ne!(h1, h4);
+
+        fs::create_dir(dir.path().join("npm")).unwrap();
+        fs::write(dir.path().join("npm/package.json"), b"{}").unwrap();
+        let version = dir.path().join("npm/.keyline-node-release");
+        fs::write(&version, b"node-v1").unwrap();
+        let h5 = compute_runtime_hash_from_dir(dir.path()).expect("hash with npm");
+        fs::write(version, b"node-v2").unwrap();
+        let h6 = compute_runtime_hash_from_dir(dir.path()).expect("hash with new npm");
+        assert_ne!(h4, h5);
+        assert_ne!(h5, h6);
     }
 
     #[cfg(unix)]
@@ -809,6 +840,10 @@ mod tests {
         fs::write(src.join("agent-runner.mjs"), b"export const v = 1;").unwrap();
         fs::write(src.join("mcp-stdio-bridge.mjs"), b"export const m = 1;").unwrap();
         fs::write(src.join("builtin-skills/sample/SKILL.md"), b"# skill").unwrap();
+        fs::create_dir_all(src.join("npm/bin")).unwrap();
+        fs::write(src.join("npm/package.json"), b"{}").unwrap();
+        fs::write(src.join("npm/.keyline-node-release"), b"node-v1").unwrap();
+        fs::write(src.join("npm/bin/npm-cli.js"), b"console.log('npm');").unwrap();
         fs::write(&fake_node, b"#!/bin/sh\necho ok\n").unwrap();
         fs::set_permissions(&fake_node, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -820,6 +855,10 @@ mod tests {
         assert_eq!(
             fs::read(first.runner_path.parent().unwrap().join(guide)).unwrap(),
             b"# example"
+        );
+        assert_eq!(
+            fs::read(first.runner_path.parent().unwrap().join("npm/bin/npm-cli.js")).unwrap(),
+            b"console.log('npm');"
         );
 
         // Staging identical runtime reuses existing directory.

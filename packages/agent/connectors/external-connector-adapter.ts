@@ -1,4 +1,4 @@
-import { spawnRuntime, windowsExecutable } from "../runtime-command.ts";
+import { managedNpmNodeEntry, spawnRuntime, windowsExecutable } from "../runtime-command.ts";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, extname, join, sep } from "node:path";
@@ -236,7 +236,14 @@ export function resolveSidecarExecutable(
     ? windowsExecutable(stem, isExecutableFile)
     : isExecutableFile(stem) ? stem : undefined;
   if (candidate) {
-    return { found: true, command: candidate, argsPrefix: [], source: "managed", resolvedPath: candidate };
+    const entry = managedNpmNodeEntry(candidate);
+    return {
+      found: true,
+      command: entry ? nodePath : candidate,
+      argsPrefix: entry ? [entry] : [],
+      source: "managed",
+      resolvedPath: candidate,
+    };
   }
   // 2. Fallback to host login-shell PATH / standard developer bin directories
   const onHost = resolveExecutable(trimmed);

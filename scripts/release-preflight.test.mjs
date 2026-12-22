@@ -64,14 +64,25 @@ test("prebuilt hook rejects another target, missing inputs, revision drift or mo
   writeFileSync(join(cwd, ".gitignore"), "src-tauri/binaries/\ndist/\nsrc-tauri/runtime-dist/\n");
   git("add", ".gitignore");
   git("commit", "-m", "fixture");
-  for (const dir of ["dist", "src-tauri/runtime-dist", "src-tauri/binaries"]) mkdirSync(join(cwd, dir), {recursive:true});
+  const npm = "src-tauri/runtime-dist/npm";
+  const npmCli = join(cwd, npm, "bin/npm-cli.js");
+  const npmConfig = join(cwd, npm, ".npmrc");
+  for (const dir of ["dist", `${npm}/bin`, "src-tauri/binaries"]) mkdirSync(join(cwd, dir), {recursive:true});
   for (const file of ["dist/index.html", "dist/remote.html", "src-tauri/runtime-dist/agent-runner.mjs",
     "src-tauri/runtime-dist/mcp-stdio-bridge.mjs", "src-tauri/runtime-dist/runtime-broker.mjs",
+    `${npm}/bin/npm-cli.js`, `${npm}/package.json`, `${npm}/.keyline-node-release`,
     "src-tauri/binaries/keyline-node-" + target]) writeFileSync(join(cwd, file), "fixture");
+  writeFileSync(npmConfig, "");
   const check = () => launch(process.execPath, script, "--check");
   assert.throws(check);
   launch(process.execPath, script, "--seal", target);
   check();
+  writeFileSync(npmConfig, "modified");
+  assert.throws(check);
+  writeFileSync(npmConfig, "");
+  rmSync(npmCli);
+  assert.throws(() => launch(process.execPath, script, "--seal", target), /npm-cli\.js/);
+  writeFileSync(npmCli, "fixture");
   env.TAURI_ENV_TARGET_TRIPLE = "x86_64-apple-darwin";
   assert.throws(check);
   env.TAURI_ENV_TARGET_TRIPLE = target;

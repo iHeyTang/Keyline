@@ -20,6 +20,7 @@ import type {
 import {
   CLI_INSTALL_MAX_LOG_LINES,
   CLI_INSTALL_TIMEOUT_MS,
+  findManagedNpmCli,
   resolveCliPackageInstallPlan,
   spawnCliInstallJob,
   stripAnsi,
@@ -593,7 +594,7 @@ export class RuntimeLifecycleService {
     // New machines may have no package manager. Prefer the vendor's native
     // installer in that case, using the same HTTPS script path as other CLIs.
     const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
-      && (entry.preset === "kimi" || !resolveExecutable("npm"));
+      && (entry.preset === "kimi" || (!findManagedNpmCli() && !resolveExecutable("npm")));
     if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
       if (!scriptUrl || !scriptUrl.startsWith("https://")) {
@@ -680,7 +681,9 @@ export class RuntimeLifecycleService {
         installFlags: spec.installFlags,
         // First-use installations should not depend on global write access or
         // replace a command outside Keyline. Settings keeps the original policy.
-        npmMode: managedNpm || entry.preset === "kimi" ? "isolated_prefix" : "auto_global_or_managed",
+        npmMode: managedNpm || entry.preset === "kimi" || (entry.preset === "codebuddy" && action === "install")
+          ? "isolated_prefix"
+          : "auto_global_or_managed",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,

@@ -1,7 +1,12 @@
 import { spawnRuntime, execRuntimeFile } from "./runtime-command.ts";
 import { type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  accessSync, constants, copyFileSync, mkdirSync, mkdtempSync, linkSync, rmSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { extendedEnv, resolveExecutable } from "./runtime-adapter.ts";
 
 export const CLI_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -23,6 +28,7 @@ export interface CliInstallPlan {
   installScope?: "global" | "managed";
   commandLine: string;
   cleanupPath?: string;
+  managedNpmCli?: string;
   env?: Record<string, string>;
   installedExecutable?: string;
 }
@@ -46,6 +52,47 @@ function isWritableDir(dirPath: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+export function findManagedNpmCli(): string | undefined {
+  const bundled = fileURLToPath(new URL("./npm/bin/npm-cli.js", import.meta.url));
+  if (statSync(bundled, { throwIfNoEntry: false })?.isFile()) return bundled;
+
+  // Source checkouts can use npm from the same Node distribution that started the agent.
+  const nodeDir = dirname(process.execPath);
+  const modules = process.platform === "win32"
+    ? join(nodeDir, "node_modules")
+    : join(nodeDir, "..", "lib", "node_modules");
+  const paired = join(modules, "npm", "bin", "npm-cli.js");
+  if (statSync(paired, { throwIfNoEntry: false })?.isFile()) return paired;
+}
+
+function createManagedNpmBin(): string {
+  const binDir = mkdtempSync(join(tmpdir(), "keyline-npm-bin-"));
+  const windows = process.platform === "win32";
+  try {
+    const node = join(binDir, windows ? "node.exe" : "node");
+    if (windows) {
+      try {
+        linkSync(process.execPath, node);
+      } catch {
+        copyFileSync(process.execPath, node);
+      }
+    } else {
+      symlinkSync(process.execPath, node);
+    }
+    // Lifecycle scripts may invoke tools by name. These shims exist only during this install.
+    for (const tool of ["npm", "npx"]) {
+      const script = windows
+        ? `@echo off\r\n"%~dp0node.exe" "%KEYLINE_INSTALL_NPM_DIR%\\${tool}-cli.js" %*\r\n`
+        : `#!/bin/sh\nexec "$KEYLINE_INSTALL_NODE" "$KEYLINE_INSTALL_NPM_DIR/${tool}-cli.js" "$@"\n`;
+      writeFileSync(join(binDir, windows ? `${tool}.cmd` : tool), script, { mode: 0o700 });
+    }
+    return binDir;
+  } catch (error) {
+    rmSync(binDir, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -91,18 +138,14 @@ export async function resolveCliPackageInstallPlan(
     : [];
 
   if (options.manager === "npm") {
-    const npmBin = resolveExecutable("npm");
-    if (!npmBin) {
-      throw new Error("未检测到本机 npm，请安装最新版 Node.js 和 npm 后重试。");
-    }
-
-    let useManaged = options.npmMode === "isolated_prefix";
-    if (!useManaged) {
-      const managedResolved = resolve(options.managedPrefixDir);
-      const existingResolved = options.existingCommandPath ? resolve(options.existingCommandPath) : "";
-      if (existingResolved && existingResolved.startsWith(managedResolved)) {
-        useManaged = true;
-      } else {
+    const pkgSpec = `${options.packageName}@latest`;
+    const existingRelative = options.existingCommandPath
+      ? relative(options.managedPrefixDir, options.existingCommandPath)
+      : "..";
+    const alreadyManaged = !isAbsolute(existingRelative) && existingRelative !== ".." && !existingRelative.startsWith(`..${sep}`);
+    if (options.npmMode === "auto_global_or_managed" && !alreadyManaged) {
+      const npmBin = resolveExecutable("npm");
+      if (npmBin) {
         const prefixProbe = await runExecFile(npmBin, ["prefix", "-g"], 5_000);
         const globalPrefix = prefixProbe.code === 0 ? prefixProbe.stdout.trim() : "";
         const globalModules = globalPrefix
@@ -112,41 +155,42 @@ export async function resolveCliPackageInstallPlan(
           ? (process.platform === "win32" ? globalPrefix : join(globalPrefix, "bin"))
           : "";
         const globalWritable = Boolean(globalPrefix && isWritableDir(globalModules) && isWritableDir(globalBin));
-        if (!globalWritable) useManaged = true;
-      }
-    }
-
-    const pkgSpec = `${options.packageName}@latest`;
-    if (useManaged) {
-      mkdirSync(options.managedPrefixDir, { recursive: true, mode: 0o700 });
-      if (options.npmMode === "isolated_prefix") {
-        const pkgJsonPath = join(options.managedPrefixDir, "package.json");
-        if (!existsSync(pkgJsonPath)) {
-          writeFileSync(
-            pkgJsonPath,
-            JSON.stringify({ name: options.managedPackageJsonName ?? "keyline-managed-cli", private: true }, null, 2),
-            "utf8",
-          );
+        if (globalWritable) {
+          return {
+            executable: npmBin,
+            args: ["install", "-g", "--no-audit", "--no-fund", ...extraFlags, pkgSpec],
+            manager: "npm",
+            installScope: "global",
+            commandLine: `npm install -g ${[...extraFlags, pkgSpec].join(" ")}`,
+          };
         }
       }
-      const prefixLabel = options.managedPrefixLabel ?? "<Keyline 托管目录>";
-      const args = ["install", "--prefix", options.managedPrefixDir, "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
-      return {
-        executable: npmBin,
-        args,
-        manager: "npm",
-        installScope: "managed",
-        commandLine: `npm install --prefix ${prefixLabel} ${[...extraFlags, pkgSpec].join(" ")}`,
-      };
     }
 
-    const args = ["install", "-g", "--no-audit", "--no-fund", ...extraFlags, pkgSpec];
+    const managedNpmCli = findManagedNpmCli();
+    if (!managedNpmCli) {
+      throw new Error("未找到 Keyline 配套的 npm，请更新或重新安装 Keyline 后重试。");
+    }
+    mkdirSync(options.managedPrefixDir, { recursive: true, mode: 0o700 });
+    if (options.npmMode === "isolated_prefix") {
+      try {
+        writeFileSync(
+          join(options.managedPrefixDir, "package.json"),
+          JSON.stringify({ name: options.managedPackageJsonName ?? "keyline-managed-cli", private: true }, null, 2),
+          { encoding: "utf8", flag: "wx" },
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const prefixLabel = options.managedPrefixLabel ?? "<Keyline 托管目录>";
     return {
-      executable: npmBin,
-      args,
+      executable: process.execPath,
+      args: [managedNpmCli, "install", "--prefix", options.managedPrefixDir, "--no-audit", "--no-fund", ...extraFlags, pkgSpec],
       manager: "npm",
-      installScope: "global",
-      commandLine: `npm install -g ${[...extraFlags, pkgSpec].join(" ")}`,
+      installScope: "managed",
+      managedNpmCli,
+      commandLine: `npm install --prefix ${prefixLabel} ${[...extraFlags, pkgSpec].join(" ")}`,
     };
   }
 
@@ -213,17 +257,22 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
   const maxLogLines = options.maxLogLines ?? CLI_INSTALL_MAX_LOG_LINES;
   const timeoutMs = options.timeoutMs ?? CLI_INSTALL_TIMEOUT_MS;
   let cleanupPath = plan.cleanupPath;
+  let managedNpmBin: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let child: ChildProcess | undefined;
 
   const cleanupTemp = () => {
-    if (!cleanupPath) return;
-    const target = cleanupPath;
-    cleanupPath = undefined;
-    try {
-      unlinkSync(target);
-    } catch {
-      // ignore
+    if (cleanupPath) {
+      try { unlinkSync(cleanupPath); } catch { /* best effort */ }
+      cleanupPath = undefined;
+    }
+    if (managedNpmBin) {
+      try {
+        rmSync(managedNpmBin, { recursive: true, force: true });
+        managedNpmBin = undefined;
+      } catch {
+        // A cancelled child may still be exiting. Retry when the process closes.
+      }
     }
   };
 
@@ -246,18 +295,36 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
     }
   };
 
-  child = spawnRuntime(plan.executable, plan.args, {
-    env: {
-      ...extendedEnv(),
-      CI: "1",
-      NO_COLOR: "1",
-      NPM_CONFIG_UPDATE_NOTIFIER: "false",
-      HOMEBREW_NO_AUTO_UPDATE: "1",
-      ...plan.env,
-    },
-    shell: false,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const env: NodeJS.ProcessEnv = {
+    ...extendedEnv(),
+    CI: "1",
+    NO_COLOR: "1",
+    NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    HOMEBREW_NO_AUTO_UPDATE: "1",
+    ...plan.env,
+  };
+  try {
+    if (plan.managedNpmCli) {
+      managedNpmBin = createManagedNpmBin();
+      const path = env.PATH;
+      if (process.platform === "win32") {
+        for (const key of Object.keys(env)) {
+          if (key.toUpperCase() === "PATH") delete env[key];
+        }
+      }
+      env.PATH = [managedNpmBin, path].filter(Boolean).join(delimiter);
+      env.KEYLINE_INSTALL_NODE = plan.executable;
+      env.KEYLINE_INSTALL_NPM_DIR = dirname(plan.managedNpmCli);
+    }
+    child = spawnRuntime(plan.executable, plan.args, {
+      env,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    cleanupTemp();
+    throw error;
+  }
 
   child.stdout?.on("data", (buf) => appendLines(String(buf)));
   child.stderr?.on("data", (buf) => appendLines(String(buf)));
