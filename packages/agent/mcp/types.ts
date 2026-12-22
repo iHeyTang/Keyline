@@ -121,6 +121,7 @@ import {
 export const UNHANDLED_MCP_TOOL = Symbol("UNHANDLED_MCP_TOOL");
 
 export type McpToolsetId =
+  | "chat_tools"
   | "browser"
   | "feishu"
   | "github"
@@ -134,6 +135,8 @@ export type McpToolsetId =
   | "apple";
 
 export interface McpHotContextHints {
+  /** Only a standalone salutation, not a reply, continuation or attached request. */
+  standaloneGreeting?: boolean;
   /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */

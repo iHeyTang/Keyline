@@ -2042,13 +2042,16 @@ function recordDeliveredSystemContext(
  */
 export const SHARED_EXECUTION_EFFICIENCY_GUIDANCE = [
   "【执行与上下文效率规范】",
-  "1. 禁止高频空轮询：严禁以 1 秒级间隔反复查询构建、测试、部署或工具状态只为确认“仍在运行”。",
-  "   - 短命令（预计 ≤20–30 秒）：直接同步执行到结束，不要后台化后再反复查状态。",
-  "   - 长耗时命令（构建、打包、测试、部署、批处理等预计 >30 秒）：若可用 Keyline 原生 `async_command_start` 工具，优先提交到宿主后台运行并立刻结束本轮——等待期间 0 Token，命令退出瞬间 Keyline 会自动唤醒你并带回退出码与日志；否则在单条脚本内等待完成。",
-  "   - 需轮询外部远端状态（如 CI / 审核 / 远端部署）时：把轮询循环写进单条脚本交给 `async_command_start`（或单次执行），脚本内用带封顶上限的间隔（如 5–15 秒，退避封顶 ≤30 秒），仅在完成、失败或状态变化时退出唤醒，禁止让模型逐轮退避或无上限等待。",
-  "   - 阻塞/耗时 Keyline MCP 工具（如 `boss_ask_decision`、`boss_request_secret`、`boss_request_capability`、`browser_request_takeover`、`keyline_run_tool` 等）：直接 await 或按提示立刻结束本轮等待自动唤醒，切勿外层短超时轮询。",
-  "2. 子代理默认轻量派生：仅在确有独立并行子任务时派生子代理；默认不复制完整父会话历史，只传精炼任务简报、目标路径与验收标准。",
+  "短命令直接等结果。超过 30 秒优先 async_command_start，提交后结束本轮，退出时自动唤醒并带回日志。不可用时在一条脚本内等完。",
+  "远程 CI、审批等用单条有时限脚本轮询，间隔 5–15 秒，退避封顶 ≤30 秒，状态变化、失败或完成时退出。严禁模型逐轮或每秒空查。",
+  "阻塞型 MCP 工具直接 await 或按提示结束本轮等唤醒。只为独立并行工作派生子代理，传目标、路径和验收标准，默认不复制父会话。",
 ].join("\n");
+
+// Plugin grants create a new mount per run. A changing mount path would
+// invalidate the entire system digest on every ACP / CLI follow-up.
+function usesPerRunSkills(request: RuntimeLaunchRequest): boolean {
+  return !!request.skillsDir && request.skillsDir === join(request.taskDir, "skills");
+}
 
 /**
  * Builds session-stable system/developer instructions (free of per-run IDs so prompt caches
@@ -2068,7 +2071,7 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   if (request.orgSharedDir) {
     parts.push(`Organization shared directory (cross-agent shared files & docs): ${request.orgSharedDir}`);
   }
-  if (request.skillsDir) {
+  if (request.skillsDir && !usesPerRunSkills(request)) {
     parts.push(`Managed skills directory (read-only): ${request.skillsDir}`);
   }
   return parts.join("\n\n");
@@ -2107,17 +2110,16 @@ export function composeTurnPrompt(
   }
   if (!request.privateChatTaskRouting) {
     parts.push(
-      `Deliverable output directory (files written here, or published via artifact_publish, are stored via disk-backed streaming with no arbitrary 16/64 MB cap and automatically render as clickable/playable cards below your reply — do not duplicate auto-rendered cards with a standalone list of keyline://artifact/ links, and never use local filesystem paths or file:// as Markdown link targets; use inline code for local directories): ${request.outputsDir ?? join(request.taskDir, "outputs")}`,
+      `Deliverable output directory (disk-backed streaming, no size cap): ${request.outputsDir ?? join(request.taskDir, "outputs")}. Files here or via artifact_publish appear as cards. Don't repeat keyline://artifact/ links or link to local paths or file://. Use inline code for local directories.`,
     );
+  }
+  if (usesPerRunSkills(request)) {
+    parts.push(`Managed skills directory (read-only, this turn): ${request.skillsDir}`);
   }
   if (request.turnContext?.trim()) parts.push(request.turnContext.trim());
   if (imageLines) parts.push(imageLines);
   parts.push(`User request:\n${request.prompt}`);
   return parts.join("\n\n");
-}
-
-function composeCliPrompt(request: RuntimeLaunchRequest): string {
-  return composeTurnPrompt(request, { includeSystemContext: true });
 }
 
 function signalProcessTree(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) {
@@ -2400,8 +2402,6 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     const systemInstructions = composeSystemInstructions(request);
     const systemDigest = digestSystemInstructions(systemInstructions);
-    const turnOnlyPrompt = composeTurnPrompt(request, { includeSystemContext: false });
-    const fullPrompt = composeCliPrompt(request);
     // Windows Gemini rejects system settings from a user-owned task directory.
     // Pass tools via the session, even if a cold --help probe would time out.
     const requireGeminiAcp = process.platform === "win32"
@@ -2444,8 +2444,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           cfg,
           request,
           systemInstructions,
-          turnPrompt: turnOnlyPrompt,
-          fullPrompt,
+          turnPrompt: composeTurnPrompt(request),
+          fullPrompt: composeTurnPrompt(request, { includeSystemContext: true }),
           extraMcpServers,
           extraWritableDirs,
           env: extendedEnv(envExtra),
@@ -2480,14 +2480,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           turnContext: [request.resumeFallbackContext.trim(), request.turnContext?.trim()].filter(Boolean).join("\n\n"),
         }
       : request;
-    const activePrompt = useClaudeSystemFlag
-      ? (effectiveCliRequest.turnContext?.trim()
-          ? `${effectiveCliRequest.turnContext.trim()}\n\n${turnOnlyPrompt}`
-          : turnOnlyPrompt)
-      : composeTurnPrompt(effectiveCliRequest, {
-        includeSystemContext: cliSysDecision.include,
-        systemContextUpdateNotice: cliSysDecision.isUpdate,
-      });
+    const activePrompt = composeTurnPrompt(effectiveCliRequest, {
+      includeSystemContext: cliSysDecision.include,
+      systemContextUpdateNotice: cliSysDecision.isUpdate,
+    });
 
     const effectivePromptMode: CliProcessConfig["promptMode"] = isAgy
       && (!cfg.argsTemplate?.length || isLegacyAgyArgsTemplate(cfg.argsTemplate))

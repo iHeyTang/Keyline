@@ -84,6 +84,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import { normalizeMatterContextMode, normalizeMatterRelayIntent, resolveMatterRelayContextMode } from "../matter-relay.ts";
+import { currentHandoffMail, handoffReceipt } from "../handoff-brief.ts";
 import { capabilityToUnlockedToolsets } from "./toolset-registry.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "../skills.ts";
 import type { AgentStore } from "../store.ts";
@@ -352,6 +353,24 @@ export async function handleTeamMcpTool(
       }
 
       case "team_read_mail": {
+        if (args.currentHandoff !== undefined && typeof args.currentHandoff !== "boolean") {
+          throw new Error("currentHandoff 必须为布尔值。");
+        }
+        if (args.currentHandoff === true) {
+          const mail = currentHandoffMail(ws, grant);
+          if (!mail) throw new Error("当前步骤没有可读取的交接原文。");
+          // Limit a page even with escaped control characters in a 10 KiB tool result.
+          const pages = mail.body.match(/[\s\S]{1,1400}/gu) ?? [];
+          const page = args.page ?? 1;
+          if (typeof page !== "number" || !Number.isInteger(page) || page < 1 || page > pages.length) {
+            throw new Error("交接原文页码无效。");
+          }
+          return {
+            messages: [{ id: mail.id, body: pages[page - 1] }], page, pages: pages.length,
+            ...(page < pages.length ? { nextPage: page + 1 } : {}),
+          };
+        }
+        if (args.page !== undefined) throw new Error("仅支持按页读取当前交接原文，请传 currentHandoff: true。");
         const messages = ws.listMail({
           channelId: grant.channelId,
           toAgentId: grant.agentId,
@@ -629,7 +648,7 @@ export async function handleTeamMcpTool(
 
         if (rootTaskId && ctx.callbacks.onMatterHandoff) {
           if (artifactIds.length) assertAttachmentGrant(ctx.store, grant, rootTaskId);
-          return ctx.callbacks.onMatterHandoff({
+          const result = await ctx.callbacks.onMatterHandoff({
             channelId: grant.channelId,
             rootTaskId,
             ...(taskId ? { sourceTaskId: taskId } : {}),
@@ -647,6 +666,7 @@ export async function handleTeamMcpTool(
             ...(artifactIds.length > 0 ? { artifactIds } : {}),
             autoWake,
           });
+          return handoffReceipt(result);
         }
 
         const mail = ws.sendMail({

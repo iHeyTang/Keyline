@@ -1678,6 +1678,7 @@ rl.on("line", (line) => {
     prompt: "actual user request",
     systemContext: "CLAUDE_SYSTEM_L1_CATALOG",
     turnContext: "CLAUDE_PER_TURN_EXPLICIT",
+    resumeFallbackContext: "CLAUDE_RESUME_RECOVERY",
     attachments: [],
     taskDir: join(dir, "task-1"),
     timeoutMs: 10_000,
@@ -1690,7 +1691,8 @@ rl.on("line", (line) => {
   assert.ok(payload.systemArg?.includes("CLAUDE_SYSTEM_L1_CATALOG"));
   assert.ok(payload.addDirs.includes(skillsDir));
   assert.equal(payload.userContent.includes("CLAUDE_SYSTEM_L1_CATALOG"), false, "Claude user message must not duplicate systemContext");
-  assert.ok(payload.userContent.includes("CLAUDE_PER_TURN_EXPLICIT"));
+  assert.equal(payload.userContent.match(/CLAUDE_PER_TURN_EXPLICIT/g)?.length, 1);
+  assert.equal(payload.userContent.match(/CLAUDE_RESUME_RECOVERY/g)?.length, 1);
   assert.ok(payload.userContent.includes("actual user request"));
 });
 

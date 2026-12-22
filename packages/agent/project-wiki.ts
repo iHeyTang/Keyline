@@ -1,11 +1,14 @@
 import {
   type BigIntStats,
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -13,6 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
+import { buildCjkBigrams } from "./fts-search.ts";
 import {
   boundText,
   type FulltextWikiHit,
@@ -434,12 +438,23 @@ export function extractMarkdownTitle(raw: string, fallbackFilename: string): str
   return fallbackFilename.replace(/\.(?:md|markdown)$/i, "");
 }
 
+// Indexing needs only frontmatter or a heading, never a full document.
+function readWikiHead(filePath: string): string {
+  const fd = openSync(filePath, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(4_800);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    return buffer.toString("utf8", 0, length).slice(0, 1_600);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function readTitleQuick(filePath: string, fileName: string): string {
   const ext = extname(fileName).toLowerCase();
   if (ext !== ".md" && ext !== ".markdown") return fileName;
   try {
-    const snippet = readFileSync(filePath, "utf8").slice(0, 1_600);
-    return extractMarkdownTitle(snippet, fileName);
+    return extractMarkdownTitle(readWikiHead(filePath), fileName);
   } catch {
     return fileName.replace(/\.(?:md|markdown)$/i, "");
   }
@@ -721,6 +736,7 @@ export function buildProjectWikiTree(params: {
 
 export function collectWikiFilesFlat(rootDir: string): Array<{ relativePath: string; absolutePath: string; updatedAt: number; size: number }> {
   if (!existsSync(rootDir)) return [];
+  const canonicalRoot = realpathSync(rootDir);
   const results: Array<{ relativePath: string; absolutePath: string; updatedAt: number; size: number }> = [];
   const walk = (dir: string, relBase: string, depth: number) => {
     if (depth > MAX_SCAN_DEPTH || results.length >= 220) return;
@@ -738,6 +754,7 @@ export function collectWikiFilesFlat(rootDir: string): Array<{ relativePath: str
       const relPath = relBase ? posix.join(relBase, name) : name;
       let stat;
       try {
+        if (entry.isSymbolicLink() && !isPathInsideRoot(canonicalRoot, realpathSync(fullPath))) continue;
         stat = statSync(fullPath);
       } catch {
         continue;
@@ -1367,98 +1384,148 @@ export function searchProjectWikiDirect(params: {
     .map((s) => s.hit);
 }
 
+function promptWikiIndex(root: string, query: string, rules: string) {
+  const promoted = new Set<string>();
+  const entries: { relativePath: string; title: string; score: number; priority: number }[] = [];
+  const text = query.slice(0, 4_096).toLowerCase();
+  const terms = [...new Set([
+    ...buildCjkBigrams(text).split(" "),
+    // Referring to a specific filename should not match every file of its type.
+    ...(text.replace(/(?<=\S)\.[a-z0-9]{1,12}\b/g, "").match(/[a-z0-9]{2,}/g) ?? []),
+  ])].filter(term => term && !/^(?:wiki|files|md|the|and|for)$/.test(term)).slice(0, 96);
+
+  const seen = new Set<string>();
+  const files = [...collectWikiFilesFlat(root), ...collectProjectWikiAssetsFlat(root)];
+  for (const file of files) {
+    const { relativePath } = file;
+    if (relativePath === PROJECT_AGENTS_FILENAME || /[\r\n]/.test(relativePath)) continue;
+    const name = posix.basename(relativePath);
+    const doc = !("fileKind" in file);
+    let title = "";
+    try {
+      const realPath = realpathSync.native(file.absolutePath);
+      if (seen.has(realPath) || realPath === join(root, PROJECT_AGENTS_FILENAME)) continue;
+      seen.add(realPath);
+      if (doc) {
+        const head = readWikiHead(realPath);
+        const sourceId = parseFrontmatterField(head.slice(0, 600), "sourceDocId");
+        if (sourceId) promoted.add(sourceId);
+        if (classifyProjectWikiFileKind(name) === "markdown") title = extractMarkdownTitle(head, name);
+      }
+    } catch {
+      continue;
+    }
+    // Skip links only if visible in the actual prompt, not the truncated tail.
+    if (rules.includes(`[[${relativePath}|`) || rules.includes(`[[${relativePath}]]`)
+      || rules.includes(`](${relativePath})`)) continue;
+    const target = `${relativePath} ${title}`.toLowerCase();
+    let score = text.includes(relativePath.toLowerCase()) ? 1_000 : text.includes(name.toLowerCase()) ? 100 : 0;
+    for (const term of terms) if (target.includes(term)) score++;
+    const priority = /^(?:index|overview|readme|architecture)\.md$/i.test(name) ? 0 : doc ? 1 : 2;
+    entries.push({ relativePath, title, score, priority });
+  }
+
+  // Query and timestamps must not change the system prefix. Keep all paths
+  // usable (no ellipses) and put only additional matches into the turn.
+  const shown = new Set<string>();
+  const select = (candidates: typeof entries, limit: number, bytes: number) => {
+    const lines: string[] = [];
+    for (const { relativePath, title } of candidates) {
+      if (lines.length >= limit) break;
+      const path = `- ${relativePath}`;
+      if (shown.has(relativePath) || Buffer.byteLength(path) + 1 > bytes) continue;
+      const label = title && !relativePath.includes(title) ? ` — ${boundText(title, 96)}` : "";
+      const line = Buffer.byteLength(path + label) + 1 <= bytes ? path + label : path;
+      bytes -= Buffer.byteLength(line) + 1;
+      shown.add(relativePath);
+      lines.push(line);
+    }
+    return lines;
+  };
+  entries.sort((a, b) => a.priority - b.priority || a.relativePath.localeCompare(b.relativePath, "en"));
+  const lines = select(entries, 3, 360);
+  const matches = entries.filter(entry => entry.score > 0).sort((a, b) => b.score - a.score);
+  return { lines, turnLines: select(matches, 5, 600), promoted };
+}
+
+function readPromptRules(path?: string) {
+  try {
+    return path ? readFileSync(path, "utf8").replace(/\r\n/g, "\n").trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 export function buildProjectContextPromptSection(params: {
   orgWorkspaceDir: string;
   project: TaskProject;
   getDocument?: (docId: string) => MatterDocument | undefined;
+  query?: string;
+  supportsMcp?: boolean;
+  /** Separate query-dependent hints from a reusable system prompt. */
+  onTurnIndex?: (index: string) => void;
 }): string {
-  const { orgWorkspaceDir, project, getDocument } = params;
+  const { orgWorkspaceDir, project, getDocument, query = "", supportsMcp = true } = params;
   const { path: wikiRootPath } = resolveProjectWikiRoot(orgWorkspaceDir, project);
   const lines: string[] = [`【所属项目/场景】${project.name} (projectId: ${project.id})`];
-  if (project.defaultCwd?.trim()) {
-    lines.push(`项目默认工作目录：${project.defaultCwd.trim()}`);
-  }
-  if (existsSync(wikiRootPath)) {
-    lines.push(`项目 Wiki 根目录：${wikiRootPath}`);
-  }
+  if (project.defaultCwd?.trim()) lines.push(`项目默认工作目录：${project.defaultCwd.trim()}`);
+  if (existsSync(wikiRootPath)) lines.push(`项目 Wiki 根目录：${wikiRootPath}`);
 
-  // 1. Repo native AGENTS.md (if distinct from project Wiki root)
   const repoAgents = detectRepoAgentsFile(project, wikiRootPath);
-  if (repoAgents) {
-    try {
-      const repoContent = readFileSync(repoAgents.absolutePath, "utf8").trim();
-      if (repoContent) {
-        lines.push(`仓库原生 AGENTS.md（${repoAgents.absolutePath}）：\n${boundText(repoContent, 4_000)}`);
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  // 2. Project AGENTS.md (single source of truth; fallback to legacy description/instructions if missing)
-  const projectAgentsPath = join(wikiRootPath, PROJECT_AGENTS_FILENAME);
-  let loadedProjectAgents = false;
-  if (existsSync(projectAgentsPath)) {
-    try {
-      const agentsContent = readFileSync(projectAgentsPath, "utf8").trim();
-      if (agentsContent) {
-        lines.push(`项目常驻规范 AGENTS.md（${projectAgentsPath}）：\n${boundText(agentsContent, 4_500)}`);
-        loadedProjectAgents = true;
-      }
-    } catch {
-      // Fallback below
-    }
-  }
-  if (!loadedProjectAgents) {
-    if (project.description.trim()) {
-      lines.push(`项目背景与约束：${project.description.trim()}`);
-    }
-    if (project.instructions?.trim()) {
-      lines.push(`项目常驻规范（务必遵循）：\n${boundText(project.instructions.trim(), 3_600)}`);
-    }
-  }
-
-  // 3. Progressive-disclosure Wiki docs & Library files index (agents read/inspect on demand)
-  const wikiFiles = collectWikiFilesFlat(wikiRootPath).filter((f) => f.relativePath !== PROJECT_AGENTS_FILENAME);
-  const libraryAssets = collectProjectWikiAssetsFlat(wikiRootPath);
-  const indexBlocks: string[] = [];
-  if (wikiFiles.length > 0) {
-    const docLines = wikiFiles.slice(0, 32).map((f) => {
-      const title = readTitleQuick(f.absolutePath, basename(f.absolutePath));
-      return `- ${f.relativePath} — 《${title}》`;
-    });
-    indexBlocks.push(`已收录文档（按需用 \`project_wiki_read\` / \`project_wiki_search\` 查阅）：\n${docLines.join("\n")}`);
+  const repoRules = readPromptRules(repoAgents?.absolutePath);
+  const projectRules = readPromptRules(join(wikiRootPath, PROJECT_AGENTS_FILENAME));
+  const addRules = (label: string, body: string, bytes: number) => {
+    const excerpt = boundText(body, bytes);
+    const note = excerpt === body ? "" : "（节选，执行前须先读完整文件）";
+    lines.push(`${label}${note}：\n${excerpt}`);
+  };
+  if (repoRules && repoRules === projectRules) {
+    addRules("仓库原生 AGENTS.md 与项目常驻规范 AGENTS.md 相同", repoRules, 4_500);
   } else {
-    indexBlocks.push("已收录文档：当前暂无 `wiki/*.md` 文档。");
+    if (repoRules) addRules("仓库原生 AGENTS.md", repoRules, 4_000);
+    // Only collapse an exact template (ignoring line endings). Never strip
+    // AGENTS headings/sections or substitute outdated legacy fields for edits.
+    if (projectRules && projectRules !== buildInitialAgentsMarkdown(project).replace(/\r\n/g, "\n").trim()) {
+      addRules("项目常驻规范 AGENTS.md", projectRules, 4_500);
+    } else {
+      const description = project.description.trim();
+      const instructions = project.instructions?.trim();
+      const background = description && description !== repoRules && description !== instructions
+        ? `项目背景与约束：${description}` : "";
+      const convention = instructions && instructions !== repoRules ? instructions : "";
+      if (projectRules) {
+        const body = [convention, background].filter(Boolean).join("\n");
+        if (body) addRules("项目常驻规范 AGENTS.md", body, 4_500);
+      } else {
+        if (background) lines.push(background);
+        if (convention) lines.push(`项目常驻规范（务必遵循）：\n${boundText(convention, 3_600)}`);
+      }
+    }
   }
-  if (libraryAssets.length > 0) {
-    const assetLines = libraryAssets.slice(0, 24).map((f) => (
-      `- ${f.relativePath}（${formatByteSizeCompact(f.size)}）`
-    ));
-    indexBlocks.push(`已收录文件/附件（项目资料库内持久化文件，可通过 \`project_wiki_read\` 获取本地路径）：\n${assetLines.join("\n")}`);
-  }
-  indexBlocks.push(
-    [
-      "【产物 vs 项目资料库自主沉淀准则】不要把所有文件都只丢在任务产物里就完事——请主动判断产出物的复用周期：",
-      "- **应主动收入项目资料库**（用户要求或你判断后续任务/老板会反复用到）：① 长期有效的文档知识（架构、决策 ADR、发布/签名/排查手册、接口与业务规范）用 `project_wiki_write` 增量写入 `wiki/<主题>.md`（推荐传 `reason` 说明变更依据，局部改动优先用 `mode: \"upsert_section\"` 或 `\"append_bullets\"` 并带 `baseRevision` 避免覆盖）；② 长期复用的正式文件/附件（公开证书 `.cer`/CSR、正式方案/合同/规范 PDF、品牌 Logo/视觉规范图、标准模板、配置样例等）用 `project_wiki_save_file`（支持 `sourcePath` 或 `artifactId`）直接落盘到 `files/<主题>/...` 或与对应文档同目录（如 `wiki/releases/...`），并视情况在相关文档中用 `[[相对路径|文件名]]` 做好索引，回复用户时可用返回的 `wikiLink` 直达资料库。",
-      "- **历史追溯与纠偏**：项目资料库具备完整版本历史。平时默认读最新版；如发现文档规则矛盾、怀疑被误改或需核查某条结论的演变原因与原始任务，可调用 `project_wiki_history`（`action: \"log\" | \"diff\" | \"trace\"`）或 `project_wiki_read(revision)` 溯源并顺着 `matterId` 回查原任务。",
-      "- **只放任务产物（`outputs/` / `artifact_publish`），勿塞进资料库**：一次性过程稿、临时截图/录屏、调试日志、大体积中间构建包（`.dmg`/`.exe`/`.pkg`）或仅服务当次对话的临时导出。",
-      "- **安全红线**：严禁将私钥、`.p12`/`.pfx`、密码、API Key、Token、`.env` 等机密凭据写入资料库（公开证书 `.cer` 与 CSR 可安全归档）。",
-    ].join("\n"),
-  );
-  lines.push(`项目资料库索引与沉淀协议：\n${indexBlocks.join("\n\n")}`);
 
-  // 4. Reference paths
+  const index = promptWikiIndex(wikiRootPath, query, lines.join("\n"));
+  lines.push([
+    "【产物 vs 项目资料库自主沉淀准则】在授权范围内主动归档跨任务复用的知识和正式文件。临时稿、日志、截图和构建包只作任务产物。严禁归档私钥、.p12/.pfx、密码、API Key、Token、.env 等机密。",
+    ...(supportsMcp ? [
+      "用 project_wiki_list 列目录或传 query 搜索，project_wiki_read 读正文或取附件路径，规则冲突用 project_wiki_history 溯源。",
+      "归档前先查重。用 project_wiki_write 增量更新文档（reason、baseRevision）或保存文件（sourcePath 或 artifactId），可用 wikiLink 引用。",
+    ] : []),
+    ...(index.lines.length ? ["资料库索引（节选）", ...index.lines] : []),
+  ].join("\n"));
+  if (index.turnLines.length) {
+    const hints = ["【本轮相关项目资料（按需查阅）】", ...index.turnLines].join("\n");
+    if (params.onTurnIndex) params.onTurnIndex(hints);
+    else lines.push(hints);
+  }
+
   if (project.referencePaths?.length) {
-    lines.push(`项目常驻参考目录/文件：\n${project.referencePaths.map((p) => `- ${p}`).join("\n")}`);
+    lines.push(`项目常驻参考目录/文件（只读）：\n${project.referencePaths.map((p, i) => `- ref:${i} ${p}`).join("\n")}`);
   }
 
-  // 5. Remaining legacy pinned MatterDocuments not yet promoted to Wiki
   if (project.pinnedDocIds?.length && getDocument) {
-    const promoted = collectPromotedDocIds(wikiRootPath);
     const docSnippets: string[] = [];
     for (const docId of project.pinnedDocIds.slice(0, 8)) {
-      if (promoted.has(docId)) continue;
+      if (index.promoted.has(docId)) continue;
       const doc = getDocument(docId);
       if (!doc || doc.status === "archived") continue;
       docSnippets.push(
@@ -1466,7 +1533,7 @@ export function buildProjectContextPromptSection(params: {
       );
     }
     if (docSnippets.length > 0) {
-      lines.push(`项目沉淀参考文档（可用 matter_doc_read 按 docId 读取完整正文）：\n${docSnippets.join("\n")}`);
+      lines.push(`项目沉淀参考文档${supportsMcp ? "（可用 matter_doc_read 按 docId 读取完整正文）" : ""}：\n${docSnippets.join("\n")}`);
     }
   }
 

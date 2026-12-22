@@ -8,7 +8,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { MobileWorkspaceBundleCache } from "../../src/shared/mobile-workspace-bundle.ts";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   buildSkillMarkdown,
   discoverLocalFilesystemSkills,
@@ -508,7 +508,6 @@ import { legacyPartnerCreation, shouldBufferDraft } from "./partner-creation-rep
 import { requestsKeylineGeneration } from "./partner-intent.ts";
 import {
   buildPartnerCapabilityMap,
-  formatPartnerRosterLine,
   type PartnerCapabilityProfile,
 } from "./partner-capabilities.ts";
 import {
@@ -2452,18 +2451,19 @@ export class AgentEngine {
   ): string[] {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
-      const rootLabel = skillsRootDir || (syncedSkills[0]?.dirPath ? dirname(syncedSkills[0].dirPath) : "");
+      // Keep the mount root out of this stable index. Plugin mounts are scoped
+      // to a run, and the runtime supplies the correct root separately.
       const lines: string[] = [
-        `【可用技能（Skills）】以下技能已按渐进式加载挂载至只读技能目录${rootLabel ? ` \`${rootLabel}\`` : ""}。`,
+        "【可用技能（Skills）】路径相对本轮只读技能目录（Managed skills directory）。",
         supportsMcp
-          ? "请严格遵循三层按需加载原则：下方仅提供目录索引（L1）；当任务与某项技能的适用说明匹配时，先直接读取该技能的 `SKILL.md`（L2，或调用 `skill_read(id)`），再按正文指引按需读取其 `references/` 或运行 `scripts/`（L3），不要未读规范凭猜测执行。"
-          : "仅按需读取技能目录内的 SKILL.md 和参考资料。技能中提到的工具和脚本不代表本引擎具有操作权限。",
+          ? "任务匹配时先读 SKILL.md 或调用 skill_read(id)，再按正文读取 references/ 或运行 scripts/。"
+          : "仅按需阅读 SKILL.md 及参考资料。技能中列出的工具和脚本不代表已授权。",
         "<available_skills>",
       ];
       for (const skill of syncedSkills) {
         const desc = skill.description.trim().replace(/\s+/g, " ");
-        lines.push(`- ${skill.name} (\`${skill.id}\`): ${desc}`);
-        lines.push(`  SKILL.md: ${skill.path}`);
+        const path = skillsRootDir ? relative(skillsRootDir, skill.path) : skill.path;
+        lines.push(`- ${skill.name} (\`${skill.id}\`, ${path}): ${desc}`);
       }
       lines.push("</available_skills>");
       sections.push(lines.join("\n"));
@@ -2480,8 +2480,7 @@ export class AgentEngine {
     if (enabledMcpServers.length > 0 || hasCustomTools || trustScope === "owner") {
       const toolLines: string[] = [
         "【已绑定的工具与 MCP 能力】",
-        "- Keyline MCP 通用规范：严禁操控 Keyline 桌面 UI 或直连 SQLite，工作台/伙伴/渠道/日程/工具管理一律走 Keyline MCP；阻塞型 Keyline 工具直接 await，禁止短 `yield_time_ms` 或 1s 轮询。",
-        "- 按需能力工具包（零重启解锁）：为保持上下文精简，低频后台能力（如自动化日程/监听、小工具开发打包、伙伴/外部MCP管理、连接器管理、技能安装、Apple 生态、以及未直接加载的浏览器和已授权插件）收纳在 `keyline_toolset_help` 中；遇相关需求先调 `keyline_toolset_help({ toolset })` 查精简签名，再用 `keyline_toolset_read`（只读）或 `keyline_toolset_exec`（写/执行）当轮直接调用。",
+        "- 阻塞工具直接 await，禁止短时轮询。日程、工具开发、伙伴、渠道、技能、浏览器及插件等低频能力先调 keyline_toolset_help({toolset})，再按签名用 keyline_toolset_read 或 keyline_toolset_exec。",
       ];
       if (hasCustomTools) {
         const allowAll = agent.extensionIds.includes("*");
@@ -2509,10 +2508,8 @@ export class AgentEngine {
       if (enabledMcpServers.length > 0) {
         toolLines.push("- 已挂载外部 MCP 服务：");
         for (const s of enabledMcpServers) {
-          const endpoint = s.transport === "http"
-            ? s.url
-            : [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
-          toolLines.push(`  - ${s.name ? `${s.name} (${s.id})` : s.id}: ${s.transport} · ${endpoint}`);
+          // Connection arguments belong in the adapter configuration only.
+          toolLines.push(`  - ${s.name ? `${s.name} (${s.id})` : s.id} · ${s.transport}`);
         }
       }
       sections.push(toolLines.join("\n"));
@@ -2526,10 +2523,10 @@ export class AgentEngine {
       [
         "【Keyline 宿主边界与安全红线】",
         ...(trustScope === "owner" ? [
-          "- 即使用其他 MCP/API 完成工作，也要判断用户是否需要共同查看、审阅或参与编辑网页成果。需要时读 keyline-browser 技能，在内置浏览器用 browser_open 或 browser_tabs(switch) 的 reveal:true 展示准确的成果页。仅供自己查询、验证的网页保持后台。不要为展示请求人工接管。",
+          "- 需用户共同查看或编辑网页成果时先读 keyline-browser，用 browser_open 或 browser_tabs(switch) 的 reveal:true 展示准确页面。自查留在后台，不为展示申请接管。",
         ] : []),
-        "- 所有涉及 Keyline 自身资源与配置的操作（小工具、伙伴装配、外部渠道接入、技能安装同步、定时任务/监听/项目、内置浏览器、交互卡片），必须且只能通过 Keyline 原生 MCP 工具完成；涉及小工具开发、伙伴装配、渠道接入、内置浏览器或交互卡片时，动手前先读取对应内置技能的 `SKILL.md`（或调用 `skill_read`）。",
-        `- 绝对禁令：严禁使用任何桌面操控或界面模拟工具（如 Computer Use、\`cua_repl\`、模拟鼠标键盘点击、唤起 Finder 选择文件/文件夹、\`osascript\` UI 脚本）去操作 Keyline 自身窗口、菜单或设置界面；除自定义小工具源码统一目录 \`${toolSourcesRoot}/\` 外，严禁直接读写 \`agent.sqlite\`、\`micro-tools/\` 已安装运行槽或绕过接口手动修改 Keyline 内部运行态目录。如遇尚无原生工具支持的 Keyline 宿主操作，直接向用户说明并提供文件/路径或操作指引，绝不绕道桌面操控。`,
+        "- 操作 Keyline 自身资源与配置只能用原生 MCP。小工具、伙伴装配、渠道接入、浏览器或交互卡片先读对应 SKILL.md。无接口时说明限制并给操作指引。",
+        `- 严禁桌面模拟、Computer Use、cua_repl、Finder 或 osascript 操作 Keyline 界面。除小工具源码目录 \`${toolSourcesRoot}/\` 外，不得直接读写 agent.sqlite、micro-tools/ 运行槽或绕过接口修改内部运行目录。`,
       ].join("\n"),
     );
     return sections;
@@ -15105,8 +15102,8 @@ export class AgentEngine {
       `【当前外部平台对话上下文】你正在通过「${platName}」外部连接在独立对话「${link.externalTitle}」(${link.sourceKind}, trustScope=${extMeta.trustScope}) 中响应消息。`,
       ...(extMeta.senderLabel ? [`- 本条消息发送者：${extMeta.senderLabel}`] : []),
       ...(extMeta.relayContext?.handoffSummary ? [`- 伙伴交接摘要：${extMeta.relayContext.handoffSummary}`] : []),
-      "- 本渠道与你的 Keyline 桌面端及其他平台对话上下文相互独立，但共享长期记忆；如需查询当前或历史聊天记录，请调用 `partner_list_channel_threads` / `partner_search_channel_history`。若历史记录中包含 `[图片]` / `[文件]` 或 `attachments[].artifactId`，请先调用 `artifact_materialize`（或 `artifact_list` 核查当前会话/事项附件）加载原件查看，勿停留在占位符就直接跳过或向用户重复要图。",
-      "- 外部聊天平台不渲染 Keyline 桌面端的 ```a2ui / ```keyline-card 交互块，请直接用结论先行、层次清晰的纯 Markdown/简洁文字回复，结尾用一句话明示建议下一步。",
+      "- 本渠道会话独立。查历史用 partner_list_channel_threads 或 partner_search_channel_history。遇图片、文件或 artifactId 先用 artifact_list 核对、artifact_materialize 取原件，避免重复索要。",
+      "- 仅发简明文字或 Markdown，先说结论，再给下一步。外部平台不渲染 a2ui 或 keyline-card。",
     ];
     if (extMeta.trustScope !== "owner") {
       lines.push(
@@ -15121,11 +15118,8 @@ export class AgentEngine {
           : "reply_message";
         lines.push(
           supportsThreads
-            ? `- 【群聊回复方式自主选择】当前在「${platName}」群聊中响应消息${extMeta.inboundInThread && extMeta.inboundThreadId ? `（触发消息位于群内话题 ${extMeta.inboundThreadId} 中）` : ""}，默认发送方式为 \`${defaultReplyMode}\`。请结合回复长度与语境自行判断，并在输出最终答复前调用 \`external_group_set_reply_mode\` 指定最合适的方式：\n`
-              + "  · `reply_message`：在群主消息流中直接引用回复原消息（适合简短确认、快速问答、需要全群直接看到的简洁回复）；\n"
-              + "  · `reply_in_thread`：在原消息下开启话题回复 / 在当前话题内继续回复（适合长篇分析、方案拆解、代码/报告、多轮排查，避免刷屏主群）；\n"
-              + "  · `new_topic`：不引用原消息，直接在群里发送独立新消息 / 另起全新话题（适合群公告、独立汇报、开启新议题，或在话题群中另开新话题）。"
-            : "- 【群聊回复方式自主选择】当前在「" + platName + "」群聊中回复，默认直接回复原消息（`reply_message`）；如需作为独立新消息/新话题直接发送到群里（不绑定原消息），可在输出最终答复前调用 `external_group_set_reply_mode(mode=\"new_topic\")`。",
+            ? `- 【群聊回复方式自主选择】${extMeta.inboundInThread && extMeta.inboundThreadId ? `所在话题 ${extMeta.inboundThreadId}。` : ""}默认 ${defaultReplyMode}。最终答复前调用 external_group_set_reply_mode。简答引用原消息用 reply_message，长分析或延续话题用 reply_in_thread，独立公告或另开话题用 new_topic。`
+            : '- 群内默认引用原消息 reply_message。需独立发送时，在最终答复前调用 external_group_set_reply_mode(mode="new_topic")。',
         );
       }
       const peers = extMeta.sameGroupPeers ?? [];
@@ -15959,10 +15953,10 @@ export class AgentEngine {
         : undefined;
       const buildPerTurnContext = (
         targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord,
-        explicitSkillBlocks: string[], connectorTurnGuidance: (string | undefined)[], turnRelevantMemoryHint?: string,
+        turnHints: string[], connectorTurnGuidance: (string | undefined)[], turnRelevantMemoryHint?: string,
       ): string => {
         const nativeMcp = effectiveTrustScope === "owner" && providerSupportsKeylineMcp(targetProvider);
-        const secretTurnGuidance = nativeMcp ? buildSecretRequestTurnGuidance(request.text) : undefined;
+        const secretTurnGuidance = nativeMcp && !privateChatTaskRouting ? buildSecretRequestTurnGuidance(request.text) : undefined;
         const capTurnGuidance = nativeMcp
           ? buildCapabilityRequestTurnGuidance(request.text, targetAgent)
           : undefined;
@@ -15979,7 +15973,7 @@ export class AgentEngine {
           ...(staleWikiDriftWarning ? [staleWikiDriftWarning] : []),
           ...(projectLivePulseHint ? [projectLivePulseHint] : []),
           ...(turnRelevantMemoryHint ? [turnRelevantMemoryHint] : []),
-          ...explicitSkillBlocks,
+          ...turnHints,
           ...connectorGuidance,
           ...(nativeMcp && peerChannelDelegationGuidance ? [peerChannelDelegationGuidance] : []),
           ...connectorTurnGuidance,
@@ -16075,6 +16069,7 @@ export class AgentEngine {
         const localInteractiveWorkspace = localOwner && !automated;
         const workspaceInspection = !builtin && localInteractiveWorkspace && isMacOsSandboxAvailable();
         const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
+        const turnHints: string[] = [];
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
@@ -16083,6 +16078,8 @@ export class AgentEngine {
           trustScope: effectiveTrustScope,
           memories: allMemories,
           memoryUpdatesPath,
+          privateChatTaskRouting: Boolean(privateChatTaskRouting),
+          onTurnFile: hint => turnHints.push(hint),
           compact: builtin,
           stableOrder: true,
         });
@@ -16103,6 +16100,8 @@ export class AgentEngine {
           mode: autonomyMode,
           trustScope: effectiveTrustScope,
           proactive,
+          privateChatTaskRouting: Boolean(privateChatTaskRouting),
+          hasMatterTeamProtocol: task?.taskKind === "matter" || (task?.taskKind === "followup" && !resumedRelay),
           isMatterFanoutTurn,
           canEscalateMatter: Boolean(rootTaskId),
           canAskDirectDecision: !rootTaskId && effectiveTrustScope === "owner" && providerSupportsKeylineMcp(currentProvider),
@@ -16110,7 +16109,11 @@ export class AgentEngine {
           isExternalChannel: Boolean(externalLink),
         }) : [];
         const v2Guidance = this.v2PromptLines(currentAgent, Boolean(backgroundTaskId), backgroundTaskId,
-          channel.id, supportsMcp, Boolean(privateChatTaskRouting));
+          channel.id, supportsMcp, Boolean(privateChatTaskRouting), {
+            query: request.text.trim() || task?.title,
+            onTurnIndex: index => turnHints.push(index),
+            trustScope: effectiveTrustScope,
+          });
         const resolvedAgentSystemPrompt = this.resolveAgentSystemPrompt(agent, channel.orgId);
         // Do not persist a run's mutable plugin authorization, skill index, MCP
         // instructions or explicit skill bodies in the durable troubleshooting brief.
@@ -16166,10 +16169,20 @@ export class AgentEngine {
         const connectorTurnGuidance = !peerChannelDelegationGuidance && owner && supportsMcp
           ? legacy.guides.map(guide => guide.turnPrompt(this.store.connectors, currentAgent, request.text))
           : [];
-        const perTurnContext = buildPerTurnContext(currentAgent, currentProvider, explicitSkillBlocks, connectorTurnGuidance, turnRelevantMemoryHint);
+        const perTurnContext = buildPerTurnContext(currentAgent, currentProvider,
+          [...turnHints, ...explicitSkillBlocks], connectorTurnGuidance, turnRelevantMemoryHint);
         const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, request.text);
         const hotContext = detectMcpHotContext({
           promptText: request.text,
+          // Only a new, standalone greeting can use the reduced tools/list.
+          hasAdditionalContext: Boolean(
+            request.attachments?.length || submission.artifacts.length || request.replyTo || request.topicAnchorId
+            || request.mentions?.length || request.externalOrigin?.parentMessageId || request.externalOrigin?.rootMessageId
+            || extMeta?.referencedContextMessages?.length || extMeta?.inboundInThread || extMeta?.relayContext
+            || extMeta?.recentGroupEvents?.some(event => !event.handledAt && event.text.trim())
+            || currentAgent.skillIds?.length || backgroundTaskId || rootTaskId || resumeSession || pendingResumeBrief
+            || currentPrompt !== request.text || attemptRunCount > 1 || activeWakeupWatchesNote,
+          ),
           externalPlatform: externalLink?.platform,
           hasActiveBrowserTabs,
           hasProject: Boolean(activeTaskProject),
@@ -16356,7 +16369,9 @@ export class AgentEngine {
           ...(orgSharedDir ? { orgSharedDir } : {}),
           skillsDir: runtimeSkillsDir,
           resolvePluginToolRisk: name => this.mcp.resolvePluginToolRisk(runId, name),
-          prompt: currentPrompt,
+          prompt: task?.taskKind === "subtask" && relayInfoEarly && localOwner && issued && providerSupportsKeylineMcp(currentProvider)
+            ? this.orchestrator.handoffPrompt(task, currentAgent.id, currentPrompt, () => this.mcp.handoffReadTool(issued.token))
+            : currentPrompt,
           systemContext: [
             resolvedAgentSystemPrompt,
             ...capabilityGuidance,
@@ -16992,6 +17007,7 @@ export class AgentEngine {
     channelId?: string,
     supportsMcp = true,
     privateChatTaskRouting = false,
+    context?: { query?: string; onTurnIndex?: (index: string) => void; trustScope?: ConnectorTrustScope },
   ): string[] {
     const org = agentProfile.orgId ? this.store.workspace.findOrganization(agentProfile.orgId) : undefined;
     const orgPrefix = org
@@ -17011,6 +17027,9 @@ export class AgentEngine {
         buildProjectContextPromptSection({
           orgWorkspaceDir: this.store.orgWorkspaceRoot(taskProject.orgId),
           project: taskProject,
+          query: context?.query,
+          onTurnIndex: context?.onTurnIndex,
+          supportsMcp,
           getDocument: (docId) => {
             try {
               return this.store.workspace.getDocument(docId);
@@ -17024,50 +17043,46 @@ export class AgentEngine {
     if (!supportsMcp) return [...orgPrefix, ...projectPrefix, ...(privateChatTaskRouting ? [
       "当前为伙伴私聊。直接回答问题和澄清需求。用户明确要求实际执行或产出正式交付物时，通过任务推进。当前引擎无法调用立项工具，请提示用户从工作台的任务入口发起，不能声称已经开始执行。",
     ] : [])];
-    const activeOrgProjects = agentProfile.orgId
+    const owner = (context?.trustScope ?? "owner") === "owner";
+    // The full directories are available on demand. Avoid injecting unrelated
+    // repository paths, peer tool lists and group names into every conversation.
+    const activeOrgProjects = owner && agentProfile.orgId
       ? this.store.workspace.listProjects(false, agentProfile.orgId)
+        .filter(p => p.id !== taskProject?.id).sort((a, b) => a.id.localeCompare(b.id))
       : [];
-    const projectRosterLines = activeOrgProjects.map((p) => {
-      const liveSummary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
-      const desc = liveSummary ? `：${boundText(liveSummary, 120)}` : "";
-      const cwd = p.defaultCwd?.trim() ? `（目录：${p.defaultCwd.trim()}）` : "";
-      return `- ${p.name} (projectId: ${p.id})${cwd}${desc}`;
+    const projectRosterLines = activeOrgProjects.slice(0, 16).map(p => {
+      const summary = !taskProject && extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(p.orgId), p);
+      return `- ${p.name} (projectId: ${p.id})${summary ? ` ${boundText(summary, 96)}` : ""}`;
     });
-    const specialists = this.store.workspace
-      .listAgents(false, agentProfile.orgId)
-      .filter((a) => !a.archived)
-      .sort((a, b) => a.id.localeCompare(b.id));
+    if (activeOrgProjects.length > projectRosterLines.length) {
+      projectRosterLines.push("更多项目或归属不明确时，请通过 project_admin 工具包调用 project_list 核实。");
+    }
     const canTeam = agentProfile.mcpPolicy.team !== false;
-    const capabilities = canTeam ? this.getPartnerCapabilities(specialists) : {};
-    const rosterLines = canTeam
-      ? specialists.map((a) =>
-        formatPartnerRosterLine(a, capabilities[a.id], 0, agentProfile.id, { stableForSystemPrompt: true }),
-      )
+    const rosterLines = canTeam && owner
+      ? this.store.workspace.listAgents(false, agentProfile.orgId)
+        .filter(a => !a.archived).sort((a, b) => a.id.localeCompare(b.id)).slice(0, 16)
+        .map(a => {
+          const role = a.roleTitle?.trim() || a.description.trim();
+          return `- ${a.name} (@${a.slug}, id: ${a.id})${a.id === agentProfile.id ? " [你]" : ""}${role && role !== a.name ? ` ${boundText(role, 96)}` : ""}`;
+        })
       : [];
+    if (canTeam) rosterLines.push("完整名册、专长、通道与负载按需用 team_list_agents 核实。");
     const projectHandoffRule = canTeam && !taskProject && projectRosterLines.length > 0
       ? "主任务待归类时，准备调用 team_handoff 前，结合用户要求、涉及的产品、已确认的仓库或文件和下列项目资料判断归属。确定唯一项目时带上其 projectId，由系统在交接时归类主任务。接手伙伴只提供辅助线索。若证据不足、涉及多个项目或用户要求保持未分类，省略 projectId。"
       : undefined;
-    const ownerHandoffRule = "如果你是当前任务负责人，确认整件任务的主要工作和最终交付应由另一位伙伴负责，用 team_handoff 的 transferOwnership: true 移交负责人。例如，你完成初步排查，剩余工作都由负责实现和验证的伙伴推进，就请对方接管整件任务。新负责人直接交付并接收后续未点名的用户消息。临时协助、独立核查或用户要求你继续牵头时，沿用普通交接。移交时省略 returnToAgentId。接任伙伴已在处理这件任务时，设置 autoWake: false，避免重复开工。";
+    const ownerHandoffRule = "仅当整件任务和最终交付应由他人接管时，负责人用 team_handoff 设置 transferOwnership: true，省略 returnToAgentId。对方已在处理则设 autoWake: false。接任者负责交付与后续未点名的消息。临时协助、核查或用户要求你牵头时保持普通交接。";
 
     if (privateChatTaskRouting || this.shouldEnableForegroundDeskOrchestration(channelId, agentProfile, startedInBackground)) {
       return [
         ...orgPrefix,
-        ...(privateChatTaskRouting ? [
-          "【伙伴私聊】沟通、讨论方案、澄清需求和短时只读查询可在此处完成。用户明确要求执行、修改、持续推进或产出可验收成果时，先用 matter_create 建立一项正式任务，把执行交给任务。未明确授权执行时继续讨论。已有任务的同一目标请引导到原任务继续，避免重复立项。",
-          "当前会话只提供短时只读查询和立项。需要文档、工具、脚本、对外操作等实际成果时先立项。立项成功后在本轮回复放入返回的 taskLink，明确已开始进入任务流程，不提前宣称已交付。",
-        ] : []),
-        "【对话中主动识别并立项协议】你可以在当前对话中直接解答轻量问题；当用户提出的是需要后台执行、多步骤生产、渲染/编译/运行脚本或产出正式交付物的工作时，必须主动调用 matter_create 创建 1 个顶层任务在后台推进，不要在当前聊天里长时间阻塞执行。",
-        "判断规则：",
-        "1. 轻量问答、即时讨论、澄清需求或几秒内可完成的简短整理或检查：直接在当前对话回答，无需立项。只要求检查时不改成果、不转派返工。",
         privateChatTaskRouting
-          ? "2. 用户要求保存评审意见、提交正式计划或沉淀长文档：先立项，由任务产出版本化文档供用户阅读或批复。"
-          : "2. 用户要求保存评审意见、提交正式计划或沉淀长文档：调用 matter_doc_write（如 docKey='plan', kind='plan', status='proposed' 或 docKey='review.md', kind='review'）写入版本化文档，供用户在右侧文档栏阅读或批复。",
-        "3. 需要正式产出或耗时执行的工作（例如：生成或剪辑视频/音频、编写或改造代码工程、批量处理文件、深度调研报告、创建并装配新伙伴，或需要多伙伴协作推进的事项）：",
-        `   - 立即调用 matter_create 创建 1 个顶层任务（填写简洁 title、完整自包含 brief 与 1 句 bossSummary）；`,
+          ? "【伙伴私聊】仅讨论、澄清或短时只读查询。未授权执行时继续讨论，同一目标回到原任务。明确要求执行、修改、持续跟进或保存文档等正式成果时先立项，交给任务执行。"
+          : "轻量问答、讨论、短时整理或检查直接回复。正式计划和评审用 matter_doc_write 保存。耗时、多步、协作或需交付成果的工作先立项。",
+        "只要求检查时不改成果、不转派返工。立项调用一次 matter_create，填写简明 title、自包含 brief 和一句 bossSummary。",
         canTeam
-          ? `   - 默认自己负责，用户点名你时将 ownerAgentId 设为 "${agentProfile.id}"。用户指定其他负责人时按要求设置。只有用户要求协作或确需补足专长、工具或通道时才填 collaboratorAgentIds。`
-          : `   - 将 ownerAgentId 设为 "${agentProfile.id}"（由你自己在后台推进）；`,
-        "   - 调用 matter_create 成功后，只需在当前对话用 1~2 句话确认已开启后台任务与负责人并立即结束本轮回复，让后台任务接管完整执行与交付，不要在同一轮对话里重复同步干完。",
+          ? `默认 ownerAgentId 为自己 ${agentProfile.id}，用户指定负责人时遵从。仅用户要求协作或确需补足专长、工具或通道才填 collaboratorAgentIds。`
+          : `ownerAgentId 填自己 ${agentProfile.id}。`,
+        "立项成功后简述已启动的任务和负责人，附返回的 taskLink 并结束本轮，不重复执行或提前宣称已交付。",
         ...(canTeam && rosterLines.length > 0 ? ["当前空间可用伙伴列表：\n" + rosterLines.join("\n")] : []),
         ...(projectRosterLines.length > 0
           ? ["当前空间活跃项目/场景列表（调用 matter_create 时若任务明显属于某项目，可传入对应的 projectId）：\n" + projectRosterLines.join("\n")]
@@ -17104,8 +17119,8 @@ export class AgentEngine {
             : "2. 仅在用户明确要求从头独立评估时调用 `independent_verify`，异步发起后简短告知并结束本轮。",
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
           "3. 达到协作上限就停止交接，仍有关键分歧需要用户决定时用 `boss_ask_decision`。需要等待外部审批、回复或状态变化时，优先用 `wakeup_watch_create` 挂载监听，命中或超时后继续。确无可检测、订阅或定时复检的方式再用 `waitMatter`。",
-          `4. 用户要求保存的计划或核查报告写入 \`matter_doc_write\`（如 docKey='plan' 或 'review.md'），避免再复制同名 \`.md\` 产物；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取；${taskProject ? "授权归档且属于本项目跨任务长期复用的文档知识或正式文件（公开证书、规范 PDF、品牌素材、模板等），主动通过 `project_wiki_write`（文本传 `content`，二进制/文件传 `sourcePath` 或 `artifactId`）沉淀到项目资料库，勿仅停留在一次性任务产物中；" : ""}`,
-          `5. 【按受众区分回复方式${canTeam ? "（同伴交接/自动值守 vs 面向老板）" : "（后台续跑/自动值守 vs 面向老板）"}】① ${canTeam ? "若本轮你要把工作继续交给其他伙伴（调用 `team_handoff` / `team_plan_subtasks`）、启动后台异步命令（`async_command_start`）或挂载长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把完整、无损的技术上下文写入 `team_handoff.summary` 或 `matter_doc_write`" : "若本轮你启动了后台异步命令（`async_command_start`）或挂载了长周期异步唤醒监听（`wakeup_watch_create`）待自动续跑：请把长技术明细写入 `matter_doc_write`"}，群聊正文只需简洁告知当前状态、已挂载的自动唤醒/去向与后续计划，不要堆砌代码符号/编译命令，也不要附让用户手动搁置的 \`\`\`a2ui 结尾推进卡；② 若本轮结果直接面向老板交付、汇报进展或需老板处理/拍板：最终回复即你的完整交付回执——严格一事一段、结论先行（不同事项独立分段换行，用自然人话讲清结论与影响，只加粗关键短语、禁整段长文案加粗），状态与验收项按模块分段穿插使用 \`KeyValue(layout:"list")\` 全宽列表（避免窄网格卡片频繁换行，勿把不同模块全堆在一处），需向用户展示结构化 JSON、文本对比、二维码、色值或已安装的 A2UI 小工具时，调用 \`keyline_render_tool\` 并将返回的 \`embedSnippet\` 原样放在对应位置渲染原生工具小窗（替代裸 JSON/diff 代码块）；超过 4~5 行的验收步骤/代码与单测明细用 \`a2ui\` \`Collapsible\` 或 \`<details>\` 折叠收纳；完成实际交付/构建/测试/分析后，末尾主动附 1 张精简 \`\`\`a2ui 结尾推进卡（最左 1 个主推 \`filled\` 按钮 + 1~2 个备选 \`glass\` 按钮，整件任务彻底闭环时可按需加入 \`closeMatter:true\`，确无可检测/可订阅方式需由用户稍后手动跟进时再按情况附 \`waitMatter:true\` 或 \`waitMatter:"等待原因"\`；若判断用户新诉求明显偏离当前任务目标，按边界自检规则先停手并给出带 \`splitMatter\` 的分流建议卡）；若用户明确要求重整右侧任务概览，可先核实外部状态再调用 \`matter_overview_curate\`（日常轮次系统会在后台自动整理）。`,
+          "4. 正式计划、核查报告和长明细用 matter_doc_write 保存，不重复导出同名附件。二进制或 ZIP 用 artifact_materialize 落盘读取。",
+          "5. 交接简报只写结论、授权、证据位置与待办。交接或等异步唤醒时不发推进卡。展示结构化对比、二维码、色值或小工具时用 keyline_render_tool，原样插入 embedSnippet。仅用户明确要求重整任务概览时先核实再用 matter_overview_curate。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectRosterLines.length > 0
             ? ["当前空间活跃项目/场景列表（建议拆出新任务时也可通过 splitMatter.projectId 指定归属）：\n" + projectRosterLines.join("\n"),
@@ -17163,7 +17178,7 @@ export class AgentEngine {
               "3. 达到接力上限就停止交接，汇报结论和剩余问题。仍有关键分歧需用户决定时，调用 `team_escalate_to_boss` 并列说明各方观点与推荐方案。",
             ]
             : []),
-          `4. 用户要求保存的计划、核查报告或技术明细写入 \`matter_doc_write\` 供右侧文档栏查阅；二进制/ZIP 附件用 \`artifact_materialize\` 落盘读取。${taskProject ? "授权归档且属于本项目长期复用的文档知识或正式文件，主动调用 `project_wiki_write` / `project_wiki_save_file` 沉淀到项目资料库，勿只留任务产物。" : ""}`,
+          "4. 正式计划、核查报告和长明细写入 matter_doc_write，交接简报保留结论、授权、证据位置和待办。二进制或 ZIP 用 artifact_materialize 落盘读取。",
           ...(canTeam && rosterLines.length > 0 ? ["当前可用伙伴列表：\n" + rosterLines.join("\n")] : []),
           ...(projectHandoffRule ? ["当前空间活跃项目：\n" + projectRosterLines.join("\n"), projectHandoffRule] : []),
           ...(canTeam && rootOwnerId === agentProfile.id ? [ownerHandoffRule] : []),
