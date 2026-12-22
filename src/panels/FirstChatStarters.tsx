@@ -6,7 +6,7 @@ export function FirstChatStarters({ onPrefill }: { onPrefill: (prompt: string) =
   const examples = [
     {
       label: tr("认识我的伙伴", "Meet my partner"),
-      prompt: tr("根据你的角色和职责，举三个你能帮我做的具体例子。", "Give me three concrete examples of how you can help me in your role."),
+      prompt: tr("举三个你能帮我做的具体例子，告诉我每件事可以怎么开始。", "Give me three examples of how you can help me and how to get started with each one."),
     },
     {
       label: tr("整理一段会议记录", "Organize meeting notes"),

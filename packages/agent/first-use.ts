@@ -64,7 +64,7 @@ export function beginFirstUse(
   const error = firstPartnerValidationError(draft, locale);
   if (error) throw new Error(error);
   const name = draft.name.trim();
-  const roleTitle = draft.roleTitle.trim();
+  const roleTitle = draft.roleTitle?.trim() ?? "";
   const description = draft.description.trim();
   const avatar = firstPartnerAvatar(draft.appearanceId);
   const org = target ?? workspace.upsertOrganization({
@@ -73,8 +73,8 @@ export function beginFirstUse(
   const agent = workspace.upsertAgent({
     orgId: org.id, name, roleTitle, description, avatar, runtimeProviderId,
     systemPrompt: en
-      ? `You are ${name}, the user's ${roleTitle}.\n${description}\nUnderstand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission.`
-      : `你是「${name}」，担任${roleTitle}。\n${description}\n先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。`,
+      ? `You are ${name}${roleTitle ? `, the user's ${roleTitle}` : ""}. Help the user with the following request.\n${description}\nUnderstand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission.`
+      : `你是「${name}」${roleTitle ? `，担任${roleTitle}` : ""}。请按用户的以下期望提供帮助。\n${description}\n先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。`,
     workspacePolicy: "isolated_dir", memoryMode: "read_global_write_private", isSecretary: true,
   });
   workspace.setActiveOrganizationId(org.id);

@@ -78,7 +78,7 @@ function mount({ devices = [], quota = 50, auth = "authenticated" } = {}) {
       visit(typeof node.type === "function" ? node.type(node.props) : node.props.children);
     }
     visit(FirstUseStage(props));
-    return elements.find(p => p.label === label || p["aria-label"] === label || p.children === label || p.value === label);
+    return elements.find(p => p.label === label || p["aria-label"] === label || p.children === label || p.value === label || p.id === label);
   }
   async function click(label) {
     const button = find(label);
@@ -145,12 +145,48 @@ test("exhausted allowance and an unsigned CLI both stop before confirmation", as
 test("a new account can switch from built-in AI to a CLI without losing edits or creating twice", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
-  find("AI 助手").onChange({ target: { value: "文案编辑" } });
+  await click("创作");
+  find("first-partner-help").onChange({ target: { value: "陪我打磨每周的读书笔记。" } });
   await click("改用本机 CLI");
   await click("用 Codex 继续");
   assert.equal(saved.length, 0);
   await click("确认创建");
   assert.equal(saved.length, 1);
   assert.equal(saved[0].runtimeProviderId, cli.id);
-  assert.equal(saved[0].partner.roleTitle, "文案编辑");
+  assert.equal(saved[0].partner.description, "陪我打磨每周的读书笔记。");
+  assert.equal("roleTitle" in saved[0].partner, false);
+});
+
+test("first partner presets edit just the request and let users recover their own words", async () => {
+  const { click, find, saved } = mount();
+  await click("登录 Keyline");
+  assert.ok(find("你希望它帮你做什么？"));
+  assert.equal(find("AI 助手"), undefined);
+  assert.equal(find("通用")["aria-pressed"], true);
+  find("我的搭档").onChange({ target: { value: "云朵" } });
+  await click("粉色小兔");
+  const text = () => find("first-partner-help");
+  const custom = "每周给我推荐两份素食食谱。";
+  text().onChange({ target: { value: custom } });
+  const seen = new Set();
+  for (const label of ["工作", "生活", "学习", "创作", "通用"]) {
+    await click(label);
+    assert.equal(find(label)["aria-pressed"], true);
+    assert.ok(text().value);
+    seen.add(text().value);
+    assert.equal(find("粉色小兔")["aria-pressed"], true);
+    assert.ok(find("云朵"));
+  }
+  assert.equal(seen.size, 5);
+  assert.equal(saved.length, 0);
+  await click("恢复我的内容");
+  assert.equal(text().value, custom);
+  assert.equal(find("通用")["aria-pressed"], false);
+  text().onChange({ target: { value: "" } });
+  assert.equal(find("确认创建").disabled, true);
+  await click("工作");
+  await click("确认创建");
+  assert.match(saved[0].partner.description, /会议记录/);
+  assert.equal(saved[0].partner.name, "云朵");
+  assert.equal(saved[0].partner.appearanceId, "bunny");
 });
