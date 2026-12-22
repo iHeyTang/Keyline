@@ -19,6 +19,7 @@ function setup(t) {
           offer: async () => "offer", answer: async () => "answer",
           async accept() { callbacks.onOpen(); },
           close() { callbacks.onClose(); },
+          setAwaitingReply(waiting) { state.waiting = waiting; },
           send(text) {
             if (state.block === JSON.parse(text).type) return true;
             const target = endpoints[other].callbacks;
@@ -185,19 +186,38 @@ test("a slow read falls back independently, large upload leaves refreshes on the
   s.block = "reply";
   const slow = s.request("snapshot");
   await flush();
+  assert.equal(s.waiting, true);
   t.mock.timers.tick(8000);
   assert.equal((await slow).from, "relay");
+  assert.equal(s.waiting, false);
   assert.ok(s.viewer.isDirect("mac"));
   s.block = "";
   s.gate = Promise.withResolvers();
   const upload = s.request("send", { attachments: [{ base64: "x".repeat(90_000) }] });
   await flush();
+  assert.equal(s.waiting, false);
   assert.equal((await s.request("snapshot")).from, "relay");
   assert.ok(s.viewer.isDirect("mac"));
   s.gate.resolve({ sent: true });
   assert.deepEqual(await upload, { sent: true });
   s.gate = null;
   assert.equal((await s.request("snapshot")).from, "viewer");
+});
+
+test("probing follows the final outstanding business reply", async t => {
+  const s = setup(t);
+  await s.open();
+  assert.equal(s.waiting, undefined);
+  s.gate = Promise.withResolvers();
+  const write = s.request("send");
+  await flush();
+  const gate = s.gate;
+  s.gate = null;
+  assert.equal((await s.request("snapshot")).from, "viewer");
+  assert.equal(s.waiting, true);
+  gate.resolve({ sent: true });
+  await write;
+  assert.equal(s.waiting, false);
 });
 
 test("eligibility restoration on the same socket can establish a fresh peer", async t => {

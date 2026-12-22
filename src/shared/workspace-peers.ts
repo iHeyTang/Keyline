@@ -339,9 +339,11 @@ export class WorkspacePeers {
         clearTimeout(timer);
         if (uploading) peer.uploading--;
         peer.pending.delete(id);
+        peer.link.setAwaitingReply?.(peer.pending.size > 0 && !peer.uploading);
         resolve(reply);
       });
     });
+    peer.link.setAwaitingReply?.(!peer.uploading);
     if (!this.send(peer, { type: "call", id, method, args })) {
       peer.pending.get(id)?.();
       // A send can throw after partially enqueueing. Ask for a receipt

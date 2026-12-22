@@ -91,6 +91,48 @@ test("heartbeat detects a silent peer and disarms timers after close", async t =
   assert.equal(closed.mock.callCount(), 1);
 });
 
+test("pending RPCs detect a silent return path in 1.6s without postponing it for concurrent calls", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const { link, closed, channel, sent, receive } = setup(t);
+  await link.offer();
+  channel.dispatchEvent(new Event("open"));
+  link.setAwaitingReply(true);
+  t.mock.timers.tick(400);
+  assert.deepEqual(sent, ["?"]);
+  link.setAwaitingReply(true);
+  receive("?"); // Only the peer-to-viewer direction is still working.
+  t.mock.timers.tick(1199);
+  assert.equal(closed.mock.callCount(), 0);
+  t.mock.timers.tick(1);
+  assert.equal(closed.mock.callCount(), 1);
+  const count = sent.length;
+  t.mock.timers.tick(2000);
+  assert.equal(sent.length, count);
+});
+
+test("slow operations, partial downloads and backpressure keep the link open", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setInterval"] });
+  const { link, closed, channel, sent, receive } = setup(t);
+  await link.offer();
+  channel.dispatchEvent(new Event("open"));
+  link.setAwaitingReply(true);
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(1000);
+    receive("!");
+  }
+  receive("+" + "x".repeat(4096));
+  t.mock.timers.tick(2400);
+  receive("=last");
+  channel.bufferedAmount = 256 * 1024;
+  t.mock.timers.tick(2400);
+  channel.bufferedAmount = 0;
+  assert.equal(closed.mock.callCount(), 0);
+  link.setAwaitingReply(false);
+  const count = sent.length;
+  t.mock.timers.tick(1000);
+  assert.equal(sent.length, count);
+});
+
 test("reject extra media, malformed fragments and oversized frames", async t => {
   const invalid = setup(t);
   await assert.rejects(invalid.link.answer(sdp + "m=audio 9 RTP/AVP 0\r\n"), /Invalid/);

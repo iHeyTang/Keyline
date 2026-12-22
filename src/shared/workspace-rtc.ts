@@ -3,6 +3,7 @@ export interface RtcLink {
   answer(sdp: string): Promise<string>;
   accept(sdp: string): Promise<void>;
   send(data: string): boolean;
+  setAwaitingReply?(waiting: boolean): void;
   close(): void;
 }
 
@@ -56,6 +57,8 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
     let awaitingAnswer = false;
     let closed = false;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let probe: ReturnType<typeof setInterval> | undefined;
+    let lastResponse = 0;
     let lastReceived = 0;
     let finishGathering: (() => void) | undefined;
     const outgoing: { text: string; offset: number; bytes: number }[] = [];
@@ -67,6 +70,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       if (closed) return;
       closed = true;
       clearInterval(heartbeat);
+      clearInterval(probe);
       finishGathering?.();
       outgoing.length = incoming.length = 0;
       channel = undefined;
@@ -111,10 +115,32 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
       try { channel.send(frame); } catch { close(); }
     }
 
+    // Probe only while an RPC is pending. Existing v1 peers answer '?' even
+    // when the operation itself takes seconds. A peer's own ping alone does
+    // not demonstrate that it can still receive our requests.
+    function setAwaitingReply(waiting: boolean) {
+      if (!waiting || closed) {
+        clearInterval(probe);
+        probe = undefined;
+        return;
+      }
+      if (probe !== undefined) return;
+      lastResponse = Date.now();
+      probe = setInterval(() => {
+        // Control frames share the same ordered stream as file fragments.
+        // While congested, leave failure detection to the regular heartbeat.
+        if (!channel || outgoing.length || incoming.length || channel.bufferedAmount > 64 * 1024) {
+          lastResponse = Date.now();
+        } else if (Date.now() - lastResponse >= 1_600) close();
+        else control("?");
+      }, 400);
+    }
+
     function receive({ data }: { data: unknown }) {
       if (closed) return;
       lastReceived = Date.now();
       if (data === "?") return control("!");
+      lastResponse = lastReceived;
       if (data === "!") return;
       if (typeof data !== "string" || data.length > CHUNK_CHARS + 1 ||
           !(data[0] === "=" || (data[0] === "+" && data.length >= CHUNK_CHARS))) return close();
@@ -204,6 +230,7 @@ export function createRtcFactory(createPeer: (iceServers: { urls: string }[]) =>
         }
       },
       send,
+      setAwaitingReply,
       close,
     };
   };
