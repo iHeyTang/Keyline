@@ -4,8 +4,8 @@ export const providerPins: readonly ProviderPin[] = [
     "id": "github",
     "slug": "keyline-provider-github",
     "filename": "keyline-provider-github.kplugin",
-    "sha256": "33ec3bf82e0f6264408f2261ddb4331f892a9d2539cb34df212c6e691dc0b1b1",
-    "digest": "fc6a84f064092895ab8cbe73afcf0d517efc71c39535c214f0b716dce6c6bb8b"
+    "sha256": "85fd6bdd8168f3499d3bda4b3427a6717053131846018f96654ae56578c11d52",
+    "digest": "0bcda309f7f977f5e646fb49a3d817b8088aa1832c77c09cf395233b862872c8"
   },
   {
     "id": "feishu",
@@ -47,6 +47,14 @@ export const providerPins: readonly ProviderPin[] = [
 // Reviewed releases that may keep running in existing installations only.
 // New installs, automatic migrations and updates use providerPins above.
 export const historicalProviderPins: readonly ProviderPin[] = [
+  // GitHub 1.3.0 before maintenance branch revalidation.
+  {
+    "id": "github",
+    "slug": "keyline-provider-github",
+    "filename": "keyline-provider-github.kplugin",
+    "sha256": "33ec3bf82e0f6264408f2261ddb4331f892a9d2539cb34df212c6e691dc0b1b1",
+    "digest": "fc6a84f064092895ab8cbe73afcf0d517efc71c39535c214f0b716dce6c6bb8b"
+  },
   // GitHub 1.3.0 before the maintenance branch correction. Existing grants
   // keep their version binding when the reviewed replacement is installed.
   {

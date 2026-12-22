@@ -2050,6 +2050,28 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       );
     }
 
+    if (isOwner && !isReadonlyMode && !grant.externalLink &&
+      grant.piHostMode !== "automation" && grant.piHostMode !== "external" &&
+      ctx.callbacks.requestRepositoryRebaselineApproval) {
+      register(
+        {
+          name: "signal_flow_request_repository_rebaseline",
+          description: "Prepare and rerun the fixed local regression on the latest main for an existing iHeyTang/Keyline maintenance Issue and PR. Requests one local desktop approval before updating that exact PR branch and then waits for fresh CI in the maintenance job.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              flowId: { type: "string" },
+              issueNumber: { type: "integer", minimum: 1 },
+              prNumber: { type: "integer", minimum: 1 },
+            },
+            required: ["flowId", "issueNumber", "prNumber"],
+            additionalProperties: false,
+          },
+        },
+        { expose: exposeAutomation, toolset: "automation" },
+      );
+    }
+
     register(
       {
         name: "signal_flow_manage",

@@ -688,7 +688,8 @@ export class AgentEngine {
   readonly signalFlows: SignalFlowEngine;
   readonly stagedActionExecutor: StagedActionExecutor;
   readonly repositoryDelivery: RepositoryDeliveryFlow;
-  private readonly repositoryMaintenanceApprovals = new Map<string, { flowId: string; apply(): void }>();
+  private readonly repositoryMaintenanceApprovals = new Map<string, { apply(): void }>();
+  private readonly repositoryMaintenanceRequests = new Set<string>();
   readonly localCliServer: LocalCliServer;
   private readonly toolSecretStore: MicroToolSecretStore;
   readonly microToolHostBridge: MicroToolHostApiBridge;
@@ -1719,6 +1720,7 @@ export class AgentEngine {
         this.publish(this.snapshot());
       },
       requestRepositoryMaintenanceApproval: (grant, args) => this.requestRepositoryMaintenanceApproval(grant, args),
+      requestRepositoryRebaselineApproval: (grant, args) => this.requestRepositoryRebaselineApproval(grant, args),
       onSignalFlowPollNow: async (flowId) => {
         const res = await this.signalFlows.pollFlowNow(flowId);
         this.publish(this.snapshot());
@@ -2670,49 +2672,71 @@ export class AgentEngine {
   }
 
   private async requestRepositoryMaintenanceApproval(grant: McpRunGrant, args: Record<string, unknown>) {
+    const flowId = validation(args.flowId, "规则", 120);
+    const result = await this.requestLocalRepositoryApproval(grant, flowId, "授权并启用仓库文档维护", "授权并启用", async orgId =>
+      this.repositoryDelivery.prepareMaintenanceApproval({
+        flowId,
+        ownerAgentId: validation(args.ownerAgentId, "负责伙伴", 120),
+        repositoryPath: validation(args.repositoryPath, "Git 子仓路径", 1000),
+        minimumIssueNumber: args.minimumIssueNumber as number,
+        allowedLabels: args.allowedLabels as string[],
+        repairLabels: args.repairLabels as string[],
+        testCommand: validation(args.testCommand, "固定本地测试命令", 500),
+        promptTemplate: validation(args.promptTemplate, "维护任务说明", 2000),
+      }, orgId));
+    return { saved: result.approved, flowId, approvalId: result.approvalId };
+  }
+
+  private async requestRepositoryRebaselineApproval(grant: McpRunGrant, args: Record<string, unknown>) {
+    const flowId = validation(args.flowId, "规则", 120);
+    const issueNumber = args.issueNumber as number;
+    const prNumber = args.prNumber as number;
+    const result = await this.requestLocalRepositoryApproval(grant, flowId, "更新原 PR 的修复分支", "批准更新分支",
+      (orgId, signal) => this.repositoryDelivery.prepareRebaselineApproval(flowId, orgId, issueNumber, prNumber, signal));
+    return { ...result, flowId, issueNumber, prNumber };
+  }
+
+  private async requestLocalRepositoryApproval(
+    grant: McpRunGrant, flowId: string, title: string, confirmLabel: string,
+    prepare: (orgId: string, signal?: AbortSignal) =>
+      Promise<{ summary: string; detail: ApprovalRequestInput["detail"]; apply(): void }>,
+  ) {
     const orgId = grant.agent.orgId;
     const active = this.activeByRunId(grant.runId);
     if (!orgId || !active) throw new Error("请从本机主人会话发起仓库维护审批。");
-    const flowId = validation(args.flowId, "规则", 120);
-    if ([...this.repositoryMaintenanceApprovals.values()].some(request => request.flowId === flowId)) {
-      throw new Error("这条规则已有待确认的仓库维护审批。");
-    }
-    const draft = this.repositoryDelivery.prepareMaintenanceApproval({
-      flowId,
-      ownerAgentId: validation(args.ownerAgentId, "负责伙伴", 120),
-      repositoryPath: validation(args.repositoryPath, "Git 子仓路径", 1000),
-      minimumIssueNumber: args.minimumIssueNumber as number,
-      allowedLabels: args.allowedLabels as string[],
-      repairLabels: args.repairLabels as string[],
-      testCommand: validation(args.testCommand, "固定本地测试命令", 500),
-      promptTemplate: validation(args.promptTemplate, "维护任务说明", 2000),
-    }, orgId);
+    if (this.repositoryMaintenanceRequests.has(flowId)) throw new Error("这条规则已有待确认的仓库维护审批。");
+    this.repositoryMaintenanceRequests.add(flowId);
     let approvalId: string | undefined;
-    let saved: SignalFlowRule | undefined;
+    let approved = false;
+    const signal = active.externalAbort?.signal;
     try {
-      const decision = await this.withRunTimeoutPaused(grant.runId, () =>
-        this.orchestrator.requestApprovalDecision({
+      const decision = await this.withRunTimeoutPaused(grant.runId, async () => {
+        signal?.throwIfAborted();
+        const draft = await prepare(orgId, signal);
+        signal?.throwIfAborted();
+        return this.orchestrator.requestApprovalDecision({
           channelId: grant.channelId,
           taskId: grant.taskId,
           rootTaskId: grant.rootTaskId,
           runId: grant.runId,
           agentId: grant.agentId,
           actionKind: "schedule_write",
-          title: "授权并启用仓库文档维护",
+          title,
           summary: draft.summary,
           detail: { ...draft.detail, approvalScope: "repository_maintenance" },
           options: [
-            { id: "confirm", label: "授权并启用", tone: "primary" },
+            { id: "confirm", label: confirmLabel, tone: "primary" },
             { id: "reject", label: "暂不授权", tone: "destructive" },
           ],
-        }, active.externalAbort?.signal, approval => {
+        }, signal, approval => {
           approvalId = approval.id;
-          this.repositoryMaintenanceApprovals.set(approval.id, { flowId, apply: () => { saved = draft.apply(); } });
-        }),
-      );
-      if (decision.status === "approved" && !saved) throw new Error("未从本机确认仓库维护，规则未保存。");
-      return { saved: Boolean(saved), flowId, approvalId };
+          this.repositoryMaintenanceApprovals.set(approval.id, { apply: () => { draft.apply(); approved = true; } });
+        });
+      });
+      if (decision.status === "approved" && !approved) throw new Error("未从本机确认仓库维护审批。");
+      return { approved, approvalId };
     } finally {
+      this.repositoryMaintenanceRequests.delete(flowId);
       if (approvalId) this.repositoryMaintenanceApprovals.delete(approvalId);
     }
   }

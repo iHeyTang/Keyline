@@ -481,6 +481,7 @@ export interface McpBridgeCallbacks {
   onSignalFlowPollNow?: (flowId: string) => Promise<unknown>;
   onSignalFlowDryRun?: (params: { flowId?: string; flow?: Record<string, unknown>; limit?: number }) => Promise<unknown>;
   requestRepositoryMaintenanceApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
+  requestRepositoryRebaselineApproval?: (grant: McpRunGrant, args: Record<string, unknown>) => Promise<unknown>;
   onStagedActionsChanged?: () => void;
   onFeishuOAuthBegin?: (params: {
     agentId?: string;

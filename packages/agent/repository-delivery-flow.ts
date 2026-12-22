@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
 import { providers } from "./connectors/provider-runtime.ts";
 import { isMacOsSandboxAvailable } from "./os-sandbox.ts";
-import { verifyIssueMaintenance } from "./issue-maintenance-verification.ts";
+import { prepareIssueMaintenanceRebaseline, verifyIssueMaintenance } from "./issue-maintenance-verification.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import {
   DeliveryLifecycle,
@@ -51,7 +51,7 @@ interface Job extends DeliveryRecord {
   labels?: string[];
   repair?: boolean;
   step: "classify" | "label" | "prepare" | "fix" | "test" | "feedback" | "maintenance_check" |
-    "maintenance_merge" | "maintenance_comment" | "maintenance_close";
+    "maintenance_merge" | "maintenance_comment" | "maintenance_close" | "maintenance_rebaseline";
   attempts: number;
   revisions: number;
   startSha?: string;
@@ -72,6 +72,9 @@ interface Job extends DeliveryRecord {
   localSyncPending?: boolean;
   maintenanceStartedAt?: number;
   maintenanceFailures?: number;
+  // Written only by the native approval callback. Retained until GitHub
+  // confirms the same candidate or confirms the approval was superseded.
+  approvedRebaseline?: { newBaseSha: string; newHeadSha: string };
 }
 
 interface MaintenanceApprovalInput {
@@ -295,6 +298,7 @@ export class RepositoryDeliveryFlow {
       login,
       host: site.hostname,
       run,
+      supportsMaintenanceRebaseline: provider.exports.repositoryMaintenanceSupportsRebaseline === true,
       agent,
       instruction: target.promptTemplate?.trim().slice(0, 2000),
     };
@@ -370,6 +374,86 @@ export class RepositoryDeliveryFlow {
         return this.save({ flow, policy, orgId });
       },
     };
+  }
+
+  async prepareRebaselineApproval(flowId: string, orgId: string, number: number, prNumber: number, requestSignal?: AbortSignal) {
+    this.scope(flowId, orgId);
+    check(Number.isSafeInteger(number) && number > 0 && Number.isSafeInteger(prNumber) && prNumber > 0,
+      "请指定原 Issue 和 PR 编号。");
+    const jobs = this.store.signalFlows.deliveryJobs<Job>(flowId)
+      .filter(job => job.repo === MAINTENANCE_REPO && job.number === number && job.prNumber === prNumber);
+    check(jobs.length === 1, "未找到唯一的原 Issue 维护记录。");
+    const [job] = jobs;
+    check(["review", "blocked"].includes(job.status) && ["maintenance_check", "maintenance_merge"].includes(job.step) &&
+      !job.approvedRebaseline && !job.mergeSha && job.prUrl === `https://github.com/${MAINTENANCE_REPO}/pull/${prNumber}`,
+    "仅可重验仍在合并门禁中的原 PR。");
+    const { policy, workspace, supportsMaintenanceRebaseline } = this.current(job);
+    check(policy.maintenance && supportsMaintenanceRebaseline && job.startSha && job.headSha && job.verifiedFiles?.length,
+      "需要已验证的 GitHub 插件、原 Issue 授权和原 PR 快照。");
+    const { startSha, headSha, verifiedFiles } = job;
+    let candidate: { newBaseSha: string; newHeadSha: string } | undefined;
+    let preparationError: unknown;
+    await this.life.lock(job, async (signal) => {
+      const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+      try {
+        combined.throwIfAborted();
+        const observed = await this.call(job, "maintenance_check", headSha);
+        const newBaseSha = this.rebaselineTarget(job, observed);
+        const guard = () => { combined.throwIfAborted(); this.current(job); };
+        const newHeadSha = await this.prepareRebaselineCandidate(
+          workspace, startSha, headSha, newBaseSha, verifiedFiles, policy.testCommand, guard, combined, job.candidateSha,
+        );
+        guard();
+        candidate = { newBaseSha, newHeadSha };
+        this.waitForRebaseline(job);
+      } catch (error) {
+        preparationError = error;
+      }
+    });
+    if (preparationError) throw preparationError;
+    check(candidate, "该维护记录正在处理，请稍后重新申请。");
+    const approved = candidate;
+    const revision = deliveryKey(job);
+    return {
+      summary: [
+        `原 Issue #${number} · 原 PR #${prNumber} · ${MAINTENANCE_REPO}`,
+        `仅更新修复分支 ${job.branch}，已在新 main 上验证固定回归修前失败、修后通过。`,
+        `main：${startSha.slice(0, 12)} → ${approved.newBaseSha.slice(0, 12)}`,
+        `修复提交：${headSha.slice(0, 12)} → ${approved.newHeadSha.slice(0, 12)}`,
+        "批准后先核对远端快照并更新原分支，再等待新提交的 macOS 与 Windows 必检。",
+      ].join("\n\n"),
+      detail: { cwd: job.directory, toolInput: [job.prUrl, job.branch, headSha, approved.newHeadSha, approved.newBaseSha].join("\n") },
+      apply: () => {
+        this.scope(flowId, orgId);
+        const live = this.store.signalFlows.deliveryEntry<Job>("job", job.id);
+        check(live && deliveryKey(live) === revision && this.current(live).supportsMaintenanceRebaseline,
+          "维护记录或 GitHub 插件已变化，请重新生成审批。");
+        live.approvedRebaseline = approved;
+        live.step = "maintenance_rebaseline";
+        live.maintenanceFailures = 0;
+        live.maintenanceStartedAt = Date.now();
+        this.scheduleMaintenance(live, "已批准更新原修复分支，正在核对 GitHub 快照。", Date.now());
+      },
+    };
+  }
+
+  private prepareRebaselineCandidate = prepareIssueMaintenanceRebaseline;
+
+  private rebaselineTarget(job: Job, observed: { state?: string; headSha?: string; baseSha?: string; newBaseSha?: string; reason?: string }) {
+    check(observed.state === "baseline_changed" && observed.headSha === job.headSha && observed.baseSha === job.startSha &&
+      typeof observed.newBaseSha === "string" && SHA.test(observed.newBaseSha) &&
+      observed.newBaseSha !== job.startSha && observed.newBaseSha !== job.headSha,
+    observed.reason ?? "GitHub 未确认原 PR 需要在新 main 上重新验证。");
+    return observed.newBaseSha;
+  }
+
+  private waitForRebaseline(job: Job, notify = false) {
+    job.step = "maintenance_check";
+    job.nextCheck = undefined;
+    job.runId = undefined;
+    job.runAttempt = undefined;
+    job.approvedRebaseline = undefined;
+    this.life.save(job, "review", "main 基线已变化，等待本机重新验证并批准更新原修复分支。", notify);
   }
 
   save(args: Record<string, unknown>) {
@@ -606,7 +690,7 @@ export class RepositoryDeliveryFlow {
   }
 
   private async call(job: Job, op: "preflight" | "label" | "deliver" | "feedback" |
-    "maintenance_check" | "maintenance_merge" | "maintenance_comment" | "maintenance_close", sha?: string) {
+    "maintenance_check" | "maintenance_merge" | "maintenance_comment" | "maintenance_close" | "maintenance_rebaseline", sha?: string) {
     const { repo, run, cwd, host, login, actorId, policy } = this.current(job);
     const maintenanceOp = op.startsWith("maintenance_");
     const worktreeOp = maintenanceOp || op === "deliver" || op === "feedback";
@@ -618,6 +702,12 @@ export class RepositoryDeliveryFlow {
       }
       if (maintenanceOp) check(current.policy.maintenance && job.verifiedFiles?.length && job.startSha && job.headSha &&
         job.prNumber && job.issueId && job.issueCreatedAt && job.issueContentSha, "缺少当前 Issue 及已验证的 PR 快照。");
+      if (op === "maintenance_rebaseline") {
+        const live = this.store.signalFlows.deliveryEntry<Job>("job", job.id);
+        check(current.supportsMaintenanceRebaseline && job.approvedRebaseline && live &&
+          job.step === "maintenance_rebaseline" && deliveryKey(live) === deliveryKey(job),
+        "原 PR 的本机分支更新审批已变化。");
+      }
     };
     guard();
     const result = await run({
@@ -649,6 +739,10 @@ export class RepositoryDeliveryFlow {
         runAttempt: job.runAttempt,
         mergeSha: job.mergeSha,
         commentId: job.commentId,
+      } : {}),
+      ...(op === "maintenance_rebaseline" ? {
+        ...job.approvedRebaseline,
+        checkedOutHeadSha: job.candidateSha ?? job.headSha,
       } : {}),
     });
     guard();
@@ -822,9 +916,35 @@ export class RepositoryDeliveryFlow {
     if (this.maintenanceActive) return this.scheduleMaintenance(job, "等待本仓另一个 PR 完成维护。");
     this.maintenanceActive = true;
     try {
+      if (job.step === "maintenance_rebaseline") {
+        const approved = job.approvedRebaseline;
+        check(approved, "缺少原 PR 的本机分支更新审批。");
+        const refreshed = await this.call(job, "maintenance_rebaseline", job.headSha);
+        if (refreshed.state === "waiting" || refreshed.state === "superseded") {
+          check(refreshed.headSha === job.headSha && refreshed.baseSha === job.startSha, "分支更新回执与原 PR 快照不一致。");
+          if (refreshed.state === "superseded") return this.waitForRebaseline(job, true);
+          return this.scheduleMaintenance(job, "等待 GitHub 回读已批准的修复分支。");
+        }
+        check(refreshed.state === "rebaselined" && refreshed.headSha === approved.newHeadSha &&
+          refreshed.baseSha === approved.newBaseSha, "未能确认原 PR 已更新至批准的提交。");
+        job.startSha = approved.newBaseSha;
+        job.candidateSha ??= job.headSha;
+        job.headSha = approved.newHeadSha;
+        job.approvedRebaseline = undefined;
+        job.runId = undefined;
+        job.runAttempt = undefined;
+        job.maintenanceFailures = 0;
+        job.maintenanceStartedAt = Date.now();
+        job.step = "maintenance_check";
+        return this.scheduleMaintenance(job, "新基线定向回归通过，原 PR 已更新，等待新提交的双端必检。", Date.now());
+      }
       if (job.step === "maintenance_check") {
         const observed = await this.call(job, "maintenance_check", job.headSha);
         check(observed.headSha === job.headSha && observed.baseSha === job.startSha, "PR 快照已变化，等待人工审核。");
+        if (observed.state === "baseline_changed") {
+          this.rebaselineTarget(job, observed);
+          return this.waitForRebaseline(job, true);
+        }
         if (observed.state === "waiting") return this.scheduleMaintenance(job, "等待 macOS 与 Windows 必检完成。");
         check(observed.state === "ready" && Number.isSafeInteger(observed.runId) && observed.runId > 0 &&
           Number.isSafeInteger(observed.runAttempt) && observed.runAttempt > 0,
@@ -837,6 +957,10 @@ export class RepositoryDeliveryFlow {
       if (job.step === "maintenance_merge") {
         const merged = await this.call(job, "maintenance_merge", job.headSha);
         check(merged.headSha === job.headSha && merged.baseSha === job.startSha, "合并回执与已验证 PR 快照不一致。");
+        if (merged.state === "baseline_changed") {
+          this.rebaselineTarget(job, merged);
+          return this.waitForRebaseline(job, true);
+        }
         if (merged.state === "waiting") {
           job.step = "maintenance_check";
           return this.scheduleMaintenance(job, "GitHub 检查状态变化，等待重新核对。");
