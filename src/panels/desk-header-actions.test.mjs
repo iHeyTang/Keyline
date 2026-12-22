@@ -249,6 +249,25 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
   });
   assert.equal(stayClosed.nextOpen, false);
 
+  // Open wiki stays open across project tasks and falls back to overview on unassigned tasks
+  const stayWiki = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: true,
+    activeExtensionId: "wiki",
+  });
+  assert.equal(stayWiki.nextOpen, true);
+  assert.equal(stayWiki.nextExtensionId, "wiki");
+
+  const leaveWikiForUnassigned = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: null,
+    sidebarOpen: true,
+    activeExtensionId: "wiki",
+  });
+  assert.equal(leaveWikiForUnassigned.nextOpen, true);
+  assert.equal(leaveWikiForUnassigned.nextExtensionId, "overview");
+
   // Explicit reveal request opens sidebar to requested extension even if previously closed
   const revealFiles = resolveSidebarTransitionOnMatterSwitch({
     prevProjectId: "proj-a",
@@ -259,6 +278,16 @@ test("resolveSidebarTransitionOnMatterSwitch keeps open sidebar open and follows
   });
   assert.equal(revealFiles.nextOpen, true);
   assert.equal(revealFiles.nextExtensionId, "files");
+
+  const revealWiki = resolveSidebarTransitionOnMatterSwitch({
+    prevProjectId: "proj-a",
+    nextProjectId: "proj-b",
+    sidebarOpen: false,
+    activeExtensionId: "overview",
+    explicitOpenExtension: "wiki",
+  });
+  assert.equal(revealWiki.nextOpen, true);
+  assert.equal(revealWiki.nextExtensionId, "wiki");
 });
 
 test("formatHeaderFolderTail formats long folder paths cleanly", () => {
@@ -273,11 +302,12 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WorkspaceBottomDrawer.tsx"), "utf8");
 
-  // MatterXrayView uses DeskHeaderActionBar, renders plugin desk.header actions, and derives Wiki from matterProject
+  // MatterXrayView uses DeskHeaderActionBar, renders plugin desk.header actions, and hosts project Wiki in the right sidebar
   assert.match(xraySrc, /<DeskHeaderActionBar/);
   assert.match(xraySrc, /buildPluginDeskHeaderActionDescriptors\(\s*workspacePlugins\.headerActions/);
-  assert.match(xraySrc, /if \(currentHeaderProj && onToggleProjectWiki\)/);
-  assert.match(xraySrc, /<ProjectWikiHeaderButton/);
+  assert.doesNotMatch(xraySrc, /<ProjectWikiHeaderButton/);
+  assert.match(xraySrc, /useConversationWikiExtension\(/);
+  assert.match(xraySrc, /hasWikiButton:\s*false/);
   // Redundant Docs (N) button removed from topbar; project breadcrumb sits on the left and lifecycle actions sit above the composer
   assert.doesNotMatch(xraySrc, /id:\s*"matter\.docs"/);
   assert.match(xraySrc, /className="pp-header-project-crumb"/);
@@ -294,12 +324,10 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.ok(matterSwitchMatch, "Expected matterId switch effect using resolveSidebarTransitionOnMatterSwitch");
   assert.doesNotMatch(matterSwitchMatch[0], /taskSidebar\.setOpen\(false\)/);
 
-  // Both TasksView (global Tasks + Project Tasks) and AutomationsWorkspaceView support in-place Wiki
+  // Non-task project stages in TasksView and AutomationsWorkspaceView retain in-place Wiki
   assert.match(viewsSrc, /resolveStageContextProject\(/);
   assert.match(viewsSrc, /if \(wikiActive && wikiStageProject\) return \{ kind: "wiki", project: wikiStageProject \};/);
-  assert.match(viewsSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
   assert.match(autoSrc, /<ProjectWikiView/);
-  assert.match(autoSrc, /onToggleProjectWiki:\s*toggleProjectWiki/);
   assert.match(autoSrc, /<ProjectWikiHeaderButton/);
 
   // Each task's sidebar survives workspace and wiki switches independently.

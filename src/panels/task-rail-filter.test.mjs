@@ -126,17 +126,17 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const cssSrc = readDeskCss(path.join(repoRoot, "src/panels/paperclip-desk.css"));
 
-  // Wiki entry removed from task rail and placed in unified DeskHeader right actions across all project & task stages
+  // Wiki entry removed from task rail: non-task project headers keep ProjectWikiHeaderButton while tasks host Wiki in the right sidebar
   assert.doesNotMatch(viewsSrc, /pp-task-rail-project-nav/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-proj-entry/);
   assert.match(headerBarSrc, /pp-topbar-wiki-btn/);
   assert.match(viewsSrc, /<ProjectWikiHeaderButton/);
   assert.match(viewsSrc, /<ShortcutsPanelView/);
-  assert.match(viewsSrc, /renderMatterDetail\(activeStage\.matterId,\s*\{[\s\S]*?onToggleProjectWiki:\s*toggleProjectWiki/);
   assert.doesNotMatch(viewsSrc, /工具与自动化|ProjectToolsView|onCreateMicroTool|onSelectProjectTool|projectEnabledTools/);
-  assert.match(xraySrc, /onToggleProjectWiki\?: \(project: TaskProject\) => void/);
+  assert.doesNotMatch(xraySrc, /<ProjectWikiHeaderButton/);
+  assert.match(xraySrc, /useConversationWikiExtension\(/);
   assert.match(xraySrc, /<DeskHeaderActionBar/);
-  assert.match(workspaceSrc, /onToggleProjectWiki=\{onToggleProjectWiki\}/);
+  assert.match(workspaceSrc, /wikiRevealRequest=\{!embedded && taskWikiRevealRequest\?\.matterId === matterId \? taskWikiRevealRequest : null\}/);
 
   // Flat two-pane project rail: Tasks pane directly under search/filter/+ header,
   // followed by draggable horizontal splitter and bottom-docked Quick Actions & Automations (opening add menu upward)

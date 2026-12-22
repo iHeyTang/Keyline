@@ -83,8 +83,6 @@ export interface AutomationsWorkspaceViewProps {
     opts: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
-      onToggleProjectWiki?: (project: TaskProject) => void;
-      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -998,8 +996,6 @@ export function AutomationsWorkspaceView({
                 onEdit={rule && onEditSchedule ? () => onEditSchedule(rule) : undefined} />}
               {renderMatterDetail(detailMatterId, {
               sidebarToggle: automationDetailLeading,
-              onToggleProjectWiki: toggleProjectWiki,
-              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(detailMatterId),
               onBack: closeMatterDetail,
             })}</>;

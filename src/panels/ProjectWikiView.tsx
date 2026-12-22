@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   ProjectWikiDocument,
@@ -16,6 +16,7 @@ import {
 } from "./ProjectWikiHistoryDrawer";
 import { WorkspaceFilePreview } from "./AgentArtifactPreview";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { SidebarInlineBackButton } from "./ConversationSidebar";
 import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import { agentInternalLink } from "./agent-links";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
@@ -28,13 +29,25 @@ import {
 } from "./project-wiki-layout";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { captureToolViewContext, type ToolViewContext } from "../shared/tool-view-context";
+import type { ProjectWikiActiveView } from "./conversation-wiki-model";
 import "./project-wiki.css";
+
+export type { ProjectWikiActiveView };
 
 export interface ProjectWikiRevealRequest {
   projectId: string;
   rootKey?: string;
   relativePath: string;
   nonce: number;
+}
+
+export interface ProjectWikiController {
+  refresh: () => void;
+  revealInFinder: () => void;
+  backToTree: () => void;
+  handleEscape: () => boolean;
+  captureContext: () => Promise<ToolViewContext>;
 }
 
 function getStarterTemplates(tr: ReturnType<typeof useI18n>["tr"]) {
@@ -336,6 +349,10 @@ export function ProjectWikiView({
   onBootstrapProject,
   onCreateTaskFromDoc,
   onProjectsChanged,
+  sidebarMode,
+  active = true,
+  onActiveViewChange,
+  controllerRef,
 }: {
   project: TaskProject;
   revealRequest?: ProjectWikiRevealRequest | null;
@@ -344,14 +361,23 @@ export function ProjectWikiView({
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onCreateTaskFromDoc?: (opts: { projectId: string; initialText: string }) => void;
   onProjectsChanged?: () => void;
+  sidebarMode?: "compact" | "split";
+  active?: boolean;
+  onActiveViewChange?: (view: ProjectWikiActiveView) => void;
+  controllerRef?: MutableRefObject<ProjectWikiController | null>;
 }) {
   const { tr } = useI18n();
+  const isSidebarEmbedded = sidebarMode !== undefined;
+  const isCompactSidebar = sidebarMode === "compact";
   const starterTemplates = useMemo(() => getStarterTemplates(tr), [tr]);
   const [tree, setTree] = useState<ProjectWikiTreeResult | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
   const [treeQuery, setTreeQuery] = useState("");
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const [treeOpen, setTreeOpen] = useState(true);
+  const [inlineDocOpen, setInlineDocOpen] = useState<boolean>(
+    () => Boolean(revealRequest && revealRequest.projectId === project.id),
+  );
 
   const [activeSelection, setActiveSelection] = useState<{ rootKey: string; relativePath: string }>({
     rootKey: "wiki",
@@ -385,13 +411,19 @@ export function ProjectWikiView({
   const [pendingProposals, setPendingProposals] = useState<StagedActionRecord[]>([]);
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
+  const shellRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLElement>(null);
   const inlineInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const protectionWrapRef = useRef<HTMLDivElement>(null);
   const lastSeenWikiRevisionRef = useRef<number | undefined>(project.wikiRevision);
   const lastSeenProjectIdRef = useRef<string>(project.id);
+  const consumedRevealNonceRef = useRef<number | null>(null);
 
   const isDirty = Boolean(doc && !doc.readonly && draftContent !== doc.content);
+  const effectiveViewMode: "read" | "edit" | "split" = isCompactSidebar && viewMode === "split" ? "edit" : viewMode;
+  const showTreePane = isCompactSidebar ? !inlineDocOpen : treeOpen;
+  const showStagePane = !isCompactSidebar || inlineDocOpen;
 
   const handleToggleDocWidth = useCallback(() => {
     setDocWidthMode((prev) => {
@@ -581,10 +613,17 @@ export function ProjectWikiView({
     setMissingWikiTarget(null);
     setPendingSwitchTarget(null);
     setTreeQuery("");
-    const targetRoot = revealRequest?.projectId === project.id ? (revealRequest.rootKey ?? "wiki") : "wiki";
-    const targetPath = revealRequest?.projectId === project.id ? revealRequest.relativePath : "AGENTS.md";
+    setHistoryOpen(false);
+    setProtectionOpen(false);
+    const matchesReveal = Boolean(revealRequest && revealRequest.projectId === project.id);
+    setInlineDocOpen(matchesReveal);
+    const targetRoot = matchesReveal ? (revealRequest!.rootKey ?? "wiki") : "wiki";
+    const targetPath = matchesReveal ? revealRequest!.relativePath : "AGENTS.md";
+    if (matchesReveal && revealRequest) {
+      consumedRevealNonceRef.current = revealRequest.nonce;
+    }
     void loadTree().then((loadedTree) => loadEntry(targetRoot, targetPath, { treeSnapshot: loadedTree }));
-    if (revealRequest?.projectId === project.id) {
+    if (matchesReveal) {
       onConsumeRevealRequest?.();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -593,6 +632,11 @@ export function ProjectWikiView({
   // Handle subsequent reveal requests for the same project (e.g. from ⌘K search or keyline://wiki/ deep links)
   useEffect(() => {
     if (!revealRequest || revealRequest.projectId !== project.id) return;
+    if (consumedRevealNonceRef.current === revealRequest.nonce) return;
+    consumedRevealNonceRef.current = revealRequest.nonce;
+    setInlineDocOpen(true);
+    setHistoryOpen(false);
+    setProtectionOpen(false);
     void loadTree().then((loadedTree) =>
       loadEntry(revealRequest.rootKey ?? "wiki", revealRequest.relativePath, { treeSnapshot: loadedTree }),
     );
@@ -660,10 +704,11 @@ export function ProjectWikiView({
 
   // ⌘S / Ctrl+S shortcut to save current document
   useEffect(() => {
+    if (!active || !showStagePane) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
-        if (doc && !doc.readonly && (viewMode === "edit" || viewMode === "split")) {
+        if (doc && !doc.readonly && (effectiveViewMode === "edit" || effectiveViewMode === "split")) {
           event.preventDefault();
           void handleSave();
         }
@@ -671,16 +716,21 @@ export function ProjectWikiView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [doc, handleSave, viewMode]);
+  }, [active, doc, effectiveViewMode, handleSave, showStagePane]);
 
   const requestSelectDoc = useCallback((rootKey: string, relativePath: string, nodeHint?: ProjectWikiNode | null) => {
     if (activeSelection.rootKey === rootKey && activeSelection.relativePath === relativePath && (doc || activeAsset)) {
+      setInlineDocOpen(true);
+      setHistoryOpen(false);
       return;
     }
     if (isDirty) {
       setPendingSwitchTarget({ rootKey, relativePath });
+      setInlineDocOpen(true);
       return;
     }
+    setInlineDocOpen(true);
+    setHistoryOpen(false);
     void loadEntry(rootKey, relativePath, { nodeHint });
   }, [activeAsset, activeSelection.relativePath, activeSelection.rootKey, doc, isDirty, loadEntry]);
 
@@ -762,6 +812,7 @@ export function ProjectWikiView({
       const nextTree = await loadTree();
       onProjectsChanged?.();
       const first = imported[0]!;
+      setInlineDocOpen(true);
       await loadEntry("wiki", first.relativePath, { treeSnapshot: nextTree });
       showNotice(
         imported.length === 1
@@ -800,6 +851,7 @@ export function ProjectWikiView({
       setDoc(created);
       setDraftContent(created.content);
       setActiveSelection({ rootKey: "wiki", relativePath: created.relativePath });
+      setInlineDocOpen(true);
       setViewMode("edit");
       showNotice(tr("已创建 {path}", "Created {path}", { path: created.relativePath }));
     } catch (err) {
@@ -899,6 +951,7 @@ export function ProjectWikiView({
       setDoc(res.document);
       setDraftContent(res.document.content);
       setActiveSelection({ rootKey: "wiki", relativePath: res.document.relativePath });
+      setInlineDocOpen(true);
       setViewMode("read");
       showNotice(tr("已转存到 {path}", "Saved to {path}", { path: res.document.relativePath }));
     } catch (err) {
@@ -953,9 +1006,109 @@ export function ProjectWikiView({
   };
 
   const renderedMarkdown = useMemo(() => {
-    const raw = viewMode === "split" ? draftContent : (doc?.content ?? "");
+    const raw = effectiveViewMode === "split" ? draftContent : (doc?.content ?? "");
     return preprocessWikiLinks(stripFrontmatterForRender(raw), project.id, doc?.relativePath);
-  }, [doc?.content, doc?.relativePath, draftContent, project.id, viewMode]);
+  }, [doc?.content, doc?.relativePath, draftContent, effectiveViewMode, project.id]);
+
+  useEffect(() => {
+    onActiveViewChange?.({
+      pane: showStagePane ? "doc" : "tree",
+      rootKey: activeAsset?.rootKey ?? doc?.rootKey ?? activeSelection.rootKey,
+      relativePath: activeAsset?.relativePath ?? doc?.relativePath ?? activeSelection.relativePath,
+      title: activeAsset?.name ?? doc?.title ?? activeSelection.relativePath,
+      kind: activeAsset ? "asset" : "doc",
+      revision: doc?.currentRevision,
+      readonly: activeAsset ? activeAsset.readonly : doc?.readonly,
+      isEditing: Boolean(!activeAsset && doc && (effectiveViewMode === "edit" || effectiveViewMode === "split")),
+      pendingProposalCount: pendingProposals.length,
+      treeLoading,
+      wikiRootPath: tree?.wikiRootPath,
+    });
+  }, [
+    onActiveViewChange,
+    showStagePane,
+    activeAsset,
+    doc,
+    activeSelection.rootKey,
+    activeSelection.relativePath,
+    effectiveViewMode,
+    pendingProposals.length,
+    treeLoading,
+    tree?.wikiRootPath,
+  ]);
+
+  if (controllerRef) {
+    controllerRef.current = {
+      refresh: () => {
+        setHistoryRefreshKey((n) => n + 1);
+        void loadPendingProposals();
+        void loadTree().then((loadedTree) => {
+          if (!loadedTree || isDirty) return;
+          if (activeSelection.relativePath) {
+            void loadEntry(activeSelection.rootKey, activeSelection.relativePath, { treeSnapshot: loadedTree });
+          }
+        });
+      },
+      revealInFinder: () => {
+        if (showStagePane && (activeAsset || doc)) {
+          const targetRoot = activeAsset?.rootKey ?? doc?.rootKey ?? "wiki";
+          const targetPath = activeAsset?.relativePath ?? doc?.relativePath;
+          void handleRevealInFinder(targetRoot, targetPath);
+        } else {
+          void handleRevealInFinder("wiki", "");
+        }
+      },
+      backToTree: () => {
+        setHistoryOpen(false);
+        setProtectionOpen(false);
+        setInlineDocOpen(false);
+      },
+      handleEscape: () => {
+        if (historyOpen) {
+          setHistoryOpen(false);
+          return true;
+        }
+        if (protectionOpen) {
+          setProtectionOpen(false);
+          return true;
+        }
+        if (inlineAction) {
+          setInlineAction(null);
+          return true;
+        }
+        if (confirmDeletePath) {
+          setConfirmDeletePath(null);
+          return true;
+        }
+        if (pendingSwitchTarget) {
+          setPendingSwitchTarget(null);
+          return true;
+        }
+        if (isCompactSidebar && inlineDocOpen) {
+          setInlineDocOpen(false);
+          return true;
+        }
+        return false;
+      },
+      captureContext: async () => {
+        if (!showStagePane) {
+          return captureToolViewContext(shellRef.current);
+        }
+        if (!activeAsset && doc && (effectiveViewMode === "edit" || effectiveViewMode === "split")) {
+          const el = editorRef.current;
+          const selected = el && el.selectionEnd > el.selectionStart
+            ? el.value.slice(el.selectionStart, el.selectionEnd).trim()
+            : "";
+          const visible = (draftContent || doc.content || "").trim();
+          return {
+            ...(selected ? { selection: selected.slice(0, 1200) } : {}),
+            ...(visible ? { visibleText: visible.slice(0, 3600) } : {}),
+          };
+        }
+        return captureToolViewContext(stageRef.current ?? shellRef.current);
+      },
+    };
+  }
 
   const renderTreeNodes = (nodes: ProjectWikiNode[], depth = 0) => (
     <div className="pw-tree-list" role="group">
@@ -1085,8 +1238,14 @@ export function ProjectWikiView({
   const isAgentsSelected = activeSelection.rootKey === "wiki" && activeSelection.relativePath === "AGENTS.md";
 
   return (
-    <div className="pw-shell" data-tree-open={treeOpen || undefined}>
-      {treeOpen && (
+    <div
+      ref={shellRef}
+      className="pw-shell"
+      data-tree-open={showTreePane || undefined}
+      data-sidebar-mode={sidebarMode}
+      data-compact-pane={isCompactSidebar ? (inlineDocOpen ? "doc" : "tree") : undefined}
+    >
+      {showTreePane && (
         <aside className="pw-tree-pane" aria-label={tr("{name} 资料库目录", "{name} library tree", { name: project.name })}>
           <div className="pw-tree-head">
             <label className="pw-tree-search">
@@ -1152,21 +1311,23 @@ export function ProjectWikiView({
                   </svg>
                 </button>
               )} />
-              <Tooltip content={tr("刷新目录", "Refresh Tree")} placement="down" renderAnchor={(props) => (
-                <button
-                  {...props}
-                  type="button"
-                  className="pw-head-icon-btn"
-                  aria-label={tr("刷新目录", "Refresh Tree")}
-                  disabled={treeLoading}
-                  onClick={() => { void loadTree(); }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M13 8a5 5 0 1 1-1.4-3.5L13 6" />
-                    <path d="M13 2.8V6H9.8" />
-                  </svg>
-                </button>
-              )} />
+              {!isSidebarEmbedded && (
+                <Tooltip content={tr("刷新目录", "Refresh Tree")} placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="pw-head-icon-btn"
+                    aria-label={tr("刷新目录", "Refresh Tree")}
+                    disabled={treeLoading}
+                    onClick={() => { void loadTree(); }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M13 8a5 5 0 1 1-1.4-3.5L13 6" />
+                      <path d="M13 2.8V6H9.8" />
+                    </svg>
+                  </button>
+                )} />
+              )}
             </div>
           </div>
 
@@ -1341,27 +1502,39 @@ export function ProjectWikiView({
       )}
 
       {/* Main Document / Asset Reading & Editing Stage */}
-      <section className="pw-stage" aria-label={activeAsset?.name || doc?.title || tr("项目文档舞台", "Project document stage")}>
+      {showStagePane && (
+      <section ref={stageRef} className="pw-stage" aria-label={activeAsset?.name || doc?.title || tr("项目文档舞台", "Project document stage")}>
         <div className="pw-doc-bar">
           <div className="pw-doc-bar-left">
-            <Tooltip content={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="pw-head-icon-btn"
-                aria-label={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")}
-                onClick={() => setTreeOpen((v) => !v)}
-              >
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="2" />
-                  <path d="M6.2 2.6v10.8" />
-                </svg>
-              </button>
-            )} />
+            {isCompactSidebar ? (
+              <SidebarInlineBackButton
+                label={tr("返回资料目录", "Back to library tree")}
+                onClick={() => {
+                  setHistoryOpen(false);
+                  setProtectionOpen(false);
+                  setInlineDocOpen(false);
+                }}
+              />
+            ) : (
+              <Tooltip content={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")} placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="pw-head-icon-btn"
+                  aria-label={treeOpen ? tr("收起资料目录", "Collapse library tree") : tr("展开资料目录", "Expand library tree")}
+                  onClick={() => setTreeOpen((v) => !v)}
+                >
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="2" />
+                    <path d="M6.2 2.6v10.8" />
+                  </svg>
+                </button>
+              )} />
+            )}
             <span className="pw-doc-path" title={doc?.absolutePath || activeAsset?.relativePath}>
               {activeAsset?.relativePath || doc?.relativePath || activeSelection.relativePath}
             </span>
-            {activeAsset ? (
+            {!isCompactSidebar && (activeAsset ? (
               <span className="pw-source-tag" data-readonly={activeAsset.readonly || undefined}>
                 {activeAsset.source === "reference" ? tr("参考文件 · 只读", "Reference · Read-only") : tr("项目资料文件", "Library File")}
               </span>
@@ -1375,9 +1548,9 @@ export function ProjectWikiView({
                       ? tr("项目总纲 · 自动注入", "Project Spec · Auto-injected")
                       : tr("项目 Wiki", "Project Wiki")}
               </span>
-            )}
+            ))}
             {isDirty && <span className="pw-dirty-pill">{tr("未保存", "Unsaved")}</span>}
-            {!activeAsset && doc && !doc.readonly && doc.currentRevision && (
+            {!isCompactSidebar && !activeAsset && doc && !doc.readonly && doc.currentRevision && (
               <button
                 type="button"
                 className="pw-ver-pill"
@@ -1388,7 +1561,7 @@ export function ProjectWikiView({
                 <span>v{doc.currentRevision}</span>
               </button>
             )}
-            {!activeAsset && doc && !doc.readonly && doc.currentRevision && (
+            {!isCompactSidebar && !activeAsset && doc && !doc.readonly && doc.currentRevision && (
               <div className="pw-protect-wrap" ref={protectionWrapRef}>
                 <button
                   type="button"
@@ -1421,7 +1594,7 @@ export function ProjectWikiView({
                   </span>
                 </button>
                 {protectionOpen && (
-                  <div className="pw-protect-popover" role="dialog" aria-label={tr("文档保护设置", "Document protection settings")}>
+                  <div className="pw-protect-popover" data-ws-popover="open" role="dialog" aria-label={tr("文档保护设置", "Document protection settings")}>
                     <div className="pw-protect-pop-head">
                       <span className="pw-protect-pop-title">
                         {doc.trustLevel === 3
@@ -1502,14 +1675,17 @@ export function ProjectWikiView({
           <div className="pw-doc-bar-right">
             {!activeAsset && doc && !doc.readonly && (
               <div className="pw-mode-seg" role="tablist" aria-label={tr("视图模式", "View mode")}>
-                {(["read", "edit", "split"] as const).map((m) => (
+                {(isCompactSidebar ? (["read", "edit"] as const) : (["read", "edit", "split"] as const)).map((m) => (
                   <button
                     key={m}
                     type="button"
                     role="tab"
-                    aria-selected={viewMode === m}
+                    aria-selected={effectiveViewMode === m}
                     className="pw-mode-btn"
-                    onClick={() => setViewMode(m)}
+                    onClick={() => {
+                      if (m !== "read") setInlineDocOpen(true);
+                      setViewMode(m);
+                    }}
                   >
                     {m === "read" ? tr("阅读", "Read") : m === "edit" ? tr("编辑", "Edit") : tr("分栏", "Split")}
                   </button>
@@ -1540,7 +1716,7 @@ export function ProjectWikiView({
               </>
             )}
 
-            {!activeAsset && doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
+            {!isCompactSidebar && !activeAsset && doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
               <Button
                 variant="glass"
                 size="small"
@@ -1550,7 +1726,7 @@ export function ProjectWikiView({
               </Button>
             )}
 
-            {activeAsset && onCreateTaskFromDoc && (
+            {!isCompactSidebar && activeAsset && onCreateTaskFromDoc && (
               <Button
                 variant="glass"
                 size="small"
@@ -1567,7 +1743,7 @@ export function ProjectWikiView({
               </Button>
             )}
 
-            {!activeAsset && doc && onCreateTaskFromDoc && (
+            {!isCompactSidebar && !activeAsset && doc && onCreateTaskFromDoc && (
               <Button
                 variant="glass"
                 size="small"
@@ -1648,6 +1824,161 @@ export function ProjectWikiView({
             )}
           </div>
         </div>
+
+        {isCompactSidebar && (
+          Boolean(
+            (activeAsset && activeAsset.readonly)
+            || (!activeAsset && doc && (
+              doc.readonly
+              || doc.currentRevision
+              || (doc.relativePath === "AGENTS.md" && onBootstrapProject)
+            )),
+          )
+        ) && (
+          <div className="pw-doc-compact-meta">
+            {activeAsset?.readonly ? (
+              <span className="pw-source-tag" data-readonly="true">
+                {tr("参考文件 · 只读", "Reference · Read-only")}
+              </span>
+            ) : !activeAsset && doc?.readonly ? (
+              <span className="pw-source-tag" data-readonly="true">
+                {doc.source === "repo_agents"
+                  ? tr("仓库原生规范 · 只读", "Repo Spec · Read-only")
+                  : tr("参考挂载 · 只读", "Reference · Read-only")}
+              </span>
+            ) : null}
+            {!activeAsset && doc && !doc.readonly && doc.currentRevision && (
+              <>
+                <button
+                  type="button"
+                  className="pw-ver-pill"
+                  data-active={historyOpen || undefined}
+                  title={tr("查看版本历史与演进溯源", "Inspect version history & provenance")}
+                  onClick={() => setHistoryOpen((v) => !v)}
+                >
+                  <span>v{doc.currentRevision}</span>
+                </button>
+                <div className="pw-protect-wrap" ref={protectionWrapRef}>
+                  <button
+                    type="button"
+                    className="pw-protect-pill"
+                    data-protected={doc.trustLevel === 3 ? "true" : "false"}
+                    data-open={protectionOpen || undefined}
+                    aria-expanded={protectionOpen}
+                    title={doc.trustLevel === 3
+                      ? tr("已开启 L3 防覆盖保护（点击查看受保护小节或一键解除）", "L3 overwrite protection enabled (click to inspect or unlock)")
+                      : tr("允许后台自动增量维护（点击可开启 L3 防覆盖保护）", "Auto-curatable (click to enable L3 overwrite protection)")}
+                    onClick={() => setProtectionOpen((v) => !v)}
+                  >
+                    {doc.trustLevel === 3 ? (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.6" />
+                        <path d="M5.4 7.2V5.2a2.6 2.6 0 0 1 5.2 0v2" />
+                      </svg>
+                    ) : (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3.2" y="7.2" width="9.6" height="6.4" rx="1.6" />
+                        <path d="M5.4 7.2V5.2a2.6 2.6 0 0 1 4.9-1.2" />
+                      </svg>
+                    )}
+                    <span>
+                      {doc.trustLevel === 3
+                        ? (doc.lockedHeadings && doc.lockedHeadings.length > 0
+                            ? tr("已保护 · {count} 节", "Protected · {count}", { count: doc.lockedHeadings.length })
+                            : tr("已保护", "Protected"))
+                        : tr("自动维护", "Auto")}
+                    </span>
+                  </button>
+                  {protectionOpen && (
+                    <div className="pw-protect-popover" data-ws-popover="open" role="dialog" aria-label={tr("文档保护设置", "Document protection settings")}>
+                      <div className="pw-protect-pop-head">
+                        <span className="pw-protect-pop-title">
+                          {doc.trustLevel === 3
+                            ? tr("防覆盖保护已开启（L3）", "Overwrite Protection On (L3)")
+                            : tr("允许后台自动维护（L{level}）", "Background Auto-Curation (L{level})", { level: doc.trustLevel ?? 1 })}
+                        </span>
+                      </div>
+                      <p className="pw-protect-pop-desc">
+                        {doc.trustLevel === 3
+                          ? tr(
+                              "后台自动整理可在末尾追加要点或新建小节；修改或删除受保护原文时，会转为待审提案交你确认。",
+                              "Background auto-curation may append bullets or add new sections; editing or deleting protected text requires your approval.",
+                            )
+                          : tr(
+                              "后台自动整理可直接增量更新本文档，所有变更均记录版本历史并支持随时回滚。",
+                              "Background auto-curation can update this document directly. All changes are versioned and one-click reversible.",
+                            )}
+                      </p>
+                      {doc.trustLevel === 3 && (
+                        doc.lockedHeadings && doc.lockedHeadings.length > 0 ? (
+                          <div className="pw-protect-headings">
+                            <div className="pw-protect-headings-label">
+                              {tr("受保护小节（点 × 单独解除）", "Protected sections (click × to unlock)")}
+                            </div>
+                            <div className="pw-protect-heading-list">
+                              {doc.lockedHeadings.map((heading) => (
+                                <span key={heading} className="pw-protect-heading-chip">
+                                  <span className="pw-protect-heading-name" title={heading}>{heading}</span>
+                                  <button
+                                    type="button"
+                                    className="pw-protect-heading-remove"
+                                    disabled={updatingProtection}
+                                    aria-label={tr("解除小节「{heading}」保护", "Unlock section \"{heading}\"", { heading })}
+                                    onClick={() => {
+                                      const remaining = (doc.lockedHeadings ?? []).filter((h) => h !== heading);
+                                      void handleSetProtection(remaining.length > 0, remaining);
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="pw-protect-headings-note">
+                            {tr("当前文档无 ## 小节，整篇既有正文均受防改写保护。", "No ## sections found; existing body text is protected against rewrites.")}
+                          </div>
+                        )
+                      )}
+                      <div className="pw-protect-pop-actions">
+                        {doc.trustLevel === 3 ? (
+                          <Button
+                            variant="glass"
+                            size="small"
+                            disabled={updatingProtection}
+                            onClick={() => { void handleSetProtection(false); }}
+                          >
+                            {updatingProtection ? tr("处理中…", "Working…") : tr("解除整篇保护", "Unlock Document")}
+                          </Button>
+                        ) : (
+                          <Button
+                            variant="filled"
+                            size="small"
+                            disabled={updatingProtection}
+                            onClick={() => { void handleSetProtection(true); }}
+                          >
+                            {updatingProtection ? tr("处理中…", "Working…") : tr("开启防覆盖保护（L3）", "Enable Protection (L3)")}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+            {!activeAsset && doc && !doc.readonly && doc.relativePath === "AGENTS.md" && onBootstrapProject && (
+              <Button
+                variant="glass"
+                size="small"
+                className="pw-compact-curate-btn"
+                onClick={() => { void onBootstrapProject(project); }}
+              >
+                {tr("AI 自动梳理", "AI Curate")}
+              </Button>
+            )}
+          </div>
+        )}
 
         {pendingSwitchTarget && (
           <div className="pw-banner" data-tone="info" role="alert">
@@ -1785,7 +2116,7 @@ export function ProjectWikiView({
             <div className="pw-doc-loading">{tr("正在读取文档…", "Loading document…")}</div>
           ) : !doc ? (
             <div className="pw-doc-loading">{tr("从左侧选择一份文档查看或编辑", "Select a document from the left to view or edit")}</div>
-          ) : viewMode === "read" ? (
+          ) : effectiveViewMode === "read" ? (
             <div className="pw-read-scroll">
               <SelectionAnnotationRegion
                 buildLocator={(selectedText) => ({
@@ -1808,7 +2139,7 @@ export function ProjectWikiView({
                 </article>
               </SelectionAnnotationRegion>
             </div>
-          ) : viewMode === "edit" ? (
+          ) : effectiveViewMode === "edit" ? (
             <div className="pw-editor-wrap">
               <textarea
                 ref={editorRef}
@@ -1849,6 +2180,7 @@ export function ProjectWikiView({
           )}
         </div>
       </section>
+      )}
 
       {historyOpen && (
         <ProjectWikiHistoryDrawer
@@ -1857,7 +2189,11 @@ export function ProjectWikiView({
           refreshKey={historyRefreshKey + (project.wikiRevision ?? 0)}
           onClose={() => setHistoryOpen(false)}
           onOpenLink={onOpenLink}
-          onSelectFile={(relPath) => { void loadEntry("wiki", relPath); }}
+          onSelectFile={(relPath) => {
+            setInlineDocOpen(true);
+            if (isCompactSidebar) setHistoryOpen(false);
+            void loadEntry("wiki", relPath);
+          }}
           onRestored={() => {
             setHistoryRefreshKey((n) => n + 1);
             void loadTree();

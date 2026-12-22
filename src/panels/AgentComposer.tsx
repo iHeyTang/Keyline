@@ -285,10 +285,20 @@ function DocGlyph({ isPlan }: { isPlan: boolean }) {
   );
 }
 
+function WikiBookGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+      <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+    </svg>
+  );
+}
+
 function WorkbenchContextGlyph({ kind }: { kind: string }) {
   switch (kind) {
     case "tools": return <WorkHistoryIcon kind="tool" />;
     case "files": return <FileGlyph isDir={false} />;
+    case "wiki": return <WikiBookGlyph />;
     case "browser": return <span>@</span>;
     case "overview": return <DocGlyph isPlan />;
     case "tasks": return <SlashCommandIcon id="task" />;

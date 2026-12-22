@@ -470,6 +470,7 @@ export function AgentWorkspaceWindow({
   const sectionRef = useRef<DeskSection>(section);
   sectionRef.current = section;
   const [wikiRevealRequest, setWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
+  const [taskWikiRevealRequest, setTaskWikiRevealRequest] = useState<(ProjectWikiRevealRequest & { matterId: string }) | null>(null);
   const [archivedProjectsOpen, setArchivedProjectsOpen] = useState(false);
   const [tasksRailRevealSeq, setTasksRailRevealSeq] = useState(0);
   const [toolsRailRevealSeq, setToolsRailRevealSeq] = useState(0);
@@ -3751,6 +3752,21 @@ export function AgentWorkspaceWindow({
         return;
       }
       if (internal.kind === "wiki") {
+        const activeMountedMatterId = mountedMatterIdRef.current;
+        if ((sectionRef.current === "tasks" || sectionRef.current === "automations") && !projectWikiActive && activeMountedMatterId) {
+          const mountedMatter = xrayByMatter[activeMountedMatterId]?.matter
+            ?? matters.find((m) => m.task.id === activeMountedMatterId);
+          if (mountedMatter?.task.projectId === internal.projectId) {
+            setTaskWikiRevealRequest({
+              matterId: activeMountedMatterId,
+              projectId: internal.projectId,
+              relativePath: internal.relativePath,
+              nonce: Date.now(),
+            });
+            navigate({ type: "sidebar", matterId: activeMountedMatterId, patch: { open: true, extensionId: "wiki" } });
+            return;
+          }
+        }
         if (sectionRef.current === "tasks" || sectionRef.current === "automations") {
           setWikiRevealRequest({
             projectId: internal.projectId,
@@ -6756,8 +6772,6 @@ export function AgentWorkspaceWindow({
     {
       sidebarToggle,
       headerActions,
-      onToggleProjectWiki,
-      projectWikiActive: matterWikiActive,
       fallbackMatter,
       onBack,
       embedded = false,
@@ -6765,8 +6779,6 @@ export function AgentWorkspaceWindow({
     }: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
-      onToggleProjectWiki?: (project: TaskProject) => void;
-      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
       embedded?: boolean;
@@ -6788,12 +6800,15 @@ export function AgentWorkspaceWindow({
         embedded={embedded}
         headerLeading={sidebarToggle}
         headerExtraActions={headerActions}
-        onToggleProjectWiki={onToggleProjectWiki}
-        projectWikiActive={matterWikiActive}
         sidebarOpen={!embedded && taskSidebar.open}
         onSidebarOpenChange={open => navigate({ type: "sidebar", matterId, patch: { open } })}
         sidebarExtensionId={taskSidebar.extensionId}
         onSidebarExtensionChange={extensionId => navigate({ type: "sidebar", matterId, patch: { extensionId } })}
+        wikiRevealRequest={!embedded && taskWikiRevealRequest?.matterId === matterId ? taskWikiRevealRequest : null}
+        onConsumeWikiRevealRequest={() => setTaskWikiRevealRequest(null)}
+        onBootstrapProject={handleBootstrapProject}
+        onCreateTaskFromWiki={({ projectId, initialText }) => openNewTaskModal(undefined, initialText, projectId)}
+        onProjectsChanged={() => { void loadBundle(); }}
         workspaceOrgId={activeOrgId ?? undefined}
         controlledCompanionTool={embedded ? undefined : taskSidebar.tool}
         onCompanionToolChange={tool => navigate({ type: "sidebar", matterId, patch: { tool } })}

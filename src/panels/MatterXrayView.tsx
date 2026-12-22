@@ -96,7 +96,9 @@ import {
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
+import { useConversationWikiExtension } from "./ConversationWikiExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { CapabilityPanel } from "./CapabilityPanel";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
@@ -123,7 +125,6 @@ import { copyableBrowserText, splitBrowserReferences } from "../shared/composer-
 import { DeskHeader } from "./DeskHeader";
 import {
   DeskHeaderActionBar,
-  ProjectWikiHeaderButton,
   type DeskHeaderActionItem,
 } from "./DeskHeaderActionBar";
 import {
@@ -501,12 +502,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject,
   headerLeading,
   headerExtraActions,
-  onToggleProjectWiki,
-  projectWikiActive = false,
   sidebarOpen,
   onSidebarOpenChange,
   sidebarExtensionId,
   onSidebarExtensionChange,
+  wikiRevealRequest,
+  onConsumeWikiRevealRequest,
+  onBootstrapProject,
+  onCreateTaskFromWiki,
+  onProjectsChanged,
   onBack,
   onOpenFullPage,
   onLoadEarlier: loadLiveEarlier,
@@ -583,12 +587,15 @@ export const MatterXrayView = memo(function MatterXrayView({
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
-  onToggleProjectWiki?: (project: TaskProject) => void;
-  projectWikiActive?: boolean;
   sidebarOpen?: boolean;
   onSidebarOpenChange?: (open: boolean) => void;
   sidebarExtensionId?: string;
   onSidebarExtensionChange?: (extensionId: string) => void;
+  wikiRevealRequest?: ProjectWikiRevealRequest | null;
+  onConsumeWikiRevealRequest?: () => void;
+  onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
+  onCreateTaskFromWiki?: (opts: { projectId: string; initialText: string }) => void;
+  onProjectsChanged?: () => void;
   onBack?: () => void;
   onOpenFullPage?: (rootTaskId: string) => void;
   onLoadEarlier?: LoadEarlierConversation;
@@ -891,8 +898,26 @@ export const MatterXrayView = memo(function MatterXrayView({
     () => (matterProjectId ? projects.find((p) => p.id === matterProjectId) ?? null : null),
     [matterProjectId, projects],
   );
+  const matterProjectRef = useRef(matterProject);
+  matterProjectRef.current = matterProject;
+  const [localWikiRevealRequest, setLocalWikiRevealRequest] = useState<ProjectWikiRevealRequest | null>(null);
+  const effectiveWikiRevealRequest = useMemo<ProjectWikiRevealRequest | null>(() => {
+    const extReq = wikiRevealRequest && matterProject && wikiRevealRequest.projectId === matterProject.id
+      ? wikiRevealRequest
+      : null;
+    const localReq = localWikiRevealRequest && matterProject && localWikiRevealRequest.projectId === matterProject.id
+      ? localWikiRevealRequest
+      : null;
+    if (extReq && localReq) return extReq.nonce >= localReq.nonce ? extReq : localReq;
+    return extReq ?? localReq;
+  }, [wikiRevealRequest, localWikiRevealRequest, matterProject]);
+  const handleConsumeWikiRevealRequest = useCallback(() => {
+    setLocalWikiRevealRequest(null);
+    onConsumeWikiRevealRequest?.();
+  }, [onConsumeWikiRevealRequest]);
 
   const prevMatterIdRef = useRef<string | undefined>(matterId);
+  const prevMatterProjectIdRef = useRef<string | null>(matterProjectId);
   const mainSource = useContext(MainWorkbenchSource);
   const [sidebarSource, setSidebarSource] = useState<WorkbenchSource | null>(null);
   const pluginCapture = useRef<ToolContextCapture>(null);
@@ -903,10 +928,14 @@ export const MatterXrayView = memo(function MatterXrayView({
   taskSidebarOpenRef.current = taskSidebar.open;
   const taskSidebarExtRef = useRef(taskSidebar.activeExtensionId);
   taskSidebarExtRef.current = taskSidebar.activeExtensionId;
+  const taskSidebarOpenExtensionRef = useRef(taskSidebar.openExtension);
+  taskSidebarOpenExtensionRef.current = taskSidebar.openExtension;
 
   useEffect(() => {
     if (prevMatterIdRef.current === matterId) return;
     prevMatterIdRef.current = matterId;
+    const prevProjectId = prevMatterProjectIdRef.current;
+    prevMatterProjectIdRef.current = matterProjectId;
     setPreviewArtifact(null);
     setInfoBusyKey(null);
     setExpandedSubtaskId(null);
@@ -919,25 +948,37 @@ export const MatterXrayView = memo(function MatterXrayView({
     setActiveSidebarArtifact(null);
     setMatterArtifactOpenSeq(0);
     setEmbeddedPreviewArtifact(null);
+    setLocalWikiRevealRequest(null);
     setStoppingTaskId(null);
     setBusyFollowupId(null);
     setActionConfirm(null);
     setHeaderMoreOpen(false);
     setHeaderProjectPickerOpen(false);
     const transition = resolveSidebarTransitionOnMatterSwitch({
+      prevProjectId,
+      nextProjectId: matterProjectId,
       sidebarOpen: taskSidebarOpenRef.current,
       activeExtensionId: taskSidebarExtRef.current,
       explicitOpenExtension: browserRevealRequest
         ? "browser"
         : initialDocumentId || initialArtifactId
           ? "files"
-          : scopedCompanionToolRequest
-            ? "tools"
-            : null,
+          : effectiveWikiRevealRequest
+            ? "wiki"
+            : scopedCompanionToolRequest
+              ? "tools"
+              : null,
     });
     taskSidebar.setFullscreen(transition.nextFullscreen);
     setSelectedCompanionTool((current) => current?.matterId === matterId ? current : null);
-  }, [matterId, browserRevealRequest, initialDocumentId, initialArtifactId, scopedCompanionToolRequest, taskSidebar.setFullscreen]);
+  }, [matterId, matterProjectId, browserRevealRequest, initialDocumentId, initialArtifactId, effectiveWikiRevealRequest, scopedCompanionToolRequest, taskSidebar.setFullscreen]);
+
+  useEffect(() => {
+    prevMatterProjectIdRef.current = matterProjectId;
+    if (!embedded && !matterProject && taskSidebar.activeExtensionId === "wiki") {
+      taskSidebar.setActiveExtensionId("overview");
+    }
+  }, [embedded, matterProject, matterProjectId, taskSidebar.activeExtensionId, taskSidebar.setActiveExtensionId]);
 
   useEffect(() => {
     if (!taskSwitcherOpen) return;
@@ -1159,8 +1200,17 @@ export const MatterXrayView = memo(function MatterXrayView({
         .catch(() => onExternalOpenLinkRef.current(url));
       return;
     }
+    if (!embedded && internal?.kind === "wiki" && matterProjectRef.current && internal.projectId === matterProjectRef.current.id) {
+      setLocalWikiRevealRequest({
+        projectId: internal.projectId,
+        relativePath: internal.relativePath,
+        nonce: Date.now(),
+      });
+      taskSidebarOpenExtensionRef.current("wiki");
+      return;
+    }
     onExternalOpenLinkRef.current(url);
-  }, []);
+  }, [embedded]);
 
   const onOpenAgent = useCallback((agentId: string) => {
     onOpenLink(`keyline://agent/${encodeURIComponent(agentId)}`);
@@ -1204,6 +1254,21 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskSidebar.openExtension("browser");
     onConsumeBrowserReveal?.();
   }, [embedded, browserRevealRequest, matterId, taskSidebar.openExtension, onConsumeBrowserReveal]);
+
+  useEffect(() => {
+    if (embedded || !effectiveWikiRevealRequest || !matterId) return;
+    taskSidebar.openExtension("wiki");
+  }, [embedded, effectiveWikiRevealRequest?.nonce, effectiveWikiRevealRequest, matterId, taskSidebar.openExtension]);
+
+  const taskWikiExtension = useConversationWikiExtension({
+    project: embedded ? null : matterProject,
+    revealRequest: effectiveWikiRevealRequest,
+    onConsumeRevealRequest: handleConsumeWikiRevealRequest,
+    onOpenLink,
+    onBootstrapProject,
+    onCreateTaskFromDoc: onCreateTaskFromWiki,
+    onProjectsChanged,
+  });
 
   const handleSelectCompanionTool = useCallback((
     toolId: string,
@@ -1254,7 +1319,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       return;
     }
     const isSameTool = taskToolsExt.activeTool?.id === requestedTool.id;
-    const revealTool = !initialDocumentId && !initialArtifactId && !browserRevealRequest;
+    const revealTool = !initialDocumentId && !initialArtifactId && !browserRevealRequest && !effectiveWikiRevealRequest;
     taskToolsExt.dismissPicker();
     if (revealTool && request.toggle && taskSidebarOpenRef.current && taskSidebarExtRef.current === "tools" && isSameTool) {
       taskSidebar.setOpen(false);
@@ -1270,6 +1335,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     initialDocumentId,
     initialArtifactId,
     browserRevealRequest,
+    effectiveWikiRevealRequest,
     embedded,
     matterId,
     onConsumeCompanionToolRequest,
@@ -1284,12 +1350,12 @@ export const MatterXrayView = memo(function MatterXrayView({
   useEffect(() => {
     if (embedded || !matterId || !sourceTool || scopedCompanionToolRequest || companionToolHandoff) return;
     handleSelectCompanionTool(sourceTool.id);
-    if (!initialDocumentId && !initialArtifactId && !browserRevealRequest) {
+    if (!initialDocumentId && !initialArtifactId && !browserRevealRequest && !effectiveWikiRevealRequest) {
       taskSidebar.openExtension("tools");
     }
   }, [
     embedded, matterId, sourceTool, scopedCompanionToolRequest, companionToolHandoff,
-    handleSelectCompanionTool, initialDocumentId, initialArtifactId, browserRevealRequest, taskSidebar.openExtension,
+    handleSelectCompanionTool, initialDocumentId, initialArtifactId, browserRevealRequest, effectiveWikiRevealRequest, taskSidebar.openExtension,
   ]);
 
   const onMountedMatterChangeRef = useRef(onMountedMatterChange);
@@ -1972,7 +2038,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       hasLedgerChip: Boolean(ledgerStats.headerChipLabel),
       pluginBadgeCount: workspacePlugins.statusBadges.length,
       pluginActionCount: workspacePlugins.headerActions.length,
-      hasWikiButton: Boolean(matterProject && onToggleProjectWiki),
+      hasWikiButton: false,
     }),
     [
       mainHeadWidth,
@@ -1986,7 +2052,6 @@ export const MatterXrayView = memo(function MatterXrayView({
       ledgerStats.headerChipLabel,
       workspacePlugins.statusBadges.length,
       workspacePlugins.headerActions.length,
-      onToggleProjectWiki,
     ],
   );
 
@@ -4867,6 +4932,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskSidebarExtensions: ConversationSidebarExtension[] = [
     taskOverviewExtension,
     taskFilesExtension,
+    ...(taskWikiExtension ? [taskWikiExtension] : []),
     taskBrowserExt.extension,
     ...(taskToolsExt.extension ? [taskToolsExt.extension] : []),
     ...taskCapabilities.views.map(view => ({
@@ -5360,26 +5426,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             );
           }
 
-          if (currentHeaderProj && onToggleProjectWiki) {
-            headerActionItems.push({
-              id: "context.project_wiki",
-              group: "context",
-              priority: 10,
-              collapsible: false,
-              label: tr("资料库", "Wiki"),
-              active: projectWikiActive,
-              pressed: projectWikiActive,
-              onSelect: () => { onToggleProjectWiki(currentHeaderProj); },
-              renderInline: () => (
-                <ProjectWikiHeaderButton
-                  project={currentHeaderProj}
-                  active={projectWikiActive}
-                  onToggle={() => { onToggleProjectWiki(currentHeaderProj); }}
-                />
-              ),
-            });
-          }
-
           const inlinePluginBadges = workspacePlugins.statusBadges.slice(0, headerLayout.maxInlinePluginBadges);
           const hiddenPluginBadges = workspacePlugins.statusBadges.slice(headerLayout.maxInlinePluginBadges);
           const hasFoldedChips = Boolean(
@@ -5498,7 +5544,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             {/* Main Column: Unified Conversational Task Thread + Composer */}
             {threadColumnNode}
 
-            {/* Unified Right Conversation Sidebar (Extensions: 概览 / 文件 / 浏览器) */}
+            {/* Unified Right Conversation Sidebar (Extensions: 概览 / 文件 / 资料库 / 浏览器 / 工具) */}
             <ConversationSidebarDrawer
               open={taskSidebar.open}
               fullscreen={taskSidebar.fullscreen}
