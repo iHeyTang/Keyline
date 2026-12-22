@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutWorkbenchReference } from "../workbench-reference.ts";
 import { normalizeApprovalExternalUrl } from "../approval-links.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import {
@@ -421,8 +422,10 @@ export async function handleTeamMcpTool(
           const existing = ctx.store.findBackgroundRequest(requestId);
           if (existing) return receipt(existing, true);
         }
-        const title = String(args.title ?? "").trim();
-        const brief = String(args.brief ?? "").trim();
+        // A private chat reference is scoped to that turn. Do not copy it into a new task,
+        // even when the model repeats the original message in its brief.
+        const title = withoutWorkbenchReference(String(args.title ?? "").trim());
+        const brief = withoutWorkbenchReference(String(args.brief ?? "").trim());
         if (!title || !brief) throw new Error("事项标题和任务说明不能为空。");
         const canDelegateTeam = grant.agent.mcpPolicy.team !== false;
         const orgId = channel?.orgId ?? grant.agent.orgId;
@@ -468,7 +471,7 @@ export async function handleTeamMcpTool(
             resolvedProjectId = foundProject.id;
           }
         }
-        const sourceText = source?.text.trim();
+        const sourceText = source && withoutWorkbenchReference(source.text.trim());
         const briefBudget = MAX_TEXT_BYTES - Buffer.byteLength(sourceText ?? "");
         const text = sourceText
           ? sourceText + (sourceText !== brief && briefBudget > 4 ? boundText(`\n\n【任务补充说明】\n${brief}`, briefBudget) : "")

@@ -143,6 +143,7 @@ export function ToolsWorkspaceView({
   recentMatterId,
   onSelectToolMatter,
   onToolViewChange,
+  toolCaptureRef,
   workbenchSession,
   toolTask,
   toolPartner,
@@ -174,6 +175,7 @@ export function ToolsWorkspaceView({
   matters?: readonly MatterSummary[];
   recentMatterId?: string | null;
   onToolViewChange?: (tool: ToolRegistryRecord | null, viewKey: string, initialInput?: Record<string, unknown>) => void;
+  toolCaptureRef?: React.RefObject<ToolContextCapture | null>;
   workbenchSession?: ToolWorkbenchSession;
   toolTask?: ToolWorkbenchTask;
   toolPartner?: ToolWorkbenchPartner;
@@ -625,7 +627,8 @@ export function ToolsWorkspaceView({
   const viewKey = `${activeHostKey}:${activeOrgId ?? ""}`;
   const activeTool = selectedTool?.enabled && !shortcutsActive && !manageRequest ? selectedTool : null;
   const hasSidebar = Boolean(activeTool && onCreateToolTask);
-  const captureContext = useRef<ToolContextCapture>(null);
+  const localCaptureRef = useRef<ToolContextCapture>(null);
+  const captureContext = toolCaptureRef ?? localCaptureRef;
   const single = useWindowsWorkspaceLayout() === "single" || isMobileWebViewport()
     || (layoutWidth > 0 && layoutWidth < 330 + TOOL_SIDEBAR_MIN);
   const { sidebar, extensions, quoteLabel, quoteDisabled, quoteView, returnScope } = useToolWorkbench({

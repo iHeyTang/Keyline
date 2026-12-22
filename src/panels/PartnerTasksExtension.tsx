@@ -370,6 +370,10 @@ export function usePartnerTasksExtension({
 
   return useMemo<ConversationSidebarExtension>(() => ({
     id: "tasks",
+    workbenchSource: selectedItem && (fullscreen || inlinePreviewOpen) ? {
+      kind: "tasks", key: selectedItem.matter.task.id, label: selectedItem.matter.task.title,
+      locator: "taskId: " + selectedItem.matter.task.id,
+    } : undefined,
     label: tr("任务", "Tasks"),
     badge: agentMatters.length,
     onReselect: () => setInlinePreviewOpen(false),

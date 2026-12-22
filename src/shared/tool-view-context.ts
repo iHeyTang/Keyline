@@ -39,7 +39,7 @@ export function captureToolViewContext(root: Element | null): ToolViewContext {
     visibleText += text;
     paragraph = false;
   };
-  const subtreeExcluded = "[hidden], [inert], [aria-hidden='true'], [data-tool-context-ignore], script, style, template, textarea, option, iframe, object, defs, desc, head, title";
+  const subtreeExcluded = ".agent-composer, .pp-ws-inline-bar, [contenteditable=true], [hidden], [inert], [aria-hidden='true'], [data-tool-context-ignore], script, style, template, textarea, option, iframe, object, defs, desc, head, title";
   const layoutBoundary = /^(article|section|details|summary|div|p|th|tr|li|h[1-6])$/i;
   const filterType = /^(search|date|datetime-local|month|week|time)$/;
   type Rect = Pick<DOMRect, "top" | "left" | "right" | "bottom">;

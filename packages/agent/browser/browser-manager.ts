@@ -288,7 +288,8 @@ export class ControlledBrowserManager {
   createReference(args: Record<string, unknown>) {
     const tabId = String(args.tabId ?? "");
     const reference = this.references.create(this.tabs.get(tabId), args);
-    this.keepTab(tabId);
+    // A passive workbench association must not pin a temporary tab.
+    if (args.ambient !== true) this.keepTab(tabId);
     return reference;
   }
 

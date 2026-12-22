@@ -7,7 +7,7 @@ import { tr } from "./i18n";
 export async function createBrowserReference(
   tab: Pick<BrowserTabSnapshot, "tabId" | "url">,
   scopeId: string,
-  target?: Pick<BrowserDispatchEvent, "element" | "selection"> & { preferSelection?: boolean },
+  target?: Pick<BrowserDispatchEvent, "element" | "selection"> & { preferSelection?: boolean; ambient?: boolean },
 ) {
   const element = target?.element;
   const selection = target?.selection;
@@ -15,6 +15,7 @@ export async function createBrowserReference(
     method: "browser_reference_create",
     args: {
       scopeId, tabId: tab.tabId, url: tab.url,
+      ...(target?.ambient ? { ambient: true } : {}),
       ...(target?.preferSelection ? { preferSelection: true } : {}),
       ...(selection ? { selection } : {}),
       ...(element ? {

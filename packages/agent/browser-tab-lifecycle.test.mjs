@@ -261,6 +261,8 @@ test("a passive selection protects only until hidden, deliberate interaction and
   assert.equal(host.tabs.size, 3);
   browser.setVisibleTab(fallback.tabId);
   assert.match(browser.visibleContext(run), new RegExp(fallback.tabId));
+  const ref = browser.createReference({ tabId: fallback.tabId, url, scopeId: "task:" + run.taskId, ambient: true });
+  assert.equal(ref.source, "page");
   browser.setVisibleTab(null);
   await advance(t);
   assert.deepEqual([...host.tabs.keys()], [user.tabId, clicked.tabId]);

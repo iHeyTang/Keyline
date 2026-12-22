@@ -794,6 +794,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "workspace_backup_restore"
         | "browser_tab_activate"
         | "browser_tab_keep"
+        | "workbench_reference_create"
         | "browser_reference_create"
         | "browser_tab_close"
         | "browser_tabs_close_scope"
@@ -2646,6 +2647,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "browser_tab_create",
     "browser_tab_activate",
     "browser_tab_keep",
+    "workbench_reference_create",
     "browser_reference_create",
     "browser_tab_navigate",
     "browser_tab_close",
@@ -2804,7 +2806,7 @@ fn settings_receives_plugin_event(event: &str) -> bool {
 
 fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
     if method.starts_with("signal_flow_delivery_")
-        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch")
+        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch" | "workbench_reference_create")
     {
         return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
     }
@@ -7057,6 +7059,7 @@ mod tests {
         for method in [
             "cloud_remote_workspace",
             "cloud_remote_watch",
+            "workbench_reference_create",
             "signal_flow_delivery_save",
             "signal_flow_delivery_confirm_approval",
             "signal_flow_delivery_inspect",

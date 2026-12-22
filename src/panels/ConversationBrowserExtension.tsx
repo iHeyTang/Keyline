@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { BrowserTabRevealPayload } from "../../packages/agent/browser/types.ts";
 import { browserScopeId, canPresentBrowser } from "../shared/browser-collaboration";
 import { Tooltip } from "../../packages/ui/index.js";
-import type { BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
+import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
 import {
   browserTabMatchesScope,
   type BrowserConversationScope,
@@ -18,6 +18,22 @@ import { EmbeddedBrowserView } from "./EmbeddedBrowserView";
 
 // Keep manual dismissals per conversation across workspace navigation, for this window only.
 const dismissed = new Set<string>();
+
+type DisplayedTab = Pick<BrowserTabSnapshot, "tabId" | "url">;
+
+export function browserWorkbenchSource(tab: DisplayedTab | null) {
+  if (!tab?.tabId || !/^https?:\/\//i.test(tab.url)) return null;
+  let page: URL;
+  try { page = new URL(tab.url); } catch { return null; }
+  // Page titles can contain the full address, including private query parameters.
+  // Keep the URL only for local identity and for validating the tab at send time.
+  return {
+    key: JSON.stringify(["browser", tab.tabId, tab.url]),
+    label: page.hostname.slice(0, 80),
+    kind: "browser" as const,
+    browserTab: { tabId: tab.tabId, url: tab.url },
+  };
+}
 
 export interface UseConversationBrowserExtensionOptions {
   enabled: boolean;
@@ -55,6 +71,16 @@ export function useConversationBrowserExtension({
   }), [scope.kind, scope.taskId, scope.channelId, scope.agentId]);
 
   const key = browserScopeId(normalizedScope);
+  const [displayed, setDisplayed] = useState<{ scope: string; tab: DisplayedTab } | null>(null);
+  const onDisplayedTabChange = useCallback((tab: DisplayedTab | null) => {
+    setDisplayed(prev => {
+      if (!tab) return null;
+      if (prev?.scope === key && prev.tab.tabId === tab.tabId && prev.tab.url === tab.url) return prev;
+      return { scope: key, tab: { tabId: tab.tabId, url: tab.url } };
+    });
+  }, [key]);
+  const workbenchSource = useMemo(() => enabled && visible && !occluded && displayed?.scope === key
+    ? browserWorkbenchSource(displayed.tab) : null, [enabled, visible, occluded, displayed, key]);
   const previous = useRef({ key, visible });
   useEffect(() => {
     if (enabled && visible) dismissed.delete(key);
@@ -93,6 +119,7 @@ export function useConversationBrowserExtension({
   const extension = useMemo<ConversationSidebarExtension>(() => ({
     id: "browser",
     label: tr("内置浏览器", "Built-in Browser"),
+    workbenchSource,
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
       ? { tone: "warn", label: tr("有网页等待你处理", "Page needs your attention") }
@@ -118,6 +145,7 @@ export function useConversationBrowserExtension({
           <EmbeddedBrowserView
             snapshot={snapshot ?? null}
             onSnapshotChange={onSnapshotChange}
+            onDisplayedTabChange={onDisplayedTabChange}
             scope={normalizedScope}
             fullscreen={fullscreen}
             occluded={occluded}
@@ -134,6 +162,8 @@ export function useConversationBrowserExtension({
     onOpenSettings,
     snapshot,
     onSnapshotChange,
+    onDisplayedTabChange,
+    workbenchSource,
     normalizedScope,
     occluded,
     preferredTabId,

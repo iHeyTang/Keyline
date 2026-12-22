@@ -29,6 +29,7 @@ const WORKSPACE_METHODS = new Set([
   "wakeup_watch_cancel", "wakeup_watch_trigger_now",
   "approval_get", "approvals_list", "approval_resolve", "cloud_approval_resolve",
   "workspace_fulltext_search", "workspace_files_list", "workspace_files_search", "workspace_file_read",
+  "workbench_reference_create",
   "artifact_get", "artifact_read", "run_tool_image_read", "run_tool_image_resolve",
   "skills_list", "tools_list", "plugins_list", "runtime_providers_list", "runtime_models", "usage_summary",
   "memory_list", "memory_graph", "memory_graph_versions", "memory_update", "memory_delete",
@@ -42,6 +43,7 @@ const WORKSPACE_METHODS = new Set([
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
 const fields = new Map<string, string[]>([
   ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId", "mobile", "mobileVersion"]],
+  ["workbench_reference_create", ["orgId", "scopeId", "kind", "label", "text"]],
   ["snapshot", ["orgId", "channelId", "conversationPage", "beforeRunId"]],
   ["matter_xray", ["orgId", "taskId", "threadPage"]],
   ["matter_usage", ["taskId"]],

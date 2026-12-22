@@ -1,3 +1,4 @@
+import { withoutWorkbenchReference } from "../../packages/agent/workbench-reference.ts";
 import { parseBrowserReference, type BrowserReference } from "../../packages/agent/browser/references.ts";
 import { agentNamePinyinKeys, type MentionableAgent } from "../../packages/agent/agent-mention.ts";
 import {
@@ -463,6 +464,7 @@ export function browserReferenceName(ref: BrowserReference) {
 }
 
 export function splitBrowserReferences(text: string) {
+  text = withoutWorkbenchReference(text);
   const refs: BrowserReference[] = [];
   if (!text.includes("bref_")) return { body: text, refs };
   const body = text.split("\n").filter((line) => {
@@ -474,6 +476,7 @@ export function splitBrowserReferences(text: string) {
 }
 
 export function copyableBrowserText(text: string) {
+  text = withoutWorkbenchReference(text);
   const { body, refs } = splitBrowserReferences(text);
   if (!refs.length) return text;
   return [body, ...refs.map((ref) => "@" + browserReferenceName(ref) + " (" + ref.host + ")")].filter(Boolean).join("\n");
@@ -527,6 +530,7 @@ function parseDirectiveLine(line: string): UserBubbleDirective[] | null {
  * crisp chips alongside syntax-highlighted body prose.
  */
 export function parseUserBubbleContent(text: string): ParsedUserBubbleContent {
+  text = withoutWorkbenchReference(text);
   if (!text) return { directives: [], body: "" };
   const lines = text.split("\n");
   const directives: UserBubbleDirective[] = [];

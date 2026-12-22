@@ -1,3 +1,4 @@
+import { toolSource } from "./workbench-context";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 import { Button, Tooltip } from "../../packages/ui/index.js";
@@ -164,13 +165,14 @@ export function useConversationToolsExtension({
       />
     );
     const tab = { id: "tools", label: tr("工具", "Tools") };
-    if (!activeTool) return { ...tab, renderContent: ({ open, active }) => open && active ? picker : null };
+    if (!activeTool) return { ...tab, workbenchSource: null, renderContent: ({ open, active }) => open && active ? picker : null };
     const supportsA2UI = toolSupportsA2UIPanel(activeTool);
     const openFullPage = onOpenGlobalTools ? () => onOpenGlobalTools(activeTool.id) : undefined;
     const chooseTool = () => setPickingFor(hostSession);
 
     return {
       ...tab,
+      workbenchSource: choosing ? null : toolSource(activeTool.id, activeTool.title, hostKey, captureContextRef),
       onReselect: taskPickerScope ? (choosing ? dismissPicker : chooseTool) : undefined,
       onEscape: choosing ? () => { dismissPicker(); return true; } : undefined,
       renderHeaderActions: ({ usesExternalHeader }) => (
@@ -251,7 +253,7 @@ export function useConversationToolsExtension({
                   returnScope={activeToolHandoff?.returnScope}
                   returnOrgId={activeToolHandoff?.returnOrgId}
                   initialInput={activeToolHandoff?.initialInput}
-                  captureContextRef={onReferenceToolView ? captureContextRef : undefined}
+                  captureContextRef={captureContextRef}
                   onOpenTool={handleOpenToolFromA2UI}
                   onOpenLink={onOpenLink}
                   onUsageChanged={onToolsChanged}

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { ensureLegacyColumnsForExistingTables } from "./migrations/index.ts";
+import { formatWorkbenchReference } from "./workbench-reference.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { buildSkillMarkdown, discoverLocalFilesystemSkills } from "./skills.ts";
@@ -1072,14 +1073,16 @@ test("any specialist partner in foreground chat can launch a background Matter v
   })).json.result.tools.map((x) => x.name);
   assert.equal(bgTools.includes("matter_create"), false);
 
+  const reference = formatWorkbenchReference("wref_c3d381b1-0a47-449b-9894-497c302dcc73", "分镜");
+  const privateText = "对照附件里的分镜顺序制作竖版片头\n\n" + reference;
   const partnerChat = store.begin({
     requestId: "private-chat-handoff",
-    text: "对照附件里的分镜顺序制作竖版片头",
+    text: privateText,
     channelId: dmChannel.id,
     agentId: motionDirector.id,
     attachments: [{ name: "shot-list.txt", mimeType: "text/plain", base64: Buffer.from("原始分镜").toString("base64") }],
     connection: { provider: "compatible", model: "x", apiKey: null },
-  }, "对照附件里的分镜顺序制作竖版片头");
+  }, privateText);
   const scopedGrant = await bridge.issueToken({
     runId: partnerChat.id,
     channelId: dmChannel.id,
@@ -1104,7 +1107,7 @@ test("any specialist partner in foreground chat can launch a background Matter v
   assert.match(rejection.json.error.message, /无权调用/);
   const otherOrg = store.workspace.upsertOrganization({ name: "另一空间" });
   const otherPartner = store.workspace.upsertAgent({ orgId: otherOrg.id, name: "其他伙伴" });
-  const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件" };
+  const args = { title: "制作片头", brief: "交付 MP4 和可编辑文件\n\n" + reference };
   const forbidden = await call(8, "matter_create", { ...args, ownerAgentId: otherPartner.id });
   assert.match(forbidden.json.error.message, /工作区/);
   const received = await call(9, "matter_create", args);
@@ -1117,6 +1120,7 @@ test("any specialist partner in foreground chat can launch a background Matter v
   assert.deepEqual(task.attachmentIds, partnerChat.artifacts.map(({ id }) => id));
   assert.match(task.text, /对照附件里的分镜顺序制作竖版片头/);
   assert.match(task.text, /交付 MP4 和可编辑文件/);
+  assert.doesNotMatch(task.text, /工作台引用|wref_/);
   assert.equal(task.executionSafetyMode, "workspace_write");
   assert.equal(task.runtimeProviderId, "rt:test");
   const repeated = await call(10, "matter_create", args);

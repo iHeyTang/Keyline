@@ -29,6 +29,7 @@ function detectAppearance(): "light" | "dark" {
 }
 
 export interface PluginWebviewHostProps {
+  captureContextRef?: Ref<ToolContextCapture>;
   pluginSlug: string;
   panelId: string;
   title: string;
@@ -43,6 +44,7 @@ export interface PluginWebviewHostProps {
 }
 
 export const PluginWebviewHost = memo(function PluginWebviewHost({
+  captureContextRef,
   pluginSlug,
   panelId,
   title,
@@ -269,6 +271,7 @@ export const PluginWebviewHost = memo(function PluginWebviewHost({
   return (
     <SandboxedHtmlFrame
       iframeRef={iframeRef}
+      captureContextRef={captureContextRef}
       mode="interactive"
       className={`kl-plugin-webview-frame${className ? ` ${className}` : ""}`}
       html={html}
