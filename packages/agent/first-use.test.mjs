@@ -5,7 +5,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
-import { inspectFirstUseAccount } from "./first-use.ts";
+import { beginFirstUse, inspectFirstUseAccount } from "./first-use.ts";
+import { FIRST_PARTNER_APPEARANCES, defaultFirstPartner, firstPartnerAvatar } from "./first-partner.ts";
+import { keylineProvider } from "./keyline-ai.ts";
 
 function temporaryEngine(t) {
   const dir = mkdtempSync(join(tmpdir(), "keyline-welcome-"));
@@ -37,6 +39,65 @@ test("local CLI starts a private conversation without cloud or repeated inserts"
   assert.equal(bundle.agents[0].isSecretary, true);
   assert.equal(bundle.channels[0].kind, "direct");
   assert.equal(bundle.channels[0].primaryAgentId, started.agentId);
+});
+
+test("confirmation saves the edited first partner, opens their chat and ignores stale retries", t => {
+  const { store, engine, runtimeProviderId } = temporaryEngine(t);
+  const partner = {
+    name: " 小芽 ", roleTitle: " 阅读助手 ", description: " 整理读书笔记，标出原文出处。 ", appearanceId: "sprout",
+  };
+  const started = engine.handle("first_use_begin", { runtimeProviderId, partner });
+  const saved = store.workspace.getAgent(started.agentId);
+  assert.equal(saved.name, "小芽");
+  assert.equal(saved.roleTitle, "阅读助手");
+  assert.equal(saved.description, "整理读书笔记，标出原文出处。");
+  assert.ok(saved.systemPrompt.includes(saved.roleTitle));
+  assert.ok(saved.systemPrompt.includes(saved.description));
+  assert.deepEqual(saved.avatar, firstPartnerAvatar(partner.appearanceId));
+  assert.equal(saved.runtimeProviderId, runtimeProviderId);
+  assert.equal(saved.isSecretary, true);
+  const retry = engine.handle("first_use_begin", { runtimeProviderId, partner: defaultFirstPartner("en-US") });
+  assert.deepEqual(retry, started);
+  assert.deepEqual(store.workspace.listAgents(false, started.orgId), [saved]);
+  const { channels } = engine.handle("channel_workspace_bundle", {});
+  assert.ok(channels.some(c => c.kind === "direct" && c.primaryAgentId === saved.id && c.title === saved.name));
+});
+
+test("incomplete, unknown and oversized cards never create an empty workspace", t => {
+  const { store, engine, runtimeProviderId } = temporaryEngine(t);
+  const card = defaultFirstPartner("zh-CN");
+  const invalid = [null, {}, { ...card, appearanceId: "unknown" }, { ...card, name: "名".repeat(41) }];
+  for (const [key, limit] of [["name", 120], ["roleTitle", 80], ["description", 1024]]) {
+    for (const value of ["  ", undefined, 42, "a".repeat(limit + 1)]) invalid.push({ ...card, [key]: value });
+  }
+  for (const partner of invalid) {
+    assert.throws(() => engine.handle("first_use_begin", { runtimeProviderId, partner }), /请填写|请选择|过长/);
+    assert.equal(store.workspace.listOrganizations().length, 0);
+  }
+  const partner = { ...card, name: "名".repeat(40), roleTitle: "a".repeat(80), description: "b".repeat(1024) };
+  const { agentId } = engine.handle("first_use_begin", { runtimeProviderId, partner });
+  assert.equal(store.workspace.getAgent(agentId).name, partner.name);
+});
+
+test("Keyline AI rechecks sign-in and saves each previewed appearance in an empty workspace", t => {
+  const { store } = temporaryEngine(t);
+  const runtimeProviderId = store.workspace.upsertProvider(keylineProvider(true)).id;
+  const card = defaultFirstPartner("en-US");
+  const cloud = { getStatusSnapshot: () => ({ signedIn: false }) };
+  assert.throws(() => beginFirstUse(store, { runtimeProviderId, partner: card }, cloud), /请先登录/);
+  assert.equal(store.workspace.listOrganizations().length, 0);
+  cloud.getStatusSnapshot = () => ({ signedIn: true });
+  const colors = new Set();
+  for (const { id } of FIRST_PARTNER_APPEARANCES) {
+    const orgId = store.workspace.upsertOrganization({ name: id }).id;
+    const partner = { ...card, appearanceId: id };
+    const { agentId } = beginFirstUse(store, { runtimeProviderId, orgId, locale: "en-US", partner }, cloud);
+    const saved = store.workspace.getAgent(agentId);
+    assert.equal(saved.runtimeProviderId, runtimeProviderId);
+    assert.deepEqual(saved.avatar, firstPartnerAvatar(id));
+    colors.add(saved.avatar.color);
+  }
+  assert.equal(colors.size, 5);
 });
 
 test("the chosen legacy workspace keeps its identity and existing partner settings", t => {
