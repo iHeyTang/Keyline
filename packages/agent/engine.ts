@@ -15752,9 +15752,12 @@ export class AgentEngine {
         (routedProviderOverride && routedProviderOverride.id !== KEYLINE_RUNTIME_ID))) {
         throw new Error("本次指定由 Keyline AI 生成，请检查该引擎是否可用或调整预算设置。");
       }
-      const orderedChain = generationPinned ? [provider] : routedProviderOverride
+      const runtimeChain = generationPinned ? [provider] : routedProviderOverride
         ? [routedProviderOverride, ...baseChain.filter((p) => p.id !== routedProviderOverride!.id)]
         : baseChain;
+      const deliveryPinned = this.repositoryDelivery.requiresBuiltInRuntime(backgroundTaskId);
+      const orderedChain = deliveryPinned ? runtimeChain.filter(p => p.id === KEYLINE_RUNTIME_ID) : runtimeChain;
+      if (!orderedChain.length) throw new Error("常驻 Issue 维护仅允许 Keyline 内置 AI，请检查该引擎是否可用。");
       const maxAttempts = Math.min(orderedChain.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
