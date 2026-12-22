@@ -1669,6 +1669,65 @@ rl.on("line", (line) => {
   assert.ok(t4.includes("hello 4"));
 });
 
+test("ACP and print mode load fallback history once, only after a requested resume fails", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-fallback-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = writeMockRuntime(dir, "gemini-fallback", `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+if (process.argv.includes("--help")) { console.log("--acp"); process.exit(0); }
+if (!process.argv.includes("--acp")) {
+  console.log(JSON.stringify({ type: "result", result: "PRINT " + process.argv[process.argv.indexOf("-p") + 1] }));
+  process.exit(0);
+}
+let lastLoad;
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id,
+    ...(result ? { result } : { error: { code: -32000, message: "missing" } }) }));
+  if (method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
+  if (method === "session/resume") reply(params.sessionId === "known" && { sessionId: "known" });
+  if (method === "session/load") { lastLoad = params.sessionId; reply(lastLoad === "loadable" && {}); }
+  if (method === "session/new") reply(lastLoad !== "force-print" && { sessionId: "fresh" });
+  if (method === "session/prompt") reply({ stopReason: "end_turn", text: params.sessionId + " " + params.prompt[0].text });
+}
+`);
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => { adapter.dispose(); clearCliInteractiveProtocolCache(); });
+  const launch = async (resumeSessionId, resumeFallbackContext) => {
+    const events = [];
+    let loads = 0;
+    await adapter.run({
+      runId: resumeSessionId ?? "initial", channelId: "c", cwd: dir, taskDir: dir, agent: { id: "a" },
+      provider: { id: "gemini-test", name: "test", kind: "cli_process", preset: "gemini",
+        command, config: { resumeArgsTemplate: [] } },
+      prompt: "CURRENT_REQUEST", turnContext: "CURRENT_HINT", systemContext: "SYS", attachments: [],
+      resumeSessionId, resumeFallbackContext,
+      loadResumeFallbackContext() { loads++; return "GROUP_EXCERPT"; },
+      timeoutMs: 5_000, signal: new AbortController().signal, onPermissionRequest: async () => "rejected",
+    }, e => events.push(e));
+    assert.equal(events.at(-1).type, "completed", JSON.stringify(events.at(-1)));
+    const text = events.at(-1).finalText;
+    assert.match(text, /CURRENT_HINT[\s\S]*CURRENT_REQUEST/);
+    assert.equal((text.match(/GROUP_EXCERPT/g) ?? []).length, loads);
+    return { text, loads, statuses: events.filter(e => e.type === "session_resume_status").map(e => e.resumed) };
+  };
+  for (const sid of [undefined, "known", "loadable", "fresh"]) {
+    const ok = await launch(sid);
+    assert.equal(ok.loads, 0);
+    assert.deepEqual(ok.statuses, sid ? [true] : []);
+  }
+  const explicit = await launch("absent", "RESTORE");
+  assert.equal(explicit.loads, 0);
+  assert.match(explicit.text, /RESTORE\n\nCURRENT_HINT/);
+  for (const [sid, prefix] of [["absent", "fresh"], ["force-print", "PRINT"], ["plain", "PRINT"]]) {
+    const fallback = await launch(sid);
+    assert.equal(fallback.loads, 1);
+    assert.deepEqual(fallback.statuses, [false]);
+    assert.ok(fallback.text.startsWith(prefix), fallback.text);
+    assert.match(fallback.text, /GROUP_EXCERPT\n\nCURRENT_HINT/);
+  }
+});
+
 test("Claude Stream Control receives --append-system-prompt & --add-dir skillsDir while user frame carries only turnPrompt", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-syssep-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1759,6 +1818,59 @@ rl.on("line", (line) => {
   assert.ok(payload.userContent.includes("actual user request"));
 });
 
+test("Claude stream-json reports only the latest root request with disjoint cache inputs and matching capacity", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-claude-context-");
+  trackChildProcesses(t, dir, onCleanup);
+  const command = writeMockRuntime(dir, "claude-context", `#!/usr/bin/env node
+process.stdin.once("data", () => {
+  const run = process.env.KEYLINE_RUN_ID;
+  const send = frame => console.log(JSON.stringify({ session_id: "active", ...frame }));
+  const assistant = (usage, extra = {}) => send({
+    type: "assistant", parent_tool_use_id: null,
+    message: { role: "assistant", model: "main", usage, content: [] }, ...extra,
+  });
+  send({ type: "system", subtype: "init" });
+  const high = { input_tokens: 180000 };
+  if (run !== "aggregate-only") {
+    assistant(high);
+    assistant({ input_tokens: 100, cache_read_input_tokens: 18000, cache_creation_input_tokens: 2000, output_tokens: 1000 });
+  }
+  assistant(high, { session_id: "other" });
+  assistant(high, { parent_tool_use_id: "tool" });
+  assistant(high, { agent_id: "child" });
+  assistant(high, { isReplay: true });
+  assistant(high, { isSynthetic: true });
+  assistant(high, { aborted: true });
+  assistant({ input_tokens: "190000" });
+  send({
+    type: "result", subtype: "success", result: "reply", is_error: run === "failed",
+    usage: { input_tokens: 700000 },
+    modelUsage: { child: { contextWindow: 128000 }, main: { inputTokens: 900000, contextWindow: 200000 } },
+  });
+  assistant(high);
+});
+`);
+  const adapter = new CliProcessAdapter();
+  onCleanup(() => adapter.dispose());
+  for (const runId of ["interactive", "plain", "aggregate-only", "failed"]) {
+    const events = [], context = [];
+    await adapter.run({
+      runId, channelId: "claude-context", agent: { id: "agent:claude" },
+      provider: { id: "rt:claude", name: "Claude", kind: "cli_process", preset: "claude",
+        command, config: BUILTIN_CLI_PRESETS.claude.config },
+      cwd: dir, taskDir: join(dir, runId), resumeSessionId: "active",
+      prompt: "continue", systemContext: "sys", attachments: [], timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      onPermissionRequest: runId === "plain" ? undefined : async () => ({ decision: "allow" }),
+      onContextUsage: sample => context.push(sample),
+    }, e => events.push(e));
+    assert.equal(events.at(-1).type, runId === "failed" ? "failed" : "completed", runId);
+    assert.ok(events.some(e => e.type === "usage" && e.usage.inputTokens === 700_000));
+    assert.deepEqual(context, ["aggregate-only", "failed"].includes(runId) ? []
+      : [{ inputTokens: 20_100, windowTokens: 200_000 }], runId);
+  }
+});
+
 test("AcpLocalAdapter suppresses historical session/load replay updates and prefers session/resume when advertised", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-replay-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1780,7 +1892,7 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "old-tc-1", title: "OLD_TOOL", kind: "read" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "old-tc-1", status: "completed", content: "old output" } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OLD_ASSISTANT_REPLY_SHOULD_NOT_LEAK" } } } });
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", usage: { inputTokens: 99999, outputTokens: 8888 } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "usage_update", used: 99999, size: 100000, usage: { inputTokens: 99999, outputTokens: 8888 } } } });
     send({ jsonrpc: "2.0", id: msg.id, result: {} });
   } else if (msg.method === "session/prompt") {
     const sid = msg.params.sessionId;
@@ -1810,8 +1922,22 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/load") {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "should not call session/load when session/resume succeeds" } });
   } else if (msg.method === "session/prompt") {
-    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(seenMethods) } } } });
-    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    const sid = msg.params.sessionId;
+    const usage = (used, size, sessionId = sid, sessionUpdate = "usage_update") =>
+      ({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update: { sessionUpdate, used, size } } });
+    send(usage(150000, 200000));
+    send(usage(18000, 200000));
+    send(usage(-1, 200000));
+    send(usage(50000, 0));
+    send(usage(180000, 200000, "other-session"));
+    send(usage(180000, 200000, ""));
+    send(usage(180000, 200000, sid, "other"));
+    const prompt = JSON.stringify(msg.params.prompt);
+    const text = prompt.includes("over quota") ? "Your AI credits balance is too low to continue." : JSON.stringify(seenMethods);
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+    const stopReason = prompt.includes("cancel next") ? "cancelled" : "end_turn";
+    const reply = { jsonrpc: "2.0", id: msg.id, result: { stopReason, usage: { inputTokens: 440000 } } };
+    process.stdout.write(JSON.stringify(reply) + "\\n" + JSON.stringify(usage(190000, 200000)) + "\\n");
   }
 });
 `, { mode: 0o755 });
@@ -1840,8 +1966,10 @@ rl.on("line", (line) => {
 
   // 1. session/load replay must be completely stripped from text, thinking, tools, and usage
   const loadEvents = [];
+  const context = [];
   await adapter.run({
     runId: "r-load-1",
+    onContextUsage: sample => context.push(sample),
     channelId: "ch-load",
     agent: baseAgent,
     provider: {
@@ -1872,11 +2000,13 @@ rl.on("line", (line) => {
   assert.ok(loadEvents.some((e) => e.type === "thinking" && e.detail.includes("FRESH_THOUGHT")));
   assert.deepEqual(loadEvents.filter((e) => e.type === "tool_start").map((e) => e.id), ["new-tc-1"]);
   assert.deepEqual(loadEvents.filter((e) => e.type === "usage").map((e) => e.usage.inputTokens), [120]);
+  assert.deepEqual(context, [], "historical occupancy and prompt totals are not current usage");
 
   // 2. When server advertises sessionCapabilities.resume (like agy acp), use session/resume directly
   const resumeEvents = [];
-  await adapter.run({
+  const resumeRequest = {
     runId: "r-resume-1",
+    onContextUsage: sample => context.push(sample),
     channelId: "ch-resume",
     agent: { ...baseAgent, runtimeProviderId: "rt:acp-resume" },
     provider: {
@@ -1898,10 +2028,28 @@ rl.on("line", (line) => {
     taskDir: join(dir, "task-resume"),
     timeoutMs: 10_000,
     signal: new AbortController().signal,
-  }, (e) => resumeEvents.push(e));
+  };
+  await adapter.run(resumeRequest, (e) => resumeEvents.push(e));
 
   const completedResume = resumeEvents.find((e) => e.type === "completed");
   assert.deepEqual(JSON.parse(completedResume.finalText), ["initialize", "session/resume", "session/prompt"]);
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
+  assert.deepEqual(resumeEvents.filter(e => e.type === "usage").map(e => e.usage.inputTokens), [440_000]);
+
+  // ACP may end a cancelled prompt with partial reply text, yielding a completed event.
+  const cancelled = [];
+  await adapter.run({ ...resumeRequest, runId: "r-resume-2", prompt: "cancel next" }, e => cancelled.push(e));
+  assert.equal(cancelled.at(-1).type, "completed");
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
+
+  const overQuota = [];
+  await adapter.run({
+    ...resumeRequest, runId: "r-resume-3", prompt: "over quota",
+    provider: { ...resumeRequest.provider, preset: "agy" },
+  }, e => overQuota.push(e));
+  assert.equal(overQuota.at(-1).type, "failed");
+  assert.match(overQuota.at(-1).error, /积分不足/);
+  assert.deepEqual(context, [{ inputTokens: 18_000, windowTokens: 200_000 }]);
 });
 
 test("AcpLocalAdapter promotes pre-tool progress narration to thinking instead of concatenating it into finalText", async (t) => {

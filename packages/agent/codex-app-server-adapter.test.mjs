@@ -877,7 +877,7 @@ test("cold total-only resumes never charge the lifetime total or lose later meas
 
 // Dispatch RPC replies and notifications synchronously, as when they arrive
 // together in one stdout chunk before the awaiting promise resumes.
-async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false }) {
+async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false, fresh = false, simulate, recovery }) {
   clearCodexThreadUsageBaselineCache();
   const threadId = "replay", turn = { id: "new" };
   const totals = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
@@ -886,12 +886,14 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
   let send;
   const usage = (turnId, tokenUsage) => send({ method: "thread/tokenUsage/updated", params: { threadId, turnId, tokenUsage } });
   const events = [];
+  const context = [];
   const commands = [];
+  let turnText;
   const handle = {
     isAlive: () => true, endStdin() {}, kill() {}, release() {},
     setListeners({ onStdoutLine }) { send = obj => onStdoutLine(JSON.stringify(obj)); },
     writeLine(line) {
-      const { id, method } = JSON.parse(line);
+      const { id, method, params } = JSON.parse(line);
       commands.push(method);
       if (method === "initialize") send({ id, result: {} });
       if (method === "thread/resume") {
@@ -901,6 +903,7 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
       }
       if (method === "thread/start") send({ id, result: { thread: { id: threadId } } });
       if (method !== "turn/start") return;
+      turnText = params.input[0].text;
       if (timing === "late") usage("previous", old);
       if (timing === "untagged") usage(undefined, old);
       const previous = timing === "fallback" ? totals(0, 0, 0) : old.total;
@@ -911,32 +914,97 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
       if (timing === "beforeAck") usage(turn.id, firstStep);
       send({ id, result: { turn } });
       if (timing !== "ackOnly") send({ method: "turn/started", params: { threadId, turn } });
+      const finish = (status = "completed") => send({ method: "turn/completed", params: { threadId, turn: { ...turn, status } } });
+      if (simulate) return simulate({ usage, send, finish });
       if (timing !== "beforeAck") usage(turn.id, firstStep);
       usage("previous", old);
-      usage(turn.id, { total: add(totals(196_256, 98_040, 213)), last: totals(98_213, 98_040, 144) });
-      send({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } });
+      usage(turn.id, { total: add(totals(196_256, 98_040, 213)), last: totals(98_213, 98_040, 144), modelContextWindow: 258_400 });
+      finish();
     },
   };
   const brokerClient = { isConnected: () => true, spawnProcess: async () => handle };
   const { options } = makeBaseOptions(tmpdir(), "codex", {
-    request: { brokerClient, resumeSessionId: threadId, requireRoutedModel },
+    request: {
+      brokerClient, resumeSessionId: fresh ? undefined : threadId, requireRoutedModel,
+      onContextUsage: sample => context.push(sample), ...recovery,
+    },
   });
   if (requireRoutedModel) options.cfg.model = "economy";
-  await runCodexViaAppServer(options, event => events.push(event));
-  return { commands, events };
+  let delivered = 0;
+  await runCodexViaAppServer(options, event => {
+    if (event.type === "completed") delivered = context.length;
+    events.push(event);
+  });
+  assert.equal(delivered, context.length, "context must be delivered before completion");
+  return { commands, events, context, turnText };
 }
+
+test("Codex loads history only when thread/resume falls back and sends it once in turn/start", async () => {
+  let loads = 0;
+  const recovery = { loadResumeFallbackContext() { loads++; return "GROUP_EXCERPT"; } };
+  const fresh = await replayUsageTurn({ fresh: true, recovery });
+  const resumed = await replayUsageTurn({ recovery });
+  const explicit = await replayUsageTurn({ timing: "fallback", recovery: { ...recovery, resumeFallbackContext: "RESTORE" } });
+  assert.equal(loads, 0);
+  for (const turn of [fresh, resumed, explicit]) assert.doesNotMatch(turn.turnText, /GROUP_EXCERPT/);
+  assert.equal(explicit.turnText, "RESTORE\n\n排查移动端下载问题");
+  const fallback = await replayUsageTurn({ timing: "fallback", recovery });
+  assert.deepEqual(fallback.commands.filter(m => m.startsWith("thread/")), ["thread/resume", "thread/start"]);
+  assert.equal(loads, 1);
+  assert.equal(fallback.turnText, "GROUP_EXCERPT\n\n排查移动端下载问题");
+});
 
 test("Codex only attributes current turn usage across resume snapshot orderings and fresh fallback", async () => {
   for (const warm of [false, true]) {
     for (const timing of ["none", "early", "late", "untagged", "beforeAck", "ackOnly", "fallback"]) {
-      const { events } = await replayUsageTurn({ warm, timing });
+      const { events, context } = await replayUsageTurn({ warm, timing });
       assert.equal(events.at(-1).type, "completed");
+      assert.deepEqual(context, [{ inputTokens: 98_213, windowTokens: 258_400 }]);
       const usage = events.filter(e => e.type === "usage" && e.usage.inputTokens !== undefined).map(e => e.usage);
       assert.deepEqual(usage, [
         { inputTokens: 98_043, cachedInputTokens: 0, outputTokens: 69 },
         { inputTokens: 196_256, cachedInputTokens: 98_040, outputTokens: 213 },
       ], JSON.stringify({ warm, timing }));
     }
+  }
+});
+
+test("Codex uses the latest main-turn input after compaction, skipping stale and malformed snapshots", async () => {
+  const high = { last: { inputTokens: 171_000 }, modelContextWindow: 200_000 };
+  const { context } = await replayUsageTurn({
+    timing: "beforeAck",
+    simulate({ usage, send, finish }) {
+      usage("new", high);
+      usage("new", { last: { input_tokens: 21_000, cached_input_tokens: 20_000 }, model_context_window: 200_000 });
+      usage("previous", high);
+      usage(undefined, high);
+      send({ method: "thread/tokenUsage/updated", params: { turnId: "new", tokenUsage: high } });
+      send({ method: "thread/tokenUsage/updated", params: { threadId: "child", turnId: "new", tokenUsage: high } });
+      usage("new", { total: { inputTokens: 8_000_000 } });
+      usage("new", { last: { inputTokens: -1 } });
+      finish();
+      usage("new", high);
+    },
+  });
+  assert.deepEqual(context, [{ inputTokens: 21_000, windowTokens: 200_000 }]);
+  for (const fresh of [false, true]) {
+    const early = await replayUsageTurn({ timing: "beforeAck", fresh, simulate: ({ finish }) => finish() });
+    assert.deepEqual(early.context, [{ inputTokens: 98_043 }]);
+  }
+});
+
+test("Codex suppresses context samples for replay-only, total-only or interrupted turns", async () => {
+  for (const status of ["completed", "failed", "interrupted"]) {
+    const { context, events } = await replayUsageTurn({
+      timing: "late",
+      simulate({ usage, finish }) {
+        usage("new", { total: { inputTokens: 9_000_000 } });
+        if (status !== "completed") usage("new", { last: { inputTokens: 90_000 } });
+        finish(status);
+      },
+    });
+    assert.equal(events.at(-1).type, status === "completed" ? "completed" : "failed");
+    assert.deepEqual(context, []);
   }
 });
 

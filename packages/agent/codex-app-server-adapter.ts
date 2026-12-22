@@ -44,6 +44,7 @@ import {
 } from "./approval-command-inspector.ts";
 import type {
   CliProcessConfig,
+  RuntimeContextUsage,
   RuntimeEvent,
   RuntimeLaunchRequest,
   RuntimeSteerHandler,
@@ -818,6 +819,9 @@ export async function runCodexViaAppServer(
   let stderrTail = reattachState?.stderrTail ?? "";
   let lastTurnError = "";
   let turnFinished = false;
+  // A current sample and a historical resume snapshot can both precede the
+  // turn/start reply. Match the server-confirmed turn only at completion.
+  const contextByTurn = request.onContextUsage ? new Map<string, RuntimeContextUsage>() : undefined;
   let turnStartedForUsage = Boolean(reattachState);
   const turnUsageState: CodexTurnUsageTrackerState = {
     resumedExistingThread: Boolean(reattachState?.turnUsageState?.resumedExistingThread),
@@ -1660,6 +1664,19 @@ export async function runCodexViaAppServer(
       const tokenUsage = asRecord(params.tokenUsage);
       if (!tokenUsage) return;
       const turnId = extractNotificationTurnId(params);
+      if (contextByTurn && !turnFinished && turnId && activeThreadId && extractNotificationThreadId(params) === activeThreadId) {
+        // Compaction can shrink the latest input even as billed totals rise.
+        const last = asRecord(tokenUsage.last);
+        const inputTokens = last?.inputTokens ?? last?.input_tokens;
+        const windowTokens = tokenUsage.modelContextWindow ?? tokenUsage.model_context_window;
+        if (typeof inputTokens === "number" && Number.isSafeInteger(inputTokens) && inputTokens > 0) {
+          contextByTurn.set(turnId, {
+            inputTokens,
+            ...(typeof windowTokens === "number" && Number.isSafeInteger(windowTokens) && windowTokens > 0
+              ? { windowTokens } : {}),
+          });
+        }
+      }
       if (!turnStartedForUsage && turnUsageState.resumedExistingThread && turnId) {
         pendingUsage.push({ turnId, payload: tokenUsage });
       } else {
@@ -1977,9 +1994,9 @@ export async function runCodexViaAppServer(
       const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
         ? turnPrompt
         : fullPrompt;
-      const effectiveTurnText = (!resumedExistingThread && request.resumeFallbackContext?.trim())
-        ? `${request.resumeFallbackContext.trim()}\n\n${baseTurnText}`
-        : baseTurnText;
+      const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
+        || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined));
+      const effectiveTurnText = fallback ? `${fallback}\n\n${baseTurnText}` : baseTurnText;
       const turnInputs: Record<string, unknown>[] = [
         { type: "text", text: effectiveTurnText, text_elements: [] },
       ];
@@ -2036,6 +2053,10 @@ export async function runCodexViaAppServer(
     }
 
     const finalText = collectedText.trim() || fallbackLastText.trim();
+    const contextUsage = contextByTurn?.get(activeTurnId);
+    if (contextUsage && outcome.status === "completed") {
+      try { request.onContextUsage?.(contextUsage); } catch { /* Optional telemetry. */ }
+    }
     emit({ type: "completed", finalText: finalText || "Codex 已完成执行。" });
   } catch (error) {
     if (detachedForRestart) return;
