@@ -727,7 +727,7 @@ pub(crate) fn tab_close(app: &AppHandle, tab_id: &str) -> Result<Value, String> 
     }
     #[cfg(target_os = "windows")]
     {
-        crate::platform::webview_browser::tab_close(app, tab_id);
+        crate::platform::webview_browser::close_tabs(app, Some(tab_id))?;
     }
     Ok(json!({ "ok": true }))
 }
@@ -738,7 +738,7 @@ pub(crate) fn tab_close_all(app: &AppHandle) -> Result<Value, String> {
     wait_for_native_close(app, || unsafe { keyline_browser_close_all_tabs() })?;
     #[cfg(target_os = "windows")]
     {
-        crate::platform::webview_browser::tab_close_all(app);
+        crate::platform::webview_browser::close_tabs(app, None)?;
     }
     Ok(json!({ "ok": true }))
 }

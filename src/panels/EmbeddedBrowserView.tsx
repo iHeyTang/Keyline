@@ -557,6 +557,14 @@ export function EmbeddedBrowserView({
 
   const allTabs = useMemo(() => localSnapshot?.tabs ?? [], [localSnapshot?.tabs]);
 
+  // Native and agent-driven closes bypass handleCloseTab.
+  useEffect(() => {
+    const liveIds = new Set(allTabs.map(tab => tab.tabId));
+    for (const id of lastRecordedTabRef.current.keys()) {
+      if (!liveIds.has(id)) lastRecordedTabRef.current.delete(id);
+    }
+  }, [allTabs]);
+
   const scopedTabs = useMemo(
     () => allTabs.filter((tab) => browserTabMatchesScope(tab, scope)),
     [scope, allTabs],
@@ -692,18 +700,9 @@ export function EmbeddedBrowserView({
     && !drawerOccludesWebView,
   );
 
-  const visiblePartnerTab = shouldShowNativeWebView && activeTab && activeTab.owner.kind === "agent"
-    && isConversationTab(activeTab, scope) ? activeTab.tabId : null;
-  useEffect(() => {
-    if (!visiblePartnerTab) return;
-    const report = (tabId: string | null) => {
-      void invoke("agent_workspace_rpc", { method: "browser_visible_tab", args: { tabId } }).catch(() => {});
-    };
-    const update = () => report(document.hidden ? null : visiblePartnerTab);
-    update();
-    document.addEventListener("visibilitychange", update);
-    return () => { document.removeEventListener("visibilitychange", update); report(null); };
-  }, [visiblePartnerTab]);
+  const selectedAgentTab = activeTab?.owner.kind === "agent" && !isBlankBrowserUrl(activeTab.url)
+    ? { tabId: activeTab.tabId, inConversation: isConversationTab(activeTab, scope) }
+    : null;
 
   useEffect(() => {
     const owner = ownerTokenRef.current;
@@ -714,6 +713,7 @@ export function EmbeddedBrowserView({
       if (document.hidden || !shouldShowNativeWebView || !el || !activeTab) {
         syncBrowserViewport(owner, {
           visible: false,
+          selectedAgentTab: document.hidden ? null : selectedAgentTab,
           x: 0,
           y: 0,
           width: 0,
@@ -726,6 +726,7 @@ export function EmbeddedBrowserView({
       const visible = rect.width >= 8 && rect.height >= 8;
       syncBrowserViewport(owner, {
         visible,
+        selectedAgentTab,
         x: rect.left,
         y: rect.top,
         width: rect.width,
@@ -765,7 +766,8 @@ export function EmbeddedBrowserView({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("resize", scheduleBounds);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
+  }, [shouldShowNativeWebView, activeTab?.tabId, selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
+    activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
 
   // Release viewport cleanly on unmount
   useEffect(() => {
@@ -830,9 +832,9 @@ export function EmbeddedBrowserView({
     if (splitFilterActive && !scopedTabs.some((t) => t.tabId === tabId)) {
       setSplitFilterActive(false);
     }
-    if (tabId === activeTab?.tabId && tabId === localSnapshot?.activeTabId) return;
+    if (tabId === activeTab?.tabId && tabId === localSnapshot?.activeTabId && activeTab.owner.kind === "user") return;
     await runRpc("browser_tab_activate", { tabId });
-  }, [drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, localSnapshot?.activeTabId, runRpc]);
+  }, [drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, activeTab?.owner.kind, localSnapshot?.activeTabId, runRpc]);
 
   const handleCloseTab = useCallback(async (tabId: string) => {
     lastRecordedTabRef.current.delete(tabId);
@@ -1162,7 +1164,7 @@ export function EmbeddedBrowserView({
     }
     // A long press is handled by the same global gesture as other apps, so
     // the native page never receives a mouse down. Keep it on an actual action.
-    if (activeTab.preview && ["capture", "image", "bookmark"].includes(request.action)) {
+    if ((activeTab.preview || activeTab.owner.kind === "agent") && ["capture", "image", "bookmark"].includes(request.action)) {
       void runRpc("browser_tab_keep", { tabId: activeTab.tabId });
     }
     switch (request.action) {
@@ -1845,6 +1847,7 @@ export function EmbeddedBrowserView({
               const visible = rect.width >= 8 && rect.height >= 8;
               syncBrowserViewport(ownerTokenRef.current, {
                 visible,
+                selectedAgentTab,
                 x: rect.left,
                 y: rect.top,
                 width: rect.width,
@@ -2007,8 +2010,8 @@ export function EmbeddedBrowserView({
                           <button
                             type="button"
                             className="eb-group-clear"
-                            title={tr("关闭该任务全部页签", "Close all tabs for this task")}
-                            onClick={() => { void runRpc("browser_tabs_close_scope", { scopeKey: group.scopeKey }); }}
+                            title={tr("仅关闭该组的伙伴页签", "Close only the partner tabs in this group")}
+                            onClick={() => { void runRpc("browser_tabs_close_scope", { scopeKey: group.scopeKey, agentOnly: true }); }}
                           >
                             {tr("全关", "Close All")}
                           </button>

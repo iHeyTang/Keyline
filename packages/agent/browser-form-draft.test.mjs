@@ -177,3 +177,14 @@ test("a native edit elsewhere in the form invalidates old fields before approval
   await assert.rejects(manager.trySubmitFormDraft({ ...scoped, ref: "save" }, async () => assert.fail("stale form approved")), /未提交的表单草稿/);
   assert.equal(applied.length, 0);
 });
+
+test("a background lookup leaves a staged form intact", async () => {
+  const { manager, applied, params } = fixture();
+  const { tabId } = await manager.open({ url: sourceUrl, context });
+  await manager.tryStageFormInput({ ...params, tabId, ref: "title", text: "draft" });
+  const research = await manager.open({ url: "https://docs.example/", context });
+  assert.notEqual(research.tabId, tabId);
+  assert.equal((await manager.open({ url: sourceUrl, context })).tabId, tabId);
+  await manager.trySubmitFormDraft({ ...params, tabId, ref: "save" }, async () => "approved");
+  assert.equal(applied[0].draft.fields[0].text, "draft");
+});
