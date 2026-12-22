@@ -34,7 +34,7 @@ const appearanceSpecs = new Map<string, PartnerAppearanceSpec>([
 export function defaultFirstPartner(locale: string): FirstPartnerDraft {
   const en = locale === "en-US";
   return {
-    name: en ? "My partner" : "我的搭档",
+    name: en ? "Steward" : "大管家",
     description: en ? "Help me organize information, plan my day and handle everyday tasks." : "帮我整理资料、安排日程，处理工作和生活中的琐事。",
     appearanceId: FIRST_PARTNER_APPEARANCES[0].id,
   };

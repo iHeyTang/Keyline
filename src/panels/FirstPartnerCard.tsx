@@ -19,7 +19,7 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
   engine: FirstPartnerEngine;
   engineInfo: ReactNode;
   workspaceName?: string;
-  onEdit: (draft: FirstPartnerDraft) => void;
+  onEdit: (changes: Partial<FirstPartnerDraft> & { suggestedName?: string }) => void;
   onChangeEngine: () => void;
   onConfirm: () => void;
 }) {
@@ -28,30 +28,33 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
     ...item, avatar: firstPartnerAvatar(item.id),
   })), []);
   const selected = appearances.find(item => item.id === draft.appearanceId);
+  const defaults = defaultFirstPartner(locale);
   const presets = [
-    { label: tr("通用", "General"), text: defaultFirstPartner(locale).description },
-    { label: tr("工作", "Work"), text: tr(
+    { label: tr("通用", "General"), name: defaults.name, text: defaults.description },
+    { label: tr("工作", "Work"), name: tr("幕僚长", "Chief of Staff"), text: tr(
       "帮我整理会议记录、列出待办事项，跟进项目进度。",
       "Turn meeting notes into action items and help me track project progress.",
     ) },
-    { label: tr("生活", "Life"), text: tr(
+    { label: tr("生活", "Life"), name: defaults.name, text: tr(
       "帮我安排一周的晚餐、列购物清单，计划周末出游。",
       "Plan my dinners for the week, make shopping lists and suggest weekend trips.",
     ) },
-    { label: tr("学习", "Study"), text: tr(
+    { label: tr("学习", "Study"), name: tr("小先生", "Study Buddy"), text: tr(
       "帮我制定学习计划，用例子讲清难点，出几道题帮我复习。",
       "Make a study plan, explain tricky ideas with examples and quiz me as I go.",
     ) },
-    { label: tr("创作", "Create"), text: tr(
+    { label: tr("创作", "Create"), name: tr("点子王", "Muse"), text: tr(
       "陪我想选题、搭提纲，帮我润色文字，保留我的表达风格。",
       "Brainstorm ideas, outline drafts and polish my writing while keeping my voice.",
     ) },
   ];
-  const [customText, setCustomText] = useState("");
+  const [customRequest, setCustomRequest] = useState<{ description: string; suggestedName: string }>();
   const usingPreset = presets.some(preset => preset.text === draft.description);
-  const choosePreset = (description: string) => {
-    if (!usingPreset && draft.description.trim()) setCustomText(draft.description);
-    onEdit({ ...draft, description });
+  const choosePreset = (description: string, suggestedName: string) => {
+    if (!usingPreset && draft.description.trim()) {
+      setCustomRequest({ description: draft.description, suggestedName: draft.name });
+    }
+    onEdit({ description, suggestedName });
   };
   const issue = firstPartnerValidationError(draft, locale);
   const builtin = engine.provider.id === KEYLINE_RUNTIME.id;
@@ -60,20 +63,19 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
       {selected && <PartnerAvatar mofliConfig={selected.avatar.mofli} size="hero" />}
       <div>
         {workspaceName && <span>{tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })}</span>}
-        <h1>{tr("先用起来，设置随时能改", "Start now, adjust anytime")}</h1>
+        <h1>{tr("先跟它聊聊吧", "Say hello to your partner")}</h1>
         <p>{tr(
-          "第一位伙伴会成为你的默认对接人，之后也能换。",
-          "Your first partner will be your default contact. You can switch to another partner anytime.",
+          "名字和分工以后都能改，默认对接人也能换。",
+          "You can rename your partner, change what they do or choose a different default partner later.",
         )}</p>
       </div>
     </header>
     <div className="kl-partner-card">
       <div className="kl-partner-looks" role="group" aria-label={tr("选择伙伴形象", "Choose an appearance")}>
         {appearances.map(({ id, zh, en, avatar }) => (
-          <button type="button" key={id} aria-label={tr(zh, en)} title={tr(zh, en)}
-            aria-pressed={draft.appearanceId === id} onClick={() => onEdit({ ...draft, appearanceId: id })}>
+          <button type="button" key={id} aria-label={tr(zh, en)}
+            aria-pressed={draft.appearanceId === id} onClick={() => onEdit({ appearanceId: id })}>
             <PartnerAvatar mofliConfig={avatar.mofli} size="lg" />
-            <span className="kl-partner-look-name">{tr(zh, en)}</span>
             {draft.appearanceId === id && <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
               <circle cx="8" cy="8" r="8" fill="currentColor" />
               <path d="m4.5 8 2.3 2.5 4.7-5" stroke="var(--keyline-surface-canvas)" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" />
@@ -84,24 +86,24 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
       <div className="kl-partner-fields">
         <label>{tr("伙伴名称", "Name")}
           <input className="kl-start-field" required maxLength={120} value={draft.name}
-            onChange={e => onEdit({ ...draft, name: e.target.value })} />
+            onChange={e => onEdit({ name: e.target.value })} />
         </label>
         <div>
           <div className="kl-partner-question">
             <label htmlFor="first-partner-help">{tr("你希望它帮你做什么？", "What would you like help with?")}</label>
-            {customText && usingPreset && <button type="button" onClick={() => onEdit({ ...draft, description: customText })}>
+            {customRequest && usingPreset && <button type="button" onClick={() => onEdit(customRequest)}>
               {tr("恢复我的内容", "Restore my text")}
             </button>}
           </div>
           <div className="kl-partner-presets" role="group" aria-label={tr("常用场景", "Common uses")}>
-            {presets.map(({ label, text }) => (
+            {presets.map(({ label, name, text }) => (
               <button key={label} type="button" aria-pressed={draft.description === text}
-                onClick={() => choosePreset(text)}>{label}</button>
+                onClick={() => choosePreset(text, name)}>{label}</button>
             ))}
           </div>
           <textarea id="first-partner-help" className="kl-start-field" required rows={2} maxLength={1024} value={draft.description}
             placeholder={tr("选择上面的场景，或写下自己的想法", "Choose a suggestion or write your own")}
-            onChange={e => onEdit({ ...draft, description: e.target.value })} />
+            onChange={e => onEdit({ description: e.target.value })} />
         </div>
       </div>
       {issue && <p role="alert">{issue}</p>}

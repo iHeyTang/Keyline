@@ -36,7 +36,7 @@ test("local CLI starts a private conversation without cloud or repeated inserts"
   assert.equal(bundle.activeOrgId, started.orgId);
   assert.equal(bundle.agents.length, 1);
   assert.equal(bundle.agents[0].runtimeProviderId, runtimeProviderId);
-  assert.equal(bundle.agents[0].name, "我的搭档");
+  assert.equal(bundle.agents[0].name, "大管家");
   assert.equal(bundle.agents[0].roleTitle, undefined);
   assert.equal(bundle.agents[0].description, "帮我整理资料、安排日程，处理工作和生活中的琐事。");
   assert.equal(bundle.agents[0].isSecretary, true);
@@ -169,7 +169,7 @@ test("the chosen legacy workspace keeps its identity and existing partner settin
   const first = engine.handle("first_use_begin", { runtimeProviderId, orgId: legacy.id, locale: "en-US" });
   assert.equal(first.orgId, legacy.id);
   const bundle = engine.handle("channel_workspace_bundle", { orgId: legacy.id });
-  assert.equal(bundle.agents[0].name, "My partner");
+  assert.equal(bundle.agents[0].name, "Steward");
   assert.equal(bundle.organizations.length, 2);
   const existing = engine.handle("agent_upsert", { name: "Custom partner", orgId: other.id });
   const second = engine.handle("first_use_begin", { orgId: other.id, runtimeProviderId });
@@ -260,7 +260,7 @@ test("advanced sync still works with explicit configuration and survives logout 
   await rpc("cloud_auth_logout");
   assert.equal((await rpc("workspace_sync_config_get")).provider, "self_hosted");
   const bundle = await rpc("channel_workspace_bundle");
-  assert.deepEqual(bundle.agents.map((agent) => agent.name), ["我的搭档"]);
+  assert.deepEqual(bundle.agents.map((agent) => agent.name), ["大管家"]);
 });
 
 test("logout also disables legacy Keyline sync when initiated outside account settings", async t => {

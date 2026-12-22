@@ -95,7 +95,7 @@ test("opening a remote computer does not create a local partner; only confirmed 
   await click(remote.name);
   assert.deepEqual(opened, [remote.deviceId]);
   await click("使用 Keyline AI");
-  find("我的搭档").onChange({ target: { value: "小星" } });
+  find("大管家").onChange({ target: { value: "小星" } });
   await click("毛绒星星");
   await click("返回");
   await click("使用 Keyline AI");
@@ -115,7 +115,7 @@ test("a local CLI can be used without signing in; blank names and Back never sav
   const { click, find, saved } = mount({ auth: "unknown" });
   await click("选择本机 CLI");
   await click("用 Codex 继续");
-  find("我的搭档").onChange({ target: { value: " " } });
+  find("大管家").onChange({ target: { value: " " } });
   assert.equal(find("确认创建").disabled, true);
   find(" ").onChange({ target: { value: "小鹿" } });
   await click("返回");
@@ -160,10 +160,16 @@ test("a new account can switch from built-in AI to a CLI without losing edits or
 test("the welcome shows the selected appearance before confirmation and works without editing", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
-  assert.ok(find("先用起来，设置随时能改"));
-  assert.ok(find("第一位伙伴会成为你的默认对接人，之后也能换。"));
+  assert.ok(find("先跟它聊聊吧"));
+  assert.ok(find("名字和分工以后都能改，默认对接人也能换。"));
+  assert.ok(find("大管家"));
   assert.ok(find(p => Array.isArray(p.children) && p.children.includes("个人 AI 额度剩余 50%")));
   assert.equal(find("猫咪团子")["aria-pressed"], true);
+  for (const { zh } of partner.FIRST_PARTNER_APPEARANCES) {
+    assert.equal(find(zh)["aria-label"], zh);
+    assert.equal(find(zh).title, undefined);
+    assert.equal(find(p => p.children === zh), undefined);
+  }
   assert.deepEqual(find(p => p.size === "hero").mofliConfig, partner.firstPartnerAvatar("cat-mochi").mofli);
   assert.equal(find("紫色礼帽"), undefined);
   assert.equal(saved.length, 0);
@@ -172,13 +178,35 @@ test("the welcome shows the selected appearance before confirmation and works wi
   assert.equal(saved[0].partner.appearanceId, "cat-mochi");
 });
 
-test("first partner presets edit just the request and let users recover their own words", async () => {
+test("suggested names follow the use case until the user types a name", async () => {
+  const { click, find, saved } = mount();
+  await click("登录 Keyline");
+  for (const [label, name] of [["工作", "幕僚长"], ["生活", "大管家"], ["学习", "小先生"], ["创作", "点子王"], ["通用", "大管家"]]) {
+    await click(label);
+    assert.ok(find(name));
+  }
+  await click("工作");
+  find("first-partner-help").onChange({ target: { value: "替我整理报价。" } });
+  await click("学习");
+  await click("恢复我的内容");
+  assert.equal(find("first-partner-help").value, "替我整理报价。");
+  assert.ok(find("幕僚长"));
+  find("幕僚长").onChange({ target: { value: "大管家" } });
+  await click("改用本机 CLI");
+  await click("用 Codex 继续");
+  await click("工作");
+  assert.ok(find("大管家"));
+  await click("确认创建");
+  assert.deepEqual(saved[0].partner, { ...partner.defaultFirstPartner("zh-CN"), description: find("first-partner-help").value });
+});
+
+test("first partner presets keep a custom name and let users recover their own words", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
   assert.ok(find("你希望它帮你做什么？"));
   assert.equal(find("AI 助手"), undefined);
   assert.equal(find("通用")["aria-pressed"], true);
-  find("我的搭档").onChange({ target: { value: "云朵" } });
+  find("大管家").onChange({ target: { value: "云朵" } });
   await click("魔法师");
   assert.deepEqual(find(p => p.size === "hero").mofliConfig, partner.firstPartnerAvatar("wizard").mofli);
   const text = () => find("first-partner-help");
