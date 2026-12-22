@@ -70,8 +70,6 @@
   transition: background-color .14s;
 }
 .kl-first-use button:disabled { cursor: default; opacity: .6; }
-.kl-first-use button:focus-visible,
-.kl-start-field:focus-visible { outline: 2px solid var(--keyline-focus-ring); outline-offset: 3px; }
 .kl-first-use button:enabled:hover { background: var(--keyline-state-hover); }
 .kl-start-stack { display: grid; width: min(100%, 292px); gap: 10px; margin: 28px auto 0; }
 .kl-first-use .kl-start-primary,
@@ -85,6 +83,9 @@
   font-weight: 530;
 }
 .kl-first-use .kl-start-primary { background: var(--keyline-text-primary); color: var(--keyline-surface-canvas); }
+.kl-first-use button:focus-visible { text-decoration: underline; text-underline-offset: .2em; }
+.kl-first-use button.kl-start-primary:focus-visible { background: var(--keyline-text-primary); }
+.kl-first-use .kl-start-field:focus { background-color: color-mix(in srgb, var(--keyline-text-primary) 8%, transparent); }
 .kl-first-use .kl-start-primary:enabled:hover { background: color-mix(in srgb, var(--keyline-text-primary) 85%, transparent); }
 .kl-first-use .kl-start-secondary { background: var(--start-faint); }
 .kl-start-secondary span { margin-inline-start: 10px; padding-inline-start: 10px; border-inline-start: 1px solid var(--start-line); font-size: 13px; font-weight: 400; color: var(--start-muted); }
@@ -192,6 +193,14 @@
   border: none;
   padding: 0;
 }
+/* Align faces visually despite hats, wings and other accessories. Only the artwork moves. */
+.kl-partner-looks [data-appearance="cat-mochi"] .pp-mofli-canvas { transform: translateY(2.5%) scale(.97); }
+.kl-partner-looks [data-appearance="plush-star"] .pp-mofli-canvas { transform: translateY(1%) scale(.95); }
+.kl-partner-looks [data-appearance="dapper-cat"] .pp-mofli-canvas { transform: translateY(3%) scale(1.03); }
+.kl-partner-looks [data-appearance="wizard"] .pp-mofli-canvas { transform: translateY(3%) scale(1.02); }
+.kl-partner-looks [data-appearance="imp"] .pp-mofli-canvas { transform: translateY(1%) scale(1.09); }
+.kl-partner-looks [data-appearance="cherub"] .pp-mofli-canvas { transform: translateY(2%) scale(1.04); }
+.kl-first-use .kl-partner-looks button:focus-visible { background: var(--keyline-state-focus); }
 .kl-first-use .kl-partner-looks button[aria-pressed="true"] {
   background: var(--start-faint);
   box-shadow: inset 0 0 0 1.5px var(--keyline-text-primary);

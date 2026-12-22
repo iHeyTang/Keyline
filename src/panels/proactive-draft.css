@@ -74,7 +74,6 @@
   border: none;
   background: transparent;
 }
-.pd-draft :is(input, textarea, select):focus, .pd-draft .pd-slug:focus-within { border-color: var(--pd-blue); }
 .pd-draft button {
   color: inherit;
   background: transparent;
@@ -116,7 +115,6 @@
 .ph-body .pd-actions { gap: 6px; padding-top: 2px; }
 .pd-actions .pd-cancel { color: var(--keyline-text-secondary); border-color: transparent; }
 .ph-body .pd-actions .pd-quiet { color: var(--keyline-text-secondary); padding-inline: 4px; }
-.pd-draft :is(.pd-adjust, .pd-actions) button:focus-visible { outline: 2px solid var(--pd-blue); }
 @container proactive-draft (max-width: 418px) {
   .pd-line { flex-wrap: wrap; }
   .pd-draft .pd-line .pd-field { flex-basis: 118px; }

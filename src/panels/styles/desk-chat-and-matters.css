@@ -674,10 +674,6 @@
   outline: none;
 }
 
-.pp-decision-note-input:focus {
-  border-color: var(--keyline-text-primary);
-}
-
 .pp-decision-options {
   display: flex;
   flex-wrap: wrap;
@@ -706,10 +702,6 @@
   font-size: 12.5px;
   line-height: 1.5;
   outline: none;
-}
-
-.pp-instruct-input:focus {
-  border-color: var(--keyline-text-primary);
 }
 
 .pp-xray-disclosure {
@@ -1465,10 +1457,6 @@
   font-size: 12px;
 }
 
-.pp-schema-textarea:focus {
-  border-color: color-mix(in srgb, var(--keyline-accent) 48%, transparent);
-}
-
 .pp-schema-err {
   font-size: 11.5px;
   color: var(--keyline-status-error, #ef4444);
@@ -1955,10 +1943,14 @@
   color: var(--keyline-text-primary);
 }
 
-.pp-partner-ext-toggle:hover,
-.pp-partner-ext-toggle:focus-visible {
+.pp-partner-ext-toggle:hover {
   background: var(--pp-ext-toggle-hover-bg);
   border-color: var(--pp-ext-toggle-hover-border);
+  color: var(--keyline-text-primary);
+}
+
+.pp-partner-ext-toggle:focus-visible {
+  background: var(--pp-ext-toggle-hover-bg);
   color: var(--keyline-text-primary);
 }
 
@@ -2421,8 +2413,7 @@
 }
 
 .pp-ext-channel-banner-tip-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent, #2563eb);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-ext-channel-banner-btn {
@@ -2718,9 +2709,8 @@
 }
 
 .pp-user-md-link:focus-visible {
-  outline: 1.5px solid rgb(255 255 255 / 85%);
-  outline-offset: 2px;
-  border-radius: 3px;
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .pp-user-md-image {
@@ -2954,11 +2944,14 @@
   cursor: pointer;
 }
 
-.pp-user-syntax-pill[data-clickable="true"]:hover,
-.pp-user-syntax-pill[data-clickable="true"]:focus-visible {
+.pp-user-syntax-pill[data-clickable="true"]:hover {
   background: rgb(255 255 255 / 32%);
   box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 50%);
   outline: none;
+}
+
+.pp-user-syntax-pill[data-clickable="true"]:focus-visible {
+  background: rgb(255 255 255 / 32%);
 }
 
 .pp-user-bubble-atts {
@@ -3057,11 +3050,14 @@
   background: rgb(15 18 24 / 74%);
 }
 
-.pp-user-image-thumb:hover,
-.pp-user-image-thumb:focus-visible {
+.pp-user-image-thumb:hover {
   border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 52%, var(--pp-line));
   box-shadow: 0 4px 14px rgb(0 0 0 / 8%);
   outline: none;
+}
+
+.pp-user-image-thumb:focus-visible {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-user-image-thumb img {
@@ -3169,11 +3165,14 @@
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.pp-user-file-chip:hover,
-.pp-user-file-chip:focus-visible {
+.pp-user-file-chip:hover {
   background: var(--pp-surface-hover, var(--pp-surface-subtle));
   border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 42%, var(--pp-line));
   outline: none;
+}
+
+.pp-user-file-chip:focus-visible {
+  background: var(--pp-surface-hover, var(--pp-surface-subtle));
 }
 
 .pp-user-file-chip-icon {
@@ -3849,11 +3848,14 @@
   max-height: 148px;
 }
 
-.pp-trace-image-thumb:hover,
-.pp-trace-image-thumb:focus-visible {
+.pp-trace-image-thumb:hover {
   border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 52%, var(--pp-line));
   box-shadow: 0 3px 10px rgb(0 0 0 / 8%);
   outline: none;
+}
+
+.pp-trace-image-thumb:focus-visible {
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-trace-image-thumb img {
@@ -4530,10 +4532,6 @@
   font-size: 12px;
   line-height: 1.55;
   outline: none;
-}
-
-.pp-doc-editor-textarea:focus {
-  border-color: color-mix(in srgb, var(--keyline-accent) 48%, transparent);
 }
 
 .pp-doc-editor-foot {

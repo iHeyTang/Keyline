@@ -140,8 +140,7 @@
   scrollbar-width: thin;
 }
 .agent-file-content:focus-visible {
-  outline: none;
-  box-shadow: inset 0 2px color-mix(in srgb, var(--system-accent) 62%, transparent);
+  background-color: var(--keyline-state-focus);
 }
 .agent-file-content[data-image] {
   display: grid;
@@ -351,11 +350,6 @@
   background: rgb(15 18 24 / 70%);
 }
 
-.agent-media-poster-stage:focus-visible {
-  outline: 2px solid var(--keyline-accent, #007aff);
-  outline-offset: -2px;
-}
-
 .agent-image-inline-stage {
   appearance: none;
   display: grid;
@@ -501,14 +495,9 @@
   height: 56px;
 }
 
-.agent-video-center-play:hover {
+.agent-video-center-play:is(:hover, :focus-visible) {
   transform: scale(1.06);
   background: rgb(15 18 24 / 68%);
-}
-
-.agent-video-center-play:focus-visible {
-  outline: 2px solid #fff;
-  outline-offset: 2px;
 }
 
 .agent-video-controls {
@@ -597,8 +586,7 @@
 }
 
 .agent-video-ctl-btn:focus-visible {
-  outline: 1.5px solid rgb(255 255 255 / 85%);
-  outline-offset: 1px;
+  background-color: rgb(255 255 255 / 24%);
 }
 
 .agent-video-time {

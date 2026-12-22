@@ -1,4 +1,5 @@
 import { providers } from "../connectors/provider-runtime.ts";
+import { panelFocusStyle } from "./panel-focus.ts";
 import { readProvider, verifyProviderPackage, packageDigest as installedPackageDigest } from "../connectors/provider-loader.ts";
 import { providerPins } from "../connectors/provider-trust.ts";
 import { type ConnectorPlatform as ProviderPlatform } from "../connectors/types.ts";
@@ -1464,7 +1465,8 @@ class PluginExecutionBackendAdapter implements ExecutionBackendProvider {
 function buildWebviewBridgeScript(pluginSlug: string, panelId: string): string {
   const safeSlug = JSON.stringify(pluginSlug);
   const safePanelId = JSON.stringify(panelId);
-  return `<script>
+  return `${panelFocusStyle}
+<script>
 (function(){
   var PLUGIN_SLUG = ${safeSlug};
   var PANEL_ID = ${safePanelId};

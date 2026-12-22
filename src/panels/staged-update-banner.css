@@ -30,8 +30,8 @@
 }
 
 .pp-update-strip:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
+  text-decoration: underline;
+  text-underline-offset: .2em;
 }
 
 .pp-update-strip[data-open="true"] {

@@ -43,8 +43,7 @@
 }
 
 .pp-account-dock:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-account-dock-badge {

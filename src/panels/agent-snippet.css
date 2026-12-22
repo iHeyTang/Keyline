@@ -690,10 +690,6 @@
   outline: none;
 }
 
-.agent-table-search:focus {
-  border-color: var(--system-accent, #2563eb);
-}
-
 .agent-rich-table-wrap {
   overflow-x: auto;
   border-radius: 8px;

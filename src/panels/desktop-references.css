@@ -126,10 +126,6 @@
   background: var(--pp-surface-subtle, var(--keyline-state-hover));
 }
 .desktop-references-choices input { flex: none; }
-.desktop-references :is(button,input):focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -1px;
-}
 .desktop-references .desktop-references-choices :is(button,label) { min-height: 28px; }
 .desktop-references-row .desktop-references-source[aria-expanded="true"] { color: var(--reference-secondary); }
 .desktop-references-confirm button { margin-inline-start: auto; }

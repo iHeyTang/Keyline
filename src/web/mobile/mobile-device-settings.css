@@ -159,8 +159,7 @@
 }
 
 .m-device-action:focus-visible {
-  outline: 2px solid var(--m-accent);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .m-device-handoff {

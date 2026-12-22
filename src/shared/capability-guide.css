@@ -27,8 +27,7 @@
 }
 
 .cap-guide-trigger:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring, var(--keyline-accent, #007aff));
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 /* Modal Container & Structural Framing */
@@ -319,8 +318,7 @@
 }
 
 .cap-guide-jump-btn:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring, var(--keyline-accent, #007aff));
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .cap-guide-jump-arrow {

@@ -526,8 +526,7 @@
 }
 
 .agent-modal-select.keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .agent-modal-chips {

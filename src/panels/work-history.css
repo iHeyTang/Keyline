@@ -61,7 +61,6 @@
   cursor: pointer;
 }
 .work-history-panel :is(button,input):disabled { cursor: default; opacity: .55; }
-.work-history-panel :is(button,input):focus-visible { outline: 2px solid var(--wh-link); outline-offset: -2px; }
 .work-history-panel button:enabled:hover { background: var(--wh-hover); }
 .work-history-panel .keyline-capsule-select { max-width: 46%; }
 .work-history-panel .wh-search { position: relative; }
@@ -75,8 +74,7 @@
   border-radius: var(--keyline-radius-control);
 }
 .work-history-panel input[type=search]:focus-visible {
-  outline: 1px solid var(--keyline-state-focus);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
 }
 .work-history-panel svg { flex: none; vertical-align: middle; color: var(--keyline-text-secondary); }
 .work-history-panel button[data-link] { color: var(--wh-link); font-weight: 500; }

@@ -34,8 +34,7 @@
 }
 
 .conversation-nav-marks button:focus-visible {
-  outline: 1px solid var(--pp-ink-faint);
-  outline-offset: -1px;
+  background-color: var(--keyline-state-focus);
   border-radius: 4px;
 }
 

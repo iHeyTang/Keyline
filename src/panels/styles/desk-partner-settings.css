@@ -497,10 +497,6 @@
   color: var(--pp-ink-faint);
 }
 
-.pp-set-input:focus {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 32%, transparent), 0 0.5px 1.5px rgb(0 0 0 / 6%);
-}
-
 .pp-set-input-mono {
   font-family: var(--keyline-font-mono);
   font-size: 12px;
@@ -521,10 +517,6 @@
   resize: vertical;
   outline: none;
   transition: box-shadow 120ms ease;
-}
-
-.pp-set-textarea:focus {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent) 32%, transparent), 0 0.5px 1.5px rgb(0 0 0 / 6%);
 }
 
 .pp-set-prompt {
@@ -550,8 +542,7 @@
 }
 
 .pp-set-engine-summary:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
   border-radius: 8px;
 }
 
@@ -1760,8 +1751,7 @@
 }
 
 .pp-conn-tile:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: 1px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-conn-tile:disabled {
@@ -2616,8 +2606,7 @@
 
 .pp-partner-platform-toggle:focus-visible,
 .pp-partner-platform-tabs button:focus-visible {
-  outline: 2px solid var(--keyline-focus-ring);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
 }
 
 .pp-partner-platform-logo {

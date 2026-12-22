@@ -40,10 +40,6 @@
   outline: none;
 }
 
-.skm-search:focus {
-  border-color: var(--keyline-accent);
-}
-
 .skm-partner-stat {
   display: inline-flex;
   align-items: center;
@@ -315,7 +311,7 @@
 }
 
 .skm-row-main:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--keyline-accent);
+  background-color: var(--keyline-state-focus);
   border-radius: 8px;
 }
 
@@ -406,8 +402,7 @@
 }
 
 .skm-detail-btn:focus-visible {
-  outline: 2px solid var(--keyline-accent);
-  outline-offset: -2px;
+  background-color: var(--keyline-state-focus);
   opacity: 1;
 }
 
@@ -586,10 +581,6 @@
   inline-size: auto;
 }
 
-.skm-input:focus {
-  border-color: var(--keyline-accent);
-}
-
 .skm-input-mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
@@ -688,10 +679,6 @@
   line-height: 1.5;
   resize: vertical;
   outline: none;
-}
-
-.skm-textarea:focus {
-  border-color: var(--keyline-accent);
 }
 
 .skm-dir-checks {
