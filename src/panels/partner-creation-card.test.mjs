@@ -20,7 +20,7 @@ async function loadCards() {
     format: "esm",
     platform: "node",
     jsx: "automatic",
-    loader: { ".css": "empty" },
+    loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl" },
     plugins: [{
       name: "ssr-ui",
       setup(ctx) {

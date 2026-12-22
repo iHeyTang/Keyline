@@ -22,7 +22,7 @@ async function loadViews() {
     platform: "node",
     jsx: "automatic",
     external: ["react", "react-dom", "vega*"],
-    loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".woff2": "empty" },
+    loader: { ".css": "empty", ".png": "dataurl", ".svg": "dataurl", ".woff2": "empty" },
     logLevel: "silent",
     define: { "import.meta.env.DEV": "false" },
   });
@@ -142,7 +142,7 @@ test("usage defaults to engine logos, keeps partner names in their own view and 
   });
   assert.match(partial, /2 分 31 秒.*Token 总计.*title="13,567".*>13\.6K</);
   assert.match(partial, /aria-pressed="true"[^>]*>引擎.*aria-pressed="false"[^>]*>伙伴/);
-  assert.match(partial, /<svg[^>]*fill="#10a37f".*本地命令行.*>13\.6K<.*2 次运行未上报/);
+  assert.match(partial, /<svg[^>]*data-runtime-brand="codex"[^>]*><image href="data:image\/svg.*本地命令行.*>13\.6K<.*2 次运行未上报/);
   assert.doesNotMatch(partial, /主程|验收|pp-mofli-avatar/);
   const partners = summary({ totalTokens: 13567, byAgent });
   assert.match(partners, /pp-mofli-avatar.*主程.*>13K<.*验收.*>567</);
