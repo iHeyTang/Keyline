@@ -14,6 +14,7 @@ export interface DeliveryReview {
   project: string;
   directory?: string;
   revokeOnly?: boolean;
+  maintenanceRevoked?: boolean;
 }
 
 export function useIssueDelivery(open: boolean, flowId: string | undefined, orgId: string | null) {
@@ -74,23 +75,24 @@ export function useIssueDelivery(open: boolean, flowId: string | undefined, orgI
 
 type Controller = ReturnType<typeof useIssueDelivery>;
 
-function Toggle({title, detail, checked, onChange}: {
-  title: string; detail: string; checked: boolean; onChange(value:boolean):void;
+function Toggle({title, detail, checked, disabled, onChange}: {
+  title: string; detail: string; checked: boolean; disabled?: boolean; onChange(value:boolean):void;
 }) {
   return <label className="pp-auto-flat-switch">
     <span className="pp-auto-flat-switch-copy">
       <span className="pp-auto-flat-switch-title">{title}</span>
       <span className="pp-auto-flat-switch-sub">{detail}</span>
     </span>
-    <Switch checked={checked} aria-label={title} onChange={e => onChange(e.target.checked)} />
+    <Switch checked={checked} disabled={disabled} aria-label={title} onChange={e => onChange(e.target.checked)} />
   </label>;
 }
 
-export function IssueDeliveryFields({control, project, children}: {
-  control: Controller; project?: TaskProject; children: ReactNode;
+export function IssueDeliveryFields({control, project, maintenanceAvailable, children}: {
+  control: Controller; project?: TaskProject; maintenanceAvailable?: boolean; children: ReactNode;
 }) {
   const {tr} = useI18n();
   const {enabled, setEnabled, draft, setDraft} = control;
+  const {maintenance} = draft;
   const labels = labelNames(draft.allowedLabels);
   const update = (patch: Partial<IssueDraft>) => setDraft(prev => ({...prev,...patch}));
   return <section className="pp-issue-delivery">
@@ -102,8 +104,11 @@ export function IssueDeliveryFields({control, project, children}: {
       <div className="pp-auto-ai-hint">
         {project?.defaultCwd && <code>{project.defaultCwd}</code>}
         {project && !project.defaultCwd && <span className="pp-auto-inline-error">{tr("请先在项目设置中指定默认目录。", "Set a default folder in project settings first.")}</span>}
-        {tr("项目默认目录须绑定该仓库。本机 gh 登录身份须与所选账号一致。",
-          "The default project folder must point to this Git repository. Sign in to gh locally with the selected account.")}
+        {maintenance
+          ? tr("维护使用下方指定的 Git 子仓。本机 gh 登录身份须与所选账号一致。",
+            "Maintenance uses the Git repository specified below. Sign in to gh locally with the selected account.")
+          : tr("项目默认目录须绑定该仓库。本机 gh 登录身份须与所选账号一致。",
+            "The default project folder must point to this Git repository. Sign in to gh locally with the selected account.")}
       </div>
       <label className="pp-onboard-field">
         <span className="pp-onboard-label">{tr("允许自动追加的已有标签", "Existing labels that can be added automatically")}</span>
@@ -118,8 +123,10 @@ export function IssueDeliveryFields({control, project, children}: {
           "Separate up to 32 labels with commas. The partner can add these labels to issues without further approval.")}</span>
       </label>
       <Toggle title={tr("允许自动修复并提交 PR", "Allow automatic fixes and pull requests")}
-        detail={tr("测试通过后直接推送专用分支并创建 PR，不自动合并。", "After tests pass, push a dedicated branch and open a PR. No automatic merge.")}
-        checked={draft.autoPr} onChange={autoPr => update({autoPr, followUp: false})} />
+        detail={maintenance
+          ? tr("通过维护校验后推送专用分支并创建 PR，随后等待双端 CI。", "After maintenance checks pass, push a dedicated branch, open a PR, and wait for CI on both platforms.")
+          : tr("测试通过后直接推送专用分支并创建 PR，不自动合并。", "After tests pass, push a dedicated branch and open a PR. No automatic merge.")}
+        checked={draft.autoPr} onChange={autoPr => update({autoPr, followUp: false, maintenance: undefined})} />
       {draft.autoPr && <>
         <div className="pp-onboard-field" role="group" aria-label={tr("自动修复范围", "Automatic repair scope")}>
           <span className="pp-onboard-label">{tr("仅自动修复这些分类", "Automatically fix only these categories")}</span>
@@ -136,7 +143,7 @@ export function IssueDeliveryFields({control, project, children}: {
         <div className="pp-auto-modal-grid">
           <label className="pp-onboard-field">
             <span className="pp-onboard-label">{tr("基线分支", "Base branch")}</span>
-            <input className="pp-onboard-input" autoCapitalize="none" spellCheck={false}
+            <input className="pp-onboard-input" autoCapitalize="none" spellCheck={false} readOnly={!!maintenance}
               value={draft.baseBranch} onChange={e => update({baseBranch:e.target.value})} />
           </label>
           <label className="pp-onboard-field">
@@ -145,14 +152,42 @@ export function IssueDeliveryFields({control, project, children}: {
               autoCapitalize="none" spellCheck={false} onChange={e => update({testCommand:e.target.value})} />
           </label>
         </div>
-        <Toggle title={tr("自动跟进审核意见和 CI", "Follow up on reviews and CI")}
-          detail={tr("允许根据反馈修改、测试并更新同一分支。自己审核时，在最新提交的行内评论开头写 /keyline fix 可触发修订。", "Revise, test and update the same branch. To request a revision yourself, start an inline comment on the latest commit with /keyline fix.")}
-          checked={draft.followUp} onChange={followUp => update({followUp})} />
-        {draft.followUp && <label className="pp-onboard-field">
-          <span className="pp-onboard-label">{tr("最多修订次数（1–5）", "Maximum revisions (1–5)")}</span>
-          <input className="pp-onboard-input" type="number" min={1} max={5} step={1}
-            value={draft.maxRevisions || ""} onChange={e => update({maxRevisions:Number(e.target.value)})} />
-        </label>}
+        {(maintenanceAvailable || maintenance) && <Toggle title={tr("授权仓库维护", "Authorize repository maintenance")}
+          detail={tr("限 iHeyTang/Keyline 的 main 分支。满足条件时自动合并文档修复，回复后关闭 Issue。",
+            "For iHeyTang/Keyline on main. Merge eligible documentation fixes automatically, then reply and close the issue.")}
+          checked={!!maintenance} disabled={!maintenance && draft.baseBranch.trim() !== "main"}
+          onChange={enabled => update({maintenance: enabled ? {repositoryPath: "", minimumIssueNumber: ""} : undefined})} />}
+        {maintenance && <>
+          <div className="pp-auto-ai-hint">
+            {tr("定向回归命令须在修复前单独输出一行 KEYLINE_REGRESSION_FAILED 并以 1 退出，修复后以 0 退出且无此标记。",
+              "The regression command must print KEYLINE_REGRESSION_FAILED on its own line and exit 1 before the fix, then exit 0 without the marker after the fix.")}
+          </div>
+          <label className="pp-onboard-field">
+            <span className="pp-onboard-label">{tr("Git 子仓绝对路径", "Absolute path to the Git repository")}</span>
+            <input className="pp-onboard-input" value={maintenance.repositoryPath}
+              placeholder="/Users/you/Projects/Keyline/Keyline" maxLength={1000} autoCapitalize="none" spellCheck={false}
+              onChange={e => update({maintenance: {...maintenance, repositoryPath: e.target.value}})} />
+            <span className="pp-auto-ai-hint">{tr("填写与所选 GitHub 仓库对应的本机 Git 工作树根目录。",
+              "Enter the root of the local Git worktree for the selected GitHub repository.")}</span>
+          </label>
+          <label className="pp-onboard-field">
+            <span className="pp-onboard-label">{tr("启用前的最大 Issue 编号", "Highest issue number before enabling")}</span>
+            <input className="pp-onboard-input" inputMode="numeric" value={maintenance.minimumIssueNumber} placeholder="0"
+              onChange={e => update({maintenance: {...maintenance, minimumIssueNumber: e.target.value}})} />
+            <span className="pp-auto-ai-hint">{tr("仅处理启用后创建、编号大于此值的 Issue。仓库从未有 Issue 时填 0。",
+              "Only issues created after enabling with a higher number are eligible. Enter 0 if the repository has never had an issue.")}</span>
+          </label>
+        </>}
+        {!maintenance && <>
+          <Toggle title={tr("自动跟进审核意见和 CI", "Follow up on reviews and CI")}
+            detail={tr("允许根据反馈修改、测试并更新同一分支。自己审核时，在最新提交的行内评论开头写 /keyline fix 可触发修订。", "Revise, test and update the same branch. To request a revision yourself, start an inline comment on the latest commit with /keyline fix.")}
+            checked={draft.followUp} onChange={followUp => update({followUp})} />
+          {draft.followUp && <label className="pp-onboard-field">
+            <span className="pp-onboard-label">{tr("最多修订次数（1–5）", "Maximum revisions (1–5)")}</span>
+            <input className="pp-onboard-input" type="number" min={1} max={5} step={1}
+              value={draft.maxRevisions || ""} onChange={e => update({maxRevisions:Number(e.target.value)})} />
+          </label>}
+        </>}
       </>}
     </>}
   </section>;
@@ -163,6 +198,7 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
 }) {
   const {tr} = useI18n();
   const {policy, flow} = review;
+  const maintenance = policy?.maintenance;
   const source = flow.source;
   const repo = source.kind === "github_repo" ? source.repo : "";
   return <div className="pp-org-modal-form pp-issue-review">
@@ -173,6 +209,8 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
         "Saving revokes this rule’s automatic issue permissions. Existing labels, pushed branches and PRs will remain.")}</div>
     {review.revokeOnly && <div className="pp-auto-readonly-note">{tr("当前连接不可用，将仅撤销授权，其他编辑不会保存。",
       "The connection is unavailable. Only permission will be revoked. Other edits will be discarded.")}</div>}
+    {review.maintenanceRevoked && <div className="pp-auto-readonly-note">{tr("保存后将撤销此仓库的自动合并、回帖和关单授权。",
+      "Saving removes permission to merge, reply, and close issues automatically for this repository.")}</div>}
     <dl>
       <dt>{tr("自动化", "Rule")}</dt><dd>{flow.title}</dd>
       {repo && <><dt>{tr("仓库", "Repository")}</dt><dd>{repo}</dd></>}
@@ -189,13 +227,27 @@ export function IssueDeliveryReview({review, checked, onChange, onResume}: {
         {policy.autoPr && <>
           <dt>{tr("基线分支", "Base branch")}</dt><dd>{policy.baseBranch}</dd>
           <dt>{tr("本地测试", "Local test")}</dt><dd><code>{policy.testCommand}</code></dd>
-          <dt>{tr("审核和 CI", "Reviews and CI")}</dt><dd>{policy.followUp
+          <dt>{tr("审核和 CI", "Reviews and CI")}</dt><dd>{maintenance
+            ? tr("审核意见由人工处理。合并须通过 macOS 和 Windows 必需检查。", "Review feedback is handled by a person. Both macOS and Windows required checks must pass to merge.")
+            : policy.followUp
             ? tr("最多自动修订 {n} 次", "Up to {n} automatic revisions", {n:policy.maxRevisions}) : tr("不跟进", "Off")}</dd>
+        </>}
+        {maintenance && <>
+          <dt>{tr("Git 子仓", "Git repository path")}</dt><dd><code>{maintenance.repositoryPath}</code></dd>
+          <dt>{tr("Issue 范围", "Eligible issues")}</dt><dd>{tr("仅处理启用后创建且编号大于 #{n} 的 Issue。",
+            "Issues created after enabling with a number above #{n}.", {n:maintenance.minimumIssueNumber})}</dd>
+          <dt>{tr("维护范围", "Maintenance scope")}</dt><dd>{tr("使用内置 AI，仅定向修复现有 README 与 docs/ 下的普通 Markdown 文档问题。其余交由人工处理。",
+            "Built-in AI makes targeted fixes to existing README and Markdown documentation under docs/. Everything else goes to manual review.")}</dd>
+          <dt>{tr("交付动作", "Delivery actions")}</dt><dd>{tr("验证通过后合入 main，回复并关闭 Issue。打版本标签、构建和发布正式安装包走独立发版流程。",
+            "After verification, merge into main, post a reply, and close the issue. Release tagging, installer builds, and distribution follow a separate release process.")}</dd>
         </>}
       </>}
     </dl>
     {policy && <>
-      <p className="pp-auto-ai-hint">{policy.autoPr
+      <p className="pp-auto-ai-hint">{maintenance
+        ? tr("在本机 macOS 沙箱运行固定测试，须修复前失败并输出 KEYLINE_REGRESSION_FAILED，修复后通过且无此标记。当前 PR 提交还须通过仓库分支保护与可信双端 CI，才可自动合并。",
+          "The fixed test runs in a local macOS sandbox. It must fail before the fix with KEYLINE_REGRESSION_FAILED, then pass without the marker. The current PR commit must satisfy branch protection and trusted CI on both platforms before automatic merge.")
+        : policy.autoPr
         ? tr("Issue 和审核内容来自外部。伙伴将修改代码并在本机运行测试，测试可能执行仓库脚本。允许的标签、专用分支推送和 PR 创建无需逐次确认。不会自动合并。",
           "Issues and reviews contain external input. The partner edits code and runs tests that can execute repository scripts locally. Labels, dedicated branch pushes and PR creation proceed without individual approval. No automatic merge.")
         : tr("伙伴会读取外部 Issue，分类后直接追加允许的标签。不会自动推送代码或创建 PR。",
@@ -241,17 +293,23 @@ export function IssueDeliveryStatus({control, site, onOpenMatter}: {
     {inspection && !!inspection.jobs.length && <div className="pp-issue-jobs">
       {inspection.jobs.map(job => {
         const url = jobPrUrl(job, site);
-        const issue = site && /^[\w-]+\/[\w.-]+$/.test(job.repo) && Number.isSafeInteger(job.number)
-          ? site + "/" + job.repo + "/issues/" + job.number : undefined;
+        const repo = site && /^[\w-]+\/[\w.-]+$/.test(job.repo) ? site + "/" + job.repo : undefined;
+        const issue = repo && Number.isSafeInteger(job.number) ? repo + "/issues/" + job.number : undefined;
+        const sha = job.mergeSha && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(job.mergeSha) ? job.mergeSha : undefined;
+        const commit = repo && sha ? repo + "/commit/" + sha : undefined;
         return <div key={job.id} className="pp-issue-job">
           <div className="pp-auto-label-row"><strong>{job.repo} #{job.number}</strong><span>{labels[job.status] ?? job.status}</span></div>
           <span>{job.message}</span>
+          {job.localSyncPending && <span>{tr("已登记本地回流，待联测。", "Local sync is recorded and awaits integration testing.")}</span>}
           <div className="pp-auto-field-chips">
             <span className="pp-auto-ai-hint">{formatDateTime(job.updatedAt)}</span>
             {job.branch && <span>{job.branch}</span>}
             {job.taskId && onOpenMatter && <button type="button" className="pp-auto-inline-link" onClick={() => onOpenMatter(job.taskId!)}>{tr("查看任务", "Open task")}</button>}
             {issue && <button type="button" className="pp-auto-inline-link" onClick={() => openLink(issue)}>{tr("打开 Issue ↗", "Open issue ↗")}</button>}
             {url && <button type="button" className="pp-auto-inline-link" onClick={() => openLink(url)}>{tr("打开 PR ↗", "Open PR ↗")}</button>}
+            {commit && sha && <button type="button" className="pp-auto-inline-link" onClick={() => openLink(commit)}>
+              {tr("合并提交 {sha} ↗", "Merge commit {sha} ↗", {sha:sha.slice(0, 7)})}
+            </button>}
             {(job.status === "blocked" || job.status === "review") && (
               <button type="button" className="pp-auto-inline-link" disabled={busy || !inspection.policy || !!inspection.warning}
                 onClick={() => void refresh(job.id)}>
