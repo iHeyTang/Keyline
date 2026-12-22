@@ -123,7 +123,7 @@ export async function openCodexMcp({ command, server, url, signal }: Options): P
   try {
     const startup = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     await rpc.request("initialize", {
-      clientInfo: { name: "keyline", title: "Keyline", version: "0.4.1" },
+      clientInfo: { name: "keyline", title: "Keyline", version: "0.4.2" },
       capabilities: { experimentalApi: true },
     }, startup);
     rpc.send({ method: "initialized" });
