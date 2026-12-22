@@ -8,7 +8,7 @@ import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
 import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
-  memo, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState,
+  memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
@@ -131,6 +131,8 @@ import {
 } from "./desk-header-actions";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryGap, ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
+import { VirtualThread } from "./VirtualThread";
+import { matterThreadRows } from "./matter-thread-rows";
 import { useMatterHistory } from "./use-matter-history";
 import { mergeNavigationTurns } from "./matter-history";
 import { prepareMatterTurns } from "./matter-turn-navigation";
@@ -1575,6 +1577,19 @@ export const MatterXrayView = memo(function MatterXrayView({
     [threadModel, threadReceipts, gap?.until, liveXray],
   );
 
+  const threadRows = useMemo(
+    () => matterTurns && matterId
+      ? matterThreadRows(interleavedThreadItems, matterTurns.presentations, matterId, includeRootTurn)
+      : [],
+    [interleavedThreadItems, matterTurns, matterId, includeRootTurn],
+  );
+  // A loaded row may be outside the mounted window. Mount it before the
+  // history effect checks its DOM anchor or asks for another page.
+  const focusKey = historyTarget && historyTarget.matterId === matterId && !historyTarget.error
+    ? historyTarget.kind === "prompt"
+      ? threadRows.find(row => row.key === historyTarget.taskId)?.key
+      : historyTarget.kind === "turn" ? threadRows.find(row => row.taskId === historyTarget.taskId)?.key : undefined
+    : undefined;
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
@@ -1770,7 +1785,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     threadScroll.streamRef(el);
   }, [threadScroll.streamRef]);
 
-  const revealHistoryTarget = useEffectEvent((target: NonNullable<typeof historyTarget>) => {
+  const revealHistoryTarget = (target: NonNullable<typeof historyTarget>) => {
     const targetTaskId = target.taskId;
     if (target.kind === "subtask") {
       return subtasks.some((task) => task.id === targetTaskId && !task.detailsDeferred);
@@ -1801,15 +1816,15 @@ export const MatterXrayView = memo(function MatterXrayView({
       highlightTimerRef.current = null;
     }, 1_650);
     return true;
-  });
+  };
 
   // Only explicit requests walk back through history. Wait for each page to
   // commit before inspecting the DOM or choosing the next cursor.
   const targetCursor = historyTarget?.kind === "prompt" || gap ? liveXray?.threadPage?.nextCursor : historyCursor;
-  const loadTargetPage = useEffectEvent((target: NonNullable<typeof historyTarget>, signal: AbortSignal) => {
+  const loadTargetPage = (target: NonNullable<typeof historyTarget>, signal: AbortSignal) => {
     if (target.kind === "prompt") return jumpToTurn(target.taskId, signal);
     return gap ? loadLiveEarlier?.() : onLoadEarlier?.();
-  });
+  };
   useEffect(() => {
     if (!historyTarget || historyTarget.matterId !== matterId || historyTarget.error) return;
     if (revealHistoryTarget(historyTarget)) {
@@ -1830,7 +1845,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     };
     void page.then(() => finish(), () => finish("failed"));
     return () => controller.abort();
-  }, [matterId, targetCursor, historyTarget]);
+  }, [matterId, targetCursor, historyTarget, focusKey]);
 
   const lastPrefilledTextRef = useRef<string | undefined>(undefined);
   const lastAutoSummonTextRef = useRef<string | undefined>(undefined);
@@ -2819,7 +2834,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         : undefined}
     >
     <div className="pp-task-thread-col" data-compact-stream={isCompactThread || undefined}>
-      {historyTarget?.kind !== "subtask" && historyNotice}
+      {historyTarget?.kind !== "subtask" && !focusKey && historyNotice}
       {missingJump && (
         <div className="pp-task-jump-notice" role="status">
           <span>{missingTargetLabel(missingJump)}</span>
@@ -2861,61 +2876,60 @@ export const MatterXrayView = memo(function MatterXrayView({
               {tr("来自定时任务 · 查看规则","Scheduled run · View schedule")}
             </button>
           </div>}
-          {/* Initial User Prompt */}
-          {includeRootTurn && (() => {
-            const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
-            const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
-            const showBrief = !!brief && !fullTriggerInput;
-            return (
-              <article className="pp-user-msg-wrap" data-nav-turn={matter.task.id} aria-label={tr("任务要求", "Task brief")}>
-                {initialAttachments.length > 0 && (
-                  <UserMessageAttachments
-                    attachments={initialAttachments}
-                    onOpenPreview={openArtifactPreview}
-                  />
-                )}
-                {(initialText.trim() || initialAttachments.length === 0) && (
-                  <div className="pp-chat-user-bubble">
-                    {showBrief ? <p className="pp-user-bubble-text">{brief}</p> : <UserMessageText
-                      text={initialText || matter.task.text}
-                      agents={agents}
-                      commands={BUILTIN_SLASH_COMMANDS}
-                      playbooks={playbooks}
-                      skills={availableSkills}
-                      onOpenAgent={onOpenAgent}
-                      onOpenLink={onOpenLink}
-                    />}
-                    {brief && <button type="button" className="pp-trigger-input-toggle"
-                      aria-expanded={fullTriggerInput} onClick={()=>setFullTriggerInput(value=>!value)}>
-                      {fullTriggerInput ? tr("收起完整输入","Show summary") : tr("查看完整输入","View full input")}
-                    </button>}
-                  </div>
-                )}
-                <div className="pp-user-foot">
-                  {initialText.trim() && (
-                    <div className="pp-user-actions">
-                      <Tooltip content={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")} placement="up" renderAnchor={(props) => (
-                        <button
-                          {...props}
-                          type="button"
-                          className="pp-msg-action-btn pp-msg-icon-btn"
-                          data-copied={copiedId === "task-brief" || undefined}
-                          aria-label={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                          onClick={() => { void handleCopyText("task-brief", showBrief ? brief : copyableBrowserText(initialText)); }}
-                        >
-                          <CopyActionIcon copied={copiedId === "task-brief"} />
-                        </button>
-                      )} />
+          <VirtualThread key={matter.task.id} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
+          {({ item: threadItem }) => {
+            if (threadItem.kind === "initial") {
+              const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
+              const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
+              const showBrief = !!brief && !fullTriggerInput;
+              return (
+                <article className="pp-user-msg-wrap" data-nav-turn={matter.task.id} aria-label={tr("任务要求", "Task brief")}>
+                  {initialAttachments.length > 0 && (
+                    <UserMessageAttachments
+                      attachments={initialAttachments}
+                      onOpenPreview={openArtifactPreview}
+                    />
+                  )}
+                  {(initialText.trim() || initialAttachments.length === 0) && (
+                    <div className="pp-chat-user-bubble">
+                      {showBrief ? <p className="pp-user-bubble-text">{brief}</p> : <UserMessageText
+                        text={initialText || matter.task.text}
+                        agents={agents}
+                        commands={BUILTIN_SLASH_COMMANDS}
+                        playbooks={playbooks}
+                        skills={availableSkills}
+                        onOpenAgent={onOpenAgent}
+                        onOpenLink={onOpenLink}
+                      />}
+                      {brief && <button type="button" className="pp-trigger-input-toggle"
+                        aria-expanded={fullTriggerInput} onClick={()=>setFullTriggerInput(value=>!value)}>
+                        {fullTriggerInput ? tr("收起完整输入","Show summary") : tr("查看完整输入","View full input")}
+                      </button>}
                     </div>
                   )}
-                  <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
-                </div>
-              </article>
-            );
-          })()}
+                  <div className="pp-user-foot">
+                    {initialText.trim() && (
+                      <div className="pp-user-actions">
+                        <Tooltip content={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")} placement="up" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-msg-action-btn pp-msg-icon-btn"
+                            data-copied={copiedId === "task-brief" || undefined}
+                            aria-label={copiedId === "task-brief" ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                            onClick={() => { void handleCopyText("task-brief", showBrief ? brief : copyableBrowserText(initialText)); }}
+                          >
+                            <CopyActionIcon copied={copiedId === "task-brief"} />
+                          </button>
+                        )} />
+                      </div>
+                    )}
+                    <time className="pp-msg-rel-time">{formatThreadTime(matter.task.createdAt)}</time>
+                  </div>
+                </article>
+              );
+            }
 
-          {/* Unified Chronological Thread Stream (Collaboration + Root Turn + User Follow-ups + Follow-up Replies + Receipts) */}
-          {interleavedThreadItems.map((threadItem) => {
             if (threadItem.kind === "gap") {
               return loadNewer && <ConversationHistoryGap key={`gap:${matter.task.id}`} scroll={threadScroll}
                 loadNewer={loadNewer} loadEarlier={loadLiveEarlier} />;
@@ -3839,7 +3853,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
               </article>
             );
-          })}
+          }}
+          </VirtualThread>
           {isRootCompleted && !isActiveMatter && !canStopCurrentTurn && !instructing
             && (interactionState === "closed" || interactionState === "needs_review")
             && !pendingDecisions.length && !matter.pendingDecisionCount
@@ -3861,9 +3876,9 @@ export const MatterXrayView = memo(function MatterXrayView({
             turns={navigationTurns}
             loadedTurns={matterTurns.turns}
             scroll={threadScroll}
-            onRequestTurn={navigation
+            virtual
+            onRequestTurn={navigation || navigationTurns.length > 1
               ? (taskId) => setHistoryTarget({ matterId: matter.task.id, taskId, kind: "prompt" }) : undefined}
-            onJumpToLoadedTurn={() => setHistoryTarget(current => current?.kind === "prompt" ? null : current)}
           />
         ) : (
           <div className="pp-task-thread-loading">
@@ -3871,7 +3886,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           </div>
         )}
         {threadHistoryReady && threadScroll.showLatest && (
-          <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("smooth")} />
+          <ScrollToBottomButton onClick={() => threadScroll.scrollToBottom("instant")} />
         )}
       </div>
 

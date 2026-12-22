@@ -5,7 +5,7 @@ import { mergeMatterThreadPage } from "../shared/matter-thread-page.ts";
 import { ConversationPagesContext } from "./conversation-pages";
 import type { LoadEarlierConversation } from "./ConversationNavigator";
 import {
-  beforeForTurn, historyGap, prepareMatterNavigation, type HistorySegment, type MatterTurnIndex,
+  beforeForTurn, prepareMatterNavigation, selectMatterHistory, type HistorySegment, type MatterTurnIndex,
 } from "./matter-history";
 
 async function readPage(taskId: string, before: string) {
@@ -25,8 +25,7 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
   const enabled = Boolean(taskId && cursor && !live?.historyLimited && !remote && isTauri());
   const [navigation, setNavigation] = useState<MatterTurnIndex>();
   const [history, setHistory] = useState<HistorySegment>();
-  const index = enabled && navigation?.taskId === taskId ? navigation : undefined;
-  const segment = index && history?.page.matter.task.id === taskId ? history : undefined;
+  const { index, segment, gap } = selectMatterHistory(enabled ? live : undefined, navigation, history);
 
   // Fetch once on open and when the newest round changes, never on each
   // streaming tick or while paging backwards. The live tail supplies new text.
@@ -56,7 +55,6 @@ export function useMatterHistory(live: MatterXray | undefined, loadEarlier?: Loa
   }, [enabled, taskId, revision]);
 
   const xray = useMemo(() => segment && live ? mergeMatterThreadPage(segment.page, live) : live, [segment, live]);
-  const gap = segment && cursor && index ? historyGap(index, segment.before, cursor) : undefined;
   const loadOlder = segment ? async (beforeCommit?: () => void) => {
     const before = segment.page.threadPage?.nextCursor;
     if (!taskId || !before) return;

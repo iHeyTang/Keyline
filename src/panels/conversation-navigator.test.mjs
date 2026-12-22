@@ -45,9 +45,20 @@ function mount(props) {
     getBoundingClientRect: () => ({ top: gap.top - streamEl.scrollTop }),
     nextElementSibling: { getBoundingClientRect: () => ({ top: gap.top + 32 - streamEl.scrollTop }) },
   };
+  const thread = { rows: [], scans: 0 };
   const contentEl = {
-    querySelectorAll: () => anchors,
-    querySelector: selector => anchors.find(a => selector.includes(`"${a.dataset.navTurn}"`)),
+    querySelectorAll(selector) {
+      if (!props.virtual) return anchors;
+      assert.ok(selector.includes(":scope > .pp-virtual-thread > [data-virtual-key] > [data-nav-turn]"));
+      assert.ok(selector.includes("[data-prompt-id]"));
+      thread.scans++;
+      return thread.rows;
+    },
+    querySelector(selector) {
+      if (selector === ":scope > .pp-virtual-thread") return props.virtual ? thread : null;
+      const rows = props.virtual ? thread.rows : anchors;
+      return rows.find(a => selector.includes(`"${a.dataset.navTurn}"`));
+    },
   };
   const rail = {
     parentElement: streamEl, scrollTop: 0, clientHeight: 364,
@@ -62,7 +73,7 @@ function mount(props) {
     if (props.className === "conversation-nav-marks") props.ref.current = rail;
     if (props.className === "conversation-nav-earlier") earlier = props;
     if (props.className === "conversation-history-earlier") {
-      props.ref.current = gap;
+      if (props.ref) props.ref.current = gap;
       earlier = props.children;
     }
     if (props["data-turn-index"] !== undefined) marks.push(props);
@@ -80,6 +91,15 @@ function mount(props) {
     module, require: name => modules[name], CSS: { escape: id => id },
     window: { requestAnimationFrame: fn => { gap.afterCommit = fn; } },
     ResizeObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(fn) { this.callback = fn; }
+      observe(node, options) {
+        assert.equal(node, thread);
+        assert.deepEqual(structuredClone(options), { childList: true });
+        thread.changed = this.callback;
+      }
+      disconnect() { delete thread.changed; }
+    },
   });
   const scroll = { streamEl, contentEl, unpin() {}, isPinned: () => Boolean(streamEl.pinned) };
   function render(loaded = props.loadedTurns ?? props.turns ?? []) {
@@ -91,15 +111,61 @@ function mount(props) {
       cursor = 0;
       marks = [];
       preview = earlier = null;
-      const Component = props.loadNewer ? module.exports.ConversationHistoryGap : module.exports.ConversationNavigator;
+      const Component = props.loadNewer ? module.exports.ConversationHistoryGap
+        : props.loadEarlier ? module.exports.ConversationHistoryTop : module.exports.ConversationNavigator;
       Component({ ...props, scroll });
       if (!effects.length) return { marks, preview, earlier, current: marks.findIndex(m => m["aria-current"] === "location") };
       effects.splice(0).forEach(fn => fn());
     }
     assert.fail("navigation effects did not settle");
   }
-  return { render, streamEl, rail, gap };
+  return { render, streamEl, rail, gap, thread };
 }
+
+test("virtual windows follow visible replies and delegate mounted and unmounted jumps to the list", () => {
+  const requested = [];
+  const { render, thread, streamEl } = mount({
+    virtual: true, turns, loadedTurns: turns.slice(80), onRequestTurn: id => requested.push(id),
+    onJumpToLoadedTurn: () => assert.fail("virtual jumps must use the list"),
+  });
+  assert.equal(render().current, -1);
+  const row = (dataset, top) => ({ dataset, getBoundingClientRect: () => ({ top: top - streamEl.scrollTop }) });
+  thread.rows = [
+    row({ promptId: "mail:87" }, 0), row({ promptId: "mail:87" }, 250),
+    row({ navTurn: "mail:88" }, 500),
+  ];
+  thread.changed();
+  assert.equal(render().current, 87);
+  streamEl.scrollTop = 450;
+  streamEl.scroll();
+  const { current, marks } = render();
+  assert.equal(current, 88);
+  assert.equal(thread.scans, 2, "scrolling alone must not rebuild mounted anchors");
+  for (const index of [88, 90, 1]) marks[index].onClick();
+  assert.deepEqual(requested, ["mail:88", "mail:90", "mail:1"]);
+  assert.equal(streamEl.scrollTop, 450);
+  thread.rows = [row({ promptId: "mail:100" }, 420)];
+  thread.changed();
+  assert.equal(render().current, 100);
+  thread.rows = [];
+  thread.changed();
+  assert.equal(render().current, -1);
+});
+
+test("virtual history owns scroll restoration for both the top and the gap", async () => {
+  const loadEarlier = async beforeCommit => { beforeCommit(); };
+  const top = mount({ virtual: true, loadEarlier });
+  top.render().earlier.onClick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(top.render().earlier.children, "加载更早的记录");
+  const { render, streamEl, gap } = mount({ virtual: true, loadEarlier, loadNewer: async () => {} });
+  streamEl.scrollTop = 800;
+  render();
+  streamEl.scrollTop = 440;
+  streamEl.scroll();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(gap.afterCommit, undefined);
+});
 
 test("a full rail maps sparse anchors to global positions and requests an unmounted turn by id", () => {
   const requested = [];

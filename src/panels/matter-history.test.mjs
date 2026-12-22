@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beforeForTurn, historyGap, mergeNavigationTurns, prepareMatterNavigation } from "./matter-history.ts";
+import { beforeForTurn, historyGap, mergeNavigationTurns, prepareMatterNavigation, selectMatterHistory } from "./matter-history.ts";
 
 function fixture(count, pageSize = 8) {
   const task = { id: "root", text: "原始任务", status: "completed", createdAt: 0, updatedAt: 1 };
@@ -89,4 +89,26 @@ test("an in-flight index never replaces live replies or duplicates new messages"
   assert.equal(new Set(merged.map(turn => turn.id)).size, merged.length);
   assert.equal(merged.some(t => t.id === "m7"), false);
   assert.equal(mergeNavigationTurns(undefined, latest, new Set()), latest);
+});
+
+test("unknown cursors keep the tail pageable until a fresh index can reconnect history", () => {
+  const data = fixture(16);
+  const stale = prepareMatterNavigation(data, data);
+  const matter = { task: data.task };
+  const root = { before: "f0", page: { matter, threadPage: { rootTurnIncluded: true } } };
+  // Nine new turns move the eight-turn live window completely beyond the stale index.
+  const live = { matter, threadPage: { nextCursor: "f17", rootTurnIncluded: false } };
+  const pending = selectMatterHistory(live, stale, root);
+  assert.equal(pending.index, undefined);
+  assert.equal(pending.segment, undefined);
+  const fresh = prepareMatterNavigation(fixture(25), matter);
+  const restored = selectMatterHistory(live, fresh, root);
+  assert.equal(restored.segment, root);
+  assert.equal(restored.gap.next, "f8");
+  const missing = selectMatterHistory(live, fresh, { ...root, before: "deleted" });
+  assert.equal(missing.index, fresh);
+  assert.equal(missing.segment, undefined);
+  const adjacent = selectMatterHistory(live, fresh, { ...root, before: "f17" });
+  assert.equal(adjacent.segment.before, "f17");
+  assert.equal(adjacent.gap, undefined);
 });

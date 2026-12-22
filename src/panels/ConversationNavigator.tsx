@@ -5,9 +5,13 @@ import { currentTurnIndex, previewPrompt, previewText, type NavigationTurn } fro
 import { distanceFromBottom, type ConversationStreamScrollController } from "./conversation-stream-scroll";
 import "./conversation-navigator.css";
 
+const VIRTUAL_THREAD = ":scope > .pp-virtual-thread";
+const VIRTUAL_ROW = `${VIRTUAL_THREAD} > [data-virtual-key]`;
+
 interface NavigatorProps {
   turns: readonly NavigationTurn[];
   loadedTurns?: readonly NavigationTurn[];
+  virtual?: boolean;
   onRequestTurn?: (id: string) => void;
   onJumpToLoadedTurn?: () => void;
   scroll: ConversationStreamScrollController;
@@ -35,7 +39,8 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
     unpin();
     try {
       await loadEarlier(() => {
-        if (isPinned()) return;
+        // Virtual rows restore their own scroll position by key.
+        if (isPinned() || contentEl.querySelector(VIRTUAL_THREAD)) return;
         const viewportTop = streamEl.getBoundingClientRect().top;
         // A page of automated follow-ups can have replies but no user prompts.
         const selector = "[data-nav-turn], [data-turn-task-id]";
@@ -103,7 +108,7 @@ export function ConversationHistoryGap({ scroll, loadNewer, loadEarlier }: {
   loadEarlier?: LoadEarlierConversation;
 }) {
   const { tr } = useI18n();
-  const { streamEl, isPinned } = scroll;
+  const { streamEl, contentEl, isPinned } = scroll;
   const gap = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const [loading, setLoading] = useState<GapDirection | null>(null);
@@ -116,6 +121,7 @@ export function ConversationHistoryGap({ scroll, loadNewer, loadEarlier }: {
     setFailed(null);
     try {
       await request(() => {
+        if (contentEl?.querySelector(VIRTUAL_THREAD)) return;
         const marker = gap.current;
         const anchor = marker?.nextElementSibling;
         if (!marker || !anchor || isPinned()) return;
@@ -134,7 +140,7 @@ export function ConversationHistoryGap({ scroll, loadNewer, loadEarlier }: {
       busy.current = false;
       setLoading(null);
     }
-  }, [streamEl, isPinned, loadEarlier, loadNewer]);
+  }, [streamEl, contentEl, isPinned, loadEarlier, loadNewer]);
 
   useEffect(() => {
     if (!streamEl || loading || failed) return;
@@ -169,7 +175,7 @@ export function ConversationNavigator(props: NavigatorProps) {
   return <TurnRail {...props} />;
 }
 
-function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scroll, onLoadEarlier }: NavigatorProps) {
+function TurnRail({ turns, loadedTurns, virtual, onRequestTurn, onJumpToLoadedTurn, scroll, onLoadEarlier }: NavigatorProps) {
   const { tr } = useI18n();
   const { streamEl, contentEl, unpin, isPinned } = scroll;
   const rail = useRef<HTMLDivElement>(null);
@@ -214,15 +220,21 @@ function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scrol
     selectedAtBottom.current = null;
     setPreview(null);
     const indices = new Map(turns.map((turn, index) => [turn.id, index]));
-    const anchors = Array.from(contentEl.querySelectorAll<HTMLElement>(":scope > [data-nav-turn]"))
-      .flatMap((element) => {
-        const index = indices.get(element.dataset.navTurn!);
-        return index === undefined ? [] : [{ element, index }];
-      });
-    if (!anchors.length) {
-      setActive(-1);
-      return;
-    }
+    const thread = contentEl.querySelector<HTMLElement>(VIRTUAL_THREAD);
+    const readAnchors = () => {
+      const rows = contentEl.querySelectorAll<HTMLElement>(thread
+        ? `:scope > [data-nav-turn], ${VIRTUAL_ROW}[data-prompt-id], ${VIRTUAL_ROW} > [data-nav-turn]`
+        : ":scope > [data-nav-turn]");
+      const result: { element: HTMLElement; index: number }[] = [];
+      for (const element of rows) {
+        // A long reply can remain visible after its prompt leaves the window.
+        const id = element.dataset.promptId ?? element.dataset.navTurn;
+        const index = id && indices.get(id);
+        if (typeof index === "number" && index !== result.at(-1)?.index) result.push({ element, index });
+      }
+      return result;
+    };
+    let anchors = readAnchors();
     const previous = pagingFrom.current;
     const boundary = previous ? anchors.findIndex(({ element }) => element.dataset.navTurn === previous) : -1;
     if (boundary > 0) {
@@ -231,6 +243,10 @@ function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scrol
       jump(target.element, target.index);
     }
     const update = () => {
+      if (!anchors.length) {
+        setActive(-1);
+        return;
+      }
       if (distanceFromBottom(streamEl) <= 1) {
         setActive(selectedAtBottom.current ?? anchors.at(-1)!.index);
         return;
@@ -242,6 +258,13 @@ function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scrol
       setActive(anchors[local]!.index);
     };
     update();
+    // Only row mounts/unmounts change the window. Streaming text inside a
+    // mounted row should never trigger another scan of the conversation.
+    const windowObserver = thread && new MutationObserver(() => {
+      anchors = readAnchors();
+      update();
+    });
+    if (thread) windowObserver?.observe(thread, { childList: true });
     streamEl.addEventListener("scroll", update, { passive: true });
     const interrupts = ["wheel", "pointerdown", "keydown"];
     for (const event of interrupts) streamEl.addEventListener(event, cancelJump, { passive: true });
@@ -257,8 +280,9 @@ function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scrol
       streamEl.removeEventListener("scroll", update);
       for (const event of interrupts) streamEl.removeEventListener(event, cancelJump);
       observer.disconnect();
+      windowObserver?.disconnect();
     };
-  }, [streamEl, contentEl, order, loadedOrder, jump, isPinned]);
+  }, [streamEl, contentEl, order, loadedOrder, virtual, jump, isPinned]);
 
   useLayoutEffect(() => {
     const list = rail.current;
@@ -327,10 +351,24 @@ function TurnRail({ turns, loadedTurns, onRequestTurn, onJumpToLoadedTurn, scrol
             onFocus={(event) => {
               if (event.currentTarget.matches(":focus-visible")) showPreview(event.currentTarget, index);
             }}
-            onBlur={() => setPreview(null)}
+            onBlur={(event) => {
+              // Moving focus between marks must not recenter the rail between
+              // pointerdown and click, or the user's target can move away.
+              if (!rail.current?.contains(event.relatedTarget)) setPreview(null);
+            }}
             onKeyDown={(event) => handleKeys(event, index)}
             onClick={() => {
-              const target = contentEl?.querySelector<HTMLElement>(`:scope > [data-nav-turn="${CSS.escape(item.id)}"]`);
+              if (virtual && onRequestTurn) {
+                // A short last page can fit several prompts below the reading
+                // line. Remember which one was selected when scrolling clamps.
+                selectedAtBottom.current = index;
+                setActive(index);
+                setPreview(null);
+                onRequestTurn(item.id);
+                return;
+              }
+              const selector = `[data-nav-turn="${CSS.escape(item.id)}"]`;
+              const target = contentEl?.querySelector<HTMLElement>(`:scope > ${selector}, ${VIRTUAL_ROW} > ${selector}`);
               if (target) {
                 onJumpToLoadedTurn?.();
                 jump(target, index);

@@ -76,6 +76,18 @@ export interface HistorySegment {
   page: MatterXray;
 }
 
+// A burst of new turns can move the live cursor beyond the last index. Until
+// both boundaries are known, keep normal paging available from the live tail.
+export function selectMatterHistory(live: MatterXray | undefined, navigation?: MatterTurnIndex, history?: HistorySegment) {
+  const cursor = live?.threadPage?.nextCursor;
+  const index = cursor && navigation?.taskId === live?.matter.task.id && navigation?.positions.has(cursor)
+    ? navigation : undefined;
+  const segment = index && history?.page.matter.task.id === index.taskId && index.positions.has(history.before)
+    ? history : undefined;
+  const gap = segment && cursor && index ? historyGap(index, segment.before, cursor) : undefined;
+  return { index, segment, gap };
+}
+
 // Keep the live tail separate until the two ranges actually touch. A refresh
 // can move its boundary by less than one page, so allow overlap on the last read.
 export function historyGap(index: MatterTurnIndex, before: string, liveCursor: string) {
