@@ -1884,6 +1884,42 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (!headerLayout.compact) setHeaderMoreOpen(false);
   }, [headerLayout.compact]);
 
+  const handleOpenNewTaskFromMatter = useCallback((prefill: MatterNewTaskPrefill) => {
+    if (!onOpenNewTask) return;
+    onOpenNewTask({
+      ...prefill,
+      ...(matter?.task.id ? { sourceMatterId: prefill.sourceMatterId ?? matter.task.id } : {}),
+      ...(matter?.task.title ? { sourceMatterTitle: prefill.sourceMatterTitle ?? matter.task.title } : {}),
+    });
+  }, [matter?.task.id, matter?.task.title, onOpenNewTask]);
+
+  const handleSplitDriftToNewTask = useCallback((drift: MatterScopeDriftSuggestion) => {
+    const turnAtts = drift.sourceTaskId ? turnInputAttachmentsByTaskId.get(drift.sourceTaskId) : undefined;
+    handleOpenNewTaskFromMatter({
+      title: drift.suggestedTitle,
+      text: drift.suggestedBrief,
+      ...(drift.suggestedProjectId ? { projectId: drift.suggestedProjectId } : {}),
+      ...(drift.suggestedAgentId ? { agentId: drift.suggestedAgentId } : {}),
+      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
+      sourceDriftId: drift.id,
+    });
+  }, [handleOpenNewTaskFromMatter, turnInputAttachmentsByTaskId]);
+
+  const handleSplitLedgerItemToNewTask = useCallback((item: MatterLedgerItem) => {
+    const turnAtts = item.sourceTaskId ? turnInputAttachmentsByTaskId.get(item.sourceTaskId) : undefined;
+    const parts = [item.title];
+    if (item.summary?.trim()) parts.push(item.summary.trim());
+    if (matter?.task.title) {
+      parts.push(tr("（拆自原任务「{title}」）", "(Split from task \"{title}\")", { title: matter.task.title }));
+    }
+    handleOpenNewTaskFromMatter({
+      title: item.title,
+      text: parts.join("\n\n"),
+      ...(matter?.task.projectId ? { projectId: matter.task.projectId } : {}),
+      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
+    });
+  }, [handleOpenNewTaskFromMatter, matter?.task.projectId, matter?.task.title, turnInputAttachmentsByTaskId, tr]);
+
   if (!matter || !threadModel || !matterTurns) {
     if (embedded) {
       return (
@@ -2651,42 +2687,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const handleOpenLedgerOverview = (targetSection?: MatterOverviewSectionId) => {
     openOverviewOnSection(targetSection ?? ledgerStats.headerChipSection);
   };
-
-  const handleOpenNewTaskFromMatter = useCallback((prefill: MatterNewTaskPrefill) => {
-    if (!onOpenNewTask) return;
-    onOpenNewTask({
-      ...prefill,
-      ...(matter?.task.id ? { sourceMatterId: prefill.sourceMatterId ?? matter.task.id } : {}),
-      ...(matter?.task.title ? { sourceMatterTitle: prefill.sourceMatterTitle ?? matter.task.title } : {}),
-    });
-  }, [matter?.task.id, matter?.task.title, onOpenNewTask]);
-
-  const handleSplitDriftToNewTask = useCallback((drift: MatterScopeDriftSuggestion) => {
-    const turnAtts = drift.sourceTaskId ? turnInputAttachmentsByTaskId.get(drift.sourceTaskId) : undefined;
-    handleOpenNewTaskFromMatter({
-      title: drift.suggestedTitle,
-      text: drift.suggestedBrief,
-      ...(drift.suggestedProjectId ? { projectId: drift.suggestedProjectId } : {}),
-      ...(drift.suggestedAgentId ? { agentId: drift.suggestedAgentId } : {}),
-      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
-      sourceDriftId: drift.id,
-    });
-  }, [handleOpenNewTaskFromMatter, turnInputAttachmentsByTaskId]);
-
-  const handleSplitLedgerItemToNewTask = useCallback((item: MatterLedgerItem) => {
-    const turnAtts = item.sourceTaskId ? turnInputAttachmentsByTaskId.get(item.sourceTaskId) : undefined;
-    const parts = [item.title];
-    if (item.summary?.trim()) parts.push(item.summary.trim());
-    if (matter?.task.title) {
-      parts.push(tr("（拆自原任务「{title}」）", "(Split from task \"{title}\")", { title: matter.task.title }));
-    }
-    handleOpenNewTaskFromMatter({
-      title: item.title,
-      text: parts.join("\n\n"),
-      ...(matter?.task.projectId ? { projectId: matter.task.projectId } : {}),
-      ...(turnAtts?.length ? { attachments: turnAtts } : {}),
-    });
-  }, [handleOpenNewTaskFromMatter, matter?.task.projectId, matter?.task.title, turnInputAttachmentsByTaskId, tr]);
 
   const hasMultiTurnHistory = Boolean(
     matter.task.result?.text?.trim()
