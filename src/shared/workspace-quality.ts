@@ -1,6 +1,7 @@
 /** Aggregate on the initiating device. Never retain RPC strings, SDP or identities. */
 export const METRICS_CAPABILITY = "workspace_p2p_metrics.v1";
 export const METHOD_METRICS_CAPABILITY = "workspace_p2p_methods.v1";
+export const ICE_DIAGNOSTICS_CAPABILITY = "workspace_p2p_ice_diagnostics.v1";
 
 // Only these fixed labels can leave the viewer. Never serialize a dynamic RPC name.
 const methods = new Set([
@@ -10,6 +11,43 @@ const methods = new Set([
 ]);
 type Counter = { method: string; directBytes: number; relayBytes: number; directRequests: number; relayRequests: number };
 export type PeerFailure = "negotiation" | "signaling" | "timeout" | "channel_closed" | "ice_failed" | "heartbeat";
+export type IceCandidates = "both" | "local_missing" | "remote_missing" | "neither" | "unknown";
+
+function globalIpv6(host: string) {
+  // Global unicast (2000::/3), excluding the two documentation prefixes.
+  if (!/^[23][0-9a-f]{3}:/i.test(host)) return false;
+  try {
+    const normalized = new URL("http://[" + host + "]").hostname;
+    return !/^\[(?:2001:db8:|3fff:[0-9a-f]{0,3}:)/i.test(normalized);
+  } catch { return false; }
+}
+
+/** Retain only evidence flags for one side of one attempt. An unfinished
+ * collection can prove presence, never absence. */
+export class IceObservation {
+  private present = false;
+  private complete = false;
+
+  candidate(value: string) {
+    if (this.present) return;
+    const match = /^candidate:\S+ 1 (?:udp|tcp) \d+ (\S+) \d+ typ (host|srflx|prflx)\b/i.exec(value);
+    if (match) this.present = match[2].toLowerCase() !== "host" || globalIpv6(match[1]);
+  }
+
+  description(sdp: string, complete = false) {
+    for (const line of sdp.split(/\r?\n/)) {
+      if (line.startsWith("a=candidate:")) this.candidate(line.slice(2));
+      if (line === "a=end-of-candidates") this.complete = true;
+    }
+    if (complete) this.complete = true;
+  }
+
+  compare(remote: IceObservation, locallyComplete = false): IceCandidates {
+    if ((!this.present && !this.complete && !locallyComplete) || (!remote.present && !remote.complete)) return "unknown";
+    if (this.present) return remote.present ? "both" : "remote_missing";
+    return remote.present ? "local_missing" : "neither";
+  }
+}
 
 const encoder = new TextEncoder();
 // encodeInto avoids an additional allocation the size of a file or a snapshot.
@@ -26,10 +64,11 @@ function byteLength(value: string | number) {
 }
 
 function emptyBatch() {
-  return {
+  const batch = {
     directBytes: 0, relayBytes: 0, successes: 0, connectMs: 0, fallbacks: 0, recoveries: 0, recoveryMs: 0,
     failures: {} as Partial<Record<PeerFailure, number>>,
   };
+  return batch as typeof batch & { iceCandidates?: Partial<Record<IceCandidates, number>> };
 }
 
 export class WorkspaceQuality {
@@ -37,6 +76,7 @@ export class WorkspaceQuality {
   private flushTimer?: ReturnType<typeof setTimeout>;
   private enabled = false;
   private detailed = false;
+  private diagnoseIce = false;
   private readonly counters = new Map<string, Counter>();
   private outage?: number;
   private dirty = false;
@@ -45,11 +85,12 @@ export class WorkspaceQuality {
 
   constructor(send: (frame: Record<string, unknown>) => boolean) { this.send = send; }
 
-  configure(enabled: boolean, detailed = false) {
+  configure(enabled: boolean, detailed = false, diagnoseIce = false) {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
     this.enabled = enabled;
     this.detailed = detailed;
+    this.diagnoseIce = diagnoseIce;
     this.counters.clear();
     this.batch = emptyBatch();
     this.dirty = false;
@@ -102,9 +143,14 @@ export class WorkspaceQuality {
     this.flush();
   }
 
-  failed(reason: PeerFailure) {
+  failed(reason: PeerFailure, observation: IceCandidates = "unknown") {
     if (!this.enabled) return;
     this.batch.failures[reason] = (this.batch.failures[reason] ?? 0) + 1;
+    if (this.diagnoseIce) {
+      const kind = reason === "signaling" || reason === "negotiation" ? "unknown" : observation;
+      const counts = this.batch.iceCandidates ??= {};
+      counts[kind] = (counts[kind] ?? 0) + 1;
+    }
     this.changed();
     this.flush();
   }
