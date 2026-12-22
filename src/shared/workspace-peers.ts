@@ -21,7 +21,7 @@ const reads = new Set([
   "request_lookup", "organizations_list", "agents_list", "agent_get", "agent_workspace_info",
   "channels_list", "channel_get", "channel_sessions_list", "mailbox_list", "inbox_list", "activity_feed",
   "projects_list", "project_wiki_tree", "project_wiki_read", "project_wiki_history", "project_wiki_diff",
-  "doc_get", "doc_list", "doc_revisions", "matter_list", "matters_list", "matter_xray", "all_tasks_list",
+  "doc_get", "doc_list", "doc_revisions", "matter_list", "matters_list", "matter_xray", "matter_usage", "all_tasks_list",
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "background_snapshot", "background_detail", "background_request_lookup", "workspace_fulltext_search",
   "workspace_files_list", "workspace_files_search", "workspace_file_read", "artifact_get", "artifact_read",

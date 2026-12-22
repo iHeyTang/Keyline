@@ -45,7 +45,7 @@ function hasTooltipContent(tooltip) {
   return Boolean(tooltip.textContent?.trim() || tooltip.childElementCount > 0);
 }
 
-export function attachTooltip(anchor) {
+export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) {
   const tooltip = anchor.querySelector(":scope > .keyline-tooltip");
   if (!tooltip) return () => {};
 
@@ -69,6 +69,14 @@ export function attachTooltip(anchor) {
   let focused = isFocusVisible(document.activeElement) && anchor.contains(document.activeElement);
   let dismissed = false;
   let openTimer = null;
+  let closeTimer = null;
+
+  function cancelClose() {
+    if (closeTimer !== null) {
+      viewport.clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  }
 
   function cancelTimer() {
     if (openTimer !== null) {
@@ -92,11 +100,13 @@ export function attachTooltip(anchor) {
 
   function hideNow({ recordWarmup = false } = {}) {
     cancelTimer();
+    cancelClose();
     const wasVisible = isVisible();
     if (!wasVisible) return;
 
     const delayMs = resolveTooltipDelayMs(anchor.dataset.tooltipDelay);
     anchor.removeAttribute("data-tooltip-visible");
+    onOpenChange?.(false);
     if (supportsPopover) {
       try {
         if (isPopoverOpen()) tooltip.hidePopover();
@@ -228,6 +238,7 @@ export function attachTooltip(anchor) {
     docState.activeWarmsPeer = delayMs > 0 && delayMs <= WARMUP_MAX_DELAY_MS;
 
     anchor.setAttribute("data-tooltip-visible", "");
+    onOpenChange?.(true);
     if (supportsPopover) {
       try {
         if (!isPopoverOpen()) tooltip.showPopover();
@@ -307,6 +318,7 @@ export function attachTooltip(anchor) {
 
   anchor.addEventListener("pointerenter", (event) => {
     if (event.pointerType === "touch") return;
+    cancelClose();
     hovered = true;
     dismissed = false;
     scheduleShow();
@@ -315,15 +327,19 @@ export function attachTooltip(anchor) {
   anchor.addEventListener("pointerleave", () => {
     hovered = false;
     cancelTimer();
-    if (!focused) {
+    if (hoverable && isVisible() && !focused) {
+      // Allow crossing the small gap to a scrollable hint. Entering a peer still replaces it.
+      closeTimer = viewport.setTimeout(() => hideNow({ recordWarmup: true }), 160);
+    } else if (!focused) {
       hideNow({ recordWarmup: true });
     }
   }, { signal });
 
-  anchor.addEventListener("pointerdown", () => {
+  anchor.addEventListener("pointerdown", (event) => {
+    if (hoverable && tooltip.contains(event.target)) return;
     cancelTimer();
     const opensPopup = Boolean(anchor.querySelector("[aria-haspopup]"));
-    if (opensPopup || !isVisible()) {
+    if (hoverable || opensPopup || !isVisible()) {
       dismissed = true;
       hideNow({ recordWarmup: false });
     }
@@ -331,6 +347,7 @@ export function attachTooltip(anchor) {
 
   anchor.addEventListener("focusin", (event) => {
     if (!isFocusVisible(event.target)) return;
+    cancelClose();
     focused = true;
     dismissed = false;
     showNow();
