@@ -66,15 +66,15 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
         {workspaceName && <span>{tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })}</span>}
         <h1>{tr("先跟它聊聊吧", "Say hello to your partner")}</h1>
         <p>{tr(
-          "名字和分工以后都能改，默认对接人也能换。",
-          "You can rename your partner, change what they do or choose a different default partner later.",
+          "以后有事就先找它。这里填的都能改，想换个伙伴也行。",
+          "This is who you’ll talk to first. You can change these details or pick another partner anytime.",
         )}</p>
       </div>
     </header>
     <div className="kl-partner-card">
       <div className="kl-partner-looks" role="group" aria-label={tr("选择伙伴形象", "Choose an appearance")}>
         {appearances.map(({ id, zh, en, avatar }) => (
-          <button type="button" key={id} aria-label={tr(zh, en)}
+          <button type="button" key={id} data-appearance={id} aria-label={tr(zh, en)}
             aria-pressed={draft.appearanceId === id} onClick={() => onEdit({ appearanceId: id })}>
             <PartnerAvatar mofliConfig={avatar.mofli} size="lg" />
             {draft.appearanceId === id && <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">
