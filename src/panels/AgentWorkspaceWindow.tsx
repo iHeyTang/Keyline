@@ -536,6 +536,7 @@ export function AgentWorkspaceWindow({
   const taskModalCloseTimerRef = useRef<number | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const settingDefaultContact = useRef(false);
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
@@ -5060,6 +5061,35 @@ export function AgentWorkspaceWindow({
     }
   };
 
+  const defaultContactTarget = isTauri() && !workstationOffline && activeOrgId &&
+    activeOrg?.id === activeOrgId && !activeOrg.cloudSpaceDetached &&
+    primaryAgent?.orgId === activeOrgId && !primaryAgent.archived &&
+    currentChannel?.orgId === activeOrgId && isExpertDirectSelected(currentChannel, primaryAgent.id)
+    ? primaryAgent : undefined;
+  const isDefaultContact = defaultContactTarget?.id === secretaryAgent?.id;
+  const handleSetDefaultContact = async () => {
+    if (!defaultContactTarget || isDefaultContact || !primaryProvider?.available || settingDefaultContact.current) return;
+    const stillHere = () => workspaceMountedRef.current && continuationOrg.current === activeOrgId &&
+      continuationChannel.current === currentChannel?.id && sectionRef.current === "chat";
+    setChatMenuOpen(false);
+    settingDefaultContact.current = true;
+    try {
+      const saved = await workspaceRpc<AgentProfile>("agent_set_secretary", { agentId: defaultContactTarget.id });
+      if (!stillHere()) return;
+      const next = await loadBundle();
+      if (!stillHere() || !next || next.activeOrgId !== activeOrgId) return;
+      if (next.secretaryAgentId !== saved.id) {
+        setError(tr("默认对接人已变化，请重新确认。", "The default contact changed. Check again."));
+        return;
+      }
+      showWorkspaceNotice(tr("已将「{name}」设为默认对接人", "{name} is now your default contact", { name: saved.name }));
+    } catch (failure) {
+      if (stillHere()) setError(errorText(failure));
+    } finally {
+      settingDefaultContact.current = false;
+    }
+  };
+
   const handleArchiveAgent = async (agentId: string) => {
     try {
       await workspaceRpc("agent_archive", { id: agentId, archived: true });
@@ -7834,6 +7864,29 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-header-menu-sub">{tr("引擎、形象、技能与外部连接", "Runtime, appearance, skills & connections")}</span>
                               </span>
                             </button>
+                            {defaultContactTarget && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="pp-header-menu-item"
+                                disabled={isDefaultContact || !primaryProvider?.available}
+                                onClick={handleSetDefaultContact}
+                              >
+                                <span className="pp-header-menu-icon" aria-hidden="true">
+                                  <svg width="14" height="14" viewBox="0 0 16 16" fill={isDefaultContact ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round">
+                                    <path d="m8 1.5 2 4.1 4.5.7-3.25 3.2.75 4.5-4-2.1L4 14l.75-4.5-3.25-3.2 4.5-.7Z" />
+                                  </svg>
+                                </span>
+                                <span className="pp-header-menu-copy">
+                                  <span className="pp-header-menu-title">{isDefaultContact
+                                    ? tr("已是默认对接人", "Current default contact")
+                                    : tr("设为默认对接人", "Set as default contact")}</span>
+                                  <span className="pp-header-menu-sub">{!isDefaultContact && !primaryProvider?.available
+                                    ? tr("请先配置可用的引擎", "Set up an available runtime first")
+                                    : tr("浮窗聊天未指定伙伴时，默认找它", "Answers launcher chats by default")}</span>
+                                </span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               role="menuitem"
