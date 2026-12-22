@@ -23,7 +23,6 @@ interface FirstUseProps {
   orgId?: string;
   providers: RuntimeProviderRecord[];
   cloudStatus: CloudStatusSnapshotView | null;
-  onJoin: () => void;
   onOpenTeams?: () => void;
   queuedTitles?: string[];
   onResumeCreation?: () => void;
@@ -63,8 +62,8 @@ function Choice({ label, detail, icon, hint, online, selected, onClick }: {
   );
 }
 
-/** The same first screen is used with and without a login, CLI, or team invitation. */
-export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTeams, queuedTitles, onOpenDevice, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
+/** Sign-in and local CLI setup share the same welcome screen. */
+export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queuedTitles, onOpenDevice, onSettings, onReady, legacy, onResumeCreation }: FirstUseProps) {
   const { tr, locale } = useI18n();
   const web = typeof document !== "undefined" && document.documentElement.dataset.webShell === "true";
   const [step, setStep] = useState<Step>("home");
@@ -297,7 +296,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
   const cliLabel = tr("选择本机 CLI", "Choose a local CLI");
   const aiLabel = tr("使用 Keyline AI", "Use Keyline AI");
   const backupLabel = tr("导入备份", "Import backup");
-  const inviteLabel = tr("我有团队邀请", "I have a team invitation");
   const retry = tr("重新检查", "Check again");
   const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
   const aiInfo = remaining !== undefined && <p>
@@ -328,7 +326,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           {onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams, "secondary")}
         </div>
         <div className="kl-start-links">
-          {button(inviteLabel, onJoin)}
           {button(tr("查看我的设备", "My devices"), () => onSettings("account"))}
         </div>
       </> : <>
@@ -340,7 +337,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
               : tr("「{name}」已离线。可以把任务保存在云端，等这台电脑上线后执行。", "{name} is offline. Queue a task in the cloud for this computer.", { name: webHost.name })
             : peers.length
               ? tr("请从上方选择要访问的电脑，也可以直接管理团队。", "Choose a computer above or open your teams.")
-              : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。也可以直接加入团队。", "Open Keyline on your computer and sign in with this account. You can also join a team now.")}</p>
+              : tr("在电脑上打开 Keyline，登录同一个账号即可接着工作。", "Open Keyline on your computer and sign in with this account.")}</p>
           {webHost && !webHost.online && <>
             {queuedTitles?.map((title, index) => <p key={index}>{tr("等待上线 · {title}", "Queued · {title}", { title })}</p>)}
             <input className="kl-start-field" value={queueDraft} placeholder={tr("给这台电脑安排任务", "Create a task for this computer")}
@@ -374,7 +371,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onJoin, onOpenTea
           </div>
         </>}
         <div className="kl-start-links">
-          {button(inviteLabel, onJoin)}
           {web ? button(tr("权益与用量", "Benefits & Usage"), () => onSettings("services")) : button(backupLabel, openBackup)}
           {web && onOpenTeams && button(tr("团队管理", "Manage teams"), onOpenTeams)}
         </div>
