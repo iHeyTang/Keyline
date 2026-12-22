@@ -18,6 +18,7 @@ import {
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 import { SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } from "./runtime-permissions.ts";
+import { CliProcessAdapter } from "./runtime-adapter.ts";
 
 test("Codex preserves command failures and recognizes standalone searches with no matches", () => {
   const search = { type: "search", query: "term|other" };
@@ -877,7 +878,7 @@ test("cold total-only resumes never charge the lifetime total or lose later meas
 
 // Dispatch RPC replies and notifications synchronously, as when they arrive
 // together in one stdout chunk before the awaiting promise resumes.
-async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false, fresh = false, simulate, recovery }) {
+async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false, fresh = false, simulate, recovery, cliDir }) {
   clearCodexThreadUsageBaselineCache();
   const threadId = "replay", turn = { id: "new" };
   const totals = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
@@ -923,7 +924,7 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
     },
   };
   const brokerClient = { isConnected: () => true, spawnProcess: async () => handle };
-  const { options } = makeBaseOptions(tmpdir(), "codex", {
+  const { options } = makeBaseOptions(cliDir ?? tmpdir(), "codex", {
     request: {
       brokerClient, resumeSessionId: fresh ? undefined : threadId, requireRoutedModel,
       onContextUsage: sample => context.push(sample), ...recovery,
@@ -931,13 +932,43 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
   });
   if (requireRoutedModel) options.cfg.model = "economy";
   let delivered = 0;
-  await runCodexViaAppServer(options, event => {
+  const emit = event => {
     if (event.type === "completed") delivered = context.length;
     events.push(event);
-  });
+  };
+  if (cliDir) {
+    const adapter = new CliProcessAdapter();
+    try {
+      await adapter.run({
+        ...options.request, taskDir: cliDir, channelId: "c", agent: { id: "a" },
+        provider: { id: "rt:codex", kind: "cli_process", preset: "codex", command: process.execPath },
+        systemContext: "SYS", attachments: [],
+      }, emit);
+    } finally {
+      adapter.dispose();
+    }
+  } else await runCodexViaAppServer(options, emit);
   assert.equal(delivered, context.length, "context must be delivered before completion");
   return { commands, events, context, turnText };
 }
+
+test("Codex replaces only the request on an exact resume and keeps the full prompt on fallback", async (t) => {
+  const { dir: cliDir } = createTemporaryDirectory(t, "keyline-codex-resumed-prompt-");
+  const recovery = { prompt: "FULL_REQUEST", resumedPrompt: "SHORT_REQUEST", turnContext: "CURRENT_HINT" };
+  const resumed = await replayUsageTurn({ cliDir, recovery });
+  assert.match(resumed.turnText, /CURRENT_HINT\n\nUser request:\nSHORT_REQUEST$/);
+  assert.doesNotMatch(resumed.turnText, /FULL_REQUEST/);
+  for (const flags of [
+    { fresh: true },
+    { timing: "fallback" },
+    { recovery: { ...recovery, resumeSessionId: "different" } },
+    { recovery: { ...recovery, resumedPrompt: "  " } },
+  ]) {
+    const turn = await replayUsageTurn({ cliDir, recovery, ...flags });
+    assert.match(turn.turnText, /CURRENT_HINT\n\nUser request:\nFULL_REQUEST$/);
+    assert.doesNotMatch(turn.turnText, /SHORT_REQUEST/);
+  }
+});
 
 test("Codex loads history only when thread/resume falls back and sends it once in turn/start", async () => {
   let loads = 0;

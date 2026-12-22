@@ -35,6 +35,10 @@ import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./mat
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 import { currentHandoffMail, handoffExcerpt, INLINE_HANDOFF_BYTES } from "./handoff-brief.ts";
+import {
+  FOLLOWUP_DOCS_HEADER, OWNER_FOLLOWUP_GUIDANCE, followupDigest, followupRequirement,
+  formatRecentGroupReplies, ownerFollowupLead,
+} from "./group-followup.ts";
 
 function handoffSection(subject: string, summary: string) {
   return `## 交接主题与内容\n主题：${subject}\n\n${summary}`;
@@ -839,16 +843,7 @@ export class TeamOrchestrator {
       return reply && !redundant(matter, reply) ? boundText(reply, 3_200) : "";
     }
     const recent = completedTurns.slice(-3).filter(entry => !redundant(entry.task, entry.text));
-    if (recent.length === 1) {
-      const only = recent[0]!;
-      const header = only.tag ? `【${only.speaker}（${only.tag}）】` : `【${only.speaker}】`;
-      return `${header}\n${boundText(only.text, 3_200)}`;
-    }
-    return recent.map((entry, idx) => {
-      const limit = idx === recent.length - 1 ? 2_200 : 1_100;
-      const header = entry.tag ? `【${entry.speaker}（${entry.tag}）】` : `【${entry.speaker}】`;
-      return `${header}\n${boundText(entry.text, limit)}`;
-    }).join("\n\n");
+    return formatRecentGroupReplies(recent);
   }
 
   /**
@@ -918,22 +913,22 @@ export class TeamOrchestrator {
     const promptSections = [
       options?.promptLead?.trim() || (isInterveningPartner
         ? `用户邀请你在任务「${matter.title}」（rootTaskId: ${rootId}，原负责人：${matterOwnerName}）中介入，协助完成以下具体事项：`
-        : `用户针对任务「${matter.title}」（rootTaskId: ${rootId}）发来新的跟进消息或补充要求：`),
+        : ownerFollowupLead(matter)),
       displayBody,
       ...(attachmentNames.length > 0 ? [`随本次消息附带的附件：${attachmentNames.join("、")}`] : []),
       `---`,
-      `原始任务要求：\n${boundText(matter.text, 2_400)}`,
+      followupRequirement(matter),
       ...(previousConclusion
-        ? [`上一轮交付结论摘要（含任务群聊近期发言）：\n${boundText(previousConclusion, 3_600)}`]
+        ? [followupDigest(previousConclusion)]
         : []),
       ...(docs.length > 0
-        ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
+        ? [`${FOLLOWUP_DOCS_HEADER}${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
         : []),
       resumedRelay && returnTo
         ? `继续完成原交接「${resumedRelay.subject}」。${resumedRelay.nextAction ?? ""}本步完成后系统会自动交回「${returnTo.name}」，无需手动交回。请直接向该伙伴说明结果、依据和待办。`
         : isInterveningPartner
         ? `你是被用户叫来在本任务群聊中介入协助的伙伴（原任务负责人为「${matterOwnerName}」）。请基于上述任务背景、最新进展、工作区与文档，直接完成用户点名交给你的工作。用户只要求检查时，说明发现、依据和未能核实的部分，不要自行修改或再次转交。用户已授权修正时，说明改动与验证结果。若因缺少 Keyline 宿主权限（如小工具与扩展 extensions、伙伴管理 partner_admin 等）无法按用户要求交付，必须第一时间调用 boss_request_capability 向主人弹出原生一键开通卡（严禁擅自降级改做独立 HTML 网页或源码 ZIP 压缩包）；若需要用户录入令牌、API Key、密码或钥匙串凭据，必须直接调用 boss_request_secret 在 Keyline 输入框上方弹出内置机密盲填卡（严禁打开 Terminal 终端、创建 .command/脚本弹窗或让用户手动开「钥匙串访问」）；如需更新计划或报告文档请调用 matter_doc_write。`
-        : `请你作为任务负责人响应用户的最新消息：动手前先快速对照「原始任务要求」与「当前任务概览」，若新消息明显偏离当前任务目标且需要多步执行、改代码或独立跟踪（而非同目标延伸、关联根因排查或简短顺口插问），先停手不动当前工作区，简短说明差异并给出含 \`splitMatter\` 主按钮与「就在本任务继续」次按钮的 \`\`\`a2ui 分流建议卡；若属于当前任务目标范围（或用户已明确要求在当前任务继续），直接处理。只检查时给出结论和依据，按授权范围修改。仅在用户要求协作或缺少必要专长、工具或通道时再通过 \`team_handoff\` 或 \`team_plan_subtasks\` 邀请合适的伙伴，避免重复派单。缺宿主权限第一时间调 \`boss_request_capability\`，需机密凭据直接调 \`boss_request_secret\`；失效子任务可用 \`team_skip_subtask\` 关闭；重要计划或报告写入 \`matter_doc_write\`。`,
+        : OWNER_FOLLOWUP_GUIDANCE,
     ];
 
     const followup = this.store.createBackgroundTask({

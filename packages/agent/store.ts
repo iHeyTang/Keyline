@@ -1,5 +1,6 @@
 import { groupRotationReason, type GroupContextAttempt, type GroupContextState } from "./group-context.ts";
 import { buildGroupContextSummary } from "./group-context-summary.ts";
+import type { MatterSessionTurn } from "./group-matter-context.ts";
 import { ProactiveHelp } from "./proactive-help.ts";
 import { WorkHistory } from "./work-history.ts";
 import { indexWorkFiles, WORK_HISTORY_TRIGGERS, WORK_HISTORY_V21 } from "./work-history-schema.ts";
@@ -5462,6 +5463,51 @@ export class AgentStore {
     return { output: row.output };
   }
 
+  /** Only use this owner's matter binding. Stopped turns can carry restrictions, never a reply. */
+  groupMatterTurns(runId: string, session: ChannelSession): MatterSessionTurn[] {
+    if (!session.taskId) return [];
+    const { taskId, channelId, agentId, externalSessionId } = session;
+    const source = this.db.prepare(`SELECT 1 FROM background_tasks root
+      JOIN runs src ON src.id = root.source_run_id JOIN messages u ON u.id = src.user_id
+      JOIN external_channel_links link ON link.channel_id = src.channel_id AND link.agent_id = src.agent_id
+        AND link.source_kind = 'group' AND link.platform = u.external_origin_json ->> 'platform'
+      WHERE root.id = ? AND root.task_kind = 'matter' AND root.channel_id = ? AND src.channel_id = root.channel_id
+        AND coalesce(root.owner_agent_id,root.assignee_agent_id) = ?
+        AND src.background_task_id IS NULL AND src.request_id LIKE 'ext:%'
+        AND src.reinject = 1 AND src.rewound_at IS NULL AND u.external_origin_json ->> 'sourceKind' = 'group'
+        AND coalesce(u.external_origin_json ->> 'externalChatId',link.external_chat_id) = link.external_chat_id`)
+      .get(taskId, channelId, agentId);
+    if (!source) return [];
+    const rows = this.db.prepare(`SELECT t.id AS taskId, r.id AS runId, t.task_kind AS kind, t.request_id AS requestId,
+        u.text AS user, CASE WHEN r.status = 'completed' THEN a.text ELSE '' END AS reply,
+        r.status, u.attachments, e.payload ->> 'inputTokens' AS tokens,
+        (${REINJECTABLE_RUN} AND r.status IN ('completed','stopped')
+          AND history_safe(u.text) AND history_safe(a.text) AND l.provider_id = ?
+          AND (e.run_id IS NULL OR (e.payload ->> 'bindingId' = ? AND e.payload ->> 'scope' = ?))
+          AND r.id = t.run_id AND r.workspace_path = ? AND r.agent_id = t.assignee_agent_id) AS safe
+      FROM runs r JOIN background_tasks t ON t.id = r.background_task_id
+      JOIN messages u ON u.id = r.user_id LEFT JOIN messages a ON a.id = r.assistant_id
+      LEFT JOIN usage_ledger l ON l.run_id = r.id
+      LEFT JOIN events e ON e.run_id = r.id AND e.kind = 'group_matter_context'
+      WHERE r.background_task_id IN (SELECT ? UNION SELECT id FROM background_tasks WHERE root_task_id = ?)
+        AND r.channel_id = ? AND r.agent_id = ? AND r.external_session_id = ?
+        AND r.rowid < (SELECT rowid FROM runs WHERE id = ?)
+        AND t.channel_id = r.channel_id
+      ORDER BY r.rowid DESC LIMIT 16`)
+      .all(Date.now(), session.runtimeProviderId, session.id, taskId, session.cwd, taskId, taskId,
+        channelId, agentId, externalSessionId, runId);
+    // A superseded attempt or revoked turn cuts off all older evidence, even across a retry.
+    const barrier = rows.findIndex(row => !row.safe);
+    return rows.slice(0, barrier < 0 ? rows.length : barrier).reverse().map(row => ({
+      taskId: String(row.taskId), runId: String(row.runId), user: String(row.user), reply: String(row.reply ?? "").trim(),
+      stopped: row.status === "stopped",
+      root: row.status === "completed" && row.taskId === taskId && row.kind === "matter" && row.attachments === "[]",
+      ordinary: row.kind === "followup" && String(row.requestId).startsWith("boss-instruct:" + taskId + ":")
+        && row.attachments === "[]",
+      inputTokens: Number(row.tokens ?? 0),
+    }));
+  }
+
   prepareGroupContext(input: {
     runId: string; channelId: string; agentId: string; providerId: string; cwd: string;
     scope: string; candidate?: ChannelSession; canResume: boolean; relay: boolean; retry?: boolean;
@@ -5539,16 +5585,16 @@ export class AgentStore {
 
   /** Commit the new binding and its counters with the completed run, never on session_bound alone. */
   private commitGroupContext(runId: string, channelId: string, agentId: string, attempt: GroupContextAttempt) {
-    const { prior, resumeSessionId, externalSessionId = resumeSessionId, cwd, providerId, ...state } = attempt;
+    const { prior, resumeSessionId, externalSessionId = resumeSessionId, cwd, providerId, matterId, ...state } = attempt;
     if (!externalSessionId?.trim() || Buffer.byteLength(externalSessionId) > 512 || !cwd?.trim()
       || Buffer.byteLength(cwd) > 2048 || !this.workspace.findProvider(providerId)) return;
-    const current = this.workspace.getActiveSession(channelId, agentId);
+    const current = this.workspace.getActiveSession(channelId, agentId, matterId);
     if (current?.id !== prior?.id || current?.externalSessionId !== prior?.externalSessionId
       || current?.updatedAt !== prior?.updatedAt) return;
     if (resumeSessionId && externalSessionId !== resumeSessionId) state.turns = 1;
-    const binding = this.workspace.upsertSession({ channelId, agentId, runtimeProviderId: providerId, externalSessionId, cwd });
+    const binding = this.workspace.upsertSession({ channelId, agentId, taskId: matterId, runtimeProviderId: providerId, externalSessionId, cwd });
     this.setRunExternalSession(runId, binding.externalSessionId);
-    this.event(runId, "group_context", { ...state, bindingId: binding.id });
+    this.event(runId, matterId ? "group_matter_context" : "group_context", { ...state, bindingId: binding.id });
   }
 
   markGroupReplySent(runId: string, channelId: string, agentId: string, text: string) {
@@ -5570,7 +5616,12 @@ export class AgentStore {
       if (!run) return;
       this.db.prepare("UPDATE tool_executions SET status = 'failed', error = ? WHERE run_id = ? AND status = 'running'")
         .run("执行结果未知。", runId);
-      if (groupContext && !run.background_task_id && !run.topic_id) {
+      if (groupContext?.matterId && run.background_task_id && status === "completed") {
+        const task = this.background.findTask(String(run.background_task_id));
+        if (task?.rootTaskId === groupContext.matterId && task.runId === runId && task.taskKind === "followup") {
+          this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
+        }
+      } else if (groupContext && !groupContext.matterId && !run.background_task_id && !run.topic_id) {
         if (status === "completed") {
           this.commitGroupContext(runId, String(run.channel_id), String(run.agent_id), groupContext);
         } else if (groupContext.resumeSessionId && groupContext.prior) {

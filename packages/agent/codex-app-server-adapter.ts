@@ -255,6 +255,8 @@ export interface CodexAppServerLaunchOptions {
   systemInstructions?: string;
   /** Per-turn user prompt sent in `turn/start` (without duplicating systemInstructions). */
   turnPrompt?: string;
+  /** Same per-turn context with the shorter request for an exact thread resume. */
+  resumedTurnPrompt?: string;
   /** Fallback full prompt used only if an older Codex binary rejects `developerInstructions`. */
   fullPrompt: string;
   extraMcpServers: readonly AgentMcpServerConfig[];
@@ -1991,8 +1993,11 @@ export async function runCodexViaAppServer(
       }
 
       // 3. Start turn and wait for turn/completed notification.
-      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnPrompt
-        ? turnPrompt
+      const turnText = resumedExistingThread && activeThreadId === request.resumeSessionId && options.resumedTurnPrompt
+        ? options.resumedTurnPrompt
+        : turnPrompt;
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnText
+        ? turnText
         : fullPrompt;
       const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
         || (request.resumeSessionId ? request.loadResumeFallbackContext?.()?.trim() : undefined));

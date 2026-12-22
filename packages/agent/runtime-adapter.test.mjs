@@ -1685,8 +1685,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   const reply = (result) => console.log(JSON.stringify({ jsonrpc: "2.0", id,
     ...(result ? { result } : { error: { code: -32000, message: "missing" } }) }));
   if (method === "initialize") reply({ protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } });
-  if (method === "session/resume") reply(params.sessionId === "known" && { sessionId: "known" });
-  if (method === "session/load") { lastLoad = params.sessionId; reply(lastLoad === "loadable" && {}); }
+  if (method === "session/resume") reply(["known", "mismatch"].includes(params.sessionId) && { sessionId: "known" });
+  if (method === "session/load") {
+    lastLoad = params.sessionId;
+    reply(lastLoad === "mismatch-load" ? { sessionId: "different" } : lastLoad === "loadable" && {});
+  }
   if (method === "session/new") reply(lastLoad !== "force-print" && { sessionId: "fresh" });
   if (method === "session/prompt") reply({ stopReason: "end_turn", text: params.sessionId + " " + params.prompt[0].text });
 }
@@ -1700,14 +1703,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       runId: resumeSessionId ?? "initial", channelId: "c", cwd: dir, taskDir: dir, agent: { id: "a" },
       provider: { id: "gemini-test", name: "test", kind: "cli_process", preset: "gemini",
         command, config: { resumeArgsTemplate: [] } },
-      prompt: "CURRENT_REQUEST", turnContext: "CURRENT_HINT", systemContext: "SYS", attachments: [],
+      prompt: "FULL_CURRENT_REQUEST", resumedPrompt: "SHORT_CURRENT_REQUEST",
+      turnContext: "CURRENT_HINT", systemContext: "SYS", attachments: [],
       resumeSessionId, resumeFallbackContext,
       loadResumeFallbackContext() { loads++; return "GROUP_EXCERPT"; },
       timeoutMs: 5_000, signal: new AbortController().signal, onPermissionRequest: async () => "rejected",
     }, e => events.push(e));
     assert.equal(events.at(-1).type, "completed", JSON.stringify(events.at(-1)));
     const text = events.at(-1).finalText;
-    assert.match(text, /CURRENT_HINT[\s\S]*CURRENT_REQUEST/);
+    const confirmed = ["known", "loadable", "fresh"].includes(resumeSessionId);
+    assert.match(text, confirmed ? /CURRENT_HINT[\s\S]*SHORT_CURRENT_REQUEST/ : /CURRENT_HINT[\s\S]*FULL_CURRENT_REQUEST/);
+    assert.doesNotMatch(text, confirmed ? /FULL_CURRENT_REQUEST/ : /SHORT_CURRENT_REQUEST/);
     assert.equal((text.match(/GROUP_EXCERPT/g) ?? []).length, loads);
     return { text, loads, statuses: events.filter(e => e.type === "session_resume_status").map(e => e.resumed) };
   };
@@ -1716,6 +1722,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     assert.equal(ok.loads, 0);
     assert.deepEqual(ok.statuses, sid ? [true] : []);
   }
+  for (const sid of ["mismatch", "mismatch-load"]) await launch(sid);
   const explicit = await launch("absent", "RESTORE");
   assert.equal(explicit.loads, 0);
   assert.match(explicit.text, /RESTORE\n\nCURRENT_HINT/);
@@ -2462,11 +2469,17 @@ rl.on("line", (line) => {
     lastMcpServers = msg.params?.mcpServers ?? [];
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-http-sess-1" } });
   } else if (msg.method === "session/resume") {
+    if (lastMethod === "session/resume") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "reload failed" } });
+      return;
+    }
     lastMethod = "session/resume";
     lastMcpServers = msg.params?.mcpServers ?? [];
     send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params?.sessionId } });
+  } else if (msg.method === "session/load") {
+    send({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "load failed" } });
   } else if (msg.method === "session/prompt") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMethod, lastMcpServers }) } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { text: JSON.stringify({ lastMethod, lastMcpServers, prompt: msg.params.prompt[0].text }) } });
   }
 });
 `, { mode: 0o755 });
@@ -2534,6 +2547,7 @@ rl.on("line", (line) => {
       provider: httpProvider,
       cwd: dir,
       prompt: `turn ${runId}`,
+      resumedPrompt: "SHORT_REQUEST",
       systemContext: "",
       attachments: [],
       ...(resumeSessionId ? { resumeSessionId } : {}),
@@ -2564,9 +2578,15 @@ rl.on("line", (line) => {
   // Turn 2: Resuming the SAME warm process with a rotated per-run token MUST call session/resume with the new Bearer token
   const t2 = await runHttpTurn("r2", "tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb", "acp-http-sess-1");
   assert.equal(t2.lastMethod, "session/resume");
+  assert.match(t2.prompt, /SHORT_REQUEST$/);
   assert.deepEqual(t2.lastMcpServers[0].headers, [
     { name: "Authorization", value: "Bearer tok_run_2_bbbbbbbbbbbbbbbbbbbbbbbb" },
   ]);
+
+  // A failed reload can reuse a worker but must not shorten that request.
+  const t3 = await runHttpTurn("r3", "tok_run_3", "acp-http-sess-1");
+  assert.match(t3.prompt, /turn r3$/);
+  assert.doesNotMatch(t3.prompt, /SHORT_REQUEST/);
 
   // Stdio fallback when ACP does not advertise mcpCapabilities.http
   const stdioProvider = {
