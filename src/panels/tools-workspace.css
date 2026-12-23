@@ -333,13 +333,24 @@
   gap: 12px;
 }
 
-.ktool-review-icon,
-.ktool-review-icon-fallback {
+.ktool-review-icon {
   width: 44px;
   height: 44px;
   border-radius: 10px;
   flex-shrink: 0;
   object-fit: cover;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  display: block;
+}
+
+.ktool-review-icon-fallback {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  flex-shrink: 0;
   border: 1px solid var(--keyline-surface-border);
   background: var(--keyline-surface-control);
   display: flex;

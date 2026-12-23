@@ -440,6 +440,7 @@ export interface KeylinePluginManifest {
   tagline: string;
   icon?: string;
   os?: readonly KeylinePluginOs[];
+  minAppVersion?: string;
   engines?: { keyline?: string };
   riskLevel: "standard" | "elevated";
   riskNotice?: string;
@@ -467,6 +468,8 @@ export interface KeylinePluginImportPreview {
   permissions: KeylinePluginPermission[];
   elevatedPermissions: KeylinePluginPermission[];
   os?: readonly KeylinePluginOs[];
+  minAppVersion?: string;
+  enginesKeyline?: string;
   riskLevel: "standard" | "elevated";
   riskNotice?: string;
   contributionSummary: {

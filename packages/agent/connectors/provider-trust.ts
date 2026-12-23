@@ -11,6 +11,55 @@ export const providerPins: readonly ProviderPin[] = [
     "id": "github",
     "slug": "keyline-github",
     "filename": "keyline-github.kplugin",
+    "sha256": "4301db673322ec17923264bf0ac937d528d029d4a420f80391eac1987c66a7ba",
+    "digest": "625b0b21a52be34ac1c8aa99dd65c64aea7896af328d10f051fa83ef4e3577f2"
+  },
+  {
+    "id": "feishu",
+    "slug": "keyline-feishu",
+    "filename": "keyline-feishu.kplugin",
+    "sha256": "51f548989872d3509dcfb5dd9e7d066cdfba8c31cddd9fcf3376b2edeae2a11e",
+    "digest": "5a11bf23ef1e66d2a1a0c669717f49801cfae2a7eb0b2c62d726526e87570259"
+  },
+  {
+    "id": "wechat",
+    "slug": "keyline-wechat",
+    "filename": "keyline-wechat.kplugin",
+    "sha256": "a8fd4898cfb0dee78ba898396bb62f197620603600edc397c1f44537299813b9",
+    "digest": "28754a02ab889835120f1657327f0a4a2a703341737ec80eee6aadc2ae54e36b"
+  },
+  {
+    "id": "wecom",
+    "slug": "keyline-wecom",
+    "filename": "keyline-wecom.kplugin",
+    "sha256": "46082d43edaa89eddfc75026377cace39c81ea6c02f6afee4a21621655d0d174",
+    "digest": "6ff14b972d521f3a362ad53de3c4e9bcff61e0d98886558e4073acd83b41c1c0"
+  },
+  {
+    "id": "dingtalk",
+    "slug": "keyline-dingtalk",
+    "filename": "keyline-dingtalk.kplugin",
+    "sha256": "6b6f5cec3d7dd8347f49950f07bdb27c20ef2439b11238ed215c802d5771a000",
+    "digest": "a5fc13c68ae15dd8e590940ade753bfc15d95954a010f28fa86d64536daf1370"
+  },
+  {
+    "id": "webhook",
+    "slug": "keyline-webhook",
+    "filename": "keyline-webhook.kplugin",
+    "sha256": "8005ebdc48cd8b556a985fe77f3e21d99332192eca475c2761b1d63f5beb6102",
+    "digest": "5b42cc56c756ee0b5d3d9614b62a8a73755f544f411a86e17e22a4d9133e33ef"
+  }
+];
+
+// Reviewed releases that may keep running in existing installations only.
+// New installs, automatic migrations and updates use providerPins above.
+export const historicalProviderPins: readonly ProviderPin[] = [
+  // Unified `keyline-<id>` releases with engines.keyline >=0.4.0 before raising
+  // the minimum host declaration to >=0.4.3.
+  {
+    "id": "github",
+    "slug": "keyline-github",
+    "filename": "keyline-github.kplugin",
     "sha256": "713348315fa286541a1d6cb590093c65ed5f3065277cfa12d68aeae18572f380",
     "digest": "00717c5a25ab3eae8872fcfa11c22d241b042984156659aedc19ddf458bb4884"
   },
@@ -48,12 +97,7 @@ export const providerPins: readonly ProviderPin[] = [
     "filename": "keyline-webhook.kplugin",
     "sha256": "00cdf836075fbd04fbadab4b50727057cfbc295fc542c14cef0957a04784ca43",
     "digest": "4c3a9eacb23df7f7cff59d167ce825d76f47d95f1c7b25090d546215e5e0f9cc"
-  }
-];
-
-// Reviewed releases that may keep running in existing installations only.
-// New installs, automatic migrations and updates use providerPins above.
-export const historicalProviderPins: readonly ProviderPin[] = [
+  },
   // Pre-unification official `keyline-provider-*` releases so existing
   // installations keep running seamlessly until upgraded to `keyline-<id>`.
   {
