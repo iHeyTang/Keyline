@@ -1,10 +1,10 @@
-name: Windows first-open candidate with desktop pet SVG fallback
+name: Windows first-open software rendering verification
 on:
   push:
-    branches: [ci/windows-first-open-v044-pet-svg]
+    branches: [ci/windows-first-open-v044-software-render-verified]
 
 concurrency:
-  group: windows-first-open-pet-svg-044
+  group: windows-first-open-software-render-verified-044
   cancel-in-progress: true
 
 permissions:
@@ -49,6 +49,7 @@ jobs:
       - run: npm run build
       - run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
       - name: Package the Windows x64 NSIS candidate
+        id: package_windows
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
       - name: Enable client-area animations on the disposable desktop
         shell: powershell
@@ -78,6 +79,7 @@ jobs:
           if (![ClientAreaMotion]::Enabled()) { throw 'Expected client area animations to be enabled' }
           Write-Host 'Client area animations verified enabled before first install'
       - name: Click the candidate installer through and capture its own first launch
+        id: graphical_verification
         shell: powershell
         timeout-minutes: 7
         run: |
@@ -93,7 +95,21 @@ jobs:
           $installer = $setup[0].FullName
           $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           try {
-            ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence -CaptureSeconds 42
+            ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence -CaptureSeconds 42 -ProbeOnboardingClick
+            $timeline = @(Get-Content -LiteralPath (Join-Path $evidence 'timeline.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+            $pet = $timeline | Where-Object kind -eq 'desktop-pet-window-visible' | Select-Object -First 1
+            if (!$pet) { throw 'Expected the startup desktop-pet window with the default profile.' }
+            $browser = $timeline | Where-Object {
+              $_.kind -eq 'webview-process-type' -and $_.keylineOwnedBrowser -and $_.gpuOff -and $_.softwareRasterizerOff
+            } | Select-Object -First 1
+            if (!$browser) { throw 'Expected both software rendering flags in the actual Keyline WebView2 browser process.' }
+            $navigation = $timeline | Where-Object kind -eq 'onboarding-tools-painted' | Select-Object -First 1
+            if (!$navigation -or $navigation.afterOpenMs -gt 12500 -or
+                !(Test-Path -LiteralPath (Join-Path $evidence 'onboarding-before-click.png')) -or
+                !(Test-Path -LiteralPath (Join-Path $evidence 'onboarding-after-click.png'))) {
+              throw 'Expected physical onboarding navigation before 12.5 seconds with both screenshots.'
+            }
+            Write-Host "Startup pet appeared at $($pet.afterOpenMs) ms. Onboarding painted at $($navigation.afterOpenMs) ms. Keyline WebView2 confirmed both rendering flags."
           } finally {
             New-Item -ItemType Directory -Path $evidence -Force | Out-Null
             [ordered]@{
@@ -105,17 +121,28 @@ jobs:
               productVersion = '0.4.4'
               installerStart = 'default graphical route'
               motion = 'client area animations enabled'
+              desktopPet = 'default startup enabled'
+              onboardingProbe = 'physical input and visible heading pixels'
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'candidate-provenance.json') -Encoding UTF8
           }
       - name: Upload graphical first-open evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-pet-svg
+          name: keyline-v044-windows-first-open-software-render-evidence
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
             ${{ runner.temp }}/keyline-v044-first-open/*.png
             ${{ runner.temp }}/keyline-v044-first-open/frames/*.png
           if-no-files-found: warn
+          retention-days: 1
+      - name: Upload the packaged NSIS candidate for a fresh-runner retry
+        if: always() && steps.package_windows.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: keyline-v044-windows-first-open-software-render-installer
+          path: ${{ env.NSIS_DIR }}/*-setup.exe
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 1

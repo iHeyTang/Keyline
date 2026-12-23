@@ -5,6 +5,7 @@ param(
   [Alias('EvidenceDir')][string]$OutputDirectory = (Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'),
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
+  [switch]$ProbeOnboardingClick,
   [switch]$EnableWebViewCdp
 )
 Set-StrictMode -Version Latest
@@ -179,6 +180,23 @@ public static class KeylineFirstOpen {
         }
         return result;
     }
+    public static int ChangedPixels(string before, string after, RECT screen, int left, int top, int right, int bottom) {
+        using (Bitmap first=new Bitmap(before))
+        using (Bitmap second=new Bitmap(after)) {
+            if (first.Size != second.Size) return -1;
+            Rectangle rect=Rectangle.FromLTRB(left-screen.Left,top-screen.Top,right-screen.Left,bottom-screen.Top);
+            Rectangle bounds=new Rectangle(Point.Empty,first.Size);
+            if (rect.Width<=0 || rect.Height<=0 || !bounds.Contains(rect)) return -1;
+            int changed=0;
+            for (int y=rect.Top; y<rect.Bottom; ++y) {
+                for (int x=rect.Left; x<rect.Right; ++x) {
+                    Color a=first.GetPixel(x,y), b=second.GetPixel(x,y);
+                    if (Math.Abs(a.R-b.R)+Math.Abs(a.G-b.G)+Math.Abs(a.B-b.B)>=90) ++changed;
+                }
+            }
+            return changed;
+        }
+    }
     static void ScanBlue(Bitmap image, IntPtr hwnd, PaintSample result) {
         double dpi=1; try { dpi=Math.Max(1.0,GetDpiForWindow(hwnd)/96.0); } catch(EntryPointNotFoundException) {}
         int centerX=image.Width/2, centerY=image.Height/2;
@@ -250,6 +268,93 @@ function Find-Button([IntPtr]$Hwnd, [string[]]$Names) {
   }
   return $null
 }
+function Find-OnboardingChoice([IntPtr]$Hwnd) {
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+  if ($null -eq $root) { return $null }
+  $buttonType = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  foreach ($element in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $buttonType)) {
+    $name = ([string]$element.Current.Name).Trim()
+    if (($name.StartsWith('Connect another AI tool', [StringComparison]::Ordinal) -or
+        $name.StartsWith('连接其他 AI 工具', [StringComparison]::Ordinal)) -and
+        $element.Current.IsEnabled -and !$element.Current.IsOffscreen) { return $element }
+  }
+  return $null
+}
+
+function Find-OnboardingToolsHeading([IntPtr]$Hwnd) {
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+  if ($null -eq $root) { return $null }
+  foreach ($name in @('Choose an AI tool', '选择 AI 工具')) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    $element = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+    if ($null -ne $element -and !$element.Current.IsOffscreen) { return $element }
+  }
+  return $null
+}
+
+function Invoke-OnboardingClickProbe($Workspace, [long]$AfterClick) {
+  $before = Join-Path $OutputDirectory 'onboarding-before-click.png'
+  $after = Join-Path $OutputDirectory 'onboarding-after-click.png'
+  $choice = $null
+  while ($clock.ElapsedMilliseconds -lt $AfterClick + 9000) {
+    try { $choice = Find-OnboardingChoice $Workspace.Hwnd } catch {
+      Write-Trace 'onboarding-uia-retry' @{ errorType=$_.Exception.GetType().Name; afterOpenMs=$clock.ElapsedMilliseconds-$AfterClick }
+    }
+    if ($null -ne $choice) { break }
+    Start-Sleep -Milliseconds 180
+  }
+  if ($null -eq $choice) {
+    Write-Trace 'onboarding-choice-missing' @{ afterOpenMs=$clock.ElapsedMilliseconds-$AfterClick }
+    [void][KeylineFirstOpen]::Capture($Workspace, $before, $false)
+    return $false
+  }
+  $bounds = $choice.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { return $false }
+  if ($null -ne (Find-OnboardingToolsHeading $Workspace.Hwnd)) { return $false }
+  $name = $choice.Current.Name
+  $x = [int][Math]::Round($bounds.X + $bounds.Width / 2)
+  $y = [int][Math]::Round($bounds.Y + $bounds.Height / 2)
+  $initial = [KeylineFirstOpen]::Capture($Workspace, $before, $false)
+  if (!$initial.Saved) { return $false }
+  [KeylineFirstOpen]::Click($Workspace.Hwnd, $x, $y)
+  $clickedAt = $clock.ElapsedMilliseconds
+  Write-Trace 'onboarding-choice-clicked' @{ name=$name; x=$x; y=$y; pid=$Workspace.ProcessId;
+    afterOpenMs=$clickedAt-$AfterClick; before=$initial.Saved }
+
+  $headingSeen = $false
+  $changed = -1
+  while ($clock.ElapsedMilliseconds -lt $AfterClick + 12500) {
+    $heading = $null
+    try { $heading = Find-OnboardingToolsHeading $Workspace.Hwnd } catch {
+      Write-Trace 'onboarding-uia-retry' @{ errorType=$_.Exception.GetType().Name; afterOpenMs=$clock.ElapsedMilliseconds-$AfterClick }
+    }
+    if ($null -ne $heading) {
+      $headingSeen = $true
+      $headingBounds = $heading.Current.BoundingRectangle
+      if (!$headingBounds.IsEmpty -and $headingBounds.Width -gt 0 -and $headingBounds.Height -gt 0) {
+        $current = [KeylineFirstOpen]::Capture($Workspace, $after, $false)
+        if ($current.Saved) {
+          $changed = [KeylineFirstOpen]::ChangedPixels($before, $after, $Workspace.ClientScreen,
+            [int][Math]::Floor($headingBounds.Left), [int][Math]::Floor($headingBounds.Top),
+            [int][Math]::Ceiling($headingBounds.Right), [int][Math]::Ceiling($headingBounds.Bottom))
+          if ($changed -ge 40) {
+            Write-Trace 'onboarding-tools-painted' @{ heading=$heading.Current.Name; changedHeadingPixels=$changed;
+              afterOpenMs=$clock.ElapsedMilliseconds-$AfterClick; afterInputMs=$clock.ElapsedMilliseconds-$clickedAt; after=$current.Saved }
+            return $true
+          }
+        }
+      }
+    }
+    Start-Sleep -Milliseconds 180
+  }
+  [void][KeylineFirstOpen]::Capture($Workspace, $after, $false)
+  Write-Trace 'onboarding-tools-not-painted' @{ headingSeen=$headingSeen; changedHeadingPixels=$changed;
+    afterOpenMs=$clock.ElapsedMilliseconds-$AfterClick }
+  return $false
+}
+
 function Clean-ControlName([string]$Name) {
   return ($Name -replace '\s*\(&[A-Za-z]\)', '' -replace '&','').Trim()
 }
@@ -286,9 +391,9 @@ function Find-NsisWindow([int]$InstallerPid) {
 }
 function Set-StartupPetControl {
   if ($env:KEYLINE_QA_DISABLE_STARTUP_PET -ne '1') { return }
-  if (Test-Path -LiteralPath $profile) { throw 'This comparison requires a fresh Keyline profile before launch' }
-  New-Item -ItemType Directory -Path $profile | Out-Null
-  [IO.File]::WriteAllText((Join-Path $profile 'desktop-pet.json'), '{"showOnStartup":false}')
+  if (Test-Path -LiteralPath $appProfile) { throw 'This comparison requires a fresh Keyline profile before launch' }
+  New-Item -ItemType Directory -Path $appProfile | Out-Null
+  [IO.File]::WriteAllText((Join-Path $appProfile 'desktop-pet.json'), '{"showOnStartup":false}')
   Write-Trace 'startup-pet-test-setting' @{ enabled=$false }
 }
 function Run-NsisWizard([int]$InstallerPid) {
@@ -478,6 +583,8 @@ $nodeSeen = $false
 $dbSeen = $false
 $bridgeSeen = $false
 $windowSeen = $false
+$onboardingProbeStarted = $false
+$onboardingProbePassed = $false
 $reportedPet = $false
 $previousBlue = $false
 $frame = 0
@@ -492,13 +599,18 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
     $procList = @(Get-Process -Name 'keyline','keyline-node','msedgewebview2' -ErrorAction SilentlyContinue)
     $app = @($procList | Where-Object ProcessName -eq 'keyline')
     $sidecar = @($procList | Where-Object ProcessName -eq 'keyline-node')
-    if (!$typesCaptured -and $frameStart -ge $afterClick + 7000) {
+    if (!$typesCaptured -and $frameStart -ge $afterClick + 13000) {
       $typesCaptured = $true
       foreach ($v in @($procList | Where-Object ProcessName -eq 'msedgewebview2')) {
         $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
         if ($details) {
           $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
-          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)' }
+          $appIds = @($app | Select-Object -ExpandProperty Id)
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick;
+            keylineOwnedBrowser=($role -eq 'browser' -and $details.ParentProcessId -in $appIds);
+            gpuOff=$details.CommandLine -match '(?:^|\s)--disable-gpu(?:\s|$)';
+            compositingOff=$details.CommandLine -match '(?:^|\s)--disable-gpu-compositing(?:\s|$)';
+            softwareRasterizerOff=$details.CommandLine -match '(?:^|\s)--disable-software-rasterizer(?:\s|$)' }
         }
       }
     }
@@ -552,6 +664,10 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
       Write-Trace 'blue-stripe-candidate-visible' @{ frame=$frame; afterOpenMs=$frameStart-$afterClick }
     }
     $previousBlue = $pic.BlueRun -gt 0
+    if ($ProbeOnboardingClick -and !$onboardingProbeStarted -and $frameStart -ge $afterClick + 7000) {
+      $onboardingProbeStarted = $true
+      $onboardingProbePassed = Invoke-OnboardingClickProbe $workspace $afterClick
+    }
   }
   $sleep = $FrameIntervalMs - ($clock.ElapsedMilliseconds - $frameStart)
   if ($sleep -gt 0) { Start-Sleep -Milliseconds $sleep }
@@ -565,4 +681,5 @@ if (-not $windowSeen) {
 $installed = Get-Item -LiteralPath $appPath
 if ($installed.VersionInfo.ProductVersion -ne '0.4.4') { throw "Unexpected installed ProductVersion $($installed.VersionInfo.ProductVersion)." }
 Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; desktopPetWindowSeen=$reportedPet; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
+if ($ProbeOnboardingClick -and !$onboardingProbePassed) { throw 'Could not verify early onboarding navigation in the physical window.' }
 Write-Host "Saved graphical Windows installer and first-open evidence in $OutputDirectory"
