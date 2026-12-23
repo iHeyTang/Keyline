@@ -31,10 +31,10 @@ import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function setupEngine(t) {
-  const { dir } = createTemporaryDirectory(t, "kl-slim-host-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-slim-host-");
   const store = new AgentStore(join(dir, "state"));
   const engine = new AgentEngine(store, async () => ({}), () => {});
-  t.after(async () => {
+  onCleanup(async () => {
     await engine.close();
     store.close();
   });
@@ -153,7 +153,7 @@ test("compact autonomy protocol and focusedCoding MCP catalog cut token overhead
     assert.ok(compact.includes(marker), `compact protocol missing ${marker}`);
   }
 
-  const { dir } = createTemporaryDirectory(t, "kl-mcp-focus-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-mcp-focus-");
   const workspace = join(dir, "repo");
   mkdirSync(workspace, { recursive: true });
   const store = new AgentStore(join(dir, "state"));
@@ -175,7 +175,7 @@ test("compact autonomy protocol and focusedCoding MCP catalog cut token overhead
       cancel: () => ({ cancelled: true }),
     },
   });
-  t.after(async () => {
+  onCleanup(async () => {
     await bridge.close();
     store.close();
   });
@@ -598,14 +598,14 @@ test("Pi harness honors explicit reasoningEffort override in upstream request pa
 test("AcpLocalAdapter wraps non-native-sandbox ACP engines with macOS Seatbelt and isolates pool by safetyMode", {
   skip: !isMacOsSandboxAvailable(),
 }, async (t) => {
-  const { dir } = createTemporaryDirectory(t, "kl-acp-sandbox-");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-acp-sandbox-");
   const workspace = join(dir, "workspace");
   const deniedDir = join(dir, "denied-secrets");
   mkdirSync(workspace, { recursive: true });
   mkdirSync(deniedDir, { recursive: true });
   writeFileSync(join(deniedDir, "secret.txt"), "TOP_SECRET_VALUE", "utf8");
   const homeEscapePath = join(homedir(), `.keyline-acp-sandbox-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`);
-  t.after(() => {
+  onCleanup(() => {
     rmSync(homeEscapePath, { force: true });
   });
 
@@ -663,7 +663,7 @@ rl.on("line", (line) => {
   );
 
   const adapter = new AcpLocalAdapter();
-  t.after(() => adapter.dispose());
+  onCleanup(() => adapter.dispose());
 
   const invoke = async (preset, safetyMode, extraArgs = []) => {
     const events = [];
