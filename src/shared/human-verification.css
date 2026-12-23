@@ -19,7 +19,7 @@
   background: transparent;
   font-size: 13px;
   font-weight: 500;
-  color: var(--keyline-accent, #2563eb);
+  color: var(--keyline-text-primary, #18191c);
   cursor: pointer;
 }
 
