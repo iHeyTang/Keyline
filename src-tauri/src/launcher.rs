@@ -4722,7 +4722,6 @@ pub fn run() {
             agent::agent_memory_delete,
             agent::agent_artifact_get,
             agent::agent_artifact_read,
-            agent::agent_artifact_has_qr,
             agent::agent_artifact_save,
             agent::agent_artifact_open,
             agent::agent_artifact_copy_file,
