@@ -28,6 +28,7 @@ import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
 import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fence.ts";
 import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
+import { getClipboardFiles } from "../../shared/clipboard-files.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
 import {
@@ -701,7 +702,7 @@ export function MobileComposer({
   hintText?: string;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
   onStop?: () => void;
-  onUploadFiles: (files: FileList) => Promise<MobileUploadedAttachment[]>;
+  onUploadFiles: (files: FileList | File[]) => Promise<MobileUploadedAttachment[]>;
 }) {
   const { tr } = useI18n();
   const showNotice = useNotice();
@@ -826,6 +827,25 @@ export function MobileComposer({
             value={text}
             disabled={disabled}
             onChange={(e) => edit({ text: e.target.value })}
+            onPaste={(e) => {
+              if (disabled || uploading) return;
+              const pastedFiles = getClipboardFiles(e.clipboardData);
+              if (!pastedFiles.length) return;
+              e.preventDefault();
+              setUploading(true);
+              void onUploadFiles(pastedFiles)
+                .then((uploaded) => {
+                  if (uploaded.length > 0) {
+                    setAttachments((prev) => [...prev, ...uploaded].slice(0, 6));
+                  }
+                })
+                .catch((err) => {
+                  showNotice(err instanceof Error ? err.message : tr("上传附件失败", "Failed to upload attachment"), { tone: "error" });
+                })
+                .finally(() => {
+                  setUploading(false);
+                });
+            }}
           />
         </div>
 

@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
@@ -106,7 +106,7 @@ const TEXT_PREVIEW_BYTES = 256 * 1024;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
 
 function supportsNativeVideoPoster(name: string): boolean {
-  return isTauri() && !/\.(?:webm|ogv)$/i.test(name);
+  return isTauri() && /\.(?:mp4|m4v|mov|3gp)$/i.test(name);
 }
 
 interface MediaDimensions {
@@ -398,6 +398,143 @@ function CopyTextAction({
             ? tr("复制失败", "Copy failed")
             : tr("复制", "Copy")}
     </Button>
+  );
+}
+
+function CopyFileAction({
+  fileName,
+  kind,
+  compact = false,
+  tooltipPlacement = "down",
+  status,
+  onCopy,
+}: {
+  fileName: string;
+  kind: ArtifactPreviewKind;
+  compact?: boolean;
+  tooltipPlacement?: "up" | "down";
+  status: CopyTextStatus;
+  onCopy: (event: MouseEvent<HTMLButtonElement>) => void;
+}) {
+  const { tr } = useI18n();
+  const copied = status === "copied";
+  const copying = status === "copying";
+  const errored = status === "error";
+  const defaultLabel = kind === "video"
+    ? tr("复制视频", "Copy video")
+    : kind === "image"
+      ? tr("复制图片", "Copy image")
+      : tr("复制文件", "Copy file");
+  const tooltip = copying
+    ? tr("正在复制…", "Copying…")
+    : copied
+      ? tr("已复制到剪贴板", "Copied to clipboard")
+      : errored
+        ? tr("复制失败，请重试", "Copy failed, please retry")
+        : defaultLabel;
+  const ariaLabel = copying
+    ? tr("正在复制 {fileName}", "Copying {fileName}", { fileName })
+    : copied
+      ? tr("已复制 {fileName}", "Copied {fileName}", { fileName })
+      : errored
+        ? tr("复制失败，请重试", "Copy failed, please retry")
+        : `${defaultLabel} ${fileName}`;
+
+  if (compact) {
+    return (
+      <Tooltip content={tooltip} placement={tooltipPlacement} renderAnchor={(props) => (
+        <Button
+          {...props}
+          iconOnly
+          variant="text"
+          className="agent-file-copy-btn"
+          data-copied={copied || undefined}
+          data-copy-error={errored || undefined}
+          aria-label={ariaLabel}
+          disabled={copying}
+          onClick={onCopy}
+        >
+          <CopyGlyph copied={copied} />
+        </Button>
+      )} />
+    );
+  }
+
+  return (
+    <Button
+      variant="glass"
+      size="small"
+      className="agent-file-copy-btn"
+      data-copied={copied || undefined}
+      data-copy-error={errored || undefined}
+      aria-label={ariaLabel}
+      disabled={copying}
+      onClick={onCopy}
+    >
+      <CopyGlyph copied={copied} />
+      {copying
+        ? tr("复制中…", "Copying…")
+        : copied
+          ? tr("已复制", "Copied")
+          : errored
+            ? tr("复制失败", "Copy failed")
+            : tr("复制", "Copy")}
+    </Button>
+  );
+}
+
+function CopyArtifactFile({
+  file,
+  compact = false,
+  tooltipPlacement = "up",
+}: {
+  file: AgentArtifactFile;
+  compact?: boolean;
+  tooltipPlacement?: "up" | "down";
+}) {
+  const [status, setStatus] = useState<CopyTextStatus>("idle");
+  const timerRef = useRef<number | null>(null);
+  const kind = detectArtifactPreviewKind(file);
+
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+
+  if (!isTauri()) return null;
+
+  async function handleCopy(event: MouseEvent<HTMLButtonElement>) {
+    event.stopPropagation();
+    if (status === "copying") return;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    setStatus("copying");
+    try {
+      await invoke("agent_artifact_copy_file", { id: file.id });
+      setStatus("copied");
+      timerRef.current = window.setTimeout(() => {
+        setStatus("idle");
+        timerRef.current = null;
+      }, 1500);
+    } catch {
+      setStatus("error");
+      timerRef.current = window.setTimeout(() => {
+        setStatus("idle");
+        timerRef.current = null;
+      }, 2000);
+    }
+  }
+
+  return (
+    <CopyFileAction
+      fileName={file.name}
+      kind={kind}
+      compact={compact}
+      tooltipPlacement={tooltipPlacement}
+      status={status}
+      onCopy={(event) => { void handleCopy(event); }}
+    />
   );
 }
 
@@ -1470,6 +1607,7 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className="agent-media-bar-actions">
+            <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact />
           </div>
         </div>
@@ -1495,6 +1633,7 @@ function InlineMediaArtifactCard({
                 <ExpandGlyph />
               </Button>
             )} />
+            <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact />
           </div>
         </div>
@@ -1560,6 +1699,7 @@ function InlineMediaArtifactCard({
         </button>
         <div className="agent-media-bar-actions">
           <ArtifactExtensionButton artifact={artifact} />
+          <CopyArtifactFile file={artifact} compact />
           <SaveArtifact file={artifact} compact />
         </div>
       </div>
@@ -1719,6 +1859,9 @@ export function AgentArtifactPreview({
       convertLegacyDocHtml={isTauri()
         ? () => invoke<string>("agent_artifact_preview_html", { id: artifact.id })
         : undefined}
+      onCopyFile={isTauri()
+        ? () => invoke<void>("agent_artifact_copy_file", { id: artifact.id })
+        : undefined}
       headerActions={<>
         <OpenExternalArtifact file={artifact} compact={compact} />
         <SaveArtifact file={artifact} compact={compact} tooltipPlacement="down" />
@@ -1766,6 +1909,9 @@ export function WorkspaceFilePreview({
       readTextSlice={(length) => readWorkspaceFileSliceRpc(target, 0, length)}
       convertLegacyDocHtml={isTauri()
         ? () => invoke<string>("agent_workspace_preview_html", workspaceCommandPayload(target))
+        : undefined}
+      onCopyFile={isTauri()
+        ? () => invoke<void>("agent_workspace_copy_file", workspaceCommandPayload(target))
         : undefined}
       headerActions={<WorkspaceFileActions target={target} compact={compact} />}
       onOpenLink={onOpenLink}
@@ -2112,6 +2258,11 @@ export function DraftAttachmentPreview({
       loadBlob={loadBlob}
       loadBytes={loadBytes}
       readTextSlice={readTextSlice}
+      onCopyFile={hasArtifactRef
+        ? () => invoke<void>("agent_artifact_copy_file", { id: target.artifactId! })
+        : hasContextGrant
+          ? () => invoke<void>("agent_draft_attachment_copy", { contextId: target.contextId!, id: nativeId })
+          : undefined}
       headerActions={combinedHeaderActions}
       onOpenLink={onOpenLink ?? (() => {})}
     />
@@ -2250,6 +2401,7 @@ function FilePreviewCore({
   loadBytes,
   readTextSlice,
   convertLegacyDocHtml,
+  onCopyFile,
   headerActions,
   onOpenLink,
 }: {
@@ -2265,6 +2417,7 @@ function FilePreviewCore({
   loadBytes: (signal: AbortSignal) => Promise<Uint8Array>;
   readTextSlice: (length: number) => Promise<{ base64: string; nextOffset: number | null }>;
   convertLegacyDocHtml?: () => Promise<string>;
+  onCopyFile?: () => Promise<void>;
   headerActions: ReactNode;
   onOpenLink(href: string): void;
 }) {
@@ -2614,6 +2767,44 @@ function FilePreviewCore({
   }, [isJsonLike, effectivePreview]);
 
   const canCopyText = effectivePreview?.kind === "text" && effectivePreview.text.length > 0;
+  const canCopyFile = !canCopyText && Boolean(onCopyFile) && isTauri();
+  const onCopyFileRef = useRef(onCopyFile);
+  onCopyFileRef.current = onCopyFile;
+
+  const handleCopyFile = useCallback(async () => {
+    const copyFn = onCopyFileRef.current;
+    if (!copyFn || copyStatus === "copying") return;
+    copyAbortRef.current?.abort();
+    const controller = new AbortController();
+    copyAbortRef.current = controller;
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopyStatus("copying");
+    try {
+      await copyFn();
+      if (controller.signal.aborted) return;
+      setCopiedPartial(false);
+      setCopyStatus("copied");
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        copyResetTimerRef.current = null;
+      }, 1500);
+    } catch {
+      if (controller.signal.aborted) return;
+      setCopiedPartial(false);
+      setCopyStatus("error");
+      copyResetTimerRef.current = window.setTimeout(() => {
+        setCopyStatus("idle");
+        copyResetTimerRef.current = null;
+      }, 2000);
+    } finally {
+      if (copyAbortRef.current === controller) {
+        copyAbortRef.current = null;
+      }
+    }
+  }, [copyStatus]);
 
   const handleCopyText = useCallback(async () => {
     if (effectivePreview?.kind !== "text" || effectivePreview.text.length === 0) return;
@@ -2844,6 +3035,18 @@ function FilePreviewCore({
               status={copyStatus}
               copiedPartial={copiedPartial}
               onCopy={() => { void handleCopyText(); }}
+            />
+          )}
+          {canCopyFile && (
+            <CopyFileAction
+              fileName={name}
+              kind={kind}
+              compact={compact}
+              status={copyStatus}
+              onCopy={(event) => {
+                event.stopPropagation();
+                void handleCopyFile();
+              }}
             />
           )}
           {headerActions}

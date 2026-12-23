@@ -37,7 +37,7 @@ const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
 });
 import { stageFileViaTauriChunks } from "./workspace-window-helpers";
 import { DraftAttachmentPreview, FileTypeIcon } from "./AgentArtifactPreview";
-import { detectArtifactPreviewKind } from "./artifact-preview-model";
+import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import type {
   AgentProfile, ApprovalRequest, Channel, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
@@ -61,7 +61,12 @@ import {
   matchPlaybookQuery,
   playbookSlashLabel,
 } from "../../packages/agent/composer-commands.ts";
-import { getClipboardImage } from "../shared/clipboard-image";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import {
   inspectClipboardPreview,
   type ClipboardPreview,
@@ -297,7 +302,7 @@ function formatBytesCompact(bytes: number): string {
 }
 
 async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<LauncherAttachment> {
-  const mime = file.type || (/\.(png|jpe?g|gif|webp)$/i.test(file.name) ? "image/png" : "application/octet-stream");
+  const mime = inferPreviewMimeType({ name: file.name, mimeType: file.type });
   const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
   let contextId: string | undefined;
   let nativeId: string | undefined;
@@ -2121,22 +2126,56 @@ export function Launcher() {
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
-    const pastedImg = getClipboardImage(event.clipboardData);
-    if (!pastedImg) return;
+    const domFiles = getClipboardFiles(event.clipboardData);
+    const attachDomFiles = (files: File[]) => {
+      if (files.some((file) => !file.size)) {
+        setFeedback({ tone: "error", text: tr("不能添加空文件。", "Cannot add empty files.") });
+        return;
+      }
+      if (materialPicker) return;
+      if (attachments.length + files.length > MAX_ATTACHMENTS) {
+        setFeedback({ tone: "error", text: tr("最多添加 {n} 个附件，请移除部分文件。", "Remove a file first. Limit: {n}.", { n: MAX_ATTACHMENTS }) });
+        return;
+      }
+      void Promise.all(files.map((file) => fileToAttachment(file, "paste"))).then((loaded) => {
+        appendAttachments(attachments, loaded);
+      }).catch(() => {
+        setFeedback({ tone: "error", text: tr("无法读取粘贴的文件。", "Unable to read the pasted file.") });
+      });
+    };
+
+    if (!isTauri()) {
+      if (!domFiles.length) return;
+      event.preventDefault();
+      attachDomFiles(domFiles);
+      return;
+    }
+
     event.preventDefault();
-    if (!pastedImg.size) {
-      setFeedback({ tone: "error", text: tr("粘贴的图片为空。", "The pasted image is empty.") });
-      return;
-    }
-    if (materialPicker) return;
-    if (attachments.length >= MAX_ATTACHMENTS) {
-      setFeedback({ tone: "error", text: tr("最多添加 {n} 个附件，请移除部分文件。", "Remove a file first. Limit: {n}.", { n: MAX_ATTACHMENTS }) });
-      return;
-    }
-    void fileToAttachment(pastedImg, "paste").then((att) => {
-      appendAttachments(attachments, [att]);
-    }).catch(() => {
-      setFeedback({ tone: "error", text: tr("无法读取粘贴的图片。", "Unable to read the pasted image.") });
+    const targetEl = event.currentTarget;
+    const plainText = event.clipboardData.getData("text/plain");
+    const originals = attachments;
+    const remaining = Math.max(0, MAX_ATTACHMENTS - originals.length);
+    void resolvePastedContent({
+      isTauri: true,
+      limit: remaining,
+      domFiles,
+      plainText,
+      readNativeClipboardFiles: (limit) =>
+        invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+    }).then((outcome) => {
+      if (outcome.kind === "native_files") {
+        if (materialPicker) return;
+        appendAttachments(originals, outcome.files.map((item) => ({ ...droppedToAttachment(item), source: "paste" as const })));
+      } else if (outcome.kind === "error") {
+        setFeedback({ tone: "error", text: outcome.message });
+      } else if (outcome.kind === "dom_files") {
+        attachDomFiles(outcome.files);
+      } else if (outcome.kind === "text") {
+        insertPlainTextIntoEditable(targetEl, outcome.text, (nextText) => {
+          setText(nextText);
+        });
+      }
     });
   };
 

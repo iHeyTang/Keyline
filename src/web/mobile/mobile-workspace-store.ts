@@ -174,7 +174,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return switching.current;
   }, [reader, applyBundle, bridge.workstation?.deviceId, organizations, refreshWorkspace, showToast, tr]);
 
-  const uploadFiles = useCallback(async (files: FileList): Promise<MobileUploadedAttachment[]> => {
+  const uploadFiles = useCallback(async (files: FileList | File[]): Promise<MobileUploadedAttachment[]> => {
     const out: MobileUploadedAttachment[] = [];
     for (const file of Array.from(files).slice(0, 6)) {
       const mimeType = file.type || "application/octet-stream";
