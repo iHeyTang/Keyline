@@ -93,6 +93,27 @@ public static class KeylineFirstOpen {
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
 
+    [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, uint threadId);
+    [DllImport("kernel32.dll")] static extern int GetThreadDescription(IntPtr thread, out IntPtr text);
+    [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+
+    public static string ThreadName(uint threadId) {
+        const uint ThreadQueryLimitedInformation = 0x0800;
+        IntPtr thread = OpenThread(ThreadQueryLimitedInformation, false, threadId);
+        if (thread == IntPtr.Zero) return null;
+        IntPtr text = IntPtr.Zero;
+        try {
+            if (GetThreadDescription(thread, out text) < 0 || text == IntPtr.Zero) return null;
+            return Marshal.PtrToStringUni(text);
+        } catch (EntryPointNotFoundException) {
+            return null;
+        } finally {
+            if (text != IntPtr.Zero) LocalFree(text);
+            CloseHandle(thread);
+        }
+    }
+
     public static int NativeCheckboxState(IntPtr hwnd) {
         return SendMessage(hwnd, 0x00f0, IntPtr.Zero, IntPtr.Zero).ToInt32();
     }
@@ -443,6 +464,52 @@ $frame = 0
 $db = Join-Path $appProfile 'agent\agent.sqlite'
 $bridge = Join-Path $appProfile 'agent\cli-bridge.json'
 $nextPoll = 0L
+$nextGpuThreadSample = $afterClick + 5000
+$gpuPids = @()
+$gpuSnapshots = @{}
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+
+function Find-KeylineWebViewGpu([int[]]$AppPids, [int]$SessionId, [long]$AfterOpenMs) {
+  $start = $clock.ElapsedMilliseconds
+  try {
+    $instances = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='msedgewebview2.exe' AND SessionId=$SessionId" `
+      -Property ProcessId,ParentProcessId,CommandLine -ErrorAction Stop)
+  } catch {
+    Write-Trace 'gpu-process-role-query-failed' @{ afterOpenMs=$AfterOpenMs; errorType=$_.Exception.GetType().Name }
+    return
+  }
+  $browserPids = @($instances | Where-Object { $_.ParentProcessId -in $AppPids } | ForEach-Object { $_.ProcessId })
+  $gpu = @($instances | Where-Object {
+    $_.ParentProcessId -in $browserPids -and $_.CommandLine -match '(?:^|\s)--type=gpu-process(?:\s|$)'
+  } | ForEach-Object { @{ pid=[int]$_.ProcessId; role='gpu-process' } })
+  Write-Trace 'gpu-process-role-query' @{ afterOpenMs=$AfterOpenMs; roots=$browserPids.Count; gpu=$gpu; costMs=$clock.ElapsedMilliseconds-$start }
+  return $gpu | ForEach-Object { $_.pid }
+}
+
+function Write-GpuThreadSample([Diagnostics.Process]$Process, [long]$AfterOpenMs, [hashtable]$Snapshots) {
+  $start = $clock.ElapsedMilliseconds
+  try { $threads = @($Process.Threads | ForEach-Object { $_ }) } catch { return }
+  $previous = $Snapshots[$Process.Id]
+  $totalByThread = @{}
+  $samples = @(foreach ($thread in $threads) {
+    try { $cpuMs = [long]$thread.TotalProcessorTime.TotalMilliseconds } catch { continue }
+    $tid = $thread.Id
+    $totalByThread[$tid] = $cpuMs
+    $deltaMs = $null
+    if ($null -ne $previous -and $previous.totals.ContainsKey($tid) -and $previous.totals[$tid] -le $cpuMs) {
+      $deltaMs = $cpuMs - $previous.totals[$tid]
+    }
+    [pscustomobject]@{ tid=$tid; cpuMs=$cpuMs; deltaMs=$deltaMs }
+  })
+  $sampleIntervalMs = if ($null -ne $previous) { $AfterOpenMs - $previous.afterOpenMs } else { $null }
+  $Snapshots[$Process.Id] = @{ totals=$totalByThread; afterOpenMs=$AfterOpenMs }
+  $hotThreads = @($samples | Sort-Object -Property deltaMs,cpuMs -Descending | Select-Object -First 5 | ForEach-Object {
+    $name = [KeylineFirstOpen]::ThreadName([uint32]$_.tid)
+    @{ tid=$_.tid; name=$name; cpuMs=$_.cpuMs; deltaMs=$_.deltaMs }
+  })
+  Write-Trace 'gpu-thread-cpu' @{ afterOpenMs=$AfterOpenMs; pid=$Process.Id; threadCount=$threads.Count;
+    readCount=$samples.Count; intervalMs=$sampleIntervalMs; hotThreads=$hotThreads; costMs=$clock.ElapsedMilliseconds-$start }
+}
 
 while ($clock.ElapsedMilliseconds -lt $deadline) {
   $frameStart = $clock.ElapsedMilliseconds
@@ -474,6 +541,15 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
       @{ name=$_.ProcessName; pid=$_.Id; cpuMs=$cpuMs }
     })
     Write-Trace 'process-cpu' @{ process=$processVitals; afterOpenMs=$frameStart-$afterClick }
+    if ($frameStart -ge $nextGpuThreadSample -and $app.Count) {
+      $runningGpu = @($procList | Where-Object { $_.ProcessName -eq 'msedgewebview2' -and $_.Id -in $gpuPids })
+      if ($runningGpu.Count -ne $gpuPids.Count -or !$runningGpu.Count) {
+        $gpuPids = @(Find-KeylineWebViewGpu @($app | Select-Object -ExpandProperty Id) $sessionId ($frameStart-$afterClick))
+        $runningGpu = @($procList | Where-Object { $_.ProcessName -eq 'msedgewebview2' -and $_.Id -in $gpuPids })
+      }
+      foreach ($gpu in $runningGpu) { Write-GpuThreadSample $gpu ($clock.ElapsedMilliseconds-$afterClick) $gpuSnapshots }
+      $nextGpuThreadSample = $frameStart + 1500
+    }
     $nextPoll = $frameStart + 333
   }
   $workspace = Find-AppWindow 'keyline' $workspaceTitle

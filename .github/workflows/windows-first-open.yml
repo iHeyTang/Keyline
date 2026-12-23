@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first open with sparse screenshots
+name: Keyline 0.4.4 first open WebView2 GPU threads
 on:
   push:
-    branches: [ci/windows-first-open-v044-sparse]
+    branches: [ci/windows-first-open-v044-threads]
 
 concurrency:
-  group: windows-first-open-044-sparse
+  group: windows-first-open-044-threads
   cancel-in-progress: true
 
 permissions:
@@ -59,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-sparse
+          name: keyline-v044-windows-first-open-threads
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
