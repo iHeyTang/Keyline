@@ -53,7 +53,7 @@ test("resolveRuntimeHostProfile classifies native-sandbox CLIs, builtin Pi, and 
   for (const preset of ["agy", "opencode", "hermes", "copilot", "grok", "qwen", "kimi", "codebuddy", "cursor", "custom"]) {
     const profile = resolveRuntimeHostProfile({ id: `rt:${preset}`, preset, kind: "acp_local", command: preset });
     assert.equal(profile.sandboxTier, "host_sandbox_fallback", preset);
-    assert.equal(profile.injectDetourInspectionTool, true, preset);
+    assert.equal(profile.injectDetourInspectionTool, false, preset);
     assert.equal(profile.needsHostOsSandbox, true, preset);
   }
 });
@@ -236,7 +236,7 @@ test("compact autonomy protocol and focusedCoding MCP catalog cut token overhead
   assert.ok(Array.isArray(teamPayload.agents ?? teamPayload));
 });
 
-test("real AgentEngine drops workspace_read_command for Codex/Claude, keeps it for fallback ACPs, and passes reasoningEffort", async (t) => {
+test("real AgentEngine retires default workspace_read_command across Codex and external ACPs, and passes reasoningEffort", async (t) => {
   const { dir, store, engine } = setupEngine(t);
   const repoDir = join(dir, "sample-repo");
   mkdirSync(join(repoDir, ".git"), { recursive: true });
@@ -329,13 +329,11 @@ test("real AgentEngine drops workspace_read_command for Codex/Claude, keeps it f
   assert.equal(codexQa.grant.workspaceTemporaryFiles, true);
   assert.match(codexQa.launch.systemContext, /workspace_create_temp_file/);
 
-  // 5. Fallback ACP engine (AGY) keeps workspace_read_command on macOS AND still benefits from focusedCoding slimming
+  // 5. External ACP engine (AGY) also drops default workspace_read_command detour and gets focusedCoding slimming
   const agyCoding = await runMatter(agyAgent, "优化 packages/agent/runtime-adapter.ts 的连接池");
   assert.equal(agyCoding.grant.hotContext?.focusedCoding, true);
-  if (isMacOsSandboxAvailable()) {
-    assert.equal(agyCoding.grant.workspaceInspection, true);
-    assert.match(agyCoding.launch.systemContext, /workspace_read_command/);
-  }
+  assert.equal(Boolean(agyCoding.grant.workspaceInspection), false);
+  assert.doesNotMatch(agyCoding.launch.systemContext, /workspace_read_command/);
 });
 
 test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and AGY", () => {
@@ -395,6 +393,26 @@ test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and
   const agyEffortIdx = agyMedium.indexOf("--effort");
   assert.ok(agyEffortIdx >= 0);
   assert.equal(agyMedium[agyEffortIdx + 1], "medium");
+
+  const agyOff = buildCliProcessArgs({
+    executable: "/usr/local/bin/agy",
+    provider: { preset: "agy", command: "agy" },
+    cfg: { argsTemplate: ["--output-format", "stream-json", "-p={{prompt}}"], promptMode: "arg" },
+    vars: { prompt: "quick" },
+    useResume: false,
+    reasoningEffort: "off",
+  });
+  assert.equal(agyOff[agyOff.indexOf("--effort") + 1], "none");
+
+  const agyXhigh = buildCliProcessArgs({
+    executable: "/usr/local/bin/agy",
+    provider: { preset: "agy", command: "agy" },
+    cfg: { argsTemplate: ["--output-format", "stream-json", "-p={{prompt}}"], promptMode: "arg" },
+    vars: { prompt: "deep" },
+    useResume: false,
+    reasoningEffort: "xhigh",
+  });
+  assert.equal(agyXhigh[agyXhigh.indexOf("--effort") + 1], "xhigh");
 });
 
 test("Codex App Server passes reasoningEffort, supports thread/fork, and falls back cleanly on unsupported RPCs", async (t) => {
@@ -638,7 +656,7 @@ rl.on("line", (line) => {
   const adapter = new AcpLocalAdapter();
   t.after(() => adapter.dispose());
 
-  const invoke = async (preset, safetyMode) => {
+  const invoke = async (preset, safetyMode, extraArgs = []) => {
     const events = [];
     let finalText = "";
     await adapter.run(
@@ -652,7 +670,7 @@ rl.on("line", (line) => {
           preset,
           kind: "acp_local",
           command: process.execPath,
-          config: { args: [mockAcp] },
+          config: { args: [mockAcp, ...extraArgs] },
         },
         cwd: workspace,
         taskDir: join(dir, `task-${preset}-${safetyMode}`),
@@ -703,4 +721,8 @@ rl.on("line", (line) => {
   // 3. Native-sandbox preset (`gemini`) is NOT double-wrapped with host Seatbelt
   const gemini = await invoke("gemini", "readonly");
   assert.equal(gemini.readDenied, "TOP_SECRET_VALUE");
+
+  // 4. AGY passing `--sandbox` in readonly mode is NOT double-wrapped with host Seatbelt (avoids nested sandbox_apply EPERM)
+  const agyNativeSandbox = await invoke("agy", "readonly", ["--sandbox"]);
+  assert.equal(agyNativeSandbox.readDenied, "TOP_SECRET_VALUE");
 });
