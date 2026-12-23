@@ -202,6 +202,7 @@ import {
 } from "./ConversationSidebar";
 import {
   activateSidebarTab,
+  bindBrowserTabToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
@@ -215,7 +216,11 @@ import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { BrowserWorkspaceView } from "./BrowserWorkspaceView";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
-import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import {
+  createAndOpenSidebarBrowserUrl,
+  maybeCloseRecycledBrowserTab,
+  useConversationBrowserExtension,
+} from "./ConversationBrowserExtension";
 import { CapabilityPanel } from "./CapabilityPanel";
 import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
 import { useConversationToolsExtension, type ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
@@ -989,6 +994,8 @@ export function AgentWorkspaceWindow({
     () => partnerSidebarTabsByChannel[partnerTabChannelKey] ?? createInitialSidebarTabGroup("blank"),
     [partnerSidebarTabsByChannel, partnerTabChannelKey],
   );
+  const partnerSidebarTabGroupRef = useRef(partnerSidebarTabGroup);
+  partnerSidebarTabGroupRef.current = partnerSidebarTabGroup;
   const workspaceSidebarTab = getActiveSidebarExtensionId(partnerSidebarTabGroup);
   const partnerTabChannelKeyRef = useRef(partnerTabChannelKey);
   partnerTabChannelKeyRef.current = partnerTabChannelKey;
@@ -3455,7 +3462,13 @@ export function AgentWorkspaceWindow({
         const ag = agentsById.get(target.agentId);
         if (ag) void ensureDirectChannel(ag);
       }
-      setWorkspaceSidebarTab("browser");
+      commitPartnerSidebarTabGroup(
+        (prev) => openExtensionInSidebarTabs(prev, {
+          extensionId: "browser",
+          ...(targetTabId ? { browserTabId: targetTabId } : {}),
+        }),
+        target.channelId,
+      );
       setDocSidebarVisible(true);
       return;
     }
@@ -6254,13 +6267,56 @@ export function AgentWorkspaceWindow({
     setSection("browser");
   }, [setSection]);
 
+  const openPartnerBrowserTab = useCallback((browserTabId?: string | null) => {
+    commitPartnerSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+      extensionId: "browser",
+      ...(browserTabId ? { browserTabId } : {}),
+    }));
+    setDocSidebarVisible(true);
+  }, [commitPartnerSidebarTabGroup, setDocSidebarVisible]);
+
+  const handleBindPartnerBrowserTab = useCallback((sidebarTabId: string, browserTabId: string, title?: string) => {
+    commitPartnerSidebarTabGroup((prev) => bindBrowserTabToSidebarTab(prev, sidebarTabId, browserTabId, title));
+  }, [commitPartnerSidebarTabGroup]);
+
+  const handlePartnerSidebarNewTab = useCallback(() => {
+    commitPartnerSidebarTabGroup((prev) => openNewBlankSidebarTab(prev));
+    setPartnerLauncherFocusNonce((n) => n + 1);
+  }, [commitPartnerSidebarTabGroup]);
+
+  const handlePartnerSidebarCloseTab = useCallback((tabId: string) => {
+    const res = closeSidebarTab(partnerSidebarTabGroupRef.current, tabId);
+    commitPartnerSidebarTabGroup(() => res.next);
+    maybeCloseRecycledBrowserTab(res.closedTab, res.next.tabs, browserSnapshot, setBrowserSnapshot);
+    if (res.shouldCollapseSidebar) {
+      setDocSidebarVisible(false);
+    }
+  }, [commitPartnerSidebarTabGroup, browserSnapshot, setDocSidebarVisible]);
+
+  const openPartnerPluginUrl = useCallback((url: string, _title?: string) => {
+    createAndOpenSidebarBrowserUrl({
+      url,
+      scopeArgs: {
+        ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
+        ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
+      },
+      onSnapshotChange: setBrowserSnapshot,
+      onOpenBrowserTab: (createdId) => openPartnerBrowserTab(createdId),
+      onFallbackOpenLink: openExternalLink,
+    });
+  }, [currentChannel?.id, primaryAgent?.id, openPartnerBrowserTab, openExternalLink]);
+
   const partnerBrowserExt = useConversationBrowserExtension({
     enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
     visible: partnerSidebarOpen && workspaceSidebarTab === "browser",
-    onPresent: () => {
-      setWorkspaceSidebarTab("browser");
-      setDocSidebarVisible(true);
+    onPresent: () => openPartnerBrowserTab(null),
+    onBindSidebarBrowserTab: handleBindPartnerBrowserTab,
+    onOpenBrowserTab: (browserTabId) => openPartnerBrowserTab(browserTabId),
+    onRequestNewBrowserTab: (url) => {
+      if (url) openPartnerPluginUrl(url);
+      else handlePartnerSidebarNewTab();
     },
+    onRequestCloseSidebarTab: handlePartnerSidebarCloseTab,
     scope: {
       kind: "agent",
       channelId: currentChannel?.id ?? DEFAULT_SECRETARY_CHANNEL_ID,
@@ -6273,19 +6329,6 @@ export function AgentWorkspaceWindow({
     onOpenSettings: openBrowserSettings,
     onOpenFullBrowser: openBrowserNav,
   });
-
-  const openPartnerPluginUrl = useCallback((url: string, _title?: string) => {
-    if (!url) return;
-    setWorkspaceSidebarTab("browser");
-    setDocSidebarVisible(true);
-    void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_create", {
-      url,
-      ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
-      ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
-    })
-      .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
-      .catch(() => { openExternalLink(url); });
-  }, [currentChannel?.id, primaryAgent?.id, setWorkspaceSidebarTab, setDocSidebarVisible, openExternalLink]);
 
   const partnerWorkspacePlugins = useWorkspacePluginContributions({
     enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
@@ -6469,10 +6512,7 @@ export function AgentWorkspaceWindow({
         subtitle: tr("内置浏览器", "Browser"),
         icon: "globe",
         tone: "warn",
-        onSelect: () => {
-          setWorkspaceSidebarTab("browser");
-          setDocSidebarVisible(true);
-        },
+        onSelect: () => openPartnerBrowserTab(partnerBrowserExt.firstAwaitingTabId),
       });
     }
     for (const tool of partnerToolsExt.enabledTools.slice(0, 2)) {
@@ -6490,29 +6530,14 @@ export function AgentWorkspaceWindow({
     channelDocs,
     channelSharedArtifacts,
     partnerBrowserExt.hasAwaitingTakeover,
+    partnerBrowserExt.firstAwaitingTabId,
+    openPartnerBrowserTab,
     partnerToolsExt.enabledTools,
     setWorkspaceSidebarTab,
     setDocSidebarVisible,
     openToolInPartnerSidebar,
     tr,
   ]);
-
-  const handlePartnerSidebarNewTab = useCallback(() => {
-    commitPartnerSidebarTabGroup((prev) => openNewBlankSidebarTab(prev));
-    setPartnerLauncherFocusNonce((n) => n + 1);
-  }, [commitPartnerSidebarTabGroup]);
-
-  const handlePartnerSidebarCloseTab = useCallback((tabId: string) => {
-    let shouldCollapse = false;
-    commitPartnerSidebarTabGroup((prev) => {
-      const res = closeSidebarTab(prev, tabId);
-      shouldCollapse = res.shouldCollapseSidebar;
-      return res.next;
-    });
-    if (shouldCollapse) {
-      setDocSidebarVisible(false);
-    }
-  }, [commitPartnerSidebarTabGroup, setDocSidebarVisible]);
 
   const prevDocsBySourceRunRef = useRef<Map<string, MatterDocument[]>>(new Map());
   const docsBySourceRun = useMemo(() => {

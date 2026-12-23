@@ -12,6 +12,8 @@ export interface SidebarTabInstance {
   id: string;
   extensionId: string;
   tool?: SidebarTabToolBinding | null;
+  /** Exact underlying built-in browser tabId bound 1:1 to a `browser` sidebar tab. */
+  browserTabId?: string | null;
   title?: string;
 }
 
@@ -23,6 +25,8 @@ export interface SidebarTabGroupState {
 export interface OpenSidebarTabTarget {
   extensionId: string;
   tool?: SidebarTabToolBinding | null;
+  /** Exact built-in browser tabId to bind or focus when opening a `browser` tab. */
+  browserTabId?: string | null;
   title?: string;
   /** Allow opening a fresh instance even when a tab with the same extensionId exists. */
   multiInstance?: boolean;
@@ -197,6 +201,65 @@ export function openExtensionInSidebarTabs(
     };
   }
 
+  // Case 2b: Built-in browser tab (1 sidebar tab = 1 webpage)
+  if (extensionId === "browser") {
+    const requestedBrowserTabId = target.browserTabId?.trim() || null;
+    if (requestedBrowserTabId) {
+      const existingSamePage = !target.multiInstance
+        ? state.tabs.find((tab) => tab.extensionId === "browser" && tab.browserTabId === requestedBrowserTabId)
+        : undefined;
+      if (existingSamePage) {
+        const tabs = activeIsBlank && active && active.id !== existingSamePage.id
+          ? state.tabs.filter((tab) => tab.id !== active.id)
+          : state.tabs;
+        return { tabs, activeTabId: existingSamePage.id };
+      }
+      if (active && (activeIsBlank || (active.extensionId === "browser" && !active.browserTabId))) {
+        const tabs = state.tabs.map((tab) => (tab.id === active.id
+          ? {
+              id: tab.id,
+              extensionId: "browser",
+              browserTabId: requestedBrowserTabId,
+              ...(target.title ? { title: target.title } : {}),
+            }
+          : tab));
+        return { tabs, activeTabId: active.id };
+      }
+      const id = createId("browser");
+      return {
+        tabs: [
+          ...state.tabs,
+          {
+            id,
+            extensionId: "browser",
+            browserTabId: requestedBrowserTabId,
+            ...(target.title ? { title: target.title } : {}),
+          },
+        ],
+        activeTabId: id,
+      };
+    }
+
+    // Opening a fresh unbound browser tab (e.g. clicking "浏览器" from blank launcher)
+    if (active && activeIsBlank) {
+      const tabs = state.tabs.map((tab) => (tab.id === active.id
+        ? { id: tab.id, extensionId: "browser", browserTabId: null }
+        : tab));
+      return { tabs, activeTabId: active.id };
+    }
+    if (!target.multiInstance) {
+      const existingBrowser = state.tabs.find((tab) => tab.extensionId === "browser");
+      if (existingBrowser) {
+        return activateSidebarTab(state, existingBrowser.id);
+      }
+    }
+    const id = createId("browser");
+    return {
+      tabs: [...state.tabs, { id, extensionId: "browser", browserTabId: null }],
+      activeTabId: id,
+    };
+  }
+
   // Case 3: Standard / plugin / capability / peer-module extension tab
   // Launching from a blank New Tab always turns THAT blank tab into a fresh instance.
   if (active && activeIsBlank) {
@@ -251,6 +314,36 @@ export function bindToolToSidebarTab(
 }
 
 /**
+ * Binds a concrete underlying browser tabId 1:1 to a sidebar `browser` tab.
+ */
+export function bindBrowserTabToSidebarTab(
+  state: SidebarTabGroupState,
+  tabId: string,
+  browserTabId: string | null,
+  title?: string,
+): SidebarTabGroupState {
+  const targetTab = state.tabs.find((tab) => tab.id === tabId);
+  if (!targetTab) return state;
+  const normalized = browserTabId?.trim() || null;
+  if (
+    targetTab.extensionId === "browser"
+    && (targetTab.browserTabId ?? null) === normalized
+    && (!title || targetTab.title === title)
+  ) {
+    return state;
+  }
+  const tabs = state.tabs.map((tab) => (tab.id === tabId
+    ? {
+        ...tab,
+        extensionId: "browser",
+        browserTabId: normalized,
+        ...(title ? { title } : {}),
+      }
+    : tab));
+  return { tabs, activeTabId: state.activeTabId };
+}
+
+/**
  * Closes a tab by id:
  * - Closing the last content tab resets the strip to a single blank "New Tab" launcher.
  * - Closing the sole blank tab requests collapsing the sidebar.
@@ -260,16 +353,17 @@ export function closeSidebarTab(
   state: SidebarTabGroupState,
   tabId: string,
   createId: (prefix?: string) => string = createSidebarTabId,
-): { next: SidebarTabGroupState; shouldCollapseSidebar: boolean } {
+): { next: SidebarTabGroupState; shouldCollapseSidebar: boolean; closedTab: SidebarTabInstance | null } {
   const index = state.tabs.findIndex((tab) => tab.id === tabId);
   if (index === -1) {
-    return { next: state, shouldCollapseSidebar: false };
+    return { next: state, shouldCollapseSidebar: false, closedTab: null };
   }
+  const closedTab = state.tabs[index] ?? null;
 
   if (state.tabs.length <= 1) {
     const sole = state.tabs[0];
     if (isBlankSidebarTab(sole)) {
-      return { next: state, shouldCollapseSidebar: true };
+      return { next: state, shouldCollapseSidebar: true, closedTab };
     }
     const blankId = createId("blank");
     return {
@@ -278,6 +372,7 @@ export function closeSidebarTab(
         activeTabId: blankId,
       },
       shouldCollapseSidebar: false,
+      closedTab,
     };
   }
 
@@ -289,6 +384,7 @@ export function closeSidebarTab(
   return {
     next: { tabs: remaining, activeTabId: nextActiveId },
     shouldCollapseSidebar: false,
+    closedTab,
   };
 }
 
