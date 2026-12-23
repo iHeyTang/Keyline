@@ -1459,6 +1459,10 @@ export class AgentEngine {
     });
     this.mcp = new LocalMcpBridge(store, {
       readWorkbenchContext: (grant, id) => this.workbenchReferences.read(grant, id),
+      mediaCloud: {
+        getMediaAccountId: () => this.cloudService.getMediaAccountId(),
+        requestMedia: (account, signal, request) => this.cloudService.requestMedia(account, signal, request),
+      },
       hostCall: host,
       onToolActivity: (runId) => this.touchRunTimeout(runId),
       browser: this.browser,
@@ -15914,6 +15918,7 @@ export class AgentEngine {
       let currentResumeSessionId = resumeSession?.externalSessionId;
       let lastRecordedProviderId = provider.id;
       let lastRecordedModel = configuredModel;
+      const turnMediaAccountId = this.cloudService.getMediaAccountId();
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentTarget = orderedTargets[attemptIdx]!;
@@ -16223,6 +16228,9 @@ export class AgentEngine {
         const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
           && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
         const interactivePi = builtin && localOwner && !readOnly && !deliveryTools && (!automated || userFollowup);
+        const mediaSource = builtin ? "keyline-ai" as const : hostProfile.preset === "codex" ? "codex" as const : undefined;
+        const mediaAccountId = mediaSource && localOwner && !readOnly && !deliveryTools
+          && (!automated || userFollowup) ? turnMediaAccountId : undefined;
         // Queued turns contain both the user's new instruction and a history digest.
         // A previous view in that digest does not renew its grant for this turn.
         const referenceSource = localOwner && task?.taskKind === "followup" && rootTaskId && request.text.includes("wref_")
@@ -16231,6 +16239,7 @@ export class AgentEngine {
         active.workbenchReferenceIds = localOwner ? new Set(workbenchReferenceIds(referenceSource)) : undefined;
         const issued = supportsMcp ? await this.mcp.issueToken({
           workbenchReferenceIds: active.workbenchReferenceIds,
+          ...(mediaAccountId ? { mediaAccountId, mediaSource } : {}),
           runId,
           channelId: channel.id,
           agentId: agent.id,

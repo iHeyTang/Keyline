@@ -33,6 +33,11 @@ const DEFAULT_WS_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_WS_PONG_TIMEOUT_MS = 60_000;
 const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
+export const KEYLINE_MEDIA_CAPABILITY = "seedream-image-v1";
+
+type MediaRequest = { kind: "status" }
+  | { kind: "generate"; key: string; body: string; source?: "keyline-ai" | "codex" }
+  | { kind: "result"; id: string };
 
 const TERMINAL_REFRESH_ERROR_CODES = new Set([
   "REFRESH_TOKEN_REUSE",
@@ -413,7 +418,9 @@ export class KeylineCloudService {
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
   private tokensLoadedForNs: string | null = null;
-  private refreshInFlight: Promise<KeylineCloudTokenBundle> | null = null;
+  private authEpoch = 0;
+  private sessionStorage = Promise.resolve();
+  private refreshInFlight?: { epoch: number; result: Promise<KeylineCloudTokenBundle> };
 
   private ws: WebSocket | null = null;
   private wsStatus: CloudWsStatus = "disconnected";
@@ -452,6 +459,7 @@ export class KeylineCloudService {
   private registrationPolicy: KeylineCloudRegistrationPolicy | null = null;
   private serverCompatibility: CloudServerCompatibilityInfo | null = null;
   private serverCapabilities: Set<string> | null = null;
+  private mediaSessionId: string | undefined = randomUUID();
   // Ephemeral account state only. Older servers do not advertise a paid gate.
   private personalCloudEnabled?: boolean;
 
@@ -650,11 +658,13 @@ export class KeylineCloudService {
   }
 
   private async loadTokensFromKeychain(): Promise<KeylineCloudTokenBundle | null> {
+    const epoch = this.authEpoch;
     const ns = cloudServerNamespace(this.state.serverUrl);
     if (this.tokensLoadedForNs === ns) {
       return this.cachedTokens;
     }
     const raw = await this.secrets.get(cloudSessionKeychainKey(this.state.serverUrl));
+    this.assertAuthEpoch(epoch);
     this.tokensLoadedForNs = ns;
     if (!raw) {
       this.cachedTokens = null;
@@ -673,18 +683,32 @@ export class KeylineCloudService {
     return null;
   }
 
-  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle): Promise<void> {
+  private assertAuthEpoch(epoch: number): void {
+    if (this.closed || epoch !== this.authEpoch) throw new Error("Keyline 登录已变更，请重新发起任务。");
+  }
+
+  private writeSessionStorage(epoch: number, write: () => Promise<void>): Promise<void> {
+    const result = this.sessionStorage.then(async () => {
+      this.assertAuthEpoch(epoch);
+      await write();
+      this.assertAuthEpoch(epoch);
+    });
+    this.sessionStorage = result.catch(() => {});
+    return result;
+  }
+
+  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle, epoch: number): Promise<void> {
     const ns = cloudServerNamespace(bundle.serverUrl);
-    await this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle));
+    await this.writeSessionStorage(epoch, () => this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle)));
+    this.assertAuthEpoch(epoch);
     this.cachedTokens = bundle;
     this.tokensLoadedForNs = ns;
   }
 
-  private async clearTokensInKeychain(serverUrl = this.state.serverUrl): Promise<void> {
-    await this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {});
-    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) {
-      this.cachedTokens = null;
-    }
+  private async clearTokensInKeychain(serverUrl: string, epoch: number): Promise<void> {
+    await this.writeSessionStorage(epoch, () => this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {}));
+    this.assertAuthEpoch(epoch);
+    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) this.cachedTokens = null;
   }
 
   async setServerUrl(rawUrl: string): Promise<KeylineCloudStatusSnapshot> {
@@ -692,6 +716,8 @@ export class KeylineCloudService {
     if (nextUrl === this.state.serverUrl) {
       return this.getStatusSnapshot();
     }
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
     this.disconnectRealtime();
     this.state = {
       serverUrl: nextUrl,
@@ -720,6 +746,7 @@ export class KeylineCloudService {
           user: KeylineCloudUser;
           regionRouting: KeylineCloudRegionRouting;
         }>("/v1/auth/me", { method: "GET" });
+        this.assertAuthEpoch(epoch);
         this.state.user = {
           id: me.user.id,
           email: me.user.email,
@@ -728,11 +755,12 @@ export class KeylineCloudService {
           region: me.user.region,
         };
         this.state.regionRouting = me.regionRouting;
+        this.mediaSessionId = randomUUID();
         this.savePersistedState();
         void this.refreshDevices().catch(() => {});
         void this.connectRealtime().catch(() => {});
       } catch {
-        await this.clearTokensInKeychain(nextUrl);
+        await this.clearTokensInKeychain(nextUrl, epoch);
       }
     }
 
@@ -769,7 +797,10 @@ export class KeylineCloudService {
       regionRouting: KeylineCloudRegionRouting;
     },
   ): Promise<KeylineCloudStatusSnapshot> {
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
     if (this.state.user && this.state.user.id !== resp.user.id) this.disconnectRealtime();
+    if (serverUrl !== this.state.serverUrl) this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
@@ -786,7 +817,9 @@ export class KeylineCloudService {
       deviceId: resp.device.deviceId,
       userId: resp.user.id,
       serverUrl,
-    });
+    }, epoch);
+    this.assertAuthEpoch(epoch);
+    this.mediaSessionId = randomUUID();
 
     await this.refreshDevices().catch(() => {});
     await this.connectRealtime().catch(() => {});
@@ -869,6 +902,7 @@ export class KeylineCloudService {
     registrationPolicy?: KeylineCloudRegistrationPolicy;
   }> {
     const norm = normalizeCloudServerUrl(serverUrl);
+    const epoch = this.authEpoch;
     const [regionMeta, oauthMeta] = await Promise.all([
       this.rawJson<{
         ok: boolean;
@@ -895,7 +929,7 @@ export class KeylineCloudService {
     if (regionMeta.registrationPolicy) {
       this.registrationPolicy = { ...regionMeta.registrationPolicy };
     }
-    this.applyServerCompatibility(regionMeta);
+    if (epoch === this.authEpoch && norm === this.state.serverUrl) this.applyServerCompatibility(regionMeta);
     return {
       ok: Boolean(regionMeta.ok),
       region: regionMeta.region,
@@ -1072,9 +1106,12 @@ export class KeylineCloudService {
   }
 
   async refreshTokens(): Promise<KeylineCloudTokenBundle> {
-    if (this.refreshInFlight) return this.refreshInFlight;
-    this.refreshInFlight = (async () => {
+    const epoch = this.authEpoch;
+    const serverUrl = this.state.serverUrl;
+    if (this.refreshInFlight?.epoch === epoch) return this.refreshInFlight.result;
+    const result = (async () => {
       const current = await this.loadTokensFromKeychain();
+      this.assertAuthEpoch(epoch);
       if (!current?.refreshToken) {
         throw new Error("尚未登录 Keyline 官方云。");
       }
@@ -1085,7 +1122,7 @@ export class KeylineCloudService {
           device: { deviceId: string; name: string };
           tokens: { accessToken: string; refreshToken: string; expiresAt: number };
           regionRouting: KeylineCloudRegionRouting;
-        }>(this.state.serverUrl, "/v1/auth/refresh", {
+        }>(serverUrl, "/v1/auth/refresh", {
           method: "POST",
           body: {
             refreshToken: current.refreshToken,
@@ -1093,32 +1130,38 @@ export class KeylineCloudService {
           },
           timeoutMs: this.refreshTimeoutMs,
         });
-        this.state.user = res.user;
-        this.state.regionRouting = res.regionRouting;
-        this.savePersistedState();
+        this.assertAuthEpoch(epoch);
+        if (res.user.id !== current.userId || res.device.deviceId !== current.deviceId) {
+          throw new Error("Keyline 云端返回的登录信息与当前设备不符。");
+        }
         const nextBundle: KeylineCloudTokenBundle = {
           accessToken: res.tokens.accessToken,
           refreshToken: res.tokens.refreshToken,
           expiresAt: res.tokens.expiresAt,
           deviceId: res.device.deviceId,
           userId: res.user.id,
-          serverUrl: this.state.serverUrl,
+          serverUrl,
         };
-        await this.saveTokensToKeychain(nextBundle);
+        await this.saveTokensToKeychain(nextBundle, epoch);
+        this.assertAuthEpoch(epoch);
+        this.state.user = res.user;
+        this.state.regionRouting = res.regionRouting;
+        this.savePersistedState();
         return nextBundle;
       } catch (err) {
         const code = (err as { code?: string })?.code;
-        if (code && TERMINAL_REFRESH_ERROR_CODES.has(code)) {
+        if (!this.closed && epoch === this.authEpoch && code && TERMINAL_REFRESH_ERROR_CODES.has(code)) {
           await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "会话已失效，请重新登录。");
         }
         throw err;
       }
     })();
+    this.refreshInFlight = { epoch, result };
 
     try {
-      return await this.refreshInFlight;
+      return await result;
     } finally {
-      this.refreshInFlight = null;
+      if (this.refreshInFlight?.result === result) this.refreshInFlight = undefined;
     }
   }
 
@@ -1141,12 +1184,51 @@ export class KeylineCloudService {
     return createHash("sha256").update(JSON.stringify([tokens.serverUrl, tokens.userId, tokens.deviceId])).digest("hex");
   }
 
-  /** Fixed destination only. Never forward client-supplied headers, credentials or routing. */
   async requestAi(
     accountId: string,
     signal: AbortSignal,
     body?: string,
   ): Promise<Response> {
+    return this.requestAiAccount(accountId, signal, "ai.chat.v1", body === undefined ? {
+      path: "/v1/ai/status", headers: { "x-keyline-ai-period-days": "7" },
+    } : {
+      path: "/v1/ai/chat/completions", body,
+      headers: { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": randomUUID() },
+    });
+  }
+
+  getMediaAccountId(): string | undefined {
+    if (!this.mediaSessionId || !this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)) return undefined;
+    const account = this.getAiAccountId();
+    return account && `${account}.${this.mediaSessionId}`;
+  }
+
+  async requestMedia(accountId: string, signal: AbortSignal, request: MediaRequest): Promise<Response> {
+    if (accountId !== this.getMediaAccountId()) {
+      throw new Error("Keyline 登录已变更或云端媒体服务不可用，请重新发起任务。");
+    }
+    switch (request.kind) {
+      case "status":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, { path: "/v1/media/status" });
+      case "generate":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, {
+          path: "/v1/media/images", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "result":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, {
+          path: `/v1/media/images/${request.id}`,
+        });
+    }
+  }
+
+  /** All callers choose fixed Cloud routes and host-owned headers. */
+  private async requestAiAccount(accountId: string, signal: AbortSignal, capability: string,
+    request: { path: string; body?: string; headers?: Record<string, string> }): Promise<Response> {
     const base = this.state.serverUrl;
     const { protocol, hostname } = new URL(base);
     if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))) {
@@ -1154,26 +1236,24 @@ export class KeylineCloudService {
     }
     const checkSession = () => {
       signal.throwIfAborted();
-      if (!accountId || accountId !== this.getAiAccountId()) throw new Error("Keyline 登录已变更，请重新发起任务。");
-      this.assertCapability("ai.chat.v1", "Keyline AI");
+      const current = capability === KEYLINE_MEDIA_CAPABILITY ? this.getMediaAccountId() : this.getAiAccountId();
+      if (!accountId || accountId !== current) throw new Error("Keyline 登录已变更，请重新发起任务。");
+      this.assertCapability(capability, "Keyline AI");
     };
     checkSession();
-    const key = randomUUID();
-    const generate = body !== undefined;
     const send = async (refresh: boolean) => {
       checkSession();
       const token = await this.getValidAccessToken({ forceRefresh: refresh });
       checkSession();
-      const response = await this.fetchImpl(base + (generate ? "/v1/ai/chat/completions" : "/v1/ai/status"), {
-        method: generate ? "POST" : "GET",
+      const response = await this.fetchImpl(base + request.path, {
+        method: request.body === undefined ? "GET" : "POST",
         redirect: "error",
         headers: this.getClientHeaders({
           authorization: `Bearer ${token}`,
-          ...(generate ? { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": key }
-            : { "x-keyline-ai-period-days": "7" }),
+          ...request.headers,
         }),
         signal,
-        body,
+        body: request.body,
       });
       try {
         checkSession();
@@ -1390,9 +1470,16 @@ export class KeylineCloudService {
   }
 
   private async handleLocalSessionInvalidated(reason: string): Promise<void> {
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
     this.disconnectRealtime();
-    await this.clearTokensInKeychain(this.state.serverUrl);
-    if (this.closed) return;
+    try {
+      await this.clearTokensInKeychain(this.state.serverUrl, epoch);
+    } catch (error) {
+      if (this.closed || epoch !== this.authEpoch) return;
+      throw error;
+    }
+    if (this.closed || epoch !== this.authEpoch) return;
     this.state.user = null;
     this.personalCloudEnabled = undefined;
     this.devices = [];
@@ -1404,16 +1491,21 @@ export class KeylineCloudService {
   }
 
   async logout(): Promise<KeylineCloudStatusSnapshot> {
+    const epoch = ++this.authEpoch;
+    const serverUrl = this.state.serverUrl;
+    this.mediaSessionId = undefined;
     const tokens = await this.loadTokensFromKeychain();
+    this.assertAuthEpoch(epoch);
     this.disconnectRealtime();
     if (tokens) {
-      await this.rawJson(this.state.serverUrl, "/v1/auth/logout", {
+      await this.rawJson(serverUrl, "/v1/auth/logout", {
         method: "POST",
         headers: { authorization: `Bearer ${tokens.accessToken}` },
         body: { refreshToken: tokens.refreshToken },
       }).catch(() => {});
     }
-    await this.clearTokensInKeychain(this.state.serverUrl);
+    await this.clearTokensInKeychain(serverUrl, epoch);
+    this.assertAuthEpoch(epoch);
     this.state.user = null;
     this.devices = [];
     this.remotePendingApprovals.clear();

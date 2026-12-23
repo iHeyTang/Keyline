@@ -184,6 +184,9 @@ export interface McpRunGrant {
   piProjectEdit?: boolean;
   /** Host-defined tool ceiling for a specialized run. An empty list permits no tools. */
   nativeToolAllowlist?: readonly string[];
+  /** Host-only login identity captured when an interactive media run starts. */
+  mediaAccountId?: string;
+  mediaSource?: "keyline-ai" | "codex";
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
   /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
@@ -200,6 +203,7 @@ export interface McpRunGrant {
 
 export interface McpBridgeCallbacks {
   readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
+  mediaCloud?: Pick<import("../keyline-cloud.ts").KeylineCloudService, "getMediaAccountId" | "requestMedia">;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
