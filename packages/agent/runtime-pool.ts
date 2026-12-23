@@ -427,9 +427,15 @@ export function normalizeEngineFailoverPolicy(raw: unknown, engineKey: string): 
     const model = typeof rawModel === "string" ? rawModel.trim() : "";
     if (model && model.length <= 160 && !/[\0\r\n]/.test(model)) backupModels[key] = model;
   }
+  const rawSameEngineModel = policy?.sameEngineFallbackModel;
+  const sameEngineFallbackModel = typeof rawSameEngineModel === "string" ? rawSameEngineModel.trim() : "";
+  const validSameEngineModel = sameEngineFallbackModel && sameEngineFallbackModel.length <= 160 && !/[\0\r\n]/.test(sameEngineFallbackModel)
+    ? sameEngineFallbackModel
+    : undefined;
   return {
     backupEngineKeys,
     ...(Object.keys(backupModels).length ? { backupModels } : {}),
+    ...(validSameEngineModel ? { sameEngineFallbackModel: validSameEngineModel } : {}),
     reservePercent,
     ...(typeof preferred === "string" && backupEngineKeys.includes(preferred) ? { preferredEngineKey: preferred } : {}),
   };
@@ -483,7 +489,7 @@ export function normalizeRuntimePoolSettings(
   const failoverByEngine = Object.fromEntries(
     Object.entries(asRecord(rec?.failoverByEngine) ?? {})
       .map(([key, policy]) => [key, normalizeEngineFailoverPolicy(policy, key)] as const)
-      .filter(([, policy]) => policy.backupEngineKeys.length > 0),
+      .filter(([, policy]) => policy.backupEngineKeys.length > 0 || Boolean(policy.sameEngineFallbackModel)),
   );
   return { byPreset, ...(Object.keys(failoverByEngine).length ? { failoverByEngine } : {}) };
 }

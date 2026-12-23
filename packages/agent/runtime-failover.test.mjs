@@ -512,4 +512,214 @@ describe("runtime failover & retry-with-runtime", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("requires explicit sameEngineFallbackModel config, respects over-budget economy limits, and selects same-engine vs external backup across restarts", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "keyline-agy-dualpool-"));
+    const callLogPath = join(dir, "agy-calls.log");
+    const mockAgy = makeMockCli(dir, "mock-agy.mjs", `
+      import fs from "node:fs";
+      const args = process.argv.slice(2);
+      const modelIdx = args.indexOf("--model");
+      const model = modelIdx >= 0 ? args[modelIdx + 1] : "default";
+      fs.appendFileSync(${JSON.stringify(callLogPath)}, model + "\\n", "utf8");
+      if (model.includes("claude")) {
+        console.error("RESOURCE_EXHAUSTED: Claude/GPT quota exceeded");
+        process.exit(1);
+      }
+      console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "REVIEW_DONE_BY:" + model }] } }));
+      console.log(JSON.stringify({ type: "result", subtype: "success", result: "REVIEW_DONE_BY:" + model }));
+    `);
+    const mockCodex = makeMockCli(dir, "mock-codex.mjs", `
+      import fs from "node:fs";
+      fs.appendFileSync(${JSON.stringify(callLogPath)}, "codex-fallback\\n", "utf8");
+      console.log("CODEX_FALLBACK_USED");
+    `);
+
+    const waitMatter = async (store, taskId) => {
+      const deadline = Date.now() + 12_000;
+      let d = store.getMatterXray(taskId);
+      while (Date.now() < deadline && d.matter.task.status !== "completed" && d.matter.task.status !== "failed") {
+        await new Promise((r) => setTimeout(r, 60));
+        d = store.getMatterXray(taskId);
+      }
+      return d;
+    };
+
+    let store = new AgentStore(dir);
+    let engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+    try {
+      const agy = store.workspace.upsertProvider({
+        id: "rt:agy",
+        name: "Antigravity CLI",
+        kind: "cli_process",
+        preset: "agy",
+        command: mockAgy,
+        config: {
+          argsTemplate: ["--output-format", "stream-json", "-p={{prompt}}"],
+          promptMode: "arg",
+          outputMode: "jsonl",
+          mcpInjectMode: "env_only",
+          model: "gemini-2.5-pro",
+        },
+        available: true,
+      });
+      const codex = store.workspace.upsertProvider({
+        id: "rt:codex",
+        name: "Codex CLI",
+        kind: "cli_process",
+        preset: "codex",
+        command: mockCodex,
+        config: { argsTemplate: ["{prompt}"] },
+        available: true,
+      });
+      const reviewer = store.workspace.upsertAgent({
+        id: "agent:cr-dualpool",
+        name: "代码审查",
+        runtimeProviderId: agy.id,
+        runtimeOverride: { model: "claude-sonnet-4-5" },
+        workspacePolicy: "isolated_dir",
+      });
+
+      const agyKey = runtimeEngineKey(agy);
+      const codexKey = runtimeEngineKey(codex);
+
+      // 1. Unconfigured sameEngineFallbackModel preserves existing external backup engine behavior
+      await engine.handle("runtime_pool_settings_update", {
+        engineKey: agyKey,
+        failoverPolicy: { backupEngineKeys: [codexKey], reservePercent: 0 },
+      });
+      const mUnconfigured = await engine.handle("matter_create", {
+        title: "未配置同引擎备用模型测试",
+        text: "审查改动 0",
+        ownerAgentId: reviewer.id,
+      });
+      const d0 = await waitMatter(store, mUnconfigured.task.id);
+      assert.equal(d0.matter.task.status, "completed", `Unconfigured run failed: ${d0.matter.task.error}`);
+      assert.match(d0.matter.task.result?.text ?? "", /CODEX_FALLBACK_USED/);
+      assert.deepEqual(readFileSync(callLogPath, "utf8").trim().split("\n"), ["claude-sonnet-4-5", "codex-fallback"]);
+
+      // Clear cooldown & log before testing explicit sameEngineFallbackModel
+      store.workspace.setWorkspaceSettingJson("runtime_quota_stream_cache_v1", { version: 1, providers: {} });
+      await engine.close();
+      store.close();
+      writeFileSync(callLogPath, "", "utf8");
+
+      // 2. Explicit sameEngineFallbackModel: mid-run switches Claude -> Gemini instead of external Codex
+      store = new AgentStore(dir);
+      engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+      await engine.handle("runtime_pool_settings_update", {
+        engineKey: agyKey,
+        failoverPolicy: {
+          backupEngineKeys: [codexKey],
+          sameEngineFallbackModel: "gemini-2.5-pro",
+          reservePercent: 0,
+        },
+      });
+      // Seed healthy Gemini group record so fresh probe is not needed for mock CLI
+      engine.runtimeQuota.streamStateByProvider.set(agy.id, {
+        windows: [
+          { id: "gemini-5h", label: "Gemini 5h", group: "Gemini", usedPercent: 10, remainingPercent: 90, resetsAt: Date.now() + 3600_000, status: "ok" },
+        ],
+        updatedAt: Date.now(),
+      });
+      engine.runtimeQuota.persistStreamState();
+
+      const m1 = await engine.handle("matter_create", {
+        title: "显式同引擎备用首次降级",
+        text: "审查改动 1",
+        ownerAgentId: reviewer.id,
+      });
+      const d1 = await waitMatter(store, m1.task.id);
+      assert.equal(d1.matter.task.status, "completed", `Run 1 failed: ${d1.matter.task.error}`);
+      assert.match(d1.matter.task.result?.text ?? "", /REVIEW_DONE_BY:gemini-2\.5-pro/);
+      assert.deepEqual(readFileSync(callLogPath, "utf8").trim().split("\n"), ["claude-sonnet-4-5", "gemini-2.5-pro"]);
+      const mails1 = store.workspace.listMail({ rootTaskId: m1.task.id, limit: 20 });
+      assert.ok(mails1.some((m) => m.subject.includes("gemini-2.5-pro")), "Expected Gemini failover mail");
+
+      // 3. Restart: persisted Claude/GPT cooldown + healthy Gemini + explicit config selects same-engine Gemini directly
+      await engine.close();
+      store.close();
+      store = new AgentStore(dir);
+      engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+      const m2 = await engine.handle("matter_create", {
+        title: "重启后同引擎备用预检直切",
+        text: "审查改动 2",
+        ownerAgentId: reviewer.id,
+      });
+      const d2 = await waitMatter(store, m2.task.id);
+      assert.equal(d2.matter.task.status, "completed", `Run 2 failed: ${d2.matter.task.error}`);
+      assert.match(d2.matter.task.result?.text ?? "", /REVIEW_DONE_BY:gemini-2\.5-pro/);
+      assert.deepEqual(readFileSync(callLogPath, "utf8").trim().split("\n"), ["claude-sonnet-4-5", "gemini-2.5-pro", "gemini-2.5-pro"]);
+
+      // 4. Restart with Gemini also rate-limited -> selects configured external backup engine (Codex)
+      engine.runtimeQuota.recordRateLimitAlert(agy.id, { message: "Gemini 429", detectedAt: Date.now() }, 600_000, "Gemini");
+      await engine.close();
+      store.close();
+      store = new AgentStore(dir);
+      engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+      const m3 = await engine.handle("matter_create", {
+        title: "重启后双池均限流切外部备用引擎",
+        text: "审查改动 3",
+        ownerAgentId: reviewer.id,
+      });
+      const d3 = await waitMatter(store, m3.task.id);
+      assert.equal(d3.matter.task.status, "completed", `Run 3 failed: ${d3.matter.task.error}`);
+      assert.match(d3.matter.task.result?.text ?? "", /CODEX_FALLBACK_USED/);
+      assert.deepEqual(
+        readFileSync(callLogPath, "utf8").trim().split("\n"),
+        ["claude-sonnet-4-5", "gemini-2.5-pro", "gemini-2.5-pro", "codex-fallback"],
+      );
+
+      // 5. Over-budget economy-only run must NOT switch to sameEngineFallbackModel or external backup
+      engine.runtimeQuota.clearRateLimitAlert(agy.id, "Gemini");
+      engine.runtimeQuota.clearRateLimitAlert(agy.id, "Claude/GPT");
+      writeFileSync(callLogPath, "", "utf8");
+      store.workspace.recordUsageLedger({
+        runId: d1.matter.task.runId,
+        agentId: reviewer.id,
+        providerId: agy.id,
+        inputTokens: 1000,
+        outputTokens: 1000,
+        estimatedCostUsd: 5,
+        durationMs: 100,
+      });
+      engine.listRuntimeModels = async (id) => ({
+        providerId: id,
+        source: "live_cli",
+        models: [
+          { id: "claude-sonnet-4-5", displayName: "Claude Sonnet 4.5" },
+          { id: "claude-haiku-4-5", displayName: "Claude Haiku 4.5" },
+          { id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro" },
+        ],
+      });
+      store.workspace.setWorkspaceSettingJson("budget_routing_policy", {
+        dailyBudgetUsd: 1,
+        onExceedAction: "downgrade_model",
+        economyModelByPreset: { agy: "claude-haiku-4-5" },
+      });
+      // Mid-run over-budget economy failure must stay bounded (no switch to gemini-2.5-pro or codex)
+      const mBudget1 = await engine.handle("matter_create", {
+        title: "超预算经济档运行中禁切备用",
+        text: "预算限制测试 1",
+        ownerAgentId: reviewer.id,
+      });
+      const dBudget1 = await waitMatter(store, mBudget1.task.id);
+      assert.equal(dBudget1.matter.task.status, "failed");
+      assert.deepEqual(readFileSync(callLogPath, "utf8").trim().split("\n"), ["claude-haiku-4-5"]);
+
+      // Preflight over-budget economy run when Claude/GPT is already rate-limited must also stay bounded
+      const mBudget2 = await engine.handle("matter_create", {
+        title: "超预算经济档预检禁切备用",
+        text: "预算限制测试 2",
+        ownerAgentId: reviewer.id,
+      });
+      const dBudget2 = await waitMatter(store, mBudget2.task.id);
+      assert.equal(dBudget2.matter.task.status, "failed");
+      assert.deepEqual(readFileSync(callLogPath, "utf8").trim().split("\n"), ["claude-haiku-4-5", "claude-haiku-4-5"]);
+    } finally {
+      await engine.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

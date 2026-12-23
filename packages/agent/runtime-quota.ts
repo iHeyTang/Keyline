@@ -15,6 +15,7 @@ import type {
   RuntimeAuthStateInfo,
   RuntimeBillingMode,
   RuntimeLocalUsageSummary,
+  RuntimePoolSettings,
   RuntimeProviderRecord,
   RuntimeQuotaCoverage,
   RuntimeQuotaSnapshot,
@@ -27,7 +28,7 @@ import {
   resolveExecutable,
   type CliProcessConfig,
 } from "./runtime-adapter.ts";
-import { findRuntimeCatalogEntry, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import { findRuntimeCatalogEntry, KEYLINE_RUNTIME_ID, runtimeEngineKey } from "./runtime-catalog.ts";
 
 export const RUNTIME_QUOTA_CACHE_SETTING_KEY = "runtime_quota_stream_cache_v1";
 
@@ -61,6 +62,7 @@ export interface PersistedProviderStreamState {
   updatedAt?: number;
   codexAccess?: { access: CodexQuotaAccess; checkedAt: number; resetsAt?: number };
   rateLimitAlert?: RuntimeRateLimitAlert;
+  groupRateLimitAlerts?: Record<string, RuntimeRateLimitAlert>;
 }
 
 export interface PersistedRuntimeQuotaState {
@@ -1152,8 +1154,56 @@ function activeStreamWindows(state: PersistedProviderStreamState | undefined, no
   });
 }
 
+export type AgyQuotaGroup = "Gemini" | "Claude/GPT";
+
+export function resolveAgyQuotaGroup(model?: string | null): AgyQuotaGroup | undefined {
+  const clean = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!clean) return undefined;
+  if (/claude|gpt|opus|sonnet|haiku|\bo[134]\b|3p/.test(clean)) return "Claude/GPT";
+  if (/gemini|neon|carbon|helium|hydrogen|flash/.test(clean)) return "Gemini";
+  return undefined;
+}
+
+export function resolveAgyFallbackModel(
+  provider?: Pick<RuntimeProviderRecord, "id" | "name" | "preset" | "command" | "config"> | null,
+  currentModel?: string | null,
+  poolSettings?: Pick<RuntimePoolSettings, "failoverByEngine"> | null,
+): string | undefined {
+  if (!provider || provider.preset !== "agy") return undefined;
+  const engineKey = runtimeEngineKey(provider);
+  const configured = poolSettings?.failoverByEngine?.[engineKey]?.sameEngineFallbackModel?.trim() || "";
+  if (!configured) return undefined;
+  const providerDefaultModel = typeof provider.config?.model === "string" ? provider.config.model.trim() : "";
+  const effectiveModel = currentModel?.trim() || providerDefaultModel;
+  if (effectiveModel && configured.toLowerCase() === effectiveModel.toLowerCase()) return undefined;
+  const currentGroup = resolveAgyQuotaGroup(effectiveModel);
+  const targetGroup = resolveAgyQuotaGroup(configured);
+  if (currentGroup && targetGroup && currentGroup === targetGroup) return undefined;
+  return configured;
+}
+
+function windowMatchesAgyGroup(win: RuntimeQuotaWindow, group: AgyQuotaGroup): boolean {
+  if (win.group === group) return true;
+  if (group === "Gemini") return /^gemini\b|^gemini[-_]/i.test(win.id) || /^gemini\b/i.test(win.label);
+  return /^3p\b|^3p[-_]/i.test(win.id) || /claude|gpt/i.test(win.label);
+}
+
 function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, now: number): RuntimeRateLimitAlert | undefined {
   const alert = state?.rateLimitAlert;
+  if (!alert) return undefined;
+  if (alert.resetsAt !== undefined) {
+    return alert.resetsAt > now ? alert : undefined;
+  }
+  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS ? alert : undefined;
+}
+
+function activeGroupRateLimitAlert(
+  state: PersistedProviderStreamState | undefined,
+  group: string | undefined,
+  now: number,
+): RuntimeRateLimitAlert | undefined {
+  if (!group) return undefined;
+  const alert = state?.groupRateLimitAlerts?.[group];
   if (!alert) return undefined;
   if (alert.resetsAt !== undefined) {
     return alert.resetsAt > now ? alert : undefined;
@@ -1280,23 +1330,49 @@ export class RuntimeQuotaService {
     providerId: string,
     alert: RuntimeRateLimitAlert,
     fallbackCooldownMs?: number,
+    quotaGroup?: string,
   ): void {
     const existing = this.streamStateByProvider.get(providerId) ?? {};
     const normalizedAlert: RuntimeRateLimitAlert = !alert.resetsAt && typeof fallbackCooldownMs === "number" && fallbackCooldownMs > 0
       ? { ...alert, resetsAt: alert.detectedAt + fallbackCooldownMs }
       : alert;
-    this.streamStateByProvider.set(providerId, {
-      ...existing,
-      rateLimitAlert: normalizedAlert,
-    });
+    if (quotaGroup) {
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        groupRateLimitAlerts: {
+          ...(existing.groupRateLimitAlerts ?? {}),
+          [quotaGroup]: normalizedAlert,
+        },
+      });
+    } else {
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        rateLimitAlert: normalizedAlert,
+      });
+    }
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
   }
 
-  clearRateLimitAlert(providerId: string): void {
+  clearRateLimitAlert(providerId: string, quotaGroup?: string): void {
     const existing = this.streamStateByProvider.get(providerId);
-    if (!existing?.rateLimitAlert && !existing?.limitReached) return;
-    const { rateLimitAlert: _removed, limitReached: _limit, ...rest } = existing;
+    if (!existing) return;
+    if (quotaGroup) {
+      if (!existing.groupRateLimitAlerts?.[quotaGroup]) return;
+      const nextGroupAlerts = { ...existing.groupRateLimitAlerts };
+      delete nextGroupAlerts[quotaGroup];
+      const hasRemaining = Object.keys(nextGroupAlerts).length > 0;
+      const { groupRateLimitAlerts: _removedGroups, ...rest } = existing;
+      this.streamStateByProvider.set(
+        providerId,
+        hasRemaining ? { ...rest, groupRateLimitAlerts: nextGroupAlerts } : rest,
+      );
+      this.snapshotCache.delete(providerId);
+      this.persistStreamState();
+      return;
+    }
+    if (!existing.rateLimitAlert && !existing.limitReached && !existing.groupRateLimitAlerts) return;
+    const { rateLimitAlert: _removed, limitReached: _limit, groupRateLimitAlerts: _removedGroups, ...rest } = existing;
     this.streamStateByProvider.set(providerId, rest);
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
@@ -1321,7 +1397,11 @@ export class RuntimeQuotaService {
    * pre-flight failover decisions. Uses live cached snapshots + persisted stream
    * rate-limit alerts without spawning external CLI probes.
    */
-  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn()): RuntimeQuickHealth {
+  getQuickHealth(
+    provider?: RuntimeProviderRecord | null,
+    now = this.nowFn(),
+    targetModel?: string,
+  ): RuntimeQuickHealth {
     if (!provider) {
       return {
         providerId: "",
@@ -1344,15 +1424,30 @@ export class RuntimeQuotaService {
     const codexObservation = readCodexAccess(cached, streamState, now);
     const codexAccess = codexObservation?.access;
     const creditsAvailable = codexAccess === "credits";
-    const alert = quotaAlert(streamState, now, creditsAvailable);
+    const providerAlert = quotaAlert(streamState, now, creditsAvailable);
     const streamWindows = activeStreamWindows(streamState, now);
     const cachedWindows = cached?.windows.filter((window) =>
       window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
     ) ?? [];
-    const useCodexProbeWindows = cached?.preset === "codex" && cachedWindows.length > 0
+    const useProbeWindows = (cached?.preset === "codex" || cached?.preset === "agy") && cachedWindows.length > 0
       && cached.checkedAt >= (streamState?.updatedAt ?? 0);
-    const mergedWindows = useCodexProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
-    const cachedLimitWithoutWindow = cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
+    const allMergedWindows = useProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
+
+    const effectiveModel = targetModel?.trim()
+      || (typeof provider.config?.model === "string" ? provider.config.model.trim() : "");
+    const agyGroup = provider.preset === "agy" ? resolveAgyQuotaGroup(effectiveModel) : undefined;
+    const groupScopedWindows = agyGroup
+      ? allMergedWindows.filter((win) => windowMatchesAgyGroup(win, agyGroup))
+      : [];
+    const hasAnyAgyGroupWindows = Boolean(
+      agyGroup && allMergedWindows.some((win) => windowMatchesAgyGroup(win, "Gemini") || windowMatchesAgyGroup(win, "Claude/GPT")),
+    );
+    const mergedWindows = agyGroup && (groupScopedWindows.length > 0 || hasAnyAgyGroupWindows)
+      ? groupScopedWindows
+      : allMergedWindows;
+    const groupAlert = agyGroup ? activeGroupRateLimitAlert(streamState, agyGroup, now) : undefined;
+    const alert = groupAlert ?? providerAlert;
+    const cachedLimitWithoutWindow = !agyGroup && cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
 
     let maxUsedPercent: number | undefined;
     let earliestReset = alert?.resetsAt ?? codexObservation?.resetsAt;
@@ -1406,6 +1501,39 @@ export class RuntimeQuotaService {
       status: "ok",
       ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
     };
+  }
+
+  hasActiveAgyGroupRecord(
+    provider?: RuntimeProviderRecord | null,
+    targetModel?: string,
+    now = this.nowFn(),
+  ): boolean {
+    if (!provider || provider.preset !== "agy") return true;
+    const effectiveModel = targetModel?.trim()
+      || (typeof provider.config?.model === "string" ? provider.config.model.trim() : "");
+    const agyGroup = resolveAgyQuotaGroup(effectiveModel);
+    if (!agyGroup) return true;
+    const streamState = this.streamStateByProvider.get(provider.id);
+    if (activeGroupRateLimitAlert(streamState, agyGroup, now)) return true;
+    const cached = this.snapshotCache.get(provider.id);
+    const streamWindows = activeStreamWindows(streamState, now);
+    const cachedWindows = cached?.windows.filter((window) =>
+      window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
+    ) ?? [];
+    const useProbeWindows = cached?.preset === "agy" && cachedWindows.length > 0
+      && cached.checkedAt >= (streamState?.updatedAt ?? 0);
+    const allMergedWindows = useProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
+    return allMergedWindows.some((win) => windowMatchesAgyGroup(win, agyGroup));
+  }
+
+  async getFreshQuickHealth(
+    provider?: RuntimeProviderRecord | null,
+    targetModel?: string,
+  ): Promise<RuntimeQuickHealth> {
+    if (provider?.available && provider.preset === "agy" && !this.hasActiveAgyGroupRecord(provider, targetModel)) {
+      await this.getQuotaStatus(provider, { force: true }).catch(() => undefined);
+    }
+    return this.getQuickHealth(provider, this.nowFn(), targetModel);
   }
 
   private hydrateSnapshot(
@@ -1646,6 +1774,16 @@ export class RuntimeQuotaService {
     const probePromise = this.probeSingleProvider(provider, localUsageMap)
       .then((snapshot) => {
         this.snapshotCache.set(provider.id, snapshot);
+        if (snapshot.preset === "agy" && snapshot.coverage === "live_quota" && snapshot.windows.length > 0) {
+          const existing = this.streamStateByProvider.get(provider.id) ?? {};
+          this.streamStateByProvider.set(provider.id, {
+            ...existing,
+            windows: snapshot.windows,
+            limitReached: Boolean(snapshot.limitReached),
+            updatedAt: snapshot.checkedAt,
+          });
+          this.persistStreamState();
+        }
         return snapshot;
       })
       .finally(() => {

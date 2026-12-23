@@ -263,6 +263,8 @@ import {
 } from "./runtime-pool.ts";
 import {
   detectRateLimitFromErrorText,
+  resolveAgyFallbackModel,
+  resolveAgyQuotaGroup,
   RUNTIME_QUOTA_CACHE_SETTING_KEY,
   RuntimeQuotaService,
   type PersistedRuntimeQuotaState,
@@ -9265,15 +9267,20 @@ export class AgentEngine {
   }
 
   private recordProviderRateLimit(
-    provider: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command">,
+    provider: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command" | "config">,
     alert: { message: string; detectedAt: number; resetsAt?: number },
+    model?: string,
   ): void {
     const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
     const policy = getPresetPoolPolicy(this.readRuntimePoolSettings(), preset);
+    const quotaGroup = preset === "agy"
+      ? resolveAgyQuotaGroup(model || (typeof provider.config?.model === "string" ? provider.config.model : undefined))
+      : undefined;
     this.runtimeQuota.recordRateLimitAlert(
       provider.id,
       alert,
       policy.defaultCooldownMinutes * 60_000,
+      quotaGroup,
     );
   }
 
@@ -9583,7 +9590,7 @@ export class AgentEngine {
         throw new Error("备用名单包含已移除或停用的执行引擎。");
       }
       const failoverByEngine = { ...current.failoverByEngine };
-      if (policy.backupEngineKeys.length) {
+      if (policy.backupEngineKeys.length || policy.sameEngineFallbackModel) {
         failoverByEngine[key] = policy;
       } else {
         delete failoverByEngine[key];
@@ -9652,7 +9659,22 @@ export class AgentEngine {
       stickyProviderId: options?.stickyProviderId,
       allProviders,
       poolSettings,
-      getHealth: (p) => this.runtimeQuota.getQuickHealth(p),
+      getHealth: (p) => {
+        const agentModel = p.id === agent.runtimeProviderId && typeof agent.runtimeOverride?.model === "string"
+          ? agent.runtimeOverride.model.trim()
+          : undefined;
+        const primaryHealth = this.runtimeQuota.getQuickHealth(p, undefined, agentModel);
+        if (primaryHealth.status === "rate_limited" && p.preset === "agy") {
+          const fallbackModel = resolveAgyFallbackModel(p, agentModel, poolSettings);
+          if (fallbackModel) {
+            const fallbackHealth = this.runtimeQuota.getQuickHealth(p, undefined, fallbackModel);
+            if (fallbackHealth.status === "ok" || fallbackHealth.status === "warning") {
+              return fallbackHealth;
+            }
+          }
+        }
+        return primaryHealth;
+      },
       advanceCursor: options?.advanceCursor ?? true,
     });
     if (resolved.chain.length === 0) {
@@ -15357,6 +15379,7 @@ export class AgentEngine {
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
     let groupContext: GroupContextAttempt | undefined;
     let activeProvider: RuntimeProviderRecord = provider;
+    let activeModel: string | undefined;
     const runStartedAt = Date.now();
 
     const flushStreamingPartial = () => {
@@ -16047,6 +16070,7 @@ export class AgentEngine {
       // An over-budget run was authorized only for the selected economy target.
       // Ordinary tier routing may still fall back to the original provider.
       const economyOnly = budgetRoute.decision === "downgrade" && budgetRoute.highestUtilization >= 1;
+      const canSwitchSameEngineModel = !economyOnly && !generationPinned && !deliveryPinned;
       const maxAttempts = economyOnly ? 1 : Math.min(orderedChain.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
@@ -16056,15 +16080,108 @@ export class AgentEngine {
       let currentResumeSessionId = resumeSession?.externalSessionId;
       let lastRecordedProviderId = provider.id;
       let lastRecordedModel = configuredModel;
+      let pendingInProviderModelOverride: string | undefined;
+      const triedAgyModels = new Set<string>();
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
         const currentProvider = orderedChain[attemptIdx]!;
         activeProvider = currentProvider;
         const attemptAdapter = this.adapterFor(currentProvider);
-        const { agent: attemptAgent, model: attemptConfiguredModel } = resolveRuntimeAttempt(
+        const resolvedAttempt = resolveRuntimeAttempt(
           currentAgent, currentProvider, boundProvider, poolSettings,
           attemptIdx === 0 ? routedModelOverride : undefined,
         );
+        let attemptAgent = resolvedAttempt.agent;
+        let attemptConfiguredModel = resolvedAttempt.model;
+        if (pendingInProviderModelOverride) {
+          attemptAgent = {
+            ...attemptAgent,
+            runtimeOverride: { ...(attemptAgent.runtimeOverride ?? {}), model: pendingInProviderModelOverride },
+          };
+          attemptConfiguredModel = pendingInProviderModelOverride;
+          pendingInProviderModelOverride = undefined;
+        }
+        if (
+          canSwitchSameEngineModel
+          && currentProvider.preset === "agy"
+          && attemptConfiguredModel
+          && !triedAgyModels.has(attemptConfiguredModel)
+        ) {
+          const modelHealth = this.runtimeQuota.getQuickHealth(currentProvider, undefined, attemptConfiguredModel);
+          const agyFallbackModel = modelHealth.status === "rate_limited"
+            ? resolveAgyFallbackModel(currentProvider, attemptConfiguredModel, poolSettings)
+            : undefined;
+          if (agyFallbackModel && !triedAgyModels.has(agyFallbackModel)) {
+            const fallbackHealth = await this.runtimeQuota.getFreshQuickHealth(currentProvider, agyFallbackModel);
+            if (fallbackHealth.status === "ok" || fallbackHealth.status === "warning") {
+              const fromModel = attemptConfiguredModel;
+              const reason = describeFailoverReason(undefined, modelHealth);
+              triedAgyModels.add(fromModel);
+              attemptAgent = {
+                ...attemptAgent,
+                runtimeOverride: { ...(attemptAgent.runtimeOverride ?? {}), model: agyFallbackModel },
+              };
+              attemptConfiguredModel = agyFallbackModel;
+              this.store.event(runId, "runtime_failover", {
+                stage: "preflight",
+                fromProviderId: currentProvider.id,
+                fromProviderName: `${currentProvider.name} (${fromModel})`,
+                toProviderId: currentProvider.id,
+                toProviderName: `${currentProvider.name} (${agyFallbackModel})`,
+                reason,
+              });
+              if (rootTaskId) {
+                this.store.workspace.sendMail({
+                  channelId: channel.id,
+                  taskId: backgroundTaskId ?? rootTaskId,
+                  rootTaskId,
+                  fromAgentId: agent.id,
+                  kind: "status",
+                  subject: `模型自动接力：已切换至 ${agyFallbackModel}`,
+                  body: `主模型「${fromModel}」当前${reason}，已自动改用同引擎备选模型「${agyFallbackModel}」继续执行。`,
+                  metadata: {
+                    failoverStage: "preflight",
+                    fromProviderId: currentProvider.id,
+                    fromProviderName: `${currentProvider.name} (${fromModel})`,
+                    toProviderId: currentProvider.id,
+                    toProviderName: `${currentProvider.name} (${agyFallbackModel})`,
+                    reason,
+                  },
+                });
+              }
+            } else if (attemptIdx + 1 < maxAttempts) {
+              // Both the primary group and the configured same-engine fallback group are unavailable/rate-limited.
+              // Advance to the next healthy external backup engine in the chain.
+              let nextIdx = attemptIdx + 1;
+              while (nextIdx < maxAttempts) {
+                const candidate = orderedChain[nextIdx]!;
+                const h = this.runtimeQuota.getQuickHealth(candidate);
+                if (candidate.available && h.status !== "rate_limited" && h.status !== "unavailable") {
+                  break;
+                }
+                nextIdx += 1;
+              }
+              if (nextIdx < maxAttempts) {
+                const nextProvider = orderedChain[nextIdx]!;
+                const reason = describeFailoverReason(undefined, modelHealth);
+                this.store.event(runId, "runtime_failover", {
+                  stage: "preflight",
+                  fromProviderId: currentProvider.id,
+                  fromProviderName: currentProvider.name,
+                  toProviderId: nextProvider.id,
+                  toProviderName: nextProvider.name,
+                  reason,
+                });
+                attemptIdx = nextIdx - 1;
+                continue;
+              }
+            }
+          }
+        }
+        if (currentProvider.preset === "agy" && attemptConfiguredModel) {
+          triedAgyModels.add(attemptConfiguredModel);
+        }
+        activeModel = attemptConfiguredModel;
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
           lastRecordedProviderId = currentProvider.id;
@@ -16801,24 +16918,94 @@ export class AgentEngine {
 
         // Check mid-run automatic failover when a rate-limit / auth / unavailable error occurred
         const attemptStatus = status as Exclude<RunStatus, "running">;
+        const midRunAgyFallbackModel = (
+          canSwitchSameEngineModel
+          && attemptStatus === "failed"
+          && failure
+          && !active.stopRequested
+          && !active.interruptedByShutdown
+          && !this.closed
+          && currentProvider.preset === "agy"
+          && isFailoverEligibleError(failure)
+        )
+          ? resolveAgyFallbackModel(currentProvider, attemptConfiguredModel, poolSettings)
+          : undefined;
+        let canMidRunAgyFallback = false;
+        if (midRunAgyFallbackModel && !triedAgyModels.has(midRunAgyFallbackModel) && currentProvider.available) {
+          const h = await this.runtimeQuota.getFreshQuickHealth(currentProvider, midRunAgyFallbackModel);
+          canMidRunAgyFallback = h.status !== "rate_limited" && h.status !== "unavailable";
+        }
         if (
           attemptStatus === "failed"
           && failure
           && !active.stopRequested
           && !active.interruptedByShutdown
           && !this.closed
-          && attemptIdx + 1 < maxAttempts
+          && (canMidRunAgyFallback || attemptIdx + 1 < maxAttempts)
           && isFailoverEligibleError(failure)
         ) {
           const rlAlert = detectRateLimitFromErrorText(failure);
           if (rlAlert) {
-            this.recordProviderRateLimit(currentProvider, rlAlert);
+            this.recordProviderRateLimit(currentProvider, rlAlert, attemptConfiguredModel);
+          }
+          if (canMidRunAgyFallback && midRunAgyFallbackModel) {
+            const fromModelLabel = attemptConfiguredModel
+              ? `${currentProvider.name} (${attemptConfiguredModel})`
+              : currentProvider.name;
+            const toModelLabel = `${currentProvider.name} (${midRunAgyFallbackModel})`;
+            const failoverReason = describeFailoverReason(failure);
+            this.store.event(runId, "runtime_failover", {
+              stage: "mid_run",
+              fromProviderId: currentProvider.id,
+              fromProviderName: fromModelLabel,
+              toProviderId: currentProvider.id,
+              toProviderName: toModelLabel,
+              reason: failoverReason,
+            });
+            if (rootTaskId) {
+              this.store.workspace.sendMail({
+                channelId: channel.id,
+                taskId: backgroundTaskId ?? rootTaskId,
+                rootTaskId,
+                fromAgentId: agent.id,
+                kind: "status",
+                subject: `模型自动接力：已切换至 ${midRunAgyFallbackModel}`,
+                body: `执行模型「${attemptConfiguredModel ?? currentProvider.name}」${failoverReason}，已保留工作区进展并自动切换至备选模型「${midRunAgyFallbackModel}」接力继续。`,
+                metadata: {
+                  failoverStage: "mid_run",
+                  fromProviderId: currentProvider.id,
+                  fromProviderName: fromModelLabel,
+                  toProviderId: currentProvider.id,
+                  toProviderName: toModelLabel,
+                  reason: failoverReason,
+                },
+              });
+            }
+            currentPrompt = buildFailoverHandoffPrompt({
+              originalPrompt: request.text,
+              fromProviderName: fromModelLabel,
+              reason: failoverReason,
+              partialText: answer || partial,
+            });
+            currentResumeSessionId = undefined;
+            pendingInProviderModelOverride = midRunAgyFallbackModel;
+            attemptIdx -= 1;
+            continue;
           }
           // Skip any subsequent candidate that is already unavailable or rate-limited
           let nextIdx = attemptIdx + 1;
           while (nextIdx < maxAttempts) {
             const candidate = orderedChain[nextIdx]!;
-            const health = this.runtimeQuota.getQuickHealth(candidate);
+            let health = this.runtimeQuota.getQuickHealth(candidate);
+            if (canSwitchSameEngineModel && health.status === "rate_limited" && candidate.preset === "agy") {
+              const fallbackModel = resolveAgyFallbackModel(candidate, undefined, poolSettings);
+              if (fallbackModel) {
+                const fallbackHealth = await this.runtimeQuota.getFreshQuickHealth(candidate, fallbackModel);
+                if (fallbackHealth.status === "ok" || fallbackHealth.status === "warning") {
+                  health = fallbackHealth;
+                }
+              }
+            }
             if (candidate.available && health.status !== "rate_limited" && health.status !== "unavailable") {
               break;
             }
@@ -16994,12 +17181,15 @@ export class AgentEngine {
         // Non-fatal usage ledger accounting
       }
       if (status === "completed") {
-        this.runtimeQuota.clearRateLimitAlert(activeProvider.id);
+        const completedQuotaGroup = activeProvider.preset === "agy"
+          ? resolveAgyQuotaGroup(activeModel || (typeof activeProvider.config?.model === "string" ? activeProvider.config.model : undefined))
+          : undefined;
+        this.runtimeQuota.clearRateLimitAlert(activeProvider.id, completedQuotaGroup);
         this.runtimeQuota.invalidate(activeProvider.id);
       } else if (status === "failed" && failure) {
         const rateLimitAlert = detectRateLimitFromErrorText(failure);
         if (rateLimitAlert) {
-          this.recordProviderRateLimit(activeProvider, rateLimitAlert);
+          this.recordProviderRateLimit(activeProvider, rateLimitAlert, activeModel);
         }
       }
       this.releaseForegroundRun(active.channelId, active);
