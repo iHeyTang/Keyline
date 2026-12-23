@@ -30,23 +30,20 @@ async function mcpPost(url, token, body) {
   return { status: res.status, json: await res.json() };
 }
 
-test("normalizeStructuredDecisionOptions preserves empty input cards and backfills single-option judgments", () => {
-  assert.deepEqual(
-    normalizeStructuredDecisionOptions([], { questionKind: "input" }),
-    [],
-    "explicit input cards without options must remain pure freeform input cards",
-  );
+test("normalizeStructuredDecisionOptions synthesizes defaults when omitted and backfills single-option decisions", () => {
+  const defaultOpts = normalizeStructuredDecisionOptions([], { questionKind: "judgment" });
+  assert.equal(defaultOpts.length, 2);
+  assert.equal(defaultOpts[0].recommended, true);
 
-  const singleJudgment = normalizeStructuredDecisionOptions(
+  const singleOption = normalizeStructuredDecisionOptions(
     [{ id: "allow_iso", label: "仅允许隔离预发", description: "限原项目实测" }],
-    { questionKind: "judgment" },
   );
-  assert.equal(singleJudgment.length, 2);
-  assert.equal(singleJudgment[0].id, "allow_iso");
-  assert.equal(singleJudgment[0].recommended, true);
-  assert.equal(singleJudgment[0].tone, "primary");
-  assert.equal(singleJudgment[1].id, "reject");
-  assert.equal(singleJudgment[1].tone, "destructive");
+  assert.equal(singleOption.length, 2);
+  assert.equal(singleOption[0].id, "allow_iso");
+  assert.equal(singleOption[0].recommended, true);
+  assert.equal(singleOption[0].tone, "primary");
+  assert.equal(singleOption[1].id, "reject");
+  assert.equal(singleOption[1].tone, "destructive");
 });
 
 test("buildDecisionPreferenceMemoryEntry, ledger, and trace format custom_input decisions without false preset labels", () => {
@@ -84,7 +81,7 @@ test("buildDecisionPreferenceMemoryEntry, ledger, and trace format custom_input 
   assert.deepEqual(outcome, { label: "已自定义拍板", tone: "ready" });
 });
 
-test("boss_ask_decision preserves long recommendations, supports input mode, and returns custom_input cleanly", async (t) => {
+test("boss_ask_decision preserves long recommendations, ensures unified options, and returns custom_input cleanly", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-decision-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
@@ -122,7 +119,6 @@ test("boss_ask_decision preserves long recommendations, supports input mode, and
       arguments: {
         title: "是否允许补齐隔离预发配置？",
         summary: "请确认预发环境配置策略。",
-        questionKind: "input",
         recommendation: longRecommendation,
         reversibility: "two_way",
       },
@@ -136,9 +132,8 @@ test("boss_ask_decision preserves long recommendations, supports input mode, and
     if (pending) break;
     await new Promise((r) => setTimeout(r, 15));
   }
-  assert.ok(pending, "should create pending input decision card");
-  assert.equal(pending.detail.questionKind, "input");
-  assert.deepEqual(pending.options ?? [], []);
+  assert.ok(pending, "should create pending decision card");
+  assert.equal(pending.options.length, 2, "omitted options should synthesize clean default options");
   assert.equal(
     pending.detail.recommendation,
     longRecommendation,
@@ -292,46 +287,49 @@ test("detached ephemeral_secret resolution inside a Matter forwards secretFiles 
   assert.ok(secretFollowup.text.includes(secretPath), "continuation prompt must include secretFiles path");
 });
 
-test("remote approval supports custom freeform replies for owner_escalation and clean input-only prompts", () => {
-  const inputApproval = {
-    id: "ap-remote-input",
+test("remote approval supports custom freeform replies for owner_escalation alongside numbered options", () => {
+  const decisionApproval = {
+    id: "ap-remote-decision",
     channelId: "channel:general",
     agentId: "agent:coder",
     actionKind: "owner_escalation",
-    title: "补充目标测试账号",
-    summary: "请指定本次压测使用的内部账号。",
+    title: "确认预发环境配置策略",
+    summary: "请确认是否隔离预发环境。",
     status: "pending",
-    options: [],
-    detail: { questionKind: "input" },
+    options: [
+      { id: "iso", label: "仅允许隔离预发", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不采用", tone: "destructive" },
+    ],
+    detail: {},
     createdAt: 1000,
   };
   const prompt = formatRemoteApprovalPrompt({
     shortCode: "#A1",
-    approval: inputApproval,
+    approval: decisionApproval,
     agentName: "开发工程师",
   });
-  assert.match(prompt, /自定义：你的指示/);
-  assert.doesNotMatch(prompt, /1\. 批准执行/);
+  assert.match(prompt, /1\. \[推荐\] 仅允许隔离预发/);
+  assert.match(prompt, /自定义：你的想法/);
 
-  const parsed = parseOwnerApprovalReply("自定义：用 qa_internal_01 账号直接压测", [
-    { shortCode: "#A1", approval: inputApproval },
+  const parsed = parseOwnerApprovalReply("自定义：不要隔离，直接上预发测就行", [
+    { shortCode: "#A1", approval: decisionApproval },
   ]);
   assert.ok(parsed);
   assert.equal(parsed.status, "approved");
   assert.equal(parsed.chosenOptionId, CUSTOM_DECISION_OPTION_ID);
   assert.equal(parsed.matchedBy, "custom_input");
-  assert.equal(parsed.note, "用 qa_internal_01 账号直接压测");
+  assert.equal(parsed.note, "不要隔离，直接上预发测就行");
 
   const notice = formatRemoteApprovalResolutionNotice({
     shortCode: "#A1",
     approval: {
-      ...inputApproval,
+      ...decisionApproval,
       status: "approved",
       chosenOptionId: CUSTOM_DECISION_OPTION_ID,
-      decisionNote: "用 qa_internal_01 账号直接压测",
+      decisionNote: "不要隔离，直接上预发测就行",
     },
     source: "desktop",
   });
   assert.match(notice, /→ 自定义指示/);
-  assert.match(notice, /用 qa_internal_01 账号直接压测/);
+  assert.match(notice, /不要隔离，直接上预发测就行/);
 });

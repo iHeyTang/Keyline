@@ -59,11 +59,11 @@ test("mobile approvals default to one send and show the actual message and attac
   assert.match(choices[1][2], /以后自动发送/);
   assert.match(html, /仅发送这次/);
   const standard = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
-    ...approval, actionKind: "owner_escalation", options: [], detail: {},
+    ...approval, actionKind: "destructive_command", options: [], detail: { command: "rm -rf tmp" },
   } }));
   assert.match(standard, /添加说明/);
 
-  // Structured owner_escalation choice card shows recommendation + custom fallback radio choice
+  // Unified owner_escalation decision card shows recommendation + preset options + built-in Other choice
   const decisionChoice = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
     id: "ap-m-choice",
     title: "是否隔离预发环境？",
@@ -74,26 +74,25 @@ test("mobile approvals default to one send and show the actual message and attac
       { id: "iso", label: "仅允许隔离预发", description: "限原项目实测", tone: "primary", recommended: true },
       { id: "reject", label: "暂不采用", tone: "destructive" },
     ],
-    detail: { questionKind: "judgment", recommendation: "建议先在隔离预发验证。" },
+    detail: { recommendation: "建议先在隔离预发验证。" },
   } }));
   assert.match(decisionChoice, /推荐建议/);
   assert.match(decisionChoice, /建议先在隔离预发验证/);
-  assert.match(decisionChoice, /其他 · 自行填写指示/);
+  assert.match(decisionChoice, /按自己的想法填写/);
+  assert.doesNotMatch(decisionChoice, /添加说明/);
 
-  // Freeform input-only owner_escalation renders input immediately with submit/dismiss actions
-  const freeformInput = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
-    id: "ap-m-input",
+  // Even a legacy owner_escalation with empty options still surfaces the unified Other option + input
+  const legacyEmpty = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
+    id: "ap-m-empty",
     title: "补充压测账号",
     actionKind: "owner_escalation",
     createdAt: 100,
     summary: "请填写测试账号",
     options: [],
-    detail: { questionKind: "input" },
+    detail: {},
   } }));
-  assert.match(freeformInput, /class="m-approval-note-input"/);
-  assert.match(freeformInput, /提交回复/);
-  assert.match(freeformInput, /暂不处理/);
-  assert.doesNotMatch(freeformInput, /role="radio"/);
+  assert.match(legacyEmpty, /按自己的想法填写/);
+  assert.match(legacyEmpty, /class="m-approval-note-input"/);
 });
 
 test("mobile task rows show the project independently of plain file summaries", () => {

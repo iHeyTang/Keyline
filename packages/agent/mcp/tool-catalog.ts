@@ -221,8 +221,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       {
         name: "boss_ask_decision",
         description: inMatter
-          ? "Escalate a blocked Matter or irreversible trade-off with 1 Decision Card (prefer judgment Yes/No, then choice with 1 recommended). After calling, summarize briefly and end your turn; Keyline wakes you once the Boss clicks."
-          : "Pop 1 Decision Card above the composer for an irreversible action or real trade-off (prefer judgment Yes/No, then choice with 1 recommended; skip for reversible defaults). Blocking: await directly without yield_time_ms or 1s polling.",
+          ? "Escalate a blocked Matter or irreversible trade-off with 1 Decision Card (2–3 clear options, at most 1 recommended; UI always appends an 'Other' freeform option). After calling, summarize briefly and end your turn; Keyline wakes you once the Boss responds."
+          : "Pop 1 Decision Card above the composer for an irreversible action or real trade-off (2–3 clear options, at most 1 recommended; UI always appends an 'Other' freeform option; skip for reversible defaults). Blocking: await directly without yield_time_ms or 1s polling.",
         inputSchema: {
           type: "object",
           properties: {

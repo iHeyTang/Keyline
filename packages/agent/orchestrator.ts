@@ -1901,9 +1901,7 @@ export class TeamOrchestrator {
       questionKind: params.questionKind,
       inferRecommended: true,
     });
-    const options = normalizedCustom.length > 0
-      ? normalizedCustom
-      : (params.questionKind === "input" ? [] : DEFAULT_ESCALATION_OPTIONS);
+    const options = normalizedCustom.length > 0 ? normalizedCustom : DEFAULT_ESCALATION_OPTIONS;
     const questionKind = inferDecisionQuestionKind(options, params.questionKind);
     const recommendation = params.recommendation?.trim()
       ? boundText(params.recommendation.replace(/\s+/g, " ").trim(), 600)

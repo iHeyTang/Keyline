@@ -34,7 +34,6 @@ import {
 } from "../shared/matter-disposition";
 import {
   formatApprovalDisplayTitle,
-  isFreeformDecisionInputApproval,
   isRejectApprovalOption,
   requiresFullApprovalDetails,
 } from "../shared/approval-presentation";
@@ -1702,25 +1701,6 @@ export function DesktopPetWindow() {
                         <button type="button" className="dp-inline-btn is-primary" onClick={openBubbleTarget}>
                           {tr("查看详情 →", "Review Details →")}
                         </button>
-                      ) : isFreeformDecisionInputApproval(ap) ? (
-                        <>
-                          <button
-                            type="button"
-                            className="dp-inline-btn is-primary"
-                            disabled={busyAp}
-                            onClick={openBubbleTarget}
-                          >
-                            {tr("前往填写 →", "Reply in Workspace →")}
-                          </button>
-                          <button
-                            type="button"
-                            className="dp-inline-btn is-danger"
-                            disabled={busyAp}
-                            onClick={() => { void handleResolveApprovalInline(ap, "rejected", "reject"); }}
-                          >
-                            {busyAp ? tr("处理中…", "Working…") : tr("暂不处理", "Not Now")}
-                          </button>
-                        </>
                       ) : ap.actionKind === "secret_input" ? (
                         <>
                           <button
@@ -2202,25 +2182,6 @@ export function DesktopPetWindow() {
                               <button type="button" className="dp-inline-btn is-primary" onClick={() => openWorkspace(apTarget)}>
                                 {tr("查看详情 →", "Review Details →")}
                               </button>
-                            ) : isFreeformDecisionInputApproval(ap) ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="dp-inline-btn is-primary"
-                                  disabled={busyAp}
-                                  onClick={() => openWorkspace(apTarget)}
-                                >
-                                  {tr("前往填写 →", "Reply in Workspace →")}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="dp-inline-btn is-danger"
-                                  disabled={busyAp}
-                                  onClick={() => { void handleResolveApprovalInline(ap, "rejected", "reject"); }}
-                                >
-                                  {busyAp ? tr("处理中…", "Working…") : tr("暂不处理", "Not Now")}
-                                </button>
-                              </>
                             ) : ap.actionKind === "secret_input" ? (
                               <>
                                 <button

@@ -11,7 +11,6 @@ import {
   formatResolvedApprovalOptionLabel,
   getSecretInputCopy,
   groupPendingInboxItems,
-  isFreeformDecisionInputApproval,
   normalizeApprovalRequests,
   orderDecisionChoicesForList,
   pickRemoteApproveOptionId,
@@ -801,24 +800,9 @@ test("pickRemoteApproveOptionId never selects destructive option at index 0 and 
   assert.equal(pickRemoteRejectOptionId(undefined), "cancel");
 });
 
-test("owner_escalation supports freeform custom decisions, input-only cards, and accurate resolved option labels", async () => {
-  const inputCard = makeApproval({
-    id: "ap-freeform-input",
-    actionKind: "owner_escalation",
-    title: "补充本次预发压测账号",
-    summary: "请填写要使用的测试账号名。",
-    options: [],
-    detail: { questionKind: "input" },
-  });
-  assert.equal(isFreeformDecisionInputApproval(inputCard), true);
-  const inputMeta = extractApprovalDetailSummary(inputCard);
-  assert.equal(inputMeta.supportsCustomDecision, true);
-  assert.equal(inputMeta.isFreeformInputOnly, true);
-  assert.equal(inputMeta.shouldRenderChoiceList, false);
-  assert.deepEqual(resolveApprovalOptions(inputCard), []);
-
-  const judgmentCard = makeApproval({
-    id: "ap-judgment-custom",
+test("owner_escalation unifies all decisions as options + built-in Other and formats resolved labels accurately", async () => {
+  const simpleDecision = makeApproval({
+    id: "ap-simple-decision",
     actionKind: "owner_escalation",
     title: "是否允许隔离预发配置？",
     summary: "确认变更范围。",
@@ -828,14 +812,28 @@ test("owner_escalation supports freeform custom decisions, input-only cards, and
     ],
     detail: { questionKind: "judgment" },
   });
-  const judgmentMeta = extractApprovalDetailSummary(judgmentCard);
-  assert.equal(judgmentMeta.supportsCustomDecision, true);
-  assert.equal(judgmentMeta.isFreeformInputOnly, false);
-  assert.equal(judgmentMeta.shouldRenderChoiceList, true);
+  const meta = extractApprovalDetailSummary(simpleDecision);
+  assert.equal(meta.supportsCustomDecision, true);
+  assert.equal(meta.shouldRenderChoiceList, true);
+
+  // Even a compact owner_escalation without descriptions uses the unified choice list + Other card
+  const minimalDecision = makeApproval({
+    id: "ap-minimal-decision",
+    actionKind: "owner_escalation",
+    title: "是否继续发布？",
+    summary: "确认发布动作。",
+    options: [
+      { id: "yes", label: "继续发布" },
+      { id: "no", label: "暂缓", tone: "destructive" },
+    ],
+    detail: {},
+  });
+  assert.equal(extractApprovalDetailSummary(minimalDecision).shouldRenderChoiceList, true);
+  assert.equal(extractApprovalDetailSummary(minimalDecision).supportsCustomDecision, true);
 
   // formatResolvedApprovalOptionLabel handles custom_input and distinguishes external_send reject vs generic reject
   assert.equal(
-    formatResolvedApprovalOptionLabel({ ...judgmentCard, chosenOptionId: CUSTOM_DECISION_OPTION_ID }),
+    formatResolvedApprovalOptionLabel({ ...simpleDecision, chosenOptionId: CUSTOM_DECISION_OPTION_ID }),
     "自定义拍板指示",
   );
   assert.equal(
@@ -857,8 +855,8 @@ test("owner_escalation supports freeform custom decisions, input-only cards, and
     "取消发送",
   );
 
-  // Structural guarantees: choices live outside the context scroll box, custom submit uses IME guard,
-  // DecisionCard surfaces inline errors and puts options above input, SecretBlindInputForm pins sticky actions.
+  // Structural guarantees: unified Other option lives inside the choice list, no exam-type questionKind badge,
+  // DecisionCard surfaces inline errors, SecretBlindInputForm keeps non-overlapping scrollable body + footer.
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
   const { dirname, join } = await import("node:path");
@@ -870,18 +868,16 @@ test("owner_escalation supports freeform custom decisions, input-only cards, and
   const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
 
   assert.match(dockSrc, /pp-approval-dock-choices/);
+  assert.match(dockSrc, /pp-decision-other-item/);
   assert.match(dockSrc, /CUSTOM_DECISION_OPTION_ID/);
   assert.match(dockSrc, /createImeCompositionGuard/);
-  assert.match(dockSrc, /pp-decision-custom-submit/);
   assert.match(dockSrc, /busyOptionId === opt\.id/);
+  assert.doesNotMatch(dockSrc, /questionKindLabel/);
 
+  assert.match(paperclipSrc, /pp-decision-other-item/);
   assert.match(paperclipSrc, /CUSTOM_DECISION_OPTION_ID/);
-  assert.match(paperclipSrc, /pp-decision-custom-submit/);
   assert.match(paperclipSrc, /pp-decision-card-error/);
-  assert.ok(
-    paperclipSrc.indexOf('className="pp-decision-choice-list"') < paperclipSrc.indexOf('className="pp-decision-note-input"'),
-    "DecisionCard should display preset options above the custom decision input",
-  );
+  assert.doesNotMatch(paperclipSrc, /questionKindLabel/);
 
   assert.match(secretFormSrc, /createImeCompositionGuard/);
   assert.match(secretFormSrc, /pp-secret-progress/);

@@ -827,9 +827,7 @@ export async function handleTeamMcpTool(
           questionKind: explicitQuestionKind,
           inferRecommended: true,
         });
-        const options = normalizedOptions.length > 0
-          ? normalizedOptions
-          : (explicitQuestionKind === "input" ? [] : undefined);
+        const options = normalizedOptions.length > 0 ? normalizedOptions : undefined;
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
         const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
           ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 600)
@@ -895,7 +893,7 @@ export async function handleTeamMcpTool(
           questionKind: explicitQuestionKind ?? "judgment",
           inferRecommended: true,
         });
-        if (options.length === 0 && explicitQuestionKind !== "input") {
+        if (options.length === 0) {
           options = normalizeStructuredDecisionOptions([], { questionKind: "judgment" });
         }
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);

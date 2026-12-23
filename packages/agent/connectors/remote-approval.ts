@@ -194,42 +194,33 @@ export function formatRemoteApprovalPrompt(params: {
     lines.push(...details);
   }
 
-  const isFreeformInputOnly = approval.actionKind === "owner_escalation"
-    && approval.detail?.questionKind === "input"
-    && !approval.options?.length;
-  const options = isFreeformInputOnly
-    ? []
-    : (approval.options?.length
-      ? approval.options
-      : [
-          { id: "approve", label: "批准执行", tone: "primary" as const },
-          { id: "reject", label: "驳回取消", tone: "destructive" as const },
-        ]);
+  const options = approval.options?.length
+    ? approval.options
+    : [
+        { id: "approve", label: "批准执行", tone: "primary" as const },
+        { id: "reject", label: "驳回取消", tone: "destructive" as const },
+      ];
   const hasRecommended = options.some((o) => o.recommended === true);
-  if (options.length > 0) {
-    lines.push("");
-    options.forEach((opt, idx) => {
-      const recPrefix = opt.recommended ? "[推荐] " : "";
-      const desc = opt.description?.trim() ? ` — ${truncateLine(opt.description, 80)}` : "";
-      lines.push(`${idx + 1}. ${recPrefix}${opt.label}${desc}`);
-    });
-  }
+  lines.push("");
+  options.forEach((opt, idx) => {
+    const recPrefix = opt.recommended ? "[推荐] " : "";
+    const desc = opt.description?.trim() ? ` — ${truncateLine(opt.description, 80)}` : "";
+    lines.push(`${idx + 1}. ${recPrefix}${opt.label}${desc}`);
+  });
 
   lines.push("");
   if (approval.actionKind === "browser_takeover") {
     lines.push(`在电脑端的 Keyline 内置浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
-  } else if (isFreeformInputOnly) {
-    lines.push(`直接回复「自定义：你的指示」完成确认，或回复「驳回」取消（多条可加编号如「${shortCode} 自定义：你的指示」）`);
   } else if (hasRecommended) {
     lines.push(
       approval.actionKind === "owner_escalation"
-        ? `直接回复「推荐」「批准」「驳回」「序号 1」或「自定义：你的指示」，多条可加编号如「${shortCode} 推荐 备注」`
+        ? `直接回复「推荐」「批准」「驳回」「序号 1」或「自定义：你的想法」，多条可加编号如「${shortCode} 推荐 备注」`
         : `直接回复「推荐」「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 推荐 备注」`,
     );
   } else {
     lines.push(
       approval.actionKind === "owner_escalation"
-        ? `直接回复「批准」「驳回」「序号 1」或「自定义：你的指示」，多条可加编号如「${shortCode} 批准 备注」`
+        ? `直接回复「批准」「驳回」「序号 1」或「自定义：你的想法」，多条可加编号如「${shortCode} 批准 备注」`
         : `直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`,
     );
   }
