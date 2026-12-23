@@ -1,5 +1,11 @@
-import type { ExecutionSafetyMode, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import {
+  DEFAULT_EXECUTION_SAFETY_MODE,
+  type ExecutionSafetyMode,
+  type RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
+
+export { DEFAULT_EXECUTION_SAFETY_MODE };
 
 export interface ExecutionSafetyModeMeta {
   id: ExecutionSafetyMode;
@@ -98,20 +104,20 @@ export function isExecutionSafetyMode(raw: unknown): raw is ExecutionSafetyMode 
 
 export function normalizeExecutionSafetyMode(
   raw: unknown,
-  fallback: ExecutionSafetyMode = "approve_high_risk",
+  fallback: ExecutionSafetyMode = DEFAULT_EXECUTION_SAFETY_MODE,
 ): ExecutionSafetyMode {
   return isExecutionSafetyMode(raw) ? raw : fallback;
 }
 
 export function resolveEffectiveSafetyMode(
-  partnerDefault?: ExecutionSafetyMode | null,
+  baseDefault?: ExecutionSafetyMode | null,
   sessionOverride?: ExecutionSafetyMode | null,
 ): {
   defaultMode: ExecutionSafetyMode;
   effectiveMode: ExecutionSafetyMode;
   isOverridden: boolean;
 } {
-  const defaultMode = normalizeExecutionSafetyMode(partnerDefault, "approve_high_risk");
+  const defaultMode = normalizeExecutionSafetyMode(baseDefault, DEFAULT_EXECUTION_SAFETY_MODE);
   const effectiveMode = isExecutionSafetyMode(sessionOverride) ? sessionOverride : defaultMode;
   return {
     defaultMode,

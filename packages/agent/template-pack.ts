@@ -2160,10 +2160,10 @@ export function inspectKpackArchive(
 }
 
 function capSafeImportedSafetyMode(mode?: ExecutionSafetyMode): ExecutionSafetyMode {
-  if (!mode || mode === "full_auto" || mode === "auto_approve") {
-    return "approve_high_risk";
+  if (mode === "readonly") {
+    return "readonly";
   }
-  return mode;
+  return "auto_approve";
 }
 
 function pickLocalRuntimeProviderId(store: AgentStore, preferredPreset?: string): string | undefined {

@@ -173,8 +173,8 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(importedPartner.extensionIds.includes(installed.created.tools[0].id));
   assert.equal(
     importedPartner.executionSafetyMode,
-    "approve_high_risk",
-    "Imported full_auto partner must be safely capped to approve_high_risk",
+    "auto_approve",
+    "Imported full_auto partner must be safely capped to auto_approve",
   );
 
   const importedPlaybook = storeB.workspace

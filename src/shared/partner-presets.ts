@@ -36,13 +36,13 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
     },
     get summary() {
       return tr(
-        "适合咨询、审阅与外部群客服，不改本地文件",
-        "Ideal for consultation, review, and external group support without modifying local files",
+        "适合咨询、审阅与外部群客服，对话与任务中均严格只读，不改本地文件",
+        "Ideal for consultation, review, and external group support — strictly read-only in both chats and tasks",
       );
     },
     get highlights(): readonly string[] {
       return [
-        tr("只读审查", "Read-only review"),
+        tr("全程只读", "Always read-only"),
         tr("隔离目录", "Isolated directory"),
         tr("独立响应", "Standalone replies"),
       ];
@@ -65,19 +65,19 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
     },
     get summary() {
       return tr(
-        "适合日常办公与创作，支持隔离写入和伙伴协作",
-        "Ideal for everyday office and creative work with isolated write access and partner collaboration",
+        "适合日常办公与创作；私聊走只读顾问，开任务推进（默认帮我批准）并支持伙伴协作",
+        "Ideal for everyday office and creative work: read-only advisor in chat, executes via tasks (default Auto Review) with partner collaboration",
       );
     },
     get highlights(): readonly string[] {
       return [
-        tr("工作区写入", "Workspace write"),
+        tr("任务默认帮我批准", "Auto Review in tasks"),
         tr("安全隔离", "Safe isolation"),
         tr("伙伴协作", "Partner collaboration"),
       ];
     },
     patch: {
-      executionSafetyMode: "workspace_write",
+      executionSafetyMode: "auto_approve",
       workspacePolicy: "isolated_dir",
       memoryMode: "read_global_write_private",
       mcpTeam: true,
@@ -94,19 +94,19 @@ export const PARTNER_CAPABILITY_TIERS: readonly PartnerCapabilityTier[] = [
     },
     get summary() {
       return tr(
-        "适合研发、统筹与深度协作，共享全局记忆并可管理伙伴",
-        "Ideal for engineering, coordination, and deep collaboration with shared global memory and Partner management",
+        "适合研发、统筹与深度协作；私聊走只读顾问，任务共享全局记忆并可管理伙伴",
+        "Ideal for engineering and coordination: read-only advisor in chat, executes via tasks with shared global memory and Partner management",
       );
     },
     get highlights(): readonly string[] {
       return [
-        tr("工作区写入", "Workspace write"),
+        tr("任务默认帮我批准", "Auto Review in tasks"),
         tr("共享全局记忆", "Shared global memory"),
         tr("伙伴管理", "Partner management"),
       ];
     },
     patch: {
-      executionSafetyMode: "workspace_write",
+      executionSafetyMode: "auto_approve",
       workspacePolicy: "git_worktree",
       memoryMode: "shared_global",
       mcpTeam: true,

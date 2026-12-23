@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_EXECUTION_SAFETY_MODE,
   EXECUTION_SAFETY_MODE_META,
   EXECUTION_SAFETY_MODE_ORDER,
   normalizeExecutionSafetyMode,
@@ -39,6 +40,13 @@ test("resolveEffectiveSafetyMode distinguishes partner default vs active session
     isOverridden: true,
   });
   assert.deepEqual(resolveEffectiveSafetyMode("auto_approve", "auto_approve"), {
+    defaultMode: "auto_approve",
+    effectiveMode: "auto_approve",
+    isOverridden: false,
+  });
+  assert.equal(DEFAULT_EXECUTION_SAFETY_MODE, "auto_approve");
+  assert.equal(normalizeExecutionSafetyMode(undefined), "auto_approve");
+  assert.deepEqual(resolveEffectiveSafetyMode(undefined, undefined), {
     defaultMode: "auto_approve",
     effectiveMode: "auto_approve",
     isOverridden: false,

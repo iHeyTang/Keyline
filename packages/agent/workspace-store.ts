@@ -15,7 +15,7 @@ import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./qu
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import { slugifyProjectName } from "./project-wiki.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, MICRO_TOOL_TRIGGER_INTENTS, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
@@ -383,7 +383,7 @@ export class WorkspaceStore {
         mcp_policy_json TEXT NOT NULL,
         memory_mode TEXT NOT NULL DEFAULT 'shared_global'
           CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-        execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
+        execution_safety_mode TEXT NOT NULL DEFAULT 'auto_approve'
           CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
         sort_order INTEGER,
@@ -2003,7 +2003,7 @@ export class WorkspaceStore {
       ? input.executionSafetyMode
       : (existingRow?.execution_safety_mode && SAFETY_MODES.includes(existingRow.execution_safety_mode)
         ? existingRow.execution_safety_mode
-        : "approve_high_risk");
+        : DEFAULT_EXECUTION_SAFETY_MODE);
     if (!SAFETY_MODES.includes(executionSafetyMode)) throw new Error("安全执行档位无效。");
     const maxConcurrency = input.maxConcurrency ?? 2;
     if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {

@@ -1172,8 +1172,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               label={tr("覆盖外部 CLI 引擎子进程", "Apply to External CLI Runtimes")}
               htmlFor="sec-sandbox-cli"
               description={tr(
-                "按伙伴的执行安全模式（readonly / workspace_write 等）自动收紧 CLI 进程写入范围。",
-                "Automatically restrict CLI write boundaries based on each Partner's execution security mode.",
+                "按任务的执行安全模式（readonly / auto_approve 等）自动收紧 CLI 进程写入范围。",
+                "Automatically restrict CLI write boundaries based on each task's execution security mode.",
               )}
             >
               <SettingsSwitch

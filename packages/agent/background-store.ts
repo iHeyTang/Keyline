@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
 import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, boundText, MAX_TEXT_BYTES,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, boundText, MAX_TEXT_BYTES,
   type AutomationRuleKind, type AutomationTaskCursor, type AutomationTaskSource, type AutomationToolGateMode,
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
@@ -769,6 +769,9 @@ export class BackgroundStore {
         "SELECT execution_safety_mode AS executionSafetyMode FROM background_tasks WHERE id = ?",
       ).get(resolvedRootTaskId) as { executionSafetyMode: ExecutionSafetyMode | null } | undefined;
       if (rootRow?.executionSafetyMode) resolvedSafetyMode = rootRow.executionSafetyMode;
+    }
+    if (!resolvedSafetyMode) {
+      resolvedSafetyMode = DEFAULT_EXECUTION_SAFETY_MODE;
     }
     if (resolvedRootTaskId) {
       const root = this.db.prepare(`SELECT partner_creation_json AS state, assignee_agent_id AS assignee FROM background_tasks WHERE id = ? AND ${LEGACY_PARTNER_CREATION}`)

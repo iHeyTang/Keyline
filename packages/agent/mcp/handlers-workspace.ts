@@ -1579,7 +1579,7 @@ export async function handleWorkspaceMcpTool(
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
           : undefined;
-        const safetyMode = liveTaskSafety ?? grant.agent.executionSafetyMode ?? "workspace_write";
+        const safetyMode = liveTaskSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve";
         const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd });
         if (splitNote) throw new Error(splitNote);
         const unownedRemoval = safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd: resolvedCwd });
@@ -1740,7 +1740,9 @@ export async function handleWorkspaceMcpTool(
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
           : undefined;
-        const safetyMode = liveWatchSafety ?? grant.agent.executionSafetyMode ?? "workspace_write";
+        const safetyMode = grant.agent.executionSafetyMode === "readonly"
+          ? "readonly"
+          : (liveWatchSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve");
         const isReadOnlyAgent = safetyMode === "readonly";
 
         // Enforce safety policy consistent with async_command_start:
