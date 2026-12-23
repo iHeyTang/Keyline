@@ -3166,7 +3166,7 @@ fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
 
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let (compact_w, compact_h) = desktop_pet_compact_size(load_desktop_pet_settings(app).size);
-    let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"))
         .inner_size(compact_w, compact_h)
         .decorations(false)
@@ -3177,8 +3177,15 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .shadow(false)
         .transparent(true)
         .visible(false)
-        .focused(false)
-        .build()?;
+        .focused(false);
+    #[cfg(target_os = "windows")]
+    let builder = if platform::only_software_display_adapters() {
+        // The SVG surface avoids compiling the pet's WebGL shaders at startup.
+        builder.initialization_script("window.__KEYLINE_PET_USE_SVG__ = true;")
+    } else {
+        builder
+    };
+    let window = builder.build()?;
     #[cfg(target_os = "macos")]
     {
         if let Err(error) = platform::configure_desktop_pet_window(&window) {
