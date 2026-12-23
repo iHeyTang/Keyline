@@ -26,6 +26,7 @@ import {
 import { SidebarBlankTabLauncher, inferExtensionIcon } from "./SidebarBlankTabLauncher";
 
 export type SidebarExtensionIconKind =
+  | "sidechat"
   | "overview"
   | "files"
   | "wiki"
@@ -130,6 +131,13 @@ export function SidebarExtensionGlyph({
       return (
         <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
           <path d="M8 3.2v9.6M3.2 8h9.6" />
+        </svg>
+      );
+    case "sidechat":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 2.4a5.4 5.4 0 0 0-4.7 8.05L2.4 13.6l3.2-.85A5.4 5.4 0 1 0 8 2.4Z" />
+          <path d="M8 5.6v4.4M5.8 7.8h4.4" />
         </svg>
       );
     case "overview":

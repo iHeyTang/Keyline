@@ -1,6 +1,7 @@
 import { parseMaterialInput } from "./material-input.ts";
 import { parseToolRecommendation } from "./tool-recommendation.ts";
 import { randomUUID } from "node:crypto";
+import { createSideChatChannelId } from "./task-side-chat.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
@@ -410,6 +411,7 @@ export class WorkspaceStore {
         pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         org_id TEXT,
+        parent_task_id TEXT,
         last_activity_at INTEGER NOT NULL,
         last_reply_at INTEGER,
         last_viewed_at INTEGER,
@@ -682,6 +684,7 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS quick_actions_project_idx ON quick_actions(project_id, pinned DESC, sort_order ASC, created_at ASC);
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
+      CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
@@ -1956,11 +1959,15 @@ export class WorkspaceStore {
     const existing = (agent.orgId
       ? this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ? AND org_id = ?
+            AND parent_task_id IS NULL
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+            AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id, agent.orgId)
       : this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ?
+            AND parent_task_id IS NULL
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+            AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id)) as ChannelRow | undefined;
     if (existing) return this.attachMembers(existing);
     return this.createChannel({
@@ -2447,6 +2454,7 @@ export class WorkspaceStore {
     return {
       id: row.id,
       ...(row.org_id ? { orgId: row.org_id } : {}),
+      ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
       kind: row.kind,
       title: row.title,
       description: row.description,
@@ -2464,10 +2472,16 @@ export class WorkspaceStore {
     };
   }
 
-  listChannels(includeArchived = false, orgId?: string): Channel[] {
+  listChannels(includeArchived = false, orgId?: string, parentTaskId?: string): Channel[] {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
     if (!includeArchived) conditions.push("archived = 0");
+    if (parentTaskId) {
+      conditions.push("parent_task_id = ?");
+      params.push(assertId(parentTaskId, "关联任务标识"));
+    } else {
+      conditions.push("parent_task_id IS NULL");
+    }
     if (orgId) {
       conditions.push("org_id = ?");
       params.push(orgId);
@@ -2480,6 +2494,11 @@ export class WorkspaceStore {
     return rows.map((row) => this.attachMembers(row));
   }
 
+  findChannel(id: string): Channel | undefined {
+    const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
+    return row ? this.attachMembers(row) : undefined;
+  }
+
   getChannel(id: string): Channel {
     const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
     if (!row) throw new Error("找不到这个频道。");
@@ -2487,7 +2506,10 @@ export class WorkspaceStore {
   }
 
   createChannel(input: ChannelInput, at = Date.now()): Channel {
-    const id = input.id ? assertId(input.id, "频道标识") : `channel:${randomUUID()}`;
+    const parentTaskId = input.parentTaskId ? assertId(input.parentTaskId, "关联任务标识") : null;
+    const id = input.id
+      ? assertId(input.id, "频道标识")
+      : (parentTaskId ? createSideChatChannelId() : `channel:${randomUUID()}`);
     if (!CHANNEL_KINDS.includes(input.kind)) throw new Error("频道类型无效。");
     const title = assertText(input.title, "频道名称", 160);
     const description = assertText(input.description ?? "", "频道说明", 1_024, true);
@@ -2502,9 +2524,9 @@ export class WorkspaceStore {
     const guardrails = normalizeGuardrails(input.guardrails);
 
     this.db.prepare(`INSERT INTO channels
-      (id, org_id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-      .run(id, finalOrgId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
+      (id, org_id, parent_task_id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, finalOrgId, parentTaskId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
         Number(Boolean(input.pinned)), at, at, at);
 
     if (input.kind === "team") {

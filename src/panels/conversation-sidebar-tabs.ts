@@ -14,6 +14,8 @@ export interface SidebarTabInstance {
   tool?: SidebarTabToolBinding | null;
   /** Exact underlying built-in browser tabId bound 1:1 to a `browser` sidebar tab. */
   browserTabId?: string | null;
+  /** Exact underlying task side-chat channelId bound 1:1 to a `sidechat` sidebar tab. */
+  sideChatChannelId?: string | null;
   title?: string;
 }
 
@@ -27,6 +29,8 @@ export interface OpenSidebarTabTarget {
   tool?: SidebarTabToolBinding | null;
   /** Exact built-in browser tabId to bind or focus when opening a `browser` tab. */
   browserTabId?: string | null;
+  /** Exact task side-chat channelId to bind or focus when opening a `sidechat` tab. */
+  sideChatChannelId?: string | null;
   title?: string;
   /** Allow opening a fresh instance even when a tab with the same extensionId exists. */
   multiInstance?: boolean;
@@ -260,6 +264,64 @@ export function openExtensionInSidebarTabs(
     };
   }
 
+  // Case 2c: Task-attached Side Chat tab (1 sidebar tab = 1 independent side-chat thread)
+  if (extensionId === "sidechat") {
+    const requestedChannelId = target.sideChatChannelId?.trim() || null;
+    if (requestedChannelId) {
+      const existingSameChat = !target.multiInstance
+        ? state.tabs.find((tab) => tab.extensionId === "sidechat" && tab.sideChatChannelId === requestedChannelId)
+        : undefined;
+      if (existingSameChat) {
+        const tabs = activeIsBlank && active && active.id !== existingSameChat.id
+          ? state.tabs.filter((tab) => tab.id !== active.id)
+          : state.tabs;
+        return { tabs, activeTabId: existingSameChat.id };
+      }
+      if (active && (activeIsBlank || (active.extensionId === "sidechat" && !active.sideChatChannelId))) {
+        const tabs = state.tabs.map((tab) => (tab.id === active.id
+          ? {
+              id: tab.id,
+              extensionId: "sidechat",
+              sideChatChannelId: requestedChannelId,
+              ...(target.title ? { title: target.title } : {}),
+            }
+          : tab));
+        return { tabs, activeTabId: active.id };
+      }
+      const id = createId("sidechat");
+      return {
+        tabs: [
+          ...state.tabs,
+          {
+            id,
+            extensionId: "sidechat",
+            sideChatChannelId: requestedChannelId,
+            ...(target.title ? { title: target.title } : {}),
+          },
+        ],
+        activeTabId: id,
+      };
+    }
+
+    if (active && activeIsBlank) {
+      const tabs = state.tabs.map((tab) => (tab.id === active.id
+        ? { id: tab.id, extensionId: "sidechat", sideChatChannelId: null }
+        : tab));
+      return { tabs, activeTabId: active.id };
+    }
+    if (!target.multiInstance) {
+      const existingSideChat = state.tabs.find((tab) => tab.extensionId === "sidechat");
+      if (existingSideChat) {
+        return activateSidebarTab(state, existingSideChat.id);
+      }
+    }
+    const id = createId("sidechat");
+    return {
+      tabs: [...state.tabs, { id, extensionId: "sidechat", sideChatChannelId: null }],
+      activeTabId: id,
+    };
+  }
+
   // Case 3: Standard / plugin / capability / peer-module extension tab
   // Launching from a blank New Tab always turns THAT blank tab into a fresh instance.
   if (active && activeIsBlank) {
@@ -338,6 +400,38 @@ export function bindBrowserTabToSidebarTab(
         extensionId: "browser",
         browserTabId: normalized,
         ...(title ? { title } : {}),
+      }
+    : tab));
+  return { tabs, activeTabId: state.activeTabId };
+}
+
+/**
+ * Binds a concrete task side-chat channelId 1:1 to a sidebar `sidechat` tab
+ * (passing `null` resets the tab to a fresh unsent side chat).
+ */
+export function bindSideChatChannelToSidebarTab(
+  state: SidebarTabGroupState,
+  tabId: string,
+  channelId: string | null,
+  title?: string,
+): SidebarTabGroupState {
+  const targetTab = state.tabs.find((tab) => tab.id === tabId);
+  if (!targetTab) return state;
+  const normalized = channelId?.trim() || null;
+  const nextTitle = normalized ? (title ?? targetTab.title) : undefined;
+  if (
+    targetTab.extensionId === "sidechat"
+    && (targetTab.sideChatChannelId ?? null) === normalized
+    && targetTab.title === nextTitle
+  ) {
+    return state;
+  }
+  const tabs = state.tabs.map((tab) => (tab.id === tabId
+    ? {
+        ...tab,
+        extensionId: "sidechat",
+        sideChatChannelId: normalized,
+        ...(nextTitle ? { title: nextTitle } : { title: undefined }),
       }
     : tab));
   return { tabs, activeTabId: state.activeTabId };

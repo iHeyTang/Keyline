@@ -99,6 +99,7 @@ import {
 import {
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindSideChatChannelToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
@@ -109,6 +110,7 @@ import {
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
+import { useTaskSideChatExtension } from "./TaskSideChatExtension";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationWikiExtension } from "./ConversationWikiExtension";
 import {
@@ -1357,6 +1359,19 @@ export const MatterXrayView = memo(function MatterXrayView({
     commitSidebarTabGroup((prev) => bindBrowserTabToSidebarTab(prev, sidebarTabId, browserTabId, title));
   }, [commitSidebarTabGroup]);
 
+  const handleBindTaskSideChatTab = useCallback((sidebarTabId: string, channelId: string | null, title?: string) => {
+    commitSidebarTabGroup((prev) => bindSideChatChannelToSidebarTab(prev, sidebarTabId, channelId, title));
+  }, [commitSidebarTabGroup]);
+
+  const openTaskSideChatTab = useCallback((channelId?: string | null, title?: string) => {
+    commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+      extensionId: "sidechat",
+      ...(channelId ? { sideChatChannelId: channelId } : {}),
+      ...(title ? { title } : {}),
+    }));
+    taskSidebar.setOpen(true);
+  }, [commitSidebarTabGroup, taskSidebar]);
+
   const handleTaskSidebarNewTab = useCallback(() => {
     commitSidebarTabGroup((prev) => openNewBlankSidebarTab(prev));
     setSidebarLauncherFocusNonce((n) => n + 1);
@@ -1594,6 +1609,36 @@ export const MatterXrayView = memo(function MatterXrayView({
     onOpenFullBrowser,
   });
 
+  const handleReferenceFromSideChat = useCallback((text: string) => {
+    const merged = mergePrefillIntoDraft(instructionDraftStore.getSnapshot().text, text);
+    if (!merged) return;
+    setInstructionDraft((prev) => ({
+      ...prev,
+      requestId: prev.requestId || crypto.randomUUID(),
+      text: merged.text,
+    }));
+    taskSidebar.setFullscreen(false);
+    requestAnimationFrame(() => applyPrefillFocusToComposer(composerRef.current, merged.text.length));
+  }, [instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen]);
+
+  const taskSideChatExt = useTaskSideChatExtension({
+    enabled: !embedded && Boolean(matterId),
+    matterId,
+    matterTitle: matter?.task.title,
+    matterOrgId,
+    matterProjectId,
+    matterProjectName: matterProject?.name,
+    matterWorkspacePath: matter?.task.workspacePath ?? matterProject?.defaultCwd ?? null,
+    ownerAgentId: matter?.ownerAgentId,
+    agents,
+    agentsById,
+    onOpenLink,
+    onResolveApproval,
+    onBindSideChatTab: handleBindTaskSideChatTab,
+    onReferenceToMainTask: handleReferenceFromSideChat,
+    onCreateNewTask: onOpenNewTask,
+  });
+
   const handleOpenPluginSidebarPanel = useCallback((pluginSlug: string, panelId: string) => {
     taskSidebar.openExtension(`plugin:${pluginSlug}:${panelId}`);
   }, [taskSidebar]);
@@ -1674,6 +1719,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const availableTaskSidebarIdsKey = useMemo(() => {
     const ids = [
+      ...(taskSideChatExt.extension ? ["sidechat"] : []),
       "overview",
       "files",
       ...(taskWikiExtension ? ["wiki"] : []),
@@ -1683,7 +1729,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       ...taskPluginSidebarExtensions.map((ext) => ext.id),
     ];
     return ids.join("|");
-  }, [taskWikiExtension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
+  }, [taskSideChatExt.extension, taskWikiExtension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
 
   useEffect(() => {
     if (embedded) return;
@@ -1698,6 +1744,16 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const taskLauncherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
     const recs: SidebarLauncherRecommendation[] = [];
+    for (const sc of taskSideChatExt.channels.slice(0, 2)) {
+      const scAgent = sc.primaryAgentId ? agentsById.get(sc.primaryAgentId) : undefined;
+      recs.push({
+        id: `rec:sidechat:${sc.id}`,
+        title: sc.title,
+        subtitle: scAgent ? `${tr("侧边聊天", "Side Chat")} · ${scAgent.name}` : tr("侧边聊天", "Side Chat"),
+        icon: "sidechat",
+        onSelect: () => openTaskSideChatTab(sc.id, sc.title),
+      });
+    }
     for (const doc of matterDocsForSidebar.slice(0, 3)) {
       recs.push({
         id: `rec:doc:${doc.id}`,
@@ -1761,6 +1817,9 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
     return recs;
   }, [
+    taskSideChatExt.channels,
+    agentsById,
+    openTaskSideChatTab,
     matterDocsForSidebar,
     matterSharedArtifacts,
     taskBrowserExt.hasAwaitingTakeover,
@@ -5247,6 +5306,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   };
 
   const taskSidebarExtensions: ConversationSidebarExtension[] = [
+    ...(taskSideChatExt.extension ? [taskSideChatExt.extension] : []),
     taskOverviewExtension,
     taskFilesExtension,
     ...(taskWikiExtension ? [taskWikiExtension] : []),

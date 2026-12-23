@@ -43,6 +43,7 @@ function LauncherRecommendationIcon({ kind }: { kind: SidebarLauncherRecommendat
 
 export function inferExtensionIcon(ext: Pick<ConversationSidebarExtension, "id" | "icon">): SidebarExtensionIconKind {
   if (ext.icon) return ext.icon;
+  if (ext.id === "sidechat") return "sidechat";
   if (ext.id === "overview") return "overview";
   if (ext.id === "files") return "files";
   if (ext.id === "wiki") return "wiki";

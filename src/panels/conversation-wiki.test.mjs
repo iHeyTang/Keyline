@@ -100,7 +100,7 @@ test("task right sidebar hosts project Wiki with compact drill-down, fullscreen 
   // MatterXrayView places Wiki in taskSidebarExtensions after Files, removes topbar button, and routes same-project wiki links to sidebar
   assert.match(
     xraySrc,
-    /const taskSidebarExtensions:\s*ConversationSidebarExtension\[\]\s*=\s*\[\s*taskOverviewExtension,\s*taskFilesExtension,\s*\.\.\.\(taskWikiExtension \? \[taskWikiExtension\] : \[\]\),\s*taskBrowserExt\.extension,/,
+    /const taskSidebarExtensions:\s*ConversationSidebarExtension\[\]\s*=\s*\[\s*(?:\.\.\.\(taskSideChatExt\.extension \? \[taskSideChatExt\.extension\] : \[\]\),\s*)?taskOverviewExtension,\s*taskFilesExtension,\s*\.\.\.\(taskWikiExtension \? \[taskWikiExtension\] : \[\]\),\s*taskBrowserExt\.extension,/,
   );
   assert.doesNotMatch(xraySrc, /<ProjectWikiHeaderButton/);
   assert.match(xraySrc, /internal\?\.kind === "wiki" && matterProjectRef\.current && internal\.projectId === matterProjectRef\.current\.id/);
