@@ -672,6 +672,11 @@
   font-family: inherit;
   font-size: 12px;
   outline: none;
+  transition: border-color 110ms ease;
+}
+
+.pp-decision-note-input:focus {
+  border-color: var(--keyline-accent);
 }
 
 .pp-decision-options {

@@ -62,6 +62,38 @@ test("mobile approvals default to one send and show the actual message and attac
     ...approval, actionKind: "owner_escalation", options: [], detail: {},
   } }));
   assert.match(standard, /添加说明/);
+
+  // Structured owner_escalation choice card shows recommendation + custom fallback radio choice
+  const decisionChoice = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
+    id: "ap-m-choice",
+    title: "是否隔离预发环境？",
+    actionKind: "owner_escalation",
+    createdAt: 100,
+    summary: "确认隔离变更范围",
+    options: [
+      { id: "iso", label: "仅允许隔离预发", description: "限原项目实测", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不采用", tone: "destructive" },
+    ],
+    detail: { questionKind: "judgment", recommendation: "建议先在隔离预发验证。" },
+  } }));
+  assert.match(decisionChoice, /推荐建议/);
+  assert.match(decisionChoice, /建议先在隔离预发验证/);
+  assert.match(decisionChoice, /其他 · 自行填写指示/);
+
+  // Freeform input-only owner_escalation renders input immediately with submit/dismiss actions
+  const freeformInput = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: {
+    id: "ap-m-input",
+    title: "补充压测账号",
+    actionKind: "owner_escalation",
+    createdAt: 100,
+    summary: "请填写测试账号",
+    options: [],
+    detail: { questionKind: "input" },
+  } }));
+  assert.match(freeformInput, /class="m-approval-note-input"/);
+  assert.match(freeformInput, /提交回复/);
+  assert.match(freeformInput, /暂不处理/);
+  assert.doesNotMatch(freeformInput, /role="radio"/);
 });
 
 test("mobile task rows show the project independently of plain file summaries", () => {

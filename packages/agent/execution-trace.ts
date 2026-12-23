@@ -1,6 +1,7 @@
-import type {
-  ApprovalActionKind, ApprovalRequest, ApprovalStatus, DecisionOption,
-  CodexQuotaAccess, Run, RuntimeQuotaWindow, RunUsage, ThinkingStep, ToolExecution,
+import {
+  isCustomDecisionOptionId,
+  type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
+  type CodexQuotaAccess, type Run, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 // Presentation callers supply their locale-bound translator; agent consumers retain Chinese defaults.
@@ -97,6 +98,9 @@ export function formatApprovalDecisionOutcome(approval: {
   }
   if (approval.status === "approved") {
     if (kind === "owner_escalation") {
+      if (isCustomDecisionOptionId(approval.chosenOptionId)) {
+        return { label: "已自定义拍板", tone: "ready" };
+      }
       return { label: chosenLabel ? `已拍板：${chosenLabel}` : "已确认", tone: "ready" };
     }
     if (kind === "secret_input") return { label: isEphemeralSecret ? "已安全提交" : "已安全配置", tone: "ready" };

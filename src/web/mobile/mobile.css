@@ -2024,6 +2024,35 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   background: var(--m-accent);
 }
 
+.m-approval-rec {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--m-accent) 10%, transparent);
+  font-size: var(--m-font-summary);
+  line-height: 1.48;
+  color: var(--m-text);
+}
+
+.m-approval-rec-kicker {
+  flex: none;
+  font-size: var(--m-font-meta);
+  font-weight: 600;
+  color: var(--m-accent);
+}
+
+.m-approval-note-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.m-approval-custom-send {
+  width: 100%;
+}
+
 .m-approval-note-input {
   width: 100%;
   min-height: 40px;

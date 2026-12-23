@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   boundText,
+  isCustomDecisionOptionId,
   type AgentProfile,
   type ApprovalRequest,
   type ConnectorTrustScope,
@@ -81,6 +82,9 @@ export function normalizeStructuredDecisionOptions(
   }
 
   if (normalized.length === 0) {
+    if (opts?.questionKind === "input") {
+      return [];
+    }
     if (opts?.questionKind === "judgment") {
       return [
         {
@@ -99,6 +103,26 @@ export function normalizeStructuredDecisionOptions(
       ];
     }
     return [];
+  }
+
+  // A judgment card with only 1 constructive option leaves the user with no way to decline
+  // without cancelling the task; automatically append a non-destructive-exit reject choice.
+  if (
+    opts?.questionKind === "judgment"
+    && normalized.length === 1
+    && !isDestructiveLikeOption(normalized[0]!)
+  ) {
+    normalized[0] = {
+      ...normalized[0]!,
+      tone: "primary",
+      recommended: true,
+    };
+    normalized.push({
+      id: "reject",
+      label: "暂不采用",
+      description: "先不按此执行，由我补充调整方向",
+      tone: "destructive",
+    });
   }
 
   // Enforce at most 1 non-destructive recommended option
@@ -172,10 +196,13 @@ export function buildDecisionPreferenceMemoryEntry(params: {
   const detail = params.approval.detail && typeof params.approval.detail === "object"
     ? params.approval.detail
     : {};
-  const chosenOption = params.chosenOptionId
+  const isCustomDecision = isCustomDecisionOptionId(params.chosenOptionId);
+  const chosenOption = !isCustomDecision && params.chosenOptionId
     ? params.approval.options?.find((o) => o.id === params.chosenOptionId)
     : undefined;
-  const chosenLabel = params.chosenLabel?.trim() || chosenOption?.label?.trim() || "";
+  const chosenLabel = isCustomDecision
+    ? ""
+    : (params.chosenLabel?.trim() || chosenOption?.label?.trim() || "");
   const cleanTitle = boundText(params.approval.title.replace(/\s+/g, " ").trim(), 90);
   const cleanNote = params.note?.trim() ? boundText(params.note.replace(/\s+/g, " ").trim(), 160) : "";
 
