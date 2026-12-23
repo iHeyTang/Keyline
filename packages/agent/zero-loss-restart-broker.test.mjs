@@ -1079,7 +1079,12 @@ rl.on("line", (line) => {
   }
   if (msg.method === "session/prompt") {
     const promptText = (msg.params?.prompt ?? []).map((p) => p.text ?? "").join("\\n");
-    if (!promptText.includes("完成单例录屏架构重构")) {
+    if (
+      !promptText.includes("完成单例录屏架构重构")
+      || promptText.includes("安全审批")
+      || promptText.includes("审批类别：")
+      || promptText.includes("待审批")
+    ) {
       send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "说明：强制推送。" } } } });
       send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       return;
@@ -1163,6 +1168,7 @@ rl.on("line", (line) => {
     assigneeAgentId: "agent:coder",
     ownerAgentId: "agent:coder",
     taskKind: "matter",
+    executionSafetyMode: "workspace_write",
   });
   engine1.tickBackground();
 
