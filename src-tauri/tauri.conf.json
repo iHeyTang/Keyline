@@ -20,7 +20,6 @@
         "minWidth": 520,
         "minHeight": 64,
         "decorations": false,
-        "backgroundColor": "#171b22",
         "visible": false,
         "focus": false,
         "resizable": true,

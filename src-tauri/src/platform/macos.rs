@@ -387,6 +387,15 @@ pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+pub fn set_desktop_pet_hit_rects(
+    _window: &tauri::WebviewWindow,
+    _rects: Vec<(f64, f64, f64, f64)>,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn sync_window_theme_chrome(_window: &tauri::WebviewWindow, _theme: Option<tauri::Theme>) {}
+
 pub fn set_desktop_pet_frame_atomic(
     window: &tauri::WebviewWindow,
     dx_logical: f64,

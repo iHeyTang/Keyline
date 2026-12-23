@@ -227,6 +227,8 @@ export function DesktopPetWindow() {
     petOffsetX: 0,
   });
   const prevPetModeRef = useRef<PetWindowMode>("idle");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const lastWinHitRectsSigRef = useRef("");
   const [taskInput, setTaskInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [dispatchError, setDispatchError] = useState("");
@@ -1560,8 +1562,58 @@ export function DesktopPetWindow() {
 
   const popoverVisible = petWindowMode !== "idle" && petLayout.mode === petWindowMode;
 
+  // Report interactive bounding rectangles on Windows so transparent surroundings stay click-through.
+  useEffect(() => {
+    if (!isTauri() || !/^win/i.test(navigator.platform)) return;
+    const root = rootRef.current;
+    if (!root) return;
+
+    const pushHitRects = () => {
+      const rects: Array<{ x: number; y: number; width: number; height: number }> = [];
+      const selectors = [
+        ".dp-pet-stage",
+        ".dp-hover-dock",
+        ".dp-popover-slot > *",
+      ];
+      for (const selector of selectors) {
+        root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
+          const style = window.getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden") return;
+          const r = el.getBoundingClientRect();
+          if (r.width > 1 && r.height > 1) {
+            rects.push({
+              x: Math.max(0, r.left),
+              y: Math.max(0, r.top),
+              width: r.width,
+              height: r.height,
+            });
+          }
+        });
+      }
+      const sig = rects
+        .map((r) => `${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`)
+        .join("|");
+      if (sig === lastWinHitRectsSigRef.current) return;
+      lastWinHitRectsSigRef.current = sig;
+      void invoke("desktop_pet_set_hit_rects", { rects }).catch(() => {});
+    };
+
+    let rafId = window.requestAnimationFrame(pushHitRects);
+    const schedule = () => {
+      window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(pushHitRects);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(root);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
+  }, [bubbleQueue.length, bubbleStackFanned, expanded, petLayout, petSize, petWindowMode, popoverVisible]);
+
   return (
     <div
+      ref={rootRef}
       className="dp-root"
       data-mode={petWindowMode}
       data-align-x={petLayout.alignX}

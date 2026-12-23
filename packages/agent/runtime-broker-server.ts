@@ -652,11 +652,14 @@ export class RuntimeBrokerServer {
       ? args.procId.trim()
       : `bproc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
 
+    const windowsVerbatimArguments = args.windowsVerbatimArguments === true;
     const child = spawn(executable, launchArgs, {
       cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
+      windowsHide: true,
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
 
     const stdoutLines = createInterface({ input: child.stdout, crlfDelay: Infinity });

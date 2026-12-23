@@ -1047,3 +1047,16 @@ export async function resolvePreviewTextForCopy(
 
   return { text, copiedFullFile: false };
 }
+
+/**
+ * Native AVFoundation video poster extraction is macOS-only; on Windows/Linux
+ * returning false lets ArtifactVideoPlayer fall back directly to smart frame
+ * seeking without issuing 404 requests to the poster endpoint.
+ */
+export function supportsNativeVideoPoster(
+  name: string,
+  platform: string = typeof navigator !== "undefined" ? navigator.platform : "",
+  tauriRuntime = false,
+): boolean {
+  return tauriRuntime && /^mac/i.test(platform) && /\.(?:mp4|m4v|mov|3gp)$/i.test(name);
+}

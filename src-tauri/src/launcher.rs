@@ -244,7 +244,9 @@ fn load_theme_settings(app: &AppHandle) -> Value {
 
 pub(super) fn apply_native_theme_to_window(app: &AppHandle, window: &WebviewWindow) {
     let settings = load_theme_settings(app);
-    let _ = window.set_theme(resolve_native_theme(&settings));
+    let target_theme = resolve_native_theme(&settings);
+    let _ = window.set_theme(target_theme);
+    platform::sync_window_theme_chrome(window, target_theme);
 }
 
 fn apply_native_theme_to_all_windows(app: &AppHandle, settings: &Value) {
@@ -253,12 +255,14 @@ fn apply_native_theme_to_all_windows(app: &AppHandle, settings: &Value) {
     let apply = move || {
         for window in handle.webview_windows().values() {
             let _ = window.set_theme(target_theme);
+            platform::sync_window_theme_chrome(window, target_theme);
         }
         let _ = handle.emit("system-colors-changed", ());
     };
     if app.run_on_main_thread(apply).is_err() {
         for window in app.webview_windows().values() {
             let _ = window.set_theme(target_theme);
+            platform::sync_window_theme_chrome(window, target_theme);
         }
         let _ = app.emit("system-colors-changed", ());
     }
@@ -2783,7 +2787,9 @@ pub(crate) fn close_panel(window: &WebviewWindow, restore: bool) -> tauri::Resul
         context::set_passive_menu(window, None);
     }
 
-    let animated = window.is_visible().unwrap_or(false) && !platform::reduce_panel_motion();
+    let animated = cfg!(target_os = "macos")
+        && window.is_visible().unwrap_or(false)
+        && !platform::reduce_panel_motion();
     if animated {
         let _ = window.emit_to(window.label(), "panel-motion", "closing");
         #[cfg(target_os = "macos")]
@@ -3186,12 +3192,9 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         builder
     };
     let window = builder.build()?;
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(error) = platform::configure_desktop_pet_window(&window) {
-            let _ = window.destroy();
-            return Err(error);
-        }
+    if let Err(error) = platform::configure_desktop_pet_window(&window) {
+        let _ = window.destroy();
+        return Err(error);
     }
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let scale = monitor.scale_factor();
@@ -3824,6 +3827,37 @@ fn compute_pet_idle_resize_position(
             prev_y + prev_h - next_h,
         )
     }
+}
+
+#[derive(Deserialize)]
+struct DesktopPetHitRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[tauri::command]
+fn desktop_pet_set_hit_rects(
+    window: WebviewWindow,
+    rects: Vec<DesktopPetHitRect>,
+) -> Result<(), String> {
+    if window.label() != DESKTOP_PET_WINDOW_LABEL {
+        return Ok(());
+    }
+    let normalized = rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.width > 0.0
+                && r.height > 0.0
+        })
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    platform::set_desktop_pet_hit_rects(&window, normalized).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4632,6 +4666,7 @@ pub fn run() {
             desktop_pet_hide,
             desktop_pet_is_visible,
             desktop_pet_resize,
+            desktop_pet_set_hit_rects,
             desktop_pet_dismiss_bubbles,
             dynamic_island_settings,
             dynamic_island_save_settings,

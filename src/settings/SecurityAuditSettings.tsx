@@ -320,11 +320,15 @@ function getAdaptiveRuleSourceLabel(source: AdaptiveApprovalPolicyRuleView["sour
   }
 }
 
+function lastPathSegment(raw: string): string | undefined {
+  return raw.replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean).pop();
+}
+
 function getAdaptiveRuleScopeLabel(rule: AdaptiveApprovalPolicyRuleView, tr: TrFn): string {
   if (rule.scopeKind === "global") return tr("全局", "Global");
   if (rule.projectName) return tr("项目：{name}", "Project: {name}", { name: rule.projectName });
   if (rule.cwdPrefix) {
-    const seg = rule.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop();
+    const seg = lastPathSegment(rule.cwdPrefix);
     if (seg) return tr("目录：{name}", "Dir: {name}", { name: seg });
   }
   return tr("当前项目", "Project");
@@ -1059,7 +1063,7 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
                   ? (grant.projectName
                       ? tr("项目：{name}", "Project: {name}", { name: grant.projectName })
                       : grant.cwdPrefix
-                        ? tr("目录：{name}", "Dir: {name}", { name: grant.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop() || grant.cwdPrefix })
+                        ? tr("目录：{name}", "Dir: {name}", { name: lastPathSegment(grant.cwdPrefix) || grant.cwdPrefix })
                         : tr("项目级", "Project"))
                   : tr("全局", "Global");
                 return (

@@ -67,6 +67,12 @@ export function labelNames(value: string) {
   return [...new Set(value.split(/[,，]/).map(label => label.trim()).filter(Boolean))];
 }
 
+export function isAbsoluteLocalPath(value: string): boolean {
+  if (!value || value.length > 1000 || /[\x00-\x1f\x7f]/.test(value)) return false;
+  if (value.startsWith("/")) return !value.startsWith("//");
+  return /^[A-Za-z]:[\\/]/.test(value);
+}
+
 export function issuePolicy(draft: IssueDraft, maintenanceScope?: IssueMaintenanceScope | null): IssuePolicy {
   const allowedLabels = labelNames(draft.allowedLabels);
   if (!allowedLabels.length || allowedLabels.length > 32 ||
@@ -98,7 +104,7 @@ export function issuePolicy(draft: IssueDraft, maintenanceScope?: IssueMaintenan
   let maintenance: IssuePolicy["maintenance"];
   if (maintenanceDraft) {
     const repositoryPath = maintenanceDraft.repositoryPath.trim();
-    if (!repositoryPath.startsWith("/") || repositoryPath.length > 1000 || /[\x00-\x1f\x7f]/.test(maintenanceDraft.repositoryPath)) {
+    if (!isAbsoluteLocalPath(repositoryPath) || /[\x00-\x1f\x7f]/.test(maintenanceDraft.repositoryPath)) {
       throw new Error(tr("请填写本机 Git 子仓的绝对路径。", "Enter the absolute path to the local Git repository."));
     }
     const minimum = maintenanceDraft.minimumIssueNumber.trim();
