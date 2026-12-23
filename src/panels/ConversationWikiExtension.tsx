@@ -105,6 +105,8 @@ export function useConversationWikiExtension({
     return {
       id: "wiki",
       label: tr("资料库", "Wiki"),
+      icon: "wiki",
+      keepAlive: true,
       statusDot,
       workbenchSource,
       onReselect: () => {

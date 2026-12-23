@@ -91,6 +91,10 @@ export interface EmbeddedBrowserViewProps {
   occluded?: boolean;
   /** Preferred tab ID to select when switching into this view. */
   preferredTabId?: string | null;
+  /** True when hosted as the standalone Browser main module (shows all tabs by default). */
+  standalone?: boolean;
+  /** True when an active conversation composer is available to receive browser quotes. */
+  canQuote?: boolean;
   /** Opens Keyline Settings -> 浏览器. */
   onOpenSettings?: () => void;
 }
@@ -246,6 +250,8 @@ export function EmbeddedBrowserView({
   fullscreen = false,
   occluded = false,
   preferredTabId,
+  standalone = false,
+  canQuote = true,
   onOpenSettings,
 }: EmbeddedBrowserViewProps) {
   const { tr, locale } = useI18n();
@@ -262,7 +268,7 @@ export function EmbeddedBrowserView({
 
   const [localSnapshot, setLocalSnapshot] = useState<BrowserWorkspaceSnapshot | null>(externalSnapshot);
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
-  const defaultScopeIsolated = library.prefs.isolateTabsByConversation !== false;
+  const defaultScopeIsolated = !standalone && library.prefs.isolateTabsByConversation !== false;
   const [splitFilterActive, setSplitFilterActive] = useState<boolean>(defaultScopeIsolated);
   const [stageWidth, setStageWidth] = useState(0);
   const [urlDraft, setUrlDraft] = useState("");
@@ -684,6 +690,10 @@ export function EmbeddedBrowserView({
   }, [captureKey]);
   const quote = (snippet: string, image: File) => {
     if (lastKey.current !== captureKey) return;
+    if (!canQuote) {
+      setError(tr("请先在右侧栏打开一个任务或伙伴对话后再引用。", "Open a task or partner conversation in the right sidebar to quote this page."));
+      return;
+    }
     if (quoteBrowserView({ scopeId: browserScopeId(scope), snippet, image })) {
       setCapture(null);
       setError("");
@@ -1143,6 +1153,10 @@ export function EmbeddedBrowserView({
 
   function quoteReference(target?: Pick<BrowserDispatchEvent, "selection" | "element">) {
     if (!activeTab) return;
+    if (!canQuote) {
+      setError(tr("请先在右侧栏打开一个任务或伙伴对话后再引用。", "Open a task or partner conversation in the right sidebar to quote this page."));
+      return;
+    }
     const scopeId = browserScopeId(scope);
     setQuoteFeedback("");
     void createBrowserReference(activeTab, scopeId, target ?? { preferSelection: true }).then((reference) => {

@@ -94,7 +94,20 @@ import {
   SidebarRefreshGlyph,
   useConversationSidebar,
   type ConversationSidebarExtension,
+  type SidebarLauncherRecommendation,
 } from "./ConversationSidebar";
+import {
+  activateSidebarTab,
+  bindToolToSidebarTab,
+  closeSidebarTab,
+  createInitialSidebarTabGroup,
+  getActiveSidebarExtensionId,
+  openExtensionInSidebarTabs,
+  openNewBlankSidebarTab,
+  reconcileSidebarTabs,
+  type SidebarTabGroupState,
+} from "./conversation-sidebar-tabs";
+import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationWikiExtension } from "./ConversationWikiExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
@@ -107,7 +120,6 @@ import { formatToolTaskReference, parseToolTaskReference } from "../shared/tool-
 import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
 import { MainWorkbenchSource, useWorkbenchContext, type WorkbenchSource } from "./workbench-context";
 import { WorkspaceDiffPanel } from "./WorkspaceDiffPanel";
-import { PluginWebviewHost } from "./PluginWebviewHost";
 import {
   useWorkspacePluginContributions,
   WorkspaceBottomDrawer,
@@ -506,6 +518,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSidebarOpenChange,
   sidebarExtensionId,
   onSidebarExtensionChange,
+  sidebarTabGroup,
+  onSidebarTabGroupChange,
   wikiRevealRequest,
   onConsumeWikiRevealRequest,
   onBootstrapProject,
@@ -553,6 +567,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   browserSnapshot,
   onBrowserSnapshotChange,
   onOpenBrowserSettings,
+  onOpenFullBrowser,
   onOpenCapabilitySettings,
   preferredBrowserTabId,
   browserRevealRequest,
@@ -591,6 +606,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSidebarOpenChange?: (open: boolean) => void;
   sidebarExtensionId?: string;
   onSidebarExtensionChange?: (extensionId: string) => void;
+  sidebarTabGroup?: SidebarTabGroupState | null;
+  onSidebarTabGroupChange?: (tabGroup: SidebarTabGroupState) => void;
   wikiRevealRequest?: ProjectWikiRevealRequest | null;
   onConsumeWikiRevealRequest?: () => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
@@ -654,6 +671,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
+  onOpenFullBrowser?: () => void;
   onOpenCapabilitySettings?: (page: "connections" | "plugins") => void;
   preferredBrowserTabId?: string | null;
   browserRevealRequest?: { tabId?: string; nonce: number } | null;
@@ -861,16 +879,93 @@ export const MatterXrayView = memo(function MatterXrayView({
       || (currentTool.returnScope && currentTool.returnScope !== matterScope)) return null;
     return { ...currentTool, returnScope: matterScope, returnOrgId: matterOrgId };
   }, [currentTool, matterScope, matterOrgId]);
+  const [localSidebarTabGroup, setLocalSidebarTabGroup] = useState<{
+    matterId?: string;
+    group: SidebarTabGroupState;
+  }>(() => ({
+    matterId,
+    group: createInitialSidebarTabGroup("blank"),
+  }));
+  const [sidebarLauncherFocusNonce, setSidebarLauncherFocusNonce] = useState(0);
+  const resolvedTabGroup = useMemo<SidebarTabGroupState>(() => {
+    if (sidebarTabGroup) return sidebarTabGroup;
+    if (localSidebarTabGroup.matterId === matterId) return localSidebarTabGroup.group;
+    return createInitialSidebarTabGroup("blank");
+  }, [sidebarTabGroup, localSidebarTabGroup, matterId]);
+  const resolvedTabGroupRef = useRef(resolvedTabGroup);
+  resolvedTabGroupRef.current = resolvedTabGroup;
+  const companionToolHandoffRef = useRef(companionToolHandoff);
+  companionToolHandoffRef.current = companionToolHandoff;
+  const toolsRef = useRef(tools);
+  toolsRef.current = tools;
+
+  const commitSidebarTabGroup = useCallback((updater: (prev: SidebarTabGroupState) => SidebarTabGroupState) => {
+    const prev = resolvedTabGroupRef.current;
+    const next = updater(prev);
+    if (next === prev) return next;
+    resolvedTabGroupRef.current = next;
+    if (onSidebarTabGroupChange) onSidebarTabGroupChange(next);
+    else setLocalSidebarTabGroup({ matterId, group: next });
+    const nextExtId = getActiveSidebarExtensionId(next);
+    if (nextExtId !== "blank") {
+      onSidebarExtensionChange?.(nextExtId);
+    }
+    return next;
+  }, [matterId, onSidebarTabGroupChange, onSidebarExtensionChange]);
+
+  const handleTaskSidebarExtensionChange = useCallback((extId: string) => {
+    const toolHandoff = extId === "tools" ? companionToolHandoffRef.current : null;
+    const toolTitle = toolHandoff
+      ? toolsRef.current.find((item) => item.id === toolHandoff.toolId || item.slug === toolHandoff.toolId)?.title
+      : undefined;
+    commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+      extensionId: extId,
+      ...(toolHandoff ? { tool: toolHandoff, title: toolTitle } : {}),
+    }));
+  }, [commitSidebarTabGroup]);
+
   const taskSidebar = useConversationSidebar({
     widthStorageKey: "keyline.paperclip.taskRailWidth",
     defaultWidth: 360,
     minWidth: 280,
-    defaultExtensionId: "overview",
+    defaultExtensionId: "blank",
     open: sidebarOpen,
     onOpenChange: onSidebarOpenChange,
-    activeExtensionId: sidebarExtensionId,
-    onActiveExtensionChange: onSidebarExtensionChange,
+    activeExtensionId: getActiveSidebarExtensionId(resolvedTabGroup),
+    onActiveExtensionChange: handleTaskSidebarExtensionChange,
   });
+
+  // Sync external parent requests (e.g., wiki deep link or promoted tool from ToolsWorkspaceView)
+  // that set sidebarOpen + sidebarExtensionId without yet populating sidebarTabGroup.
+  useEffect(() => {
+    if (embedded || !sidebarOpen) return;
+    const activeExt = getActiveSidebarExtensionId(resolvedTabGroupRef.current);
+    if (sidebarExtensionId === "tools" && companionToolHandoff) {
+      const hasMatchingToolTab = resolvedTabGroupRef.current.tabs.some(
+        (t) => t.extensionId === "tools" && t.tool?.toolId === companionToolHandoff.toolId && t.tool?.nonce === companionToolHandoff.nonce,
+      );
+      if (!hasMatchingToolTab) {
+        const title = toolsRef.current.find(
+          (item) => item.id === companionToolHandoff.toolId || item.slug === companionToolHandoff.toolId,
+        )?.title;
+        commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+          extensionId: "tools",
+          tool: companionToolHandoff,
+          title,
+        }));
+      }
+      return;
+    }
+    if (
+      sidebarExtensionId
+      && sidebarExtensionId !== "overview"
+      && sidebarExtensionId !== "blank"
+      && activeExt === "blank"
+      && !sidebarTabGroup
+    ) {
+      commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, { extensionId: sidebarExtensionId }));
+    }
+  }, [embedded, sidebarOpen, sidebarExtensionId, sidebarTabGroup, companionToolHandoff, commitSidebarTabGroup]);
   const [threadLayoutRef, threadLayoutWidth] = useContainerWidth<HTMLDivElement>();
   const [mainHeadRef, mainHeadWidth] = useContainerWidth<HTMLDivElement>();
 
@@ -1296,12 +1391,28 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
   }, [matterScope, instructionDraftStore, setInstructionDraft, taskSidebar.setFullscreen, isEn]);
 
+  const handleBindTaskToolTab = useCallback((
+    tabId: string,
+    tool: ConversationSidebarToolHandoff,
+    title?: string,
+  ) => {
+    const scoped: ConversationSidebarToolHandoff = {
+      ...tool,
+      returnScope: matterScope,
+      returnOrgId: matterOrgId,
+    };
+    if (toolControlled) onCompanionToolChange?.(scoped);
+    else if (matterId) setSelectedCompanionTool({ matterId, handoff: scoped });
+    commitSidebarTabGroup((prev) => bindToolToSidebarTab(prev, tabId, scoped, title));
+  }, [matterId, matterScope, matterOrgId, toolControlled, onCompanionToolChange, commitSidebarTabGroup]);
+
   const taskToolsExt = useConversationToolsExtension({
     tools,
     taskPickerScope: embedded ? undefined : matterScope,
     selectedToolId: companionToolHandoff?.toolId ?? null,
     toolHandoff: companionToolHandoff,
     onSelectToolId: handleSelectCompanionTool,
+    onBindTabTool: handleBindTaskToolTab,
     onOpenGlobalTools,
     onToolsChanged,
     onOpenLink,
@@ -1324,10 +1435,24 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (revealTool && request.toggle && taskSidebarOpenRef.current && taskSidebarExtRef.current === "tools" && isSameTool) {
       taskSidebar.setOpen(false);
     } else {
+      const nextHandoff: ConversationSidebarToolHandoff = {
+        toolId: requestedTool.id,
+        initialInput: request.initialInput,
+        nonce: request.nonce,
+        returnScope: matterScope,
+        returnOrgId: matterOrgId,
+      };
       if (!isSameTool || request.initialInput) {
         handleSelectCompanionTool(requestedTool.id, { initialInput: request.initialInput, nonce: request.nonce });
       }
-      if (revealTool) taskSidebar.openExtension("tools");
+      if (revealTool) {
+        commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+          extensionId: "tools",
+          tool: nextHandoff,
+          title: requestedTool.title,
+        }));
+        taskSidebar.setOpen(true);
+      }
     }
     onConsumeCompanionToolRequest?.(request.nonce);
   }, [
@@ -1422,19 +1547,31 @@ export const MatterXrayView = memo(function MatterXrayView({
     preferredTabId: preferredBrowserTabId,
     occluded: browserOccluded || Boolean(previewArtifact) || Boolean(previewToolImage) || composerPreviewOpen,
     onOpenSettings: onOpenBrowserSettings,
+    onOpenFullBrowser,
   });
 
   const handleOpenPluginSidebarPanel = useCallback((pluginSlug: string, panelId: string) => {
     taskSidebar.openExtension(`plugin:${pluginSlug}:${panelId}`);
   }, [taskSidebar]);
 
+  const handleTogglePluginSidebarPanel = useCallback((pluginSlug: string, panelId: string) => {
+    const extId = `plugin:${pluginSlug}:${panelId}`;
+    if (taskSidebarOpenRef.current && taskSidebarExtRef.current === extId) {
+      taskSidebar.setOpen(false);
+      return;
+    }
+    taskSidebar.openExtension(extId);
+  }, [taskSidebar]);
+
   const workspacePlugins = useWorkspacePluginContributions({
+    enabled: !embedded,
     taskId: matterId ?? undefined,
     rootTaskId: matterId ?? undefined,
     projectId: matter?.task.projectId ?? undefined,
     channelId: matter?.task.channelId,
     refreshSeq: workspaceRefreshSeq + (((xray?.activeAsyncCommands ?? matter?.activeAsyncCommands)?.length ?? 0) > 0 ? 1000 : 0),
     onOpenSidebarPanel: handleOpenPluginSidebarPanel,
+    onToggleSidebarPanel: handleTogglePluginSidebarPanel,
   });
 
   useEffect(() => {
@@ -1482,6 +1619,146 @@ export const MatterXrayView = memo(function MatterXrayView({
       onOpenLink?.(url);
     });
   }, [matterId, onOpenLink, taskSidebar]);
+
+  const taskPluginSidebarExtensions = useMemo(
+    () => buildPluginSidebarExtensions({
+      panels: workspacePlugins.sidebarPanels,
+      context: workspacePlugins.context,
+      captureRef: pluginCapture,
+      onOpenBrowserUrl: openPluginPreviewUrl,
+      onCloseDrawer: () => taskSidebar.setOpen(false),
+      onOpenPanel: workspacePlugins.openPanel,
+      onBindMatterWorkspace: handleBindMatterWorkspace,
+      onRefreshWorkspace: handleRefreshWorkspaceFromPlugin,
+    }),
+    [
+      workspacePlugins.sidebarPanels,
+      workspacePlugins.context,
+      workspacePlugins.openPanel,
+      openPluginPreviewUrl,
+      taskSidebar.setOpen,
+      handleBindMatterWorkspace,
+      handleRefreshWorkspaceFromPlugin,
+    ],
+  );
+
+  const availableTaskSidebarIdsKey = useMemo(() => {
+    const ids = [
+      "overview",
+      "files",
+      ...(taskWikiExtension ? ["wiki"] : []),
+      "browser",
+      ...(taskToolsExt.extension ? ["tools"] : []),
+      ...taskCapabilities.views.map((view) => "resource:" + view.slug + ":" + view.id),
+      ...taskPluginSidebarExtensions.map((ext) => ext.id),
+    ];
+    return ids.join("|");
+  }, [taskWikiExtension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
+
+  useEffect(() => {
+    if (embedded) return;
+    const availableIds = new Set(availableTaskSidebarIdsKey ? availableTaskSidebarIdsKey.split("|") : []);
+    commitSidebarTabGroup((prev) => reconcileSidebarTabs(
+      prev,
+      availableIds,
+      undefined,
+      workspacePlugins.isSettled ? undefined : { keepPendingPrefixes: ["plugin:"] },
+    ));
+  }, [embedded, availableTaskSidebarIdsKey, workspacePlugins.isSettled, commitSidebarTabGroup]);
+
+  const taskLauncherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
+    const recs: SidebarLauncherRecommendation[] = [];
+    for (const doc of matterDocsForSidebar.slice(0, 3)) {
+      recs.push({
+        id: `rec:doc:${doc.id}`,
+        title: doc.title,
+        subtitle: tr("文档", "Document"),
+        icon: "doc",
+        onSelect: () => {
+          setActiveDocId(doc.id);
+          setActiveSidebarArtifact(null);
+          setMatterDocOpenSeq((n) => n + 1);
+          taskSidebar.openExtension("files");
+        },
+      });
+    }
+    for (const item of matterSharedArtifacts.slice(0, 2)) {
+      recs.push({
+        id: `rec:art:${item.artifact.id}`,
+        title: item.artifact.name,
+        subtitle: tr("产物", "Artifact"),
+        icon: "file",
+        onSelect: () => {
+          setActiveSidebarArtifact(item.artifact);
+          setActiveDocId(null);
+          setMatterArtifactOpenSeq((n) => n + 1);
+          taskSidebar.openExtension("files");
+        },
+      });
+    }
+    if (taskBrowserExt.hasAwaitingTakeover) {
+      recs.push({
+        id: "rec:browser:takeover",
+        title: tr("待处理的网页标签", "Browser tab needs attention"),
+        subtitle: tr("内置浏览器", "Browser"),
+        icon: "globe",
+        tone: "warn",
+        onSelect: () => taskSidebar.openExtension("browser"),
+      });
+    }
+    for (const tool of taskToolsExt.enabledTools.slice(0, 2)) {
+      recs.push({
+        id: `rec:tool:${tool.id}`,
+        title: tool.title,
+        subtitle: tr("小工具", "Tool"),
+        icon: "tools",
+        keywords: `${tool.slug} ${tool.description ?? ""}`,
+        onSelect: () => {
+          const nextHandoff: ConversationSidebarToolHandoff = {
+            toolId: tool.id,
+            returnScope: matterScope,
+            returnOrgId: matterOrgId,
+          };
+          handleSelectCompanionTool(tool.id);
+          commitSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+            extensionId: "tools",
+            tool: nextHandoff,
+            title: tool.title,
+          }));
+          taskSidebar.setOpen(true);
+        },
+      });
+    }
+    return recs;
+  }, [
+    matterDocsForSidebar,
+    matterSharedArtifacts,
+    taskBrowserExt.hasAwaitingTakeover,
+    taskToolsExt.enabledTools,
+    taskSidebar,
+    matterScope,
+    matterOrgId,
+    handleSelectCompanionTool,
+    commitSidebarTabGroup,
+    tr,
+  ]);
+
+  const handleTaskSidebarNewTab = useCallback(() => {
+    commitSidebarTabGroup((prev) => openNewBlankSidebarTab(prev));
+    setSidebarLauncherFocusNonce((n) => n + 1);
+  }, [commitSidebarTabGroup]);
+
+  const handleTaskSidebarCloseTab = useCallback((tabId: string) => {
+    let shouldCollapse = false;
+    commitSidebarTabGroup((prev) => {
+      const result = closeSidebarTab(prev, tabId);
+      shouldCollapse = result.shouldCollapseSidebar;
+      return result.next;
+    });
+    if (shouldCollapse) {
+      taskSidebar.setOpen(false);
+    }
+  }, [commitSidebarTabGroup, taskSidebar]);
 
   const rootRunSummary = matterId ? runsByTask[matterId] : undefined;
 
@@ -4913,6 +5190,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskOverviewExtension: ConversationSidebarExtension = {
     id: "overview",
     label: tr("概览", "Overview"),
+    icon: "overview",
     badge: subtaskProgress.overviewBadgeCount ?? ledgerStats.overviewBadgeCount,
     renderHeaderActions: ({ usesExternalHeader }) => (
       <Tooltip content={tr("刷新概览", "Refresh overview")} placement="down" renderAnchor={(props) => (
@@ -4969,6 +5247,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     ...taskCapabilities.views.map(view => ({
       id: "resource:" + view.slug + ":" + view.id,
       label: view.title,
+      icon: "resource" as const,
+      launcherGroup: "plugin" as const,
       renderContent: ({ open, active }) => open && active && (
         <CapabilityPanel view={view}
           key={JSON.stringify([matter.task.id, matter.ownerAgentId, matterProjectId])}
@@ -4989,30 +5269,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         />
       ),
     } satisfies ConversationSidebarExtension)),
-    ...workspacePlugins.sidebarPanels.map((panel): ConversationSidebarExtension => ({
-      id: `plugin:${panel.pluginSlug}:${panel.panelId}`,
-      label: panel.title,
-      workbenchSource: {
-        kind: "plugin", label: panel.title, key: JSON.stringify([panel.pluginSlug, panel.panelId]),
-        capture: async () => await pluginCapture.current?.() ?? {},
-      },
-      renderContent: ({ open, active }) => (
-        open && active && workspacePlugins.context ? (
-          <PluginWebviewHost
-            captureContextRef={pluginCapture}
-            pluginSlug={panel.pluginSlug}
-            panelId={panel.panelId}
-            title={panel.title}
-            context={workspacePlugins.context}
-            visible={open && active}
-            onOpenBrowserUrl={openPluginPreviewUrl}
-            onOpenPanel={workspacePlugins.openPanel}
-            onBindMatterWorkspace={handleBindMatterWorkspace}
-            onRefreshWorkspace={handleRefreshWorkspaceFromPlugin}
-          />
-        ) : null
-      ),
-    })),
+    ...taskPluginSidebarExtensions,
   ];
 
   const sidebarStatus = resolveMatterSidebarStatus(matter, phaseMeta.label, interactionCtx);
@@ -5588,6 +5845,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                 onWorkbenchSourceChange={setSidebarSource}
                 activeExtensionId={taskSidebar.activeExtensionId}
                 onActiveExtensionChange={taskSidebar.setActiveExtensionId}
+                tabGroup={resolvedTabGroup}
+                onSelectTab={(tabId) => commitSidebarTabGroup((prev) => activateSidebarTab(prev, tabId))}
+                onNewTab={handleTaskSidebarNewTab}
+                onCloseTab={handleTaskSidebarCloseTab}
+                onOpenExtensionInTab={(extId) => taskSidebar.openExtension(extId)}
+                onOpenUrlInTab={(url) => openPluginPreviewUrl(url)}
+                launcherRecommendations={taskLauncherRecommendations}
+                launcherFocusNonce={sidebarLauncherFocusNonce}
                 headerSlot={taskSidebar.headerSlotEl}
                 width={taskPaneLayout.rightWidth}
                 minWidth={280}

@@ -11,6 +11,7 @@ import {
 } from "../shared/browser-library";
 import { useI18n } from "../shared/i18n";
 import {
+  SidebarOpenFullGlyph,
   SidebarSettingsGlyph,
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
@@ -45,6 +46,7 @@ export interface UseConversationBrowserExtensionOptions {
   preferredTabId?: string | null;
   occluded?: boolean;
   onOpenSettings?: () => void;
+  onOpenFullBrowser?: () => void;
 }
 
 export function useConversationBrowserExtension({
@@ -57,6 +59,7 @@ export function useConversationBrowserExtension({
   preferredTabId,
   occluded = false,
   onOpenSettings,
+  onOpenFullBrowser,
 }: UseConversationBrowserExtensionOptions): {
   extension: ConversationSidebarExtension;
   scopedTabCount: number;
@@ -118,26 +121,43 @@ export function useConversationBrowserExtension({
 
   const extension = useMemo<ConversationSidebarExtension>(() => ({
     id: "browser",
-    label: tr("内置浏览器", "Built-in Browser"),
+    label: tr("浏览器", "Browser"),
+    icon: "browser",
+    keepAlive: false,
     workbenchSource,
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
       ? { tone: "warn", label: tr("有网页等待你处理", "Page needs your attention") }
       : undefined,
     renderHeaderActions: ({ usesExternalHeader }) => (
-      onOpenSettings ? (
-        <Tooltip content={tr("内置浏览器设置", "Built-in browser settings")} placement="down" renderAnchor={(props) => (
-          <button
-            {...props}
-            type="button"
-            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={tr("内置浏览器设置", "Built-in browser settings")}
-            onClick={onOpenSettings}
-          >
-            <SidebarSettingsGlyph />
-          </button>
-        )} />
-      ) : null
+      <>
+        {onOpenFullBrowser && (
+          <Tooltip content={tr("在浏览器工作台打开", "Open in Browser workspace")} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              aria-label={tr("在浏览器工作台打开", "Open in Browser workspace")}
+              onClick={onOpenFullBrowser}
+            >
+              <SidebarOpenFullGlyph />
+            </button>
+          )} />
+        )}
+        {onOpenSettings && (
+          <Tooltip content={tr("内置浏览器设置", "Built-in browser settings")} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              aria-label={tr("内置浏览器设置", "Built-in browser settings")}
+              onClick={onOpenSettings}
+            >
+              <SidebarSettingsGlyph />
+            </button>
+          )} />
+        )}
+      </>
     ),
     renderContent: ({ open, fullscreen }) => (
       open ? (
@@ -159,6 +179,7 @@ export function useConversationBrowserExtension({
     tr,
     scopedTabs.length,
     hasAwaitingTakeover,
+    onOpenFullBrowser,
     onOpenSettings,
     snapshot,
     onSnapshotChange,
