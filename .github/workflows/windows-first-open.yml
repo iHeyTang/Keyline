@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open without redirection bitmap removal
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-redirection]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-redirection-044
   cancel-in-progress: true
 
 permissions:
@@ -111,7 +111,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-redirection
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
