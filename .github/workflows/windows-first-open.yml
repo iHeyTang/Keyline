@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first open with sparse screenshots
+name: Keyline 0.4.4 first open on Windows Server 2022
 on:
   push:
-    branches: [ci/windows-first-open-v044-sparse]
+    branches: [ci/windows-first-open-v044-server2022]
 
 concurrency:
-  group: windows-first-open-044-sparse
+  group: windows-first-open-044-server2022
   cancel-in-progress: true
 
 permissions:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   cold-open:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +55,23 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
           ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 500 -CaptureDelayMs 11000
+      - name: Report Windows and WebView2 versions
+        if: always()
+        shell: powershell
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "$($os.Caption) $($os.Version) (build $($os.BuildNumber))"
+          $trace = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open/timeline.jsonl'
+          if (Test-Path -LiteralPath $trace) {
+            Get-Content -LiteralPath $trace | ForEach-Object { $_ | ConvertFrom-Json } |
+              Where-Object { $_.kind -in @('environment', 'webview2-runtime', 'official-installer-verified') } |
+              ForEach-Object { Write-Host ($_ | ConvertTo-Json -Depth 4 -Compress) }
+          }
       - name: Upload Keyline window frames and timing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-sparse
+          name: keyline-v044-windows-first-open-server2022
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
