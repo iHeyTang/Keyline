@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open candidate with desktop pet SVG fallback
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-pet-svg]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-pet-svg-044
   cancel-in-progress: true
 
 permissions:
@@ -93,7 +93,7 @@ jobs:
           $installer = $setup[0].FullName
           $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           try {
-            ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence
+            ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence -CaptureSeconds 42
           } finally {
             New-Item -ItemType Directory -Path $evidence -Force | Out-Null
             [ordered]@{
@@ -111,7 +111,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-pet-svg
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl

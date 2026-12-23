@@ -1,42 +1,9 @@
-use std::sync::OnceLock;
-
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
     DXGI_ERROR_NOT_FOUND,
 };
 
-// All windows that share the same WebView2 data directory need matching options.
-// Keep Wry's menu and autoplay defaults when selecting software rendering.
-const SOFTWARE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required --disable-gpu";
-static SOFTWARE_RENDERING: OnceLock<bool> = OnceLock::new();
-
-pub(crate) fn configure_webview_graphics<R: tauri::Runtime>(
-    mut context: tauri::Context<R>,
-) -> tauri::Context<R> {
-    let windows = &mut context.config_mut().app.windows;
-    // An explicit application configuration owns the render mode for all windows.
-    let use_software = windows
-        .iter()
-        .all(|window| window.additional_browser_args.is_none())
-        && only_software_display_adapters();
-    let _ = SOFTWARE_RENDERING.set(use_software);
-    if let Some(args) = software_webview_arguments() {
-        for window in windows {
-            window.additional_browser_args = Some(args.to_owned());
-        }
-    }
-    context
-}
-
-pub(crate) fn software_webview_arguments() -> Option<&'static str> {
-    SOFTWARE_RENDERING
-        .get()
-        .copied()
-        .unwrap_or(false)
-        .then_some(SOFTWARE_ARGS)
-}
-
-fn only_software_display_adapters() -> bool {
+pub(crate) fn only_software_display_adapters() -> bool {
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return false;
     };
@@ -80,6 +47,11 @@ mod tests {
 
     #[test]
     fn basic_and_display_only_adapters_are_eligible() {
+        let software = DXGI_ADAPTER_DESC1 {
+            Flags: DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32,
+            ..Default::default()
+        };
+        assert!(software_display_adapter(&software));
         let basic = DXGI_ADAPTER_DESC1 {
             VendorId: 0x1414,
             DeviceId: 0x008c,
