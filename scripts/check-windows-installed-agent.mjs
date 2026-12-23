@@ -51,9 +51,8 @@ writeFileSync(join(packageDir, "record.cjs"), `
     userAgent: process.env.npm_config_user_agent,
   }));
 `);
-const archivePath = join(npmFixtureDir, "codebuddy.tgz");
-execFileSync(join(systemBin, "tar.exe"), ["-czf", archivePath, "-C", npmFixtureDir, "package"]);
-const archive = readFileSync(archivePath);
+// Keep the Unicode scratch path out of tar.exe's command-line arguments.
+const archive = execFileSync(join(systemBin, "tar.exe"), ["-czf", "-", "package"], { cwd: npmFixtureDir });
 const integrity = "sha512-" + createHash("sha512").update(archive).digest("base64");
 const projectDir = join(scratch, "user-project");
 mkdirSync(projectDir);
