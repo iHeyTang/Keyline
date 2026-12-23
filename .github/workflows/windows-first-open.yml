@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first open with sparse screenshots
+name: Keyline 0.4.4 first open with verified startup pet settings
 on:
   push:
-    branches: [ci/windows-first-open-v044-sparse]
+    branches: [ci/windows-first-open-v044-pet-verified]
 
 concurrency:
-  group: windows-first-open-044-sparse
+  group: windows-first-open-044-pet-verified
   cancel-in-progress: true
 
 permissions:
@@ -14,6 +14,10 @@ jobs:
   cold-open:
     runs-on: windows-latest
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        pet: [default, disabled]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,15 +55,19 @@ jobs:
       - name: Open the verified public installer and capture first-open phases
         shell: powershell
         timeout-minutes: 7
+        env:
+          KEYLINE_QA_PET: ${{ matrix.pet }}
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 500 -CaptureDelayMs 11000
+          $settings = @{ OutputDirectory = $evidence; FrameIntervalMs = 150; CaptureSeconds = 42 }
+          if ($env:KEYLINE_QA_PET -eq 'disabled') { $settings.DisableStartupPet = $true }
+          ./scripts/repro-windows-first-open.ps1 @settings
       - name: Upload Keyline window frames and timing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-sparse
+          name: keyline-v044-windows-first-open-pet-${{ matrix.pet }}
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl

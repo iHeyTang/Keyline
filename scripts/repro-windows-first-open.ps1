@@ -5,6 +5,7 @@ param(
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
   [ValidateRange(0, 20000)][int]$CaptureDelayMs = 0,
+  [switch]$DisableStartupPet,
   [switch]$EnableWebViewCdp
 )
 Set-StrictMode -Version Latest
@@ -146,14 +147,24 @@ public static class KeylineFirstOpen {
         return fg == hwnd || GetAncestor(fg, 2) == hwnd;
     }
     public static void Click(IntPtr hwnd, int x, int y) {
-        SetForegroundWindow(hwnd);
         POINT pt; pt.X=x; pt.Y=y;
+        for (int attempt=0; attempt<24; ++attempt) {
+            if (!Foreground(hwnd)) SetForegroundWindow(hwnd);
+            if (CanClick(hwnd, pt)) {
+                if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot position cursor on runner desktop.");
+                if (CanClick(hwnd, pt)) {
+                    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+                    return;
+                }
+            }
+            System.Threading.Thread.Sleep(75);
+        }
+        throw new InvalidOperationException("Named installer button did not become safe to click in the foreground.");
+    }
+    static bool CanClick(IntPtr hwnd, POINT pt) {
         IntPtr target = WindowFromPoint(pt);
-        if (!Foreground(hwnd) || (target != hwnd && GetAncestor(target, 2) != hwnd))
-            throw new InvalidOperationException("Named installer button is not on the visible foreground window.");
-        if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot position cursor on runner desktop.");
-        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        return Foreground(hwnd) && (target == hwnd || GetAncestor(target, 2) == hwnd);
     }
     public static PaintSample Capture(WindowInfo w, string path, bool accent) {
         RECT c=w.ClientScreen;
@@ -259,8 +270,8 @@ function Click-VisibleControl($Window, $Item, [string]$EventName) {
   $bounds = $Item.Screen
   $x = [int][Math]::Round(($bounds.Left + $bounds.Right) / 2)
   $y = [int][Math]::Round(($bounds.Top + $bounds.Bottom) / 2)
-  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
   [KeylineFirstOpen]::Click($Window.Hwnd, $x, $y)
+  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
 }
 function Get-RunCheckboxState($Element) {
   switch ([KeylineFirstOpen]::NativeCheckboxState($Element.Hwnd)) {
@@ -273,6 +284,19 @@ function Find-NsisWindow([int]$InstallerPid) {
   return [KeylineFirstOpen]::Windows() | Where-Object {
     $_.ProcessId -eq $InstallerPid -and $_.Title -match '^(Keyline (Setup|Installer)|Keyline 安装|安装 Keyline)'
   } | Select-Object -First 1
+}
+function Prepare-AppStartupPet {
+  if (!$DisableStartupPet) {
+    Write-Trace 'startup-pet-config' @{ mode='default' }
+    return
+  }
+  $settings = Join-Path $appProfile 'desktop-pet.json'
+  if (Test-Path -LiteralPath $settings) { throw 'Expected a fresh Keyline desktop-pet config.' }
+  [void](New-Item -ItemType Directory -Path $appProfile -Force)
+  [IO.File]::WriteAllText($settings, '{"showOnStartup":false}')
+  $saved = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+  if ($saved.showOnStartup -ne $false) { throw 'Desktop pet startup override verification failed.' }
+  Write-Trace 'startup-pet-config' @{ mode='disabled'; target='Keyline roaming app config'; showOnStartup=$saved.showOnStartup }
 }
 function Run-NsisWizard([int]$InstallerPid) {
   $buttonType = [System.Windows.Automation.ControlType]::Button
@@ -310,6 +334,7 @@ function Run-NsisWizard([int]$InstallerPid) {
       }
       if ($null -eq $run -or (Get-RunCheckboxState $run) -ne 'On') { throw 'Could not confirm Run Keyline is selected.' }
       Write-Trace 'native-run-checkbox-confirmed' @{ selected=$true }
+      Prepare-AppStartupPet
       Click-VisibleControl $win $finish 'clicked-open-native-finish'
       return
     }
@@ -376,8 +401,9 @@ function Click-GuideButton([string[]]$Names, [string]$EventName, [int]$Timeout, 
         if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Named installer button has no visible bounds.' }
         $x = [int][Math]::Round($bounds.X + $bounds.Width / 2)
         $y = [int][Math]::Round($bounds.Y + $bounds.Height / 2)
-        Write-Trace $EventName @{ title = $win.Title; button = $button.Current.Name; hwnd = "$($win.Hwnd)"; pid = $win.ProcessId; x = $x; y = $y }
+        $buttonName = $button.Current.Name
         [KeylineFirstOpen]::Click($win.Hwnd, $x, $y)
+        Write-Trace $EventName @{ title = $win.Title; button = $buttonName; hwnd = "$($win.Hwnd)"; pid = $win.ProcessId; x = $x; y = $y }
         return
       }
     }
@@ -425,6 +451,7 @@ $installerMode = Wait-InstallerMode $setup.Id
 Write-Trace 'installer-mode' @{ choice=$installerMode; pid=$setup.Id }
 if ($installerMode -eq 'custom-guide') {
   Click-GuideButton @('立即安装', 'Install Now', 'Install') 'clicked-install' 40 'guide-before-install.png'
+  Prepare-AppStartupPet
   Click-GuideButton @('打开 Keyline', 'Open Keyline') 'clicked-open' 180 'guide-installed-before-open.png'
 } else {
   Run-NsisWizard $setup.Id
@@ -438,6 +465,7 @@ $nodeSeen = $false
 $dbSeen = $false
 $bridgeSeen = $false
 $windowSeen = $false
+$reportedPet = $false
 $previousBlue = $false
 $frame = 0
 $db = Join-Path $appProfile 'agent\agent.sqlite'
@@ -474,6 +502,15 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
       @{ name=$_.ProcessName; pid=$_.Id; cpuMs=$cpuMs }
     })
     Write-Trace 'process-cpu' @{ process=$processVitals; afterOpenMs=$frameStart-$afterClick }
+    if (!$reportedPet -and $app.Count) {
+      $appIds = @($app | Select-Object -ExpandProperty Id)
+      $visiblePet = [KeylineFirstOpen]::Windows() | Where-Object { $_.ProcessId -in $appIds -and $_.Title -match '(Desktop Pet|桌面宠物)$' } | Select-Object -First 1
+      if ($null -ne $visiblePet) {
+        $reportedPet = $true
+        Write-Trace 'desktop-pet-window-visible' @{ title=$visiblePet.Title; afterOpenMs=$frameStart-$afterClick }
+        if ($DisableStartupPet) { throw 'A desktop-pet window appeared with its startup setting disabled.' }
+      }
+    }
     $nextPoll = $frameStart + 333
   }
   $workspace = Find-AppWindow 'keyline' $workspaceTitle
@@ -508,5 +545,5 @@ if (-not $windowSeen) {
 }
 $installed = Get-Item -LiteralPath $appPath
 if ($installed.VersionInfo.ProductVersion -ne '0.4.4') { throw "Unexpected installed ProductVersion $($installed.VersionInfo.ProductVersion)." }
-Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
+Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; desktopPetWindowSeen=$reportedPet; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
 Write-Host "Saved graphical Windows installer and first-open evidence in $OutputDirectory"
