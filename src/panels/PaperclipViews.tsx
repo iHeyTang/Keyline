@@ -546,6 +546,14 @@ export function DecisionCard({
                   </Button>
                 )}
               </div>
+              {meta.supportsCustomDecision && choiceListOptions.length > 0 && note.trim() && (
+                <span className="pp-decision-custom-hint">
+                  {tr(
+                    "按回车或点击「按此意见拍板」直接提交；点击上方方案则会附带此说明",
+                    "Press Enter or click Use Custom Input to submit directly; clicking an option above attaches this as a note",
+                  )}
+                </span>
+              )}
               {meta.canRememberPreference && (
                 <label className="pp-decision-remember-row">
                   <input
