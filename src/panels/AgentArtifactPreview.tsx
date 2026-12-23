@@ -116,6 +116,37 @@ interface MediaDimensions {
 
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
 
+function sampleMediaFooterTone(media: HTMLImageElement | HTMLVideoElement, { width, height }: MediaDimensions) {
+  const { clientWidth, clientHeight } = media;
+  if (!width || !height || !clientWidth || !clientHeight) return "dark";
+
+  // Sample the visible strip behind the controls, including any padding from object-fit: contain.
+  const scale = Math.min(clientWidth / width, clientHeight / height);
+  const drawnWidth = width * scale;
+  const drawnHeight = height * scale;
+  const stripHeight = Math.min(38, clientHeight);
+  const canvas = document.createElement("canvas");
+  canvas.width = 24;
+  canvas.height = 8;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return "dark";
+
+  try {
+    context.scale(canvas.width / clientWidth, canvas.height / stripHeight);
+    context.drawImage(media, (clientWidth - drawnWidth) / 2,
+      stripHeight - (clientHeight + drawnHeight) / 2, drawnWidth, drawnHeight);
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let brightness = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      brightness += (0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!) * data[i + 3]! / 255;
+    }
+    return brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark";
+  } catch {
+    // Canvas readback is optional on webviews that restrict custom-scheme media.
+    return "dark";
+  }
+}
+
 function rememberMediaDimensions(id: string, width: number, height: number): MediaDimensions | null {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
   const dims = { width: Math.round(width), height: Math.round(height) };
@@ -926,6 +957,8 @@ function ArtifactVideoPlayer({
   poster,
   autoPlay = false,
   variant,
+  crossOrigin,
+  onPreviewFrame,
   onDimensions,
   onError,
 }: {
@@ -933,6 +966,8 @@ function ArtifactVideoPlayer({
   poster?: string;
   autoPlay?: boolean;
   variant: "inline" | "modal";
+  crossOrigin?: "anonymous";
+  onPreviewFrame?(video: HTMLVideoElement): void;
   onDimensions?(dims: MediaDimensions): void;
   onError(): void;
 }) {
@@ -984,7 +1019,7 @@ function ArtifactVideoPlayer({
     setBufferedEnd(0);
     setRateIndex(0);
     clearHideTimer();
-  }, [url, clearHideTimer]);
+  }, [url, crossOrigin, clearHideTimer]);
 
   useEffect(() => {
     if (!autoPlay || autoPlayedRef.current) return;
@@ -993,7 +1028,7 @@ function ArtifactVideoPlayer({
     autoPlayedRef.current = true;
     userInteractedRef.current = true;
     void el.play().catch(() => {});
-  }, [autoPlay, url]);
+  }, [autoPlay, url, crossOrigin]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
@@ -1024,7 +1059,7 @@ function ArtifactVideoPlayer({
       video?.removeEventListener("webkitbeginfullscreen", syncFullscreen);
       video?.removeEventListener("webkitendfullscreen", syncFullscreen);
     };
-  }, [url, revealControlsBriefly]);
+  }, [url, crossOrigin, revealControlsBriefly]);
 
   const syncDimensions = useCallback((el: HTMLVideoElement) => {
     if (el.videoWidth > 0 && el.videoHeight > 0) {
@@ -1211,9 +1246,10 @@ function ArtifactVideoPlayer({
       }}
     >
       <video
-        key={url}
+        key={`${url}:${crossOrigin ?? ""}`}
         ref={videoRef}
         className="agent-video-element"
+        crossOrigin={crossOrigin}
         src={url}
         poster={poster}
         autoPlay={autoPlay}
@@ -1245,7 +1281,13 @@ function ArtifactVideoPlayer({
             }
           }
         }}
-        onLoadedData={(e) => syncDimensions(e.currentTarget)}
+        onLoadedData={(e) => {
+          syncDimensions(e.currentTarget);
+          onPreviewFrame?.(e.currentTarget);
+        }}
+        onSeeked={(e) => {
+          if (e.currentTarget.paused) onPreviewFrame?.(e.currentTarget);
+        }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d)) setDuration(d);
@@ -1260,7 +1302,8 @@ function ArtifactVideoPlayer({
           showingPreviewFrameRef.current = false;
           setPlaying(true);
         }}
-        onPause={() => {
+        onPause={(e) => {
+          if (e.currentTarget.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) onPreviewFrame?.(e.currentTarget);
           setPlaying(false);
           clearHideTimer();
           setPointerActive(false);
@@ -1507,6 +1550,9 @@ function InlineMediaArtifactCard({
   const [playingInline, setPlayingInline] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
+  const [unsampleableSource, setUnsampleableSource] = useState<string>();
+  const [footer, setFooter] = useState<{ source: string; tone: "light" | "dark" }>();
+  const [saveError, setSaveError] = useState("");
   const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
 
   const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
@@ -1519,6 +1565,9 @@ function InlineMediaArtifactCard({
     setPlayingInline(false);
     setPosterFailed(false);
     setPosterLoaded(false);
+    setUnsampleableSource(undefined);
+    setFooter(undefined);
+    setSaveError("");
   }, [artifact.id]);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
@@ -1533,6 +1582,29 @@ function InlineMediaArtifactCard({
     [dimensions, kind],
   );
 
+  const visibleSource = showPosterCover ? posterUrl : url;
+  const overlayTone = stage !== "failed" && footer && (footer.source === visibleSource
+    || (url && posterLoaded && !posterFailed && footer.source === posterUrl)) ? footer.tone : undefined;
+
+  function mediaCrossOrigin(source: string): "anonymous" | undefined {
+    return source === unsampleableSource ? undefined : "anonymous";
+  }
+
+  function handleVisualLoad(element: HTMLImageElement | HTMLVideoElement, source: string) {
+    const dims = element instanceof HTMLImageElement
+      ? { width: element.naturalWidth, height: element.naturalHeight }
+      : { width: element.videoWidth, height: element.videoHeight };
+    if (!dims.width || !dims.height) return;
+    handleDimensions(dims);
+    setFooter({ source, tone: sampleMediaFooterTone(element, dims) });
+  }
+
+  function handleVisualError(source: string, onError: () => void) {
+    // Preserve the normal media request when a webview rejects anonymous CORS mode.
+    if (source !== unsampleableSource) setUnsampleableSource(source);
+    else onError();
+  }
+
   if (kind === "video") {
     const cardStyle: CSSProperties | undefined = mediaLayout
       ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
@@ -1545,72 +1617,75 @@ function InlineMediaArtifactCard({
 
     return (
       <Card className="agent-media-card" data-media="video" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
-        <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
-          {showPosterCover && posterUrl ? (
-            <button
-              type="button"
-              className="agent-media-poster-stage"
-              aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
-              onClick={() => setPlayingInline(true)}
-            >
-              {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
+        <div className="agent-media-visual" data-footer-tone={overlayTone}>
+          <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
+            {showPosterCover && posterUrl ? (
+              <button
+                type="button"
+                className="agent-media-poster-stage"
+                aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
+                onClick={() => setPlayingInline(true)}
+              >
+                {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
+                  <img
+                    className="agent-media-poster-backdrop"
+                    src={posterUrl}
+                    alt=""
+                    aria-hidden="true"
+                  />
+                )}
                 <img
-                  className="agent-media-poster-backdrop"
+                  key={`${posterUrl}:${mediaCrossOrigin(posterUrl) ?? ""}`}
+                  className="agent-media-poster-img"
+                  data-loaded={posterLoaded || undefined}
+                  crossOrigin={mediaCrossOrigin(posterUrl)}
                   src={posterUrl}
-                  alt=""
-                  aria-hidden="true"
+                  alt={artifact.name}
+                  onLoad={(e) => {
+                    setPosterLoaded(true);
+                    handleVisualLoad(e.currentTarget, posterUrl);
+                  }}
+                  onError={() => handleVisualError(posterUrl, () => setPosterFailed(true))}
                 />
-              )}
-              <img
-                key={posterUrl}
-                className="agent-media-poster-img"
-                data-loaded={posterLoaded || undefined}
-                src={posterUrl}
-                alt={artifact.name}
-                onLoad={(e) => {
-                  const el = e.currentTarget;
-                  setPosterLoaded(true);
-                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                    handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
-                  }
-                }}
-                onError={() => setPosterFailed(true)}
+                <span className="agent-video-center-play" aria-hidden="true">
+                  <PlayGlyph size={15} />
+                </span>
+              </button>
+            ) : url && stage !== "failed" ? (
+              <ArtifactVideoPlayer
+                url={url}
+                poster={!posterFailed ? posterUrl : undefined}
+                autoPlay={playingInline}
+                variant="inline"
+                crossOrigin={mediaCrossOrigin(url)}
+                onPreviewFrame={(video) => handleVisualLoad(video, url)}
+                onDimensions={handleDimensions}
+                onError={() => handleVisualError(url, handleMediaError)}
               />
-              <span className="agent-video-center-play" aria-hidden="true">
-                <PlayGlyph size={15} />
+            ) : stage === "failed" ? (
+              <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
+                <FileMark file={artifact} />
+                <span>{error || tr("内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放", "This codec is not supported by the built-in player. Click to preview or play in a system app")}</span>
+              </button>
+            ) : (
+              <div className="agent-media-loading" role="status">{tr("正在加载视频预览…", "Loading video preview…")}</div>
+            )}
+          </div>
+          <div className="agent-media-bar">
+            <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
+              <FileMark file={artifact} />
+              <span className="agent-file-meta">
+                <strong title={artifact.name}>{artifact.name}</strong>
+                <small>{formatArtifactDetails(artifact)}</small>
               </span>
             </button>
-          ) : url && stage !== "failed" ? (
-            <ArtifactVideoPlayer
-              url={url}
-              poster={!posterFailed ? posterUrl : undefined}
-              autoPlay={playingInline}
-              variant="inline"
-              onDimensions={handleDimensions}
-              onError={handleMediaError}
-            />
-          ) : stage === "failed" ? (
-            <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
-              <FileMark file={artifact} />
-              <span>{error || tr("内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放", "This codec is not supported by the built-in player. Click to preview or play in a system app")}</span>
-            </button>
-          ) : (
-            <div className="agent-media-loading" role="status">{tr("正在加载视频预览…", "Loading video preview…")}</div>
-          )}
-        </div>
-        <div className="agent-media-bar">
-          <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
-            <FileMark file={artifact} />
-            <span className="agent-file-meta">
-              <strong title={artifact.name}>{artifact.name}</strong>
-              <small>{formatArtifactDetails(artifact)}</small>
-            </span>
-          </button>
-          <div className="agent-media-bar-actions">
-            <CopyArtifactFile file={artifact} compact />
-            <SaveArtifact file={artifact} compact />
+            <div className="agent-media-bar-actions">
+              <CopyArtifactFile file={artifact} compact />
+              <SaveArtifact file={artifact} compact onError={setSaveError} />
+            </div>
           </div>
         </div>
+        {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
       </Card>
     );
   }
@@ -1662,47 +1737,46 @@ function InlineMediaArtifactCard({
 
   return (
     <Card className="agent-media-card" data-media="image" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
-      <button
-        type="button"
-        className="agent-image-inline-stage"
-        data-sized={Boolean(mediaLayout) || undefined}
-        style={imageStageStyle}
-        aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
-        onClick={() => onOpenPreview(artifact)}
-      >
-        {url && stage !== "failed" ? (
-          <img
-            key={url}
-            className="agent-media-image"
-            src={url}
-            alt={artifact.name}
-            onLoad={(e) => {
-              const el = e.currentTarget;
-              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
-              }
-            }}
-            onError={handleMediaError}
-          />
-        ) : stage === "failed" ? (
-          <span className="agent-media-fallback-inline">{error || tr("点击查看图片", "Click to view image")}</span>
-        ) : (
-          <span className="agent-media-loading-compact" role="status">{tr("正在加载图片…", "Loading image…")}</span>
-        )}
-      </button>
-      <div className="agent-media-bar">
-        <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
-          <span className="agent-file-meta">
-            <strong title={artifact.name}>{artifact.name}</strong>
-            <small>{formatArtifactDetails(artifact)}</small>
-          </span>
+      <div className="agent-media-visual" data-footer-tone={overlayTone}>
+        <button
+          type="button"
+          className="agent-image-inline-stage"
+          data-sized={Boolean(mediaLayout) || undefined}
+          style={imageStageStyle}
+          aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
+          onClick={() => onOpenPreview(artifact)}
+        >
+          {url && stage !== "failed" ? (
+            <img
+              key={`${url}:${mediaCrossOrigin(url) ?? ""}`}
+              className="agent-media-image"
+              crossOrigin={mediaCrossOrigin(url)}
+              src={url}
+              alt={artifact.name}
+              onLoad={(e) => handleVisualLoad(e.currentTarget, url)}
+              onError={() => handleVisualError(url, handleMediaError)}
+            />
+          ) : stage === "failed" ? (
+            <span className="agent-media-fallback-inline">{error || tr("点击查看图片", "Click to view image")}</span>
+          ) : (
+            <span className="agent-media-loading-compact" role="status">{tr("正在加载图片…", "Loading image…")}</span>
+          )}
         </button>
-        <div className="agent-media-bar-actions">
-          <ArtifactExtensionButton artifact={artifact} />
-          <CopyArtifactFile file={artifact} compact />
-          <SaveArtifact file={artifact} compact />
+        <div className="agent-media-bar">
+          <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
+            <span className="agent-file-meta">
+              <strong title={artifact.name}>{artifact.name}</strong>
+              <small>{formatArtifactDetails(artifact)}</small>
+            </span>
+          </button>
+          <div className="agent-media-bar-actions">
+            <ArtifactExtensionButton artifact={artifact} />
+            <CopyArtifactFile file={artifact} compact />
+            <SaveArtifact file={artifact} compact onError={setSaveError} />
+          </div>
         </div>
       </div>
+      {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
     </Card>
   );
 }
