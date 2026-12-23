@@ -1913,7 +1913,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.4.3" },
+        clientInfo: { name: "keyline", version: "0.4.4" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
