@@ -54,9 +54,9 @@ export function buildPluginSidebarExtensions({
         key: JSON.stringify([panel.pluginSlug, panel.panelId]),
         capture: async () => await captureRef?.current?.() ?? {},
       },
-      renderContent: ({ open, active }) => (
+      renderContent: ({ open, active, tab }) => (
         context ? (
-          <PluginSidebarSession key={`${panel.pluginSlug}:${panel.panelId}`} active={open && active}>
+          <PluginSidebarSession key={`${panel.pluginSlug}:${panel.panelId}:${tab?.id ?? "default"}`} active={open && active}>
             <PluginWebviewHost
               captureContextRef={captureRef}
               pluginSlug={panel.pluginSlug}

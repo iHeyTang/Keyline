@@ -50,37 +50,42 @@ export function useConversationWikiExtension({
 }: UseConversationWikiExtensionOptions): ConversationSidebarExtension | null {
   const { tr } = useI18n();
   const controllerRef = useRef<ProjectWikiController | null>(null);
+  const controllersByTabRef = useRef<Map<string, ProjectWikiController | null>>(new Map());
+  const [activeViewsByTab, setActiveViewsByTab] = useState<Record<string, ProjectWikiActiveView | null>>({});
   const [activeView, setActiveView] = useState<ProjectWikiActiveView | null>(null);
 
   useEffect(() => {
     setActiveView(null);
+    setActiveViewsByTab({});
     controllerRef.current = null;
+    controllersByTabRef.current.clear();
   }, [project?.id]);
 
-  const handleActiveViewChange = useCallback((next: ProjectWikiActiveView) => {
-    setActiveView((prev) => {
-      if (
-        prev
-        && prev.pane === next.pane
-        && prev.rootKey === next.rootKey
-        && prev.relativePath === next.relativePath
-        && prev.title === next.title
-        && prev.kind === next.kind
-        && prev.revision === next.revision
-        && prev.readonly === next.readonly
-        && prev.isEditing === next.isEditing
-        && prev.pendingProposalCount === next.pendingProposalCount
-        && prev.treeLoading === next.treeLoading
-        && prev.wikiRootPath === next.wikiRootPath
-      ) {
-        return prev;
-      }
-      return next;
-    });
+  const sameWikiView = (prev: ProjectWikiActiveView | null | undefined, next: ProjectWikiActiveView) => Boolean(
+    prev
+    && prev.pane === next.pane
+    && prev.rootKey === next.rootKey
+    && prev.relativePath === next.relativePath
+    && prev.title === next.title
+    && prev.kind === next.kind
+    && prev.revision === next.revision
+    && prev.readonly === next.readonly
+    && prev.isEditing === next.isEditing
+    && prev.pendingProposalCount === next.pendingProposalCount
+    && prev.treeLoading === next.treeLoading
+    && prev.wikiRootPath === next.wikiRootPath,
+  );
+
+  const handleTabActiveViewChange = useCallback((tabKey: string, isActiveTab: boolean, next: ProjectWikiActiveView) => {
+    setActiveViewsByTab((all) => (sameWikiView(all[tabKey], next) ? all : { ...all, [tabKey]: next }));
+    if (isActiveTab) {
+      setActiveView((prev) => (sameWikiView(prev, next) ? prev : next));
+    }
   }, []);
 
-  const captureContext = useCallback(async () => {
-    return (await controllerRef.current?.captureContext()) ?? {};
+  const captureContextForTab = useCallback(async (tabKey?: string) => {
+    const ctrl = (tabKey ? controllersByTabRef.current.get(tabKey) : null) ?? controllerRef.current;
+    return (await ctrl?.captureContext()) ?? {};
   }, []);
 
   return useMemo<ConversationSidebarExtension | null>(() => {
@@ -95,11 +100,12 @@ export function useConversationWikiExtension({
           }
         : undefined;
 
+    const wikiFallbackLabel = tr("{name} · 资料库", "{name} · Wiki", { name: project.name });
     const workbenchSource = buildWikiSidebarWorkbenchSource(
       project,
       activeView,
-      captureContext,
-      tr("{name} · 资料库", "{name} · Wiki", { name: project.name }),
+      () => captureContextForTab(),
+      wikiFallbackLabel,
     );
 
     return {
@@ -109,58 +115,94 @@ export function useConversationWikiExtension({
       keepAlive: true,
       statusDot,
       workbenchSource,
+      resolveTabLabel: (tab) => {
+        const view = activeViewsByTab[tab.id];
+        if (view?.pane === "doc" && view.title?.trim()) return view.title.trim();
+        return tr("资料库", "Wiki");
+      },
+      resolveTabWorkbenchSource: (tab) => buildWikiSidebarWorkbenchSource(
+        project,
+        activeViewsByTab[tab.id] ?? null,
+        () => captureContextForTab(tab.id),
+        wikiFallbackLabel,
+      ),
       onReselect: () => {
         controllerRef.current?.backToTree();
       },
+      onTabReselect: (tab) => {
+        (controllersByTabRef.current.get(tab.id) ?? controllerRef.current)?.backToTree();
+      },
       onEscape: () => controllerRef.current?.handleEscape() ?? false,
-      renderHeaderActions: ({ usesExternalHeader }) => (
-        <>
-          <Tooltip content={tr("刷新资料库", "Refresh library")} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-              aria-label={tr("刷新资料库", "Refresh library")}
-              onClick={() => controllerRef.current?.refresh()}
-            >
-              <SidebarRefreshGlyph spinning={activeView?.treeLoading} />
-            </button>
-          )} />
-          <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-              aria-label={revealInFileManagerLabel()}
-              onClick={() => controllerRef.current?.revealInFinder()}
-            >
-              <SidebarFinderGlyph />
-            </button>
-          )} />
-        </>
-      ),
-      renderContent: ({ open, active, isSplitView }) => (
-        <WikiSidebarSession key={project.id} open={open && active}>
-          <ProjectWikiView
-            project={project}
-            sidebarMode={isSplitView ? "split" : "compact"}
-            active={open && active}
-            revealRequest={revealRequest?.projectId === project.id ? revealRequest : null}
-            onConsumeRevealRequest={onConsumeRevealRequest}
-            onOpenLink={onOpenLink}
-            onBootstrapProject={onBootstrapProject}
-            onCreateTaskFromDoc={onCreateTaskFromDoc}
-            onProjectsChanged={onProjectsChanged}
-            onActiveViewChange={handleActiveViewChange}
-            controllerRef={controllerRef}
-          />
-        </WikiSidebarSession>
-      ),
+      onTabEscape: (tab) => (controllersByTabRef.current.get(tab.id) ?? controllerRef.current)?.handleEscape() ?? false,
+      renderHeaderActions: ({ usesExternalHeader, tab }) => {
+        const tabKey = tab?.id ?? "default";
+        const tabView = activeViewsByTab[tabKey] ?? activeView;
+        const getCtrl = () => controllersByTabRef.current.get(tabKey) ?? controllerRef.current;
+        return (
+          <>
+            <Tooltip content={tr("刷新资料库", "Refresh library")} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+                aria-label={tr("刷新资料库", "Refresh library")}
+                onClick={() => getCtrl()?.refresh()}
+              >
+                <SidebarRefreshGlyph spinning={tabView?.treeLoading} />
+              </button>
+            )} />
+            <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+                aria-label={revealInFileManagerLabel()}
+                onClick={() => getCtrl()?.revealInFinder()}
+              >
+                <SidebarFinderGlyph />
+              </button>
+            )} />
+          </>
+        );
+      },
+      renderContent: ({ open, active, isSplitView, tab }) => {
+        const tabKey = tab?.id ?? "default";
+        const tabControllerRef = {
+          get current() {
+            return controllersByTabRef.current.get(tabKey) ?? null;
+          },
+          set current(val: ProjectWikiController | null) {
+            if (val) controllersByTabRef.current.set(tabKey, val);
+            else controllersByTabRef.current.delete(tabKey);
+            if (active || !controllerRef.current) {
+              controllerRef.current = val;
+            }
+          },
+        };
+        return (
+          <WikiSidebarSession key={project.id} open={open && active}>
+            <ProjectWikiView
+              project={project}
+              sidebarMode={isSplitView ? "split" : "compact"}
+              active={open && active}
+              revealRequest={active && revealRequest?.projectId === project.id ? revealRequest : null}
+              onConsumeRevealRequest={onConsumeRevealRequest}
+              onOpenLink={onOpenLink}
+              onBootstrapProject={onBootstrapProject}
+              onCreateTaskFromDoc={onCreateTaskFromDoc}
+              onProjectsChanged={onProjectsChanged}
+              onActiveViewChange={(next) => handleTabActiveViewChange(tabKey, active, next)}
+              controllerRef={tabControllerRef}
+            />
+          </WikiSidebarSession>
+        );
+      },
     };
   }, [
     project,
     activeView,
-    captureContext,
+    activeViewsByTab,
+    captureContextForTab,
     tr,
     revealRequest,
     onConsumeRevealRequest,
@@ -168,6 +210,6 @@ export function useConversationWikiExtension({
     onBootstrapProject,
     onCreateTaskFromDoc,
     onProjectsChanged,
-    handleActiveViewChange,
+    handleTabActiveViewChange,
   ]);
 }

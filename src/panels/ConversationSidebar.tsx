@@ -905,7 +905,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                       <SidebarExtensionGlyph kind={iconKind} size={13} />
                     </span>
                     <span className="pp-ws-tab-pill-label">{label}</span>
-                    {!blank && typeof ext?.badge === "number" && ext.badge > 0 && (
+                    {!blank && label === ext?.label && typeof ext?.badge === "number" && ext.badge > 0 && (
                       <span className="pp-ws-tab-num">{ext.badge}</span>
                     )}
                     {!blank && ext?.statusDot && (

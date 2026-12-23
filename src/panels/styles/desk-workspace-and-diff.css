@@ -510,7 +510,7 @@
 }
 
 .pp-ws-launcher-search:focus-within {
-  border-color: color-mix(in srgb, var(--keyline-accent) 55%, var(--pp-hairline-strong));
+  border-color: color-mix(in srgb, var(--keyline-text-primary) 24%, var(--pp-hairline-strong));
   background-color: var(--keyline-surface-elevated, var(--pp-paper-bg));
 }
 
@@ -646,10 +646,6 @@
 
 .pp-ws-launcher-tile:active {
   transform: scale(0.985);
-}
-
-.pp-ws-launcher-tile[data-open="true"] {
-  border-color: color-mix(in srgb, var(--keyline-accent) 26%, var(--pp-hairline));
 }
 
 .pp-ws-launcher-tile-top {

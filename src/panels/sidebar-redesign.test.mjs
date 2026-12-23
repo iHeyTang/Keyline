@@ -120,6 +120,20 @@ test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+'
   assert.match(multiHtml, /data-pane="files"/);
   assert.match(multiHtml, /data-pane="terminal"[^>]*data-active="false"/);
   assert.doesNotMatch(multiHtml, /data-pane="browser"/, "Inactive non-keepAlive browser tab must not mount WKWebView host");
+
+  // 3. Multi-open: opening two instances of the same extension mounts two separate tab pills without blue singleton highlight
+  let dup = openExtensionInSidebarTabs(multi, { extensionId: "files", multiInstance: true });
+  const dupHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
+    open: true,
+    contextLabel: "测试任务",
+    extensions,
+    tabGroup: dup,
+    onSelectTab: () => {},
+    onNewTab: () => {},
+    onCloseTab: () => {},
+    onOpenExtensionInTab: () => {},
+  }));
+  assert.equal((dupHtml.match(/class="pp-ws-tab-pill-label">文件<\/span>/g) ?? []).length, 2);
 });
 
 test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sidebar plugin slots, and primary Browser navigation", () => {

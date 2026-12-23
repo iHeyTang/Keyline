@@ -60,7 +60,6 @@ export function inferExtensionIcon(ext: Pick<ConversationSidebarExtension, "id" 
 export function SidebarBlankTabLauncher({
   extensions,
   recommendations = [],
-  activeTabIds,
   autoFocusNonce = 0,
   onSelectExtension,
   onOpenUrl,
@@ -252,13 +251,11 @@ export function SidebarBlankTabLauncher({
               <div className="pp-ws-launcher-grid">
                 {filteredPrimary.map((ext) => {
                   const iconKind = inferExtensionIcon(ext);
-                  const alreadyOpen = Boolean(activeTabIds?.has(ext.id));
                   return (
                     <button
                       key={ext.id}
                       type="button"
                       className="pp-ws-launcher-tile"
-                      data-open={alreadyOpen || undefined}
                       onClick={() => onSelectExtension(ext.id)}
                     >
                       <span className="pp-ws-launcher-tile-top">
