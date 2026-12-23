@@ -81,16 +81,19 @@ export function activateSidebarTab(
 }
 
 /**
- * Opens a fresh blank "New Tab" launcher. If the currently active tab is already
- * a blank tab, returns the same state unchanged (the UI can focus its search box).
+ * Opens a fresh blank "New Tab" launcher (browser-style: always appends a new
+ * blank tab unless `options.reuseActiveBlank` is explicitly requested).
  */
 export function openNewBlankSidebarTab(
   state: SidebarTabGroupState,
   createId: (prefix?: string) => string = createSidebarTabId,
+  options?: { reuseActiveBlank?: boolean },
 ): SidebarTabGroupState {
-  const active = getActiveSidebarTab(state);
-  if (active && isBlankSidebarTab(active)) {
-    return state;
+  if (options?.reuseActiveBlank) {
+    const active = getActiveSidebarTab(state);
+    if (active && isBlankSidebarTab(active)) {
+      return state;
+    }
   }
   const id = createId("blank");
   return {
@@ -108,12 +111,12 @@ function sameToolIdentity(
 }
 
 /**
- * Opens a concrete sidebar panel or micro-tool inside the tab strip:
- * - Singleton extensions focus their existing tab if already open (and drop an
- *   active blank tab that was used to launch them).
- * - Micro-tools support multiple concurrent tabs (one per distinct toolId).
- * - When the currently active tab is blank, replaces that blank tab in-place
- *   instead of leaving a stray empty tab behind.
+ * Opens a concrete sidebar panel or micro-tool inside the tab strip (browser-style):
+ * - Launching from a blank "New Tab" ALWAYS transforms that blank tab in-place
+ *   into a fresh independent tab instance (multi-open supported for all panels).
+ * - Passing `multiInstance: true` from any tab ALWAYS appends a new independent tab.
+ * - Programmatic reveals/shortcuts from a non-blank tab (without `multiInstance`)
+ *   focus an existing matching tab if present, otherwise append a new tab.
  */
 export function openExtensionInSidebarTabs(
   state: SidebarTabGroupState,
@@ -128,21 +131,8 @@ export function openExtensionInSidebarTabs(
   const active = getActiveSidebarTab(state);
   const activeIsBlank = Boolean(active && isBlankSidebarTab(active));
 
-  // Case 1: Specific micro-tool instance (multi-tool tabs supported)
+  // Case 1: Specific micro-tool instance
   if (extensionId === "tools" && target.tool?.toolId) {
-    const existing = state.tabs.find(
-      (tab) => tab.extensionId === "tools" && sameToolIdentity(tab.tool, target.tool),
-    );
-    if (existing) {
-      const updatedTool = target.tool;
-      const updatedTitle = target.title ?? existing.title;
-      const tabs = state.tabs
-        .filter((tab) => !(activeIsBlank && tab.id === active!.id && tab.id !== existing.id))
-        .map((tab) => (tab.id === existing.id
-          ? { ...tab, tool: updatedTool, ...(updatedTitle ? { title: updatedTitle } : {}) }
-          : tab));
-      return { tabs, activeTabId: existing.id };
-    }
     if (active && (activeIsBlank || (active.extensionId === "tools" && !active.tool))) {
       const tabs = state.tabs.map((tab) => (tab.id === active.id
         ? {
@@ -153,6 +143,19 @@ export function openExtensionInSidebarTabs(
           }
         : tab));
       return { tabs, activeTabId: active.id };
+    }
+    if (!target.multiInstance) {
+      const existing = state.tabs.find(
+        (tab) => tab.extensionId === "tools" && sameToolIdentity(tab.tool, target.tool),
+      );
+      if (existing) {
+        const updatedTool = target.tool;
+        const updatedTitle = target.title ?? existing.title;
+        const tabs = state.tabs.map((tab) => (tab.id === existing.id
+          ? { ...tab, tool: updatedTool, ...(updatedTitle ? { title: updatedTitle } : {}) }
+          : tab));
+        return { tabs, activeTabId: existing.id };
+      }
     }
     const id = createId("tool");
     return {
@@ -177,15 +180,15 @@ export function openExtensionInSidebarTabs(
         : tab));
       return { tabs, activeTabId: active.id };
     }
-    const emptyPicker = state.tabs.find((tab) => tab.extensionId === "tools" && !tab.tool);
-    if (emptyPicker) {
-      return activateSidebarTab(state, emptyPicker.id);
-    }
-    const existingToolTab = !target.multiInstance
-      ? state.tabs.find((tab) => tab.extensionId === "tools")
-      : undefined;
-    if (existingToolTab) {
-      return activateSidebarTab(state, existingToolTab.id);
+    if (!target.multiInstance) {
+      const emptyPicker = state.tabs.find((tab) => tab.extensionId === "tools" && !tab.tool);
+      if (emptyPicker) {
+        return activateSidebarTab(state, emptyPicker.id);
+      }
+      const existingToolTab = state.tabs.find((tab) => tab.extensionId === "tools");
+      if (existingToolTab) {
+        return activateSidebarTab(state, existingToolTab.id);
+      }
     }
     const id = createId("tool");
     return {
@@ -195,16 +198,7 @@ export function openExtensionInSidebarTabs(
   }
 
   // Case 3: Standard / plugin / capability / peer-module extension tab
-  const existing = !target.multiInstance
-    ? state.tabs.find((tab) => tab.extensionId === extensionId)
-    : undefined;
-  if (existing) {
-    const tabs = activeIsBlank && active && active.id !== existing.id
-      ? state.tabs.filter((tab) => tab.id !== active.id)
-      : state.tabs;
-    return { tabs, activeTabId: existing.id };
-  }
-
+  // Launching from a blank New Tab always turns THAT blank tab into a fresh instance.
   if (active && activeIsBlank) {
     const tabs = state.tabs.map((tab) => (tab.id === active.id
       ? {
@@ -214,6 +208,13 @@ export function openExtensionInSidebarTabs(
         }
       : tab));
     return { tabs, activeTabId: active.id };
+  }
+
+  if (!target.multiInstance) {
+    const existing = state.tabs.find((tab) => tab.extensionId === extensionId);
+    if (existing) {
+      return { tabs: state.tabs, activeTabId: existing.id };
+    }
   }
 
   const id = createId("tab");
@@ -231,8 +232,8 @@ export function openExtensionInSidebarTabs(
 }
 
 /**
- * Binds a chosen micro-tool into a specific tool tab. If another tab already hosts
- * that exact tool, activates the existing tab and closes an unassigned picker tab.
+ * Binds a chosen micro-tool into a specific tool tab. Preserves multi-open so
+ * multiple tabs can independently host the same or different micro-tools.
  */
 export function bindToolToSidebarTab(
   state: SidebarTabGroupState,
@@ -242,19 +243,6 @@ export function bindToolToSidebarTab(
 ): SidebarTabGroupState {
   const targetTab = state.tabs.find((tab) => tab.id === tabId);
   if (!targetTab) return state;
-
-  const duplicate = state.tabs.find(
-    (tab) => tab.id !== tabId && tab.extensionId === "tools" && sameToolIdentity(tab.tool, tool),
-  );
-  if (duplicate) {
-    const dropPicker = !targetTab.tool;
-    const tabs = state.tabs
-      .filter((tab) => !(dropPicker && tab.id === tabId))
-      .map((tab) => (tab.id === duplicate.id
-        ? { ...tab, tool, ...(title ? { title } : {}) }
-        : tab));
-    return { tabs, activeTabId: duplicate.id };
-  }
 
   const tabs = state.tabs.map((tab) => (tab.id === tabId
     ? { ...tab, extensionId: "tools", tool, ...(title ? { title } : {}) }

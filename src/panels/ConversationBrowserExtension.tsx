@@ -79,13 +79,32 @@ export function useConversationBrowserExtension({
 
   const key = browserScopeId(normalizedScope);
   const [displayed, setDisplayed] = useState<{ scope: string; tab: DisplayedTab } | null>(null);
-  const onDisplayedTabChange = useCallback((tab: DisplayedTab | null) => {
+  const [displayedBySidebarTab, setDisplayedBySidebarTab] = useState<Record<string, DisplayedTab>>({});
+  const lastExternalPreferredRef = useRef<string | null | undefined>(preferredTabId);
+  const [externalPreferredOverride, setExternalPreferredOverride] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (preferredTabId && preferredTabId !== lastExternalPreferredRef.current) {
+      setExternalPreferredOverride(preferredTabId);
+    }
+    lastExternalPreferredRef.current = preferredTabId;
+  }, [preferredTabId]);
+
+  const handleTabDisplayedChange = useCallback((sidebarTabKey: string, tab: DisplayedTab | null) => {
     setDisplayed(prev => {
       if (!tab) return null;
       if (prev?.scope === key && prev.tab.tabId === tab.tabId && prev.tab.url === tab.url) return prev;
       return { scope: key, tab: { tabId: tab.tabId, url: tab.url } };
     });
+    if (!tab) return;
+    setDisplayedBySidebarTab((all) => {
+      const prev = all[sidebarTabKey];
+      if (prev && prev.tabId === tab.tabId && prev.url === tab.url) return all;
+      return { ...all, [sidebarTabKey]: { tabId: tab.tabId, url: tab.url } };
+    });
+    setExternalPreferredOverride((curr) => (curr === tab.tabId ? null : curr));
   }, [key]);
+
   const workbenchSource = useMemo(() => enabled && visible && !occluded && displayed?.scope === key
     ? browserWorkbenchSource(displayed.tab) : null, [enabled, visible, occluded, displayed, key]);
   const previous = useRef({ key, visible });
@@ -129,6 +148,20 @@ export function useConversationBrowserExtension({
     icon: "browser",
     keepAlive: false,
     workbenchSource,
+    resolveTabLabel: (tab) => {
+      const remembered = displayedBySidebarTab[tab.id];
+      if (!remembered) return tr("浏览器", "Browser");
+      const liveTab = snapshot?.tabs.find((item) => item.tabId === remembered.tabId);
+      const liveTitle = liveTab?.title?.trim();
+      if (liveTitle && liveTitle !== "about:blank") return liveTitle;
+      const src = browserWorkbenchSource(remembered);
+      return src?.label || tr("浏览器", "Browser");
+    },
+    resolveTabWorkbenchSource: (tab) => {
+      if (!enabled || !visible || occluded) return null;
+      const remembered = displayedBySidebarTab[tab.id] ?? (displayed?.scope === key ? displayed.tab : null);
+      return browserWorkbenchSource(remembered);
+    },
     badge: scopedTabs.length,
     statusDot: hasAwaitingTakeover
       ? { tone: "warn", label: tr("有网页等待你处理", "Page needs your attention") }
@@ -163,33 +196,41 @@ export function useConversationBrowserExtension({
         )}
       </>
     ),
-    renderContent: ({ open, fullscreen }) => (
-      open ? (
+    renderContent: ({ open, fullscreen, tab }) => {
+      const sidebarTabKey = tab?.id ?? "default";
+      const tabPreferredId = externalPreferredOverride ?? displayedBySidebarTab[sidebarTabKey]?.tabId ?? preferredTabId;
+      return open ? (
         <div className="pp-ws-browser-wrap">
           <EmbeddedBrowserView
             snapshot={snapshot ?? null}
             onSnapshotChange={onSnapshotChange}
-            onDisplayedTabChange={onDisplayedTabChange}
+            onDisplayedTabChange={(nextTab) => handleTabDisplayedChange(sidebarTabKey, nextTab)}
             scope={normalizedScope}
             standalone={standalone}
             canQuote={canQuote}
             fullscreen={fullscreen}
             occluded={occluded}
-            preferredTabId={preferredTabId}
+            preferredTabId={tabPreferredId}
             onOpenSettings={onOpenSettings}
           />
         </div>
-      ) : null
-    ),
+      ) : null;
+    },
   }), [
     tr,
+    enabled,
+    visible,
+    key,
+    displayed,
+    displayedBySidebarTab,
+    externalPreferredOverride,
     scopedTabs.length,
     hasAwaitingTakeover,
     onOpenFullBrowser,
     onOpenSettings,
     snapshot,
     onSnapshotChange,
-    onDisplayedTabChange,
+    handleTabDisplayedChange,
     workbenchSource,
     normalizedScope,
     standalone,

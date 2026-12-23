@@ -20,7 +20,7 @@ function makeSeq() {
   return (prefix = "t") => `${prefix}-${++n}`;
 }
 
-test("default sidebar tab group starts with a single blank New Tab launcher", () => {
+test("default sidebar tab group starts with a single blank New Tab launcher and '+' opens new blank tabs", () => {
   const nextId = makeSeq();
   const state = createInitialSidebarTabGroup(undefined, null, nextId);
   assert.equal(state.tabs.length, 1);
@@ -28,11 +28,19 @@ test("default sidebar tab group starts with a single blank New Tab launcher", ()
   assert.equal(isBlankSidebarTab(getActiveSidebarTab(state)), true);
   assert.equal(getActiveSidebarExtensionId(state), BLANK_SIDEBAR_EXTENSION_ID);
 
-  // Clicking '+' while already on a blank tab is a no-op so duplicate empty tabs do not pile up
-  assert.equal(openNewBlankSidebarTab(state, nextId), state);
+  // Browser-style '+': clicking '+' appends another blank tab
+  const second = openNewBlankSidebarTab(state, nextId);
+  assert.deepEqual(second.tabs.map((t) => [t.id, t.extensionId]), [
+    ["blank-1", "blank"],
+    ["blank-2", "blank"],
+  ]);
+  assert.equal(second.activeTabId, "blank-2");
+
+  // Optional reuseActiveBlank still works when requested
+  assert.equal(openNewBlankSidebarTab(state, nextId, { reuseActiveBlank: true }), state);
 });
 
-test("opening an item from a blank tab transforms it in-place and deduplicates singletons cleanly", () => {
+test("launching from a blank tab transforms it into a fresh multi-open instance while programmatic reveals reuse existing tabs", () => {
   const nextId = makeSeq();
   let state = createInitialSidebarTabGroup("blank", null, nextId);
 
@@ -54,15 +62,34 @@ test("opening an item from a blank tab transforms it in-place and deduplicates s
   ]);
   assert.equal(state.activeTabId, "blank-2");
 
-  // Open another blank tab, then pick Terminal again -> activates existing Terminal tab and removes redundant blank tab
+  // Open another blank tab, then pick Files again -> opens a SECOND independent Files tab!
   state = openNewBlankSidebarTab(state, nextId);
   assert.equal(state.tabs.length, 3);
+  state = openExtensionInSidebarTabs(state, { extensionId: "files" }, nextId);
+  assert.deepEqual(state.tabs.map((t) => [t.id, t.extensionId]), [
+    ["blank-1", "plugin:keyline-terminal:terminal"],
+    ["blank-2", "files"],
+    ["blank-3", "files"],
+  ]);
+  assert.equal(state.activeTabId, "blank-3");
+
+  // Programmatic reveal from a non-blank tab focuses the existing Terminal tab instead of duplicating
   state = openExtensionInSidebarTabs(state, { extensionId: "plugin:keyline-terminal:terminal" }, nextId);
-  assert.deepEqual(state.tabs.map((t) => t.extensionId), ["plugin:keyline-terminal:terminal", "files"]);
+  assert.equal(state.tabs.length, 3);
   assert.equal(state.activeTabId, "blank-1");
+
+  // Explicit multiInstance from a non-blank tab still appends a new independent instance
+  state = openExtensionInSidebarTabs(
+    state,
+    { extensionId: "plugin:keyline-terminal:terminal", multiInstance: true },
+    nextId,
+  );
+  assert.equal(state.tabs.length, 4);
+  assert.equal(state.tabs[3].extensionId, "plugin:keyline-terminal:terminal");
+  assert.equal(state.activeTabId, state.tabs[3].id);
 });
 
-test("multi-tool tabs allow distinct micro-tools to coexist while deduplicating identical tools", () => {
+test("multi-tool tabs support both distinct tools and multiple instances of the same micro-tool", () => {
   const nextId = makeSeq();
   let state = createInitialSidebarTabGroup("blank", null, nextId);
 
@@ -85,7 +112,7 @@ test("multi-tool tabs allow distinct micro-tools to coexist while deduplicating 
   assert.deepEqual(state.tabs.map((t) => t.tool?.toolId), ["tool-ga", "tool-quote"]);
   assert.equal(state.activeTabId, state.tabs[1].id);
 
-  // Re-opening first tool focuses its tab and updates handoff payload instead of duplicating
+  // Programmatic handoff from a non-blank tab updates matching tool tab payload
   state = openExtensionInSidebarTabs(
     state,
     { extensionId: "tools", tool: { toolId: "tool-ga", initialInput: { range: "7d" }, nonce: 3 }, title: "GA 日报" },
@@ -95,14 +122,15 @@ test("multi-tool tabs allow distinct micro-tools to coexist while deduplicating 
   assert.equal(state.activeTabId, state.tabs[0].id);
   assert.deepEqual(state.tabs[0].tool?.initialInput, { range: "7d" });
 
-  // Open a blank tab, choose generic "Tools" picker, then bind to an already-open tool -> focuses existing and drops picker
+  // Open a blank tab, choose generic "Tools" picker, then bind to an already-open tool -> keeps BOTH independent tabs!
   state = openNewBlankSidebarTab(state, nextId);
   state = openExtensionInSidebarTabs(state, { extensionId: "tools" }, nextId);
   assert.equal(state.tabs.length, 3);
   const pickerTabId = state.activeTabId;
   state = bindToolToSidebarTab(state, pickerTabId, { toolId: "tool-quote" }, "报价对比表");
-  assert.equal(state.tabs.length, 2);
-  assert.equal(state.activeTabId, state.tabs[1].id);
+  assert.equal(state.tabs.length, 3);
+  assert.equal(state.activeTabId, pickerTabId);
+  assert.deepEqual(state.tabs.map((t) => t.tool?.toolId), ["tool-ga", "tool-quote", "tool-quote"]);
 });
 
 test("closing tabs selects neighbor, resets last content tab to blank, and collapses on sole blank tab", () => {
